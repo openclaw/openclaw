@@ -514,16 +514,14 @@ it("transcribes only an authorized voice sender with forum echo routing and quot
 
 it("preserves named-account DM topic voice echo routing without a group mention", async () => {
   const cfg = audioConfig();
-  cfg.agents = { ownership: "explicit", entries: { main: {}, analyst: {} } };
   cfg.channels!.telegram!.accounts = { default: {}, atlas: {} };
-  cfg.bindings = [{ agentId: "analyst", match: { channel: "telegram", accountId: "atlas" } }];
+  cfg.bindings = [{ agentId: "main", match: { channel: "telegram", accountId: "atlas" } }];
   transcribe.mockResolvedValue("hello from a voice note");
   await receive(await inputBot(cfg, true, "atlas"), {
     ...voiceMessage(false),
     message_id: 901,
     message_thread_id: 77,
   });
-  expect(transcribe.mock.calls[0]?.[0].ctx.SessionKey).toMatch(/^agent:analyst:/);
   expectVoiceInput(
     {
       OriginatingTo: "telegram:42001",

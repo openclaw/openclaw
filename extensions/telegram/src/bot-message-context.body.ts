@@ -271,6 +271,7 @@ export async function resolveTelegramInboundBody(params: {
       preflightTranscript = await transcribeFirstAudio({
         ctx: tempCtx,
         cfg,
+        agentDir: undefined,
       });
     } catch (err) {
       logVerbose(`telegram: audio preflight transcription failed: ${String(err)}`);

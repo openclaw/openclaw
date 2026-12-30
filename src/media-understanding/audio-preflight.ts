@@ -3,16 +3,13 @@ import {
   formatAudioTranscriptForDisplay,
   formatAudioTranscripts,
 } from "../../packages/media-understanding-common/src/format.js";
-import { resolveAgentDir } from "../agents/agent-scope.js";
 import type { RuntimeMsgContext as MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
 import { normalizeMediaFacts } from "../media/media-facts.js";
-import { parseAgentSessionKey } from "../routing/session-key.js";
 import { isAudioAttachment } from "./attachments.normalize.js";
 import { DEFAULT_ECHO_TRANSCRIPT_FORMAT, sendTranscriptEcho } from "./echo-transcript.js";
 import { preferredMediaModelRank } from "./entry-capabilities.js";
-import { createAudioAuthDirResolver } from "./provider-execution.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { resolveModelEntries } from "./resolve.js";
 import {
@@ -74,10 +71,7 @@ async function transcribeAudio(
   }
 
   try {
-    const { providers, activeModel } = params;
-    const sessionAgentId = parseAgentSessionKey(ctx.SessionKey)?.agentId;
-    const agentDir =
-      params.agentDir ?? (sessionAgentId ? resolveAgentDir(cfg, sessionAgentId) : undefined);
+    const { agentDir, providers, activeModel } = params;
     const preferred = audioConfig?.preferredModel?.trim();
     let registry: ReturnType<typeof buildProviderRegistry> | undefined;
     const providerRegistry = () => (registry ??= buildProviderRegistry(providers, cfg));
@@ -121,8 +115,6 @@ async function transcribeAudio(
         attachments: cache,
         media,
         agentDir,
-        resolveAuthDir:
-          agentDir && !params.agentDir ? createAudioAuthDirResolver(cfg, agentDir) : undefined,
         workspaceDir: params.workspaceDir,
         assertCurrent: params.assertCurrent,
         providerRegistry,

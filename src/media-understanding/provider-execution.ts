@@ -1,6 +1,6 @@
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
-import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
+import { resolveAgentDir, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import {
   collectProviderApiKeysForExecution,
   executeWithApiKeyRotation,
@@ -24,6 +24,7 @@ import {
   providerOperationRetryConfig,
   resolveTransientProviderRetryOptions,
 } from "../provider-runtime/operation-retry.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { assertRuntimeMediaRequestSecretOwnerAvailable } from "../secrets/runtime-media-secret-owner.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
@@ -136,33 +137,28 @@ const loadModelAuth = createLazyRuntimeModule(async () => {
   };
 });
 
-export type ResolveAudioAuthDir = (
-  provider: string,
-  profile?: string,
-  isConfigured?: (agentDir: string) => boolean | Promise<boolean>,
-) => Promise<string | undefined>;
-
-export function createAudioAuthDirResolver(
+export async function resolvePinnedAudioAuthDir(
   cfg: OpenClawConfig,
-  agentDir: string,
-): ResolveAudioAuthDir | undefined {
-  if (
-    cfg.agents?.defaults?.authInheritance?.agentId?.trim() ||
-    !tryResolveAmbientOwnerAgentId(cfg)
-  ) {
+  entry: MediaUnderstandingModelConfig,
+  sessionKey: string | undefined,
+): Promise<string | undefined> {
+  const agentId = parseAgentSessionKey(sessionKey)?.agentId;
+  const { profile, provider } = entry;
+  if (!profile || !provider || !agentId) {
     return undefined;
   }
-  return async (provider, profile, isConfigured) => {
-    const { resolveAuthProfileEligibility, resolveAuthProfileOrder } =
-      await import("../agents/auth-profiles/order.js");
-    const { resolveScopedAuthProfileStoreAsync } = await import("../agents/model-auth-provider.js");
-    const store = await resolveScopedAuthProfileStoreAsync({ provider, cfg, agentDir });
-    const lookup = { cfg, store, provider, includePendingOAuthRefresh: true };
-    const hasLogin = profile
-      ? resolveAuthProfileEligibility({ ...lookup, profileId: profile }).eligible
-      : resolveAuthProfileOrder(lookup).length > 0;
-    return hasLogin && (!isConfigured || (await isConfigured(agentDir))) ? agentDir : undefined;
-  };
+  const { resolveScopedAuthProfileStoreAsync } = await import("../agents/model-auth-provider.js");
+  const hasLogin = async (agentDir: string) =>
+    Boolean(
+      (await resolveScopedAuthProfileStoreAsync({ agentDir, cfg, provider, profileId: profile }))
+        .profiles[profile],
+    );
+  const defaultAgentId = tryResolveAmbientOwnerAgentId(cfg);
+  if (defaultAgentId && (await hasLogin(resolveAgentDir(cfg, defaultAgentId)))) {
+    return undefined;
+  }
+  const agentDir = resolveAgentDir(cfg, agentId);
+  return (await hasLogin(agentDir)) ? agentDir : undefined;
 }
 
 export async function hasProviderAuthAvailable(params: {

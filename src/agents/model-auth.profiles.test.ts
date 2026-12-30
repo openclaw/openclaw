@@ -3,7 +3,6 @@ import path from "node:path";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -409,62 +408,6 @@ it.each([
         apiKey: localKey ?? baseKey,
         source: `profile:${profileId}`,
       });
-    },
-    { env: { OPENAI_API_KEY: undefined } },
-  );
-});
-
-it.each([
-  { name: "uses the shared login", own: undefined, expected: "ops-key" },
-  { name: "prefers its own login", own: "openai:ops", expected: "own-key" },
-  { name: "prefers its own differently named login", own: "openai:own", expected: "own-key" },
-])("$name when another agent owns the shared logins", async ({ own, expected }) => {
-  await withAuthState(
-    async (state) => {
-      const agentDir = state.agentDir("analyst");
-      writePersistedAuthProfileStoreRaw(
-        authStore({ "openai:ops": keyCredential("openai", "ops-key") }),
-        state.agentDir("ops"),
-      );
-      if (own) {
-        writePersistedAuthProfileStoreRaw(
-          authStore({ [own]: keyCredential("openai", "own-key") }),
-          agentDir,
-        );
-      }
-      const cfg: OpenClawConfig = {
-        agents: {
-          ownership: "explicit",
-          defaults: { authInheritance: { agentId: "ops" } },
-          entries: { ops: {}, analyst: {} },
-        },
-      };
-
-      expect(await hasAuth({ provider: "openai", cfg, agentDir })).toBe(true);
-      expect((await resolveAuth({ provider: "openai", cfg, agentDir })).apiKey).toBe(expected);
-    },
-    { env: { OPENAI_API_KEY: undefined } },
-  );
-});
-
-it.each<[string, OpenClawConfigWithLegacyRoster]>([
-  ["an only agent with another name", { agents: { entries: { analyst: {} } } }],
-  [
-    "an agent next to another default agent",
-    { agents: { entries: { main: {}, ops: { default: true }, analyst: {} } } },
-  ],
-])("keeps main's saved login without configured sharing: %s", async (_name, cfg) => {
-  await withAuthState(
-    async (state) => {
-      for (const id of ["main", "ops"]) {
-        writePersistedAuthProfileStoreRaw(
-          authStore({ [`openai:${id}`]: keyCredential("openai", `${id}-key`) }),
-          state.agentDir(id),
-        );
-      }
-      const agentDir = state.agentDir("analyst");
-
-      expect((await resolveAuth({ provider: "openai", cfg, agentDir })).apiKey).toBe("main-key");
     },
     { env: { OPENAI_API_KEY: undefined } },
   );

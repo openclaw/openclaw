@@ -120,70 +120,29 @@ describe("audio preflight attachment handoff", () => {
   afterEach(clearRuntimeAuthProfileStoreSnapshots);
 
   it.each([
-    { name: "no login", expected: undefined },
-    { name: "only another service's login", login: "other", expected: undefined },
-    { name: "its own login", login: "fixture", expected: "analyst" },
     {
-      name: "a pinned login it lacks",
-      login: "fixture",
-      profile: "fixture:ops",
-      expected: undefined,
-    },
-    { name: "no login and a chosen sharing owner", owner: "main", expected: "analyst" },
-    {
-      name: "only a replacement login that isn't active yet",
-      login: "fixture",
-      setup: { replacement: true, modelRef: "fixture/audio", configJson: "{}" },
-      expected: undefined,
-    },
-    {
-      name: "only a login its provider can't transcribe with",
-      login: "fixture",
-      configured: false,
-      expected: undefined,
-    },
-    {
-      name: "a login its provider accepts only when pinned",
-      login: "fixture",
-      configured: "pinned",
-      expected: undefined,
-    },
-    {
-      name: "a subscription login its provider accepts",
-      provider: "openai",
-      login: "openai",
-      subscription: true,
-      configured: true,
+      name: "only the chat's agent has the pinned login",
+      logins: ["analyst"],
       expected: "analyst",
     },
-    { name: "no login and no default agent", systemAgent: null, expected: "analyst" },
+    { name: "the default agent has it too", logins: ["analyst", "ops"], expected: undefined },
+    { name: "no agent has it", logins: [], expected: undefined },
+    { name: "the login isn't pinned", logins: ["analyst"], pinned: false, expected: undefined },
   ])(
-    "picks the login folder once for an agent with $name",
-    async ({
-      provider = "fixture",
-      login,
-      subscription,
-      setup,
-      configured,
-      profile,
-      owner,
-      systemAgent = "ops",
-      expected,
-    }) => {
+    "picks the login folder for a voice note when $name",
+    async ({ logins, pinned = true, expected }) => {
       await withTestDir({ prefix: "openclaw-audio-preflight-login-" }, async (dir) => {
-        const agentDir = path.join(dir, "agents", "analyst", "agent");
+        const agentDir = (id: string) => path.join(dir, "agents", id, "agent");
         const media = await audioFiles(dir, ["voice.wav"]);
         const loginDirs: Array<string | undefined> = [];
         await withEnvAsync({ OPENCLAW_STATE_DIR: dir }, async () => {
           prepareSharedAuthStoreOwnershipForNative();
-          if (login) {
+          for (const id of logins) {
             setRuntimeAuthProfileStoreSnapshot(
               createAuthProfileStoreFixture({
-                [`${login}:own`]: subscription
-                  ? { type: "token", provider: login, token: "own-token" }
-                  : { ...createApiKeyCredential(login, "own-key"), setup },
+                "fixture:stt": createApiKeyCredential("fixture", `${id}-key`),
               }),
-              agentDir,
+              agentDir(id),
             );
           }
           await transcribeFirstAudio({
@@ -192,35 +151,35 @@ describe("audio preflight attachment handoff", () => {
               plugins: { enabled: false },
               agents: {
                 ownership: "explicit",
-                defaults: {
-                  ...(systemAgent ? { systemAgent: { agentId: systemAgent } } : {}),
-                  ...(owner ? { authInheritance: { agentId: owner } } : {}),
-                },
-                entries: { main: {}, ops: {}, analyst: {} },
+                defaults: { systemAgent: { agentId: "ops" } },
+                entries: { ops: {}, analyst: {} },
               },
               tools: {
                 media: {
-                  models: [{ provider, model: "audio", profile, capabilities: ["audio"] }],
+                  models: [
+                    {
+                      provider: "fixture",
+                      model: "audio",
+                      profile: pinned ? "fixture:stt" : undefined,
+                      capabilities: ["audio"],
+                    },
+                  ],
                 },
               },
             },
             providers: {
-              [provider]: {
-                id: provider,
+              fixture: {
+                id: "fixture",
                 capabilities: ["audio"],
-                isAudioConfigured:
-                  configured === undefined
-                    ? undefined
-                    : (request) => (configured === "pinned" ? !!request.profile : !!configured),
                 transcribeAudioWithContext: async (request) => {
                   loginDirs.push(request.agentDir);
-                  return { ok: false, error: new Error("login rejected") };
+                  return { ok: true, value: { text: "hello" } };
                 },
               },
             },
           });
         });
-        expect(loginDirs).toEqual([expected && agentDir]);
+        expect(loginDirs).toEqual([expected && agentDir(expected)]);
       });
     },
   );

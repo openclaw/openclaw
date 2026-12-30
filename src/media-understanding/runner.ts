@@ -54,7 +54,6 @@ import {
   isMediaModelEntryAvailable,
   type ResolveModelBearerToken,
   type MediaExecutionContext,
-  type ResolveAudioAuthDir,
 } from "./provider-execution.js";
 import {
   resolveAutoMediaKeyProvidersFromRegistry,
@@ -84,7 +83,6 @@ type ProviderRegistry = Map<string, MediaUnderstandingProvider>;
 type AutoModelSelectionParams = Parameters<typeof resolveAutoImageModel>[0] & {
   providerRegistry: ProviderRegistry;
   capability: MediaUnderstandingCapability;
-  resolveAuthDir?: ResolveAudioAuthDir;
 };
 type LazyProviderRegistry = ProviderRegistry | (() => ProviderRegistry);
 
@@ -450,7 +448,6 @@ async function resolveAutoProviderModelEntry(
     !(params.capability === "audio" && provider?.transcribeAudioWithContext) &&
     !(await hasProviderAuthAvailable({
       ...params,
-      agentDir: params.resolveAuthDir ? await params.resolveAuthDir(providerId) : params.agentDir,
       provider: providerId,
     }))
   ) {
