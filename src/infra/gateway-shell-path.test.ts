@@ -35,10 +35,10 @@ it.skipIf(process.platform === "win32")(
       vi.stubEnv("SHELL", shell);
       vi.stubEnv("OPENCLAW_LOAD_SHELL_ENV", "0");
       write("exit 1");
-      const allow = (argv: string[], generated = false) =>
+      const allow = (argv: string[], generated = false, ask: "always" | "on-miss" = "on-miss") =>
         saveExecApprovals({
           version: 1,
-          defaults: { security: "allowlist", ask: "on-miss" },
+          defaults: { security: "allowlist", ask },
           agents: {
             main: {
               allowlist: [
@@ -75,10 +75,45 @@ it.skipIf(process.platform === "win32")(
         "separate shell permission",
       );
       expect(fs.readFileSync(marker, "utf8")).toBe("start\nstart\n");
+      owners[2]?.abort();
+      allow([shell, "-l", "-c", "printf '\\0'; env -0"], false, "always");
+      owners.push(start());
+      await expect(readGatewayShellPath()).rejects.toThrow(/cannot ask.*\/bin\/sh/);
+      expect(fs.readFileSync(marker, "utf8")).toBe("start\nstart\n");
+      owners[3]?.abort();
+      vi.stubEnv("SHELL", "/bin/sh");
+      owners.push(start());
+      await expect(readGatewayShellPath()).resolves.toEqual(expect.any(String));
     } finally {
       for (const owner of owners) {
         owner.abort();
       }
+      vi.unstubAllEnvs();
+      await state.cleanup();
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "prepares for saved Gateway routes despite a node default, unless exec is disabled",
+  async () => {
+    const state = await createOpenClawTestState({
+      label: "gateway-saved-route",
+      layout: "home",
+      applyEnv: true,
+    });
+    const owner = new AbortController();
+    try {
+      vi.stubEnv("SHELL", "/bin/sh");
+      const exec = { host: "node" as const };
+      startGatewayShellPath({ tools: { exec, deny: ["exec"] } }, owner.signal);
+      await expect(readGatewayShellPath()).rejects.toThrow("disabled");
+      startGatewayShellPath({ tools: { exec: { ...exec, mode: "deny" } } }, owner.signal);
+      await expect(readGatewayShellPath()).rejects.toThrow("disabled");
+      startGatewayShellPath({ tools: { exec } }, owner.signal);
+      await expect(readGatewayShellPath()).resolves.toEqual(expect.any(String));
+    } finally {
+      owner.abort();
       vi.unstubAllEnvs();
       await state.cleanup();
     }

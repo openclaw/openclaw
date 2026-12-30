@@ -278,13 +278,13 @@ The check does not apply on the Gateway in a full-permission session, or in elev
 Local Codex also uses it. Per-agent lists replace global ones. Nodes ignore it with a warning.
 Set the node service's `PATH` or use standard installation directories.
 
-With host exec enabled, POSIX Gateways prepare login `PATH` at startup, even when idle with environment import off.
-`openclaw agent --local` prepares it for eligible runs. Only host commands wait.
+POSIX Gateways prepare login `PATH` at startup for eligible sessions, including saved Gateway overrides.
+Disabling environment import doesn't disable this. Local runs prepare it independently. Only host commands wait.
 
-On failure, check login files and `OPENCLAW_SHELL_ENV_TIMEOUT_MS`. Private shells may need separate
-[approval](/cli/approvals) for `-l -c` running `printf '\0'; env -0` in the service directory.
-Verify the shell. Add its resolved path and reported `argPattern` to the agent's existing rules.
-Restart the Gateway or retry locally. Verify executable selection before resuming schedules.
+Check login files and `OPENCLAW_SHELL_ENV_TIMEOUT_MS` on failure. For private shells, verify the resolved path and
+[approve](/cli/approvals) the reported `argPattern` for `-l -c` running `printf '\0'; env -0` in the service directory.
+With `ask=always`, startup can't prompt. Use a system login shell like `/bin/sh` instead.
+Restart or retry locally. Check executable selection before resuming schedules.
 
 Inside `exec`, `openclaw status` and `openclaw gateway restart` target the running Gateway without exposing its port,
 token or password as environment variables. For another state directory, pass `--port` and `--token`.

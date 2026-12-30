@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
+import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
@@ -93,18 +94,19 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     });
   }
 
-  it("runs only the enforced script after a full-policy timeout falls back to the allowlist", async () => {
+  function setupTimeoutFallback() {
     const cwd = fs.realpathSync(root);
     const script = path.join(cwd, "job.sh");
     const shell = path.join(binDir, "sh");
     fs.symlinkSync("/bin/sh", shell);
     fs.writeFileSync(script, "# inert");
     fs.writeFileSync(path.join(cwd, "nice"), "# inert", { mode: 0o755 });
-    saveExecApprovals({
-      version: 1,
-      defaults: { security: "full", ask: "always", askFallback: "allowlist" },
-      agents: { main: { allowlist: [{ pattern: script, argPattern: "^report$" }] } },
-    });
+    const save = (...rules: { pattern: string; argPattern: string }[]) =>
+      saveExecApprovals({
+        version: 1,
+        defaults: { security: "full", ask: "always", askFallback: "allowlist" },
+        agents: { main: { allowlist: [{ pattern: script, argPattern: "^report$" }, ...rules] } },
+      });
     vi.mocked(callGatewayTool).mockImplementation(async (method) =>
       method === "exec.approval.request"
         ? { status: "accepted", id: "timeout" }
@@ -119,14 +121,52 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       safeBins: [],
       messageProvider: "webchat",
     });
-    const run = (arg: string) => tool.execute(arg, { command: `./nice ./bin/sh ./job.sh ${arg}` });
+    const command = (arg: string) => `./nice ./bin/sh ./job.sh ${arg}`;
+    const run = (arg: string) => tool.execute(arg, { command: command(arg) });
+    return {
+      run,
+      save,
+      cwd,
+      original: command("report"),
+      enforced: `${fs.realpathSync(shell)} ./job.sh report`,
+    };
+  }
+
+  it("runs only the enforced script after a full-policy timeout falls back to the allowlist", async () => {
+    const { run, save, enforced } = setupTimeoutFallback();
+    save();
     expect((await run("changed")).details.status).toBe("failed");
     expect(spawn).not.toHaveBeenCalled();
     expect((await run("report")).details.status).toBe("completed");
     expect(spawn).toHaveBeenCalledOnce();
-    expect(spawn.mock.calls[0]?.[0].env?.OPENCLAW_EXEC_SCRIPT).toBe(
-      `${fs.realpathSync(shell)} ./job.sh report`,
-    );
+    expect(spawn.mock.calls[0]?.[0].env?.OPENCLAW_EXEC_SCRIPT).toBe(enforced);
+  });
+
+  it("checks the exact private shell invocation selected on timeout", async () => {
+    const { run, save, cwd, original, enforced } = setupTimeoutFallback();
+    const shell = path.join(cwd, "custom-shell");
+    fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/sh "$@"\n', { mode: 0o700 });
+    vi.stubEnv("SHELL", shell);
+    const rule = (script: string) => ({
+      pattern: shell,
+      argPattern: buildCwdBoundHashedArgPattern([shell, "-c", script], cwd),
+    });
+    save(rule(original));
+    expect((await run("report")).details.status).toBe("failed");
+    save(rule(enforced));
+    expect((await run("changed")).details.status).toBe("failed");
+    expect(spawn).not.toHaveBeenCalled();
+    expect((await run("report")).details.status).toBe("completed");
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(spawn.mock.calls[0]?.[0]).toMatchObject({ argv: [shell, "-c", enforced] });
+
+    save(rule(original), rule(enforced));
+    vi.mocked(callGatewayTool).mockImplementationOnce(async () => {
+      save(rule(original));
+      return { decision: null };
+    });
+    await expect(run("report")).rejects.toThrow("Exec approval changed before execution");
+    expect(spawn).toHaveBeenCalledOnce();
   });
 
   it("denies a cwd-changing command before approval and approves the workdir retry", async () => {

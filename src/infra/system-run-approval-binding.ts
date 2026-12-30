@@ -400,7 +400,7 @@ export function matchShellReceiver(
   if (path.posix.basename(invoked) !== path.posix.basename(realPath)) {
     return null;
   }
-  return matchAllowlist(
+  const match = matchAllowlist(
     allowlist.filter((entry) => entry.pattern === realPath),
     {
       kind: "executable",
@@ -413,6 +413,7 @@ export function matchShellReceiver(
     platform,
     cwd,
   );
+  return match ? buildExecApprovalPolicyRuleKey(match) : null;
 }
 
 export async function prepareShellReceiver(params: {
@@ -442,7 +443,7 @@ export async function prepareShellReceiver(params: {
   if (!prepared.ok) {
     return prepared;
   }
-  const match = installed
+  const receiverRuleKey = installed
     ? null
     : matchShellReceiver(
         params.allowlist ?? [],
@@ -455,7 +456,7 @@ export async function prepareShellReceiver(params: {
     installed,
     invocationPath: resolvedPath,
     realPath: resolvedRealPath,
-    receiverRuleKey: match ? buildExecApprovalPolicyRuleKey(match) : undefined,
+    receiverRuleKey: receiverRuleKey ?? undefined,
     binding: prepared.binding,
   };
 }

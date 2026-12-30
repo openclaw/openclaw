@@ -40,6 +40,7 @@ import { hasPosixShellStartupBeforeInlineCommand } from "../infra/exec-wrapper-r
 import { extractShellWrapperInlineCommand } from "../infra/shell-wrapper-resolution.js";
 import {
   formatShellApproval,
+  matchShellReceiver,
   prepareShellReceiver,
   prepareSystemRunMutableFileBinding,
   SHELL_ALLOWLIST_MISS_GUIDANCE,
@@ -287,29 +288,21 @@ export async function processGatewayAllowlist(
   const enforcedCommand = allowlistSatisfied ? plannedCommand : undefined;
   const allowlistPlanUnavailable = allowlistSatisfied && !enforcedCommand;
   const fallbackEnforcedCommand =
-    fallbackSecurity === "allowlist" && allowlistAuthorizationSatisfied
-      ? plannedCommand
-      : undefined;
+    fallbackSecurity === "allowlist" && commandAllowlisted ? plannedCommand : undefined;
   const fallbackAllowlistAuthorizationSatisfied =
     fallbackSecurity === "allowlist" &&
-    (allowlistAuthorizationSatisfied || exactCommandDurableApprovalSatisfied);
+    (commandAllowlisted || exactCommandDurableApprovalSatisfied);
   const fallbackAllowlistPlanSatisfied =
     exactCommandDurableApprovalSatisfied || fallbackEnforcedCommand !== undefined;
-  const applyTimedOutAllowlistFallback = (state: {
-    baseDecision: { timedOut: boolean };
-    approvedByAsk: boolean;
-    deniedReason: string | null;
-  }) => {
-    if (!state.baseDecision.timedOut || fallbackSecurity !== "allowlist") {
-      return state;
-    }
-    const deniedReason = !fallbackAllowlistAuthorizationSatisfied
-      ? "approval-timeout: allowlist-miss"
-      : !fallbackAllowlistPlanSatisfied
-        ? "approval-timeout: execution-plan-miss"
-        : null;
-    return { ...state, approvedByAsk: deniedReason === null, deniedReason };
-  };
+  const receiverRuleFor = (command: string) =>
+    privateShell && shell && command !== nativeCommand
+      ? (matchShellReceiver(
+          approvals.allowlist,
+          receiver.realPath,
+          resolveHostShellCommand(shell, command, hostPath?.pathPrepend).argv,
+          params.workdir,
+        ) ?? undefined)
+      : receiver?.receiverRuleKey;
   let assertCommittedAuthorization: (() => void) | undefined;
   const assertCurrent = () => {
     if (!assertCommittedAuthorization) {
@@ -334,15 +327,16 @@ export async function processGatewayAllowlist(
     (!allowlistSatisfied || (exactCommandDurableApprovalSatisfied && allowlistPlanUnavailable));
   const commitExecutionAuthorization = async (options: {
     source: ExecApprovalUsageAuthorization["source"];
+    receiverRuleKey?: string;
     resolvedPath?: string;
     allowAlwaysDecision?: AllowAlwaysPersistenceDecision;
   }) => {
-    const policyAuthorization =
-      options.source === "current-policy" || options.source === "ask-fallback";
+    const fallback = options.source === "ask-fallback";
+    const policyAuthorization = options.source === "current-policy" || fallback;
     const durableApprovalRequired =
       options.source === "current-policy"
         ? durableApprovalRequiresBinding
-        : options.source === "ask-fallback"
+        : fallback
           ? fallbackSecurity === "allowlist" &&
             exactCommandDurableApprovalSatisfied &&
             fallbackEnforcedCommand === undefined
@@ -354,8 +348,7 @@ export async function processGatewayAllowlist(
     });
     const delayedAuthorization =
       options.source === "explicit-approval" || options.source === "auto-review";
-    const receiverRuleKey =
-      options.source === "explicit-approval" ? undefined : receiver?.receiverRuleKey;
+    const receiverRuleKey = options.receiverRuleKey;
     assertCommittedAuthorization = await commitExecAuthorizationLocked({
       agentId: params.agentId,
       matches: allowlistEval.allowlistMatches,
@@ -364,10 +357,12 @@ export async function processGatewayAllowlist(
       authorization: {
         source: options.source,
         receiverRuleKey,
-        security: options.source === "ask-fallback" ? fallbackSecurity : hostSecurity,
+        security: fallback ? fallbackSecurity : hostSecurity,
         ask: hostAsk,
         bypassHostApprovalFloors: params.bypassHostApprovalFloors,
-        allowlistSatisfied: allowlistAuthorizationSatisfied || durableApprovalSatisfied,
+        allowlistSatisfied: fallback
+          ? fallbackAllowlistAuthorizationSatisfied
+          : allowlistAuthorizationSatisfied || durableApprovalSatisfied,
         ...(delayedAuthorization ? { policySnapshot: evaluationPolicySnapshot } : {}),
         requireAutoAllowSkills:
           policyAuthorization && allowlistEval.segmentSatisfiedBy.includes("skills"),
@@ -660,16 +655,16 @@ export async function processGatewayAllowlist(
     ) {
       params.warnings.push(unpinnedEligibility.reason);
     }
+    const autoReviewRuleKey = receiverRuleFor(approvedEnforcedCommand ?? params.command);
     const canAutoReviewApprovalMiss =
       params.autoReview === true &&
-      receiverAllowed &&
+      (!privateShell || Boolean(autoReviewRuleKey)) &&
       hostAsk !== "always" &&
       Math.max(authorizationCandidates.length, inspectionSegments.length) <=
         MAX_GATEWAY_AUTO_REVIEW_CANDIDATES &&
       !autoReviewBlockedByShellStartup &&
       !autoReviewBlockedByDispatchIdentity;
     let autoReviewRequiresHumanApproval =
-      !receiverAllowed ||
       (params.autoReview === true && autoReviewBlockedByShellStartup) ||
       (params.autoReview === true && autoReviewBlockedByDispatchIdentity) ||
       (params.autoReview === true && hostAsk !== "always" && !canAutoReviewApprovalMiss) ||
@@ -742,6 +737,7 @@ export async function processGatewayAllowlist(
           });
           await commitExecutionAuthorization({
             source: "auto-review",
+            receiverRuleKey: autoReviewRuleKey,
             resolvedPath: autoReviewResolvedPath,
           });
           return {
@@ -849,6 +845,36 @@ export async function processGatewayAllowlist(
             ),
         ...buildExecApprovalTurnSourceContext(params),
       });
+    const timeoutPolicy = (fullCommand: string | undefined) => ({
+      askFallback,
+      requiresExplicitApproval: requiresInlineEvalApproval,
+      requiresAutoReviewHumanApproval:
+        autoReviewRequiresHumanApproval ||
+        requiresHeredocApproval ||
+        timedOutFallbackRequiresHeredocApproval,
+      resolveTimedOut: (state: { approvedByAsk: boolean; deniedReason: string | null }) => {
+        const execCommandOverride =
+          fallbackSecurity === "allowlist" ? fallbackEnforcedCommand : fullCommand;
+        const receiverRuleKey = receiverRuleFor(execCommandOverride ?? params.command);
+        const context = { execCommandOverride, receiverRuleKey };
+        if (privateShell && !receiverRuleKey) {
+          return {
+            approvedByAsk: false,
+            deniedReason: "approval-timeout: allowlist-miss",
+            context,
+          };
+        }
+        if (fallbackSecurity !== "allowlist") {
+          return { ...state, context };
+        }
+        const deniedReason = !fallbackAllowlistAuthorizationSatisfied
+          ? "approval-timeout: allowlist-miss"
+          : !fallbackAllowlistPlanSatisfied
+            ? "approval-timeout: execution-plan-miss"
+            : null;
+        return { approvedByAsk: deniedReason === null, deniedReason, context };
+      },
+    });
     const approvalRoute = await createExecApprovalRequestRoute({
       warnings: approvalWarnings,
       approvalRunningNoticeMs: params.approvalRunningNoticeMs,
@@ -856,13 +882,7 @@ export async function processGatewayAllowlist(
       turnSourceChannel: params.turnSourceChannel,
       turnSourceAccountId: params.turnSourceAccountId,
       register: registerGatewayApproval,
-      askFallback,
-      resolveTimedOut: applyTimedOutAllowlistFallback,
-      requiresExplicitApproval: requiresInlineEvalApproval,
-      requiresAutoReviewHumanApproval:
-        autoReviewRequiresHumanApproval ||
-        requiresHeredocApproval ||
-        timedOutFallbackRequiresHeredocApproval,
+      ...timeoutPolicy(enforcedCommand),
     });
     const {
       approvalId,
@@ -916,13 +936,13 @@ export async function processGatewayAllowlist(
       });
       await commitExecutionAuthorization({
         source: "ask-fallback",
+        receiverRuleKey: strictInlineEvalDecision.timeoutContext?.receiverRuleKey,
         resolvedPath: await resolveApprovalAuditTrustPath(
           allowlistEval.segments[0]?.resolution ?? null,
           params.workdir,
         ),
       });
-      const execCommandOverride =
-        fallbackSecurity === "allowlist" ? fallbackEnforcedCommand : enforcedCommand;
+      const execCommandOverride = strictInlineEvalDecision.timeoutContext?.execCommandOverride;
       return {
         shellConfig,
         execCommandOverride,
@@ -942,13 +962,7 @@ export async function processGatewayAllowlist(
         expiresAtMs,
         preResolvedDecision,
         signal: params.signal,
-        askFallback,
-        resolveTimedOut: applyTimedOutAllowlistFallback,
-        requiresExplicitApproval: requiresInlineEvalApproval,
-        requiresAutoReviewHumanApproval:
-          autoReviewRequiresHumanApproval ||
-          requiresHeredocApproval ||
-          timedOutFallbackRequiresHeredocApproval,
+        ...timeoutPolicy(approvedCommand),
       });
       if (approvalOutcome.kind === "run-aborted") {
         return {
@@ -1008,9 +1022,10 @@ export async function processGatewayAllowlist(
           decision === "allow-always" && !cronExecutionSource
             ? approvalAllowAlwaysPersistence
             : undefined,
+        receiverRuleKey: resolvedDecision.timeoutContext?.receiverRuleKey,
         execCommandOverride:
-          decision === null && fallbackSecurity === "allowlist"
-            ? fallbackEnforcedCommand
+          decision === null
+            ? resolvedDecision.timeoutContext?.execCommandOverride
             : approvedCommand,
       };
     };
@@ -1020,6 +1035,7 @@ export async function processGatewayAllowlist(
     ) =>
       commitExecutionAuthorization({
         source: decision.authorizationSource,
+        receiverRuleKey: decision.receiverRuleKey,
         resolvedPath: resolvedPath ?? undefined,
         ...(decision.allowAlwaysDecision
           ? { allowAlwaysDecision: decision.allowAlwaysDecision }
@@ -1285,6 +1301,7 @@ export async function processGatewayAllowlist(
 
   await commitExecutionAuthorization({
     source: "current-policy",
+    receiverRuleKey: receiver?.receiverRuleKey,
     resolvedPath: await resolveApprovalAuditTrustPath(
       allowlistEval.segments[0]?.resolution ?? null,
       params.workdir,

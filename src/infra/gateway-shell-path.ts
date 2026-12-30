@@ -24,7 +24,7 @@ const unavailable =
   "Login PATH is unavailable. Check the service account’s login files and shell timeout, then restart the Gateway or retry the local run.";
 
 const permissionRequired =
-  "Login PATH needs separate shell permission. Check the service's login shell and working directory in the exec PATH guide, then restart the Gateway or retry the local run.";
+  "Login PATH needs separate shell permission. With ask=always, startup cannot ask for approval or use a saved rule. Use a trusted system login shell such as /bin/sh. Otherwise check the shell and working directory in the exec PATH guide. Restart the Gateway or retry the local run.";
 
 function prepare(cfg: OpenClawConfig, signal: AbortSignal, local?: LocalRun): Preparation {
   let failure = unavailable;
@@ -62,7 +62,7 @@ function prepare(cfg: OpenClawConfig, signal: AbortSignal, local?: LocalRun): Pr
         agentId,
         sandboxAvailable: sandboxMode === "all",
         execApprovals: file,
-        execOverrides: local?.execOverrides,
+        execOverrides: local ? local.execOverrides : { host: "gateway" },
       });
       return (
         policy.effectiveHost === "gateway" &&
