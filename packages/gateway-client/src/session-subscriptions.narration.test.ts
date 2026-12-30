@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { GatewayProtocolRequestTimeoutError } from "./protocol-request.js";
 import {
@@ -219,6 +219,89 @@ describe("session narration subscription ownership", () => {
     await coordinator.release(narration);
     await coordinator.release(approvalOwner);
   });
+
+  it.each([
+    { owned: true, requestSent: true, includeApprovals: false },
+    { owned: true, requestSent: true, includeApprovals: true },
+    { owned: true, requestSent: false, includeApprovals: false },
+    { owned: false, requestSent: true, includeApprovals: false },
+    { owned: false, requestSent: true, includeApprovals: true },
+  ])(
+    "restores sidebar observation after a history upgrade timeout only when opted in (%j)",
+    async ({ owned, requestSent, includeApprovals }) => {
+      const observers = new Map<unknown, { mode: unknown; liveOutput: boolean }>();
+      const timeout = new GatewayProtocolRequestTimeoutError({
+        method: "sessions.messages.subscribe",
+        timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+        requestSent,
+      });
+      const { coordinator, request } = createClient(async (method, params) => {
+        if (method === "sessions.messages.unsubscribe") {
+          observers.delete(params.subscriptionId);
+          return {};
+        }
+        if (!params.initialHistory || requestSent) {
+          observers.set(params.subscriptionId, {
+            mode: params.mode,
+            liveOutput: params.includeLiveToolOutput === true,
+          });
+        }
+        if (params.initialHistory) {
+          throw timeout;
+        }
+        return { key: params.key };
+      });
+      const sidebar = await coordinator.acquire("main", {
+        mode: "narration",
+        includeApprovals: true,
+      });
+      const subscriptionId = request.mock.calls[0]?.[1].subscriptionId;
+      let cleanup: Promise<void> | undefined;
+      const releaseOnTimeout = vi.fn((run: () => Promise<void>) => {
+        cleanup = run();
+        return cleanup;
+      });
+      await expect(
+        coordinator.acquire("main", {
+          initialHistory: { limit: 20 },
+          includeApprovals,
+          includeLiveToolOutput: true,
+          ...(owned ? { releaseOnTimeout } : {}),
+        }),
+      ).rejects.toBe(timeout);
+      await cleanup;
+      expect([...observers]).toEqual([
+        [
+          subscriptionId,
+          {
+            mode: owned || !requestSent ? "narration" : undefined,
+            liveOutput: !owned && requestSent,
+          },
+        ],
+      ]);
+      expect(releaseOnTimeout).toHaveBeenCalledTimes(owned && requestSent ? 1 : 0);
+      expectWireCalls(request, "subscribe", [
+        { mode: "narration", includeApprovals: true },
+        {
+          initialHistory: { limit: 20 },
+          includeApprovals: true,
+          includeLiveToolOutput: true,
+        },
+        ...(owned && requestSent ? [{ mode: "narration", includeApprovals: true }] : []),
+      ]);
+      const count = request.mock.calls.length;
+      const peer = await coordinator.acquire("main", { mode: "narration" });
+      await coordinator.release(peer);
+      expect(request).toHaveBeenCalledTimes(count);
+      expect(observers.size).toBe(1);
+      await coordinator.release(sidebar);
+      expect(observers.size).toBe(0);
+      expectWireCalls(request, "unsubscribe", [{}]);
+      expect(
+        request.mock.calls.every(([, params]) => params.subscriptionId === subscriptionId),
+      ).toBe(true);
+    },
+  );
 
   it("retries a timed-out downgrade and drains overlapping releases without orphaning narration", async () => {
     const downgrade = createDeferred<unknown>();

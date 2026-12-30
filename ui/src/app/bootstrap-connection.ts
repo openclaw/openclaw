@@ -1,8 +1,10 @@
 import { gatewayCredentialScope, gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { parseControlUiFocusLocation } from "@openclaw/session-url-contract";
 import type { RouteLocation } from "@openclaw/uirouter";
+import type { ControlUiBootstrapConfig } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { sameRouteLocation } from "../app-route-paths.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
+import { gatewayWebSocketTransportUrl } from "../dev-gateway.ts";
 import { openControlUiDatabase } from "../lib/chat/control-ui-database.runtime.ts";
 import {
   buildAgentMainSessionKey,
@@ -125,6 +127,7 @@ export function prepareApplicationStartup() {
   const documentGatewayScope = gatewayCredentialScope(
     `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${resourceBasePath}`,
   );
+  const embedded = readDocumentBootstrap(resourceBasePath);
   let snapshotReadStarted = false;
   return {
     get bootRecord() {
@@ -144,7 +147,15 @@ export function prepareApplicationStartup() {
     basePath,
     resourceBasePath,
     documentGatewayScope,
-    embedded: readDocumentBootstrap(resourceBasePath),
+    embedded,
+    chatTimeoutsFor(
+      url: string,
+      config: Pick<ControlUiBootstrapConfig, "chatTimeouts"> | null = embedded,
+    ) {
+      return gatewayCredentialScope(gatewayWebSocketTransportUrl(url)) === documentGatewayScope
+        ? config?.chatTimeouts
+        : undefined;
+    },
     documentMode,
     startup,
     settings,

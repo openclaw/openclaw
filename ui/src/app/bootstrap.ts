@@ -134,7 +134,7 @@ export function bootstrapApplication(
       ownsWarmBoot,
       resourceBasePath,
       get chatTimeouts() {
-        return isDocumentGateway() ? config.current.chatTimeouts : undefined;
+        return initial.chatTimeoutsFor(gateway.connection.gatewayUrl, config.current);
       },
       getModelCatalogTarget: (gatewayUrl) => {
         const { hello } = gateway.snapshot;

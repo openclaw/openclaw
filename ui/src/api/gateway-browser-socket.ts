@@ -117,7 +117,9 @@ export class SessionReplyParts {
   confirmed = false;
   readonly #requests = new Set<string>();
   #current?: { id: string; total: number; next: number; text: string };
-  readonly receivingId = () => this.#current?.id;
+  receivingId() {
+    return this.#current?.id;
+  }
 
   track(id: string) {
     this.#requests.add(id);

@@ -815,7 +815,7 @@ export class GatewayBrowserClient {
     }
   }
 
-  #checkSleepGap(now: WatchTime, freshChat = false, at = this.#silentSendAt?.chatSent) {
+  #checkSleepGap(now: WatchTime, freshChat: boolean, at = this.#silentSendAt?.chatSent) {
     const gap = elapsedMs(this.#silenceCheckedAt, now);
     const chat = gap > 3 * INBOUND_SILENCE_CHECK_INTERVAL_MS && at;
     const slept = gap >= SLEEP_LOSES_REQUESTS_MS || (chat && elapsedMs(chat, now) >= CHAT_WAIT_MS);
@@ -1387,10 +1387,6 @@ export class GatewayBrowserClient {
       }
       let start: WatchTime | undefined, progress: WatchTime | undefined, slow: boolean | undefined;
       const startedFast = this.#lastProbeRoundTripMs > 0 && !this.#slow;
-      const hold = () =>
-        this.#slow ||
-        this.#lastInboundActivityAt.lag ||
-        (!sent.historyMs && this.#inboundSilenceProbe);
       arm = (phase, gapMs = 0) => {
         if (
           !expire ||
@@ -1436,7 +1432,16 @@ export class GatewayBrowserClient {
               : left > 0
                 ? left
                 : 5_000 + left;
-            timer = setTimeout(() => (ask && hold() ? arm?.("start") : expire?.(budget)), ms);
+            timer = setTimeout(
+              () =>
+                ask &&
+                (this.#slow ||
+                  this.#lastInboundActivityAt.lag ||
+                  (!sent.historyMs && this.#inboundSilenceProbe))
+                  ? arm?.("start")
+                  : expire?.(budget),
+              ms,
+            );
           }
         }
       };

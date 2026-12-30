@@ -259,11 +259,7 @@ export class GatewayPendingRequests {
       let deadline: number | undefined;
       const mode = options?.initialHistoryResponseWindow;
       const cursorWindow = deferUntilHello === "cursor" && mode !== false;
-      const split =
-        cursorWindow ||
-        mode === "afterHello" ||
-        typeof mode === "object" ||
-        typeof mode === "function";
+      const split = cursorWindow || (mode !== undefined && typeof mode !== "boolean");
       const armTimeout = (timeoutMs?: number, start = this.deadlineNow(), notify = true) => {
         clearTimeout(timeout);
         pending.unbounded = timeoutMs === undefined;

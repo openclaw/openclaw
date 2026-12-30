@@ -128,6 +128,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     }
     const { retainFailedCleanup, releaseOnTimeout, ...subscriptionOptions } = options;
     const waiter: PendingSubscription = subscriptionOptions;
+    const cleanup = waiter.initialHistory && releaseOnTimeout;
     const agentId = waiter.agentId?.trim() || null;
     const scopeAgentId = normalizedAgentScope(agentId);
     const signal = waiter.signal;
@@ -202,15 +203,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         entry.ready = includeApprovals
           ? this.#startApprovalRequest(entry, waiter, true)
           : this.#requestSubscribe(entry, { waiter });
-        if (waiter.initialHistory && releaseOnTimeout) {
-          void entry.ready
-            .catch((error: unknown) =>
-              error instanceof Expiry && error.requestSent
-                ? releaseOnTimeout(() => this.#release(entry))
-                : undefined,
-            )
-            .catch(() => {});
-        }
       }
       const result = await this.#acquireCapability(entry, waiter);
       signal?.throwIfAborted();
@@ -244,9 +236,15 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       sessionMessageSubscriptionOwners.set(subscription, {
         coordinator: this,
         entry,
-        recoverRelease: Boolean(waiter.initialHistory && releaseOnTimeout),
+        recoverRelease: Boolean(cleanup),
       });
       return subscription;
+    } catch (error) {
+      if (cleanup && error instanceof Expiry && error.requestSent) {
+        entry.admission = "uncertain";
+        void cleanup(() => this.#release(entry)).catch(() => {});
+      }
+      throw error;
     } finally {
       entry.pending.delete(waiter);
       if (signal?.aborted && entry.admission === "active" && !this.#retired) {
@@ -294,6 +292,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     if (
       this.#retired ||
       (!waitForWire &&
+        entry.admission === "active" &&
         remaining.length > 0 &&
         (entry.mode === "narration" || remaining.some((handle) => handle.mode !== "narration")) &&
         (!entry.includeLiveToolOutput || remaining.some((handle) => handle.includeLiveToolOutput)))

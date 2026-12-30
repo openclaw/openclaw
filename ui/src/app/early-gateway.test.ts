@@ -1,8 +1,9 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://127.0.0.1:18789/new"} */
 import { gatewayCredentialScope, PROTOCOL_VERSION } from "@openclaw/gateway-client/browser";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import { createControlUiDevGateway } from "../../config/control-ui-dev-gateway.ts";
 import { takeEarlyGatewaySubscription } from "../api/gateway-boot.ts";
 import {
   getLatestWebSocket,
@@ -249,155 +250,199 @@ async function openPublicHistory(beforeHello = false, otherGateway = false) {
   return { app, socket, frames, configure, settled };
 }
 
-it.each([
-  ["shorter", 5_000, 12_000, 12_000],
-  ["already overdue", 15_000, 12_000, 12_000],
-  ["longer", 5_000, 45_000, 45_000],
-  ["before hello", 0, 12_000, 12_000],
-  ["missing", 5_000, undefined, 30_000],
-  ["failed", 5_000, null, 30_000],
-  ["invalid", 5_000, 2_147_483_648, 30_000],
-  ["other gateway", 5_000, 12_000, 30_000],
-] as const)(
-  "times public-shell history from dispatch: %s",
-  async (scenario, delay, historyMs, expected) => {
-    const { app, socket, frames, configure, settled } = await openPublicHistory(
-      !delay,
-      scenario === "other gateway",
-    );
-    if (scenario === "other gateway") {
-      expect(app.context.gateway.connection.gatewayUrl).toBe("wss://other.example.test");
+describe.each(["direct", "configured dev proxy"])("%s history timeouts", (transport) => {
+  beforeEach(() => {
+    if (transport === "configured dev proxy") {
+      const configured = createControlUiDevGateway(
+        "https://gateway.example.test/openclaw",
+      )!.gateway;
+      vi.stubGlobal("OPENCLAW_UI_DEV_GATEWAY", configured);
+      saveSettings({ ...loadSettings(), gatewayUrl: configured.gatewayUrl });
+      persistSessionToken(configured.gatewayUrl, "synthetic-token");
     }
-    if (delay) {
-      await vi.advanceTimersByTimeAsync(delay);
-      expect(settled).not.toHaveBeenCalled();
-      await configure(historyMs);
-    }
-    if (expected > delay) {
-      socket.emitMessage({ type: "event", event: "tick" });
-      await vi.advanceTimersByTimeAsync(expected - delay - 1);
-      socket.emitMessage({ type: "event", event: "tick" });
-      expect(settled).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-    }
-    expect(settled).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ code: "CLIENT_TIMEOUT", requestSent: true, timeoutMs: expected }),
-    );
-    expect(frames("sessions.messages.subscribe")).toHaveLength(1);
-    expect(socket.lastClose).toBeNull();
-  },
-);
+  });
 
-it("rejects a stalled public-shell history reply even if no other traffic arrives", async () => {
-  const { socket, configure, settled, frames } = await openPublicHistory();
-  const [opening] = frames("sessions.messages.subscribe");
-  await vi.advanceTimersByTimeAsync(5_000);
-  await configure(12_000);
-  await vi.advanceTimersByTimeAsync(7_000);
-  expect(settled).toHaveBeenCalledOnce();
-  await vi.advanceTimersByTimeAsync(8_000);
-  socket.emitMessage(gatewaySuccessFrame(opening.id, { key: opening.params.key }));
-  await vi.advanceTimersByTimeAsync(0);
-  expect(settled).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ code: "CLIENT_TIMEOUT", requestSent: true, timeoutMs: 12_000 }),
+  it.each(
+    (
+      [
+        ["shorter", 5_000, 12_000, 12_000],
+        ["already overdue", 15_000, 12_000, 12_000],
+        ["longer", 5_000, 45_000, 45_000],
+        ["before hello", 0, 12_000, 12_000],
+        ["missing", 5_000, undefined, 30_000],
+        ["failed", 5_000, null, 30_000],
+        ["invalid", 5_000, 2_147_483_648, 30_000],
+        ["other gateway", 5_000, 12_000, 30_000],
+      ] as const
+    ).filter(([scenario]) => scenario !== "other gateway" || transport === "direct"),
+  )(
+    "times public-shell history from dispatch: %s",
+    async (scenario, delay, historyMs, expected) => {
+      const { app, socket, frames, configure, settled } = await openPublicHistory(
+        !delay,
+        scenario === "other gateway",
+      );
+      if (scenario === "other gateway") {
+        expect(app.context.gateway.connection.gatewayUrl).toBe("wss://other.example.test");
+      }
+      if (delay) {
+        await vi.advanceTimersByTimeAsync(delay);
+        expect(settled).not.toHaveBeenCalled();
+        await configure(historyMs);
+      }
+      if (expected > delay) {
+        socket.emitMessage({ type: "event", event: "tick" });
+        await vi.advanceTimersByTimeAsync(expected - delay - 1);
+        socket.emitMessage({ type: "event", event: "tick" });
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(settled).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: "CLIENT_TIMEOUT", requestSent: true, timeoutMs: expected }),
+      );
+      expect(frames("sessions.messages.subscribe")).toHaveLength(1);
+      expect(socket.lastClose).toBeNull();
+    },
   );
-});
 
-it.each([
-  ["unchanged", 30_000, 31_000, true],
-  ["longer", 31_000, 32_000, true],
-  ["shorter", 29_500, 31_000, true],
-  ["no further progress", 31_000, 33_000, false],
-  ["already overdue", 12_000, 29_000, false],
-] as const)(
-  "accounts for multipart progress when settings arrive late: %s",
-  async (_scenario, budget, end, completes) => {
-    const { socket, frames, configure, settled } = await openPublicHistory();
+  it("rejects a stalled public-shell history reply even if no other traffic arrives", async () => {
+    const { socket, configure, settled, frames } = await openPublicHistory();
     const [opening] = frames("sessions.messages.subscribe");
-    const reply = JSON.stringify(
-      gatewaySuccessFrame(opening.id, {
-        key: opening.params.key,
-        initialHistory: { ok: true, payload: { messages: ["x".repeat(9_000)] } },
-      }),
-    );
-    const part = (offset: number) =>
-      socket.emitMessage([
-        "session-reply-parts-v1",
-        opening.id,
-        offset,
-        reply.length,
-        reply.slice(offset, offset + 8192),
-      ]);
-    await vi.advanceTimersByTimeAsync(28_000);
-    part(0);
-    await vi.advanceTimersByTimeAsync(1_000);
-    await configure(budget);
-    if (end > 29_000) {
-      await vi.advanceTimersByTimeAsync(end - 29_000 - 1);
-      expect(settled).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-    }
-    if (completes) {
-      part(8192);
-      await vi.advanceTimersByTimeAsync(0);
-    }
-    expect(settled).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining(
-        completes ? { key: "agent:main:warm" } : { code: "CLIENT_TIMEOUT", timeoutMs: budget },
-      ),
-    );
-    expect(socket.lastClose).toBeNull();
-  },
-);
-
-it.each(["completed", "closed", "replaced"])(
-  "ignores late config for %s public-shell history",
-  async (state) => {
-    const { app, socket, frames, configure, settled } = await openPublicHistory();
-    const [opening] = frames("sessions.messages.subscribe");
-    if (state === "completed") {
-      socket.emitMessage(gatewaySuccessFrame(opening.id, { key: opening.params.key }));
-    } else if (state === "closed") {
-      socket.emitClose();
-    } else {
-      app.context.gateway.connect({
-        gatewayUrl: "wss://other.example.test",
-        token: "synthetic-token",
-      });
-    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    await configure(12_000);
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(settled).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(8_000);
+    socket.emitMessage(gatewaySuccessFrame(opening.id, { key: opening.params.key }));
     await vi.advanceTimersByTimeAsync(0);
     expect(settled).toHaveBeenCalledExactlyOnceWith(
-      state === "completed"
-        ? expect.objectContaining({ key: "agent:main:warm" })
-        : expect.any(Error),
+      expect.objectContaining({ code: "CLIENT_TIMEOUT", requestSent: true, timeoutMs: 12_000 }),
     );
-    await configure(500);
-    await vi.advanceTimersByTimeAsync(500);
-    expect(settled).toHaveBeenCalledOnce();
-    expect(frames("sessions.messages.subscribe")).toHaveLength(1);
-    expect(frames("sessions.messages.unsubscribe")).toHaveLength(0);
-  },
-);
-
-it("uses the embedded history budget before the pane takes ownership", async () => {
-  document.documentElement.setAttribute(
-    CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
-    JSON.stringify({ basePath: "", chatTimeouts: { historyMs: 2_000, idleMs: 33_000 } }),
-  );
-  onTestFinished(() =>
-    document.documentElement.removeAttribute(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE),
-  );
-  const warm = prepareWarmSnapshot();
-  await warm.resolve();
-  const socket = await connectWarmGateway();
-  const sent = () => socket.sent.map((frame) => JSON.parse(frame));
-  await vi.advanceTimersByTimeAsync(1_999);
-  expect(sent().map((frame) => frame.method)).toEqual(["connect", "sessions.messages.subscribe"]);
-  await vi.advanceTimersByTimeAsync(1);
-  expect(sent().at(-1)).toMatchObject({
-    method: "sessions.messages.unsubscribe",
-    params: { key: "agent:main:warm", subscriptionId: sent()[1].params.subscriptionId },
   });
+
+  it.each([
+    ["unchanged", 30_000, 31_000, true],
+    ["longer", 31_000, 32_000, true],
+    ["shorter", 29_500, 31_000, true],
+    ["no further progress", 31_000, 33_000, false],
+    ["already overdue", 12_000, 29_000, false],
+  ] as const)(
+    "accounts for multipart progress when settings arrive late: %s",
+    async (_scenario, budget, end, completes) => {
+      const { socket, frames, configure, settled } = await openPublicHistory();
+      const [opening] = frames("sessions.messages.subscribe");
+      const reply = JSON.stringify(
+        gatewaySuccessFrame(opening.id, {
+          key: opening.params.key,
+          initialHistory: { ok: true, payload: { messages: ["x".repeat(9_000)] } },
+        }),
+      );
+      const part = (offset: number) =>
+        socket.emitMessage([
+          "session-reply-parts-v1",
+          opening.id,
+          offset,
+          reply.length,
+          reply.slice(offset, offset + 8192),
+        ]);
+      await vi.advanceTimersByTimeAsync(28_000);
+      part(0);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await configure(budget);
+      if (end > 29_000) {
+        await vi.advanceTimersByTimeAsync(end - 29_000 - 1);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      if (completes) {
+        part(8192);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(settled).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining(
+          completes ? { key: "agent:main:warm" } : { code: "CLIENT_TIMEOUT", timeoutMs: budget },
+        ),
+      );
+      expect(socket.lastClose).toBeNull();
+    },
+  );
+
+  it.each(["completed", "closed", "replaced"])(
+    "ignores late config for %s public-shell history",
+    async (state) => {
+      const { app, socket, frames, configure, settled } = await openPublicHistory();
+      const [opening] = frames("sessions.messages.subscribe");
+      if (state === "completed") {
+        socket.emitMessage(gatewaySuccessFrame(opening.id, { key: opening.params.key }));
+      } else if (state === "closed") {
+        socket.emitClose();
+      } else {
+        app.context.gateway.connect({
+          gatewayUrl: "wss://other.example.test",
+          token: "synthetic-token",
+        });
+        if (transport === "configured dev proxy") {
+          expect(app.context.gateway.snapshot).toMatchObject({ client: null, phase: "offline" });
+        }
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toHaveBeenCalledExactlyOnceWith(
+        state === "completed"
+          ? expect.objectContaining({ key: "agent:main:warm" })
+          : expect.any(Error),
+      );
+      await configure(500);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(settled).toHaveBeenCalledOnce();
+      expect(frames("sessions.messages.subscribe")).toHaveLength(1);
+      expect(frames("sessions.messages.unsubscribe")).toHaveLength(0);
+    },
+  );
+
+  it.each(["document", "other gateway"])(
+    "uses the embedded history budget only for %s before the pane takes ownership",
+    async (target) => {
+      const initial = prepareApplicationStartup();
+      document.documentElement.setAttribute(
+        CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
+        JSON.stringify({
+          basePath: initial.resourceBasePath,
+          chatTimeouts: { historyMs: 2_000, idleMs: 33_000 },
+        }),
+      );
+      onTestFinished(() =>
+        document.documentElement.removeAttribute(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE),
+      );
+      const warm = prepareWarmSnapshot(
+        "/chat/main/warm",
+        "agent:main:warm",
+        target === "other gateway" ? "wss://other.example.test" : initial.settings.gatewayUrl,
+      );
+      await warm.resolve();
+      const socket = await connectWarmGateway();
+      const sent = () => socket.sent.map((frame) => JSON.parse(frame));
+      expect(warm.initial.settings.gatewayUrl).toBe(
+        target === "other gateway" ? "wss://other.example.test" : initial.settings.gatewayUrl,
+      );
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(sent().filter((frame) => frame.method === "sessions.messages.subscribe")).toHaveLength(
+        1,
+      );
+      expect(
+        sent().filter((frame) => frame.method === "sessions.messages.unsubscribe"),
+      ).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sent().filter((frame) => frame.method === "sessions.messages.unsubscribe")).toEqual(
+        target === "other gateway"
+          ? []
+          : [
+              expect.objectContaining({
+                params: { key: "agent:main:warm", subscriptionId: sent()[1].params.subscriptionId },
+              }),
+            ],
+      );
+    },
+  );
 });
 
 it("requests a small first dashboard page with expandable tool output", async () => {
@@ -432,11 +477,18 @@ it("requests a small first dashboard page with expandable tool output", async ()
   );
 });
 
-function prepareWarmSnapshot(pathname = "/chat/main/warm", savedKey = "agent:main:warm") {
+function prepareWarmSnapshot(
+  pathname = "/chat/main/warm",
+  savedKey = "agent:main:warm",
+  gatewayUrl = loadSettings().gatewayUrl,
+) {
   window.history.replaceState({}, "", pathname);
-  const gatewayUrl = loadSettings().gatewayUrl;
   persistSessionToken(gatewayUrl, "test-token");
-  saveSettings({ ...loadSettings(), sessionKey: savedKey, lastActiveSessionKey: savedKey });
+  saveSettings({
+    ...loadSettings(gatewayUrl),
+    sessionKey: savedKey,
+    lastActiveSessionKey: savedKey,
+  });
   const record = makeBootRecord(gatewayCredentialScope(gatewayUrl), {
     recoveryScope: "account-a",
   });
@@ -444,6 +496,7 @@ function prepareWarmSnapshot(pathname = "/chat/main/warm", savedKey = "agent:mai
   const read = Promise.withResolvers<unknown>();
   vi.spyOn(snapshotDatabase, "readStoredChatSnapshotRecord").mockReturnValue(read.promise);
   const initial = prepareApplicationStartup();
+  Object.assign(initial.settings, loadSettings(gatewayUrl));
   early = startEarlyApplicationGateway(initial);
   initial.prewarmChatSnapshot();
   if (!early?.credentials) {
