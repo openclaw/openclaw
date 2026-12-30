@@ -304,6 +304,13 @@ export function createRequestBoundaryCompaction(params: {
     const { agentId, sessionKey } = params.postCompaction ?? {};
     const idleKey =
       agentId && sessionKey ? promptCacheKeepWarmCandidateKey(agentId, sessionKey) : undefined;
+    if (idleKey && params.session.sessionManager.isNearHistoryGuard(historyLimits)) {
+      promptCacheKeepWarmState.nearHistoryGuard.add(idleKey);
+    } else if (idleKey) {
+      promptCacheKeepWarmState.nearHistoryGuard.delete(idleKey);
+    }
+    // Dropped history was never summarized ahead, so it needs a new summary.
+    const guardDroppedHistory = historyGuard.shouldCompact && historyGuard.historyDropped;
     const finishCompaction = async (
       compacted: { result: PromptCacheIdleCompaction["result"]; tokensAfter: number },
       idle: PromptCacheIdleCompaction | undefined,
@@ -422,7 +429,8 @@ export function createRequestBoundaryCompaction(params: {
       ) {
         if (
           running.sent &&
-          coversCompactionTrigger(running.sent.tokensBefore, softTriggerTokens) &&
+          (historyGuard.shouldCompact ||
+            coversCompactionTrigger(running.sent.tokensBefore, softTriggerTokens)) &&
           manager[sessionManagerReadTranscriptEntry](running.sent.throughEntryId) &&
           !isIdleSummaryDisabled(params.postCompaction?.config)
         ) {
@@ -546,11 +554,17 @@ export function createRequestBoundaryCompaction(params: {
             previousRoute.model !== idle.route.model
           : model.provider !== idle.route.provider || model.id !== idle.route.model;
         const disabled = isIdleSummaryDisabled(params.postCompaction?.config);
+        // A summary written ahead keeps recent history by tokens, which can still be too large.
+        const guardNeedsNewSummary =
+          guardDroppedHistory ||
+          (historyGuard.shouldCompact &&
+            !manager.fitsHistoryGuardFrom(idle.result.firstKeptEntryId, historyLimits));
         // The summary is plain text: any auth profile on the same model can apply it.
-        const ineligible = otherModel || disabled || historyGuard.shouldCompact;
+        const ineligible = otherModel || disabled || guardNeedsNewSummary;
         const boundarySafe = params.isToolBoundarySafe?.() === true;
         const covers =
           previousRoute !== undefined ||
+          historyGuard.shouldCompact ||
           coversCompactionTrigger(idle.result.tokensBefore, softTriggerTokens);
         const mayApply =
           !ineligible &&
@@ -575,7 +589,7 @@ export function createRequestBoundaryCompaction(params: {
           assertActive();
           if (!readable && stale) {
             discard();
-            const reason = historyGuard.shouldCompact
+            const reason = guardNeedsNewSummary
               ? "history guard requires compaction"
               : "the history or route changed";
             log.debug(`Discarded the idle summary for ${redactIdentifier(sessionKey)}: ${reason}`);
@@ -860,7 +874,7 @@ export function createRequestBoundaryCompaction(params: {
     if (!overWindow && !boundarySafe) {
       return undefined;
     }
-    const mayUseHeldSummary = boundarySafe && !historyGuard.shouldCompact && !heldSummaryTried;
+    const mayUseHeldSummary = boundarySafe && !guardDroppedHistory && !heldSummaryTried;
     using announced = mayUseHeldSummary ? await settleRunningSummary() : undefined;
     if (mayUseHeldSummary) {
       await applyHeldSummary(true, transportBudget, announced);

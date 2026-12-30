@@ -317,6 +317,8 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     summaries: new Map<string, BackgroundSummary>(),
     /** Chats whose last early summary was unusable, by the time of the next attempt. */
     earlyPausedUntil: new Map<string, number>(),
+    /** Chats whose latest request came near the stored history limit. */
+    nearHistoryGuard: new Set<string>(),
     notedSkips: new Map<string, string>(),
     served: new Map<string, { route: ServedRoute; at: number }>(),
     recoverAtMs: 0,

@@ -3522,8 +3522,9 @@ describe("idle summary held by keep-warm", () => {
     expect(heldFor(reopened)).toBeUndefined();
   });
 
-  it("discards a cold idle summary and compacts once under the history guard", async () => {
+  it("discards a cold idle summary that leaves too much history under the guard", async () => {
     const f = await idleSession();
+    vi.spyOn(f.manager, "fitsHistoryGuardFrom").mockReturnValue(false);
     vi.spyOn(f.manager, "getHistoryGuardPressure").mockReturnValueOnce({
       shouldCompact: true,
       historyDropped: false,

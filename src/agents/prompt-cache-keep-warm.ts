@@ -867,6 +867,7 @@ async function readSummarySource(
   compaction: NonNullable<Series["compaction"]>,
   series: Pick<Series, "nextView" | "windowCovers">,
   signal: AbortSignal,
+  early = false,
 ) {
   const manager = await SessionManager.openModelContextAsync(source, {
     through: source,
@@ -876,7 +877,7 @@ async function readSummarySource(
   const limits = resolveEmbeddedSessionContextLimits({
     contextTokenBudget: compaction.contextWindow,
   });
-  if (manager.getHistoryGuardPressure(limits).shouldCompact) {
+  if (!early && manager.getHistoryGuardPressure(limits).shouldCompact) {
     const error = "history guard requires compaction";
     return { manager, refusal: { ok: false as const, error, cancelled: true } };
   }
@@ -890,7 +891,7 @@ async function readSummarySource(
     const refusal = { ok: false as const, error, cancelled: true, refusedOnSource: true as const };
     return { manager, refusal };
   }
-  return { manager, view };
+  return { manager, view, limits };
 }
 
 async function summarizeIdleSession(params: {
@@ -913,11 +914,12 @@ async function summarizeIdleSession(params: {
   onUsage?: (usage: HistoryUsage) => void;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
-  const read = await readSummarySource(source, compaction, params.series, signal);
+  const early = params.owner === EARLY_SUMMARY_OWNER;
+  const read = await readSummarySource(source, compaction, params.series, signal, early);
   if (read.refusal) {
     return read.refusal;
   }
-  const { manager, view } = read;
+  const { manager, view, limits } = read;
   const pin = await readSessionForkPin(manager, source, model, signal);
   const pathEntries = manager.getBranch();
   const entryByMessage = new Map<AgentMessage, { id: string }>();
@@ -942,6 +944,13 @@ async function summarizeIdleSession(params: {
     return { ok: false, error: "nothing to summarize", cancelled: true };
   }
   const { preparation } = work;
+  if (
+    early &&
+    manager.isNearHistoryGuard(limits) &&
+    !manager.fitsHistoryGuardFrom(preparation.firstKeptEntryId, limits)
+  ) {
+    return { ok: false, error: "recent history is too large to keep", cancelled: true };
+  }
   // Inside its own idle view the summary request reads only the view, which may hold an earlier
   // request without its outcome; quoted, that request would read as pending. The view holds the
   // idle run's turns whole, so the checkpoint quotes only requests from the run's start on. Earlier
@@ -1639,6 +1648,7 @@ async function writeEarlySummary(
   session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>,
   signal: AbortSignal,
   tracked: BackgroundSummary,
+  nearHistoryGuard: boolean,
   compacting?: CompactingRequest,
 ): Promise<boolean> {
   const { key, entry, target } = session;
@@ -1676,7 +1686,11 @@ async function writeEarlySummary(
   if (held) {
     const own =
       held.route.provider === series.route.provider && held.route.model === series.route.model;
-    if (own && observed.heldCurrent && held.result.tokensBefore >= trigger - 2 * lead) {
+    const { tokensBefore } = held.result;
+    const covers =
+      tokensBefore >= trigger - 2 * lead ||
+      (nearHistoryGuard && coversCompactionTrigger(tokensBefore, series.promptTokens));
+    if (own && observed.heldCurrent && covers) {
       return held.notesDue !== undefined;
     }
   }
@@ -1792,6 +1806,7 @@ export async function startEarlySummary(
   if (!session) {
     return undefined;
   }
+  const nearHistoryGuard = !compacting && state.nearHistoryGuard.delete(key);
   if (!compacting?.previous) {
     const promptTokens = resolveFreshSessionTotalTokens(session.entry);
     const contextWindow = session.entry.contextTokens;
@@ -1806,6 +1821,7 @@ export async function startEarlySummary(
     );
     if (
       !compacting &&
+      !nearHistoryGuard &&
       promptTokens <
         resolveCompactionTrigger(contextWindow, reserveTokens) -
           resolveEarlySummaryLead(contextWindow)
@@ -1850,7 +1866,7 @@ export async function startEarlySummary(
           : await readCandidateSession(source, work);
       }
       return latest
-        ? await writeEarlySummary(cfg, source, latest, work, summary, compacting)
+        ? await writeEarlySummary(cfg, source, latest, work, summary, nearHistoryGuard, compacting)
         : false;
     },
     "early-compaction-summary",
