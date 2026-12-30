@@ -540,7 +540,18 @@ export class ChatComposerPersistence {
       ) {
         this.#retireDurableScope(snapshot.durable.scope, snapshot.draftRevision);
       } else {
-        void this.#durablePersistence.persist(snapshot.durable);
+        const saving = this.#durablePersistence.persist(snapshot.durable);
+        const voice = snapshot.attachments.find((a) => a.recordedAudio && !a.unsavedRecording);
+        if (voice) {
+          void saving.then(async (saved) => {
+            if (!saved) {
+              const { protectUnsaved } = await import("./recording-settlement.ts");
+              if (isChatComposerOwnerCurrent(state, snapshot.owner)) {
+                protectUnsaved(state, voice);
+              }
+            }
+          });
+        }
       }
     }
     if (status === "persisted" && this.#pending === snapshot) {

@@ -4,7 +4,6 @@ import { controlUiBootEntryRoute, controlUiBootManifestKey } from "./control-ui-
 
 const chatInteractionEntries = new Set([
   "ui/src/components/markdown-live.ts",
-  "ui/src/pages/chat/chat-send-delivery.runtime.ts",
   "ui/src/pages/chat/chat-live-events.runtime.ts",
   "ui/src/pages/chat/tool-stream.ts",
 ]);

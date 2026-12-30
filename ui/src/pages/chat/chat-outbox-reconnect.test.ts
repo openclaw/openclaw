@@ -137,11 +137,12 @@ function subscribeWithPeer(host: ReturnType<typeof makeChatHost>) {
   return { owner, peer };
 }
 
-async function saveOfflineRecording() {
+async function saveOfflineRecording(recordingRevision?: string) {
   const content = "UklGRiYAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQIAAAAAAA==";
   const attachments: ChatAttachment[] = [
     {
       id: "pending-clip",
+      recordingRevision,
       fileName: "mic.wav",
       mimeType: "audio/wav",
       dataUrl: `data:audio/wav;base64,${content}`,
@@ -165,55 +166,44 @@ async function saveOfflineRecording() {
   return { prior, saved, attachments, content };
 }
 
-it("keeps a saved recording without a destination until the user retries it", async () => {
-  const { saved, attachments, content } = await saveOfflineRecording();
-  reloadChatDocumentStorage(attachments);
-  const host = makeAnchoredHost({ "chat.send": ack("ok") });
-  await subscribeAndResumeIdle(host);
-  expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
-  expect(host.chatQueue[0]).toMatchObject({
-    sendState: "failed",
-    sendAttempts: 0,
-    sendError: expect.stringMatching(/verify.*recording.*Play.*Retry/iu),
-    attachments: [{ recordedAudio: true }],
-  });
-  expect(shouldRenderQueuedSendInThread(host.chatQueue[0]!)).toBe(true);
-  await retryQueuedChatMessage(host, saved.id, { source: "user" });
-  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
-    { attachments: [{ type: "native-audio", content }] },
-  ]);
-  expect(requestCalls(host.request, "chat.send")[0]?.[2]).not.toHaveProperty("resentOnReconnect");
-});
-
-it("retries a stopped legacy recording only with a user click and its original receipt", async () => {
-  const { prior, saved, attachments, content } = await saveOfflineRecording();
-  const retryAbortedAttempt = crypto.randomUUID();
-  expect(
-    updateQueuedMessage(prior, saved.id, (item) => ({
-      ...item,
-      offlineTarget: "guarded",
-      sendState: "held",
-      sendAttempts: 1,
-      retryAbortedAttempt,
-    })),
-  ).toBeTruthy();
-  reloadChatDocumentStorage(attachments);
-  const host = makeAnchoredHost({ "chat.send": ack("started") });
-  await subscribeAndResumeIdle(host);
-  expect(host.chatQueue[0]).toMatchObject({ sendState: "held", retryAbortedAttempt });
-  await retryQueuedChatMessage(host, saved.id, { source: "automatic", canDispatch: () => true });
-  expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
-  await retryQueuedChatMessage(host, saved.id, { source: "user" });
-  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
-    {
-      idempotencyKey: saved.sendRunId,
-      requireIdle: true,
-      retryAbortedAttempt,
-      attachments: [{ type: "native-audio", content }],
-    },
-  ]);
-  expect(requestCalls(host.request, "chat.send")[0]?.[2]).not.toHaveProperty("resentOnReconnect");
-});
+it.each([
+  [false, undefined],
+  [true, undefined],
+  [false, "legacy-destination"],
+] as const)(
+  "keeps legacy recording playable without resend (stopped: %s, destination: %s)",
+  async (stopped, revision) => {
+    const { prior, saved, attachments, content } = await saveOfflineRecording(revision);
+    if (stopped) {
+      expect(
+        updateQueuedMessage(prior, saved.id, (item) => ({
+          ...item,
+          offlineTarget: "guarded",
+          sendState: "held",
+          sendAttempts: 1,
+          retryAbortedAttempt: crypto.randomUUID(),
+        })),
+      ).toBeTruthy();
+    }
+    reloadChatDocumentStorage(attachments);
+    const host = makeAnchoredHost({ "chat.send": ack("started") });
+    await subscribeAndResumeIdle(host);
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    await waitForFast(() =>
+      expect(host.chatQueue[0]).toMatchObject({
+        sendState: "failed",
+        recordingResult: "local",
+        sendAttempts: stopped ? 1 : 0,
+        sendRunId: saved.sendRunId,
+        attachments: [{ recordedAudio: true, dataUrl: "data:audio/wav;base64," + content }],
+      }),
+    );
+    expect(shouldRenderQueuedSendInThread(host.chatQueue[0]!)).toBe(true);
+    await retryQueuedChatMessage(host, saved.id, { source: "automatic", canDispatch: () => true });
+    await retryQueuedChatMessage(host, saved.id, { source: "user" });
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+  },
+);
 
 it("dispatches an anchored reconnect without loading the history fallback", async () => {
   const [item] = await saveOffline("anchor", "Reserved on the train");

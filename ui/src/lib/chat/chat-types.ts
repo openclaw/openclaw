@@ -61,7 +61,21 @@ export type ChatSelectionAnnotation = ChatSelectionSource & {
   destinationSessionKey?: string;
 };
 
+export type RecordingBinding = {
+  sessionKey: string;
+  agentId: string;
+  sessionId: string;
+  expectedLeafEntryId: string | null;
+  profileId: string;
+  originalId: string;
+  cursor: string | null;
+  lifecycleRevision: string | null;
+  destination: string;
+};
+
 export type ChatAttachment = {
+  recordingBinding?: RecordingBinding;
+  unsavedRecording?: () => void;
   id: string;
   dataUrl?: string;
   previewUrl?: string;
@@ -195,6 +209,7 @@ export type ChatQueueDisplayItem = ChatQueueItem & {
 };
 
 export type ChatQueueItem = {
+  recordingResult?: "local" | "refused" | "unsaved";
   id: string;
   storageScope?: string;
   asyncQuestionItemId?: string;

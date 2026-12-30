@@ -5,6 +5,7 @@ import { pcm16Wav, WAV_HEADER_BYTES } from "../../../lib/pcm-wav.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
+import { captureRecording } from "../recording-binding.ts";
 import {
   floatToPcm16,
   measureRealtimeTalkAudioFrame,
@@ -25,6 +26,7 @@ export function createComposerAudioRecorder(
   callbacks: { ready: () => void; cancel: (message?: string) => void; limit: () => void },
   recordingRevision?: string,
 ) {
+  const binding = captureRecording(controls.recordingHost?.(), recordingRevision);
   const inputLevel = new RealtimeTalkLevelSignal();
   const pump = new RealtimeTalkPcmInputPump();
   const input = new RealtimeTalkInputOwner((message) => callbacks.cancel(message));
@@ -118,7 +120,8 @@ export function createComposerAudioRecorder(
     return new Promise<boolean>((resolve) => {
       const admitted = appendChatAttachmentFiles([file], controls, {
         recordedAudio: true,
-        recordingRevision,
+        recordingRevision: binding?.tag ?? recordingRevision,
+        recordingBinding: binding?.binding,
         onSettled: (clip) =>
           resolve(
             Boolean(clip && currentAttachments(controls).some((item) => item.id === clip.id)),

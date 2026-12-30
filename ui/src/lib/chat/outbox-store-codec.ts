@@ -71,7 +71,14 @@ export function isBranchBoundInput(item: ChatQueueItem): boolean {
   );
 }
 
+export function recordedClip(item: Pick<ChatQueueItem, "attachments">) {
+  return item.attachments?.find((clip) => clip.recordedAudio);
+}
+
 export function needsDeliveryCheck(item: ChatQueueItem): boolean {
+  if (recordedClip(item)) {
+    return false;
+  }
   return item.sendState === "held" && Boolean(item.sendAttempts) && isBranchBoundInput(item);
 }
 
@@ -96,6 +103,7 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     stableStringify(left.appContext) === stableStringify(right.appContext) &&
     JSON.stringify(left.mentions ?? []) === JSON.stringify(right.mentions ?? []) &&
     left.sendRunId === right.sendRunId &&
+    left.recordingResult === right.recordingResult &&
     left.retryAbortedAttempt === right.retryAbortedAttempt &&
     left.supersededFailureRunId === right.supersededFailureRunId &&
     left.expectedLeafEntryId === right.expectedLeafEntryId &&
@@ -146,6 +154,31 @@ function normalizeChatAttachment(entry: unknown): ChatAttachment | null {
     restored.recordedAudio = true;
     if (typeof entry.recordingRevision === "string") {
       restored.recordingRevision = entry.recordingRevision;
+      const b = entry.recordingBinding;
+      if (
+        isRecord(b) &&
+        typeof b.sessionKey === "string" &&
+        typeof b.agentId === "string" &&
+        typeof b.sessionId === "string" &&
+        typeof b.profileId === "string" &&
+        typeof b.originalId === "string" &&
+        typeof b.destination === "string" &&
+        (b.cursor === null || typeof b.cursor === "string") &&
+        (b.lifecycleRevision === null || typeof b.lifecycleRevision === "string") &&
+        (b.expectedLeafEntryId === null || typeof b.expectedLeafEntryId === "string")
+      ) {
+        restored.recordingBinding = {
+          sessionKey: b.sessionKey,
+          agentId: b.agentId,
+          sessionId: b.sessionId,
+          profileId: b.profileId,
+          originalId: b.originalId,
+          destination: b.destination,
+          cursor: b.cursor,
+          lifecycleRevision: b.lifecycleRevision,
+          expectedLeafEntryId: b.expectedLeafEntryId,
+        };
+      }
     }
   }
   const selectionAnnotation = readChatSelectionAnnotation(entry.selectionAnnotation);
@@ -423,6 +456,27 @@ export function normalizeStoredQueueItem(
   }
   if (attempted && item.sendState === "waiting-reconnect" && isBranchBoundInput(item)) {
     item.sendState = "held";
+  }
+  const clip = recordedClip(item);
+  if (
+    clip &&
+    (entry.recordingResult || item.sendState === "failed" || item.sendState === "held" || attempted)
+  ) {
+    if (
+      !clip.recordingBinding ||
+      entry.recordingResult === "local" ||
+      entry.recordingResult === "refused"
+    ) {
+      item.recordingResult =
+        clip.recordingBinding && entry.recordingResult === "refused" ? "refused" : "local";
+      item.sendState = "failed";
+    } else {
+      item.sendState = "held";
+    }
+    delete item.sendError;
+    delete item.offlineTarget;
+    delete item.retryAbortedAttempt;
+    delete item.waitingForInjection;
   }
   if (!hasValidQueuedRoutingSessionKey(item, scope)) {
     item.sendState = "held";

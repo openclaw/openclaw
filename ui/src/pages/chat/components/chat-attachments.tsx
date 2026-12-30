@@ -63,6 +63,9 @@ export function AttachmentPreview(
     <Show when={entries().length > 0}>
       <ChatLazyBoundary>
         <AttachmentPreviewStrip entries={entries()} controls={props} />
+        <Show when={entries().some((entry) => entry.attachment.unsavedRecording)}>
+          <span role="status">{t("chat.queue.unsavedRecording")}</span>
+        </Show>
       </ChatLazyBoundary>
     </Show>
   );

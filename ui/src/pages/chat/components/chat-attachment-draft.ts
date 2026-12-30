@@ -11,6 +11,7 @@ export function removeDraftAttachment(
   props: ChatAttachmentControlsProps,
 ): void {
   const next = currentAttachments(props).filter((candidate) => candidate.id !== attachment.id);
+  attachment.unsavedRecording?.();
   releaseChatAttachmentPayload(attachment.id);
   props.onAttachmentsChange?.(next);
 }

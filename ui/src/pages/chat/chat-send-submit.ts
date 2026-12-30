@@ -143,8 +143,9 @@ async function submitChat(
   messageOverride: string | undefined,
   opts: ChatSendSubmitOptions,
   submissionAction: Event | undefined,
-  sendRunId: string,
+  initialRunId: string,
 ) {
+  let sendRunId = initialRunId;
   const submitStartedAtMs = performance.now();
   if (host.isRouteSessionPending?.()) {
     return undefined;
@@ -687,6 +688,45 @@ async function submitChat(
     if (!queuedText.text && !attachments) {
       return false;
     }
+    const voice = attachments?.find((a) => a.recordedAudio);
+    const binding = voice?.recordingBinding;
+    if (
+      voice?.unsavedRecording &&
+      chatOutboxOwner(host)
+        .allItems(host)
+        .some((row) => row.attachments?.some((a) => a.id === voice.id))
+    ) {
+      return false;
+    }
+    let localRecording = false;
+    if (voice?.recordingRevision?.startsWith("rc1.") || binding) {
+      const { recordingKey, matchesRecording } = await import("./recording-binding.ts");
+      const key = binding && recordingKey(binding);
+      if (!submissionOwnerIsCurrent()) {
+        return false;
+      }
+      localRecording =
+        !key ||
+        !binding ||
+        key.tag !== voice?.recordingRevision ||
+        attachments?.length !== 1 ||
+        !matchesRecording(host, binding);
+      if (
+        binding &&
+        chatOutboxOwner(host)
+          .allItems(host)
+          .some((row) =>
+            row.attachments?.some((a) => a.recordingBinding?.originalId === binding.originalId),
+          )
+      ) {
+        return false;
+      }
+      if (key && binding) {
+        sendRunId = key.idempotencyKey;
+        expectedLeafEntryId = binding.expectedLeafEntryId;
+      }
+    }
+    let unsaved = false;
     const admission = captureChatOutboxAdmission(host, host.sessionKey, undefined, inlineFailures);
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
     const offlineTarget =
@@ -711,7 +751,7 @@ async function submitChat(
       sendRunId,
       ...(refreshTarget?.history.sessionId ? { sessionId: refreshTarget.history.sessionId } : {}),
       ...(supersededFailureRunId ? { supersededFailureRunId } : {}),
-      ...(activeRunQueueMode ? { queueMode: activeRunQueueMode } : {}),
+      ...(activeRunQueueMode && !binding ? { queueMode: activeRunQueueMode } : {}),
       ...(intent
         ? { intent, ...(host.currentSessionId ? { sessionId: host.currentSessionId } : {}) }
         : {}),
@@ -733,6 +773,14 @@ async function submitChat(
       ...(sender ? { sender } : {}),
       ...(replyToId ? { replyToId } : {}),
       asyncQuestionItemId: inlineEdit?.source.asyncQuestionItemId ?? opts.asyncQuestionItemId,
+      ...(binding
+        ? {
+            sessionId: binding.sessionId,
+            agentId: binding.agentId,
+            expectedLeafEntryId: binding.expectedLeafEntryId,
+            routingSessionKey: binding.sessionKey,
+          }
+        : {}),
     };
     if (attachments) {
       const payload = await prepareOutboxPayload(host, queued);
@@ -743,10 +791,20 @@ async function submitChat(
         return false;
       }
       if (payload.status === "failed") {
-        setChatError(host, outboxPayloadError(payload.reason));
-        return false;
+        if (
+          !voice ||
+          !fromComposer ||
+          !host.connected ||
+          payload.reason === "missing" ||
+          inlineEdit
+        ) {
+          setChatError(host, outboxPayloadError(payload.reason));
+          return false;
+        }
+        unsaved = true;
+      } else {
+        queued = { ...queued, ...payload.update };
       }
-      queued = { ...queued, ...payload.update };
       if (admissionHoldReason()) {
         retireOutboxPayload(queued);
         return false;
@@ -764,11 +822,20 @@ async function submitChat(
         (Boolean(intent) || (!keepsOfflineOrder && followUpMode !== "interrupt")),
     );
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
+    if (localRecording) {
+      queued.recordingResult = "local";
+      queued.sendState = "failed";
+      queued.waitingForInjection = undefined;
+      queued.offlineTarget = undefined;
+      queued.queueMode = undefined;
+    }
     const recovery = {
-      ...clearComposer(
-        rawParsedCommand ? "annotations" : keepsReference ? "references" : "none",
-        Boolean(replyTarget),
-      ),
+      ...(!voice
+        ? clearComposer(
+            rawParsedCommand ? "annotations" : keepsReference ? "references" : "none",
+            Boolean(replyTarget),
+          )
+        : {}),
       previousGoalDraftMode,
     };
     recordHistory();
@@ -778,14 +845,38 @@ async function submitChat(
     if (!inlineEdit && !chatOutboxItemWaits(host, admission.scope, queued, joinsActiveRun)) {
       scheduleChatScroll(host, true, true, { source: "manual" });
     }
-    const admissionResult = chatOutboxOwner(host).admit(
-      host,
-      admission,
-      queued,
-      inlineEdit ? { id: inlineEdit.id, expected: inlineEdit.source } : undefined,
-    );
+    const admissionResult = unsaved
+      ? "storage-failed"
+      : chatOutboxOwner(host).admit(
+          host,
+          admission,
+          queued,
+          inlineEdit ? { id: inlineEdit.id, expected: inlineEdit.source } : undefined,
+        );
     const admittedDurably = admissionResult === "admitted";
+    if (
+      voice &&
+      !admittedDurably &&
+      admissionResult === "storage-failed" &&
+      host.connected &&
+      fromComposer &&
+      !inlineEdit
+    ) {
+      retireOutboxPayload(queued);
+      queued = { ...queued, attachmentPayload: undefined };
+      unsaved = true;
+      const { protectUnsaved } = await import("./recording-settlement.ts");
+      protectUnsaved(host, voice);
+      if (localRecording) {
+        cancelChatDelivery(host, queued, recovery);
+        return false;
+      }
+    }
     if (admittedDurably) {
+      if (voice) {
+        voice.unsavedRecording?.();
+        Object.assign(recovery, clearComposer("none", Boolean(replyTarget)));
+      }
       guard.releaseAttachments();
       if (fromComposer && !rawParsedCommand && !intent && submissionOwnerIsCurrent()) {
         const retained = host.chatAttachments.filter(
@@ -803,6 +894,7 @@ async function submitChat(
     }
     if (
       !admittedDurably &&
+      !unsaved &&
       (admissionResult === "unverified" ||
         queued.attachments?.length ||
         inlineEdit?.sourceWasDurable ||
@@ -827,6 +919,9 @@ async function submitChat(
     }
     retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
     setChatError(host, null);
+    if (localRecording) {
+      return false;
+    }
     registerControlUiSendTiming(sendRunId, submitStartedAtMs);
     host.autoRetryRunId = fromComposer && !rawParsedCommand && !intent ? sendRunId : undefined;
     opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });

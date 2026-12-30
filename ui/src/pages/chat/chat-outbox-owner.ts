@@ -101,6 +101,9 @@ function samePayloadInput(
       attachment.browserAnnotation,
       attachment.selectionAnnotation,
       attachment.workContext,
+      attachment.recordedAudio,
+      attachment.recordingRevision,
+      attachment.recordingBinding,
     ]);
   const alreadyAdopted =
     update.attachmentPayload !== undefined && matchesReference(update.attachmentPayload);
@@ -111,6 +114,9 @@ function samePayloadInput(
         ...current,
         attachmentPayload: source.attachmentPayload,
         sendState: source.sendState,
+        ...(current.recordingResult
+          ? { recordingResult: source.recordingResult, offlineTarget: source.offlineTarget }
+          : {}),
         sendAttempts: source.sendAttempts,
         orderKey: source.orderKey,
         sessionId: source.sessionId === undefined ? undefined : current.sessionId,
@@ -968,11 +974,45 @@ class ChatOutboxGatewayOwner {
       },
     };
   }
-  private projectLive(host: Host, scope: Scope, id: string, item?: ChatQueueItem): void {
+  retainLocalRecording(host: Host, item: ChatQueueItem) {
+    const located = this.locate(host, item.id);
+    if (!located) {
+      return true;
+    }
+    if (
+      !located.durable ||
+      located.durable.sendRunId !== item.sendRunId ||
+      located.item.recordingResult
+    ) {
+      return false;
+    }
+    this.projectLive(
+      host,
+      located.scope,
+      item.id,
+      {
+        ...located.item,
+        recordingResult: "local",
+        sendState: "failed",
+        sendError: undefined,
+        offlineTarget: undefined,
+        waitingForInjection: undefined,
+      },
+      located.durable,
+    );
+    return true;
+  }
+  private projectLive(
+    host: Host,
+    scope: Scope,
+    id: string,
+    item?: ChatQueueItem,
+    expectedDurableVersion?: ChatQueueItem,
+  ): void {
     const key = storedChatOutboxScopeKey(scope);
     const live = this.live.get(key) ?? new Map<string, LiveProjection>();
     if (item) {
-      live.set(id, { item, owner: host });
+      live.set(id, { item, owner: host, expectedDurableVersion });
       this.live.set(key, live);
     } else {
       live.delete(id);

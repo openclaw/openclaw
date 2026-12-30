@@ -381,6 +381,7 @@ export function createChatState<TState extends ChatPageHost>(
       reads,
       readSignal,
       callbacks: {
+        recordingHost: () => state,
         getAttachments: () => state.chatAttachments,
         getPendingAttachmentReads: () => reads.pendingReads,
         onPendingReadsChange: (delta: 1 | -1) => {

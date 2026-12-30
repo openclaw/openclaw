@@ -7,6 +7,7 @@ import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import {
+  recordedClip,
   hasValidQueuedRoutingSessionKey,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
@@ -336,7 +337,7 @@ async function drainStoredChatOutbox(
       return;
     }
     const eligible = (entry: ChatQueueItem) => {
-      if (skippedItemIds.has(entry.id)) {
+      if (entry.recordingResult || skippedItemIds.has(entry.id)) {
         return false;
       }
       const key = chatOutboxConversationKey(host, outbox, entry);
@@ -373,6 +374,19 @@ async function drainStoredChatOutbox(
     const item = freshItem
       ? (readQueuedMessageById(host, storedItem.id) ?? storedItem)
       : storedItem;
+    const clip = recordedClip(item);
+    if (
+      clip &&
+      item.sendState !== "sending" &&
+      (item.sendAttempts || (!freshItem && !clip.recordingBinding))
+    ) {
+      const { settleRecording } = await import("./recording-settlement.ts");
+      if (!(await settleRecording(host, item))) {
+        return stop();
+      }
+      lane.freshAdmissions.delete(item.id);
+      continue;
+    }
     const routeKey = chatOutboxConversationKey(host, outbox, item);
     if (routeKey === undefined) {
       // Durable decoding already records the hold; preserve its existing visible reason.

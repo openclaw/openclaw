@@ -547,8 +547,6 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
               );
               if (route === "chat") {
                 modules.add("ui/src/pages/chat/chat-live-events.runtime.ts");
-                modules.add("ui/src/pages/chat/chat-send-delivery.runtime.ts");
-                modules.add("ui/src/pages/chat/chat-send-queue-runtime.ts");
                 modules.add("ui/src/pages/chat/chat-model-recovery.runtime.ts");
               }
               if (route === "shared") {

@@ -364,6 +364,13 @@ export async function sendPreparedChatQueueItem(
           },
           "complete",
         );
+      const voice = attachments.find((clip) => clip.recordedAudio);
+      const settle = async () => {
+        const { settleRecording } = await import("./recording-settlement.ts");
+        return (await settleRecording(host, sendingItem))
+          ? ("failed" as const)
+          : ("pending" as const);
+      };
       const finishSending = beginChatSending(host, matchesSelection, scope);
       if (isVisible()) {
         if (!host.chatRunId) {
@@ -469,6 +476,17 @@ export async function sendPreparedChatQueueItem(
         });
         if (!requestConnectionIsCurrent() || (ownsRetry && !ownsRetry())) {
           return "pending";
+        }
+        if (
+          voice &&
+          (isTerminalFailureChatSendAck(ack) ||
+            (voice.recordingBinding && ack.status === "in_flight"))
+        ) {
+          finishSending();
+          return await settle();
+        }
+        if (voice && storageMode === "memory") {
+          (await import("./recording-settlement.ts")).releaseClip(host, voice.id);
         }
         if (isTerminalFailureChatSendAck(ack)) {
           if (sendingItem.offlineTarget === "guarded") {
@@ -666,6 +684,10 @@ export async function sendPreparedChatQueueItem(
         }
         return retirement === "retained" ? "pending" : "sent";
       } catch (err) {
+        if (voice && requestConnectionIsCurrent()) {
+          finishSending();
+          return await settle();
+        }
         if (!requestConnectionIsCurrent()) {
           return "pending";
         }

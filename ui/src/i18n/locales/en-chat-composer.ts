@@ -233,6 +233,11 @@ const catalog = {
       initialTurnPending: "Follow-ups are on hold. Check the first message.",
       notSent: "Not sent",
       retry: "Retry",
+      savedRecording: "Saved on this device",
+      sendingRecording: "Sending",
+      waitingRecording: "Waiting for connection",
+      deleteRecording: "Delete",
+      unsavedRecording: "This recording is only in this tab. Download it before leaving.",
       checkDelivery: "Check delivery",
       deliveryUnknown:
         "We couldn’t confirm this was sent. Check delivery won’t send it again. Discard removes your copy so the next message can go.",

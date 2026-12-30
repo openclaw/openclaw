@@ -151,7 +151,7 @@ cache**, such as `warm for 2:30` or `expired`. `/usage` reports the same.
 
 Local workspaces: drop WAV/MP3 into **Chat** or **New session** without Labs. Direct audio requires a compatible **Audio input** model, account and connection. Remote workspaces, worker inference and required cloud worker profiles block it.
 
-If shared Codex can’t verify your account, choose a verifiable ChatGPT account or run Codex locally. Switching models can redirect Gateway-queued clips to the new model and account without resending. Check both before choosing **Retry** for older browser clips without saved destinations.
+If shared Codex can’t verify your account, choose a verifiable ChatGPT account or run Codex locally. Switching models can redirect Gateway-queued clips to the new model and account without resending. See [interrupted recordings](/web/control-ui/offline-and-reconnect#interrupted-recordings).
 
 Start existing device folder chats without attachments. Later, attach only supported images. Reference recordings by path.
 
