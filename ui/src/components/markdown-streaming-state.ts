@@ -1,4 +1,5 @@
 import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
+import type { MarkdownRenderOptions } from "./markdown-render-options.ts";
 
 export type FenceMarker = { length: number; marker: "`" | "~"; container: boolean };
 const STREAMING_CACHE_LIMIT = 8;
@@ -20,6 +21,7 @@ export type StreamingMarkdownCursor = {
   index: number;
   lastLiteralOffset: number;
   lineMode: "fence" | "plain" | null;
+  listMarker: string | null;
   openFence: FenceMarker | null;
   mathCloser: "$$" | "\\]" | null;
   mathScanEnd: number;
@@ -53,10 +55,22 @@ export function streamingMarkdownStableHtml(streamKey?: string): string {
   return streamKey ? (streamingCache.get(streamKey)?.rendered?.html ?? "") : "";
 }
 
+let prepareDisplay:
+  | ((source: string, options: MarkdownRenderOptions, streamKey: string) => void)
+  | undefined;
+
+export function setStreamingMarkdownDisplayPreparer(prepare: NonNullable<typeof prepareDisplay>) {
+  prepareDisplay = prepare;
+}
+
 export function streamingMarkdownDisplay(
   streamKey: string,
   source: string,
+  options: MarkdownRenderOptions,
 ): readonly StreamingMarkdownSegment[] | undefined {
+  if (!streamingCache.get(streamKey)?.display) {
+    prepareDisplay?.(source, options, streamKey);
+  }
   return streamingCache.get(streamKey)?.display?.(source);
 }
 

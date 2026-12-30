@@ -1,19 +1,20 @@
 import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text/citation-control-markers.js";
 import { truncateText } from "../lib/format.ts";
 import { markdownContentHtml, type MarkdownContent } from "../lib/markdown-content.ts";
+import { hasFileLabelCollision } from "./file-kind.ts";
 import { markdownHighlightingPending, markdownHighlightingReady } from "./markdown-code-blocks.ts";
 import {
   normalizeMarkdownRenderOptions,
   type MarkdownRenderOptions,
 } from "./markdown-render-options.ts";
 import {
+  setStreamingMarkdownDisplayPreparer,
   streamingMarkdownState,
   type StreamingMarkdownSegment,
   type StreamingMarkdownState,
 } from "./markdown-streaming-state.ts";
 import {
   canAppendStreamingMarkdown,
-  hasFileLabelCollision,
   repairStreamingMarkdownTail,
   splitStableStreamingMarkdown,
   streamingTailParseLimit,
@@ -69,6 +70,42 @@ function highlightingState(): string {
   return `${markdownHighlightingReady()}\0${markdownHighlightingPending()}`;
 }
 
+function resolveStreamingDisplay(
+  source: string,
+  renderOptions: ReturnType<typeof normalizeMarkdownRenderOptions>,
+  state: StreamingMarkdownState,
+  streamKey?: string,
+): StreamingDisplay {
+  const key = markdownRenderKey(renderOptions);
+  let display = streamingDisplays.get(state);
+  if (
+    display?.source !== source ||
+    display.key !== key ||
+    (display.highlighting !== undefined && display.highlighting !== highlightingState())
+  ) {
+    const { parts, segments } = renderStreamingDisplay(source, renderOptions, streamKey);
+    const highlightable = [state.built?.html ?? "", ...parts.map(markdownContentHtml)].some(
+      (html) => HIGHLIGHTABLE_CODE_RE.test(html),
+    );
+    display = {
+      key,
+      source,
+      segments,
+      unclaimed: parts,
+      highlighting: highlightable ? highlightingState() : undefined,
+    };
+    streamingDisplays.set(state, display);
+  }
+  state.display = (next) => resolveStreamingDisplay(next, renderOptions, state, streamKey).segments;
+  return display;
+}
+
+setStreamingMarkdownDisplayPreparer((source, options, streamKey) => {
+  const renderOptions = normalizeMarkdownRenderOptions(options);
+  renderOptions.hexPalette = "stream";
+  resolveStreamingDisplay(source, renderOptions, streamingMarkdownState(streamKey)!, streamKey);
+});
+
 export function toStreamingMarkdownDomParts(
   markdownLocal: string,
   options: MarkdownRenderOptions = {},
@@ -83,31 +120,7 @@ export function toStreamingMarkdownDomParts(
   if (!state) {
     return renderStreamingDisplay(markdownLocal, renderOptions).parts;
   }
-  const resolve = (source: string) => {
-    const key = markdownRenderKey(renderOptions);
-    let display = streamingDisplays.get(state);
-    if (
-      display?.source !== source ||
-      display.key !== key ||
-      (display.highlighting !== undefined && display.highlighting !== highlightingState())
-    ) {
-      const { parts, segments } = renderStreamingDisplay(source, renderOptions, streamKey);
-      const highlightable = [state.built?.html ?? "", ...parts.map(markdownContentHtml)].some(
-        (html) => HIGHLIGHTABLE_CODE_RE.test(html),
-      );
-      display = {
-        key,
-        source,
-        segments,
-        unclaimed: parts,
-        highlighting: highlightable ? highlightingState() : undefined,
-      };
-      streamingDisplays.set(state, display);
-    }
-    return display;
-  };
-  state.display = (source) => resolve(source).segments;
-  const display = resolve(markdownLocal);
+  const display = resolveStreamingDisplay(markdownLocal, renderOptions, state, streamKey);
   const parts =
     display.unclaimed ?? renderStreamingDisplay(markdownLocal, renderOptions, streamKey).parts;
   display.unclaimed = undefined;

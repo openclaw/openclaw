@@ -132,17 +132,85 @@ describe("incremental parser work", () => {
     ).join("");
     expect(htmlFragment(html).querySelector("strong")?.textContent).toBe("list");
   });
+});
 
-  it.each([
-    ["heading", "# Summary", "h1"],
-    ["quote", "> Summary", "blockquote"],
-    ["fence", "```\nSummary\n```", "pre"],
-    ["long fence", "````\nSummary\n````", "pre"],
-  ])("resumes formatting at a %s that closes an oversized list", (name, block, selector) => {
-    const list = `- ${"unfinished item ".repeat(50)}\n`.repeat(60);
-    const key = `oversized-list-${name}`;
+describe("blocks that end an oversized list", () => {
+  const item = `- ${"unfinished item ".repeat(50)}\n`;
+  const lists = {
+    paragraph: item.repeat(60),
+    heading: `${item.repeat(60)}- # Item title\n`,
+    fence: `${item.repeat(60)}- \`\`\`\n  code\n  \`\`\`\n`,
+  };
+  const anyItem = [
+    "***",
+    "___",
+    "---",
+    "* * *",
+    "- - -",
+    "_ _ _",
+    " ***",
+    "# Summary",
+    "#",
+    " # Summary",
+    "> Summary",
+    " > Summary",
+    "```\nSummary\n```",
+    "````\nSummary\n````",
+    "~~~\nSummary\n~~~",
+    "+ other",
+    "2. two",
+  ];
+  const closedItem = [
+    "Summary",
+    "Summary\n===",
+    "a | b\n--|--",
+    "$$\nx\n$$",
+    "\\[\nx\n\\]",
+    "[unused]: /docs",
+  ];
+  const cases = Object.entries(lists).flatMap(([tail, list]) =>
+    [...anyItem, ...(tail === "paragraph" ? [] : closedItem)].map(
+      (block) => [tail, block, list] as const,
+    ),
+  );
+
+  it.each(cases)("after a %s item: %j", (tail, block, list) => {
+    const key = `ender-${tail}-${block}`;
+    const added = `${block}\n**Done**\n`;
+    const owner = {};
     toStreamingMarkdownParts(list, options, key);
-    const html = toStreamingMarkdownParts(`${list}${block}\n`, options, key).join("");
-    expect(htmlFragment(html).querySelector(selector)?.textContent).toContain("Summary");
+    for (let end = 1; end <= added.length; end += 1) {
+      const prefix = list + added.slice(0, end);
+      const html = toStreamingMarkdownParts(prefix, options, key).join("");
+      if (end === added.length || added[end - 1] === "\n") {
+        expect(dom(html), added.slice(0, end)).toBe(
+          dom(toStreamingMarkdownParts(prefix, options, `${key}-${end}`).join("")),
+        );
+        expect(
+          markdownVisibleTexts(owner, prefix, { ...findOptions, streamKey: key }).texts,
+        ).toEqual(
+          markdownVisibleTexts({}, prefix, { ...findOptions, streamKey: `${key}-${end}` }).texts,
+        );
+      }
+    }
+    if (!block.startsWith("[")) {
+      const html = toStreamingMarkdownParts(list + added, options, key).join("");
+      expect(
+        [...htmlFragment(html).querySelectorAll("strong")].map((node) => node.textContent),
+      ).toContain("Done");
+    }
   });
+
+  it.each(["***", "* * *", "# Summary"])(
+    "formats after %j when the whole reply arrives at once",
+    (block) => {
+      const list = item.repeat(49);
+      const html = toStreamingMarkdownParts(
+        `${list}${block}\n**Done** ${"tail ".repeat(400)}`,
+        options,
+        `at-once-${block}`,
+      ).join("");
+      expect(htmlFragment(html).querySelector("strong")?.textContent).toBe("Done");
+    },
+  );
 });

@@ -5,6 +5,7 @@ import type { SlashCommandDef } from "../lib/chat/commands.ts";
 import type { ChatMessageRenderPreparation } from "../lib/chat/message-display.ts";
 import { transcriptSkillReferences } from "../lib/chat/skill-references.ts";
 import { truncateText } from "../lib/format.ts";
+import { hasFileLabelCollision } from "./file-kind.ts";
 import { prepareMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { parseMarkdownJson, renderMarkdownJsonTree } from "./markdown-json.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
@@ -17,7 +18,7 @@ import {
   streamingMarkdownDisplay,
   type StreamingMarkdownSegment,
 } from "./markdown-streaming-state.ts";
-import { canAppendStreamingMarkdown, hasFileLabelCollision } from "./markdown-streaming.ts";
+import { canAppendStreamingMarkdown } from "./markdown-streaming.ts";
 import { isMarkdownBlockArtText } from "./markdown-text.ts";
 import {
   appendMarkdownTruncationNotice,
@@ -187,9 +188,14 @@ export function markdownVisibleTexts(
     options.parseLimit ?? (document ? Number.POSITIVE_INFINITY : MARKDOWN_PARSE_LIMIT);
   const assistant = options.assistant === true;
   const shownSegments =
-    options.streamKey === undefined || document
+    options.streamKey === undefined || document || prepared?.humanMentions?.length
       ? undefined
-      : streamingMarkdownDisplay(options.streamKey, markdown);
+      : streamingMarkdownDisplay(options.streamKey, markdown, {
+          assistantTranscriptRoleHeaders: assistant,
+          fileLinks: true,
+          parseLimit,
+          sessionLinks: true,
+        });
   const cached = cacheOwner && visibleTexts.get(cacheOwner);
   if (
     cached &&

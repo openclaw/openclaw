@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { i18n } from "../i18n/index.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
+import { hasFileLabelCollision } from "./file-kind.ts";
 import * as markdownDetails from "./markdown-details.ts";
 import { splitStableStreamingMarkdown } from "./markdown-streaming.ts";
 import * as markdownText from "./markdown-text.ts";
@@ -509,6 +510,24 @@ describe("toStreamingMarkdownParts", () => {
       await i18n.setLocale("en");
     }
   });
+});
+
+it("checks appended file paths for shared basenames without comparing every pair", () => {
+  const paths = (prefix: string) =>
+    Array.from({ length: 2_000 }, (_, index) => `src/${prefix}/file-${index}.ts`);
+  const previous = new Set(paths("old"));
+  const search = vi.spyOn(String.prototype, "search");
+  const split = vi.spyOn(String.prototype, "split");
+  onTestFinished(() => {
+    search.mockRestore();
+    split.mockRestore();
+  });
+  const appended = paths("old").map((path) => path.replace("file-", "new-"));
+  expect(hasFileLabelCollision(previous, appended)).toBe(false);
+  expect(search.mock.calls.length + split.mock.calls.length).toBeLessThanOrEqual(4_000);
+  expect(hasFileLabelCollision(previous, ["src/new/file-7.ts"])).toBe(true);
+  expect(hasFileLabelCollision(previous, ["src/old/file-7.ts"])).toBe(false);
+  expect(hasFileLabelCollision(new Set(["a/x.ts", "b/x.ts"]), ["a/x.ts"])).toBe(true);
 });
 
 describe("community LaTeX streaming regressions", () => {

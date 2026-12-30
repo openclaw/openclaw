@@ -27,6 +27,8 @@ import {
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 const FENCE_CONTAINER_PREFIX_RE = /^[ \t]{0,3}(?:(?:>\s?)|(?:(?:[-+*]|\d{1,9}[.)])[ \t]+))/;
 const LIST_ITEM_OPEN_RE = /^[ \t]{0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/u;
+const THEMATIC_BREAK_RE = /^ ?([-*_])(?:[ \t]*\1){2,}[ \t]*$/u;
+const ROOT_LIST_MARKER_RE = /^ ?(?:([-+*])|(\d{1,9})([.)]))(?=[ \t]+\S)/u;
 const LINK_REFERENCE_START_RE = /^[ \t]*\[/u;
 // CommonMark labels allow at most 999 code points; UTF-16 can use two units each.
 const MAX_LINK_REFERENCE_LABEL_LENGTH = 2_000;
@@ -246,11 +248,39 @@ function createStreamingRawHtmlScanner(
   };
 }
 
-const ROOT_HEADING_OR_QUOTE_RE = /^(?:#{1,6}[ \t]|>)/u;
-const PARTIAL_INTERRUPTING_MARKER_RE = /^(?:#{1,6}|`{1,2}|`{3,}[^`]*|~{1,2})$/u;
+const ROOT_HEADING_OR_QUOTE_RE = /^ ?(?:#{1,6}(?:[ \t]|$)|>)/u;
+const PARTIAL_INTERRUPTING_MARKER_RE = /^ ?(?:#{1,6}|`{1,2}|`{3,}[^`]*|~{1,2})$/u;
 
 function interruptsRootParagraph(line: string): boolean {
-  return ROOT_HEADING_OR_QUOTE_RE.test(line) || (/^[`~]/u.test(line) && !!getFenceMarker(line));
+  return ROOT_HEADING_OR_QUOTE_RE.test(line) || (/^ ?[`~]/u.test(line) && !!getFenceMarker(line));
+}
+
+function followsClosedBlock(
+  markdown: string,
+  lineStart: number,
+  lastLiteralOffset: number,
+): boolean {
+  if (lineStart === 0) {
+    return false;
+  }
+  if (lastLiteralOffset === lineStart) {
+    return true;
+  }
+  const previousStart = markdown.lastIndexOf("\n", lineStart - 2) + 1;
+  const previous = stripMarkdownContainerPrefixes(markdown.slice(previousStart, lineStart - 1));
+  return /^ {0,3}#{1,6}(?:[ \t]|$)/u.test(previous.content);
+}
+
+function rootListMarker(line: string): string | null {
+  const match = ROOT_LIST_MARKER_RE.exec(line);
+  return match ? (match[1] ?? match[3]!) : null;
+}
+
+function openingListMarker(markdown: string, lineStart: number, line: string): string | null {
+  const order = ROOT_LIST_MARKER_RE.exec(line)?.[2];
+  return order && order !== "1" && !followsBlankLine(markdown, lineStart)
+    ? null
+    : rootListMarker(line);
 }
 
 function scanStableStreamingMarkdown(
@@ -262,6 +292,7 @@ function scanStableStreamingMarkdown(
     index: 0,
     lastLiteralOffset: 0,
     lineMode: null,
+    listMarker: null,
     openFence: null,
     mathCloser: null,
     mathScanEnd: 0,
@@ -270,6 +301,7 @@ function scanStableStreamingMarkdown(
 ): { cursor: StreamingMarkdownCursor; rawTail: boolean; result: StreamingMarkdownSplit } {
   let { boundary, containerOffset, hasLinkReferenceDefinition, index, lastLiteralOffset } = cursor;
   let lineMode = cursor.lineMode;
+  let listMarker = cursor.listMarker;
   let openFence = cursor.openFence;
   let mathCloser = cursor.mathCloser;
   let mathScanEnd = cursor.mathScanEnd;
@@ -310,6 +342,7 @@ function scanStableStreamingMarkdown(
         index,
         lastLiteralOffset,
         lineMode,
+        listMarker,
         openFence,
         mathCloser,
         mathScanEnd,
@@ -351,16 +384,25 @@ function scanStableStreamingMarkdown(
       const strippedLine = stripMarkdownContainerPrefixes(line);
       const rawHtmlRange = findRawHtmlRange(line, index);
       rawHtmlLine = rawHtmlRange !== undefined;
-      const startsListItem = LIST_ITEM_OPEN_RE.test(line);
+      const thematicBreak = nextLineBreak !== -1 && THEMATIC_BREAK_RE.test(line);
+      const startsListItem = !thematicBreak && LIST_ITEM_OPEN_RE.test(line);
+      const oversized =
+        containerOffset !== null && markdownLocal.length - containerOffset > MARKDOWN_PARSE_LIMIT;
+      const marker =
+        oversized && startsListItem && nextLineBreak !== -1 ? rootListMarker(line) : null;
       if (
         containerOffset !== null &&
         !rawHtmlLine &&
-        !startsListItem &&
         detailsStack.length === 0 &&
-        /^[^\s<]/u.test(line) &&
-        (nextLineBreak !== -1 || !/^[-+*\d]/u.test(line)) &&
-        (followsBlankLine(markdownLocal, index) ||
-          (index - containerOffset > MARKDOWN_PARSE_LIMIT && interruptsRootParagraph(line)))
+        ((!startsListItem &&
+          /^ ?[^\s<]/u.test(line) &&
+          (nextLineBreak !== -1 || !/^ ?[-+*_\d]/u.test(line)) &&
+          ((line[0] !== " " && followsBlankLine(markdownLocal, index)) ||
+            (oversized &&
+              (thematicBreak ||
+                interruptsRootParagraph(line) ||
+                followsClosedBlock(markdownLocal, index, lastLiteralOffset))))) ||
+          (marker !== null && listMarker !== null && marker !== listMarker))
       ) {
         containerOffset = null;
         boundary = Math.max(boundary, index);
@@ -371,6 +413,7 @@ function scanStableStreamingMarkdown(
         (!rawHtmlRange || rawHtmlRange[0] === index)
       ) {
         containerOffset = boundary;
+        listMarker = openingListMarker(markdownLocal, index, line);
       }
       if (rawHtmlLine) {
         pendingLinkReference = null;
@@ -442,6 +485,7 @@ function scanStableStreamingMarkdown(
         index,
         lastLiteralOffset,
         lineMode,
+        listMarker,
         openFence,
         mathCloser,
         mathScanEnd,
@@ -518,18 +562,6 @@ export function canAppendStreamingMarkdown(previous: string, next: string): bool
   );
 }
 
-/** Shortened file labels depend on every path, so a shared basename needs a joint render. */
-export function hasFileLabelCollision(
-  previous: ReadonlySet<string>,
-  appended: Iterable<string>,
-): boolean {
-  const basename = (path: string) => path.slice(path.search(/[^\\/]*$/u));
-  const paths = [...previous];
-  return [...appended].some((path) =>
-    paths.some((existing) => existing !== path && basename(existing) === basename(path)),
-  );
-}
-
 function canResumeStreamingLine(line: string, fence: FenceMarker | null): boolean {
   const content = stripMarkdownContainerPrefixes(line).content;
   // An indented closer can arrive after its indentation.
@@ -538,7 +570,7 @@ function canResumeStreamingLine(line: string, fence: FenceMarker | null): boolea
   if (!first || (!fence && (content === "$" || content === "\\" || LIST_ITEM_OPEN_RE.test(line)))) {
     return false;
   }
-  return fence ? first !== fence.marker : !/[\s`~<[\]*+\-\d>]/u.test(first);
+  return fence ? first !== fence.marker : !/[\s`~<[\]*+_\-\d>]/u.test(first);
 }
 
 export function streamingTailParseLimit(parseLimit: number, unstableTailLength: number): number {

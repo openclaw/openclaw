@@ -88,3 +88,22 @@ export function shortestFileLabels(paths: readonly string[]): Map<string, string
     return suffix.join(path.includes("\\") ? "\\" : "/");
   });
 }
+
+export function hasFileLabelCollision(
+  previous: Iterable<string>,
+  appended: Iterable<string>,
+): boolean {
+  const basename = (path: string) => path.split(PATH_SEPARATOR_RE).at(-1)!;
+  const byBasename = new Map<string, string | null>();
+  for (const path of previous) {
+    const name = basename(path);
+    byBasename.set(name, byBasename.has(name) && byBasename.get(name) !== path ? null : path);
+  }
+  for (const path of appended) {
+    const existing = byBasename.get(basename(path));
+    if (existing !== undefined && existing !== path) {
+      return true;
+    }
+  }
+  return false;
+}

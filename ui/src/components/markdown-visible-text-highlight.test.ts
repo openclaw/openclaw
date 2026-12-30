@@ -83,6 +83,12 @@ const cases = Object.entries(prefixes).flatMap(([prefixName, prefix]) =>
   ),
 );
 
+const unmounted = {
+  "first delta over the live budget": `- Use **blue** now ${"item ".repeat(10_000)}`,
+  "first delta under the live budget": "- Use **blue** now",
+  "first delta with code": `\`\`\`ts\n${code}\n\`\`\`\n\nUse **blue** now`,
+};
+
 function disagreements(phase: string): string[] {
   const failed: string[] = [];
   const check = (label: string, shown: string, found: string) => {
@@ -111,6 +117,12 @@ function disagreements(phase: string): string[] {
         }
       }
     }
+    const unmountedKey = `${phase}-unmounted-${name}`;
+    const unmountedOwner = {};
+    for (const delta of deltas) {
+      const found = findText(unmountedOwner, delta, unmountedKey);
+      check(`${name}, Find before mount`, bubbleText(delta, unmountedKey), found);
+    }
     const key = `${phase}-mid-${name}`;
     for (const delta of deltas) {
       toStreamingMarkdownParts(delta, options, key);
@@ -120,6 +132,14 @@ function disagreements(phase: string): string[] {
       bubbleText(complete, key),
       findText({}, complete, key),
     );
+  }
+  for (const [name, source] of [
+    ...Object.entries(unmounted),
+    ...cases.map(({ name, complete }) => [name, complete] as const),
+  ]) {
+    const key = `${phase}-never-mounted-${name}`;
+    const found = findText({}, source, key);
+    check(`${name}, Find before the first bubble`, bubbleText(source, key), found);
   }
   return failed;
 }
