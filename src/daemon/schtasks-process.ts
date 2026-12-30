@@ -718,9 +718,12 @@ function probeWindowsTasklistProcessState(pid: number): "alive" | "missing" | "u
 async function waitForProcessExit(pid: number, timeoutMs: number, signal?: AbortSignal) {
   const probe = process.platform === "win32" ? probeWindowsTasklistProcessState : probeProcessState;
   const deadline = monotonicDeadlineAfter(timeoutMs);
-  while (remainingMonotonicMs(deadline) > 0 && !signal?.aborted) {
+  while (remainingMonotonicMs(deadline) > 0) {
     if (probe(pid) === "missing") {
       return true;
+    }
+    if (signal?.aborted) {
+      break;
     }
     await sleep(100);
   }
