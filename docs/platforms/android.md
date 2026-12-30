@@ -239,6 +239,8 @@ Choose **Deny** or **Allow once** in chat. Tap the command for details and **Alw
 
 Chat shows pending Gateway questions as native cards for operator connections with `operator.questions` (or `operator.admin`). Cards support single- and multi-select options, free-text **Other** answers, and an expiry countdown. Secret answers are masked and sent without trimming.
 
+Tap **×** on a finished question card to hide it from the current chat view. This does not change your answer or delete chat history. Pending questions stay visible.
+
 ## Wear OS companion
 
 The Wear OS companion uses the paired phone's Gateway connection; the watch never stores Gateway credentials. It can select agents and sessions, read transcripts, send text or dictated replies, stop a run, start realtime Talk, and connect or disconnect the phone's Gateway. It also offers reply notifications and optional spoken replies. Update both apps for the full feature set.
