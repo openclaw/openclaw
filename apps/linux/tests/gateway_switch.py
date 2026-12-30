@@ -408,8 +408,8 @@ class GatewaySwitchFixture(GatewayFixture):
             f"Terminal=false\nMimeType={mime}\nNoDisplay=true\n"
         )
 
-        # xdg-utils exits 3 on LXQt without qtxdg-mat. It cannot confirm
-        # an unassigned scheme, but a saved choice can identify a move.
+        # Without qtxdg-mat on LXQt, xdg-utils exits 3. Indexing the launcher
+        # still makes links work for GIO without writing a default.
         unavailable = installed / "xdg-mime"
         attempted = installed / "default-write"
         unavailable.write_text(
@@ -420,11 +420,15 @@ class GatewaySwitchFixture(GatewayFixture):
         generated.unlink()
         cache.unlink(missing_ok=True)
         preferences.unlink(missing_ok=True)
+        os.environ["XDG_DATA_DIRS"] = system_data
         app = restart()
         wait("Studio Gateway", "heading")
         wait("Selected: Studio Gateway")
-        if generated.exists() or preferences.exists() or attempted.exists():
+        expect_current_handler(indexed=bool(shutil.which("update-desktop-database")))
+        if preferences.exists() or attempted.exists():
             raise RuntimeError("A failed query was treated as an unassigned scheme")
+        os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
+        cache.unlink(missing_ok=True)
         generated.write_text(old_entry)
         preferences.write_bytes(single_default)
         app = restart()
@@ -455,7 +459,7 @@ class GatewaySwitchFixture(GatewayFixture):
         preferences.write_bytes(single_default)
         write_launcher(binary.name)
         unavailable.unlink()
-        record("restart repairs only the selected launcher when the desktop query fails")
+        record("restart registers links without setting a default when the desktop query fails")
 
         # GIO can skip a stale Exec and use a working launcher with the same
         # desktop ID. Check actual delivery since the ID can stay unchanged.

@@ -146,6 +146,9 @@ fn can_repair_target(
     use crate::updater::calendar_release_key;
     use std::os::unix::fs::MetadataExt;
 
+    // The same desktop ID is used by both distributions. A portable image
+    // on an unmounted drive remains a separate installation from the DEB.
+    let recorded = entry.value("Desktop Entry", IMAGE_VERSION).ok();
     let competing_copy = |path: &Path| {
         // A symlink can switch releases independently, even when it
         // currently points to this binary or its target is offline.
@@ -157,17 +160,25 @@ fn can_repair_target(
             return None;
         }
         match std::fs::symlink_metadata(path) {
-            Ok(old) => Some(
-                !std::fs::metadata(target)
-                    .is_ok_and(|new| (old.dev(), old.ino()) == (new.dev(), new.ino())),
-            ),
+            Ok(old) => {
+                if std::fs::metadata(target)
+                    .is_ok_and(|new| (old.dev(), old.ino()) == (new.dev(), new.ino()))
+                {
+                    return Some(false);
+                }
+                if image_version.is_none() || !is_release_image(path) {
+                    return None;
+                }
+                // GIO skips an image without execute permission. Only a
+                // versioned image can establish a move in that case.
+                let live = glib::find_program_in_path(path).is_some();
+                (live || recorded.is_some() || release_filename(path, product).is_some())
+                    .then_some(live)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
             Err(_) => None,
         }
     };
-    // The same desktop ID is used by both distributions. A portable image
-    // on an unmounted drive remains a separate installation from the DEB.
-    let recorded = entry.value("Desktop Entry", IMAGE_VERSION).ok();
     let mut saved_path = None;
     // Only portable registrations store a version. Once we have a command
     // record, an offline native binary and a renamed image are distinct.
@@ -196,7 +207,7 @@ fn can_repair_target(
                         && (!live || calendar_release_key(running).is_some())
                 }
             };
-            if !known || (live && !is_release_image(previous)) {
+            if !known {
                 return false;
             }
             let Some(path) = desktop_path(&original) else {
@@ -218,9 +229,6 @@ fn can_repair_target(
     };
     // Tauri also registered images renamed to the product name alone.
     if !image && !same_name && previous.file_name() != Some(OsStr::new(product)) {
-        return false;
-    }
-    if other_copy && !is_release_image(previous) {
         return false;
     }
     // In-place updates can leave an old version in the filename. Compare
@@ -499,14 +507,13 @@ fn saved_registration(
             }
         }
     }
-    // A failed query cannot authorize a default. GIO or a saved selection
-    // can still identify our launcher when a desktop helper is unavailable.
-    if !selected && gio != generated {
+    if !selected && (offline_choice || !others.is_empty()) {
         query?;
+        return Ok(Registration::Keep);
     }
-    Ok(if !selected && (offline_choice || !others.is_empty()) {
-        Registration::Keep
-    } else if !assign || (gio == generated && !replace_bare) {
+    // On a clean profile GIO can discover an indexed launcher even if XDG
+    // cannot query this desktop. A failed query never authorizes assignment.
+    Ok(if !assign || (gio == generated && !replace_bare) {
         Registration::Repair
     } else if installed && !replace_bare {
         Registration::IfUnindexed
@@ -838,6 +845,12 @@ mod tests {
     use super::*;
 
     #[cfg(target_os = "linux")]
+    fn make_executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn live_images_only_move_forward_even_after_an_in_place_update_or_rename() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -854,6 +867,9 @@ mod tests {
         std::fs::write(&image, b"\x7fELF\x02\x01\x01\0\0\0\0").unwrap();
         let other_program = upgrade(&image, "2026.12.24");
         std::fs::write(&image, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
+        let disabled = upgrade(&image, "2026.12.23");
+        let downgrade = upgrade(&image, "2026.12.22");
+        make_executable(&image);
         let versions = ["2026.12.22", "2026.12.23", "2026.12.23-1", "2026.12.24"];
         let native = repair(&image, None);
         let named = versions.map(|v| upgrade(&image, v));
@@ -879,6 +895,7 @@ mod tests {
         assert!(upgrade(&legacy, "2026.12.24"));
         assert!(!repair(&legacy, None));
         std::fs::remove_dir(dir).unwrap();
+        assert!(disabled && !downgrade);
         assert!(!other_program && !unknown && !native && !native_offline);
         assert_eq!(detached, [false, false, true, true]);
         assert_eq!(missing, [false, true, true, true]);
@@ -927,6 +944,7 @@ mod tests {
         std::fs::write(&prior, b"#!/bin/sh\n").unwrap();
         let script = repair(&prior, current);
         std::fs::write(&prior, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
+        make_executable(&prior);
         let image = repair(&prior, current);
         let saved = dir.join("OpenClaw.AppImage");
         entry.set_string(
@@ -935,6 +953,7 @@ mod tests {
             &desktop_exec(&saved).unwrap(),
         );
         std::fs::write(&saved, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
+        make_executable(&saved);
         let competing = repair(&prior, current);
         std::fs::remove_file(&saved).unwrap();
         let moved = repair(&prior, current);
@@ -1013,6 +1032,7 @@ mod tests {
         entry.set_boolean("Desktop Entry", "Terminal", false);
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(&image, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
+        make_executable(&image);
         let competing = repair(&image, &target, "2026.12.23");
         std::fs::remove_file(&image).unwrap();
         std::fs::remove_dir(dir).unwrap();
