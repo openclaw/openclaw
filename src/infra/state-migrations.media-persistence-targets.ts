@@ -40,6 +40,7 @@ type CandidateTarget = Omit<AgentDatabaseMigrationTarget, "realPath">;
 export type PreparedAgentDatabaseMigrationDiscovery = {
   preparedTranscriptArchives?: Set<string>;
   versionMigrations?: readonly { path: string; foundVersion: number }[];
+  excludeLeftoverFolders?: boolean;
   stateDir: string;
   configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
   registeredAgentDatabases: readonly { agentId: string; path: string }[];
@@ -54,10 +55,12 @@ export function prepareAgentDatabaseMigrationDiscovery(params: {
   excludeLeftoverFolders?: boolean;
 }): PreparedAgentDatabaseMigrationDiscovery {
   const stateDir = resolveStateDir(params.env);
+  const previous =
+    params.preparedDiscovery?.stateDir === stateDir ? params.preparedDiscovery : undefined;
+  const excludeLeftoverFolders = params.excludeLeftoverFolders ?? previous?.excludeLeftoverFolders;
   const preparedJournal =
-    params.preparedDiscovery?.stateDir === stateDir &&
-    params.preparedDiscovery.discovery.deletionJournal.status === "unavailable"
-      ? params.preparedDiscovery.discovery.deletionJournal
+    previous?.discovery.deletionJournal.status === "unavailable"
+      ? previous.discovery.deletionJournal
       : undefined;
   const snapshot =
     params.registeredAgentDatabases && preparedJournal
@@ -75,15 +78,17 @@ export function prepareAgentDatabaseMigrationDiscovery(params: {
     stateDir,
     configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets,
     registeredAgentDatabases,
+    excludeLeftoverFolders,
     discovery: discoverAgentDatabaseMigrationTargets({
       ...params,
+      excludeLeftoverFolders,
       registeredAgentDatabases,
       deletionJournal,
     }),
-    ...(params.preparedDiscovery?.stateDir === stateDir
+    ...(previous
       ? {
-          preparedTranscriptArchives: params.preparedDiscovery.preparedTranscriptArchives,
-          versionMigrations: params.preparedDiscovery.versionMigrations,
+          preparedTranscriptArchives: previous.preparedTranscriptArchives,
+          versionMigrations: previous.versionMigrations,
         }
       : {}),
   };

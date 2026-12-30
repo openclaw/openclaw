@@ -359,7 +359,6 @@ export async function planAgentDatabaseMigration(params: {
   env: NodeJS.ProcessEnv;
   configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
   preparedDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
-  excludeLeftoverFolders?: boolean;
   integrityCheck?: "quick" | "full";
   isSessionEntryStatePrepared?: (target: AgentDatabaseMigrationTarget) => boolean;
 }): Promise<AgentDatabaseMigrationPlan> {
@@ -370,7 +369,6 @@ export async function planAgentDatabaseMigration(params: {
     env: params.env,
     configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets,
     preparedDiscovery: params.preparedDiscovery,
-    excludeLeftoverFolders: params.excludeLeftoverFolders,
   });
   const { discovery } = prepared;
   const discoveryConditions: AgentDatabaseMigrationPlan["discovery"] = {
@@ -427,7 +425,7 @@ export async function planUnchangedAgentDatabases(
     "doctor.agent-database-plan",
     async () => {
       try {
-        plan = await planAgentDatabaseMigration({ ...params, excludeLeftoverFolders: true });
+        plan = await planAgentDatabaseMigration(params);
       } catch {
         resolveSqliteInspectionSignal()?.throwIfAborted();
         return new Set<string>();
