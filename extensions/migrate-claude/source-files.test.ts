@@ -213,3 +213,19 @@ posixIt("leaves a Claude skill alone when it links to the workspace copy", async
   expect(result.items[0]?.status).toBe("error");
   expect(await fs.readlink(path.join(hosted, "SKILL.md"))).toBe("docs.md");
 });
+
+posixIt("keeps skill copies inside the workspace skills folder", async () => {
+  const skills = at("project", ".claude/skills");
+  await writeFile(at("shared/review/SKILL.md"), "# Skill\n");
+  await fs.mkdir(skills, { recursive: true });
+  await fs.symlink(at("shared/review"), path.join(skills, "%.."));
+  await writeFile(path.join(skills, "%./SKILL.md"), "# Skill\n");
+  await fs.symlink(at("shared/review"), path.join(skills, "nested"));
+  await fs.mkdir(at("target"), { recursive: true });
+  await fs.symlink(at("shared/review"), at("target", "skills"));
+
+  const result = await provider.apply({ ...ctx, overwrite: true });
+
+  expect(result.items.map((item) => [item.id, item.status])).toEqual([["skill:nested", "error"]]);
+  expect(await fs.readdir(at("shared/review"))).toEqual(["SKILL.md"]);
+});

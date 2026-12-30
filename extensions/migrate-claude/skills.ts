@@ -49,7 +49,7 @@ async function collectSkillDirs(
       continue;
     }
     const name = sanitizeName(entry.name);
-    if (!name) {
+    if (!name || name === "." || name === "..") {
       continue;
     }
     planned.push({
@@ -134,6 +134,16 @@ export async function buildSkillItems(params: {
   return items;
 }
 
+async function resolveExistingPath(filePath: string): Promise<string> {
+  if (await exists(filePath)) {
+    return await fs.realpath(filePath);
+  }
+  const parent = path.dirname(filePath);
+  return parent === filePath
+    ? filePath
+    : path.join(await resolveExistingPath(parent), path.basename(filePath));
+}
+
 async function stageLinkedSkill(
   root: string,
   dir: string,
@@ -182,7 +192,7 @@ export async function copySkillItem(
       return await copyMigrationFileItem(item, reportDir, opts);
     }
     const root = await fs.realpath(item.source);
-    const target = (await exists(item.target)) ? await fs.realpath(item.target) : item.target;
+    const target = await resolveExistingPath(item.target);
     if (isPathInside(root, target) || isPathInside(target, root)) {
       throw new Error("This skill links to the workspace copy, so there is nothing to import.");
     }
@@ -200,8 +210,12 @@ export async function copySkillItem(
   try {
     await staging?.cleanup();
   } catch (err) {
-    const message = `Could not remove temporary folder ${staging?.dir}: ${String(err)}`;
-    result = { ...result, message };
+    const cleanup = `Could not remove temporary folder ${staging?.dir}: ${String(err)}`;
+    result = {
+      ...result,
+      status: result.status === "migrated" ? "warning" : result.status,
+      reason: [result.reason, cleanup].filter(Boolean).join(". "),
+    };
   }
   return result;
 }
