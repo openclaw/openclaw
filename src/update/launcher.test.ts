@@ -979,8 +979,10 @@ it.each([
     );
   }
   expect(output.includes("ROOT " + path.join(selected, "dist", "entry.js"))).toBe(starts);
-  const update = start(launcher, ["update", "--yes"], refuse);
-  await expect(update.exited).resolves.toEqual(expect.arrayContaining([1]));
-  expect(update.stdout()).not.toContain("CHECKED");
-  expect(update.stderr()).toContain("Windows could not open the link needed for this update.");
+  for (const command of ["update", "--update"]) {
+    const update = start(launcher, [command, "--yes"], refuse);
+    await expect(update.exited).resolves.toEqual(expect.arrayContaining([1]));
+    expect(update.stdout()).not.toContain("CHECKED");
+    expect(update.stderr()).toContain("Windows could not open the link needed for this update.");
+  }
 });
