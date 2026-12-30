@@ -141,9 +141,7 @@ describe("system notices through pending-to-history promotion", () => {
           { kind: "notice", text, timestamp: 1000 },
           { kind: "group", role: "assistant", messages: [{ message: after }] },
         ];
-        expect(items).toMatchObject(
-          stage === 1 ? canonicalOrder : [canonicalOrder[0], canonicalOrder[2], canonicalOrder[1]],
-        );
+        expect(items).toMatchObject(canonicalOrder);
         const notice = items.find((item) => item.kind === "notice");
         if (notice?.kind !== "notice") {
           throw new Error("Expected one system notice");
@@ -153,7 +151,7 @@ describe("system notices through pending-to-history promotion", () => {
         const framed = coalesceAgentRunFrames(items);
         expect(framed).toContain(notice);
         expect(framed.filter((item) => item.kind === "agent-run-frame")).toMatchObject([
-          { runId: "run", boundaryId: "send:run", parts: [items[stage === 1 ? 2 : 1]] },
+          { runId: "run", boundaryId: "send:run", parts: [items[2]] },
         ]);
         expect(notice.boundaryId).toBe(stage === 1 ? "send:run" : undefined);
       }
