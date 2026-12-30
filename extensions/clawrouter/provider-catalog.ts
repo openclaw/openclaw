@@ -574,7 +574,8 @@ function buildRoutedModel(
           ),
           cacheWrite: microsPerMillionToCost(
             asFiniteNumberInRange(pricing.cacheWrite5mInputMicrosPerMillion, { min: 0 }) ??
-              asFiniteNumberInRange(pricing.cacheWrite1hInputMicrosPerMillion, { min: 0 }),
+              asFiniteNumberInRange(pricing.cacheWrite1hInputMicrosPerMillion, { min: 0 }) ??
+              asFiniteNumberInRange(pricing.cacheWriteInputMicrosPerMillion, { min: 0 }),
           ),
         }
       : DEFAULT_COST,

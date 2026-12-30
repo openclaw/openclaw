@@ -395,6 +395,7 @@ describe("ClawRouter provider catalog", () => {
                   cachedInputMicrosPerMillion: 0,
                   cacheWrite5mInputMicrosPerMillion: -1,
                   cacheWrite1hInputMicrosPerMillion: 2_000_000,
+                  cacheWriteInputMicrosPerMillion: 125_000,
                   maxInputTokens: 1.5,
                   defaultMaxOutputTokens: 0,
                   serviceTiers: [{ id: " priority " }, null, { id: "priority" }, { id: "default" }],
@@ -407,6 +408,12 @@ describe("ClawRouter provider catalog", () => {
                 capabilities: ["llm.responses"],
               },
               { id: "defaults", upstream: "model", capabilities: ["llm.chat"], pricing: null },
+              {
+                id: "generic",
+                upstream: "model",
+                capabilities: ["llm.responses"],
+                pricing: { cacheWriteInputMicrosPerMillion: 125_000 },
+              },
             ],
           },
         ],
@@ -417,7 +424,8 @@ describe("ClawRouter provider catalog", () => {
 
     const provider = await buildClawRouterProviderConfig({ apiKey: "fixture-key" });
 
-    expect(provider.models.map((model) => model.id)).toEqual(["defaults", "duplicate"]);
+    expect(provider.models.map((model) => model.id)).toEqual(["defaults", "duplicate", "generic"]);
+    expect(provider.models[2]?.cost.cacheWrite).toBe(0.125);
     expect(provider.models[1]).toMatchObject({
       name: "First",
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 2 },
