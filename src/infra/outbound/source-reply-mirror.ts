@@ -284,29 +284,11 @@ function matchesDeliveredSourceTargets(
   );
 }
 
-/** Actions addressed by target, where an exact target match proves the delivery's conversation. */
-const TARGET_ADDRESSED_ACTION_NAMES: ReadonlySet<string> = new Set<ChannelMessageActionName>([
-  "dice",
-  "poll",
-  "send",
-]);
-
-/**
- * Actions whose `actionParams` text and media are what the channel delivers. The tool's argument
- * object is flat, so others can carry text it ignores, and mirroring that invents a transcript.
- */
-const MIRRORABLE_SOURCE_ACTION_NAMES: ReadonlySet<string> = new Set<ChannelMessageActionName>([
-  "send",
-]);
-
 function isCurrentSourceConversation(
   params: SourceReplyTranscriptMirrorParams,
   requireExactThread = false,
 ): params is MirrorableSourceReplyTranscriptParams {
-  if (
-    !TARGET_ADDRESSED_ACTION_NAMES.has(params.action.trim().toLowerCase()) ||
-    !hasCurrentSourceContext(params)
-  ) {
+  if ((params.action !== "send" && params.action !== "poll") || !hasCurrentSourceContext(params)) {
     return false;
   }
   const threadPlacement = resolveSourceReplyThreadPlacement(
@@ -458,7 +440,6 @@ function resolveSourceReplyTranscriptMirror(
   deliveryFact: ReturnType<typeof projectPluginMessageDeliveryFact>,
 ): MirrorableSourceReplyTranscriptParams | undefined {
   if (
-    !MIRRORABLE_SOURCE_ACTION_NAMES.has(params.action.trim().toLowerCase()) ||
     (deliveryFact && (deliveryFact.status !== "settled" || deliveryFact.partialDelivery)) ||
     !matchesDeliveredSourceTargets(params, deliveryFact)
   ) {

@@ -340,7 +340,19 @@ it("keeps a non-send action outside transcript ownership", async () => {
   expect(transcriptMocks.append).not.toHaveBeenCalled();
 });
 
-// Unlike the action above, a roll is a current-source delivery, yet it still owns no transcript:
+it("saves the text a current-source poll delivered with its question", async () => {
+  const params = source("testchat", "direct:user-1", {
+    action: "poll",
+    actionParams: { to: "direct:user-1", message: "Vote before noon" },
+    deliveredPayload: { ok: true, messageId: "poll-1" },
+  });
+  await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toBe(true);
+  expect(transcriptMocks.append).toHaveBeenCalledWith(
+    expect.objectContaining({ text: "Vote before noon" }),
+  );
+});
+
+// Unlike the poll above, a roll is a current-source delivery, yet it still owns no transcript:
 // the send text it carries reaches no recipient.
 it("keeps a dice delivery out of the transcript while it carries ignored send text", async () => {
   const params = source("testchat", "direct:user-1", {
