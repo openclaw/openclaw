@@ -80,6 +80,7 @@ it.each([
       expect(output).toContain(facts);
       expect(output).toContain("Refused by OpenClaw");
       expect(output).toContain("Use the newer install that supports these schemas");
+      expect(output).toContain("automatic-updates#update-a-node-by-hand");
       expect(output).toContain("restore your pre-upgrade backup");
       expect(output).toContain("Parked the managed LaunchAgent.");
       expect(runtimeError).toHaveBeenCalledOnce();

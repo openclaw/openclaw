@@ -12,7 +12,10 @@ import type {
   IndeterminateOpenClawDatabase,
   OpenClawDatabaseSchemaPreflightOperation,
 } from "./openclaw-database-preflight.types.js";
-import { OPENCLAW_DATABASE_SCHEMA_DOCS_URL } from "./openclaw-state-db-contract.js";
+import {
+  OPENCLAW_DATABASE_SCHEMA_DOCS_URL,
+  OPENCLAW_REPLACE_INSTALL_GUIDANCE,
+} from "./openclaw-state-db-contract.js";
 import type { StateSchemaPublicationBlocker } from "./openclaw-state-schema-publication.js";
 
 export class OpenClawDatabaseSchemaPreflightError extends SqliteSchemaVersionError {
@@ -60,7 +63,7 @@ function formatIncompatibleDatabaseSchemas(
       : incompatibleDatabases.some((database) =>
             isNewerSqliteWriterVersion(database.writerAppVersion),
           )
-        ? "Use the newer install that supports these schemas, or run openclaw update to update this Gateway service before restarting. To use an older build, stop the service and restore your pre-upgrade backup created with openclaw backup create. "
+        ? `Use the newer install that supports these schemas${incompatibleDatabases.some((database) => database.kind === "state") ? `. ${OPENCLAW_REPLACE_INSTALL_GUIDANCE}` : ", or run openclaw update to update this Gateway service before restarting."} To use an older build, stop the service and restore your pre-upgrade backup created with openclaw backup create. `
         : "Use a build that supports these schemas with this state directory, or stop the service and restore your pre-upgrade backup created with openclaw backup create. ") +
     `See ${OPENCLAW_DATABASE_SCHEMA_DOCS_URL}.`
   );

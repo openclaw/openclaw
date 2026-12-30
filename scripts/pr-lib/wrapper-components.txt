@@ -3264,7 +3264,6 @@ src/infra/client-credential-readiness.ts
 src/infra/client-credential-receipt.ts
 src/infra/client-credential-schema.ts
 src/infra/client-credential-store.ts
-src/infra/detect-package-manager.ts
 src/infra/device-identity-material.ts
 src/infra/exec-approvals-config.ts
 src/commands/doctor-migration-backup-artifacts.ts
@@ -3342,19 +3341,11 @@ src/agents/code-mode-session-store-replay.ts
 src/config/sessions/session-transcript-maintenance-suffix.ts
 src/state/user-channel-authorization-reference.ts
 src/infra/gateway-resource-profile.ts
-src/infra/npm-command.ts
-src/infra/npm-install-env.ts
-src/infra/path-prepend.ts
 src/infra/shared-worker-host-endpoint.ts
 src/infra/shared-worker-host.ts
 src/infra/shared-worker-host.types.ts
 src/infra/shared-worker-host.worker.ts
 src/infra/sqlite-worker-backend-loader.ts
-src/infra/switched-node-update-steps.ts
-src/infra/update-global-env.ts
-src/infra/update-native-package-owner.ts
-src/infra/update-network-budget.ts
-src/infra/update-npm-prefix.ts
 packages/worker-runtime/src/worker-task-pool-memory.ts
 src/infra/worker-memory-budget-ledger.ts
 src/infra/worker-memory-budget.ts

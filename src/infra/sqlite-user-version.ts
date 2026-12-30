@@ -1,12 +1,14 @@
 import type { DatabaseSync } from "node:sqlite";
 import { compareReleaseVersions } from "../../scripts/lib/release-version.mjs";
-import { OPENCLAW_DATABASE_SCHEMA_DOCS_URL } from "../state/openclaw-state-db-contract.js";
+import {
+  OPENCLAW_DATABASE_SCHEMA_DOCS_URL,
+  OPENCLAW_REPLACE_INSTALL_GUIDANCE,
+} from "../state/openclaw-state-db-contract.js";
 import { resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { executeWithCachedStatement } from "./kysely-sync-cache-state.js";
 import { resolveOpenClawPackageRootSync } from "./openclaw-root.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { StartupMaintenanceRequiredError } from "./startup-maintenance-required.js";
-import { resolveSwitchedNodeUpdateSteps } from "./switched-node-update-steps.js";
 
 const SQLITE_SCHEMA_VERSION_ERROR_NAME = "SqliteSchemaVersionError";
 export type SqliteSchemaErrorContext = "runtime" | "doctor-maintenance";
@@ -79,14 +81,6 @@ export function createNewerSqliteSchemaVersionError(
   const writerDetail = newerWriter
     ? `; it is newer than this Gateway (${VERSION}).`
     : ", a different build with a newer schema (such as a source or development build).";
-  const steps =
-    newerWriter && writerAppVersion && databaseLabel === "OpenClaw state database"
-      ? resolveSwitchedNodeUpdateSteps({
-          statePath: pathname,
-          packageRoot: resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url }),
-          version: writerAppVersion,
-        })
-      : undefined;
   return new SqliteSchemaVersionError(
     "This OpenClaw build cannot open your existing data.\n" +
       `${databaseLabel} ${pathname} uses newer schema version ${schemaVersion}; this build supports ${supportedVersion}.\n` +
@@ -94,11 +88,9 @@ export function createNewerSqliteSchemaVersionError(
         ? `It was written by OpenClaw ${writerAppVersion}${writerDetail}\n`
         : "") +
       `Refused by ${describeRunningOpenClawBuild()}.\n` +
-      (steps
-        ? `The node on this device updated itself, but this openclaw command is still the old version. To update it, run:\n${steps}\nTo use an older build, restore your pre-update backup created with openclaw backup create.\n`
-        : newerWriter
-          ? `Use the newer install that supports schema ${schemaVersion} or newer. To replace this one, see https://docs.openclaw.ai/install. To use an older build, restore your pre-update backup created with openclaw backup create.\n`
-          : `Use a build that supports schema ${schemaVersion} or newer with this state directory. To use an older build, restore your pre-update backup created with openclaw backup create.\n`) +
+      (newerWriter
+        ? `Use the newer install that supports schema ${schemaVersion} or newer. ${OPENCLAW_REPLACE_INSTALL_GUIDANCE} To use an older build, restore your pre-update backup created with openclaw backup create.\n`
+        : `Use a build that supports schema ${schemaVersion} or newer with this state directory. To use an older build, restore your pre-update backup created with openclaw backup create.\n`) +
       `See ${OPENCLAW_DATABASE_SCHEMA_DOCS_URL}.`,
   );
 }
