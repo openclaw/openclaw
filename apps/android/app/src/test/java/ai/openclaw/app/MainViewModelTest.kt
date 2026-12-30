@@ -37,6 +37,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -114,14 +115,14 @@ class MainViewModelTest {
       val controller = ReflectionHelpers.getField<ChatController>(runtime, "chat")
       for ((rejection, message) in listOf(
         ErrorShape("INVALID_REQUEST", "changed", GatewayErrorDetails(code = null, canRetryWithDeviceToken = false, recommendedNextStep = null, reason = "session-changed")) to
-          "Could not update this thread. Refresh Threads, then open its menu again.",
+          "Could not update this thread. Open its menu and try again.",
         ErrorShape(
           "INVALID_REQUEST",
           "session is read-only for this connection",
           GatewayErrorDetails(code = "SESSION_PARTICIPATION_REQUIRED", canRetryWithDeviceToken = false, recommendedNextStep = null),
         ) to "You don't have permission to change this thread.",
         ErrorShape("FORBIDDEN", "missing scope") to "You don't have permission to change this thread.",
-        ErrorShape("INVALID_REQUEST", "invalid label") to "Could not update this thread. Refresh Threads, then open its menu again.",
+        ErrorShape("INVALID_REQUEST", "invalid label") to "Could not update this thread. Open its menu and try again.",
       )) {
         val request: suspend (String, String?) -> String = { _, _ -> throw GatewayRequestRejected(rejection) }
         ReflectionHelpers.setField(controller, "requestGateway", request)
@@ -130,6 +131,18 @@ class MainViewModelTest {
         }
         assertEquals(message, ShadowToast.getTextOfLatestToast())
       }
+
+      val requested = CopyOnWriteArrayList<String>()
+      val taken: suspend (String, String?) -> String = { method, _ ->
+        requested += method
+        throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "label already in use: Kitchen"))
+      }
+      ReflectionHelpers.setField(controller, "requestGateway", taken)
+      drainWithMainLooper {
+        withContext(Dispatchers.Main) { viewModel.patchChatSession(ChatSessionPatch(key = "agent:main:child", label = "Kitchen")) }
+      }
+      assertEquals("Could not rename this thread. Try a different name.", ShadowToast.getTextOfLatestToast())
+      assertTrue(waitUntil { "sessions.list" in requested })
 
       ShadowToast.reset()
       drainWithMainLooper {
