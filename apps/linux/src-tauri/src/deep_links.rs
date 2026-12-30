@@ -38,6 +38,7 @@ fn desktop_exec(path: &Path) -> Option<String> {
 #[cfg(target_os = "linux")]
 fn generated_target(
     command: &str,
+    registered: Option<&str>,
     binary: &OsStr,
     product: &str,
     target: &Path,
@@ -46,6 +47,15 @@ fn generated_target(
     // ID can survive a user edit, including a change of program or flags.
     let path = PathBuf::from(glib::shell_parse_argv(command).ok()?.into_iter().next()?);
     if command != desktop_exec(&path)? && command != format!("\"{}\" %u", path.to_str()?) {
+        return None;
+    }
+    // An exact record survives a rename, even when the old name was
+    // arbitrary. A different command can be a same-named offline wrapper.
+    if let Some(original) = registered {
+        return (command == original).then_some(path);
+    }
+    // Tauri wrote no record and always quoted the program.
+    if path != target && !command.starts_with('"') {
         return None;
     }
     let name = path.file_name()?;
@@ -504,7 +514,13 @@ pub(crate) fn register_linux(
             KeyFileFlags::KEEP_COMMENTS | KeyFileFlags::KEEP_TRANSLATIONS,
         )?;
         let command = entry.string("Desktop Entry", "Exec")?;
-        let Some(previous) = generated_target(&command, name, product, target) else {
+        let registered = entry
+            .has_key("Desktop Entry", REGISTERED_EXEC)?
+            .then(|| entry.string("Desktop Entry", REGISTERED_EXEC))
+            .transpose()?;
+        let Some(previous) =
+            generated_target(&command, registered.as_deref(), name, product, target)
+        else {
             return Ok(());
         };
         // A symlink anywhere in the part of Exec we'd replace can switch
@@ -513,18 +529,14 @@ pub(crate) fn register_linux(
             .ancestors()
             .take_while(|path| !target.starts_with(path))
             .any(Path::is_symlink);
-        // A wrapper can have the same basename and be offline at startup.
-        // Compare with the last command we wrote. Older Tauri launchers
-        // had no such field and always quoted the executable.
-        let edited = if entry.has_key("Desktop Entry", REGISTERED_EXEC)? {
-            entry.string("Desktop Entry", REGISTERED_EXEC)? != command
-        } else {
-            previous != target && !command.starts_with('"')
-        };
+        // The generated handler is hidden. A visible menu entry may have
+        // the same ID but is owned by the user.
+        let visible = entry.has_key("Desktop Entry", "NoDisplay")?
+            && !entry.boolean("Desktop Entry", "NoDisplay")?;
         if entry.value("Desktop Entry", "Name")?.as_str() != product
             || custom_launch(&entry)?
             || redirected
-            || edited
+            || visible
             || !owns_entry(&generated, &file, Some(OsStr::new(command.as_str())))?
             || !can_repair_target(&entry, &previous, target, product, &mime, image_version)
         {
@@ -768,7 +780,7 @@ mod tests {
             let target = missing.join(name);
             let command = format!("\"{}\" %u", target.display());
             assert_eq!(
-                generated_target(&command, binary, "OpenClaw", current),
+                generated_target(&command, None, binary, "OpenClaw", current),
                 Some(target)
             );
         }
@@ -787,23 +799,32 @@ mod tests {
             "\"/opt/launcher\" \"/opt/OpenClaw.AppImage\" %u",
             "\"openclaw-desktop\" %u",
         ] {
-            assert_eq!(generated_target(command, binary, "OpenClaw", current), None);
+            assert_eq!(
+                generated_target(command, None, binary, "OpenClaw", current),
+                None
+            );
         }
-        let image = missing.join("OpenClaw.AppImage");
+        let image = missing.join("MyOpenClaw.AppImage");
+        let registered = format!("{} %u", image.display());
+        let release = missing.join("OpenClaw-2026.12.24-arm64.AppImage");
         assert_eq!(
-            generated_target(
-                &format!("{} %u", image.display()),
-                binary,
-                "OpenClaw",
-                current
-            ),
+            generated_target(&registered, None, binary, "OpenClaw", &release),
+            None
+        );
+        assert_eq!(
+            generated_target(&registered, Some(&registered), binary, "OpenClaw", &release),
             Some(image)
+        );
+        let wrapper = format!("{} %u", missing.join(binary).display());
+        assert_eq!(
+            generated_target(&wrapper, Some(&registered), binary, "OpenClaw", &release),
+            None
         );
         for directory in ["$archive", "My Files", "a\"b", "a\\b", "a`b"] {
             let target = missing.join(directory).join("OpenClaw.AppImage");
             let command = desktop_exec(&target).unwrap();
             assert_eq!(
-                generated_target(&command, binary, "OpenClaw", current),
+                generated_target(&command, Some(&command), binary, "OpenClaw", current),
                 Some(target)
             );
         }
