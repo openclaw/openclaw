@@ -3060,16 +3060,16 @@ warn_shell_path_missing_dir() {
     esac
     case "$shell_name" in
         zsh)
-            echo "  For future shells, make sure the same line is in ~/.zshrc (or \$ZDOTDIR/.zshrc if you set ZDOTDIR)."
+            echo "  For future shells, make sure the same line is in ~/.zshrc (or \$ZDOTDIR/.zshrc if you set ZDOTDIR), after any line that sets PATH."
             ;;
         bash)
-            echo "  For future shells, make sure the same line is in ~/.bashrc and ~/${bash_login_rc##*/}."
+            echo "  For future shells, make sure the same line is in ~/.bashrc and ~/${bash_login_rc##*/}, after any line that sets PATH."
             ;;
         fish)
             if [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
-                echo "  For future shells, make sure the same line is in ${fish_root}/config.fish."
+                echo "  For future shells, make sure the same line is in ${fish_root}/config.fish, after any line that sets PATH."
             else
-                echo "  For future shells, make sure the same line is in ~/.config/fish/config.fish."
+                echo "  For future shells, make sure the same line is in ~/.config/fish/config.fish, after any line that sets PATH."
             fi
             ;;
         *)
