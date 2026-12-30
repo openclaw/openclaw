@@ -238,7 +238,8 @@ export async function resolveTelegramInboundBody(params: {
   const materializedAudioIndex = allMedia.findIndex(
     (media) => Boolean(media.path) && isAudioMedia(media),
   );
-  const audioTranscriptEchoEnabled = topicConfig?.echoTranscript ?? groupConfig?.echoTranscript;
+  const audioTranscriptEchoEnabled =
+    topicConfig?.echoTranscript ?? (groupConfig as TelegramGroupConfig | undefined)?.echoTranscript;
   const disableAudioPreflight =
     (topicConfig?.disableAudioPreflight ??
       (groupConfig as TelegramGroupConfig | undefined)?.disableAudioPreflight) === true;
@@ -458,7 +459,7 @@ export async function resolveTelegramInboundBody(params: {
     commandInterpretationSuppressed: isForwarded,
     nativeCommandBody,
     executableSource,
-    ...(audioTranscriptEchoEnabled !== undefined ? { audioTranscriptEchoEnabled } : {}),
+    audioTranscriptEchoEnabled,
     ...(audioTranscribedMediaIndex !== undefined ? { audioTranscribedMediaIndex } : {}),
     Transcript: preflightTranscript,
     stickerCacheHit,

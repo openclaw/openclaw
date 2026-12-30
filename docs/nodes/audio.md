@@ -215,6 +215,28 @@ Do not set `models.providers.openai.apiKey` only for transcription if you use Ch
 }
 ```
 
+To keep transcripts out of one Telegram group, leave the global setting on and turn echo off for that group. The agent still uses the transcript. This example also turns echo back on for one topic:
+
+```json5
+{
+  channels: {
+    telegram: {
+      groups: {
+        "*": {}, // keep other groups admitted
+        "-1001234567890": {
+          echoTranscript: false,
+          topics: { "99": { echoTranscript: true } },
+        },
+      },
+    },
+  },
+}
+```
+
+A group without its own `echoTranscript` uses the value from `groups."*"`. No group or topic can turn echo on while the global setting is off.
+
+The first group ID you list turns `groups` into an allowlist, even with `groupPolicy: "open"`. Without `"*"`, the bot stops answering in groups you did not list. See [Telegram group access](/channels/telegram/access-control).
+
 ## Notes and limits
 
 | Limit or setting               | Default                                       |
@@ -232,9 +254,6 @@ Do not set `models.providers.openai.apiKey` only for transcription if you use Ch
   - Deepgram batch models default to English. Set `providerOptions.deepgram.detect_language: true`.
 - **Prompt:** use it for context or spelling, in the language of the audio. It is not an instruction to the agent.
 - **Echo:** `echoTranscript` is off by default. `echoFormat` needs the `{transcript}` placeholder, or nothing is echoed. Chat apps get the echo as a separate message. WebChat and the mobile apps add it to your own message.
-- On Telegram, set `channels.telegram.groups.<chatId>.echoTranscript` or `channels.telegram.direct.<chatId>.echoTranscript` to control transcript posts. A topic setting overrides its parent chat. Setting `false` still lets the agent use the transcript. Global `tools.media.audio.echoTranscript: false` disables all transcript posts.
-- Check [Telegram group access](/channels/telegram/access-control) before adding your first group ID under `channels.telegram.groups`. Even with `groupPolicy: "open"`, adding one group just to set `echoTranscript` turns the list into an allowlist. The bot stops accepting messages from unlisted groups unless the list also includes `"*"`.
-- If a group or DM omits `echoTranscript`, it inherits that setting from the account's `groups."*"` or `direct."*"`. For example, a group that sets only `requireMention` keeps a wildcard `echoTranscript: false`. With global echo on, set `echoTranscript: true` on a group or topic to allow posts there. This fallback applies only to echo.
 - **CLI file path:** use `{{AttachmentPath}}` in `args`. `{{MediaPath}}` is a deprecated alias. `openclaw doctor --fix` converts old `audio.transcription` settings and `{input}` placeholders.
 - **Cheaper OpenAI model:** set `model: "gpt-4o-mini-transcribe"`.
 

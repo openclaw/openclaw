@@ -129,7 +129,6 @@ const AutoTopicLabelSchema = z
 
 const TelegramDirectSchema = z
   .object({
-    echoTranscript: z.boolean().optional(),
     dmPolicy: DmPolicySchema.optional(),
     tools: ToolPolicySchema,
     toolsBySender: ToolPolicyBySenderSchema,
@@ -138,7 +137,13 @@ const TelegramDirectSchema = z
     allowFrom: z.array(z.union([z.string(), z.number()])).optional(),
     systemPrompt: z.string().optional(),
     topics: z
-      .record(z.string(), TelegramTopicSchema.omit({ requireMentionInBotThreads: true }).optional())
+      .record(
+        z.string(),
+        TelegramTopicSchema.omit({
+          requireMentionInBotThreads: true,
+          echoTranscript: true,
+        }).optional(),
+      )
       .optional(),
     errorPolicy: TelegramErrorPolicySchema,
     requireTopic: z.boolean().optional(),

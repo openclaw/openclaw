@@ -50,19 +50,16 @@ describe("sendTranscriptEcho", () => {
     );
   });
 
-  it("honors the channel turn policy without suppressing other turns", async () => {
+  it.each([
+    { enabled: false, deliveries: 0 },
+    { enabled: true, deliveries: 1 },
+  ])("applies the channel echo policy for the turn: $enabled", async ({ enabled, deliveries }) => {
     await sendTranscriptEcho({
-      ctx: createCtx({ AudioTranscriptEchoEnabled: false }),
+      ctx: createCtx({ AudioTranscriptEchoEnabled: enabled }),
       cfg: EMPTY_CONFIG,
-      transcript: "private",
+      transcript: "voice note",
     });
-    expect(mockDeliverOutboundPayloads).not.toHaveBeenCalled();
-    await sendTranscriptEcho({
-      ctx: createCtx({ AudioTranscriptEchoEnabled: true }),
-      cfg: EMPTY_CONFIG,
-      transcript: "allowed",
-    });
-    expect(mockDeliverOutboundPayloads).toHaveBeenCalledOnce();
+    expect(mockDeliverOutboundPayloads).toHaveBeenCalledTimes(deliveries);
   });
 
   it("skips non-deliverable channels", async () => {
