@@ -1312,7 +1312,10 @@ worktree_git() {
 compatible_worktree() {
   template_access=$(command -p ls -ldn "$template" | command -p awk '{ print $1, $3, $4 }')
   worktree_access=$(command -p ls -ldn "$worktree_path" | command -p awk '{ print $1, $3, $4 }')
-  case $template_access in *+*) return 1 ;; "$worktree_access") ;; *) return 1 ;; esac
+  case $template_access in 'drwxr-xr-x '*) ;; *) return 1 ;; esac
+  [ "$template_access" = "$worktree_access" ] || return 1
+  template_modes=$(command -p find "$template" ! -type l ! -perm 644 ! -perm 755 -print -quit 2>/dev/null) &&
+    [ -z "$template_modes" ] || return 1
   worktree_git diff-index --cached --quiet HEAD -- ':(glob)**/.gitattributes' 2>/dev/null
 }
 fill_worktree() {

@@ -101,6 +101,18 @@ it("adds worktrees from a managed Btrfs template", (context) =>
 
     await fs.writeFile(path.join(root, "detached", "kept"), "private\n");
     expect(await fs.readFile(path.join(template, "kept"), "utf8")).toBe("kept\n");
+    const lacksSubvolumeDelete =
+      run("btrfs", ["subvolume", "delete", "../relative"], repo).status !== 0;
+    if (lacksSubvolumeDelete) {
+      const removed = agentGit("worktree", "remove", "--force", "../relative");
+      expect(removed.status, removed.output).toBe(0);
+      expect(await fs.readdir(root)).not.toContain("relative");
+    }
+    await fs.chmod(path.join(template, "kept"), 0o444);
+    expect(agentGit("worktree", "add", "--detach", "../writable", second).status).toBe(0);
+    expect((await fs.stat(path.join(root, "writable", "kept"))).mode & 0o777).toBe(0o644);
+    await fs.chmod(path.join(template, "kept"), 0o644);
+
     const removed = agentGit("worktree", "remove", "--force", "../detached");
     expect(removed.status, removed.output).toBe(0);
     await expect(fs.stat(path.join(root, "detached"))).rejects.toMatchObject({ code: "ENOENT" });
