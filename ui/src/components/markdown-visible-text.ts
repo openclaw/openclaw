@@ -4,9 +4,15 @@ import type { SlashCommandDef } from "../lib/chat/commands.ts";
 import type { ChatMessageRenderPreparation } from "../lib/chat/message-display.ts";
 import { transcriptSkillReferences } from "../lib/chat/skill-references.ts";
 import { truncateText } from "../lib/format.ts";
+import { markdownHighlightingPending } from "./markdown-code-blocks.ts";
 import { prepareMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { parseMarkdownJson, renderMarkdownJsonTree } from "./markdown-json.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
+import {
+  MARKDOWN_PARSE_LIMIT,
+  normalizeMarkdownRenderOptions,
+  type MarkdownRenderOptions,
+} from "./markdown-render-options.ts";
 import type { StreamingMarkdownState } from "./markdown-streaming-state.ts";
 import {
   canAppendStreamingMarkdown,
@@ -15,17 +21,13 @@ import {
   streamingTailParseLimit,
 } from "./markdown-streaming.ts";
 import {
-  MARKDOWN_PARSE_LIMIT,
-  normalizeMarkdownRenderOptions,
-  type MarkdownRenderOptions,
-} from "./markdown-render-options.ts";
-import {
   appendMarkdownTruncationNotice,
   MARKDOWN_CHAR_LIMIT,
   normalizeMarkdownInput,
 } from "./markdown.ts";
 
 let parser: MarkdownIt | undefined;
+const FENCE_LINE_RE = /^ {0,3}(?:```|~~~)/mu;
 const PLAIN_PROSE = /^(?:\p{L}[\p{L}\p{N} ,!?]*\.?(?:\n|$)|\n)*$/u;
 type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode" | "parseLimit"> & {
   prepared?: ChatMessageRenderPreparation;
@@ -219,6 +221,7 @@ export function markdownVisibleTexts(
   const texts: string[] = [];
   let sessionTexts: SessionTextPart[][] | undefined;
   let raw = markdown;
+  let highlightPending = false;
   let tree: string | undefined;
   const humanMentions = prepared?.humanMentions;
   const mentionSource =
@@ -309,6 +312,13 @@ export function markdownVisibleTexts(
           parts.push(part.markdown);
         } else if (part.stable && live) {
           let stable = live.stable;
+          // Until the highlighter loads, the live reply keeps unrendered code as source.
+          if (FENCE_LINE_RE.test(part.markdown) && markdownHighlightingPending()) {
+            highlightPending = true;
+            const shown = stable && part.markdown.startsWith(stable.markdown) ? stable : undefined;
+            parts.push(...(shown?.parts ?? []), part.markdown.slice(shown?.markdown.length ?? 0));
+            continue;
+          }
           if (stable?.markdown !== part.markdown) {
             const appended = emptyProjection(assistant);
             const reuse = stable && canAppendStreamingMarkdown(stable.markdown, part.markdown);
@@ -422,7 +432,7 @@ export function markdownVisibleTexts(
       return resolved;
     };
   }
-  if (cacheOwner) {
+  if (cacheOwner && !highlightPending) {
     visibleTexts.set(cacheOwner, {
       markdown,
       document,

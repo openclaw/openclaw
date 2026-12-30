@@ -29,9 +29,7 @@ const options = { fileLinks: true, parseLimit: MARKDOWN_CHAR_LIMIT, sessionLinks
 const findOptions = { parseLimit: MARKDOWN_CHAR_LIMIT, streaming: true, assistant: true };
 
 function dom(html: string): string {
-  return htmlFragment(html)
-    .innerHTML.replace(/>\s+</g, "><")
-    .trim();
+  return htmlFragment(html).innerHTML.replace(/>\s+</g, "><").trim();
 }
 
 beforeAll(async () => {
@@ -52,7 +50,10 @@ describe("chunked streaming matches a one-shot render", () => {
     ["a definition after a blank quote line", "> [open\n>\n> [ref]: /docs\n\nSee [ref].\n\n"],
     ["a definition after a broken label", "See [x].\n\n[open\n# H\n[x]: /x\n\n"],
     ["a definition inside a disclosure", "See [x].\n\n<details>\n[open\n# H\n[x]: /x\n\n"],
-    ["a later shared file basename", "See src/one/a.ts.\n\nAlso src/two/a.ts.\n\nThen src/two/a.ts.\n\n"],
+    [
+      "a later shared file basename",
+      "See src/one/a.ts.\n\nAlso src/two/a.ts.\n\nThen src/two/a.ts.\n\n",
+    ],
   ])("%s", (name, markdown) => {
     for (const source of [markdown, markdown.replaceAll("\n", "\r\n")]) {
       const owner = {};
@@ -113,5 +114,17 @@ describe("incremental parser work", () => {
       key,
     ).join("");
     expect(htmlFragment(html).querySelector("strong")?.textContent).toBe("list");
+  });
+
+  it.each([
+    ["heading", "# Summary", "h1"],
+    ["quote", "> Summary", "blockquote"],
+    ["fence", "```\nSummary\n```", "pre"],
+  ])("resumes formatting at a %s that closes an oversized list", (name, block, selector) => {
+    const list = `- ${"unfinished item ".repeat(50)}\n`.repeat(60);
+    const key = `oversized-list-${name}`;
+    toStreamingMarkdownParts(list, options, key);
+    const html = toStreamingMarkdownParts(`${list}${block}\n`, options, key).join("");
+    expect(htmlFragment(html).querySelector(selector)?.textContent).toContain("Summary");
   });
 });
