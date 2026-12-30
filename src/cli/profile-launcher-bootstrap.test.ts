@@ -1,23 +1,15 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
-import { afterEach, expect, it, vi } from "vitest";
-import { forwardToReleaseLauncher } from "../../release-launcher-forward.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterEach, expect, it } from "vitest";
+import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
-
-const sharedModuleLoaded = vi.hoisted(() => vi.fn());
-vi.mock("./profile-launcher.js", async (original) => {
-  sharedModuleLoaded();
-  return original<typeof import("./profile-launcher.js")>();
-});
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(restoreMocksAndEnvs);
 
 it.skipIf(process.platform !== "linux")(
   "keeps version calls without a profile release out of the shared resolver",
-  async () => {
+  async ({ signal }) => {
     const home = dirs.make("profile-launcher-bootstrap-");
     const root = path.join(home, "node_modules", "openclaw");
     const cli = path.join(root, "dist", "cli");
@@ -29,22 +21,52 @@ it.skipIf(process.platform !== "linux")(
         `export { resolveProfileLauncher } from ${JSON.stringify(new URL(`./${name}.ts`, import.meta.url).href)};`,
       );
     }
-    vi.stubEnv("OPENCLAW_HOME", home);
-    for (const key of [
-      "OPENCLAW_STATE_DIR",
-      "OPENCLAW_CONFIG_PATH",
-      "OPENCLAW_CONTAINER",
-      "OPENCLAW_RELEASE_LAUNCHER_FORWARDED",
-    ]) {
-      vi.stubEnv(key, undefined);
-    }
-    vi.spyOn(process, "argv", "get").mockReturnValue(["node", "openclaw", "--version"]);
-    for (const profile of [undefined, "default", "work"]) {
-      vi.stubEnv("OPENCLAW_PROFILE", profile);
-      await expect(
-        forwardToReleaseLauncher(pathToFileURL(root + path.sep), async () => true),
-      ).resolves.toBe(false);
-    }
-    expect(sharedModuleLoaded).not.toHaveBeenCalled();
+    const shared = new URL("./profile-launcher.ts", import.meta.url);
+    const sharedPath = await fs.realpath(fileURLToPath(shared));
+    const script = `
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { fileURLToPath } from "node:url";
+let sharedLoads = 0;
+registerHooks({ load(url, context, nextLoad) {
+  const result = nextLoad(url, context);
+  if (url.startsWith("file:") && fileURLToPath(url) === ${JSON.stringify(sharedPath)}) sharedLoads++;
+  return result;
+} });
+const { forwardToReleaseLauncher } = await import(${JSON.stringify(new URL("../../release-launcher-forward.mjs", import.meta.url).href)});
+process.argv = ["node", "openclaw", "--version"];
+for (const profile of [null, "default", "work"]) {
+  if (profile === null) delete process.env.OPENCLAW_PROFILE;
+  else process.env.OPENCLAW_PROFILE = profile;
+  assert.equal(await forwardToReleaseLauncher(new URL(${JSON.stringify(pathToFileURL(root + path.sep).href)}), async () => true), false);
+}
+const beforeControl = sharedLoads;
+await import(${JSON.stringify(shared.href)});
+assert.ok(sharedLoads > 0, "Load observer did not see the explicit shared import");
+assert.equal(beforeControl, 0, "Shared resolver loaded without a profile release");
+`;
+    const result = await runNodeScript(
+      [
+        "--import",
+        new URL("../../scripts/tsx.mjs", import.meta.url).href,
+        "--input-type=module",
+        "--eval",
+        script,
+      ],
+      {
+        ...process.env,
+        HOME: home,
+        OPENCLAW_HOME: home,
+        OPENCLAW_PROFILE: undefined,
+        OPENCLAW_STATE_DIR: undefined,
+        OPENCLAW_CONFIG_PATH: undefined,
+        OPENCLAW_CONTAINER: undefined,
+        OPENCLAW_RELEASE_LAUNCHER_FORWARDED: undefined,
+        NODE_OPTIONS: "",
+      },
+      15_000,
+      { signal, maxBuffer: 64 * 1024, requireProcessTreeExit: true },
+    );
+    expect(result, result.stderr).toMatchObject({ error: undefined, status: 0 });
   },
 );
