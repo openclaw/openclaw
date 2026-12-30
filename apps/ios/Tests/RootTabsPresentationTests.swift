@@ -891,7 +891,6 @@ struct RootTabsPresentationTests {
         // A Live Activity pushes the menu button down; pages leave and the chat keeps its buttons.
         #expect(rail(menuButtonTop: 269, offersShare: false) == (2, [.chat], false))
         #expect(rail(menuButtonTop: 269, offersShare: true) == (2, [.chat], false))
-        // With less room, the chat's buttons fold before navigation leaves.
         #expect(rail(menuButtonTop: 280, offersShare: true) == (2, [.chat], true))
         // A single slot belongs to Search.
         #expect(rail(menuButtonTop: 300, offersShare: true) == (1, [], true))

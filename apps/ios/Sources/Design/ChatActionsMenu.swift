@@ -234,7 +234,7 @@ struct ChatActionsMenu: View {
                 Menu {
                     OpenClawChatContextUsageMenuItems(
                         usage: usage,
-                        canCompact: viewModel.canRequestSessionCompact,
+                        canCompact: !self.isDisabled && viewModel.canRequestSessionCompact,
                         onCompact: viewModel.requestSessionCompact)
                 } label: {
                     Label("Context usage", systemImage: "gauge.with.dots.needle.33percent")
