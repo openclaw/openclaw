@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/searxng-plugin",
-  "version": "2026.11.35",
+  "version": "2026.11.36",
   "description": "OpenClaw SearXNG plugin",
   "type": "module",
   "devDependencies": {
@@ -18,10 +18,10 @@
       "allowInvalidConfigRecovery": true
     },
     "compat": {
-      "pluginApi": ">=2026.11.35"
+      "pluginApi": ">=2026.11.36"
     },
     "build": {
-      "openclawVersion": "2026.11.35",
+      "openclawVersion": "2026.11.36",
       "bundledDist": false
     },
     "release": {

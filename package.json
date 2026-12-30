@@ -1,6 +1,6 @@
 {
   "name": "openclaw",
-  "version": "2026.11.35",
+  "version": "2026.11.36",
   "openclaw": {
     "updateAdmissionProtocol": 1,
     "updatePreflightProtocol": 1,

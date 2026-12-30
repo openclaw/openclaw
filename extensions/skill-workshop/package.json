@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/skill-workshop",
-  "version": "2026.11.35",
+  "version": "2026.11.36",
   "private": true,
   "description": "OpenClaw Skill Workshop plugin",
   "type": "module",
