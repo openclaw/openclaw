@@ -15,6 +15,7 @@ import { isSessionPermissionSelectionTarget } from "../../config/sessions/permis
 import type { SqliteLifecycleTargetSnapshot } from "../../config/sessions/session-accessor.sqlite-entry-equality.js";
 import type { SessionEntryCanonicalReplacement } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveMissingAgentHarnessSessionError } from "../../sessions/agent-harness-session-key.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
@@ -30,7 +31,10 @@ import {
 } from "../session-utils.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
-import { createSessionModelCatalogWait } from "./session-model-catalog-wait.js";
+import {
+  createSessionModelCatalogWait,
+  DEFAULT_SESSION_CATALOG_WAIT_MS,
+} from "./session-model-catalog-wait.js";
 import * as sessionUnreadAck from "./session-unread-ack.js";
 import {
   bindArchiveUndoToReplacement,
@@ -237,6 +241,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
       client?.internal?.operatorAccessAuthority?.signal,
     ],
     "The session was not changed",
+    resolveTimeoutMs("gateway.session-patch-catalog", DEFAULT_SESSION_CATALOG_WAIT_MS, cfg),
   );
   const catalogs = createSessionPatchCatalogPreparation(
     (agentId) => catalogWait.run(() => params.context.loadGatewayModelCatalogSnapshot({ agentId })),

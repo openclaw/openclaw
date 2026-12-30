@@ -129,9 +129,12 @@ These waits have their own settings in `timeouts`. Raising `session-title` does 
 | -------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
 | `gateway.cron-add-naming`        | 5000 ms  | An unnamed automation is saved with its prompt-derived name if the model has not answered.                        |
 | `gateway.discussion-title-wait`  | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later.                   |
+| `gateway.session-patch-catalog`  | 20000 ms | One shared wait for model catalog reads and runtime selection in `sessions.patch` and `sessions.patchMany`.       |
 | `projects.project-checkout-wait` | 30000 ms | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out. |
 
-For example, with a 45-second title budget and the default checkout setting, naming waits at most 30 seconds for the checkout. Set `"projects.project-checkout-wait": 40000` to allow up to 40 seconds if that much time remains in the title budget.
+If session model discovery needs more time, set `"gateway.session-patch-catalog": 45000` in `timeouts`. Clients may stop waiting sooner. Disconnecting stops the Gateway's wait. Discovery can finish in the background without applying the timed-out change.
+
+With a 45-second title budget and the default checkout setting, naming waits at most 30 seconds for the checkout. Set `"projects.project-checkout-wait": 40000` to allow up to 40 seconds if that much time remains in the title budget.
 
 Keep the automation and discussion waits well below 60 seconds when using the Dashboard. A visible browser reconnects if the request receives no first reply within 60 seconds; raising either budget does not extend that limit.
 

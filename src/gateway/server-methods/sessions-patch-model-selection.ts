@@ -431,8 +431,6 @@ export async function prepareSessionPatchRuntimeSelection(params: {
             authProfileOverrideSource: resolveCollapsedSessionAuthPinSource(params.entry),
           },
         });
-      // Bound discovery before taking any environment or placement leases. A late
-      // choice cannot continue into validation or change the projected session.
       const choice = await (params.waitForRuntimeChoice
         ? params.waitForRuntimeChoice(chooseRuntime)
         : chooseRuntime());

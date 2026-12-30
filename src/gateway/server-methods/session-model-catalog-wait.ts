@@ -6,6 +6,8 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 
+export const DEFAULT_SESSION_CATALOG_WAIT_MS = (DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS * 2) / 3;
+
 export class SessionModelCatalogUnavailableError extends Error {
   readonly error = errorShape(ErrorCodes.UNAVAILABLE, this.message, { retryable: true });
 }
@@ -13,6 +15,7 @@ export class SessionModelCatalogUnavailableError extends Error {
 export function createSessionModelCatalogWait(
   signals: Array<AbortSignal | undefined>,
   outcome = "The session was not created",
+  timeoutMs = DEFAULT_SESSION_CATALOG_WAIT_MS,
 ) {
   let deadline: number | undefined;
   const unavailable = new SessionModelCatalogUnavailableError(
@@ -30,7 +33,7 @@ export function createSessionModelCatalogWait(
       if (signal.aborted) {
         stop();
       }
-      deadline ??= performance.now() + (DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS * 2) / 3;
+      deadline ??= performance.now() + timeoutMs;
       const remaining = deadline - performance.now();
       if (remaining <= 0) {
         stop();

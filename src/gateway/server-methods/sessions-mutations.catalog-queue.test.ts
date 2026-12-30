@@ -100,7 +100,7 @@ const patchContext = (
   cfg: OpenClawConfig = { agents: { defaults: { model: { primary: "openai/gpt-6-astra" } } } },
 ) => createSessionMutationContext(cfg, load);
 
-async function modelContext(state: OpenClawTestState, store: string) {
+async function modelContext(state: OpenClawTestState, store: string, budgetMs?: number) {
   const model = makeProviderModelFixture<"openai-completions">({
     provider: "openai",
     id: "gpt-5.6-sol",
@@ -108,6 +108,7 @@ async function modelContext(state: OpenClawTestState, store: string) {
     baseUrl: "https://fixture.invalid/v1",
   });
   const cfg: OpenClawConfig = {
+    ...(budgetMs === undefined ? {} : { timeouts: { "gateway.session-patch-catalog": budgetMs } }),
     models: {
       providers: {
         openai: {
@@ -265,23 +266,44 @@ test.each(["fixture", "ollama"] as const)(
     })(),
 );
 
-test.each(["deadline", "disconnect"] as const)(
-  "sessions.patch releases a stalled runtime choice on %s before discovery finishes",
-  (stop) =>
+test.each([
+  { stop: "default", budgetMs: undefined },
+  { stop: "shorter", budgetMs: 4_000 },
+  { stop: "longer", budgetMs: 45_000 },
+  { stop: "invalid override", budgetMs: undefined },
+  { stop: "disconnect", budgetMs: 45_000 },
+])(
+  "sessions.patch releases a stalled runtime choice before discovery finishes ($stop)",
+  ({ stop, budgetMs }) =>
     inState(async (state) => {
       const key = "agent:main:runtime-deadline";
       const store = state.statePath("choice", "{agentId}", "store.sqlite");
-      const context = await modelContext(state, store);
+      const context = await modelContext(state, store, budgetMs);
+      if (stop === "invalid override") {
+        const cfg = {
+          ...context.getRuntimeConfig(),
+          timeouts: { "gateway.session-patch-catalog": 0 },
+        };
+        context.getRuntimeConfig = () => cfg;
+      }
+      const load = context.loadGatewayModelCatalogSnapshot;
+      context.loadGatewayModelCatalogSnapshot = (params) => {
+        vi.advanceTimersByTime(1_000);
+        return load(params);
+      };
       const entered = createDeferredCore();
       const resume = createDeferredCore();
       const prepare = runtimeChoice.prepareModelSelectionRuntime;
+      let discovery: ReturnType<typeof prepare> | undefined;
       const choice = vi
         .spyOn(runtimeChoice, "prepareModelSelectionRuntime")
-        .mockImplementationOnce(async (params) => {
-          const result = await prepare(params);
-          entered.resolve();
-          await resume.promise;
-          return result;
+        .mockImplementationOnce((params) => {
+          discovery = prepare(params).then(async (result) => {
+            entered.resolve();
+            await resume.promise;
+            return result;
+          });
+          return discovery;
         });
       const connection = new AbortController();
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
@@ -299,7 +321,9 @@ test.each(["deadline", "disconnect"] as const)(
         if (stop === "disconnect") {
           connection.abort();
         } else {
-          await vi.advanceTimersByTimeAsync(20_000);
+          await vi.advanceTimersByTimeAsync((budgetMs ?? 20_000) - 1_000 - 1);
+          expect(request.respond).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
         }
         await vi.waitFor(() => expect(request.respond).toHaveBeenCalledOnce());
         await request.running;
@@ -313,7 +337,7 @@ test.each(["deadline", "disconnect"] as const)(
       } finally {
         vi.useRealTimers();
         resume.resolve();
-        await request.running;
+        await Promise.all([request.running, discovery]);
         choice.mockRestore();
       }
       expect(request.respond).toHaveBeenCalledOnce();
