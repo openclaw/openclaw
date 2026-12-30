@@ -22,6 +22,28 @@ afterEach(async () => {
   resetCommandQueueStateForTest();
 });
 
+it("allows Talk in unrelated chats up to the configured agent limit", async () => {
+  applyConfig({ agents: { defaults: { maxConcurrent: 2 } } }, true);
+  const release = createDeferred();
+  const started: string[] = [];
+  const runs = ["first", "second", "third"].map((chat) =>
+    enqueueCommandInLane(`session:${chat}`, () =>
+      enqueueCommandInLane("talk", async () => {
+        started.push(chat);
+        await release.promise;
+      }),
+    ),
+  );
+  try {
+    await vi.waitFor(() => expect(started).toEqual(["first", "second"]));
+    expect(getCommandLaneSnapshot("talk").queuedCount).toBe(1);
+  } finally {
+    release.resolve();
+    await Promise.all(runs);
+  }
+  expect(started).toEqual(["first", "second", "third"]);
+});
+
 it("restores interrupted work at the configured agent concurrency without consuming interactive slots", async () => {
   applyConfig({ agents: { defaults: { maxConcurrent: 6 } } }, true);
   const release = createDeferred();
