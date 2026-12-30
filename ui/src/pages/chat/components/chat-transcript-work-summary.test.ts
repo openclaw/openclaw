@@ -1,7 +1,6 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
-import { wrapWebContent } from "../../../../../src/security/external-content.js";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { inlineCommandPresentation } from "../chat-inline-command-presentation.ts";
 import { openAIModel, openAIMessage, toolResult } from "../chat-thread-fixtures.test-support.ts";
@@ -325,7 +324,7 @@ it("keeps a later run's source cards when an earlier run's reply stays visible",
   const url = "https://example.com/article";
   const details = {
     kind: "results",
-    results: [{ url, title: wrapWebContent("Article title", "web_search") }],
+    results: [{ url, title: "Article title" }],
     externalContent: { untrusted: true, source: "web_search", wrapped: true },
   };
   const container = await renderTallTranscript("work-sources", [

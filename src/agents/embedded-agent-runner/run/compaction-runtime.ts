@@ -6,7 +6,10 @@ import {
 import { captureSessionEntrySourceAssertion } from "../../../config/sessions/session-entry-source-authority.js";
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
 import { withSessionTranscriptHydrationCaller } from "../../../config/sessions/session-transcript-hydration-caller.js";
-import { sameSessionTranscriptStorePath } from "../../../config/sessions/transcript-store-identity.js";
+import {
+  matchesSessionTranscriptAddress,
+  sameSessionTranscriptStorePath,
+} from "../../../config/sessions/transcript-store-identity.js";
 import {
   withOwnedSessionTranscriptWrites,
   SessionTranscriptWriterClaimReboundError,
@@ -169,6 +172,18 @@ async function executeRecoveryCompaction(
     sameSessionTranscriptStorePath(requestAdmission.storePath, activeSession.target?.storePath)
       ? requestAdmission.entryId
       : undefined;
+  const storePath = activeSession.target?.storePath;
+  const publicRequestFromEntryId =
+    storePath?.trim() &&
+    requestFromEntryId?.trim() &&
+    matchesSessionTranscriptAddress(requestAdmission, {
+      agentId: input.sessionAgentId,
+      sessionKey: input.resolvedSessionKey,
+      sessionId: activeSession.id,
+      storePath,
+    })
+      ? requestFromEntryId
+      : undefined;
   const promptCacheIdentity = {
     ...runParams,
     sessionId: activeSession.id,
@@ -213,6 +228,7 @@ async function executeRecoveryCompaction(
     ...(input.attempt.promptCache ? { promptCache: input.attempt.promptCache } : {}),
     runId: runParams.runId,
     trigger: recovery.trigger ?? "overflow",
+    ...(publicRequestFromEntryId ? { requestFromEntryId: publicRequestFromEntryId } : {}),
     ...(recovery.currentTokenCount !== undefined
       ? { currentTokenCount: recovery.currentTokenCount }
       : {}),
@@ -264,6 +280,7 @@ async function executeRecoveryCompaction(
             if (backendParams.runtimeContext) {
               attachCompactionAccountingRecorder(backendParams.runtimeContext, {
                 operatorAuthority: readRunOperatorAuthority(runParams),
+                primaryFailure: input.attempt.boundarySummaryFailure,
                 requestBudget: input.state.compactionRequestBudget,
                 readOverflowSystemPrompt: readOverflowPrompt
                   ? (model, profileId) => readOverflowPrompt?.(model, profileId)

@@ -331,8 +331,8 @@ describe("createApplicationGateway connection ownership", () => {
       first.testOptions.onHello?.(HELLO);
       expect(gateway.snapshot.phase).toBe("connected");
       expect(other.gateway.snapshot.phase).toBe("connecting");
-      other.gateway.connect();
-      gateway.connect();
+      other.gateway.connect({ sessionKey: "main" });
+      gateway.connect({ sessionKey: "main" });
       expect(clients).toHaveLength(2);
       expect(other.clients).toHaveLength(2);
       expect(first.stopped).toBe(1);
@@ -354,7 +354,7 @@ describe("createApplicationGateway connection ownership", () => {
     previous.testOptions.onClose?.({ code: 1006, reason: "lost transport", willRetry: true });
     previous.testOptions.onConnecting?.();
     expect(isGatewayConnectionAttemptPending(gateway.snapshot)).toBe(true);
-    gateway.connect();
+    gateway.connect({ sessionKey: "main" });
     const replacement = current();
     replacement.testOptions.onConnecting?.();
     previous.testOptions.onReconnectScheduled?.(800);
@@ -615,9 +615,12 @@ describe("createApplicationGateway connection ownership", () => {
       observedUrl: "https://canvas.test/__openclaw__/cap/first",
     });
 
+    first.request.mockReturnValue(new Promise(() => {}));
     gateway.connect();
-    current().testOptions.onHello?.({
+    expect(current()).toBe(first);
+    first.testOptions.onHello?.({
       ...HELLO,
+      auth: { role: "operator", scopes: ["operator.read"] },
       pluginSurfaceUrls: { canvas: "https://canvas.test/__openclaw__/cap/current" },
     });
     firstRefresh.resolve({
@@ -720,6 +723,40 @@ describe("createApplicationGateway connection ownership", () => {
     expect(gateway.connectionRevision).toBe(1);
   });
 
+  it.each([
+    ["hello", "required-update"],
+    ["required", "required-update"],
+    ["protocol", "refused-handshake"],
+    ["remote", "required-update"],
+  ])("binds the %s reload to the current page", (source, reason) => {
+    if (source === "remote") {
+      gateway.connect({ gatewayUrl: "ws://localhost:18789" });
+    } else {
+      gateway.start();
+    }
+    if (source === "hello") {
+      current().testOptions.onHello?.({
+        ...HELLO,
+        server: { version: "2026.7.19", buildId: "replacement-build", connId: "local" },
+      });
+    } else {
+      current().testOptions.onClose?.(
+        unavailable(
+          "update",
+          {
+            code: ConnectErrorDetailCodes.PROTOCOL_MISMATCH,
+            gatewayBuildId: "replacement-build",
+            reloadRequired: source !== "protocol",
+          },
+          1008,
+        ),
+      );
+    }
+    const options = scheduleStaleChunkReloadMock.mock.calls[0]?.[0];
+    expect(options?.reason).toBe(reason);
+    expect(options?.canReload?.()).toBe(source !== "remote");
+  });
+
   it("keeps reload-required ahead of retryable startup presentation", () => {
     gateway.start();
 
@@ -759,7 +796,7 @@ describe("createApplicationGateway connection ownership", () => {
       if (observer) {
         gateway.subscribe((snapshot) => {
           if (snapshot.lastError?.startsWith("event gap detected")) {
-            gateway.connect();
+            gateway.connect({ sessionKey: "main" });
           }
         });
       }
@@ -940,11 +977,11 @@ describe("createApplicationGateway connection ownership", () => {
       const logged = vi.fn();
       const delivered = vi.fn();
       if (stage === "event log") {
-        gateway.subscribeEventLog(() => gateway.connect());
+        gateway.subscribeEventLog(() => gateway.connect({ sessionKey: "main" }));
       } else {
         gateway.subscribe((snapshot) => {
           if (snapshot.usagePublications?.main?.usageUpdatedAt === 1) {
-            gateway.connect();
+            gateway.connect({ sessionKey: "main" });
           }
         });
       }

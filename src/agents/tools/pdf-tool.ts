@@ -520,6 +520,7 @@ export function createPdfTool(options?: {
               auth,
               context,
               cfg: effectiveCfg,
+              agentId,
               options: {
                 maxTokens: resolvePdfToolMaxTokens(model.maxTokens),
                 signal: modelSignal,

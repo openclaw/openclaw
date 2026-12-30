@@ -349,7 +349,12 @@ test("honors immediate wake overrides from mapped hook transforms", async () => 
     expect.soft(await wake.json()).toMatchObject({ mode: "now", eventOutcome: "queued" });
     expect(sessionEvents.enqueue).toHaveBeenCalledExactlyOnceWith(
       "Immediate notification",
-      expect.objectContaining({ agentId: "main", source: "hook", createIfMissing: true }),
+      expect.objectContaining({
+        agentId: "main",
+        source: "hook",
+        createIfMissing: true,
+        replyExpectation: "allow-silence",
+      }),
     );
     drainSystemEvents(resolveMainKey());
 

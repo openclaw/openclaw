@@ -64,7 +64,7 @@ the direct API.
     ```json5
     {
       env: { vars: { ANTHROPIC_API_KEY: "example-anthropic-key-not-real" } },
-      agents: { defaults: { model: { primary: "anthropic/claude-opus-5-5" } } },
+      agents: { defaults: { model: { primary: "anthropic/claude-opus-5-6" } } },
     }
     ```
 
@@ -131,9 +131,9 @@ the direct API.
     {
       agents: {
         defaults: {
-          model: { primary: "anthropic/claude-opus-5-5" },
+          model: { primary: "anthropic/claude-opus-5-6" },
           models: {
-            "anthropic/claude-opus-5-5": {
+            "anthropic/claude-opus-5-6": {
               agentRuntime: { id: "claude-cli" },
             },
           },
@@ -146,15 +146,20 @@ the direct API.
 
     ### Billing and `claude -p`
 
-    Agent SDK, `claude -p`, and third-party app usage draw from the signed-in
-    subscription's usage limits; the separate monthly Agent SDK credit is paused.
-    Console/API-key logins use pay-as-you-go billing. Anthropic can change this, so
-    check `claude auth status` and `/status` when billing matters. See Anthropic's
-    [CLI reference](https://code.claude.com/docs/en/cli-usage),
-    [Agent SDK with your Claude plan](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan),
-    [Pro or Max plan](https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-or-max-plan),
-    [Team or Enterprise plan](https://support.claude.com/en/articles/11845131-using-claude-code-with-your-team-or-enterprise-plan),
-    and [Manage Claude Code costs](https://code.claude.com/docs/en/costs).
+    Anthropic [counts `claude -p` and Agent SDK usage toward your plan limits](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
+    when you sign in with your Claude plan. If Anthropic treats a Claude CLI request as
+    [third-party use](https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account),
+    it may charge you for extra usage instead (checked December 23, 2026).
+
+    You may see this HTTP 400 error in Claude CLI.
+
+    > Third-party apps now draw from your extra usage, not your plan limits. Add more at claude.ai/settings/usage and keep going.
+
+    To continue at extra cost, open [Settings → Usage](https://claude.ai/settings/usage)
+    in Claude, turn on **Usage credits**, and [add funds](https://support.claude.com/en/articles/12429409-manage-usage-credits-for-paid-claude-plans).
+
+    Check `claude auth status` and `/status` to see which account you're using.
+    Console and API key logins use [API billing](https://code.claude.com/docs/en/costs).
 
     For shared production automation, use an Anthropic API key.
 
@@ -169,16 +174,21 @@ the direct API.
 
 ## Models
 
-Select with `openclaw models set anthropic/claude-opus-5-6`.
-Opus 5.5 remains the default. [Opus 5.6 requires 30-day retention unless eligible for zero retention](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide#data-retention).
+New Anthropic API and Claude CLI setups default to Opus 5.6. The built-in `opus` and
+`sonnet` aliases select 5.6. Both models always use thinking at `medium` effort by default.
+Your explicit versions and custom aliases stay in place.
+
+[Opus 5.6 requires 30-day data retention unless your organization qualifies for zero data retention](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide#data-retention).
+To stay on 5.5 or switch back, run `openclaw models set anthropic/claude-opus-5-5`
+or `openclaw models set anthropic/claude-sonnet-5-5`.
 
 | Model ref                     | Aliases                              | Input / output per 1M tokens                 | Cache read / 5-min write |
 | ----------------------------- | ------------------------------------ | -------------------------------------------- | ------------------------ |
-| `anthropic/claude-opus-5-6`   | `opus-5.6`, `opus-5-6`               | $4 / $20                                     | $0.20 / $5               |
-| `anthropic/claude-opus-5-5`   | `opus`, `opus-5.5`, `opus-5-5`       | $4 / $20                                     | $0.20 / $5               |
+| `anthropic/claude-opus-5-6`   | `opus`, `opus-5.6`, `opus-5-6`       | $4 / $20                                     | $0.20 / $5               |
+| `anthropic/claude-opus-5-5`   | `opus-5.5`, `opus-5-5`               | $4 / $20                                     | $0.20 / $5               |
 | `anthropic/claude-opus-5`     | `opus-5`                             | $5 / $25                                     |                          |
-| `anthropic/claude-sonnet-5-6` | `sonnet-5.6`, `sonnet-5-6`           | $2 / $10                                     | $0.10 / $2.50            |
-| `anthropic/claude-sonnet-5-5` | `sonnet`, `sonnet-5.5`, `sonnet-5-5` | $2 / $10                                     | $0.10 / $2.50            |
+| `anthropic/claude-sonnet-5-6` | `sonnet`, `sonnet-5.6`, `sonnet-5-6` | $2 / $10                                     | $0.10 / $2.50            |
+| `anthropic/claude-sonnet-5-5` | `sonnet-5.5`, `sonnet-5-5`           | $2 / $10                                     | $0.10 / $2.50            |
 | `anthropic/claude-sonnet-5`   | `sonnet-5`                           | $2 / $10                                     |                          |
 | `anthropic/claude-fable-5-1`  | `fable`                              | $10 / $50                                    | $0.25 read               |
 | `anthropic/claude-fable-5`    | `fable-5`                            | $10 / $50                                    |                          |
@@ -233,23 +243,33 @@ See Anthropic's [adaptive thinking](https://platform.claude.com/docs/en/build-wi
 - **Forced tools:** Opus and Sonnet 5.5/5.6 and Fable 5.1 reject forced calls; OpenClaw sends `auto` instead. Say in the prompt when a particular tool must run.
 - **Progress updates:** Opus and Sonnet 5.5/5.6, Fable, and Mythos send [short notes between tool calls](https://platform.claude.com/docs/en/build-with-claude/thinking#progress-updates), shown as normal replies.
 - **Continuity:** Fable and Opus or Sonnet 5.5/5.6 bind thinking to the exact conversation. Changing model, `/think` level, provider, transport, or account, or compacting, drops earlier thinking. Switching back cannot restore it. See [Session prefix stability](/reference/prompt-caching#session-prefix-stability).
-- **Pruning:** with `contextPruning.mode: "cache-ttl"`, direct API-key requests use [server-side tool-result clearing](/concepts/session-pruning#direct-anthropic-api-key-requests), which keeps thinking.
-
-The `appendOnlyRuntimeContext` and `inHistorySystemUpdates` replay-policy fields are
-deprecated and ignored.
+- **Pruning:** with `contextPruning.mode: "cache-ttl"`, direct API-key requests keep tool results until compaction. [Server-side tool-result clearing](/concepts/session-pruning#direct-anthropic-api-key-requests) is optional.
 
 ## Live model discovery
 
-With an Anthropic API key, OpenClaw gets new models from Anthropic's models endpoint.
-Their thinking and effort support appears as `params.claudeCapabilities`; an unknown
-model without that data stays hidden. Without a key, or if the endpoint is
-unreachable, OpenClaw uses its built-in list.
+With an Anthropic API key, OpenClaw gets new models from Anthropic. Without a key, or if
+Anthropic is unreachable, it uses its built-in list.
 
 <a id="safety-refusal-fallback-claude-fable-5" />
 <a id="safety-refusal-fallback-(claude-opus-5-and-fable-5)" />
 <a id="safety-refusal-fallback-claude-opus-5-and-fable-5" />
 
 <a id="safety-refusal-fallback-claude-opus-sonnet-5-5-and-fable" />
+
+## Streaming output for Claude 5 models
+
+For Anthropic Messages requests to Claude 5 models (every 5.x Opus, Sonnet,
+Haiku, Fable, and Mythos model), OpenClaw holds streamed text and thinking until
+Anthropic returns the final stop reason, then delivers them together. A
+mid-stream safety refusal therefore never exposes partial text.
+
+- This applies to every auth method, including token and OAuth logins. It is
+  separate from the [safety refusal fallback](#safety-refusal-fallback), which
+  only API-key requests use.
+- Chat clients see no progressive text for these models. The first text
+  arrives when the answer is complete, so a higher thinking effort means a
+  longer wait before anything appears.
+- There is no setting to turn it off. Earlier Claude models stream as usual.
 
 ## Safety refusal fallback
 
@@ -260,8 +280,7 @@ billed at the model that answered. If every turn must stay on the requested
 model, do not use these models through this path.
 </Warning>
 
-On direct API-key requests to `api.anthropic.com`, OpenClaw sends the
-`server-side-fallback-2026-07-01` beta header and `fallbacks: "default"`. When the
+On direct API-key requests to `api.anthropic.com`, when the
 classifier refuses, Anthropic sends the request to its recommended model, which does
 not need to be in your fallback chain. Sonnet 5.6 can fall back to 5.5 or 5.
 Sonnet 5 cache reads cost twice as much.
@@ -318,7 +337,9 @@ Approve the node pairing update when a node first offers these commands. On a
 [multi-user](/concepts/multi-user) Gateway, non-admins see only sessions adopted by
 their own profile. Discovery reads at most 64 MiB across 10,000 files, then reports
 `DISCOVERY_TRUNCATED`; search by exact session ID to find older sessions. API clients
-use `sessions.catalog.list` and `sessions.catalog.read` (`operator.read`).
+use `sessions.catalog.list` and `sessions.catalog.read` (`operator.read` for
+Gateway-local sessions; paired-node Claude sessions invoke node commands and require
+`operator.write`).
 
 To continue a Gateway-local `claude-cli` session, type in its composer
 (`sessions.catalog.continue`, `operator.write`). OpenClaw copies up to 200 items or
@@ -350,7 +371,7 @@ view-only. See
     `/fast on`, or `params: { fastMode: true }` on a model entry, uses Anthropic's
     native fast mode (research preview, up to 2.5x output throughput) for Fable 5.2,
     Opus 5.5, Opus 5, and Opus 4.8 on direct API-key requests to
-    `api.anthropic.com`. It sends `speed: "fast"` and `fast-mode-2026-02-01`.
+    `api.anthropic.com`.
 
     - It costs twice the standard rates, for example `$16/$80` per million input/output tokens for Fable 5.2, `$8/$40` for Opus 5.5, and `$10/$50` for Opus 5 and Opus 4.8.
     - Your account needs fast-mode access and a non-zero fast-mode rate limit; otherwise Anthropic returns a `429`.
@@ -363,14 +384,14 @@ view-only. See
 
   <Accordion title="Media understanding (image and PDF)">
     Image and PDF understanding use your Anthropic auth with no extra config. The
-    default model is `claude-opus-5-5`.
+    default is `claude-opus-5-6`, independent of your chat model. To keep 5.5, set
+    `agents.defaults.imageModel` and `agents.defaults.pdfModel` explicitly.
   </Accordion>
 
   <Accordion title="1M context window">
     The Claude 5.x models above, plus Opus 4.8, Opus 4.7, Opus 4.6, and Sonnet 4.6,
     get a 1M context window automatically, if your Anthropic credential has access.
-    They ignore `params.context1m`, and OpenClaw drops the retired
-    `context-1m-2025-08-07` beta from `anthropicBeta`.
+    `params.context1m` has no effect on them.
 
     On Claude CLI, older models such as Sonnet 4.6 need an eligible `[1m]` model ref
     or `params.context1m: true`. See

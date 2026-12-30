@@ -227,4 +227,22 @@ describe("required worker run admission", () => {
       result,
     );
   });
+
+  it.each(["runtime", "candidate"])(
+    "honors the required profile in the %s config",
+    async (source) => {
+      const explicitConfig = source === "candidate" ? state.config : {};
+      if (source === "candidate") {
+        state.config = {};
+      }
+      const run = vi.fn(localResult);
+      await expect(
+        withRequiredSessionPlacement({ sessionId: "helper" }, { config: explicitConfig }, run),
+      ).rejects.toThrow("available Gateway placement owner");
+      await expect(
+        withSessionPlacementTurnAdmission(turn, { ...turn, config: explicitConfig }, run),
+      ).rejects.toThrow("Gateway execution is disabled");
+      expect(run).not.toHaveBeenCalled();
+    },
+  );
 });

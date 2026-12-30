@@ -29,6 +29,14 @@ export function buildExecApprovalFollowupTarget(params: ExecHostCommandParams, a
   };
 }
 
+export function buildNonInteractiveApprovalDeniedText(command: string): string {
+  return [
+    "Exec denied (approval_required): this session can't ask for approval, so the command didn't run.",
+    "Use a command that doesn't need approval, or report that this command needs approval.",
+    `Command: ${command}`,
+  ].join("\n");
+}
+
 export function buildExecApprovalDeniedToolResult(
   text: string,
   cwd: string | undefined,

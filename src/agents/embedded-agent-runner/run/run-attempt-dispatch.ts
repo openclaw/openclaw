@@ -33,10 +33,12 @@ import { copyToolGrant } from "../../tool-policy-shared.js";
 import { resolveLiveToolResultMaxChars } from "../../tool-result-limits.js";
 import { createToolTerminalObserver } from "../../tool-terminal-outcome.js";
 import { preparePluginHarnessWorkspace, resolveHarnessWorkspace } from "../../workspace-sandbox.js";
+import { appendRecreatedNotice, settleRecreatedNotice } from "../../worktrees/recreated-notice.js";
 import { log } from "../logger.js";
+import { beginThinkingAttempt } from "../provider-prompt-state.js";
 import { remapExplicitSkillSelectionPath, remapSkillReferencePaths } from "../sandbox-skills.js";
 import { preparePluginHarnessSkills } from "../skill-runtime.js";
-import { mapThinkingLevelForProvider } from "../utils.js";
+import { prepareEmbeddedThinking } from "../utils.js";
 import { readDispatchAccessPrograms } from "./access-program.js";
 import { createAttemptContinuationRetryCount } from "./attempt-continuation-retry.js";
 import { withPreparedEmbeddedGatewayTools } from "./attempt-gateway-tools.js";
@@ -95,6 +97,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     resolveRunAttemptAuthProfileStore,
   } = preparedRuntime;
   const runtime = preparedRuntime.snapshot();
+  if (runtime.thinking.kind === "resolved" && !runtime.pluginHarnessOwnsTransport) {
+    beginThinkingAttempt(params.runId, runtime.attemptedThinking, runtime.thinking.level);
+  }
   const ceiling = runAdmission.readRunOperatorAuthority(params)?.participationCeiling;
   assertParticipationRuntime(ceiling, runtime.agentHarness.id);
   const effectiveModel = attachModelProviderRuntimePluginHandle(
@@ -102,8 +107,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     runtime.providerRuntimeHandle,
   );
 
-  const { resumeAfterEngineCompaction, afterRepetition } = sessionPromptState.activePrompt;
-  delete sessionPromptState.activePrompt.resumeAfterEngineCompaction;
+  const { preserveActiveTurn, afterRepetition } = sessionPromptState.activePrompt;
   delete sessionPromptState.activePrompt.afterRepetition;
 
   if (!input.startupStagesEmitted) {
@@ -135,7 +139,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     requestedAccessProgram === undefined
       ? undefined
       : resolveOperatorCompatibleCyberAccessProgram(
-          runAdmission.readRunOperatorAuthority(params),
+          runAdmission.readRunAccessProgramPolicy(params),
           cyberAccessPrograms,
           requestedAccessProgram,
         );
@@ -154,6 +158,13 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   if (!input.startupStagesEmitted) {
     startupStages.mark(EMBEDDED_RUN_ATTEMPT_DISPATCH_STAGE.prompt);
   }
+  const preparedThinking =
+    runtime.thinking.kind === "resolved"
+      ? prepareEmbeddedThinking(
+          runtime.thinking.level,
+          runtime.projectThinkingLevel ?? effectiveModel,
+        )
+      : undefined;
   const runtimePlan = buildAgentRuntimePlan({
     provider,
     modelId,
@@ -170,14 +181,11 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     workspaceDir,
     agentDir,
     agentId: workspaceResolution.agentId,
-    thinkingLevel:
-      runtime.thinking.kind === "native"
-        ? undefined
-        : mapThinkingLevelForProvider(runtime.thinking.level, effectiveModel),
+    thinkingLevel: preparedThinking?.providerThinkingLevel,
     extraParamsOverride: { ...params.streamParams, fastMode: attemptFastMode },
     cyberAccessPrograms,
     permittedCyberAccessPrograms: resolvePermittedOperatorCyberAccessPrograms(
-      runAdmission.readRunOperatorAuthority(params),
+      runAdmission.readRunAccessProgramPolicy(params),
     ),
   });
   if (!params.admittedRunContext) {
@@ -305,6 +313,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   assertRequiredPlacementSandbox(sessionId, Boolean(nativePlacement?.sandbox));
   assertActiveRun();
   const pluginWorkspace = placement?.workspace;
+  const runtimeContextFragments = appendRecreatedNotice(params, pluginWorkspace?.workspaceNotice);
   const continuationRetryCount = createAttemptContinuationRetryCount(
     params,
     runtime,
@@ -444,9 +453,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
           assertCurrent: preparedSessionTargetScope.assertCurrent,
         }
       : undefined;
-  const memoryScribe = terminalRetryState.completionCheck?.memoryScribe;
   const attemptBase = {
-    ...(resumeAfterEngineCompaction && { resumeAfterEngineCompaction }),
+    ...(preserveActiveTurn && { preserveActiveTurn }),
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
     projectMemoryBudget: runInput.projectMemoryBudget,
     bindWatchdogAttempt: attemptControls.bindWatchdogAttempt,
@@ -464,6 +472,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     runCleanupSettlement: params.runCleanupSettlement,
     joinObservation: params.joinObservation,
     onMemoryFlushModelProgress: params.onMemoryFlushModelProgress,
+    onReplyUsage: params.onReplyUsage,
     permissionChange: input.permissionChange,
     admittedRunContext: params.admittedRunContext,
     startedAtMs: runInput.startedAtMs,
@@ -492,13 +501,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     gatewayUiCommandTarget: params.gatewayUiCommandTarget,
     mcpRequesterProfileId: params.mcpRequesterProfileId,
     pinnedWidgetAuthoring: params.pinnedWidgetAuthoring,
-    toolBindings: memoryScribe
-      ? {
-          ...params.toolBindings,
-          knowledge_memory_import_progress: memoryScribe.observe,
-          knowledge_memory_import_report: memoryScribe.formatReport,
-        }
-      : params.toolBindings,
+    toolBindings: params.toolBindings,
     chatType: params.chatType,
     agentAccountId: params.agentAccountId,
     conversationRoutePeerId: params.conversationRoutePeerId,
@@ -522,6 +525,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     ...resolveHarnessWorkspace(workspaceDir, params, pluginWorkspace, pluginSandbox),
     bootstrapWorkspaceDir,
     permissionMode: params.permissionMode,
+    fullAccessConsentSessionId:
+      pluginWorkspace?.sessionPermissionPolicy?.fullAccessConsentSessionId,
     requireWorkspaceOnly: params.requireWorkspaceOnly,
     agentDir,
     preparedModelRuntime: runInput.preparedModelRuntime,
@@ -573,6 +578,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     images: promptMedia.images,
     imageOrder: promptMedia.imageOrder,
     media: promptMedia.media,
+    clientConversation:
+      runtime.pluginHarnessOwnsTransport || fallbackActive ? undefined : params.clientConversation,
     clientTools: params.clientTools,
     disableTools: params.disableTools,
     provider,
@@ -586,6 +593,12 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     agentHarnessRuntimeOverride: runtime.agentHarness.id,
     modelSelectionLocked: params.modelSelectionLocked,
     modelFallbacksOverride: params.modelFallbacksOverride,
+    ...(input.summaryFallback &&
+    input.runInput.fallbackConfigured &&
+    !fallbackActive &&
+    input.preparedRuntime.genericCompactionRecoveryAllowed
+      ? { summaryFallback: input.summaryFallback }
+      : {}),
     ...(captureRuntimeArtifact ? { captureRuntimeArtifact: true } : {}),
     ...(expectedArtifact?.artifact && { expectedRuntimeArtifact: expectedArtifact.artifact }),
     ...(params.sessionKey
@@ -598,7 +611,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         }
       : {}),
     runtimePlan,
-    observeToolTerminal: createToolTerminalObserver(params.runId),
+    observeToolTerminal: createToolTerminalObserver(
+      params.runId,
+      params.trigger === "cron" ? params.modelWorkState : undefined,
+    ),
     model: applyAuthHeaderOverride(
       applyLocalNoAuthHeaderOverride(
         effectiveModel,
@@ -667,7 +683,14 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     deferTerminalLifecycle: params.deferTerminalLifecycle ?? params.deferTerminalLifecycleEnd,
     onDeferredLifecycleOwner: params.onDeferredLifecycleOwner,
     onDeferredLifecycleAbort: params.onDeferredLifecycleAbort,
-    onExecutionPhase: params.onExecutionPhase,
+    onExecutionPhase: pluginWorkspace
+      ? (info) => {
+          if (info.phase === "turn_accepted" || info.phase === "model_call_started") {
+            settleRecreatedNotice(params.sessionKey, { ...params, runtimeContextFragments });
+          }
+          params.onExecutionPhase?.(info);
+        }
+      : params.onExecutionPhase,
     ...promptAdditions,
     extraSystemPromptTurnContext: params.extraSystemPromptTurnContext,
     preparedTtsPreferences: params.preparedTtsPreferences,
@@ -675,6 +698,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     messageToolFinalByDefault: params.messageToolFinalByDefault,
     silentReplyPromptMode: params.silentReplyPromptMode,
     taskSuggestionDeliveryMode: params.taskSuggestionDeliveryMode,
+    typedInChatWindow: params.typedInChatWindow,
     inputProvenance: params.inputProvenance,
     trustedInternalHandoff: params.trustedInternalHandoff,
     scheduledToolPolicy: params.scheduledToolPolicy,
@@ -721,12 +745,14 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     codeModeOverride: params.codeModeOverride,
     disableToolSearch: params.disableToolSearch,
     compactionForbidden: params.disableCompactionRecovery,
+    reuseChatPrompt: params.reuseChatPrompt,
+    onlyAccount: params.onlyAccount,
     sessionReadScopeKey: params.sessionReadScopeKey,
     blindPrompt: params.blindPrompt,
     forceMessageTool: params.forceMessageTool,
     requireExplicitMessageTarget: params.requireExplicitMessageTarget,
     internalEvents: params.internalEvents,
-    runtimeContextFragments: params.runtimeContextFragments,
+    runtimeContextFragments,
     bootstrapPromptWarningSignaturesSeen: input.bootstrapPromptWarningSignaturesSeen,
     bootstrapPromptWarningSignature: input.bootstrapPromptWarningSignaturesSeen.at(-1),
     suppressNextUserMessagePersistence,
@@ -766,6 +792,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       : {
           ...attemptBase,
           thinkLevel: runtime.thinking.level,
+          ...(!runtime.pluginHarnessOwnsTransport ? { preparedThinking } : {}),
           ...(runtime.pluginHarnessOwnsTransport &&
           params.thinkLevel !== undefined &&
           params.thinkingExplicit !== false
@@ -855,6 +882,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   continuationRetryCount.applyTo(rawAttempt);
   return {
     dispatchedAttempt: { rawAttempt, preparedAttempt: attemptParams },
+    runtime,
+    providerThinkingLevel: preparedThinking?.providerThinkingLevel,
     runtimePlan,
     startupStagesEmitted: true,
   };

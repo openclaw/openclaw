@@ -39,22 +39,25 @@ it("keeps collection guidance in the automation message for an existing session"
 
 it("supplies the retained result as data without changing job instructions", () => {
   const result = { outcome: "blocked" as const, summary: "Approval still pending.", atMs: 1234 };
-  const { commandBody } = buildCronCommandBody({
-    job: {
-      id: "watch",
-      name: "Synthetic watch",
-      payload: { kind: "agentTurn", message: "Check queue." },
-      state: {
-        lastMeaningfulResult: result,
-        checkFailures: [{ id: "invoice-sync", reports: 1 }],
-      },
+  const job = {
+    id: "watch",
+    name: "Synthetic watch",
+    description: "For the board meeting on 14 October.",
+    payload: { kind: "agentTurn" as const, message: "Check queue." },
+    state: {
+      lastMeaningfulResult: result,
+      checkFailures: [{ id: "invoice-sync", reports: 1 }],
     },
+  };
+  const { commandBody } = buildCronCommandBody({
+    job,
     message: "Check queue.",
     baseSessionKey: "cron:watch",
     timeLine: "Current time: 2026-10-24T00:00:00Z",
   });
   expect(commandBody).toContain("Check queue.");
   expect(commandBody).toContain('["invoice-sync"]');
+  expect(commandBody).not.toContain("board meeting");
   expect(commandBody).toContain(
     "Previous meaningful automation result:\n" + JSON.stringify(result),
   );
@@ -64,6 +67,24 @@ it("supplies the retained result as data without changing job instructions", () 
   expect(commandBody).toContain("return the requested report even when nothing changed");
   expect(commandBody).toContain("Do not record no_change or return NO_REPLY for a required report");
   expect(commandBody).toContain('{"action":"record_result","outcome":"no_change"}');
+});
+
+it.each([
+  { payload: { kind: "agentTurn", message: "Check.", toolsAllow: ["read"] } },
+  { payload: { kind: "agentTurn", message: "Check." }, deleteAfterRun: true },
+  {
+    payload: { kind: "agentTurn", message: "Check." },
+    schedule: { kind: "at", at: "2026-12-24T00:00:00Z" },
+  },
+] as const)("offers to turn off only a job that can: %o", (job) => {
+  const { commandBody } = buildCronCommandBody({
+    job: { id: "check", name: "Check", ...structuredClone(job) } as never,
+    message: "Check.",
+    baseSessionKey: "cron:check",
+    timeLine: "",
+  });
+  expect(commandBody).not.toContain('"stop":true');
+  expect(commandBody).toContain("remove it if your available tools allow");
 });
 
 it("points a shortened scratch at the scratch_get action instead of an unaddressed reread", () => {

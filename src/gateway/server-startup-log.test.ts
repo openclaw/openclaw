@@ -290,12 +290,48 @@ describe("gateway startup log", () => {
         agents: { entries: { main: { fastModeDefault: true } } },
       },
     ),
-  ])("formats $name in startup model details", async ({ name, expected, cfg }) => {
-    if (name === "provider thinking default") {
-      modelMocks.resolveThinkingDefault.mockReturnValueOnce("off");
-    }
-    const { info } = await startup({ cfg });
-    expect(info.mock.calls[0]?.[0]).toBe(expected);
-    expect(stripAnsi(String(info.mock.calls[0]?.[1]?.consoleMessage))).toBe(expected);
-  });
+    {
+      name: "missing model on a named profile",
+      expected:
+        "agent model: not configured (choose one in Settings → Models or run `openclaw --profile lab models set <provider/model>`)",
+      cfg: {},
+      env: { PATH: "", OPENCLAW_PROFILE: "lab" },
+    },
+    {
+      name: "missing model on the default profile",
+      expected:
+        "agent model: not configured (choose one in Settings → Models or run `openclaw models set <provider/model>`)",
+      cfg: {},
+      env: { PATH: "" },
+    },
+    {
+      name: "missing model when default is explicitly selected over an ambient profile",
+      expected:
+        "agent model: not configured (choose one in Settings → Models or run `openclaw --profile default models set <provider/model>`)",
+      cfg: {},
+      env: { PATH: "", OPENCLAW_PROFILE: "default" },
+    },
+  ])(
+    "logs $name in startup model details",
+    async ({
+      name,
+      expected,
+      cfg,
+      env,
+    }: {
+      name: string;
+      expected: string;
+      cfg: StartupConfig;
+      env?: Record<string, string | undefined>;
+    }) => {
+      if (name === "provider thinking default") {
+        modelMocks.resolveThinkingDefault.mockReturnValueOnce("off");
+      }
+      const { info } = await startup({ cfg, ...(env ? { env } : {}) });
+      expect(info.mock.calls[0]?.[0]).toBe(expected);
+      if (!env) {
+        expect(stripAnsi(String(info.mock.calls[0]?.[1]?.consoleMessage))).toBe(expected);
+      }
+    },
+  );
 });

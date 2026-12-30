@@ -7,6 +7,10 @@ import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import type { GatewayReloadPlan } from "./config-reload-plan.js";
 import type { GatewayHotReloadApplication } from "./config-reload-status.types.js";
 
+export type VerifiedSshDestinations = NonNullable<
+  RuntimeConfigSnapshotRefreshOptions["verifiedSshDestinations"]
+>;
+
 export type GatewayConfigReloadCandidate = {
   config: OpenClawConfig;
   compareConfig: OpenClawConfig;
@@ -17,11 +21,14 @@ export type GatewayConfigReloadCandidate = {
   runtimeRefresh?: RuntimeConfigSnapshotRefreshOptions;
   application?: RuntimeConfigWriteApplicationClaim;
   carriedApplications?: RuntimeConfigWriteApplicationClaim[];
+  carriedSshWrites?: VerifiedSshDestinations[];
   epoch: number;
   snapshot: ConfigFileSnapshot;
 };
 
 export type GatewayConfigReloadTransactionOwnership = {
+  supersedeSshWrite?: (write: VerifiedSshDestinations) => void;
+  carriedSshWrites?: readonly VerifiedSshDestinations[];
   isCurrent: () => boolean;
   hasNewerSourceObservation: () => boolean;
   checkpoint: () => Promise<void>;
@@ -46,6 +53,7 @@ export type GatewayConfigReloaderOptions = {
   initialCompareConfig?: OpenClawConfig;
   initialSnapshotRawHash: string | null;
   initialAuthoredConfig: unknown;
+  initialSshSource?: import("../config/types.gateway.js").GatewayNodesConfig["ssh"];
   initialIncludedPaths?: readonly string[];
   initialSnapshotValid: boolean;
   initialSnapshotIssues: ConfigFileSnapshot["issues"];
@@ -109,7 +117,10 @@ export type GatewayConfigReloaderOptions = {
   promoteSnapshot?: (snapshot: ConfigFileSnapshot, reason: string) => Promise<boolean>;
   initialPluginInstallRecords?: PluginInstallRecords;
   readPluginInstallRecords?: () => Promise<PluginInstallRecords>;
-  subscribeToWrites?: (listener: (event: ConfigWriteNotification) => void) => () => void;
+  subscribeToWrites?: (
+    listener: (event: ConfigWriteNotification) => void,
+    getAcceptedSource?: () => OpenClawConfig,
+  ) => () => void;
   log: {
     info: (msg: string) => void;
     warn: (msg: string) => void;

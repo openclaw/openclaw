@@ -42,7 +42,7 @@ While the new composer is open, status visits keep their own schedule: **when yo
 
 Settings → Appearance → **Lobster visits**.
 
-The toggle is browser-local and does exactly what it says. Off means never, including the worried disconnect pacing. Your Gateway status dot continues to work regardless; the lobster was never your only source of truth, just the most sympathetic one.
+Mobile browsers skip the lobster and other visitors, even if **Lobster visits** is on. On desktop, the toggle applies to the current browser. Off means never, including the worried disconnect pacing. Your Gateway status dot continues to work regardless; the lobster was never your only source of truth, just the most sympathetic one.
 
 A theme without a mascot hides the resident lobster and visiting lobster strangers while it is active. Ordinary critters can still cross the composer ledge when **Lobster visits** is enabled. Your toggle stays unchanged, and enabled lobster visits return when you switch to a theme with the mascot.
 

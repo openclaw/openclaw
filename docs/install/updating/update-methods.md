@@ -10,8 +10,6 @@ sidebarTitle: "Update methods"
 
 Ways to install or update OpenClaw other than a plain [`openclaw update`](/install/updating).
 
-An update [requested in chat](/install/updating#from-chat) uses the built-in updater on standard installs. A Gateway served directly from a Git checkout can use its documented in-place procedure, if the host allows it. The request does not authorize switching the install method.
-
 ## Switch between npm and git installs
 
 Your state, config, credentials, and workspace in `~/.openclaw` stay in place. Preview first:
@@ -38,8 +36,8 @@ openclaw update --channel stable
 | `extended-stable` | Package install. Rejected on a Git checkout.                                                                                                                     |
 
 - The old Gateway serves until the new release is verified, then restarts. With `--no-restart`, a Git or switched release stays pending until the next Gateway start. Doctor maintenance can still restart the service.
-- A failed candidate leaves the previous install working. A schema migration or config edit after activation prevents [automatic rollback](/cli/update/repair-and-recovery#automatic-schema-neutral-rollback). See also [failed update recovery](/gateway/restart-recovery#recovery-after-a-failed-update).
-- Git updates build in a separate worktree and do not move your checkout's `HEAD` or its `dist`. Local commits are rebased or merged onto the target. If the newest commit conflicts, the updater tries up to ten commits. No Git name or email is needed.
+- If the new release fails its checks, the previous install keeps working. A schema migration or config edit after activation prevents [automatic rollback](/cli/update/repair-and-recovery#automatic-schema-neutral-rollback). See also [failed update recovery](/gateway/restart-recovery#recovery-after-a-failed-update).
+- Git updates build in a separate worktree and do not move your checkout's `HEAD` or its `dist`. Local commits are rebased or merged onto the target.
 - If another managed Gateway shares the installation, the update refuses. Stop it through its own service manager or Startup entry, retry, then start it again.
 - If the Gateway service uses a different package root than your CLI, see [managed-service updates](/install/updating#recommended-openclaw-update). A Bun service is updated at its own root and needs Bun 1.4.4+ with WAL-safe `node:sqlite`. On Node, the Node version must satisfy the target's `engines.node`.
 - On macOS, if Doctor reports a disabled Gateway LaunchAgent after an interrupted update, finish the update or Doctor first. Then run the printed `openclaw gateway start` command with the same profile and overrides. `doctor --fix` does not start a stopped Gateway.
@@ -93,11 +91,9 @@ If the target's pnpm version cannot run, fix the target's pin or install a compa
 A running older updater or server script keeps its old code, even after it checks out newer files. If it uses your ambient pnpm, select a pnpm that works for both the target and your rollback version before you update across a pnpm version change.
 </Warning>
 
-The 2026.9.4 script builds before its final restart. If that restart fails after a successful build, recover the service yourself.
-
 ### Git update fails at git-update-history
 
-Git installs on stable releases before **2026.12.1** can fail to update to dev with `fetch-failed` and `outputLimitExceeded: true` at `git-update-history` ([#214174](https://github.com/openclaw/openclaw/issues/214174)). **2026.12.1-beta.1** and later do not.
+Git installs on stable releases before **2026.12.1** can fail to update to dev with `fetch-failed` and `outputLimitExceeded: true` at `git-update-history`.
 
 Recover once from a clean checkout at a release tag. Check that `origin` is the official OpenClaw repository and `git status --short` is empty. Keep the same service account and profile, and stop other Gateways that share the checkout.
 
@@ -117,7 +113,7 @@ openclaw update --channel dev &&
 openclaw gateway status --deep
 ```
 
-Fetch rather than pull: a release tag need not be an ancestor of main. If a step fails, stop there and keep the [verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup). Switching Git back does not undo a database migration.
+If a step fails, stop there and keep the [verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup). Switching Git back does not undo a database migration.
 
 ## Alternative: re-run the installer
 
@@ -248,6 +244,7 @@ A newer target cannot repair the updater that is already running. Install the ta
 
 | Installed version    | Symptom                                                                                                                                                                                                                       |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026.9.3             | The update stops after five minutes                                                                                                                                                                                           |
 | 2026.9.3, 2026.9.4   | `Installation recovery is unverified`, `Package rollback verification timed out`, or `retained package tree changed`                                                                                                          |
 | 2026.9.7, 2026.9.8   | `Package publication recovery permissions are unsafe` at `package-swap`. Keep the `.openclaw.package-activation-<key>.control` receipt. Permission changes, `openclaw doctor --fix`, and `openclaw update repair` do not help |
 | 2026.10.10–2026.11.2 | `spawnSync node ETIMEDOUT`, or `Could not determine whether backup files are SQLite databases` with `Invalid string length`                                                                                                   |
@@ -259,7 +256,7 @@ find "${OPENCLAW_STATE_DIR:-$HOME/.openclaw}" -type f -exec head -c 16 {} + > /d
 openclaw update
 ```
 
-Removing regenerable directories such as `node_modules` from workspaces also helps, and is the only option for `Invalid string length` besides the manual procedure. For its backup step, use `openclaw backup create --no-include-workspace --verify` and preserve workspaces separately. If that also times out, stop the Gateway and other writers and take a verified filesystem or volume snapshot of the state, config, credentials, agent, and workspace directories. Do not copy only the main file of a live SQLite database. Fixed in 2026.11.3 and 2026.11.5-beta.1.
+Removing regenerable directories such as `node_modules` from workspaces also helps, and is the only option for `Invalid string length` besides the manual procedure. For its backup step, use `openclaw backup create --no-include-workspace --verify` and preserve workspaces separately. If that also times out, stop the Gateway and other writers and take a verified filesystem or volume snapshot of the state, config, credentials, agent, and workspace directories. Do not copy only the main file of a live SQLite database.
 
 ### Package lifecycle and operator state
 
@@ -271,9 +268,7 @@ Installing a package does not migrate state or plugins. `openclaw update` runs D
 Older packages, including `2026.8.1`, can migrate the state database during installation even with that variable set. Back up before upgrading. To try such a package safely, use a disposable environment with separate home, config, and state directories. A different npm prefix does not isolate state.
 </Warning>
 
-### Stuck on 2026.9.3
-
-The 2026.9.3 updater has a fixed five-minute limit. Use the [manual procedure](#alternative-manual-npm-pnpm-or-bun) once.
+<a id="stuck-on-2026-9-3" />
 
 If the installed release still prints **Fix each drifted plugin** after `openclaw doctor --fix` (2026.9.5 and earlier), run its printed `openclaw plugins update` commands before you start the Gateway.
 
