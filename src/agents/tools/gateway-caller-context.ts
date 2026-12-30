@@ -63,7 +63,6 @@ type GatewayToolCallerIdentity = {
   readOnly?: boolean;
   webchatMcpRequester?: WebchatMcpRequester;
   watchdogAttempt?: SessionControllerWatchdogAttempt;
-  /** Monotonic deadline for returning collector results within the caller's transport budget. */
   collectorWaitDeadlineMs?: number;
   personalToolParticipants?: ReplyTurnParticipants;
   personalToolUser?: string;
