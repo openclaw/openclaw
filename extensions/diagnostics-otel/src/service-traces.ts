@@ -34,7 +34,7 @@ type ChannelTurn = {
 type TurnOutcome = Pick<
   Extract<DiagnosticEventPayload, { type: "message.processed" }>,
   "outcome" | "reason"
-> & { errorType?: string };
+> & { errorType?: string; agentId?: string };
 
 const HTTP_METHODS = new Set([
   "CONNECT",
@@ -384,6 +384,16 @@ export function createDiagnosticsTraceRuntime(
         delete attrs["openclaw.reason"];
       }
       const errorType = note?.errorType && normalizeDiagnosticValue(note.errorType);
+      if (note?.agentId) {
+        const agentId = normalizeDiagnosticValue(note.agentId);
+        if (attrs["openclaw.agent"] !== agentId) {
+          delete attrs["openclaw.session.id"];
+          delete attrs["gen_ai.conversation.id"];
+          delete attrs["input.value"];
+          delete attrs["output.value"];
+        }
+        attrs["openclaw.agent"] = agentId;
+      }
       if (errorType) {
         attrs["error.type"] = errorType;
       }

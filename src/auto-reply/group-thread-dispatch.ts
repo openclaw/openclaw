@@ -32,6 +32,7 @@ import type {
   DispatchFromConfigResult,
   DispatchReplyFromConfig,
 } from "./reply/dispatch-from-config.types.js";
+import { noteDispatchProcessedOutcome } from "./reply/dispatch-processed-outcome.js";
 import { finalizeInboundContext } from "./reply/inbound-context.js";
 import {
   createReplyDispatchSettledCounts,
@@ -251,6 +252,7 @@ export async function dispatchGroupThread(
     params.replyOptions?.abortSignal,
     params.replyOptions?.turnAdoptionLifecycle?.abortSignal,
   ].filter((signal): signal is AbortSignal => signal !== undefined);
+  let failedAgentId: string | undefined;
   const run = await runGroupThread<DispatchFromConfigResult>({
     cfg,
     group,
@@ -292,7 +294,19 @@ export async function dispatchGroupThread(
         }).sessionKey;
       }
       const child = prepareParticipant(params, sessionKey);
-      return withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) });
+      try {
+        const result = await withReplyDispatcher({
+          dispatcher: child.dispatcher,
+          run: () => dispatch(child),
+        });
+        if (readAgentRunTerminalOutcome(result) === "failed") {
+          failedAgentId ??= turn.agentId;
+        }
+        return result;
+      } catch (error) {
+        failedAgentId ??= turn.agentId;
+        throw error;
+      }
     },
   });
   const all = (test: (result: DispatchFromConfigResult) => boolean) =>
@@ -332,6 +346,13 @@ export async function dispatchGroupThread(
   }
   if (outcome) {
     recordAgentRunTerminalOutcome(result, outcome);
+  }
+  if (outcome === "failed") {
+    noteDispatchProcessedOutcome({
+      outcome: "error",
+      reason: "group_thread_participant_failed",
+      agentId: failedAgentId,
+    });
   }
   return result;
 }

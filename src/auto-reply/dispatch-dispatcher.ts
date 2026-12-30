@@ -3,7 +3,10 @@ import { logVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { noteDeliverySettlementFailure } from "./reply/dispatch-processed-outcome.js";
+import {
+  noteDeliverySettlementFailure,
+  noteDispatchProcessedOutcome,
+} from "./reply/dispatch-processed-outcome.js";
 import type { ReplyDispatchReceipt, ReplyDispatcher } from "./reply/reply-dispatcher.types.js";
 
 type ReplyDispatcherSettledTask = () => Promise<void> | void;
@@ -63,25 +66,32 @@ export async function runReplyDispatcherSettledTasks(dispatcher: ReplyDispatcher
 export async function settleReplyDispatcher(params: {
   dispatcher: ReplyDispatcher;
   onSettled?: () => void | Promise<void>;
+  onFailure?: (source: "delivery" | "task") => void;
 }): Promise<ReplyDispatchReceipt | undefined> {
   params.dispatcher.markComplete();
   let receipt: ReplyDispatchReceipt | void = undefined;
-  const failures: unknown[] = [];
+  const failures: Array<{ error: unknown; source: "delivery" | "task" }> = [];
   try {
     receipt = await params.dispatcher.waitForIdle();
   } catch (error) {
-    failures.push(error);
+    failures.push({ error, source: "delivery" });
   }
   const tasks = settledTasksByDispatcher.get(params.dispatcher) ?? [];
-  for (const task of [...Array.from(tasks, (pending) => pending.run), params.onSettled]) {
+  const operations = [
+    ...Array.from(tasks, (pending) => ({ run: pending.run, source: "task" as const })),
+    { run: params.onSettled, source: "delivery" as const },
+  ];
+  for (const operation of operations) {
     try {
-      await task?.();
+      await operation.run?.();
     } catch (error) {
-      failures.push(error);
+      failures.push({ error, source: operation.source });
     }
   }
-  if (failures.length > 0) {
-    throw failures[0];
+  const firstFailure = failures[0];
+  if (firstFailure) {
+    params.onFailure?.(firstFailure.source);
+    throw firstFailure.error;
   }
   return receipt || undefined;
 }
@@ -98,12 +108,22 @@ export async function withReplyDispatcher<T>(params: {
   } catch (error) {
     run = { error };
   }
+  const settlementFailure: { source: "delivery" | "task" } = { source: "delivery" };
   try {
-    const receipt = await settleReplyDispatcher(params);
+    const receipt = await settleReplyDispatcher({
+      ...params,
+      onFailure: (source) => {
+        settlementFailure.source = source;
+      },
+    });
     params.onSettledReceipt?.(receipt);
   } catch (error) {
     if ("value" in run) {
-      noteDeliverySettlementFailure();
+      if (settlementFailure.source === "task") {
+        noteDispatchProcessedOutcome({ outcome: "error", errorType: "REPLY_SETTLEMENT_FAILED" });
+      } else {
+        noteDeliverySettlementFailure();
+      }
       throw error;
     }
   }

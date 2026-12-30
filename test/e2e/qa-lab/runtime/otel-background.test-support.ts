@@ -4,9 +4,11 @@ import {
   createAgentRunRestartAbortError,
 } from "../../../../src/agents/run-termination.js";
 import { runUtilityCompletion } from "../../../../src/agents/utility-completion.js";
+import { registerReplyDispatcherSettledTask } from "../../../../src/auto-reply/dispatch-dispatcher.js";
 import { throwIfDispatchInterrupted } from "../../../../src/auto-reply/reply/dispatch-from-config.abort.js";
 import { noteDispatchProcessedOutcome } from "../../../../src/auto-reply/reply/dispatch-processed-outcome.js";
 import { finalizeInboundContext } from "../../../../src/auto-reply/reply/inbound-context.js";
+import { captureReplyDispatchDeliveryOutcome } from "../../../../src/auto-reply/reply/reply-dispatcher.js";
 import {
   ReplySessionInitConflictError,
   runWithSessionInitConflictRetry,
@@ -139,6 +141,110 @@ export async function sendReplyWithDiagnosticsOff() {
     return await sendOtelChannelReply("telegram", "late");
   } finally {
     setDiagnosticsEnabledForProcess(enabled);
+  }
+}
+
+export async function sendOtelGroupThreadReply(delivered: string[]) {
+  const channel = "telegram";
+  const routeSessionKey = "agent:routed:telegram:group:example";
+  const { dispatchInboundMessageWithBufferedDispatcher } =
+    await import("../../../../src/auto-reply/dispatch.js");
+  try {
+    return await runPreparedChannelTurn({
+      channel,
+      routeSessionKey,
+      storePath: ":memory:",
+      ctxPayload: finalizeInboundContext({ SessionKey: routeSessionKey, Provider: channel }),
+      recordInboundSession: async () => {},
+      runDispatch: () =>
+        dispatchInboundMessageWithBufferedDispatcher({
+          cfg: {
+            agents: { entries: { alice: {}, bob: {} } },
+            broadcast: { strategy: "sequential", "telegram:example": ["alice", "bob"] },
+          },
+          ctx: {
+            SessionKey: routeSessionKey,
+            Provider: channel,
+            Surface: channel,
+            OriginatingChannel: channel,
+            NativeChannelId: "example",
+            ChatType: "group",
+            MessageSid: "group-message",
+            Body: "Synthetic group request",
+          },
+          dispatcherOptions: {
+            deliver: async (payload) => {
+              delivered.push(payload.text ?? "");
+              await deliverTestPayload(channel);
+            },
+          },
+          dispatchReplyFromConfig: async ({ ctx, dispatcher }) => {
+            const lifecycle = createDiagnosticMessageLifecycle({
+              enabled: true,
+              channel,
+              sessionKey: ctx.SessionKey,
+              agentId: ctx.AgentId,
+              sessionId: `session-${ctx.AgentId}`,
+              userPrompt: `prompt-${ctx.AgentId}`,
+              source: "dispatch",
+              trackSessionState: false,
+            });
+            lifecycle.markProcessing();
+            if (ctx.AgentId === "alice") {
+              lifecycle.markProcessed("error", { error: "synthetic participant failure" });
+              noteDispatchProcessedOutcome({ outcome: "error" });
+              await waitForDiagnosticEventsDrained();
+              throw new Error("synthetic participant failure");
+            }
+            dispatcher.sendFinalReply({ text: "Synthetic reply" });
+            lifecycle.markProcessed("completed", { finalResponse: "Synthetic reply" });
+            noteDispatchProcessedOutcome({ outcome: "completed" });
+            await waitForDiagnosticEventsDrained();
+            return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+          },
+        }),
+    });
+  } finally {
+    await waitForDiagnosticEventsDrained();
+  }
+}
+
+export async function sendOtelPostSendHandoff(events: string[]) {
+  const channel = "telegram";
+  const routeSessionKey = "agent:main:telegram:direct:example";
+  const { dispatchInboundMessageWithBufferedDispatcher } =
+    await import("../../../../src/auto-reply/dispatch.js");
+  try {
+    return await runPreparedChannelTurn({
+      channel,
+      routeSessionKey,
+      storePath: ":memory:",
+      ctxPayload: finalizeInboundContext({ SessionKey: routeSessionKey, Provider: channel }),
+      recordInboundSession: async () => {},
+      runDispatch: () =>
+        dispatchInboundMessageWithBufferedDispatcher({
+          cfg: {},
+          ctx: { SessionKey: routeSessionKey, Provider: channel, ChatType: "direct" },
+          dispatcherOptions: {
+            deliver: async () => {
+              await deliverTestPayload(channel);
+              events.push("delivered");
+            },
+          },
+          dispatchReplyFromConfig: async ({ dispatcher }) => {
+            const payload = { text: "Synthetic continuation status" };
+            const outcome = captureReplyDispatchDeliveryOutcome(payload);
+            dispatcher.sendFinalReply(payload);
+            registerReplyDispatcherSettledTask(dispatcher, async () => {
+              events.push(await outcome.promise);
+              throw new Error("synthetic handoff failure");
+            });
+            return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+          },
+        }),
+    });
+  } finally {
+    await waitForDiagnosticEventsDrained();
   }
 }
 

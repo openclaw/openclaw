@@ -39,6 +39,8 @@ import {
   runOtelObserverCompletion,
   sendOtelChannelReply,
   sendOtelCronAnnouncement,
+  sendOtelGroupThreadReply,
+  sendOtelPostSendHandoff,
   sendReplyWithDiagnosticsOff,
 } from "../../../test/e2e/qa-lab/runtime/otel-background.test-support.js";
 import {
@@ -898,6 +900,42 @@ test.each([
     code: SpanStatusCode.ERROR,
     message: errorType,
   });
+});
+
+test("keeps the failed group participant on the channel turn", async () => {
+  await startOtelService({ traces: true, captureContent: true });
+  const delivered: string[] = [];
+  const result = await sendOtelGroupThreadReply(delivered);
+  expect(result.dispatched).toBe(true);
+  expect(delivered).toEqual(["Synthetic reply"]);
+  const spans = sdk.exporter.getFinishedSpans();
+  const turn = spans.find((span) => span.name === "openclaw.message.processed");
+  const delivery = spans.find((span) => span.name === "openclaw.message.delivery");
+  expect(turn).toMatchObject({
+    status: { code: SpanStatusCode.ERROR },
+    attributes: { "openclaw.outcome": "error", "openclaw.agent": "alice" },
+  });
+  expect(turn?.attributes["openclaw.session.id"]).toBeUndefined();
+  expect(turn?.attributes["gen_ai.conversation.id"]).toBeUndefined();
+  expect(turn?.attributes["input.value"]).toBeUndefined();
+  expect(turn?.attributes["output.value"]).toBeUndefined();
+  expect(delivery?.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
+});
+
+test("distinguishes a post-send handoff failure from a failed send", async () => {
+  await startOtelService({ traces: true });
+  const events: string[] = [];
+  await expect(sendOtelPostSendHandoff(events)).rejects.toThrow("synthetic handoff failure");
+  expect(events).toEqual(["delivered", "delivered"]);
+  const spans = sdk.exporter.getFinishedSpans();
+  const turn = spans.find((span) => span.name === "openclaw.message.processed");
+  const delivery = spans.find((span) => span.name === "openclaw.message.delivery");
+  expect(turn).toMatchObject({
+    status: { code: SpanStatusCode.ERROR },
+    attributes: { "openclaw.outcome": "error", "error.type": "REPLY_SETTLEMENT_FAILED" },
+  });
+  expect(delivery?.status.code).not.toBe(SpanStatusCode.ERROR);
+  expect(delivery?.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
 });
 
 test("delivers without exporting a turn when process diagnostics are off", async () => {

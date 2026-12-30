@@ -4,7 +4,8 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 export type DispatchProcessedNote = {
   outcome: "completed" | "skipped" | "error";
   reason?: string;
-  errorType?: "CHANNEL_DELIVERY_FAILED" | "CHANNEL_PARTIAL_DELIVERY";
+  errorType?: "CHANNEL_DELIVERY_FAILED" | "CHANNEL_PARTIAL_DELIVERY" | "REPLY_SETTLEMENT_FAILED";
+  agentId?: string;
 };
 
 type DispatchProcessedOutcomeSink = { current?: DispatchProcessedNote };
