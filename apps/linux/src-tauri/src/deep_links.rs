@@ -555,8 +555,9 @@ fn saved_registration(
     // local index still orders implicit handlers after saved choices.
     let user_apps = glib::user_data_dir().join("applications");
     let no_xdg = xdg.is_empty() || stale_index;
-    let cached_fallback =
-        no_xdg && !gio.is_empty() && cached_before(&user_apps, mime, generated, gio).is_some();
+    // With no GIO winner, newly discovered programs still rank behind an
+    // existing cached handler when its command returns.
+    let cached_fallback = no_xdg && cached_before(&user_apps, mime, generated, gio).is_some();
     let repair = if stale_index {
         others.retain(|id| *id != xdg);
         Registration::Reindex {
@@ -671,11 +672,12 @@ fn saved_registration(
     let unindexed_package =
         gio.is_empty() && xdg == package && matches!(launcher, PackageLauncher::ForwardsUrl);
     if !selected {
-        // With all saved choices offline, repair an existing indexed
-        // fallback only. A returning default still has priority.
+        // Repair an indexed fallback behind offline choices. A custom or
+        // shadowed package ID can belong to another app on a missing drive.
         if offline_choice {
             if installed
                 && gio.is_empty()
+                && !matches!(launcher, PackageLauncher::Other)
                 && (no_xdg || xdg == generated || xdg == package)
                 && cache_position(&user_apps, mime, generated).is_some()
             {

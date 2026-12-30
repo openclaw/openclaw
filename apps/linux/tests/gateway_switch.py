@@ -657,6 +657,18 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("Repair lost the original cache order or wrote a default")
         if f"{router.name};{alternate_router.name};" not in cache.read_text():
             raise RuntimeError("Reindexing reordered two surviving routers")
+        # Neither router is indexed yet. A rebuild discovers both.
+        generated.write_text(old_entry)
+        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{generated.name};\n")
+        if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
+            raise RuntimeError("An unindexed router unexpectedly handled the URL")
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+            raise RuntimeError("A newly indexed router displaced the moved app")
+        record("restart keeps an earlier cached command ahead of newly discovered routers")
         router.unlink()
         alternate_router.unlink()
         cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
