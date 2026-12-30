@@ -561,10 +561,21 @@ class GatewaySwitchFixture(GatewayFixture):
         previous = Path.home() / "Previous install" / binary.name
         previous.parent.mkdir()
         # Tauri quoted Exec and omitted the trailing MIME delimiter.
-        old_entry = (
+        legacy_entry = (
             f'[Desktop Entry]\nType=Application\nName=OpenClaw\nExec="{previous}" %u\n'
             f"Terminal=false\nMimeType={mime}\nNoDisplay=true\n"
         )
+        # A missing unrecorded command could be a wrapper on an offline
+        # drive. Adopt the old native installation before moving it.
+        shutil.copy2(binary, previous)
+        generated.write_text(legacy_entry)
+        preferences.write_bytes(single_default)
+        app = restart_for_registration(previous)
+        expect_current_handler(previous)
+        old_entry = generated.read_text()
+        if f'X-OpenClaw-Exec="{previous}" %u' not in old_entry.splitlines() or preferences.read_bytes() != single_default:
+            raise RuntimeError("Startup did not record the selected native command in place")
+        previous.unlink()
 
         # Without qtxdg-mat on LXQt, xdg-utils exits 3. Indexing the launcher
         # still makes links work for GIO without writing a default.
@@ -724,9 +735,11 @@ class GatewaySwitchFixture(GatewayFixture):
         alternate_router = applications / "a-router.desktop"
         router.write_text(f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo %u\nMimeType={mime};\n")
         preferences.write_bytes(removed)
-        for legacy_command in (f'"{binary}" %u', f'"{binary}" --profile mine %u', None):
+        portable = previous.with_name("Travel Copy.AppImage")
+        shutil.copy2("/usr/bin/true", portable)
+        for legacy_command in (f'"{binary}" %u', f'"{binary}" --profile mine %u', f'"{portable}" %u', None):
             if legacy_command:
-                generated.write_text(old_entry.replace(f'"{previous}" %u', legacy_command))
+                generated.write_text(legacy_entry.replace(f'"{previous}" %u', legacy_command))
             else:
                 generated.unlink()
             cache.write_text(f"[MIME Cache]\n{mime}={generated.name};{router.name};\n")
@@ -747,6 +760,7 @@ class GatewaySwitchFixture(GatewayFixture):
             for opener in (("xdg-open",), ("gio", "open")):
                 if self.chrome.command(*opener, "openclaw://dashboard") != "openclaw://dashboard":
                     raise RuntimeError("The remaining router did not receive the full URL")
+        portable.unlink()
         record("restart preserves opt-outs across a legacy reindex and launcher deletion")
         preferences.unlink()
         cache.write_text(f"[MIME Cache]\n{mime}={generated.name};{router.name};\n")
@@ -920,21 +934,21 @@ class GatewaySwitchFixture(GatewayFixture):
         # A user can edit the generated entry to launch a wrapper with the
         # original executable's name. Its file identity is different.
         preferences.write_bytes(single_default)
-        indexed_entry = old_entry.replace(f"MimeType={mime}\n", f"MimeType={mime};\n")
+        indexed_entry = legacy_entry.replace(f"MimeType={mime}\n", f"MimeType={mime};\n")
         for name in (binary.name, "OpenClaw.AppImage", "OpenClaw-2026.12.23-amd64.AppImage"):
             wrapper = installed / name
             receiver.rename(wrapper)
             generated.write_text(indexed_entry.replace(f'"{previous}"', str(wrapper)))
             app = restart_with_receiver(generated.name)
             if name == binary.name:
-                generated.write_text(old_entry.replace(f'"{previous}"', str(wrapper)))
-                app = restart_with_receiver(generated.name, offline=wrapper)
+                for command in (str(wrapper), f'"{wrapper}"'):
+                    generated.write_text(legacy_entry.replace(f'"{previous}"', command))
+                    app = restart_with_receiver(generated.name, offline=wrapper)
                 for visibility in ("NoDisplay=false\n", ""):
-                    visible = old_entry.replace("NoDisplay=true\n", visibility)
+                    visible = legacy_entry.replace("NoDisplay=true\n", visibility)
                     generated.write_text(visible.replace(str(previous), str(wrapper)))
                     app = restart_with_receiver(generated.name, offline=wrapper)
-                # A quoted same-name command also matches Tauri's old format.
-                # Only the saved command distinguishes this offline edit.
+                # Editing a previously recorded command also keeps the wrapper.
                 generated.write_text("".join(
                     f'Exec="{wrapper}" %u\n' if line.startswith("Exec=") else line for line in registered
                 ))
@@ -946,7 +960,7 @@ class GatewaySwitchFixture(GatewayFixture):
         # A renamed image registered by Tauri has neither a version nor a suffix.
         renamed = installed / "OpenClaw"
         receiver.rename(renamed)
-        generated.write_text(old_entry.replace(str(previous), str(renamed)))
+        generated.write_text(legacy_entry.replace(str(previous), str(renamed)))
         app = restart_with_receiver(generated.name, offline=renamed)
         renamed.rename(receiver)
         # The same symlink can select a different program after startup.
@@ -1143,7 +1157,7 @@ class GatewaySwitchFixture(GatewayFixture):
         image = previous.with_name("OpenClaw.AppImage")
         image.write_bytes(echo)
         image.chmod(0o700)
-        image_entry = old_entry.replace(str(previous), str(image))
+        image_entry = legacy_entry.replace(str(previous), str(image))
         generated.write_text(image_entry)
         (launcher.parent / "mimeapps.list").write_text(f"[Default Applications]\n{mime}={launcher.name};\n")
         expect_handler(generated.name)
@@ -1177,7 +1191,7 @@ class GatewaySwitchFixture(GatewayFixture):
         # different desktop's system preference on the next login.
         os.environ["XDG_DATA_DIRS"] = system_data
         cache.unlink()
-        legacy_native = old_entry.replace(str(previous), str(binary))
+        legacy_native = legacy_entry.replace(str(previous), str(binary))
         generated.write_text(legacy_native)
         preferences.unlink()
         os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"

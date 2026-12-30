@@ -36,16 +36,10 @@ fn desktop_exec(path: &Path) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn command_program(command: &str) -> Option<PathBuf> {
-    let path = PathBuf::from(glib::shell_parse_argv(command).ok()?.into_iter().next()?);
-    path.is_absolute().then_some(path)
-}
-
-#[cfg(target_os = "linux")]
 fn desktop_path(command: &str) -> Option<PathBuf> {
     // Accept just Tauri's quoted command or our own round trip. A desktop
     // ID can survive a user edit, including a change of program or flags.
-    let path = command_program(command)?;
+    let path = PathBuf::from(glib::shell_parse_argv(command).ok()?.into_iter().next()?);
     if command != desktop_exec(&path)? && command != format!("\"{}\" %u", path.to_str()?) {
         return None;
     }
@@ -73,25 +67,14 @@ fn generated_target(
     if registered.is_some_and(|saved| matches_record(command, &path, saved)) {
         return Some(path);
     }
-    legacy_program(command, &path, binary, product, target).then_some(path)
-}
-
-#[cfg(target_os = "linux")]
-fn legacy_program(
-    command: &str,
-    path: &Path,
-    binary: &OsStr,
-    product: &str,
-    target: &Path,
-) -> bool {
     // Tauri wrote no record and always quoted the program.
-    command.starts_with('"')
-        && path.file_name().is_some_and(|name| {
-            name == binary
-                || product_image(path, product)
-                || Some(name) == target.file_name()
-                || release_filename(path, product).is_some()
-        })
+    let name = path.file_name()?;
+    (command.starts_with('"')
+        && (name == binary
+            || product_image(&path, product)
+            || Some(name) == target.file_name()
+            || release_filename(&path, product).is_some()))
+    .then_some(path)
 }
 
 #[cfg(target_os = "linux")]
@@ -187,7 +170,8 @@ fn can_repair_target(
 
     #[derive(PartialEq, Eq)]
     enum PreviousTarget {
-        SameOrMissing,
+        SameFile,
+        Missing,
         DisabledImage,
         RunnableImage,
     }
@@ -210,7 +194,7 @@ fn can_repair_target(
                 if std::fs::metadata(target)
                     .is_ok_and(|new| (old.dev(), old.ino()) == (new.dev(), new.ino()))
                 {
-                    return Some(PreviousTarget::SameOrMissing);
+                    return Some(PreviousTarget::SameFile);
                 }
                 if !is_release_image(path) {
                     return None;
@@ -222,7 +206,7 @@ fn can_repair_target(
                 })
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Some(PreviousTarget::SameOrMissing)
+                Some(PreviousTarget::Missing)
             }
             Err(_) => None,
         }
@@ -278,9 +262,17 @@ fn can_repair_target(
     let image = recorded.is_some() || previous.extension() == Some(OsStr::new("AppImage"));
     let same_name = previous.file_name() == target.file_name();
     let Some(running) = image_version else {
-        // Tauri also used this ID for images renamed without an extension.
-        // Only a native command with this binary's name can move with it.
-        return same_name && !image && state == PreviousTarget::SameOrMissing;
+        // A disconnected wrapper can have the native binary's exact name.
+        // Adopt an unrecorded command in place before following a move.
+        return same_name
+            && !image
+            && match state {
+                PreviousTarget::SameFile => true,
+                PreviousTarget::Missing => {
+                    original.is_some() || previous == Path::new(PACKAGED_EXECUTABLE)
+                }
+                _ => false,
+            };
     };
     // The package path identifies the native install even after removal.
     // A portable image can have the same basename.
@@ -315,7 +307,9 @@ fn can_repair_target(
     // The first launch at a custom path records the image. Until then,
     // the same filename on a second drive cannot identify an offline copy.
     match state {
-        PreviousTarget::SameOrMissing => previous == target || product_image(previous, product),
+        PreviousTarget::SameFile | PreviousTarget::Missing => {
+            previous == target || product_image(previous, product)
+        }
         PreviousTarget::DisabledImage => product_image(previous, product),
         // The product name alone cannot establish a forward upgrade.
         PreviousTarget::RunnableImage => false,
@@ -903,16 +897,11 @@ pub(crate) fn register_linux(
             && entry
                 .value("Desktop Entry", WITHDRAWN)
                 .is_ok_and(|value| value.as_str() == mime);
-        // Extra arguments must prevent command repair, but the same
-        // program would reappear after reindexing unless we withdraw it.
-        let owns_scheme = || {
-            registered.is_some()
-                || command_program(&command)
-                    .is_some_and(|path| legacy_program(&command, &path, name, product, target))
-        };
+        // Removal names the desktop ID. Even a renamed image or a wrapper
+        // reappears on reindex if its launcher still advertises the scheme.
+        // Only command repair below needs to identify the executable.
         if (withdraw || restore)
             && stock
-            && owns_scheme()
             && entry.string("Desktop Entry", "Type")?.as_str() == "Application"
             && matches!(entry.boolean("Desktop Entry", "Terminal"), Ok(false))
             && !entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
@@ -1537,6 +1526,14 @@ mod tests {
         let previous = dir.join("openclaw-desktop");
         let target = dir.join("other/openclaw-desktop");
         let mime = "x-scheme-handler/openclaw";
+        let legacy = KeyFile::new();
+        legacy.set_string("Desktop Entry", "MimeType", mime);
+        legacy.set_boolean("Desktop Entry", "Terminal", false);
+        let quoted = format!("\"{}\" %u", previous.display());
+        legacy.set_string("Desktop Entry", "Exec", &quoted);
+        assert!(!can_repair_target(
+            &legacy, &previous, &target, "OpenClaw", mime, None
+        ));
         let entry = recorded_launcher(mime);
         let command = desktop_exec(&previous).unwrap();
         entry.set_string("Desktop Entry", "Exec", &command);
@@ -1567,19 +1564,6 @@ mod tests {
     fn generated_targets_exclude_custom_commands_under_the_same_desktop_id() {
         let binary = OsStr::new("openclaw-desktop");
         let current = Path::new("/apps/My custom name");
-        for (command, owns_scheme) in [
-            ("\"/opt/openclaw-desktop\" --profile mine %u", true),
-            ("\"/opt/router\" \"/opt/openclaw-desktop\" %u", false),
-            ("\"openclaw-desktop\" --profile mine %u", false),
-        ] {
-            assert_eq!(
-                command_program(command).is_some_and(|path| legacy_program(
-                    command, &path, binary, "OpenClaw", current
-                )),
-                owns_scheme
-            );
-            assert!(generated_target(command, None, binary, "OpenClaw", current).is_none());
-        }
         // A real install in /opt must not turn a missing-target case into a live one.
         let missing = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         for name in [
@@ -1600,6 +1584,9 @@ mod tests {
             );
         }
         for command in [
+            "\"/opt/openclaw-desktop\" --profile mine %u",
+            "\"/opt/router\" \"/opt/openclaw-desktop\" %u",
+            "\"openclaw-desktop\" --profile mine %u",
             "/opt/openclaw-wrapper %u",
             "/opt/Link Router OpenClaw.AppImage %u",
             "/opt/launcher /opt/OpenClaw.AppImage %u",
