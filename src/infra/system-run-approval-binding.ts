@@ -349,12 +349,20 @@ export async function resolveMutableFileOperandSnapshot(params: {
     filePath = entry;
   }
   if (target.interpreter === "python") {
-    const entries = await readdir(filePath).catch(() => null);
+    const entries = await readdir(filePath, { withFileTypes: true }).catch(() => null);
     if (entries) {
+      const neighbor = await readdir(path.join(filePath, "__main__"), {
+        withFileTypes: true,
+      }).catch((error: unknown) => (isMissingPathError(error) ? [] : null));
       if (
-        !entries.includes("__main__.py") ||
+        !entries.some((item) => item.name === "__main__.py") ||
         entries.some(
-          (name) => /^__main__(?:\..+)?\.(?:so|pyd)$/iu.test(name) || name === "__main__",
+          (item) => !item.isDirectory() && /^__main__(?:\..+)?\.(?:so|pyd)$/iu.test(item.name),
+        ) ||
+        !neighbor ||
+        neighbor.some(
+          (item) =>
+            !item.isDirectory() && /^__init__\.(?:py[wc]?|(?:.+\.)?(?:so|pyd))$/iu.test(item.name),
         )
       ) {
         return {

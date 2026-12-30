@@ -62,11 +62,25 @@ const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "
 const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
 const NODE_DIAGNOSTIC_FLAGS = new Set([
-  "--no-warnings",
-  "--trace-warnings",
-  "--no-deprecation",
-  "--trace-deprecation",
-  "--throw-deprecation",
+  "--trace-events-enabled",
+  ...[
+    "deprecation",
+    "enable-source-maps",
+    "pending-deprecation",
+    "throw-deprecation",
+    "trace-deprecation",
+    "trace-env",
+    "trace-env-js-stack",
+    "trace-env-native-stack",
+    "trace-exit",
+    "trace-promises",
+    "trace-sigint",
+    "trace-sync-io",
+    "trace-tls",
+    "trace-uncaught",
+    "trace-warnings",
+    "warnings",
+  ].flatMap((name) => ["--" + name, "--no-" + name]),
 ]);
 const INTERPRETER_INFO_FLAGS = new Set(["--help", "--version", "-h", "-v"]);
 
@@ -824,10 +838,11 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     if (executable === "node" || executable === "nodejs") {
       const { argv, baseIndex } = unwrapped;
       let index = 1;
-      while (NODE_DIAGNOSTIC_FLAGS.has(argv[index] ?? "")) {
+      let next = argv[index] ?? "";
+      while (next.startsWith("--") && NODE_DIAGNOSTIC_FLAGS.has(next.replaceAll("_", "-"))) {
         index++;
+        next = argv[index] ?? "";
       }
-      const next = argv[index] ?? "";
       if (index === argv.length - 1 && INTERPRETER_INFO_FLAGS.has(next)) {
         return { ok: true, argvIndex: null };
       }

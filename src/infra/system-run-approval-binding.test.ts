@@ -1192,6 +1192,11 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'sh \"$\" -c true'", "$"],
           ["bash -lc 'sh report.sh > report.log'", "report.sh"],
           ["bash -lc 'node --no-warnings ./report.js ./input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --enable-source-maps ./report.js ./input.txt >report.log'", "report.js"],
+          [
+            "bash -lc 'node --trace-uncaught --no-trace-warnings ./report input.txt >out'",
+            "report.js",
+          ],
           [
             "bash -lc 'node --trace-warnings --no-deprecation -- report.js input.txt \"$PWD\" >out'",
             "report.js",
@@ -1437,6 +1442,8 @@ describe("mutable file operand binding", () => {
       } as const;
       fs.mkdirSync(app);
       expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
+      const neighbor = path.join(app, "__main__");
+      fs.mkdirSync(neighbor);
       fs.writeFileSync(entry, "print(1)");
       const binding = await bind(command, cwd);
       expect(scriptPaths(binding)).toEqual([entry]);
@@ -1445,11 +1452,13 @@ describe("mutable file operand binding", () => {
       await expectRevalidation(binding, cwd, false);
       const fresh = await bind(command, cwd);
       await expectRevalidation(fresh, cwd);
-      const competing = path.join(app, "__main__.so");
-      fs.writeFileSync(competing, "");
-      await expectRevalidation(fresh, cwd, false);
-      expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
-      fs.unlinkSync(competing);
+      for (const competing of [path.join(app, "__main__.so"), path.join(neighbor, "__init__.py")]) {
+        fs.writeFileSync(competing, "");
+        await expectRevalidation(fresh, cwd, false);
+        expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
+        fs.unlinkSync(competing);
+        await expectRevalidation(fresh, cwd);
+      }
       fs.renameSync(app, path.join(cwd, "previous"));
       fs.writeFileSync(app, "print(2)");
       await expectRevalidation(fresh, cwd, false);
