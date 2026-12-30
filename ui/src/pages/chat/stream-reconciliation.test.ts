@@ -437,3 +437,37 @@ it("sequentially consumes incremental tool fallbacks before one terminal", () =>
   const next = appendTerminal(materialized, terminal);
   expectTexts(next, "latest ask", "A B Final");
 });
+
+it("replaces live text with the notes a finished CLI run saved", () => {
+  const saved = (text: string, note: string) => {
+    const itemId = `cli-assistant:run:interim:${note}`;
+    return {
+      ...assistant(text),
+      openclawStreamFallback: { replacementText: text, source: "segment", itemId },
+      __openclaw: { id: note, runId: "run", idempotencyKey: itemId },
+    };
+  };
+  const messages = [
+    user("Run the checks", 1, "run:user"),
+    saved("Loading the tool first.", "note-1"),
+    saved("The first check passed. Starting the second.", "note-2"),
+    assistant("All checks passed."),
+  ];
+  const live = (chatStream: string) =>
+    idle({
+      chatRunId: "run",
+      chatStream,
+      chatStreamStartedAt: 3,
+      chatStreamSegments: [streamSegment("Loading the tool first.", 2, { runId: "run" })],
+    });
+
+  expect(materialize(messages, live("Loading the tool first.\n\nThe first check pas"))).toBe(
+    messages,
+  );
+  expect(
+    materialize(messages, live("Loading the tool first.\n\nNever saved"))
+      .map(messageText)
+      .at(-1)
+      ?.trim(),
+  ).toBe("Never saved");
+});

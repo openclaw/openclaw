@@ -188,7 +188,8 @@ export function hasAssistantStreamPartReplacement(
       (identity?.role && identity.role !== "assistant") ||
       (identity?.runId && part.runId && identity.runId !== part.runId) ||
       isHiddenAssistantMessage(message) ||
-      isKeyedAssistantStreamFallbackMessage(message)
+      (isKeyedAssistantStreamFallbackMessage(message) &&
+        !identity?.idempotencyKey?.startsWith("cli-assistant:"))
     ) {
       return null;
     }
