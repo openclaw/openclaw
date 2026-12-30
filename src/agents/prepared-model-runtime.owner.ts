@@ -559,8 +559,6 @@ export async function publishPreparedModelRuntimeOwnerBatch(
       candidate.owner.needsRefresh = false;
     };
     const id = candidate.input.agentId;
-    // Keep the plugin alive across batch disposal, but expose the deferred snapshot
-    // only at commit, after any independent publication ahead of us in the queue.
     if (id && progress?.admission?.agentIds.has(id)) {
       progress.admission.staged.push(publish);
     } else {

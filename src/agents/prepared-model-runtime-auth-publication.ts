@@ -392,8 +392,6 @@ export class PreparedModelRuntimeAuthPublicationOwner {
           if (!transaction) {
             continue;
           }
-          // Grace can expire mid-drain. Keep connected owners behind their gates
-          // across replay batches while unrelated profiles settle independently.
           const heldForAdmission = (owner: PreparedModelRuntimeOwner) =>
             held.has(owner) ||
             (owner.input.agentId && params.holdUntilCommit?.has(owner.input.agentId));

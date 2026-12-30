@@ -567,8 +567,6 @@ export function refreshPreparedModelRuntimeSnapshots(
           }
           replyDispatchPublication.remove(deferredAgentIds);
         }
-        // Config-only reloads can invalidate this build without scheduling a new one.
-        // The epoch and replacement still own cleanup, but must retain published siblings.
         if (replacement.degraded) {
           startup?.update(true);
           authPublication.rejectReplacement(replacement, error);
@@ -681,8 +679,6 @@ export function refreshPreparedModelRuntimeSnapshots(
       const drain = () =>
         drainPendingAuthMutations(
           () => {
-            // Join only after independent profile gates have settled. Adopting
-            // sooner can lose unrelated updates during a failed admission replay.
             if (
               deferredAgentIds?.size &&
               replacement?.degraded &&
@@ -693,7 +689,6 @@ export function refreshPreparedModelRuntimeSnapshots(
             try {
               commitReplacement(configuredOwners);
             } catch (error) {
-              // Withdraw partial publications before control returns to readers.
               rejectReplacement(toStringifiedError(error));
               throw error;
             }

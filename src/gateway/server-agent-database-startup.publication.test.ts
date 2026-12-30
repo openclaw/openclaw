@@ -699,8 +699,6 @@ it("holds a finished projection behind an independent profile update until admis
       await releaseStartup();
       expect(snapshot("observer")).toBeDefined();
       expect(snapshot("first")).toBeUndefined();
-      // Block an unrelated write, leaving the deferred owner without a profile
-      // gate that could hide a premature publication by the configured batch.
       const hold = createDeferredCore();
       const writer = modelsJsonState.MODELS_JSON_STATE.writeQueue.enqueue(
         path.join(fixture.state.agentDir("observer"), "models.json"),
@@ -800,7 +798,7 @@ it("discards a late sibling projection during database cleanup after a timeout",
     { deferred: "first" },
     async ({ releaseStartup, releaseProjection, admission, snapshot, preparation }) => {
       await releaseStartup();
-      const index = builds.mock.calls.findIndex(([, , timeout]) => timeout === 600_000);
+      const index = builds.mock.calls.findIndex((call) => call[2] === 600_000);
       const batch = builds.mock.results[index];
       if (batch?.type !== "return") {
         throw new Error("Expected a deferred startup build");
@@ -811,8 +809,6 @@ it("discards a late sibling projection during database cleanup after a timeout",
         throw new Error("Expected an open agent database");
       }
       const release = execution.value.release.bind(execution.value);
-      // Recovery stays current until the database worker releases its resources.
-      // Let the stalled catalog return inside this interval, before demand can repair it.
       vi.spyOn(execution.value, "release").mockImplementationOnce(async () => {
         closing.resolve();
         await finish.promise;
@@ -858,7 +854,6 @@ it("does not revive a failed admission after a config-only reload during startup
       expect(snapshot("observer")?.config.logging?.level).toBe("debug");
       await stall();
       expect(admission()?.reason).toContain("timed out");
-      // Check before the next profile change can rebuild the healthy sibling.
       expect(snapshot("observer")?.config.logging?.level).toBe("debug");
       expect(await expectDispatch(signal, "observer")).toBe("debug");
       await profile("observer", true);
