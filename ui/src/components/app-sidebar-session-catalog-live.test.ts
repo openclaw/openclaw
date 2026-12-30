@@ -1,7 +1,16 @@
 // @vitest-environment node
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { SessionCatalog } from "../../../packages/gateway-protocol/src/index.ts";
-import { SessionCatalogLiveState } from "./app-sidebar-session-catalog-live.ts";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import * as chunkRecovery from "../app/stale-chunk-reload.ts";
+import {
+  createGatewayRequestMock,
+  createTestGatewayClient,
+} from "../test-helpers/gateway-client.ts";
+import {
+  refreshSessionCatalogsLive,
+  SessionCatalogLiveState,
+} from "./app-sidebar-session-catalog-live.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
 
 const idleSession = { status: "idle", archived: false, canContinue: true, canArchive: true };
@@ -107,3 +116,94 @@ it.each([
     expect(live.mergeFinal([pendingFinal], update!.catalogs)).toEqual([fresh]);
   },
 );
+
+function expandedRefresh(root: SessionCatalog, ...peers: SessionCatalog[]) {
+  onTestFinished(() => {
+    live.cancelTimer();
+    vi.unstubAllGlobals();
+  });
+  const request = createGatewayRequestMock().mockResolvedValue({ catalogs: [root, ...peers] });
+  const client = createTestGatewayClient(request);
+  vi.stubGlobal("document", { visibilityState: "visible" });
+  const previous = catalog(root.id, 1);
+  previous.hosts[0]!.sessions[0]!.threadId = "old";
+  previous.hosts[0]!.nextCursor = "stale";
+  let published = [previous];
+  const refresh = () =>
+    refreshSessionCatalogsLive({
+      live,
+      client,
+      agentId: "main",
+      generation: 2,
+      currentGeneration: () => 2,
+      currentClient: () => client,
+      catalogs: () => published,
+      pageDepths: new Map([[sessionCatalogHostKey(root.id, root.hosts[0]!.hostId), 1]]),
+      connected: () => true,
+      withdrawPrevious: () => {
+        published = [];
+      },
+      applyFinal: (rows) => {
+        published = rows;
+      },
+      continueRefresh: async () => {},
+      applyError: (error) => {
+        throw error;
+      },
+      refresh: async () => {},
+    });
+  return { refresh, request, catalogs: () => published };
+}
+
+it("publishes a complete fresh list without loading continuation code for a saved depth", async () => {
+  const root = { ...catalog("beam", 1), requiresFreshList: true as const };
+  const unavailable = vi.fn(() => {
+    throw new Error("Paging unavailable");
+  });
+  // mock-isolation: Importing real paging code would violate the complete reply’s zero-load contract.
+  vi.doMock("./app-sidebar-session-catalog-pages.ts", unavailable);
+  try {
+    const view = expandedRefresh(root);
+    await view.refresh();
+    expect(view.catalogs()).toEqual([root]);
+    expect(view.request).toHaveBeenCalledTimes(1);
+    expect(unavailable).not.toHaveBeenCalled();
+  } finally {
+    vi.doUnmock("./app-sidebar-session-catalog-pages.ts");
+  }
+});
+
+it("publishes final-only peers and admits the next refresh while UI recovery is pending", async () => {
+  const root = { ...catalog("beam", 1), requiresFreshList: true as const };
+  root.hosts[0]!.nextCursor = "more";
+  const peer = catalog("codex", 1);
+  const view = expandedRefresh(root, peer);
+  const recovery = createDeferred<never>();
+  const retry = vi.spyOn(chunkRecovery, "retryControlUiImport").mockReturnValue(recovery.promise);
+  // mock-isolation: Loading the real chunk would mask the rejected import during the UI outage.
+  vi.doMock("./app-sidebar-session-catalog-pages.ts", () => {
+    throw new TypeError("Failed to fetch dynamically imported module");
+  });
+  const pending = view.refresh();
+  try {
+    await vi.dynamicImportSettled();
+    expect(view.catalogs()[1]).toEqual(peer);
+    const host = view.catalogs()[0]!.hosts[0]!;
+    expect(host.sessions).toEqual([]);
+    expect(host.nextCursor).toBeUndefined();
+    expect(host.error?.code).toBe("UNAVAILABLE");
+    await pending;
+    const replacement = { ...catalog("beam", 1), requiresFreshList: true as const };
+    view.request.mockResolvedValueOnce({ catalogs: [replacement] });
+    await view.refresh();
+    expect(view.catalogs()).toEqual([replacement]);
+    expect(view.request).toHaveBeenCalledTimes(2);
+  } finally {
+    if (retry.mock.calls.length) {
+      recovery.reject(new Error("Offline"));
+      await pending;
+    }
+    retry.mockRestore();
+    vi.doUnmock("./app-sidebar-session-catalog-pages.ts");
+  }
+});
