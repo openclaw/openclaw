@@ -30,12 +30,28 @@ export function retirePreparedModelRuntimeGeneration(
 }
 
 const catalogReplacements = new WeakMap<() => boolean, () => boolean>();
+const catalogReplacementListeners = new WeakMap<() => boolean, Set<() => void>>();
+
+export function watchPreparedModelCatalogReplacement(
+  owner: { isCurrent: () => boolean },
+  onReplacement: () => void,
+): () => void {
+  const listeners = catalogReplacementListeners.get(owner.isCurrent) ?? new Set();
+  listeners.add(onReplacement);
+  catalogReplacementListeners.set(owner.isCurrent, listeners);
+  return () => {
+    listeners.delete(onReplacement);
+  };
+}
 
 export function recordPreparedModelCatalogReplacement(
   previous: { isCurrent: () => boolean },
   replacement: { isCurrent: () => boolean },
 ): void {
   catalogReplacements.set(previous.isCurrent, replacement.isCurrent);
+  for (const listener of catalogReplacementListeners.get(previous.isCurrent) ?? []) {
+    listener();
+  }
 }
 
 export function hasCurrentPreparedModelCatalogReplacement(

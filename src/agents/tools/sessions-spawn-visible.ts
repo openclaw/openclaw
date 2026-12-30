@@ -15,6 +15,7 @@ import { buildDashboardSessionTitleSource } from "../../gateway/dashboard-sessio
 import { ADMIN_SCOPE } from "../../gateway/method-scopes.js";
 import { resolveWorkspacePathContainment } from "../../gateway/server-methods/workspace-path-containment.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
+import { resolveWorkerPlacementCapabilities } from "../../gateway/worker-environments/placement-capabilities.js";
 import {
   isPairedDeviceDestination,
   resolveWorkerPlacementDestination,
@@ -286,8 +287,9 @@ export async function maybeSpawnVisibleSession(
     agentId: requesterAgentId,
     preparedSessionEntry: requesterEntry ?? null,
   });
+  const pairedDevice = isPairedDeviceDestination(cfg, placement);
   const childRuntimeSandboxed =
-    !isPairedDeviceDestination(cfg, placement) &&
+    !pairedDevice &&
     (requesterRuntime.sandboxRequired ||
       resolveSandboxRuntimeStatus({
         cfg,
@@ -332,14 +334,27 @@ export async function maybeSpawnVisibleSession(
     modelOverride,
     thinkingOverrideRaw,
     workspaceDir: spawnedWorkspaceDir,
+    signal: params.options?.signal,
+    nativeLookupForbidden: childRuntimeSandboxed
+      ? "A sandboxed child cannot use this host-native runtime. Choose a sandbox-compatible model for the child."
+      : remote
+        ? (runtimeId) => {
+            const { executionMode, devicePlacement } =
+              resolveWorkerPlacementCapabilities(runtimeId);
+            return !executionMode || (pairedDevice && !devicePlacement)
+              ? `Runtime "${runtimeId}" does not support this placement. Choose a compatible model or run the child locally.`
+              : undefined;
+          }
+        : undefined,
     inheritedModel:
       targetAgentId === requesterAgentId
         ? (params.options?.requesterModel ??
           resolveRequesterPreferences({ cfg, requesterAgentId, requesterEntry }).model)
         : undefined,
   });
+  assertActive();
   if (modelPlan.status === "error") {
-    return { status: "error", error: modelPlan.error };
+    return { status: modelPlan.forbidden ? "forbidden" : "error", error: modelPlan.error };
   }
   const { resolvedModel, inheritedModel, initialSessionPatch } = modelPlan;
   const cyberAccessProgram = resolveSubagentCyberAccessProgram({

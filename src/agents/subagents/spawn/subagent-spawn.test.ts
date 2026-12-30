@@ -466,6 +466,26 @@ describe("spawnSubagentDirect seam flow", () => {
     );
   });
 
+  it("passes cancellation into model preparation and creates no child when aborted", async () => {
+    const caller = new AbortController();
+    const started = createDeferred();
+    hoisted.prepareModelChoiceMock.mockImplementation(async (request) => {
+      const signal = request.spawn?.signal;
+      expect(signal).toBe(caller.signal);
+      const finished = new Promise<void>((resolve) => {
+        signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      started.resolve();
+      await finished;
+      return await supportedSpawnModelChoice(request);
+    });
+    const result = spawn({ task: "must not launch" }, { signal: caller.signal });
+    await started.promise;
+    caller.abort(new Error("Parent stopped"));
+    await expect(result).rejects.toThrow("Parent stopped");
+    expectNoChildSpawnSideEffects();
+  });
+
   it.each(["unconfirmed", "publication", "indeterminate"] as const)(
     "retains collector capacity until rollback settles (%s)",
     async (mode) => {

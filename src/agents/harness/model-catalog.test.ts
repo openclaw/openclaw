@@ -286,7 +286,7 @@ describe("agent harness model catalog", () => {
     expect(successfulLoad).toHaveBeenCalledOnce();
     expect(failedLoad).toHaveBeenCalledOnce();
     expect([result.entries, result.routeVariants]).toEqual([[observed], [observed]]);
-    expect(onError).toHaveBeenCalledExactlyOnceWith(failure, ["fixture"]);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(failure, ["fixture"], "native-two");
     expect(onDiscoveryCompleted).toHaveBeenCalledExactlyOnceWith([observed]);
   });
 

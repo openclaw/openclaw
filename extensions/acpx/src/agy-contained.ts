@@ -14,6 +14,7 @@ import { nativeCliEnvironment } from "./native-cli-sign-in.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const AUDITED_AGY_VERSION = [1, 5, 25] as const;
+export const AGY_ISOLATION_REMEDY = `Use the stock \`agy acp\` command on Antigravity CLI ${AUDITED_AGY_VERSION.join(".")} or later.`;
 const SKIP_PERMISSIONS_FLAG = "--dangerously-skip-permissions";
 const AGY_TOKEN_FILE = "antigravity-oauth-token";
 const AGY_CONTAINED_SETTINGS = `${JSON.stringify({
@@ -200,6 +201,7 @@ export async function withAgyThrowawayGeminiDir<T>(
     agentProcessEnvBlock?: readonly string[];
   },
   run: (command: string[]) => Promise<T>,
+  onUncontained?: () => T,
 ): Promise<T> {
   const [cli = ""] = params.command;
   if (
@@ -214,7 +216,7 @@ export async function withAgyThrowawayGeminiDir<T>(
       ).catch(() => ""),
     )
   ) {
-    return await run([...params.command]);
+    return onUncontained ? onUncontained() : await run([...params.command]);
   }
   const geminiDir = await fs.mkdtemp(
     path.join(resolvePreferredOpenClawTmpDir(), "openclaw-agy-probe-"),

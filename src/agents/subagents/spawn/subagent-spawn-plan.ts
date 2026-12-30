@@ -56,6 +56,10 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
   cyberAccessProgram?: CyberAccessProgram;
   workspaceDir?: string;
   requiresTools?: boolean;
+  signal?: AbortSignal;
+  nativeLookupForbidden?: NonNullable<
+    Parameters<typeof prepareModelChoice>[0]["spawn"]
+  >["nativeLookupForbidden"];
 }) {
   const { model: rawResolvedModel, resolvedModel: inheritedModel } =
     resolveSubagentSpawnModelSelection({
@@ -91,6 +95,7 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
       agentId: params.targetAgentId,
       workspaceDir: params.workspaceDir,
       raw: rawResolvedModel,
+      spawn: { signal: params.signal, nativeLookupForbidden: params.nativeLookupForbidden },
       source: modelOverrideSource === "user" ? "override" : "automatic",
       ...(inheritedModel ? { resolvedRef: inheritedModel } : {}),
       ...(modelOverrideSource === "auto"
@@ -100,6 +105,7 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
         : {}),
     });
   } catch (error) {
+    params.signal?.throwIfAborted();
     return {
       status: "error" as const,
       resolvedModel: requestedModel,
@@ -110,6 +116,7 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
     return {
       status: "error" as const,
       resolvedModel: requestedModel,
+      ...(choice.forbidden ? { forbidden: true as const } : {}),
       error: `sessions_spawn model "${requestedModel}" is not usable: ${choice.error}`,
     };
   }

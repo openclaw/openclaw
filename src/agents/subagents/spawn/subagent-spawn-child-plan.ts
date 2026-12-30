@@ -188,9 +188,19 @@ export async function resolveSubagentChildPlan(params: {
     cyberAccessProgram: params.request.cyberAccessProgram,
     workspaceDir: spawnedWorkspaceDir,
     requiresTools: params.request.outputSchema !== undefined,
+    signal: params.ctx.signal,
+    nativeLookupForbidden: params.operatorAuthority?.participationCeiling
+      ? "Participating helpers require the OpenClaw runtime. Select an OpenClaw model for the child."
+      : childRuntimeSandboxed
+        ? "A sandboxed child cannot use this host-native runtime. Choose a sandbox-compatible model for the child."
+        : undefined,
   });
   params.ctx.assertActive?.();
+  params.ctx.signal?.throwIfAborted();
   if (modelPlan.status === "error") {
+    if (modelPlan.forbidden) {
+      return rejectSubagentSpawnRequest("forbidden", modelPlan.error);
+    }
     return {
       ok: false as const,
       result: {

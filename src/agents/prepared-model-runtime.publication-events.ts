@@ -183,6 +183,7 @@ export function createCatalogAttemptReporter(
       providers?: readonly string[],
       kind?: PreparedModelCatalogAcquisitionKind,
       publication?: () => CatalogPublicationChange,
+      preservePending = false,
     ) => {
       const previousFailureCount = failedProviderCount();
       const previouslyPending = readPendingProviders();
@@ -190,7 +191,9 @@ export function createCatalogAttemptReporter(
       const remaining = providers
         ? pendingProviders[acquisitionKind]?.filter((provider) => !providers.includes(provider))
         : undefined;
-      pendingProviders[acquisitionKind] = remaining?.length ? remaining : undefined;
+      if (!preservePending) {
+        pendingProviders[acquisitionKind] = remaining?.length ? remaining : undefined;
+      }
       if (providers) {
         for (const provider of providers) {
           attempt.failedProviders[acquisitionKind].delete(provider);
