@@ -381,16 +381,24 @@ class GatewaySwitchFixture(GatewayFixture):
 
         # A failed first write can also leave GIO using a system launcher
         # that advertises the scheme but discards the URL.
-        preferences.unlink(missing_ok=True)
-        cache.unlink(missing_ok=True)
         os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
         launcher.with_name("mimeinfo.cache").write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
-        expect_handler(launcher.name)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
-        expect_current_handler()
-        record("restart recovers an unindexed handler beside a package that drops URLs")
+        for stale_cache in (False, True):
+            preferences.unlink(missing_ok=True)
+            if stale_cache:
+                generated.unlink()
+                cache.write_text(f"[MIME Cache]\n{mime}=old-router.desktop;\n")
+                if self.chrome.command("xdg-mime", "query", "default", mime) != "old-router.desktop":
+                    raise RuntimeError("The stale router was missing from the desktop cache")
+            else:
+                cache.unlink(missing_ok=True)
+            expect_handler(launcher.name)
+            app = restart()
+            wait("Studio Gateway", "heading")
+            wait("Selected: Studio Gateway")
+            expect_current_handler()
+        record("restart recovers a missing or unindexed handler beside a package that drops URLs")
+        registered = generated.read_text().splitlines(keepends=True)
 
         previous = Path.home() / "Previous install" / binary.name
         previous.parent.mkdir()
@@ -457,6 +465,12 @@ class GatewaySwitchFixture(GatewayFixture):
             app = restart_with_receiver(generated.name)
             if name == binary.name:
                 generated.write_text(old_entry.replace(f'"{previous}"', str(wrapper)))
+                app = restart_with_receiver(generated.name, offline=wrapper)
+                # Edit only Exec in the actual registration, then remove
+                # the wrapper while the native application starts.
+                generated.write_text("".join(
+                    f"Exec={wrapper} %u\n" if line.startswith("Exec=") else line for line in registered
+                ))
                 app = restart_with_receiver(generated.name, offline=wrapper)
             if name == "OpenClaw.AppImage":
                 generated.write_text(indexed_entry.replace(str(previous), str(wrapper)) + f"TryExec={wrapper}\n")

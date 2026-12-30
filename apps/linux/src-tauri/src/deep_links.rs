@@ -77,6 +77,9 @@ fn release_filename<'a>(path: &'a Path, product: &str) -> Option<&'a str> {
 const IMAGE_VERSION: &str = "X-AppImage-Version";
 
 #[cfg(target_os = "linux")]
+const REGISTERED_EXEC: &str = "X-OpenClaw-Exec";
+
+#[cfg(target_os = "linux")]
 fn can_repair_target(
     entry: &KeyFile,
     previous: &Path,
@@ -294,15 +297,15 @@ fn saved_registration(
         .into_iter()
         .filter(|id| !id.is_empty() && *id != generated && Some(*id) != bare)
         .collect();
-    // A stale cache alone must not block first registration. Keep an
-    // unknown desktop-specific result unless we can trace it to the cache.
-    // The preference scan below still protects explicit offline choices.
-    if gio.is_empty()
-        && !others.is_empty()
+    // A stale cache can disagree with GIO even when GIO finds the old
+    // package that drops URLs. Drop only the stale result. Saved choices
+    // still count below, including a temporarily unavailable router.
+    if xdg != gio
+        && others.contains(&xdg)
         && application_directories().any(|dir| is_indexed(&dir, mime, xdg))
         && !active(xdg)
     {
-        others.clear();
+        others.retain(|id| *id != xdg);
     }
     let mut selected = false;
     let mut offline_choice = false;
@@ -510,14 +513,14 @@ pub(crate) fn register_linux(
             .ancestors()
             .take_while(|path| !target.starts_with(path))
             .any(Path::is_symlink);
-        // Tauri always quoted Exec. Only this registrar writes unquoted
-        // commands, and it always terminates the MIME list. A mixed pair
-        // identifies an edited command even while its program is missing.
-        let edited = previous != target
-            && !command.starts_with('"')
-            && entry
-                .value("Desktop Entry", "MimeType")
-                .is_ok_and(|types| !types.ends_with(';'));
+        // A wrapper can have the same basename and be offline at startup.
+        // Compare with the last command we wrote. Older Tauri launchers
+        // had no such field and always quoted the executable.
+        let edited = if entry.has_key("Desktop Entry", REGISTERED_EXEC)? {
+            entry.string("Desktop Entry", REGISTERED_EXEC)? != command
+        } else {
+            previous != target && !command.starts_with('"')
+        };
         if entry.value("Desktop Entry", "Name")?.as_str() != product
             || custom_launch(&entry)?
             || redirected
@@ -558,6 +561,7 @@ pub(crate) fn register_linux(
         }
         entry.set_value("Desktop Entry", "MimeType", &list);
         entry.set_string("Desktop Entry", "Exec", &exec);
+        entry.set_string("Desktop Entry", REGISTERED_EXEC, &exec);
         if let Some(version) = image_version {
             entry.set_string("Desktop Entry", IMAGE_VERSION, version);
         }
