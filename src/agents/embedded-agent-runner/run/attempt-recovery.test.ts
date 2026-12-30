@@ -1406,6 +1406,48 @@ describe("recoverEmbeddedRunAttempt", () => {
     });
   });
 
+  it.each([
+    { status: 503, projected: false, expected: 75_000 },
+    { status: 503, projected: true, expected: 75_000 },
+    { status: 429, projected: false, expected: 2_000 },
+    { status: 429, projected: true, expected: 2_000 },
+    { status: 429, projected: true, expected: 17_000, headlineDelay: "; retry after 17 seconds" },
+  ])(
+    "paces the primary SDK response.error (status $status, projected $projected, waits $expected ms)",
+    async ({ status, projected, expected, headlineDelay }) => {
+      const message = "Provider temporarily unavailable";
+      const error = Object.assign(new Error(message + (headlineDelay ?? "")), {
+        status: 503,
+        headers: { "retry-after": "2" },
+        response: {
+          status,
+          error: {
+            status,
+            message,
+            details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+          },
+        },
+      });
+      const input = projected
+        ? { assistant: buildEmbeddedRunnerAssistant(projectProviderError(error)) }
+        : promptError(error);
+      const fixture = await recoverAfterTransportDrop({
+        ...input,
+        noTools: true,
+        replaySafe: true,
+        providerRetryMaxRetries: 1,
+        providerRetryMaxDelayMs: 80_000,
+      });
+      expect(fixture.recovery.action).toBe("retry");
+      if (projected) {
+        await expect(fixture.recover()).resolves.toMatchObject({ action: "proceed" });
+      } else {
+        await expect(fixture.recover()).rejects.toBe(error);
+      }
+      expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(expected, undefined);
+    },
+  );
+
   const pacingNow = Date.parse("2026-06-11T00:00:00.000Z");
   const shortWait = { "retry-after": "2" };
   const rejectedBatch = JSON.stringify([

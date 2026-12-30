@@ -227,6 +227,32 @@ describe("projectProviderError", () => {
     },
   );
 
+  it.each([
+    [503, 503, 75_000],
+    [503, 429, 2_000],
+    [429, undefined, 2_000],
+  ])(
+    "selects retry timing from the primary SDK response.error (response %s, diagnostic %s)",
+    (responseStatus, diagnosticStatus, expected) => {
+      const message = "Provider temporarily unavailable";
+      const error = Object.assign(new Error(message), {
+        status: 503,
+        headers: { "retry-after": "2" },
+        response: {
+          status: responseStatus,
+          error: {
+            ...(diagnosticStatus !== undefined && { status: diagnosticStatus }),
+            message,
+            details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+          },
+        },
+      });
+      const projected = projectProviderError(error);
+      expect(projected.retryAfterMs).toBe(expected);
+      expect(projected.errorBody).toContain('"retryDelay":"75s"');
+    },
+  );
+
   it("reserves room for retry timing after truncating a long SDK message", () => {
     const error = new APIError(
       429,

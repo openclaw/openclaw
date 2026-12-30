@@ -501,6 +501,7 @@ function hasHttpDiagnosticLabels(record: Record<string, unknown> | undefined): b
 function selectHttpMessage(
   record: Record<string, unknown>,
   active: Record<string, unknown> | undefined,
+  transportStatus: number | undefined,
 ): void {
   if (!active) {
     return;
@@ -516,10 +517,15 @@ function selectHttpMessage(
       const previous = record[field];
       const status = normalizeOptionalString(ownDataValue(previous, "status"));
       const activeStatus = normalizeOptionalString(active.status);
-      const statusDetails =
-        status && (!activeStatus || status === activeStatus)
-          ? retainedHttpDetails(ownDataValue(previous, "details"))
-          : [];
+      const previousHttpStatus = httpTimingStatus(previous);
+      const activeHttpStatus = transportStatus ?? httpTimingStatus(active);
+      const matchesStatus =
+        previousHttpStatus !== undefined
+          ? activeHttpStatus === undefined || previousHttpStatus === activeHttpStatus
+          : status && (!activeStatus || status === activeStatus);
+      const statusDetails = matchesStatus
+        ? retainedHttpDetails(ownDataValue(previous, "details"))
+        : [];
       const candidates = Array.isArray(previous) ? previous : [previous, ...statusDetails];
       const retryInfo = candidates.filter(
         (entry) => ownDataValue(entry, "@type") === GOOGLE_RETRY_INFO_TYPE,
@@ -587,8 +593,9 @@ function normalizeHttpDetails(
   );
 }
 
-function httpTimingStatus(record: unknown): number | undefined {
-  const status = ownDataValue(record, "status") ?? ownDataValue(record, "statusCode");
+export function httpTimingStatus(record: unknown): number | undefined {
+  const raw = ownDataValue(record, "status") ?? ownDataValue(record, "statusCode");
+  const status = typeof raw === "string" && /^[1-5]\d{2}$/u.test(raw.trim()) ? Number(raw) : raw;
   return typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599
     ? status
     : undefined;
@@ -612,7 +619,7 @@ function normalizeHttpRetryRecord(
       normalized[key] = normalizeHttpRetryRecord(field, remaining - 1, transportStatus);
     }
   }
-  selectHttpMessage(normalized, asOptionalRecord(normalized.error));
+  selectHttpMessage(normalized, asOptionalRecord(normalized.error), transportStatus);
   if (record.details !== undefined) {
     normalized.details = normalizeHttpDetails(record.details, remaining - 1, transportStatus);
   }
@@ -639,14 +646,11 @@ function normalizeHttpRetryRecord(
   }
   if (Array.isArray(record.attempts)) {
     const selected = lastProviderAttempt(record.attempts);
-    const attempt = normalizeHttpRetryRecord(
-      selected,
-      remaining - 1,
-      httpTimingStatus(selected) ?? transportStatus,
-    );
+    const selectedStatus = httpTimingStatus(selected) ?? transportStatus;
+    const attempt = normalizeHttpRetryRecord(selected, remaining - 1, selectedStatus);
     if (attempt) {
       const details = asOptionalRecord(timingDetails(attempt.details));
-      selectHttpMessage(attempt, asOptionalRecord(details?.error));
+      selectHttpMessage(attempt, asOptionalRecord(details?.error), selectedStatus);
     }
     normalized.attempts = attempt ? [attempt] : [];
   }

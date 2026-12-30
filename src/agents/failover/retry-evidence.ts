@@ -237,7 +237,7 @@ export function resolveRetryAfterMs(
       headers?.explicitSeconds,
       retryTextSeconds(message && selected ? filter(message) : message, nowMs),
       diagnosticRetryDelaySeconds(errorBody, filter),
-      nestedRetryInfoSeconds(providerTimingBody(snapshot)),
+      nestedRetryInfoSeconds(providerTimingBody(snapshot).body),
     ) ?? headers?.resetSeconds;
   return seconds === undefined ? undefined : Math.ceil(seconds * 1000);
 }

@@ -588,6 +588,15 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         header: "2",
         expected: 75000,
       },
+      ...[503, "503", 429, "429"].map((serializedStatus) => ({
+        body: {
+          message: JSON.stringify({ status: serializedStatus, ...attempt("75s").details.error }),
+          error: { message: "Unavailable" },
+        },
+        status: 503,
+        header: "2",
+        expected: Number(serializedStatus) === 503 ? 75000 : 2000,
+      })),
       ...[429, 503].map((carrierStatus) => ({
         body: {
           error: {

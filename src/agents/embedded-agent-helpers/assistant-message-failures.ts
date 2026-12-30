@@ -29,11 +29,14 @@ export function buildAssistantFailoverSignal(
   msg: AssistantHistoryMessage,
   opts?: { provider?: string; nowMs?: number },
 ): FailoverSignal {
-  const prepared = msg.errorMessage && readProviderFailure(msg, msg.errorMessage);
-  const textRetryAfterMs =
-    prepared && prepared.retryTimingResolved
-      ? undefined
-      : resolveRetryAfterMs(retryMessage(msg), opts?.nowMs, msg.errorBody);
+  const prepared = msg.errorMessage ? readProviderFailure(msg, msg.errorMessage) : undefined;
+  const textRetryAfterMs = prepared?.retryTimingResolved
+    ? undefined
+    : resolveRetryAfterMs(
+        prepared?.retryBodyExcluded ? prepared.retryDiagnostic : retryMessage(msg),
+        opts?.nowMs,
+        prepared?.retryBodyExcluded ? undefined : msg.errorBody,
+      );
   const retryAfterMs =
     msg.retryAfterMs === null
       ? Infinity

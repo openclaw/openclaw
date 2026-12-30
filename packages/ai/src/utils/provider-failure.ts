@@ -725,6 +725,7 @@ export type ApiRejection = {
   errorCode?: string;
   errorType?: string;
   retryTimingResolved?: boolean;
+  retryBodyExcluded?: true;
   retryDiagnostic?: string;
   parameterRejected?: boolean;
   proxy?: ProxyDiagnostic & {
@@ -831,6 +832,7 @@ export function rememberProviderFailure(
   const selected = Object.freeze({
     message: target.errorMessage,
     ...(failure.retryTimingResolved && { retryTimingResolved: true }),
+    ...(failure.retryBodyExcluded && { retryBodyExcluded: true }),
     ...(failure.retryDiagnostic !== undefined && {
       retryDiagnostic: truncateUtf16Safe(failure.retryDiagnostic, 4096),
     }),
