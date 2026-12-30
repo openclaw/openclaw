@@ -72,6 +72,7 @@ type WikiLinkTargetIndex = {
   importedStems: Set<string>;
   foldedFilenames: Set<string>;
   aliasTargets: Set<string>;
+  slugTargets: Set<string>;
 };
 
 function addPathTarget(index: WikiLinkTargetIndex, raw: string | undefined) {
@@ -85,7 +86,7 @@ function addPathTarget(index: WikiLinkTargetIndex, raw: string | undefined) {
 function addSlugAliasTarget(index: WikiLinkTargetIndex, raw: string | undefined) {
   const normalized = raw ? normalizeWikiAlias(raw) : "";
   if (normalized) {
-    index.aliasTargets.add(slugifyWikiSegment(normalized));
+    index.slugTargets.add(slugifyWikiSegment(normalized));
   }
 }
 
@@ -97,7 +98,7 @@ function addPathSuffixTargets(index: WikiLinkTargetIndex, raw: string | undefine
   const parts = normalized.split("/").filter(Boolean);
   for (let partIndex = 0; partIndex < parts.length; partIndex += 1) {
     const suffix = parts.slice(partIndex).join("/");
-    index.importedStems.add(normalizeWikiAlias(suffix));
+    index.importedStems.add(normalizeWikiAlias(suffix).trimEnd());
     addSlugAliasTarget(index, suffix);
   }
 }
@@ -108,6 +109,7 @@ function buildWikiLinkTargetIndex(pages: WikiPageSummary[]): WikiLinkTargetIndex
     importedStems: new Set(),
     foldedFilenames: wikiFoldedFilenames(pages),
     aliasTargets: new Set(),
+    slugTargets: new Set(),
   };
   for (const page of pages) {
     addPathTarget(index, page.relativePath);
@@ -139,7 +141,8 @@ function hasValidWikiLinkTarget(
   }
   if (
     keys.path &&
-    (index.pathTargets.has(keys.path) || index.importedStems.has(normalizeWikiAlias(keys.path)))
+    (index.pathTargets.has(keys.path) ||
+      index.importedStems.has(normalizeWikiAlias(keys.path).trimEnd()))
   ) {
     return true;
   }
@@ -149,7 +152,7 @@ function hasValidWikiLinkTarget(
   }
   return (
     index.aliasTargets.has(normalizeLowercaseStringOrEmpty(alias)) ||
-    (keys.slug !== "" && index.aliasTargets.has(keys.slug))
+    (keys.slug !== "" && index.slugTargets.has(keys.slug))
   );
 }
 

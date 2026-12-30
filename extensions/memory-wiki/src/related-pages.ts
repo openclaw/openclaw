@@ -54,15 +54,15 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
   const positionsByLinkTarget = new Map<string, number[]>();
   const positionsByTitleSlug = new Map<string, number[]>();
   const positionsByAlias = new Map<string, number[]>();
-  const filenames = new Set(allPages.flatMap((page) => wikiPathKeys(page.relativePath)));
+  const filenames = new Set(candidatePages.flatMap((page) => wikiPathKeys(page.relativePath)));
   const exactStems = new Set<string>();
   for (const filename of filenames) {
     if (/\.md$/i.test(filename)) {
       exactStems.add(filename.slice(0, -3));
     }
   }
-  const foldedFilenames = wikiFoldedFilenames(allPages);
-  const literalAliases = new Set(allPages.flatMap(wikiLiteralAliases));
+  const foldedFilenames = wikiFoldedFilenames(candidatePages);
+  const literalAliases = new Set(candidatePages.flatMap(wikiLiteralAliases));
   candidatePages.forEach((candidate, position) => {
     if (candidate.id) {
       pagesById.set(candidate.id, candidate);

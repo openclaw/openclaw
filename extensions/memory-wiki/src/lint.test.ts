@@ -230,7 +230,43 @@ describe("lintMemoryWikiVault", () => {
     expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
   });
 
-  it.each(["inbox/docs/plan.md", "inbox/docs/plan"])(
+  it("keeps a title backlink after lint creates a report with the same name", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/checklist.md", {
+      pageType: "entity",
+      id: "entity.checklist",
+      title: "Lint",
+    });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[[lint]]\n",
+    );
+    await lintMemoryWikiVault(config);
+    expect(await read("entities/checklist.md")).toContain("Indexer");
+    await lintMemoryWikiVault(config);
+    expect(await read("entities/checklist.md")).toContain("Indexer");
+  });
+
+  it("matches declared aliases literally without accepting a different spelling by slug", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("entities/calendar.md", {
+      pageType: "entity",
+      id: "entity.calendar",
+      title: "Schedule",
+      aliases: ["alpha-beta"],
+    });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[[Alpha_Beta]]\n",
+    );
+    const result = await lintMemoryWikiVault(config);
+    expect(issueCodesForPath(result, "sources/indexer.md")).toContain("broken-wikilink");
+    expect(await read("entities/calendar.md")).not.toContain("Indexer");
+  });
+
+  it.each(["inbox/docs/plan.md", "inbox/docs/plan", "inbox/docs/plan .md"])(
     "validates imported path suffixes of %s with an optional extension",
     async (sourcePath) => {
       const { config, page } = await createLintVault();
