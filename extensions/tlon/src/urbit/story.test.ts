@@ -78,6 +78,22 @@ it.each<[string, Story]>([
   ],
   ["see https://example.com/a:( sad", inline("see ", link("https://example.com/a"), ":( sad")],
   ["> see ![chart](https://example.com/chart.png)", [...inline({ blockquote: ["see "] }), chart]],
+  [
+    "ask ~sampel-palnet, ~marzod or (~zod)",
+    inline(
+      "ask ",
+      { ship: "~sampel-palnet" },
+      ", ",
+      { ship: "~marzod" },
+      " or (",
+      { ship: "~zod" },
+      ")",
+    ),
+  ],
+  [
+    "takes ~an hour, ~five runs, ~user/dir or foo~zod",
+    plain("takes ~an hour, ~five runs, ~user/dir or foo~zod"),
+  ],
   ["- see **![chart](https://example.com/chart.png)**", [...inline("- see "), chart]],
   [
     "intro\n#tag\n## Heading\ntail",

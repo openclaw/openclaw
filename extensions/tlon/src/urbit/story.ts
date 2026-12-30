@@ -1,3 +1,4 @@
+import { valid } from "@urbit/aura";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 
 const BACKTICK_FENCE_PATTERN = /^(`{3,})([^`]*)$/u;
@@ -64,6 +65,11 @@ function matchMarkdownDestination(text: string, image: boolean): InlineMatch | n
   return null;
 }
 
+function matchShip(text: string): InlineMatch | null {
+  const match = /^(~(?:[a-z]{6}(?:--?[a-z]{6})*|[a-z]{3}))(?!-?[a-z0-9])/.exec(text);
+  return match?.[1] && valid("p", match[1]) ? match : null;
+}
+
 function matchBareUrl(text: string): InlineMatch | null {
   let url = /^https?:\/\/[^\s<>"\]]+/.exec(text)?.[0];
   if (!url) {
@@ -79,10 +85,12 @@ function matchBareUrl(text: string): InlineMatch | null {
 
 const INLINE_MARKDOWN_RULES: ReadonlyArray<{
   pattern: RegExp | ((text: string) => InlineMatch | null);
+  wordStart?: true;
   render: (match: InlineMatch) => StoryInline;
 }> = [
   {
-    pattern: /^(~[a-z][-a-z0-9]*)/,
+    pattern: matchShip,
+    wordStart: true,
     render: (match) => ({ ship: expectDefined(match[1], "ship mention capture") }),
   },
   {
@@ -142,9 +150,13 @@ function parseInlineMarkdown(text: string): StoryInline[] {
   const result: StoryInline[] = [];
   let remaining = text;
   while (remaining.length > 0) {
+    const insideWord = /[\p{L}\p{N}_]/u.test(text.charAt(text.length - remaining.length - 1));
     let consumed = 1;
     let inline: StoryInline = remaining.charAt(0);
     for (const rule of INLINE_MARKDOWN_RULES) {
+      if (rule.wordStart && insideWord) {
+        continue;
+      }
       const match =
         typeof rule.pattern === "function"
           ? rule.pattern(remaining)
