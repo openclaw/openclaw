@@ -501,8 +501,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           callerCanConsent: callerIsAdmin && !isSyntheticGatewayCaller(client),
                           operatorAuthority,
                           catalog: (await catalogs.available(target.targetAgentId))?.entries,
-                          // Bulk targets share catalog reads, but one slow choice must not
-                          // spend the next target's time before its chooser even starts.
+                          hydrateThinkingCatalog: false,
                           waitForRuntimeChoice:
                             params.targets.length > 1 ? newWait().run : catalogWait.run,
                           validateModelSelection: projected.validateModelSelection,

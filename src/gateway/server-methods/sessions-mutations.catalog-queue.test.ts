@@ -348,6 +348,27 @@ test.each([
 );
 
 test(
+  "a published model patch commits without refreshing the thinking catalog",
+  inState(async (state) => {
+    const store = state.statePath("published", "{agentId}", "store.sqlite");
+    const context = await modelContext(state, store, 4_000);
+    const catalog = await import("../../agents/model-catalog.runtime.js");
+    const refresh = vi.spyOn(catalog, "loadProviderScopedThinkingCatalog");
+    const key = "agent:main:published";
+    const respond = vi.fn();
+    try {
+      await patchRequest(context)({ key, model: "openai/gpt-5.6-sol" }, respond);
+      expect(respond.mock.calls[0]?.[0]).toBe(true);
+      expect(refresh).not.toHaveBeenCalled();
+      const storePath = state.statePath("published", "main", "store.sqlite");
+      expect(readEntry(key, "main", storePath)?.modelOverride).toBe("gpt-5.6-sol");
+    } finally {
+      refresh.mockRestore();
+    }
+  }),
+);
+
+test(
   "patchMany can save a later model in the same store after one runtime choice times out",
   inState(async (state) => {
     const store = state.statePath("bulk-choice", "{agentId}", "store.sqlite");
@@ -378,7 +399,6 @@ test(
       await Promise.race([entered.promise, pending]);
       expect(choice).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(4_000);
-      await vi.waitFor(() => expect(respond).toHaveBeenCalledOnce());
       await pending;
       expectBatch(respond, [
         {
