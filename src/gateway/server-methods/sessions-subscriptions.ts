@@ -142,6 +142,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
             })
           : undefined;
         try {
+          options.onSessionMessageSubscriptionApplied?.();
           if (includeApprovals) {
             read?.assertCurrent();
             sessionMutationAuthorization?.assertCurrent();
@@ -236,7 +237,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
   "sessions.messages.unsubscribe": defineValidatedGatewayHandler(
     "sessions.messages.unsubscribe",
     validateSessionsMessagesUnsubscribeParams,
-    ({ params, client, context, respond }) => {
+    ({ params, client, context, respond, onSessionMessageSubscriptionApplied }) => {
       const connId = client?.connId?.trim();
       const key = requireSessionKey(params.key, respond);
       if (!key) {
@@ -253,6 +254,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
       if (connId) {
         context.unsubscribeSessionMessageEvents(connId, subscriptionKey, params.subscriptionId);
       }
+      onSessionMessageSubscriptionApplied?.();
       respond(true, { subscribed: false, key: canonicalKey }, undefined);
     },
   ),

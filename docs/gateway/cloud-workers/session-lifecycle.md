@@ -61,6 +61,8 @@ The reply appears first; files finish saving in the background, and the next tur
 
 <a id="quiescence-and-platform-compatibility" />
 
+If saving fails on a paired device, also after a Gateway restart, the session stays on the device. A notice in the chat gives the reason. Fix the cause, such as an unreadable file or a full disk, then send a message: it saves what is missing before it runs. Until the cause is fixed, messages to that session fail with the same reason.
+
 If saving fails with a timeout, check the worker's load, then retry. If it reports `workspace quiescence refuses root-owned worker sessions`, update the node host as well as the Gateway.
 
 ### Publish worker changes
@@ -73,11 +75,11 @@ When you restore a repository-only session, partial staging and merge state are 
 
 ### Resolve conflicts and queued follow-ups
 
-If a file changed in both places, the Gateway's version is kept. A notice in the chat lists the files and a Git ref with the worker's version. Run the commands from the notice in Bash or zsh (Git Bash on Windows):
+If a file changed in both places, the Gateway's version is kept. A notice in the chat lists the files and a Git ref with the worker's version. The copied save command puts that version in a new folder beside your file, such as `plan.md.cloud-1a2b3c4d`, and leaves your file unchanged. To use it, replace your file with it and delete that folder. If saving is interrupted, delete the folder and run the command again. Run commands in Bash or zsh (Git Bash on Windows):
 
 - `git show <ref>:<path>` shows the worker's version. If the path does not exist, the worker deleted the file.
-- `git checkout <ref> -- <path>` takes the worker's version.
-- If the ref is gone, the notice is out of date. Do not change the file.
+- `git checkout <ref> -- <path>` replaces the Gateway's file with the worker's version. Changes made to that file since the conflict are lost.
+- After a later message, the worker's version is kept for at least 30 more days. If the ref is gone, do not change the file.
 
 A message you send while files are still saving is queued. Do not send it again.
 
@@ -112,6 +114,8 @@ Stop a running turn first with **Stop** or `/stop`. Then choose **Stop cloud dev
 | Placement `draining` or `reconciling`  | Wait for `reclaimed` before you reset or delete the session.          |
 | Environment `draining` or `destroying` | The machine may still exist. Errors stay visible; you can retry Stop. |
 | Placement `reclaimed`                  | Your next message starts a replacement, if the profile still exists.  |
+
+If a paired device can't save its files when you confirm Stop, which warns that unsaved files are discarded, the session still stops and those files are discarded. Your next message continues from the last saved workspace. A Stop without that confirmation, such as an automatic cleanup, keeps the session running on the device instead. If the device is offline, reconnect it before you retry Stop.
 
 If a cloud machine disconnects during Stop, OpenClaw waits up to 45 seconds, then releases it. Your next message continues from the last saved workspace.
 

@@ -2,6 +2,7 @@ import type { webhook } from "@line/bot-sdk";
 import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import {
   buildMentionRegexes,
+  isChannelPartialDeliveryError,
   logInboundDrop,
   matchesMentionPatterns,
   implicitMentionKindWhen,
@@ -60,14 +61,21 @@ import {
 import { resolveLineGroupConfigEntry } from "./group-keys.js";
 import { hasAnyLineMention, isLineBotMentioned } from "./mentions.js";
 import { quotesLineBotMessage } from "./outbound-message-log.js";
+import { deliverLinePushBatches } from "./push-recovery.js";
 import {
   isLineQuestionPostbackData,
   parseLineQuestionPostbackData,
   resolveLineQuestionPostback,
 } from "./question-postback.js";
 import { getLineRuntime } from "./runtime.js";
-import { canFallbackAfterLineReplyFailure } from "./send-retry.js";
-import { getLineGroupName, getUserDisplayName, pushMessageLine, replyMessageLine } from "./send.js";
+import { lineReplyFailureAction } from "./send-retry.js";
+import {
+  getLineGroupName,
+  getUserDisplayName,
+  pushMessagesLine,
+  replyMessageLine,
+} from "./send.js";
+import { boundLineTextMessages, resolveLineTextLimit } from "./text-limit.js";
 import type { ResolvedLineAccount } from "./types.js";
 import type { LineWebhookTurnAdoptionLifecycle } from "./webhook-spool.js";
 
@@ -113,8 +121,9 @@ async function sendLineHandlerText(params: {
   context: LineHandlerContext;
   text: string;
   replyToken?: string;
-  pushTarget?: string;
+  pushTarget: string;
   logLabel: string;
+  resendWhenUnclear?: boolean;
   authorize?: () => boolean | Promise<boolean>;
 }): Promise<void> {
   const { context, logLabel, text } = params;
@@ -124,25 +133,35 @@ async function sendLineHandlerText(params: {
     channelAccessToken: context.account.channelAccessToken,
     ...(params.authorize ? { authorize: params.authorize } : {}),
   };
+  const textLimit = resolveLineTextLimit(sendOptions);
+  let pending = boundLineTextMessages([{ type: "text", text }], textLimit);
   if (params.replyToken) {
     if (params.authorize && !(await params.authorize())) {
       return;
     }
     try {
-      await replyMessageLine(params.replyToken, [{ type: "text", text }], sendOptions);
-      return;
+      const batch = pending.slice(0, 5);
+      await replyMessageLine(params.replyToken, batch, sendOptions);
+      pending = pending.slice(batch.length);
     } catch (err) {
       logVerbose(`${logLabel}: ${String(err)}`);
-      if (!canFallbackAfterLineReplyFailure(err)) {
+      const mayPush = params.resendWhenUnclear
+        ? !isChannelPartialDeliveryError(err)
+        : lineReplyFailureAction(err) === "push";
+      if (!mayPush) {
         return;
       }
     }
   }
-  if (!params.pushTarget || (params.authorize && !(await params.authorize()))) {
+  if (pending.length === 0 || (params.authorize && !(await params.authorize()))) {
     return;
   }
   try {
-    await pushMessageLine(params.pushTarget, text, sendOptions);
+    await deliverLinePushBatches({
+      messages: pending,
+      textLimit,
+      push: (batch) => pushMessagesLine(params.pushTarget, batch, sendOptions),
+    });
   } catch (err) {
     logVerbose(`${logLabel}: ${String(err)}`);
   }
@@ -151,7 +170,6 @@ async function sendLineHandlerText(params: {
 async function sendLinePairingReply(params: {
   senderId: string;
   replyToken?: string;
-  authorizeRecovery?: () => Promise<boolean>;
   context: LineHandlerContext;
 }): Promise<void> {
   const { senderId, replyToken, context } = params;
@@ -162,50 +180,34 @@ async function sendLinePairingReply(params: {
       return "lineUserId";
     }
   })();
-  const senderIdLine = `Your ${idLabel}: ${senderId}`;
-  const sendPairingReply = (text: string) =>
-    sendLineHandlerText({
-      context,
-      text,
-      replyToken,
-      pushTarget: params.authorizeRecovery ? undefined : `line:${senderId}`,
-      authorize: params.authorizeRecovery,
-      logLabel: `line pairing reply failed for ${senderId}`,
-    });
-
-  let pendingCode: string | undefined;
+  let codeCreated = false;
   await createChannelPairingChallengeIssuer({
     channel: "line",
     accountId: context.account.accountId,
-    upsertPairingRequest: async ({ id, meta }) => {
-      const request = await upsertChannelPairingRequest({
+    upsertPairingRequest: ({ id, meta }) =>
+      upsertChannelPairingRequest({
         channel: "line",
         id,
         accountId: context.account.accountId,
         meta,
-      });
-      if (params.authorizeRecovery && !request.created && !request.refused) {
-        pendingCode = request.code;
-      }
-      return request;
-    },
+      }),
   })({
     senderId,
-    senderIdLine,
+    senderIdLine: `Your ${idLabel}: ${senderId}`,
     onCreated: () => {
+      codeCreated = true;
       logVerbose(`line pairing request sender=${senderId}`);
     },
-    sendPairingReply,
-  });
-  if (pendingCode) {
-    await sendPairingReply(
-      getLineRuntime().channel.pairing.buildPairingReply({
-        channel: "line",
-        idLine: senderIdLine,
-        code: pendingCode,
+    sendPairingReply: (text) =>
+      sendLineHandlerText({
+        context,
+        text,
+        replyToken,
+        pushTarget: `line:${senderId}`,
+        logLabel: `line pairing reply failed for ${senderId}`,
+        resendWhenUnclear: codeCreated,
       }),
-    );
-  }
+  });
 }
 
 function isLineEventAdmitted(access: ResolvedChannelMessageIngress): boolean {
@@ -368,19 +370,8 @@ async function resolveLineEventAdmission(
       logVerbose("Blocked line sender (dmPolicy: pairing, no sender ID)");
       return null;
     }
-    const recover =
-      event.type === "message" &&
-      event.source?.type === "user" &&
-      event.message.type === "text" &&
-      event.message.text === "OPENCLAW PAIRING CODE";
-    if (recover && (event.mode !== "active" || !event.replyToken)) {
-      return null;
-    }
     await sendLinePairingReply({
       senderId,
-      authorizeRecovery: recover
-        ? async () => (await resolveAccess()).senderAccess.decision === "pairing"
-        : undefined,
       replyToken: "replyToken" in event ? event.replyToken : undefined,
       context,
     });

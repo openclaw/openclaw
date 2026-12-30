@@ -73,13 +73,14 @@ const SENDER_MEDIA_MAX_AGE_MS = 2 * 60_000;
 const SENDER_MEDIA_LIMIT = 4;
 const TELEGRAM_MEDIA_BATCH_BUDGET_MS = 2 * 60_000;
 
-function createMediaBatchBudget(): AbortSignal {
+function createMediaBatchBudget() {
   const budget = new AbortController();
-  setTimeout(
+  const timer = setTimeout(
     () => budget.abort(new Error("Telegram media budget for this message ran out")),
     TELEGRAM_MEDIA_BATCH_BUDGET_MS,
-  ).unref?.();
-  return budget.signal;
+  );
+  timer.unref?.();
+  return { budget: budget.signal, [Symbol.dispose]: () => clearTimeout(timer) };
 }
 
 function resolveRetainedTelegramMedia(params: {
@@ -160,7 +161,7 @@ export function createTelegramMessagePipeline({
       ...mediaRuntimeOptions,
       resolveLimit: resolveInboundMediaLimit,
       abortSignal: abortSignals.length > 1 ? AbortSignal.any(abortSignals) : abortSignals[0],
-      budget: createMediaBatchBudget(),
+      ...createMediaBatchBudget(),
     };
   };
   const sessionRuntime = createTelegramMessageSessionRuntime({
@@ -503,7 +504,7 @@ export function createTelegramMessagePipeline({
         }).include;
       };
       const replyCtx = params.ctx;
-      const mediaRuntime = resolveMediaRuntime(
+      using mediaRuntime = resolveMediaRuntime(
         ...spooledReplayParticipants.map((participant) => participant.abortSignal),
         ...(params.spooledReplayAbortSignal ? [params.spooledReplayAbortSignal] : []),
       );

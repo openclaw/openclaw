@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import { parseConfigJson5 } from "../config/io.read-helpers.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
+import { restoreMovedFolder } from "../config/sessions/foreign-agent-folder.js";
+import type { ConfigFileSnapshot } from "../config/types.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withPluginGenerationSourceCustody } from "../plugins/plugin-generation-source-lookup.js";
@@ -21,6 +23,7 @@ export async function upgradeStateOnGatewayStart(
   env: NodeJS.ProcessEnv,
   admits: (start: { configExists: boolean; mode: string | undefined }) => boolean,
   deferRecoveryCleanup?: Parameters<typeof upgradeStateDirectory>[0]["deferRecoveryCleanup"],
+  configRepairSource?: ConfigFileSnapshot,
 ): Promise<StateUpgradeResult | undefined> {
   try {
     await measureStateUpgradeStep("replay", () =>
@@ -60,17 +63,19 @@ export async function upgradeStateOnGatewayStart(
     throw explainMachineFailure(error, resolveStateDir(env));
   }
   try {
-    const result = await lock?.run(() =>
-      withPluginGenerationSourceCustody(() =>
+    const result = await lock?.run(async () => {
+      await restoreMovedFolder(env, (message) => log.info(message));
+      return withPluginGenerationSourceCustody(() =>
         upgradeStateDirectory({
           env,
           log,
           deferRecoveryCleanup,
           skipCorruptAgentStores: !releaseTrial,
           retainedRecoveryIntegrityCheck: "quick",
+          configRepairSource,
         }),
-      ),
-    );
+      );
+    });
     if (result?.status === "refused") {
       console.error(result.reason);
       throw new ExitError(78, result.reason);

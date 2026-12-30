@@ -252,6 +252,7 @@ export async function spawnSubagentDirect(
         inheritedToolAllowlist: ctx.inheritedToolAllowlist,
         inheritedToolDenylist: delegation.inheritedToolDenylist,
         inheritedToolPolicySource: ctx.inheritedToolPolicySource,
+        inheritedToolPolicyScope: ctx.readInheritedToolPolicyScope?.(),
         delegatedToolPolicy,
         modelPatch: plan.initialSessionPatch,
         swarmGroupId,
@@ -273,6 +274,7 @@ export async function spawnSubagentDirect(
         targetAgentId,
         requesterInternalKey,
         childSessionKey,
+        signal: ctx.signal,
       }),
     );
     if (preparedSpawnContext.status === "error") {

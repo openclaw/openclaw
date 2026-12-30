@@ -531,6 +531,7 @@ const FULL_SUITE_UNIT_FAST_TEST_TARGET_CHUNK_SIZE = 70;
 const FULL_SUITE_UNIT_SRC_TEST_TARGET_CHUNK_SIZE = 150;
 const TUI_VITEST_CONFIG = "test/vitest/vitest.tui.config.ts";
 const TUI_PTY_VITEST_CONFIG = "test/vitest/vitest.tui-pty.config.ts";
+const EVERY_FILE_VITEST_CONFIG = "test/vitest/vitest.every-file.config.ts";
 const UI_VITEST_CONFIG = "test/vitest/vitest.ui.config.ts";
 const UI_BROWSER_VITEST_CONFIG = "test/vitest/vitest.ui-browser.config.ts";
 export const UI_E2E_VITEST_CONFIG = "test/vitest/vitest.ui-e2e.config.ts";
@@ -577,6 +578,7 @@ const VITEST_CONFIG_BY_KIND: Record<string, string> = {
   sharedCore: SHARED_CORE_VITEST_CONFIG,
   tui: TUI_VITEST_CONFIG,
   tuiPty: TUI_PTY_VITEST_CONFIG,
+  everyFile: EVERY_FILE_VITEST_CONFIG,
   mediaUnderstanding: MEDIA_UNDERSTANDING_VITEST_CONFIG,
   acp: ACP_VITEST_CONFIG,
   cliProcess: CLI_PROCESS_VITEST_CONFIG,
@@ -801,6 +803,7 @@ const MARKDOWN_RENDER_CHUNKING_TEST_TARGETS = [
 ];
 const SOURCE_TEST_TARGETS = new Map([
   ...PRECISE_SOURCE_TEST_TARGETS,
+  [EVERY_FILE_VITEST_CONFIG, ["test/scripts/ci-scheduled-coverage.test.ts"]],
   [
     "src/agents/live-provider-owner.ts",
     [
@@ -3035,6 +3038,13 @@ function isVitestConfigFileTarget(relative: string) {
 
 export function listRunnableVitestConfigTargets(): string[] {
   return [...RUNNABLE_VITEST_CONFIG_TARGETS];
+}
+
+export function listUnrunnableVitestConfigTargets(targetArgs: string[], cwd: string) {
+  return targetArgs
+    .map((target) => toRepoRelativeTarget(target, cwd))
+    .filter((target) => /(?:^|\/)vitest(?:\.[^/*]+)?\.config\.[cm]?[jt]s$/u.test(target))
+    .filter((target) => !isVitestConfigFileTarget(target) && isExistingFileTarget(target, cwd));
 }
 
 function isVitestConfigTargetForKind(kind: string, targetArg: string, cwd: string) {

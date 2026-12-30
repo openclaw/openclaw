@@ -231,6 +231,7 @@ export function* assembleOpenClawCodingTools(
             abortSignal: options?.abortSignal,
             spillOwner,
             prepareHostFileMutation: options?.prepareHostFileMutation,
+            onReadAudio: options?.onReadAudio,
             attachmentReadRoot,
             codingRoot,
             containmentRoot,
@@ -290,6 +291,7 @@ export function* assembleOpenClawCodingTools(
                 readSessionForkSource(options?.inputProvenance) !== undefined,
               backgroundMs: options?.exec?.backgroundMs ?? execConfig.backgroundMs,
               runWaitsForJobs: options?.runWaitsForJobs,
+              skillEnv: options?.skillEnv,
               timeoutSec: options?.exec?.timeoutSec ?? execConfig.timeoutSec,
               approvalRunningNoticeMs:
                 options?.exec?.approvalRunningNoticeMs ?? execConfig.approvalRunningNoticeMs,
@@ -323,9 +325,15 @@ export function* assembleOpenClawCodingTools(
     cronSelfRemoveOnlyJobId,
   });
   const { sessionPortalTarget, cronCreatorAuthorityResolver } = sessionToolAccess;
-  const ownerOnlyCoreToolDenylist = automationsScope.denied
-    ? [...sessionToolAccess.ownerOnlyCoreToolDenylist, AUTOMATIONS_TOOL_NAME]
-    : sessionToolAccess.ownerOnlyCoreToolDenylist;
+  const deniedAutomations = automationsScope.denied ? [AUTOMATIONS_TOOL_NAME] : [];
+  const ownerOnlyCoreToolDenylist = [
+    ...sessionToolAccess.ownerOnlyCoreToolDenylist,
+    ...deniedAutomations,
+  ];
+  const childOwnerOnlyToolDenylist = [
+    ...sessionToolAccess.childOwnerOnlyToolDenylist,
+    ...deniedAutomations,
+  ];
   const pluginToolAllowlist = appendRuntimePluginToolGrant(
     fixedListing
       ? [DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY, ...capabilityProfile.policy.explicitToolAllowlist]
@@ -337,14 +345,14 @@ export function* assembleOpenClawCodingTools(
     : capabilityProfile.policy.explicitToolDenylist;
   const requesterToolDenylist = capabilityProfile.policy.explicitToolDenylist.concat(
     capabilityProfile.policy.inheritedToolPolicy?.deny ?? [],
-    ownerOnlyCoreToolDenylist,
+    childOwnerOnlyToolDenylist,
   );
   const inheritedToolDenylist = requesterToolDenylist.concat(
     capabilityProfile.policy.inheritedToolPolicyForSpawn?.deny ?? [],
   );
   const delegatedToolDenyFloor = prepareDelegatedToolDenyFloor(
     capabilityProfile,
-    ownerOnlyCoreToolDenylist,
+    childOwnerOnlyToolDenylist,
   );
   const inheritedToolAllowlist = options?.inheritedToolAllowlistRef ?? [];
   const cronCreatorToolAllowlist = options?.cronCreatorToolAllowlistRef ?? [];
@@ -550,6 +558,7 @@ export function* assembleOpenClawCodingTools(
               options?.readDelegationConfig ??
               (options?.config ? createRuntimeConfigReader(options.config) : undefined),
             inheritedToolPolicySource: capabilityProfile.policy.inheritedToolPolicySource,
+            readInheritedToolPolicyScope: options?.childToolPolicyScope,
             processScopeKey: scopeKey,
           },
         )

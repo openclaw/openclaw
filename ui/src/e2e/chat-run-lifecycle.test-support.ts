@@ -1,6 +1,10 @@
 import type { Page } from "playwright";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 
+export function advancePastPointerSendGuard(page: Page) {
+  return page.clock.runFor(750);
+}
+
 export async function openMockAbortableRun(currentPage: Page, baseUrl: string, runId: string) {
   const sessionKey = "agent:main:main";
   const sessionInfo = {

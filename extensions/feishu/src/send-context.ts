@@ -69,7 +69,7 @@ export async function runBeforeFeishuMessageDispatch<T>(
       throw error;
     }
     throw new PlatformMessageNotDispatchedError(
-      `Feishu media preparation failed before message dispatch: ${
+      `Feishu preparation failed before message dispatch: ${
         error instanceof Error ? error.message : String(error)
       }`,
       { cause: error },

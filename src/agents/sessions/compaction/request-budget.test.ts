@@ -47,9 +47,9 @@ it("never spends a verified reply allowance to keep one more message", () => {
   );
 });
 
-it("fits every retained history and reserved reply at the same boundary", () => {
+it("fits every retained history and reserved reply at the same boundary", async () => {
   const tokens = fc.integer({ min: 1, max: 32_768 });
-  fc.assert(
+  await fc.assert(
     fc.property(
       tokens,
       tokens,

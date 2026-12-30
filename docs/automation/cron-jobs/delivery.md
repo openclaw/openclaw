@@ -32,12 +32,14 @@ To set up your first reminder, follow the [Automations quick start](/automation/
 | ---------- | ------------------------------------------------------------------ |
 | `announce` | Send the result, then record confirmed delivery in the destination |
 | `webhook`  | POST finished event payload to a URL                               |
-| `none`     | No automatic notification or delivery to another chat              |
+| `none`     | Skip automatic delivery                                            |
+
+Main-chat reminders can still reply to the last chat saved for that session even with `none` or `webhook`. For quiet runs, use an isolated agent turn with `none`.
 
 ### Webhook results
 
-- A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`. Execution errors still send the error event.
-- An HTTP 2xx records **Delivered**. An HTTP rejection records **Not delivered**. A lost or timed-out response records **Unknown** and is not retried.
+- A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`. Execution errors send the error event; trigger script errors can only send a [failure alert](#failure-notifications).
+- HTTP 2xx records **Delivered**. A rejection records **Not delivered**. Lost or timed-out responses record **Unknown** and are not retried.
 - If a Gateway restart interrupts a script before delivery, OpenClaw tries once to send a `finished` / `error` event. The script is not rerun. Operator cancellation sends no event.
 
 ### Chat results
@@ -46,12 +48,11 @@ When `gateway.publicOrigin` is configured and the Control UI is enabled, chat no
 
 With `cron.labelResults: true` (default off), an announced result with text opens with a `[job name]` line (the job id when it has no name).
 
-With `announce`, the delivered result also becomes an assistant message in the receiving chat's history, so the next reply can use it as context.
+With `announce`, the receiving chat saves the result as an assistant message for later replies.
 
 - Delivery to a different chat or topic writes the result **only in the destination**.
 - With no external route, such as a WebChat-created job, the creating conversation receives the result.
 - With `session:<key>` and delivery `none`, the final reply still appears in the conversation where the job ran.
-- `none` and `webhook` add no message to a separate destination chat.
 - If the destination chat belongs to a different agent, the result is sent but not added to either agent’s conversation.
 - A result with no text, such as a channel-native card, is sent without a conversation entry and records a warning. Without an external route, it is **Not delivered**.
 
@@ -167,16 +168,17 @@ Use `payload.includeReasoning: true` (`--include-reasoning`) on an agent-turn jo
 
 ### Failure notifications
 
-A job with a failure route alerts from its first failure. The route is a configured failure destination or the job's primary announce target. Jobs without one stay quiet unless a per-job or global `failureAlert` object turns alerts on.
+Jobs with a failure destination or primary announce target alert on the first failure. Others need a per-job or global `failureAlert`.
 
-- The same unresolved failure repeats at most once a day. A different failure can alert again after the cooldown (default 1 hour). A successful run clears the failure silently.
-- A run whose reply says the task is blocked is a successful run. It follows normal delivery and sends no failure alert. Provider failures and execution timeouts do.
-- When delivery was requested, chat alerts say whether a message from the run reached its primary channel. A progress update counts as a message.
-- Chat alerts give a plain cause and the next step. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks keep the raw error; read `runAtMs` for the start time.
+- The same unresolved failure repeats at most once daily. A different failure can alert after the cooldown (default 1 hour). Success clears the failure silently.
+- A reply reporting a blocked task counts as success and follows normal delivery without a failure alert. Provider failures and timeouts trigger alerts.
+- When delivery is requested, chat alerts say whether any message reached the primary channel. Progress updates count.
+- Chat alerts give the cause and next step. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks include the raw error and start time (`runAtMs`).
 - The "times in a row" count covers failures with the same cause. `failureAlert.after` counts every consecutive failure.
 - Sign-in failures can post a notice in the agent's conversation even without an alert route.
 - A timed one-shot alerts on its final failure without waiting for the threshold or cooldown. An `on-exit` job ends on any execution error.
-- Failure webhook URLs must be HTTP or HTTPS. An HTTP rejection records **Not delivered** and triggers an in-app notification. A lost response records **Unknown** and does not.
+- Failure webhooks require HTTP or HTTPS. A lost response records **Unknown** without an in-app notice. A rejection normally records **Not delivered** and triggers an in-app notice.
+- If a webhook rejects a notice about a missing creator channel, the HTTP error remains visible. Status tracks the creator's notice. **Unknown** means pending or unconfirmed, **Delivered** means posted, and **Not delivered** confirms the notice wasn’t posted.
 
 Failure notification routes resolve in this order:
 
@@ -217,7 +219,7 @@ In the Control UI, leave threshold or cooldown blank, or choose **Default** mode
 
 #### Owner-conversation repair
 
-When a job created from a conversation fails, the first failure goes to that conversation as a repair request instead of a chat alert. The agent sees the job and its error. It can stay silent about a temporary outage, fix the job, or tell you what it needs. For a one-shot that failed for good, it can also finish the work or schedule a corrected job.
+The first failure sends a repair request to the job's creating conversation. The agent sees the job, its error, and any prior failure notification outcome. It can stay silent during a temporary outage, repair the job, or ask for help. For a failed one-shot, it can finish the work or schedule a corrected job.
 
 - You get the normal alert if the next run fails too, or if the repair cannot start or fails without a reply. A successful run resets this.
 - `failureAlert: false` disables both the repair and the alert.
@@ -235,7 +237,7 @@ Provider network failures, timeouts, overloads, rate limits, and server errors a
 | Situation                                                   | What happens                                                                                         | What to do                                                                                                                                                   |
 | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Retired model                                               | The run fails                                                                                        | Run `openclaw doctor --fix`. It switches to the declared successor or clears the override. If policy disallows the successor, Doctor reports what to change. |
-| Permission refused, or a permanent plugin-command failure   | The job is disabled immediately                                                                      | Check history. For a refusal, [recreate it from a signed-in conversation](/automation/cron-jobs/payloads#operator-continuations-and-linked-jobs).            |
+| Permission refused, or a permanent plugin-command failure   | The job is disabled immediately                                                                      | Check history. For a refusal, [follow the step it gives](/automation/cron-jobs/payloads#operator-continuations-and-linked-jobs).                             |
 | Three schedule errors in a row, or an invalid next-run time | The job is disabled with `state.autoDisabled.reason: "schedule-errors"`, and the agent gets a notice | Fix the schedule, then run `openclaw automations enable <jobId>`.                                                                                            |
 | The linked conversation is removed or archived              | The job is disabled at its next run, and the agent gets one notice                                   | Restore the conversation, then enable the job. Command jobs and `/new` are not affected.                                                                     |
 

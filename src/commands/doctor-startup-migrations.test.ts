@@ -19,6 +19,7 @@ import {
 } from "../state/openclaw-agent-db.js";
 import * as stateEngine from "../state/openclaw-state-db-engine-input.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import * as migrationBackup from "./doctor-migration-backup.js";
 import * as retirement from "./doctor-retired-memory.js";
 import * as workerPrompts from "./doctor-session-legacy-worker-prompts.js";
 import { noteSessionTranscriptHealth } from "./doctor-session-transcripts.js";
@@ -154,36 +155,63 @@ it.each(["healthy", "planning", "backup", "apply"] as const)(
   },
 );
 
-it("refuses retirement when the selected PostgreSQL store lacks its recovery anchor", async () => {
-  await withOpenClawTestState({ label: "retirement-anchor" }, async (state) => {
-    const workspace = state.workspaceDir;
-    const source = path.join(workspace, "memory/.dreams/events.jsonl");
-    fs.mkdirSync(path.dirname(source), { recursive: true });
-    const raw =
-      JSON.stringify({
-        type: "memory.dream.completed",
-        timestamp: "2026-01-01T00:00:00Z",
-        phase: "light",
-        outcome: "completed",
-        lineCount: 0,
-        storageMode: "separate",
-      }) + "\n";
-    fs.writeFileSync(source, raw);
-    const plan = await retirement.planRetiredMemoryStartup(
-      { agents: { defaults: { workspace } } },
-      state.env,
-    );
-    expect(plan?.pending).toBe("work");
-    const db = state.statePath("state", "openclaw.sqlite");
-    expect(fs.existsSync(db)).toBe(false);
-    vi.spyOn(stateEngine, "stateEngineInput").mockReturnValue({
-      connection: "postgresql://localhost/test",
-      schemaPrefix: "test",
+it.each(["missing-anchor", "cleanup-warning", "backup-failure"])(
+  "distinguishes PostgreSQL backup failure from recoverable cleanup: %s",
+  async (failure) => {
+    await withOpenClawTestState({ label: "retirement-anchor" }, async (state) => {
+      const workspace = state.workspaceDir;
+      const source = path.join(workspace, "memory/.dreams/events.jsonl");
+      fs.mkdirSync(path.dirname(source), { recursive: true });
+      const raw =
+        JSON.stringify({
+          type: "memory.dream.completed",
+          timestamp: "2026-01-01T00:00:00Z",
+          phase: "light",
+          outcome: "completed",
+          lineCount: 0,
+          storageMode: "separate",
+        }) + "\n";
+      fs.writeFileSync(source, raw);
+      const plan = await retirement.planRetiredMemoryStartup(
+        { agents: { defaults: { workspace } } },
+        state.env,
+      );
+      expect(plan?.pending).toBe("work");
+      const db = state.statePath("state", "openclaw.sqlite");
+      expect(fs.existsSync(db)).toBe(false);
+      vi.spyOn(stateEngine, "stateEngineInput").mockReturnValue({
+        connection: "postgresql://localhost/test",
+        schemaPrefix: "test",
+      });
+      if (failure === "missing-anchor") {
+        await expect(plan!.prepareBackup!()).rejects.toThrow(/anchor/iu);
+      } else {
+        fs.mkdirSync(path.dirname(db), { recursive: true });
+        fs.writeFileSync(db, "synthetic anchor");
+        const backup = vi
+          .spyOn(migrationBackup, "backupDoctorMigrationDatabases")
+          .mockImplementation(async (params) => {
+            params.onPostgresCleanupWarning?.("old capture cleanup failed");
+            return {
+              changes: ["saved original copy"],
+              warnings: failure === "backup-failure" ? ["backup incomplete"] : [],
+            };
+          });
+        if (failure === "backup-failure") {
+          await expect(plan!.prepareBackup!()).rejects.toThrow("backup incomplete");
+        } else {
+          await expect(plan!.prepareBackup!()).resolves.toEqual({
+            changes: ["saved original copy"],
+            warnings: ["old capture cleanup failed"],
+          });
+          await expect(plan!.prepareBackup!()).resolves.toEqual({ changes: [], warnings: [] });
+          expect(backup).toHaveBeenCalledTimes(1);
+        }
+      }
+      expect(fs.readFileSync(source, "utf8")).toBe(raw);
     });
-    await expect(plan!.prepareBackup!()).rejects.toThrow(/anchor/iu);
-    expect(fs.readFileSync(source, "utf8")).toBe(raw);
-  });
-});
+  },
+);
 
 it("keeps worker instruction repair off startup and update paths and leaves it to Doctor", async () => {
   await withOpenClawTestState({ label: "legacy-worker", layout: "state-only" }, async (state) => {

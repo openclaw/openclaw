@@ -58,7 +58,7 @@ Each inbound event logs `Slack inbound admitted: …` or `Slack inbound dropped:
 
 - `channels.slack.dm.enabled`
 - `channels.slack.dmPolicy` (or legacy `channels.slack.dm.policy`)
-- `dmPolicy: "open"` still requires `channels.slack.allowFrom: ["*"]`
+- `dmPolicy: "open"` admits everyone only with `channels.slack.allowFrom: ["*"]`
 - Group DMs: enable `channels.slack.dm.groupEnabled` and, if configured, list the MPIM in `channels.slack.dm.groupChannels`
 
 ### Agent View DMs share one session

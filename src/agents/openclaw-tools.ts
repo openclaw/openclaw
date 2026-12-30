@@ -457,8 +457,10 @@ function* createOpenClawToolsSteps(
     inlineWidgetClientAvailable &&
     options?.clientCaps?.includes("inline-widgets") !== true;
   const { sessionReadAgentOnly } = resolveSessionReadInvocationPolicy(options);
+  const inventoryScan = options?.toolBindings?.knowledge_conversation_scan;
   const compactList = options?.toolBindings?.knowledge_conversation_compact;
   const historyAfter = options?.toolBindings?.knowledge_conversation_history_after;
+  const historySkipWindow = options?.toolBindings?.knowledge_conversation_skip_window;
   const recoveryExhausted = options?.toolBindings?.knowledge_conversation_exhausted;
   const recoverBoundary = options?.toolBindings?.knowledge_conversation_recover_boundary;
   const sessionLookupToolOptions = {
@@ -690,6 +692,8 @@ function* createOpenClawToolsSteps(
       return refusal ? gateAgentToolExecution(tool, refusal) : tool;
     }),
     createSessionsListTool({
+      inventoryScan:
+        typeof inventoryScan === "function" ? (...args) => inventoryScan(...args) : undefined,
       compact: typeof compactList === "function" ? (page) => compactList(page) === true : undefined,
       ...sessionLookupToolOptions,
       requesterAgentIdOverride: sessionAgentId,
@@ -701,16 +705,33 @@ function* createOpenClawToolsSteps(
     }),
     createSessionsHistoryTool({
       ...sessionLookupToolOptions,
+      modelContextWindowTokens: options?.modelContextWindowTokens,
+      getToolResultMaxBytes: options?.getToolResultMaxBytes,
+      adaptiveRead: sessionReadAgentOnly && options?.toolBindings?.knowledge_adaptive_read === true,
       ...(sessionReadAgentOnly && typeof historyAfter === "function"
         ? {
+            historySkipWindow:
+              typeof historySkipWindow === "function"
+                ? (key: string) => {
+                    const value = historySkipWindow(key);
+                    return value &&
+                      typeof value === "object" &&
+                      "after" in value &&
+                      "through" in value &&
+                      typeof value.after === "number" &&
+                      typeof value.through === "number"
+                      ? { after: value.after, through: value.through }
+                      : undefined;
+                  }
+                : undefined,
             recoveryExhausted:
               typeof recoveryExhausted === "function"
                 ? (key: string, offset: number) => recoveryExhausted(key, offset)
                 : undefined,
             recoverBoundary: (key: string, offset: number) =>
               typeof recoverBoundary === "function" && recoverBoundary(key, offset) === true,
-            historyAfter: (key: string) => {
-              const stamp: unknown = historyAfter(key);
+            historyAfter: (key: string, result: object) => {
+              const stamp: unknown = historyAfter(key, result);
               return typeof stamp === "number" ? stamp : undefined;
             },
           }

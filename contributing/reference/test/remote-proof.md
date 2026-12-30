@@ -409,8 +409,10 @@ receipt field conservatively; use the current wrapper for reuse and recovery.
 
 The sync root still admits at most 32 mirror slots. Cleanup uses exclusive locks
 and checks for live users before deletion; allocation never bypasses a refusal.
-Slot pressure applies only when a command needs a new mirror. Protected slots
-count toward the limit. If no slot can be safely reclaimed, the run uses ordinary
+Slot pressure applies only when a command needs a new mirror. When the command
+that held a slot has stopped, the next command frees the slot. The copy itself
+stays where it is and keeps every recovery requirement. Slots that are active,
+under recovery or have unknown metadata stay protected and count toward the limit. If no slot can be safely reclaimed, the run uses ordinary
 fresh staging. `staging inspect` identifies idle mirrors, and
 `staging recover <id>` can remove one under its exclusive lock.
 Interrupted commands retain the existing witness, claim, and diagnostic recovery
@@ -462,6 +464,12 @@ After a successful Linux command exit, the wrapper waits up to two minutes for t
 independent staging writer to finish and record its closure receipt. It returns
 as soon as the writer closes. A timeout or receipt failure leaves the source
 protected. If the receipt arrives later, use the per-ID recovery command below.
+
+After a failed Linux command, or one ended by a signal, the writer asks processes
+the command left behind to stop, then ends any that remain within a short limit.
+Once the closure receipt is recorded, the wrapper preserves artifacts and cleans
+up the source as after a successful command. Unconfirmed closure still leaves the
+source protected.
 
 When that writer runs a provider with SSH transport to a non-Windows target, the
 wrapper first starts the selected Crabbox binary's SSH transport owner outside

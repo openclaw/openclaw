@@ -957,6 +957,62 @@ it.each([false, true])(
   },
 );
 
+it.each(["sha1", "sha256"])(
+  "does not copy local history again when folding fetched packs (%s)",
+  async (format) => {
+    const repo = tempDirs.make("worktree-linked-packs-");
+    await git(repo, "init", "--quiet", `--object-format=${format}`);
+    await insertRegistryWorktree(env, makeWorktreeRecord(repo, `linked-${format}`));
+    const directory = path.join(repo, ".git", "objects", "pack");
+    const objects: string[] = [];
+    const commit = async (name: string, parents: string[]) => {
+      const blob = await requireGit(repo, ["hash-object", "-w", "--stdin"], { input: name });
+      const tree = await requireGit(repo, ["mktree"], { input: `100644 blob ${blob}\t${name}\n` });
+      const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+      const oid = await git(repo, ...identity, "commit-tree", tree, "-m", name, ...parents);
+      objects.push(oid, tree, blob);
+      return oid;
+    };
+    const pack = async (oids: string[]) => {
+      const input = `${oids.join("\n")}\n`;
+      const hash = await requireGit(repo, ["pack-objects", path.join(directory, "pack")], {
+        input,
+      });
+      return path.join(directory, `pack-${hash}`);
+    };
+    const base = await commit("local-base", []);
+    const tip = await commit("local-tip", ["-p", base]);
+    await git(repo, "update-ref", "refs/heads/local", tip);
+    const local = await pack(objects);
+    for (let cycle = 1; cycle <= 3; cycle++) {
+      for (const name of [`fetched-${cycle}-a`, `fetched-${cycle}-b`]) {
+        await commit(name, ["-p", tip]);
+        await fs.writeFile(`${await pack(objects.slice(-3))}.promisor`, "");
+      }
+      await git(repo, "prune-packed");
+      // A repack makes the ordinary copy the newest, so Git finds it first.
+      const newest = new Date(Date.now() + cycle * 60_000);
+      await fs.utimes(`${local}.pack`, newest, newest);
+      const progress = new WorktreeGcProgress();
+      await createWorktreeGitMaintenance(env)({ progress });
+      expect(progress.result.gitMaintenance?.stage).toBe("completed");
+      const packs = (await fs.readdir(directory)).filter((name) => name.endsWith(".idx"));
+      const stored = await Promise.all(
+        packs.map(async (name) =>
+          requireGit(repo, ["show-index", `--object-format=${format}`], {
+            input: await fs.readFile(path.join(directory, name)),
+          }),
+        ),
+      );
+      const oids = stored.flatMap((index) => index.split("\n").map((line) => line.split(" ")[1]));
+      expect(oids).toHaveLength(objects.length);
+      expect(new Set(oids)).toEqual(new Set(objects));
+      const markers = (await fs.readdir(directory)).filter((name) => name.endsWith(".promisor"));
+      expect(markers).toHaveLength(packs.length - 1);
+    }
+  },
+);
+
 it("compacts committed loose packs while retaining unpublished temporary packs", async () => {
   const repo = await initRepo(tempDirs.make("worktree-loose-packs-"));
   await insertRegistryWorktree(env, makeWorktreeRecord(repo, "loose-pack-family"));

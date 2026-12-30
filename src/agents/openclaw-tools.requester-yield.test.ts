@@ -15,6 +15,7 @@ import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { captureRuntimeConfigAsyncReader, type OpenClawConfig } from "../config/config.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { derivePersistedSessionLifecyclePatch } from "../config/sessions/session-run-lifecycle-projection.js";
+import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { bindScheduledExecutionContext } from "../cron/execution-context-registry.js";
 import type { ScheduledExecutionContext } from "../cron/scheduled-occurrence.js";
 import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
@@ -962,10 +963,14 @@ describe("requester yield ownership", () => {
   ] as const)(
     "re-pauses a task turn only for a wake-armed earlier-partition child ($leaf, exec=$exec, silent=$silent)",
     async ({ leaf, exec, silent, expected }) => {
+      const runnerStorePath = resolvePhysicalSessionStorePath({
+        sessionKey: "agent:main:main",
+        agentId: "main",
+      });
       const runner = await seedNativeChild({
         runId: "run-runner",
         childSessionKey: "agent:main:subagent:runner",
-        requesterStorePath: "store-main",
+        requesterStorePath: runnerStorePath,
         expectsCompletionMessage: !silent,
       });
       if (leaf !== "none") {
@@ -973,7 +978,10 @@ describe("requester yield ownership", () => {
           runId: "run-leaf",
           childSessionKey: "agent:main:subagent:leaf",
           requesterTurnRunId: undefined,
-          requesterStorePath: "store-main",
+          requesterStorePath: resolvePhysicalSessionStorePath({
+            sessionKey: runner.childSessionKey,
+            agentId: "main",
+          }),
         });
         if (leaf !== "unarmed") {
           await armEarlierPartitionWake("run-leaf", leaf === "paused");
@@ -1092,7 +1100,10 @@ describe("requester yield ownership", () => {
 
   it("resumes a later turn truthfully after an earlier turn spawned and yielded", async () => {
     const requesterSessionKey = "agent:main:dashboard:coordination";
-    const { storePath } = sessionConfig();
+    const storePath = resolvePhysicalSessionStorePath({
+      sessionKey: requesterSessionKey,
+      agentId: "main",
+    });
     const turn2Entry = {
       sessionId: "requester-session",
       lifecycleRevision: "requester-revision",

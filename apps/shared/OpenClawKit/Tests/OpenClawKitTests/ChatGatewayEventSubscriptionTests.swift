@@ -240,6 +240,18 @@ struct ChatGatewayEventSubscriptionTests {
         #expect(OpenClawChatGatewayPayloadCodec.event(from: unrelated) == nil)
     }
 
+    @Test(arguments: [
+        (#""usageUpdatedAt":1798410000000,"modelCatalogChanged":false,"authChanged":false"#, false),
+        (#""usageUpdatedAt":1798410000000,"usageRefreshFailed":true,"modelCatalogChanged":false"#, false),
+        (#""modelCatalogChanged":false,"authChanged":false,"commandsChanged":false"#, true),
+        (#""modelSelectionChanged":true,"commandsChanged":false"#, true),
+    ])
+    func `a usage update does not count as changed chat metadata`(fields: String, isDelivered: Bool) throws {
+        let frame = try JSONDecoder().decode(EventFrame.self, from: Data(
+            #"{"type":"event","event":"chat.metadata.changed","payload":{"agentId":"main",\#(fields)}}"#.utf8))
+        #expect((OpenClawChatGatewayPayloadCodec.event(from: frame) != nil) == isDelivered)
+    }
+
     private static func effect(_ event: OpenClawChatTransportEvent) -> String {
         switch event {
         case .tick, .seqGap, .routeChanged, .reconnected: String(describing: event)

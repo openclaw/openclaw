@@ -192,10 +192,11 @@ export function prepareProviderPrompt({ payload, encode }: ProviderPromptTask): 
   const serviceTier = typeof tier === "string" ? tier : undefined;
   encoded.serializedFields = { service_tier: serviceTier };
   const cachePrefix = fingerprintSerializedPrompt(fields);
+  const digest = sha256Hex(encoded.body);
   return {
-    digest: sha256Hex(encoded.body),
+    digest,
     byteWeight: encoded.body.byteLength,
-    encoded,
+    encoded: { ...encoded, digest },
     cachePrefix,
     wire: {
       requestBytes: encoded.body.byteLength,

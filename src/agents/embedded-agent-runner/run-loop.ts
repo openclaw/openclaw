@@ -94,6 +94,7 @@ export async function runPreparedEmbeddedLoop(
     () =>
       prepareEmbeddedRunRuntime({
         ...input,
+        rateLimitRotation: refresh.providerRetries.rateLimitRotation,
         assertCurrent: input.laneController.throwIfAborted,
         getAuthDeadline: input.laneController.getExecutionDeadline,
         hookContext: preReplyGeneration?.assertCurrent
@@ -125,13 +126,8 @@ export async function runPreparedEmbeddedLoop(
     projectMemoryBudget: projectMemoryBudgetForRun(runContext),
   };
   ({ provider, modelId } = preparedRuntime);
-  const {
-    model,
-    profileCandidates,
-    pluginHarnessOwnsAuthBootstrap,
-    attemptedThinking,
-    getApiKeyInfo,
-  } = preparedRuntime;
+  const { model, profileCandidates, pluginHarnessOwnsAuthBootstrap, getApiKeyInfo } =
+    preparedRuntime;
   const initialHarness = preparedRuntime.snapshot().agentHarness;
   if (preparedRuntime.snapshot().pluginHarnessOwnsTransport) {
     assertModelFallbackTranscriptContinuable(params.runId, `${initialHarness.id} harness`);
@@ -181,6 +177,10 @@ export async function runPreparedEmbeddedLoop(
       sessionKey,
       params.pluginRuntimeRefreshUserPrompt ?? params.prompt,
       config?.agents?.defaults?.userTimezone,
+      undefined,
+      typeof params.toolBindings?.knowledge_scribe_started_at === "number"
+        ? params.toolBindings.knowledge_scribe_started_at
+        : undefined,
     );
     work.conversationScribe?.resumeAfterRefresh();
     terminalRetryState.completionCheck.conversationScribe = work.conversationScribe;
@@ -188,7 +188,7 @@ export async function runPreparedEmbeddedLoop(
   const idleTimeoutBreakerState = { consecutiveIdleTimeoutsBeforeOutput: 0 };
   const terminalToolPresentation = createTerminalToolPresentationTracker();
   const turnTaintState = createAgentTurnTaintState(
-    params.initialTurnTainted === true,
+    params.initialTurnTainted === true || params.inputProvenance?.mcpTask === true,
     params.replyOperation,
   );
   const observeToolOutcome = (observation: ToolOutcomeObservation): void => {
@@ -255,6 +255,7 @@ export async function runPreparedEmbeddedLoop(
       transcriptContinuation ? { replayInvalid: true, hadPotentialSideEffects: true } : undefined,
     );
     const attemptCarryover = createAttemptCarryover();
+    let nextHandoff = transcriptContinuation;
     while (true) {
       abortSignal?.throwIfAborted();
       if (!assertAdmittedActive) {
@@ -272,7 +273,6 @@ export async function runPreparedEmbeddedLoop(
         effectiveModel,
         outerContextTokenMeta,
         lastProfileId,
-        thinkLevel,
       } = attemptRuntimeSnapshot;
       if (isRunRetryBudgetExhausted(runRetryBudget)) {
         const message =
@@ -320,9 +320,6 @@ export async function runPreparedEmbeddedLoop(
       preReplyGeneration = undefined;
       params.onAttemptStart?.();
       const runtimeAuthRetry = refreshedAccounts?.has(refreshAccountKey(lastProfileId)) === true;
-      if (thinkLevel !== undefined) {
-        attemptedThinking.add(thinkLevel);
-      }
       const codexAppServerRecoveryRetryAvailable = hasCodexAppServerRecoveryRetryBudget({
         alreadyRetried: codexAppServerRecoveryRetries > 0,
         runLoopIterations: runRetryBudget.attemptsCounted,
@@ -331,11 +328,11 @@ export async function runPreparedEmbeddedLoop(
       const accounting = contextRecoveryState.beginAttempt(abortSignal);
       const attemptRunInput: PreparedEmbeddedRunInput = {
         ...admittedRunInput,
-        runParams: {
+        runParams: refresh.withDeliveryCallbacks({
           ...params,
           onCompactionRequestBudget: accounting.onCompactionRequestBudget,
           onContextAccountingEvent: accounting.onContextAccountingEvent,
-        },
+        }),
       };
       const terminalBase = (activeErrorContext: { provider: string; model: string }) => ({
         rateLimitRetriesExhausted: failoverRetryController.rateLimitRetriesExhausted,
@@ -353,11 +350,14 @@ export async function runPreparedEmbeddedLoop(
         resolvedToolResultFormat: input.resolvedToolResultFormat,
       });
       let dispatch: Awaited<ReturnType<typeof prepareAndDispatchEmbeddedRunAttempt>>;
+      const dispatchHandoff = nextHandoff;
+      nextHandoff = undefined;
       try {
         const dispatchAttempt = () =>
           prepareAndDispatchEmbeddedRunAttempt(
             {
               permissionChange: permissionChanges.forAttempt(),
+              summaryFallback: contextRecoveryState.takeSummaryFallback(),
               runInput: attemptRunInput,
               preparedRuntime,
               contextEngine,
@@ -415,9 +415,15 @@ export async function runPreparedEmbeddedLoop(
       } catch (error) {
         accounting.close();
         providerReview.failure(error);
+        const canReprepareHandoff =
+          dispatchHandoff !== undefined &&
+          sessionPromptState.activePrompt.persisted &&
+          (sessionPromptState.activePrompt.internal ||
+            sessionPromptState.activePrompt.replayCurrentTranscript) &&
+          getAgentRunContext(params.runId)?.transcriptContinuation === dispatchHandoff;
         if (
           error instanceof PreparedModelRuntimeSupersededBeforeRequestError &&
-          transcriptContinuation === undefined &&
+          ((!transcriptContinuation && !dispatchHandoff) || canReprepareHandoff) &&
           params.pluginRuntimeRefreshContinuation !== true &&
           refresh.supersededRuntimeRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES
         ) {
@@ -463,7 +469,12 @@ export async function runPreparedEmbeddedLoop(
       }
       startupStagesEmitted = dispatch.startupStagesEmitted;
       {
-        const { dispatchedAttempt, runtimePlan } = dispatch;
+        const { dispatchedAttempt, runtimePlan, runtime } = dispatch;
+        // Ultra projects to a fixed effort. Persistent has no fixed effort,
+        // so recording it as off would prevent an actual off retry.
+        if (runtime.thinking.kind === "resolved") {
+          runtime.attemptedThinking.add(dispatch.providerThinkingLevel ?? runtime.thinking.level);
+        }
         const refusal = await providerReview.settle(dispatchedAttempt.rawAttempt);
         failoverRetryController.observeAttempt(dispatchedAttempt.rawAttempt);
         if (dispatchedAttempt.rawAttempt.hasSuccessfulModelResponse) {
@@ -531,9 +542,14 @@ export async function runPreparedEmbeddedLoop(
         const recovery = await recoverEmbeddedRunAttempt({
           runInput: admittedRunInput,
           preparedRuntime,
+          runtime,
           normalizedAttempt,
           runtimePlan,
           sessionPromptState,
+          onTranscriptContinuation: (handoff) => {
+            nextHandoff = handoff;
+            refresh.retainAttempt(attempt, handoff);
+          },
           failoverRetryController,
           compactionRuntime,
           contextEngine,
@@ -606,7 +622,7 @@ export async function runPreparedEmbeddedLoop(
             ).providerOutcomes,
           preparedRuntime,
           normalizedAttempt,
-          runtime: attemptRuntimeSnapshot,
+          runtime,
           providerOwner: preparedRuntime.snapshot().providerRuntimeHandle.plugin,
           getThinkLevel: () => preparedRuntime.snapshot().thinkLevel,
           runtimeAuthRetry,
@@ -619,7 +635,7 @@ export async function runPreparedEmbeddedLoop(
           suspensionSessionId: sessionPromptState.sessionId ?? params.sessionId,
           settledToolContinuation: recovery.settledToolContinuation,
         });
-        preparedRuntime.setThinkLevel(assistantFailureOutcome.thinkLevel);
+        preparedRuntime.setThinkLevel(assistantFailureOutcome.thinkLevel, runtime);
         if (assistantFailureOutcome.authRetryPending) {
           recordAuthRefresh(lastProfileId);
         }
@@ -627,6 +643,9 @@ export async function runPreparedEmbeddedLoop(
         overloadProfileRotations = assistantFailureOutcome.overloadProfileRotations;
         lastRetryFailoverReason = assistantFailureOutcome.lastRetryFailoverReason;
         if (assistantFailureOutcome.action === "retry") {
+          if (recovery.settledToolContinuation === "same_model") {
+            refresh.retainAttempt(attempt);
+          }
           continue;
         }
         let assistantProfileFailureReason = assistantFailureOutcome.assistantProfileFailureReason;

@@ -5,6 +5,7 @@ import {
   createMessageReceiptFromOutboundResults,
   listMessageReceiptPlatformIds,
   type MessageReceipt,
+  type MessageReceiptPartKind,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
@@ -272,20 +273,30 @@ export async function sendMessageMattermost(
           ),
         )
       : [message];
-  const kind = fileIds?.length ? "media" : opts.buttons?.length || props ? "card" : "text";
-  type SentPost = { messageId: string; content: string; sentAt: number };
+  type SentPost = {
+    messageId: string;
+    content: string;
+    sentAt: number;
+    kind: MessageReceiptPartKind;
+  };
   const posts: SentPost[] = [];
-  const createResult = (sent: readonly SentPost[]): MattermostSendResult => ({
-    messageId: sent[0]!.messageId,
-    channelId,
-    receipt: createMessageReceiptFromOutboundResults({
+  const createResult = (sent: readonly SentPost[]): MattermostSendResult => {
+    const first = sent[0]!;
+    const receipt = createMessageReceiptFromOutboundResults({
       results: sent.map(({ messageId }) => ({ channel: "mattermost", messageId, channelId })),
-      kind,
-      sentAt: sent[0]!.sentAt,
+      sentAt: first.sentAt,
       ...(opts.replyToId ? { replyToId: opts.replyToId } : {}),
-    }),
-    content: sent.map((post) => post.content).join("\n"),
-  });
+    });
+    for (const part of receipt.parts) {
+      part.kind = sent[part.index]!.kind;
+    }
+    return {
+      messageId: first.messageId,
+      channelId,
+      receipt,
+      content: sent.map((post) => post.content).join("\n"),
+    };
+  };
 
   client.assertRequestCurrent?.();
   try {
@@ -296,13 +307,19 @@ export async function sendMessageMattermost(
   }
   try {
     for (const [index, part] of messageParts.entries()) {
-      const post = await createMattermostPost(client, {
+      const payload = {
         channelId,
         message: part,
         rootId: opts.replyToId,
         ...(index === 0 ? { fileIds, props } : {}),
+      };
+      const post = await createMattermostPost(client, payload);
+      posts.push({
+        messageId: post.id,
+        content: post.message ?? part,
+        sentAt: Date.now(),
+        kind: payload.fileIds?.length ? "media" : payload.props ? "card" : "text",
       });
-      posts.push({ messageId: post.id, content: post.message ?? part, sentAt: Date.now() });
       await opts.onDeliveryResult?.(createResult(posts.slice(-1)));
     }
     getOptionalMattermostRuntime()?.channel.activity.record({

@@ -64,7 +64,7 @@ import {
   pruneExpiredCacheTtlToolResults,
   resolveCacheTtlPruningSettings,
 } from "../tool-result-truncation.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider } from "../utils.js";
+import { prepareEmbeddedThinking } from "../utils.js";
 import { publishEmbeddedRequestContext } from "./attempt-context-accounting.js";
 import { buildLoopPromptCacheInfo } from "./attempt-context-engine-helpers.js";
 import { resolveModelPromptText } from "./attempt-llm-boundary.js";
@@ -89,11 +89,10 @@ type PreparedProviderRuntimePluginHandle = ProviderRuntimePluginHandle & {
 
 export type EmbeddedAttemptSetup = Awaited<ReturnType<typeof prepareEmbeddedAttemptSetup>>;
 
-export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptParams) {
+export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptInternalParams) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.initialize");
-  const providerThinkingLevel = mapThinkingLevelForProvider(params.thinkLevel, params.model);
-  const agentCoreThinkingLevel = mapThinkingLevel(providerThinkingLevel);
-  const proactiveSubagentOrchestration = params.thinkLevel === "ultra";
+  const thinking =
+    params.preparedThinking ?? prepareEmbeddedThinking(params.thinkLevel, params.model);
   ensureGlobalUndiciEnvProxyDispatcher();
   ensureGlobalUndiciDispatcherStreamTimeouts({
     timeoutMs: Math.max(params.timeoutMs, DEFAULT_UNDICI_STREAM_TIMEOUT_MS),
@@ -126,7 +125,19 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
   };
 
   phases.mark("attempt.setup.workspace");
-  const workspace = await resolveAttemptWorkspaceSandbox(params).catch(async (error: unknown) => {
+  const submitted =
+    params.trigger === "user"
+      ? await params.userTurnTranscriptRecorder?.resolveMessage()
+      : undefined;
+  // Attachments are read through the sandbox before the model call, and a failed start keeps them for a retry.
+  const startSandboxInBackground =
+    params.trigger === "user" &&
+    !params.images?.length &&
+    !(submitted && hasPersistedMedia(submitted));
+  const workspace = await resolveAttemptWorkspaceSandbox({
+    ...params,
+    startSandboxInBackground,
+  }).catch(async (error: unknown) => {
     const recorder = params.userTurnTranscriptRecorder;
     if (isSandboxProvisioningError(error) && recorder?.captureModelPromptProjection) {
       const assertCurrent = resolveAdmittedRunActiveAssertion(
@@ -214,7 +225,7 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
   prepStages.mark("workspace-sandbox");
 
   return {
-    agentCoreThinkingLevel,
+    ...thinking,
     ...workspace,
     emitCorePluginToolStageSummary,
     emitPrepStageSummary,
@@ -224,8 +235,6 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
     recordPrepWait: (name: string, startedAt: number) => {
       prepWaits.set(name, Math.max(0, Date.now() - startedAt));
     },
-    proactiveSubagentOrchestration,
-    providerThinkingLevel,
   };
 }
 
@@ -257,7 +266,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   getPrePromptMessageCount: () => number;
   getPromptCache: () => EmbeddedRunAttemptResult["promptCache"];
   getPromptCacheRetention: () => PromptCacheRetention;
-  getServerToolClearingEnabled: () => boolean;
+  getSkipsClientPruning: () => boolean;
   getSupportsNativeAudio?: () => boolean;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
   getSystemPrompt: () => string;
@@ -316,7 +325,7 @@ export function installEmbeddedAttemptContextGuards(input: {
         dropThinkingBlocksForEstimate: input.dropThinkingBlocksForEstimate,
         now: Date.now(),
         projectionState: input.toolResultPromptProjectionState,
-        pruneNewRounds: !input.getServerToolClearingEnabled(),
+        pruneNewRounds: !input.getSkipsClientPruning(),
         onPruned: () => {
           declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
           cacheTouch.recordCacheTouch(Date.now());
@@ -357,7 +366,7 @@ export function installEmbeddedAttemptContextGuards(input: {
           }
         : {}),
       getPrePromptMessageCount: input.getPrePromptMessageCount,
-      retryAdmission: attempt.resumeAfterEngineCompaction
+      retryAdmission: attempt.preserveActiveTurn
         ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()
         : undefined,
       getCurrentUserIdempotencyKey: () =>
@@ -449,6 +458,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   const previousContextTransform = activeSession.agent.transformContext;
   activeSession.agent.transformContext = async (messages, signal) => {
     const hydrated = await hydratePromptMediaMessages(messages, {
+      signal,
       supportsNativeAudio: input.getSupportsNativeAudio?.(),
       workspaceDir: input.effectiveWorkspace,
       agentWorkspaceDir: attempt.workspaceDir,

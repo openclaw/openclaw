@@ -27,15 +27,20 @@ ID format and exceptions. Group access is separate; see [Groups](/channels/group
 Set `channels.<channel>.dmPolicy` (some channels use `channels.<channel>.dm.policy`).
 `channels.<channel>.allowFrom` is the DM allowlist.
 
-| `dmPolicy`          | Behavior                                                                                                         |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `pairing` (default) | Unknown senders get a pairing code. Their messages are not processed until you approve the code.                 |
-| `allowlist`         | Only senders in `allowFrom` are admitted. Unknown senders are blocked without a pairing code.                    |
-| `open`              | Anyone can DM. The effective `allowFrom` must include `"*"`. Concrete entries without `"*"` still narrow access. |
-| `disabled`          | Inbound DMs are ignored.                                                                                         |
+| `dmPolicy`          | Behavior                                                                                           |
+| ------------------- | -------------------------------------------------------------------------------------------------- |
+| `pairing` (default) | Unknown senders get a pairing code. Their messages are not processed until you approve the code.   |
+| `allowlist`         | Only senders in `allowFrom` are admitted. Unknown senders are blocked without a pairing code.      |
+| `open`              | Anyone can DM if the effective `allowFrom` includes `"*"`. Otherwise that list decides who can DM. |
+| `disabled`          | Inbound DMs are ignored.                                                                           |
 
 Shared rules:
 
+- QQBot is an exception to the `open` row: its `allowFrom` list can also limit only
+  approvals. See [QQBot](/channels/qqbot).
+- Each channel matches `allowFrom` entries its own way. Where a channel accepts prefixed
+  entries, a prefixed `"*"`, such as `mattermost:*`, can match everyone too, under
+  `allowlist` as well as `open`.
 - `allowFrom` entries use the channel's stable sender IDs, or `accessGroup:<name>`
   for a [reusable sender group](#reusable-sender-groups). Prefer IDs over names,
   handles, or display names, which can change.
@@ -48,7 +53,7 @@ Shared rules:
 Pairing codes:
 
 - 8 characters, uppercase, no ambiguous chars (`0O1I`).
-- **Expire after 1 hour**. The bot sends a code when it creates a request. Ordinary repeat DMs get no reply while a request is pending. On [LINE](/channels/line#access-control), send `OPENCLAW PAIRING CODE` privately to retrieve the same code.
+- **Expire after 1 hour**. The bot sends a pairing code only when it creates a new request. Repeat DMs from a sender with a pending request get no reply.
 - Pending DM pairing requests are capped at **3 per channel account**. When the queue is full, new senders are asked to try again later and OpenClaw logs a `queue-full` warning. Approve or dismiss a request to free a slot.
 
 ### Approve from the Control UI

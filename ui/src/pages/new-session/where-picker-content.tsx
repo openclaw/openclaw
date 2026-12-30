@@ -1,6 +1,7 @@
 import { action, createMemo, createOptimistic, For, Loading, Show, useContext } from "solid-js";
 import { hasOperatorPairingAccess } from "../../app/operator-access.ts";
 import { resolveCloudProfileIconData } from "../../components/cloud-profile-icon-data.ts";
+import { canOpenGatewayHealthChat } from "../../components/sidebar-gateway-health.ts";
 import { CloudProfileIcon } from "../../components/solid/cloud-profile-icon.tsx";
 import { HeaderSearch } from "../../components/solid/header-search.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -9,6 +10,10 @@ import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import { UserFacingError } from "../../lib/format-error.ts";
 import { prettifyPlatform } from "../../lib/platform-label.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import {
+  resolveSessionNavigationAgentId,
+  sessionNavigationTarget,
+} from "../../lib/sessions/route-navigation.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
 import { SessionMenuItem, CloudProfileMenuItems } from "./cloud-target-view.tsx";
 import type { SuggestedProfileAdoption } from "./draft-suggested-cloud-profile.ts";
@@ -95,6 +100,46 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
     }
     await client.request("node.update", { nodeId });
     await props.params.gateway.inventory.refresh();
+  };
+  const investigateUpdate = async (
+    device: { deviceId: string; label: string; updateStatus?: { targetVersion?: string } },
+    reason: string,
+  ) => {
+    const context = props.params.context;
+    if (!context) {
+      throw new UserFacingError(t("common.offline"));
+    }
+    const { client } = context.gateway.snapshot;
+    const agentId = resolveSessionNavigationAgentId(context);
+    const created = await context.sessions.createResult(
+      { agentId },
+      { reconciliation: "background" },
+    );
+    const { matches, pendingMatches } = context.router.getState();
+    if (
+      (pendingMatches[0] ?? matches[0])?.routeId !== "new-session" ||
+      client !== context.gateway.snapshot.client
+    ) {
+      return;
+    }
+    if (!created) {
+      throw new UserFacingError(t("common.offline"));
+    }
+    const { options } = sessionNavigationTarget({
+      context,
+      face: "chat",
+      sessionKey: created.key,
+      agentId,
+      exactKey: true,
+      focusComposer: true,
+      draft: t("newSession.updateInvestigatePrompt", {
+        device: device.label,
+        nodeId: device.deviceId,
+        version: device.updateStatus?.targetVersion ?? "",
+        reason,
+      }),
+    });
+    context.navigate("chat", options);
   };
   const gatewayIcon = <Icon name="home" />;
   const cloudProfilesCompletion = createMemo(
@@ -325,6 +370,11 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
                       props.params.context?.gateway.snapshot.hello?.auth ?? null,
                     )
                       ? () => requestDeviceUpdate(device().deviceId)
+                      : undefined,
+                  onInvestigateUpdate:
+                    props.params.context &&
+                    canOpenGatewayHealthChat(props.params.context.gateway.snapshot)
+                      ? (reason: string) => investigateUpdate(device(), reason)
                       : undefined,
                   capacityLabel:
                     current.selectable && current.workerSlots

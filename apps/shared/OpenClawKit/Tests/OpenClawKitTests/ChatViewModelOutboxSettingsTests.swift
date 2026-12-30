@@ -69,10 +69,10 @@ struct ChatViewModelOutboxSettingsTests {
         await vm.bootstrapTask?.value
         await waitForObservedState { vm.hasRestoredOutboxMessages }
         #expect(await MainActor.run { !vm.isLoading && vm.hasRestoredOutboxMessages })
-        await outbox.holdLoadAfterFailure()
         await transport.goOnline()
-        await outbox.waitUntilSnapshotCaptured()
-        let flush = await vm.outboxFlushTask
+        await waitForObservedState {
+            vm.messages.contains { vm.outboxState(for: $0.id)?.isFailed == true }
+        }
 
         do {
             #expect(await transport.state.sentMessages.isEmpty)
@@ -93,13 +93,7 @@ struct ChatViewModelOutboxSettingsTests {
             await MainActor.run { vm.retryOutboxMessage(messageID) }
             await waitForObservedState { vm.outboxState(for: messageID) == .queued }
             #expect(await store.loadCommands().first?.status == .queued)
-        } catch {
-            await outbox.releaseSnapshot()
-            await flush?.value
-            throw error
         }
-        await outbox.releaseSnapshot()
-        await flush?.value
         await transport.state.waitForState { $0.sentMessages.count >= 1 }
         #expect(await transport.state.sentMessages == ["review before replay"])
         #expect(await transport.state.sentSessionSettings == [

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { subscribeNativeOverlayOcclusion } from "../lib/native-overlay-occlusion.ts";
 import { getRenderedModalDialog } from "../test-helpers/modal-dialog.ts";
 import { emulateOverlayMedia } from "../test-helpers/overlay-browser-media.ts";
@@ -519,6 +519,8 @@ describe.runIf(browserMode)("modal native focus ownership", () => {
 
   it("dismisses a tooltip before native modal cancellation and preserves the draft", async () => {
     const { userEvent } = await import("vitest/browser");
+    await emulateOverlayMedia({ reducedMotion: "reduce" });
+    onTestFinished(() => emulateOverlayMedia({ reducedMotion: "no-preference" }));
     const { modal, dialog, notes } = await mountModal();
     notes.value = "Unsaved draft";
     const tooltip = document.createElement("openclaw-tooltip");

@@ -55,6 +55,7 @@ class ProcessModelRuntimeLifetimes {
   readonly closeCallbacks = new Set<ModelRuntimeClose>();
   retirePlugins?: () => Promise<void>;
   epoch = 0;
+  thawEpoch = 0;
   closing?: Promise<void>;
 }
 
@@ -63,6 +64,14 @@ const lifetimes = resolveGlobalSingleton(
   () => new ProcessModelRuntimeLifetimes(),
   () => closePreparedModelRuntimeSnapshots(),
 );
+
+export function getPreparedModelRuntimeHostThawEpoch(): number {
+  return lifetimes.thawEpoch;
+}
+
+export function notifyPreparedModelRuntimeHostThaw(): void {
+  lifetimes.thawEpoch += 1;
+}
 
 export function capturePreparedModelRuntimeLifetime(): () => void {
   const epoch = lifetimes.epoch;
@@ -93,6 +102,7 @@ export function closePreparedModelRuntimeSnapshots(): Promise<void> {
   const closed = createDeferredCore();
   lifetimes.closing = closed.promise;
   lifetimes.epoch += 1;
+  lifetimes.thawEpoch = 0;
   const error = new PreparedModelRuntimeClosedError();
   void Promise.allSettled(
     [...lifetimes.closeCallbacks].map(async (close) => await close(error)),

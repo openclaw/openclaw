@@ -19,8 +19,7 @@ export function chunkTextForOutbound(
   }
   return chunkTextByBreakResolver(text, limit, (window) => {
     const lastNewline = window.lastIndexOf("\n");
-    const lastSpace = window.lastIndexOf(" ");
-    return lastNewline > 0 ? lastNewline : lastSpace;
+    return lastNewline > 0 ? lastNewline : window.lastIndexOf(" ");
   });
 }
 

@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants } from "node:zlib";
-import { parse, serialize, type DefaultTreeAdapterMap } from "parse5";
+import { html as htmlNamespaces, parse, serialize, type DefaultTreeAdapterMap } from "parse5";
 import {
   runnerImport,
   type Plugin,
@@ -640,6 +640,21 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
   };
 }
 
+function compactSvgPath(data: string): string {
+  let previousCommand = "";
+  return data
+    .replaceAll(/(?<=\d)\s+(?=[+-])/gu, "")
+    .replaceAll(
+      /([MmZzLlHhVvCcSsQqTtAa])([^MmZzLlHhVvCcSsQqTtAa]*)/gu,
+      (_, command: string, args: string) => {
+        const coordinates = args.trim();
+        const implicit = command === previousCommand && /^[LlHhVvCcSsQqTtAa]$/u.test(command);
+        previousCommand = command;
+        return (implicit ? (/^[+-]/u.test(coordinates) ? "" : " ") : command) + coordinates;
+      },
+    );
+}
+
 function compactControlUiDocument(html: string): string {
   const { transformSync }: typeof import("esbuild") = require("esbuild");
   const scripts = html.replace(
@@ -662,6 +677,16 @@ function compactControlUiDocument(html: string): string {
   const compactIndentation = (node: DefaultTreeAdapterMap["node"]) => {
     if ("tagName" in node && /^(?:script|style|pre|textarea)$/u.test(node.tagName)) {
       return;
+    }
+    if (
+      "tagName" in node &&
+      node.tagName === "path" &&
+      node.namespaceURI === htmlNamespaces.NS.SVG
+    ) {
+      const data = node.attrs.find((attr) => attr.name === "d");
+      if (data) {
+        data.value = compactSvgPath(data.value);
+      }
     }
     if (node.nodeName === "#text" && "value" in node && /^\s+$/u.test(node.value)) {
       node.value = /^(?:head|svg|g|defs|linearGradient)$/u.test(node.parentNode?.nodeName ?? "")

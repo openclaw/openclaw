@@ -14,15 +14,18 @@ import {
   isCodexAppServerRequestTimeoutError,
   type CodexAppServerClient,
 } from "./client.js";
+import { CodexNativeSkillDiscoveryError } from "./native-skill-isolation.js";
 import {
   CodexAppServerScopedRequestRejectedError,
   codexPrewriteRejectionCause,
 } from "./rpc-error.js";
 import { retireSharedCodexAppServerClientIfCurrent } from "./shared-client.js";
+import { CodexThreadStartRequestError } from "./thread-lifecycle-errors.js";
 import { getCodexAppServerTurnRouter } from "./turn-router.js";
 
 export const CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS = 5_000;
 export const CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS = 5_000;
+const CODEX_APP_SERVER_REFUSAL_CHECK_TIMEOUT_MS = 5_000;
 const CODEX_NO_ACTIVE_TURN_ERROR_CODE = -32_600;
 const CODEX_NO_ACTIVE_TURN_ERROR_MESSAGE = "no active turn to interrupt";
 
@@ -262,11 +265,28 @@ export async function unsubscribeCodexThreadBestEffort(
   }
 }
 
-export function shouldRetireCodexStartupClient(
+async function canCodexClientServeOtherThreads(
+  client: CodexAppServerClient,
+  signal: AbortSignal,
+): Promise<boolean> {
+  try {
+    await client.request(
+      "config/read",
+      { includeLayers: false },
+      { timeoutMs: CODEX_APP_SERVER_REFUSAL_CHECK_TIMEOUT_MS, signal },
+    );
+    return true;
+  } catch (error) {
+    return isCodexAppServerOverloadError(error);
+  }
+}
+
+export async function shouldRetireCodexStartupClient(
+  client: CodexAppServerClient | undefined,
   error: unknown,
   spawnedBy: EmbeddedRunAttemptParams["spawnedBy"],
   signal: AbortSignal,
-): boolean {
+): Promise<boolean> {
   const cause = codexPrewriteRejectionCause(error);
   if (
     signal.aborted ||
@@ -275,8 +295,19 @@ export function shouldRetireCodexStartupClient(
   ) {
     return true;
   }
+  const refusal = cause instanceof CodexThreadStartRequestError ? cause.cause : cause;
+  if (isCodexAppServerOverloadError(refusal)) {
+    return false;
+  }
+  if (
+    (refusal instanceof CodexAppServerRpcError && refusal.method !== "environment/add") ||
+    refusal instanceof CodexNativeSkillDiscoveryError
+  ) {
+    return (
+      !spawnedBy && client !== undefined && !(await canCodexClientServeOtherThreads(client, signal))
+    );
+  }
   return (
-    !isCodexAppServerOverloadError(cause) &&
     !(cause instanceof AgentHarnessPreflightError && cause.scope === undefined) &&
     (isCodexAppServerBrokenPipeError(cause) || !spawnedBy)
   );

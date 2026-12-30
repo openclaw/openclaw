@@ -10,47 +10,12 @@ import {
   classifyTransientNetworkErrorCode,
   createChannelApiRetryRunner,
 } from "openclaw/plugin-sdk/retry-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readLineAccountMessageQuota } from "./probe.js";
 
-export function findLineHttpError(error: unknown): HTTPFetchError | undefined {
+function findLineHttpError(error: unknown): HTTPFetchError | undefined {
   return collectErrorGraphCandidates(error, (candidate) => [candidate.cause, candidate.error]).find(
     (candidate): candidate is HTTPFetchError => candidate instanceof HTTPFetchError,
-  );
-}
-
-export function canFallbackAfterLineReplyFailure(error: unknown): boolean {
-  if (isChannelPartialDeliveryError(error)) {
-    return false;
-  }
-  const httpError = findLineHttpError(error);
-  if (httpError) {
-    return httpError.status >= 400 && httpError.status < 500 && httpError.status !== 408;
-  }
-
-  const candidates = collectErrorGraphCandidates(error, (candidate) => [
-    candidate.cause,
-    candidate.error,
-  ]);
-  if (
-    candidates.some(
-      (candidate) =>
-        readErrorName(candidate) === "AbortError" ||
-        classifyTransientNetworkErrorCode(extractErrorCode(candidate)) === "ambiguous",
-    )
-  ) {
-    return false;
-  }
-  if (
-    candidates.some(
-      (candidate) =>
-        classifyTransientNetworkErrorCode(extractErrorCode(candidate)) === "pre-connect",
-    )
-  ) {
-    return true;
-  }
-
-  return !candidates.some(
-    (candidate) => candidate instanceof TypeError && candidate.message === "fetch failed",
   );
 }
 
@@ -69,7 +34,7 @@ function resolveAttemptNonDispatchRetryable(error: unknown): boolean | undefined
 
 const pushErrorsWithAmbiguousAttempt = new WeakSet<object>();
 
-export function resolveLineNonDispatchRetryable(error: unknown): boolean | undefined {
+function resolveLineNonDispatchRetryable(error: unknown): boolean | undefined {
   const hasAmbiguousAttempt = collectErrorGraphCandidates(error, (candidate) => [
     candidate.cause,
     candidate.error,
@@ -85,7 +50,61 @@ export function resolveLineNonDispatchRetryable(error: unknown): boolean | undef
   return resolveAttemptNonDispatchRetryable(error);
 }
 
+export function lineReplyFailureAction(error: unknown): "push" | "tail-only" | "stop" {
+  const candidates = collectErrorGraphCandidates(error, (candidate) => [
+    candidate.cause,
+    candidate.error,
+  ]);
+  if (
+    candidates.some(
+      (candidate) =>
+        isChannelPartialDeliveryError(candidate) || readErrorName(candidate) === "AbortError",
+    )
+  ) {
+    return "stop";
+  }
+  const network = new Set(
+    candidates.map((candidate) => classifyTransientNetworkErrorCode(extractErrorCode(candidate))),
+  );
+  if (network.has("ambiguous")) {
+    return "tail-only";
+  }
+  if (findLineHttpError(error)) {
+    return resolveLineNonDispatchRetryable(error) !== undefined ? "push" : "tail-only";
+  }
+  return network.has("pre-connect") ? "push" : "tail-only";
+}
+
+export function isDefinitiveLineBadRequest(error: unknown): boolean {
+  return (
+    !isChannelPartialDeliveryError(error) &&
+    findLineHttpError(error)?.status === 400 &&
+    resolveLineNonDispatchRetryable(error) === false
+  );
+}
+
+export function isLineQuoteOnlyRefusal(error: unknown): boolean {
+  const body = findLineHttpError(error)?.body;
+  if (typeof body !== "string") {
+    return false;
+  }
+  try {
+    const response: unknown = JSON.parse(body);
+    return (
+      isRecord(response) &&
+      response.message === "Quote token is invalid" &&
+      (response.details === undefined ||
+        (Array.isArray(response.details) && response.details.length === 0))
+    );
+  } catch {
+    return false;
+  }
+}
+
 function isRetryableLinePushError(error: unknown): boolean {
+  if (isChannelPartialDeliveryError(error)) {
+    return false;
+  }
   const httpError = findLineHttpError(error);
   if (httpError) {
     return httpError.status >= 500;
@@ -107,7 +126,7 @@ export const runLinePushWithRetries: typeof runLinePushAttempts = (fn, label) =>
     try {
       return await fn();
     } catch (error) {
-      sawAmbiguousAttempt ||= resolveAttemptNonDispatchRetryable(error) === undefined;
+      sawAmbiguousAttempt ||= lineReplyFailureAction(error) !== "push";
       throw error;
     }
   }, label).catch((error: unknown) => {

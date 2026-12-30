@@ -8,6 +8,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { resolveBootstrapContextForRun } from "./bootstrap-files.js";
+import { prepareContextFilesForPrompt } from "./system-prompt-context-files.js";
 
 const { createMemoryRuntime } = await vi.importActual<{
   createMemoryRuntime: (host: {
@@ -116,6 +117,60 @@ it("loads the shared USER.md only for agents that opt in", () =>
     expect((await load("gamma")).map((file) => file.content)).toEqual([
       "gamma workspace preferences",
     ]);
+  }));
+it("keeps path order between AGENTS.md files when none is shared", () => {
+  const files = ["/w/z/AGENTS.md", "/w/a/AGENTS.md"].map((file) => ({ path: file, content: "" }));
+  expect(prepareContextFilesForPrompt(files).map(({ path: file }) => file)).toEqual([
+    "/w/a/AGENTS.md",
+    "/w/z/AGENTS.md",
+  ]);
+});
+it("loads a symlinked shared AGENTS.md before the workspace file only for agents that opt in", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    // The shared path sorts after the workspace, so path order alone would misplace it.
+    const source = path.join(await fs.realpath(state.root), "zz-dotfiles", "AGENTS.md");
+    const sharedAgentsDir = state.path(".agents");
+    const workspaces = { alpha: state.path("alpha"), beta: state.path("beta") };
+    for (const dir of [path.dirname(source), sharedAgentsDir, ...Object.values(workspaces)]) {
+      await fs.mkdir(dir, { recursive: true });
+    }
+    await fs.writeFile(source, "Shared rules");
+    await fs.symlink(source, path.join(sharedAgentsDir, "AGENTS.md"));
+    for (const [agentId, dir] of Object.entries(workspaces)) {
+      await fs.writeFile(path.join(dir, "AGENTS.md"), `${agentId} rules`);
+    }
+    const warnings: string[] = [];
+    const load = async (agentId: keyof typeof workspaces, sessionKey = `agent:${agentId}:main`) => {
+      const { contextFiles } = await resolveBootstrapContextForRun({
+        workspaceDir: workspaces[agentId],
+        config: {
+          agents: {
+            entries: {
+              alpha: { workspace: workspaces.alpha, sharedAgentsDir },
+              beta: { workspace: workspaces.beta },
+            },
+          },
+        },
+        agentId,
+        sessionKey,
+        warn: (message) => warnings.push(message),
+      });
+      return prepareContextFilesForPrompt(contextFiles)
+        .filter(({ basename }) => basename === "agents.md")
+        .map(({ file }) => file.content);
+    };
+    const sharedRules = expect.stringMatching(
+      /workspace AGENTS\.md overrides them.*\n\nShared rules$/u,
+    );
+    expect(await load("alpha")).toEqual([sharedRules, "alpha rules"]);
+    expect(await load("alpha", "agent:alpha:subagent:task")).toEqual([sharedRules, "alpha rules"]);
+    expect(await load("beta")).toEqual(["beta rules"]);
+    expect(warnings).toEqual([]);
+    await fs.writeFile(source, "x".repeat(2 * 1024 * 1024 + 1));
+    expect((await load("alpha"))[0]).toMatch(/^\[UNREADABLE: /u);
+    await fs.rm(source);
+    expect(await load("alpha")).toEqual(["alpha rules"]);
+    expect(warnings).toEqual([`shared AGENTS.md not found in ${sharedAgentsDir}`]);
   }));
 it("loads MEMORY.md that the write tool saved after a network read in the same turn", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
