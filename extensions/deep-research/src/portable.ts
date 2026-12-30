@@ -339,11 +339,11 @@ export async function runPortableResearch(
     }
   };
   let webEnabled = request.sources?.web ?? !request.sources?.documents?.length;
-  let retryQuery: string | undefined;
   const explore = async (queries: string[], retry = false) => {
     if (!webEnabled) {
-      return;
+      return undefined;
     }
+    let retryQuery: string | undefined;
     const urls: string[] = [];
     for (const query of queries) {
       if (!retry && seenQueries.has(query)) {
@@ -391,6 +391,7 @@ export async function runPortableResearch(
     if (failed?.status === "rejected") {
       throw failed.reason;
     }
+    return retryQuery;
   };
   try {
     current();
@@ -433,8 +434,7 @@ export async function runPortableResearch(
       }
       await progress("gathering", `Gathering evidence (round ${round + 1})`);
 
-      retryQuery = undefined;
-      await explore(queries.slice(0, budget.searches - usage.searches));
+      const retryQuery = await explore(queries.slice(0, budget.searches - usage.searches));
       if (retryQuery) {
         if (
           !sources.length &&
