@@ -23,8 +23,9 @@ Apple Intelligence can answer a queued text message on the iPhone or iPad. This 
 2. While you are offline, tap **Answer on this iPhone** next to a queued message.
 
 A finished answer is marked **Answered on this iPhone** and takes the message out of the queue. The question and answer
-stay on the device: the Gateway, your agent, and your other devices never get them, even after you reconnect. Follow-up
-questions to the agent do not include them.
+stay on the device: the app does not send them to the Gateway, your agent, or your other devices, even after you
+reconnect. Follow-up questions to the agent do not include them. Text you copy or quote from them into a message is sent
+with that message.
 
 The message stays queued for your agent when:
 

@@ -335,7 +335,6 @@ struct ChatOnDeviceAnswersTests {
         chat.model.answerOnDevice(story)
         try await chat.settled()
 
-        // The message still waiting is not part of the chat.
         #expect(scripted.prompts.map { $0.history.map(\.text) } == [[], ["Capital of France?", "Paris"], []])
         #expect(scripted.prompts.last?.question == "Tell me a story")
         #expect(chat.model.onDeviceTurns.last?.readWholeChat == false)
