@@ -409,7 +409,6 @@ function VideoPreview(
 function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messageKey">) {
   const disclosureId = () => `reasoning:${props.messageKey}`;
   const open = () => props.options.isUserMessageExpanded?.(disclosureId()) ?? false;
-  const thinking = () => props.options.isStreaming && !props.state().bodyMarkdown;
   return (
     <div class="chat-reasoning">
       <button
@@ -428,11 +427,7 @@ function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messa
         </span>
       </button>
       <MarkdownText
-        class={
-          open()
-            ? "chat-thinking"
-            : `chat-thinking chat-thinking--preview${thinking() ? " text-shimmer" : ""}`
-        }
+        class={open() ? "chat-thinking" : "chat-thinking chat-thinking--preview"}
         inert={!open()}
         content={toSanitizedMarkdownHtml(props.state().reasoningMarkdown ?? "", {
           codeBlockInteraction: "interactive",

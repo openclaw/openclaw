@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -198,6 +199,66 @@ it.each([
   expect(detail).toContain("test.claw.example");
   expect(detail).toContain(fix);
   expect(newAfterVisit()).toEqual([true]);
+});
+
+it("counts unknown commands after remote access ended, until they're dismissed", async () => {
+  let endedAccess = "g1";
+  let count: number | null = 2;
+  const read = async (): Promise<OpenClawIdStatusResult> => ({
+    ...status,
+    link: { linked: false },
+    status: { state: "on" },
+    unknownCommands: { count, endedAccess },
+  });
+  const h = setup(read);
+  const shown = () =>
+    (store?.entries ?? []).flatMap((entry) =>
+      entry.type === "attention" && entry.kind === "openClawIdUnknownCommands" ? [entry] : [],
+    );
+  await waitForFast(() =>
+    expect(shown()).toMatchObject([
+      {
+        severity: "warning",
+        label: "2 background commands are still running",
+        action: { kind: "guide", label: "How to check and stop them" },
+      },
+    ]),
+  );
+  store!.dismiss(shown()[0]!.dismissal!);
+  expect(shown()).toEqual([]);
+  count = 1;
+  const reads = h.request.mock.calls.length;
+  h.requestsChanged({});
+  await waitForFast(() => expect(h.request.mock.calls.length).toBeGreaterThan(reads));
+  await Promise.resolve();
+  expect(shown()).toEqual([]);
+  const reload = async () => {
+    store!.dispose();
+    const next = setup(read);
+    await waitForFast(() =>
+      expect(next.request).toHaveBeenCalledWith("openclawId.status", expect.anything()),
+    );
+    await Promise.all(next.request.mock.results.map((result) => result.value));
+    await setImmediate();
+    return next;
+  };
+  await reload();
+  expect(shown()).toEqual([]);
+  count = 2;
+  await reload();
+  expect(shown()).toEqual([]);
+  count = 3;
+  await reload();
+  expect(shown()).toMatchObject([{ label: "3 background commands are still running" }]);
+  store!.dismiss(shown()[0]!.dismissal!);
+  expect(shown()).toEqual([]);
+  count = null;
+  await reload();
+  expect(shown()).toMatchObject([{ label: "Background commands may still be running" }]);
+  count = 1;
+  endedAccess = "g2";
+  await reload();
+  expect(shown()).toHaveLength(1);
 });
 
 it("does not alarm while the first registration answer is pending", async () => {

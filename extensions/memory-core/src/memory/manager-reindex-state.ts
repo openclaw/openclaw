@@ -217,6 +217,7 @@ type MemoryIndexIdentityParams = {
   chunkOverlap: number;
   vectorReady: boolean;
   hasIndexedChunks?: boolean;
+  hasIndexedSessions?: boolean;
   ftsTokenizer: string;
 };
 
@@ -300,7 +301,14 @@ function resolveConfigurationIndexIdentityState(
           ? previous
           : contentIdentity;
       }
-      const overlap = saved.some((source) => params.configuredSources.includes(source));
+      const held =
+        params.hasIndexedSessions === undefined
+          ? saved
+          : [
+              ...saved.filter((source) => source !== "sessions"),
+              ...(params.hasIndexedSessions ? (["sessions"] as const) : []),
+            ];
+      const overlap = held.some((source) => params.configuredSources.includes(source));
       return previous.status === "valid" && !overlap
         ? { ...contentIdentity, sourceSwitch: true }
         : contentIdentity;

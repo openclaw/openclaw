@@ -45,7 +45,7 @@ beforeEach(() => {
   });
 });
 
-async function fixture(direction: "inbound" | "outbound" = "outbound") {
+async function fixture(direction: "inbound" | "outbound" = "outbound", realtime = false) {
   const publicUrl = "https://voice.example.test/voice/webhook";
   const authToken = "synthetic-twilio-test-token";
   const config = normalizeVoiceCallConfig({
@@ -55,6 +55,7 @@ async function fixture(direction: "inbound" | "outbound" = "outbound") {
     inboundPolicy: "open",
     inboundGreeting: "Hello & welcome.",
     streaming: { enabled: false },
+    realtime: { enabled: realtime, toolPolicy: "none" },
   });
   const manager = registerTestManagerCleanup(
     new CallManager(
@@ -135,7 +136,7 @@ async function fixture(direction: "inbound" | "outbound" = "outbound") {
     expect((await post(url)).status).toBe(200);
     await Promise.all(greeting.mock.results.map((result) => result.value));
   };
-  return { manager, post, url, answer, updates, released };
+  return { manager, provider, server, post, url, answer, updates, released };
 }
 
 function listening(xml: string) {
@@ -233,4 +234,90 @@ it("keeps an explicit conversation prompt playing and resolves its token-scoped 
   expect(await turn).toEqual({ success: true, transcript: "Keep going." });
   expect(f.updates()).toHaveLength(before + 1);
   expect(mocks.generate).not.toHaveBeenCalled();
+});
+
+it("sends realtime keys once without replacing the call's stream or model", async () => {
+  const f = await fixture("outbound", true);
+  const { RealtimeCallHandler } = await import("./webhook/realtime-handler.js");
+  const { makeBridge, makeRealtimeProvider } =
+    await import("./webhook/realtime-call-control.test-helpers.js");
+  const { connectWs, startUpgradeWsServer, waitForClose } =
+    await import("./websocket-test-support.js");
+  const createBridge = vi.fn(() => makeBridge());
+  const handler = new RealtimeCallHandler(
+    normalizeVoiceCallConfig({ realtime: { enabled: true, toolPolicy: "none" } }).realtime,
+    f.manager,
+    () => ({
+      agentId: "main",
+      instructions: "Stay on the line.",
+      provider: makeRealtimeProvider(createBridge),
+      providerConfig: {},
+    }),
+    "/voice/webhook",
+    f.server.getStreamDisconnectLifecycle(),
+  );
+  f.server.setRealtimeHandler(handler);
+  expect(Object.hasOwn(f.provider, "sendDtmf")).toBe(false);
+  const response = await f.post(f.url);
+  const streamUrl = response.body.match(/<Stream url="([^" ]+)"/)?.[1];
+  expect(streamUrl).toBeDefined();
+  const server = await startUpgradeWsServer({
+    urlPath: new URL(streamUrl!).pathname,
+    onUpgrade: (request, socket, head) => handler.handleWebSocketUpgrade(request, socket, head),
+  });
+  const peer = await connectWs(server.url);
+  const frames: unknown[] = [];
+  peer.on("message", (data) => {
+    const bytes = Buffer.isBuffer(data)
+      ? data
+      : Array.isArray(data)
+        ? Buffer.concat(data)
+        : Buffer.from(data);
+    frames.push(JSON.parse(bytes.toString("utf8")));
+  });
+  try {
+    peer.send(
+      JSON.stringify({
+        event: "start",
+        start: { streamSid: "MZ-realtime", callSid: "CA-fallback" },
+      }),
+    );
+    const call = f.manager.getActiveCalls()[0]!;
+    await vi.waitFor(() => expect(handler.speak(call.callId, "Control prompt").success).toBe(true));
+    const { createVoiceCallCommandService } = await import("./command-service.js");
+    const commands = createVoiceCallCommandService(
+      async () =>
+        ({
+          config: { provider: "twilio", realtime: { enabled: true } },
+          manager: f.manager,
+          provider: f.provider,
+          webhookServer: f.server,
+        }) as never,
+    );
+    const before = f.updates().length;
+    expect(await commands.sendDtmf(call.callId, "12#")).toEqual({ success: true });
+    expect(await commands.sendDtmf(call.callId, "A1w2W3D")).toEqual({ success: true });
+    expect(f.updates()).toHaveLength(before);
+    await vi.waitFor(() =>
+      expect(frames).toEqual([
+        { event: "dtmf", streamSid: "MZ-realtime", dtmf: { digits: "12#" } },
+        { event: "dtmf", streamSid: "MZ-realtime", dtmf: { digits: "A1w2W3D" } },
+      ]),
+    );
+    for (const digits of ["1p2", "1P2", "1,2"]) {
+      await expect(commands.sendDtmf(call.callId, digits)).rejects.toThrow(
+        "0-9, A-D, *, #, w or W",
+      );
+    }
+    expect(frames).toHaveLength(2);
+    expect(f.updates()).toHaveLength(before);
+    expect(createBridge).toHaveBeenCalledOnce();
+    expect(peer.readyState).toBe(1);
+  } finally {
+    const closed = waitForClose(peer);
+    peer.close();
+    await closed;
+    await handler.close();
+    await server.close();
+  }
 });

@@ -15,6 +15,7 @@ import {
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
 import { McpOAuthDiagnosticError } from "./mcp-oauth-identity.js";
 
+type LaunchHint = (error: unknown, diagnostic: string) => string | undefined;
 type RateLimitKeys = { catalog: string; initialize: string };
 
 type StartupState = {
@@ -23,6 +24,7 @@ type StartupState = {
   retryAfterMs: number;
   message: string;
   promptMessage?: string;
+  launchHint?: string;
   pending?: Promise<void>;
   authorization?: AuthorizationObservation & { error: Error };
 };
@@ -76,6 +78,7 @@ export class McpStartupBackoffError extends Error {
   readonly retryAfterMs: number;
   readonly authorizationRequired: boolean;
   readonly promptMessage?: string;
+  readonly launchHint?: string;
 
   constructor(
     state: StartupState,
@@ -99,7 +102,12 @@ export class McpStartupBackoffError extends Error {
     );
     this.retryAfterMs = retryAfterMs;
     this.authorizationRequired = state.authorization !== undefined;
-    this.promptMessage = state.promptMessage;
+    this.launchHint = state.launchHint;
+    this.promptMessage =
+      state.promptMessage ??
+      (state.launchHint
+        ? `You can retry after ${retryHint} or reload MCP after repairs. ${state.launchHint}`
+        : undefined);
   }
 }
 
@@ -151,6 +159,7 @@ async function connectWithMcpStartupBackoff(
   recoveryRetryMs: number,
   authorizationKey: string,
   rateLimitKeys: RateLimitKeys,
+  launchHint?: LaunchHint,
   shouldIgnoreFailure?: (error: unknown) => boolean,
 ): Promise<void> {
   const { redactMcpDiagnosticError } = await (errorModule ??= import("./mcp-error.js"));
@@ -234,7 +243,10 @@ async function connectWithMcpStartupBackoff(
     }
     state.delayMs = Math.min(state.delayMs * 2, 600_000);
     state.retryAfterMs = monotonicDeadlineAfter(state.delayMs);
-    state.message = redactMcpDiagnosticError(error);
+    const message = redactMcpDiagnosticError(error);
+    const hint = launchHint?.(error, message);
+    state.launchHint = hint ? redactMcpDiagnosticError(hint) : undefined;
+    state.message = state.launchHint ? `${message}. ${state.launchHint}` : message;
     const oauthError = collectErrorGraphCandidates(error, readErrorCauses).find(
       (candidate) => candidate instanceof McpOAuthDiagnosticError,
     );
@@ -326,7 +338,11 @@ export function createMcpStartupBackoff(params: {
         authorizationKey,
         rateLimitKeys,
       ),
-    connect: (connect: () => Promise<void>, shouldIgnoreFailure?: (error: unknown) => boolean) =>
+    connect: (
+      connect: () => Promise<void>,
+      launchHint?: LaunchHint,
+      shouldIgnoreFailure?: (error: unknown) => boolean,
+    ) =>
       connectWithMcpStartupBackoff(
         key,
         params.signal,
@@ -334,6 +350,7 @@ export function createMcpStartupBackoff(params: {
         params.recoveryRetryMs,
         authorizationKey,
         rateLimitKeys,
+        launchHint,
         shouldIgnoreFailure,
       ),
     async recordCatalogFailure(error: unknown): Promise<McpStartupBackoffError | undefined> {

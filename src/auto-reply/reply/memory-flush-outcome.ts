@@ -39,6 +39,7 @@ export async function recordMemoryFlushSuccess(
 export async function recordMemoryFlushFailure(
   error: unknown,
   run: MemoryFlushRunParams,
+  compactionCount: number,
   initialSessionEntry?: SessionEntry,
 ): Promise<MemoryFlushResult> {
   let sessionEntry = initialSessionEntry;
@@ -66,7 +67,7 @@ export async function recordMemoryFlushFailure(
           return {
             memoryFlush:
               failureCount >= MAX_FLUSH_FAILURES
-                ? { kind: "succeeded", compactionCount: currentEntry.compactionCount ?? 0 }
+                ? { kind: "succeeded", compactionCount }
                 : {
                     kind: "failed",
                     ...(currentEntry.memoryFlush?.compactionCount !== undefined

@@ -1150,6 +1150,23 @@ const variants = [
     : []),
 ];
 type AssetRequest = DockAssetRequest;
+
+function actionRequestDelta(
+  prior: ReadonlyMap<string, AssetRequest>,
+  atEnd: readonly AssetRequest[],
+) {
+  return {
+    newJsRequests: atEnd.filter(
+      (request) => !prior.has(request.requestId) && /\.m?js$/u.test(new URL(request.url).pathname),
+    ),
+    previousPendingCompleted: atEnd.filter(
+      (request) =>
+        prior.has(request.requestId) &&
+        prior.get(request.requestId)!.wireBytes === undefined &&
+        request.wireBytes !== undefined,
+    ),
+  };
+}
 type CoverageEntry = Awaited<ReturnType<Page["coverage"]["stopJSCoverage"]>>[number];
 const evaluatedUrls = (entries: CoverageEntry[]) =>
   entries
@@ -1555,15 +1572,7 @@ async function runSecurityNavigation(
     jsRequestsBeforeAction: [...prior.values()].filter((request) =>
       /\.m?js$/u.test(new URL(request.url).pathname),
     ),
-    newJsRequests: atEnd.filter(
-      (request) => !prior.has(request.requestId) && /\.m?js$/u.test(new URL(request.url).pathname),
-    ),
-    previousPendingCompleted: atEnd.filter(
-      (request) =>
-        prior.has(request.requestId) &&
-        prior.get(request.requestId)!.wireBytes === undefined &&
-        request.wireBytes !== undefined,
-    ),
+    ...actionRequestDelta(prior, atEnd),
     evaluatedScriptUrls: coverage ? evaluatedUrls(coverage) : undefined,
   };
 }
@@ -2089,16 +2098,7 @@ try {
                 cell.coldToActionGapMs = started - readyMs;
                 cell.intentionalThinkTimeMs = 0;
                 const atEnd = Array.from(requests.values(), (request) => ({ ...request }));
-                cell.newJsRequests = atEnd.filter(
-                  (request) =>
-                    !prior.has(request.requestId) && /\.m?js$/u.test(new URL(request.url).pathname),
-                );
-                cell.previousPendingCompleted = atEnd.filter(
-                  (request) =>
-                    prior.has(request.requestId) &&
-                    prior.get(request.requestId)!.wireBytes === undefined &&
-                    request.wireBytes !== undefined,
-                );
+                Object.assign(cell, actionRequestDelta(prior, atEnd));
                 const typingCoverage =
                   mode === "coverage" ? await page.coverage.stopJSCoverage() : undefined;
                 if (typingCoverage) {
@@ -2443,17 +2443,7 @@ try {
                   cell.readinessToActionMs = started - readyMs;
                   cell.wallMs = ended - started;
                   cell.cpu = cpuDelta(cpuBefore, cpuAfter);
-                  cell.newJsRequests = atEnd.filter(
-                    (request) =>
-                      !prior.has(request.requestId) &&
-                      /\.m?js$/u.test(new URL(request.url).pathname),
-                  );
-                  cell.previousPendingCompleted = atEnd.filter(
-                    (request) =>
-                      prior.has(request.requestId) &&
-                      prior.get(request.requestId)!.wireBytes === undefined &&
-                      request.wireBytes !== undefined,
-                  );
+                  Object.assign(cell, actionRequestDelta(prior, atEnd));
                   if (mode === "coverage") {
                     stepCoverage = await page.coverage.stopJSCoverage();
                   }
@@ -2868,17 +2858,7 @@ try {
                     cell.activationToReadyMs = ended - activated;
                     await activation.dispose();
                   }
-                  cell.newJsRequests = atEnd.filter(
-                    (request) =>
-                      !prior.has(request.requestId) &&
-                      /\.m?js$/u.test(new URL(request.url).pathname),
-                  );
-                  cell.previousPendingCompleted = atEnd.filter(
-                    (request) =>
-                      prior.has(request.requestId) &&
-                      prior.get(request.requestId)!.wireBytes === undefined &&
-                      request.wireBytes !== undefined,
-                  );
+                  Object.assign(cell, actionRequestDelta(prior, atEnd));
                   if (stepCoverage) {
                     const actionEvaluated = evaluatedUrls(stepCoverage);
                     cell.evaluatedScriptUrls = actionEvaluated;

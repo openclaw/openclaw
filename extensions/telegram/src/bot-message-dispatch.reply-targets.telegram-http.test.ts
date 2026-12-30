@@ -264,6 +264,25 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
     },
   );
 
+  it("replies to a game without quoting the generated label", async () => {
+    const context = createContext();
+    Object.assign(context.msg, {
+      text: undefined,
+      game: { title: "Pairs", description: "Match cards", photo: [] },
+    });
+    await dispatchProgressTurn(async () => {}, {
+      mode: "partial",
+      toolProgress: false,
+      context,
+      replyToMode: "first",
+      finalReply: { text: "The score." },
+    });
+    const reply = acceptedCalls.find((call) => call.method === "sendMessage")?.fields
+      .reply_parameters;
+    expect(reply).toMatchObject({ message_id: context.msg.message_id });
+    expect(reply).not.toHaveProperty("quote");
+  });
+
   it.each(["bot-reply", "older-source"] as const)(
     "selects the native reply target from %s context",
     async (selection) => {
