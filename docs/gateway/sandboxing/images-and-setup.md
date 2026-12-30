@@ -79,7 +79,8 @@ and [recreate the sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
 ### Bundled JavaScript helpers in existing sandboxes
 
 When a selected bundled skill declares a JavaScript runtime requirement, Docker and Podman
-sandboxes first use their existing Node or Bun. When the effective image is
+sandboxes first use their existing Node or Bun (1.3.3 or later). Bun runs helpers with
+`--no-env-file --no-install` so they use the caller's environment. When the effective image is
 `openclaw-sandbox:trixie-slim`, including an explicitly saved global or agent setting, OpenClaw
 can also qualify its packaged Linux x64 or ARM64 Node runtime through the read-only skills mount.
 The selected skill instructions show that executable's path. This does not change the
@@ -96,7 +97,7 @@ another authorized session. Removing it from the global bundled allowlist or dis
 skill configuration revokes its sandbox copies. A missing source can retain an older selection
 only when the current package identity, selection policy, and recorded runtime still qualify.
 
-Custom image settings remain operator-owned. Supply Node or Bun in that image. If the packaged
+Custom image settings remain operator-owned. Supply Node or a supported Bun in that image. If the packaged
 runtime cannot run in an older default sandbox, preserve data you need, build the current default
 image, stop the Gateway, and [recreate the affected sandbox](/cli/sandbox#openclaw-sandbox-recreate).
 Copying this metadata into user, workspace, or plugin skills does not authorize runtime delivery

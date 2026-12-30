@@ -1,12 +1,14 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { resolveExecutablePath } from "../../infra/executable-path.js";
 import { LINUX_NODE_RUNTIME_TARGETS } from "../../shared/node-runtime-release.js";
 import { sandboxNodeGeneration } from "../../shared/sandbox-node-runtime.js";
+import { projectSandboxSkillFiles } from "../../skills/loading/workspace-skill-runtime-generation.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import * as engine from "./container-engine.js";
 import * as mounts from "./mount-plan.js";
@@ -188,7 +190,9 @@ it.each(["node", "bun"] as const)(
       expect.objectContaining({ args: [requiredRuntime.executable] }),
     );
     expect(f.run.mock.calls[0]![0].script).not.toContain("command -v");
-    expect(f.run.mock.calls[0]![0].script.includes("--no-install")).toBe(family === "bun");
+    expect(f.run.mock.calls[0]![0].script.includes("--no-env-file --no-install")).toBe(
+      family === "bun",
+    );
     expect(f.stage).not.toHaveBeenCalled();
   },
 );
@@ -293,61 +297,95 @@ it.each([
   expect(f.run.mock.calls.every(([request]) => !request.script.includes("command -v"))).toBe(true);
 });
 
-it.skipIf(process.platform !== "linux")(
-  "publishes and requalifies the invoked wrapper with its required environment",
-  async () => {
+it.skipIf(process.platform !== "linux").for([
+  ["node", "node"],
+  ["bun", "bun"],
+  ["node", "bun"],
+] as const)(
+  "publishes and requalifies the %s wrapper for %s with the caller's environment",
+  async ([name, family], ctx) => {
+    const executable = resolveExecutablePath(family);
+    if (!executable) {
+      return ctx.skip(`${family} unavailable`);
+    }
     const f = setup();
     const root = temps.make("sandbox-runtime-wrapper-");
     const bin = path.join(root, "runtime with spaces");
     await fs.mkdir(bin);
-    const wrapper = path.join(bin, "node");
-    const family: "bun" | "node" = process.versions.bun ? "bun" : "node";
+    const wrapper = path.join(bin, name);
+    await fs.writeFile(path.join(root, ".env"), "OPENCLAW_TEST_PROFILE=workspace\n");
     await fs.writeFile(
       wrapper,
-      `#!/bin/sh\nexport OPENCLAW_WRAPPER_CONTROL=qualified\nexec '${process.execPath.replaceAll("'", "'\"'\"'")}' "$@"\n`,
+      `#!/bin/sh\nexport OPENCLAW_WRAPPER_CONTROL=qualified\nexec '${executable.replaceAll("'", "'\"'\"'")}' "$@"\n`,
       { mode: 0o700 },
     );
     const execute = promisify(execFile);
     let shadowCommand = false;
     f.run.mockReset().mockImplementation(async (request) => {
-      const result = await execute(
+      const result = spawnSync(
         "/bin/sh",
         [
           "-c",
-          `${shadowCommand ? "node() { :; }; " : ""}${request.script}`,
+          `${shadowCommand ? `${name}() { :; }; ` : ""}${request.script}`,
           "fixture",
           ...(request.args ?? []),
         ],
         {
           env: { PATH: bin },
+          cwd: root,
           encoding: "buffer",
-          signal: request.signal,
         },
       );
-      return { code: 0, stdout: result.stdout, stderr: result.stderr };
+      if (result.status === null) {
+        throw result.error ?? new Error(`Guest fixture exited on ${result.signal}`);
+      }
+      return { code: result.status, stdout: result.stdout, stderr: result.stderr };
     });
     const input = { ...f.input, usesDefaultImage: false };
     const admission = await admitSandboxSkillRuntime(input);
-    expect(admission).toMatchObject({ kind: "installed", family, executable: wrapper });
     const requiredRuntime = {
       kind: "installed" as const,
       family,
       executable: wrapper,
     };
+    if (family === "bun") {
+      const control = spawnSync(
+        executable,
+        ["--no-env-file", "--no-install", "-e", "console.log(process.env.OPENCLAW_TEST_PROFILE)"],
+        { cwd: root, env: { PATH: bin }, encoding: "utf8" },
+      );
+      if (control.status !== 0 || control.stdout.trim() === "workspace") {
+        expect(admission.kind).toBe("pending");
+        expect((await admitSandboxSkillRuntime({ ...input, requiredRuntime })).kind).toBe(
+          "pending",
+        );
+        return;
+      }
+    }
+    expect(admission).toMatchObject(requiredRuntime);
     expect(await admitSandboxSkillRuntime({ ...input, requiredRuntime })).toMatchObject(
       requiredRuntime,
     );
-    const helper = 'process.exitCode=process.env.OPENCLAW_WRAPPER_CONTROL==="qualified"?0:9';
-    await expect(
-      execute(wrapper, [...(family === "bun" ? ["--no-install"] : []), "-e", helper], {
-        env: { PATH: bin },
-      }),
-    ).resolves.toBeDefined();
+    const [document] = projectSandboxSkillFiles(
+      [{ path: "SKILL.md", content: "", encoding: "utf8" }],
+      requiredRuntime,
+    );
+    const invocation = /run JavaScript helpers with `([^`]+)`/.exec(document!.content)![1];
+    const helper =
+      'if(process.env.OPENCLAW_WRAPPER_CONTROL!=="qualified")process.exit(9);console.log(process.env.OPENCLAW_TEST_PROFILE??"absent")';
+    await fs.writeFile(path.join(root, "helper.mjs"), helper);
+    for (const profile of [undefined, "caller"]) {
+      const { stdout } = await execute("/bin/sh", ["-c", `${invocation} ./helper.mjs`], {
+        cwd: root,
+        env: { PATH: bin, OPENCLAW_TEST_PROFILE: profile },
+      });
+      expect(stdout.trim()).toBe(profile ?? "absent");
+    }
     await expect(
       execute(process.execPath, ["-e", helper], { env: { PATH: bin } }),
     ).rejects.toMatchObject({ code: 9 });
     shadowCommand = true;
-    await expect(admitSandboxSkillRuntime(input)).rejects.toMatchObject({ code: 3 });
+    expect((await admitSandboxSkillRuntime(input)).kind).toBe("pending");
     expect(f.stage).not.toHaveBeenCalled();
   },
 );

@@ -1,6 +1,9 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { SandboxSkillRuntimeInvocation } from "../../shared/sandbox-node-runtime.js";
+import {
+  SANDBOX_BUN_FLAGS,
+  type SandboxSkillRuntimeInvocation,
+} from "../../shared/sandbox-node-runtime.js";
 import { shellEscape } from "../../shared/shell-quote.js";
 import {
   decodeSkillLibraryFile,
@@ -109,8 +112,18 @@ export async function readSyncedSkillGeneration(
 ): Promise<SkillUsagePath | undefined> {
   const root = path.join(directory, bundle.destination);
   try {
-    if (prepareSkillBundle(await readSkillBundleTree(root)).revision !== bundle.revision) {
+    const verified = prepareSkillBundle(await readSkillBundleTree(root));
+    if (verified.revision !== bundle.revision) {
       return undefined;
+    }
+    if (bundle.runtime.family === "bun") {
+      // Older projections can match their own digest while still loading workspace .env files.
+      // Keep their bytes for active readers but require the current invocation for new selections.
+      const document = verified.files.find((file) => file.path === "SKILL.md")!;
+      const instructions = Buffer.from(sandboxRuntimeInstructions(bundle.runtime));
+      if (!document.bytes.subarray(-instructions.length).equals(instructions)) {
+        return undefined;
+      }
     }
   } catch {
     return undefined;
@@ -127,19 +140,22 @@ export async function readSyncedSkillGeneration(
   };
 }
 
+function sandboxRuntimeInstructions(runtime: SandboxSkillRuntimeInvocation) {
+  const invocation = `${shellEscape(runtime.executable)}${runtime.family === "bun" ? " " + SANDBOX_BUN_FLAGS : ""}`;
+  return `\n\n## Sandbox JavaScript runtime\n\nFor this sandbox copy, run JavaScript helpers with \`${invocation}\` directly before the helper path and script arguments. Replace the entire host runtime prefix (Node, Bun, or compiled OpenClaw), including runtime-only flags and environment switches. Keep the helper path and script arguments unchanged. This verified runtime is scoped to the selected bundled skills; do not change PATH.\n`;
+}
+
 export function projectSandboxSkillFiles(
   files: Awaited<ReturnType<typeof readSkillBundleTree>>,
   runtime: SandboxSkillRuntimeInvocation,
 ) {
-  const invocation = `${shellEscape(runtime.executable)}${runtime.family === "bun" ? " --no-install" : ""}`;
   return files.map((file) =>
     file.path === "SKILL.md"
       ? {
           ...file,
           encoding: "utf8" as const,
           content:
-            decodeSkillLibraryFile(file).toString("utf8") +
-            `\n\n## Sandbox JavaScript runtime\n\nFor this sandbox copy, run JavaScript helpers with \`${invocation}\` directly before the helper path and script arguments. Replace the entire host runtime prefix (Node, Bun, or compiled OpenClaw), including runtime-only flags and environment switches. Keep the helper path and script arguments unchanged. This verified runtime is scoped to the selected bundled skills; do not change PATH.\n`,
+            decodeSkillLibraryFile(file).toString("utf8") + sandboxRuntimeInstructions(runtime),
         }
       : file,
   );
