@@ -70,24 +70,32 @@ export type SqliteReadOnlyWorkerResult =
       message: string;
       errcode?: number;
       cleanup?: { messages: string[] };
+      diagnostic?: true;
       capacity?: true;
       contention?: true;
       allocationRefused?: true;
     };
 
+const capacityPrefix = "SQLite snapshot capacity unavailable: ";
+const contentionPrefix = "Retryable SQLite inspection contention: ";
+const refusalPrefix = "SQLite snapshot directory creation refused: ";
+
 export function projectSqliteReadOnlyWorkerResult(
   result: SqliteReadOnlyWorkerResult,
   typedFailures: boolean,
 ): SqliteReadOnlyWorkerResult {
-  if (result.ok || typedFailures) {
+  if (result.ok || result.cleanup) {
     return result;
   }
   const { capacity, contention, allocationRefused, ...failure } = result;
+  if (typedFailures) {
+    return capacity || contention || allocationRefused ? result : { ...failure, diagnostic: true };
+  }
   const prefix =
-    (capacity ? "SQLite snapshot capacity unavailable: " : "") +
-    (contention ? "Retryable SQLite inspection contention: " : "") +
-    (allocationRefused ? "SQLite snapshot directory creation refused: " : "");
-  return failure.cleanup ? failure : { ...failure, message: prefix + failure.message };
+    (capacity ? capacityPrefix : "") +
+    (contention ? contentionPrefix : "") +
+    (allocationRefused ? refusalPrefix : "");
+  return { ...failure, message: prefix + failure.message };
 }
 
 export class SqliteReadOnlyInspectionContentionError extends Error {}
@@ -260,6 +268,7 @@ export function isSqliteReadOnlyWorkerResult(value: unknown): value is SqliteRea
           "message",
           "errcode",
           "cleanup",
+          "diagnostic",
           "capacity",
           "contention",
           "allocationRefused",
@@ -271,6 +280,7 @@ export function isSqliteReadOnlyWorkerResult(value: unknown): value is SqliteRea
           value.errcode >= 0 &&
           value.errcode <= 0x7fff_ffff)) &&
       (!("cleanup" in value) || isCleanupFailure(value.cleanup)) &&
+      (!("diagnostic" in value) || value.diagnostic === true) &&
       (!("capacity" in value) || value.capacity === true) &&
       (!("contention" in value) || value.contention === true) &&
       (!("allocationRefused" in value) || value.allocationRefused === true)
@@ -396,17 +406,37 @@ export function readSqliteReadOnlyWorkerValue(
     throw error;
   }
   if (params.status !== 0 || params.failure || !result.ok) {
-    const capacity =
-      !result.ok && (params.status === 0 || params.status === 1) && result.capacity === true;
-    const message = !result.ok
+    let message = !result.ok
       ? result.message
       : (params.failure ?? `exited with code ${params.status}`);
-    const contention = !result.ok && result.contention === true && (!result.capacity || capacity);
-    const allocationRefused =
-      params.failure === undefined &&
+    // Released workers used ordered prefixes. Consume only applicable classifications.
+    const legacy =
       !result.ok &&
+      !result.diagnostic &&
+      !result.cleanup &&
+      !result.capacity &&
+      !result.contention &&
+      !result.allocationRefused;
+    const consume = (prefix: string) => {
+      if (!legacy || !message.startsWith(prefix)) {
+        return false;
+      }
+      message = message.slice(prefix.length);
+      return true;
+    };
+    const capacity =
+      !result.ok &&
+      (params.status === 0 || params.status === 1) &&
+      (result.capacity || consume(capacityPrefix));
+    const contention =
+      !result.ok &&
+      (!result.capacity || capacity) &&
+      (result.contention || consume(contentionPrefix));
+    const allocationRefused =
+      !result.ok &&
+      params.failure === undefined &&
       (mode === "staging-create" || mode === "staging-create-legacy") &&
-      result.allocationRefused === true;
+      (result.allocationRefused || consume(refusalPrefix));
     const error = createSqliteReadOnlyWorkerError(message, params.stderr, { cause: params.cause });
     if (
       !result.ok &&
