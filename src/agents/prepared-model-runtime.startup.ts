@@ -53,7 +53,7 @@ export class PreparedModelRuntimeStartup {
 
   static settleRemaining(owners: Iterable<PreparedModelRuntimeOwner>): void {
     const status = getPreparedModelRuntimeStartupStatus();
-    if (status?.degraded) {
+    if (status && (status.degraded || status.pendingAgents.length > 0)) {
       PreparedModelRuntimeStartup.record(owners, status, true);
     }
   }

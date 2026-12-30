@@ -686,11 +686,18 @@ async function expectDispatch(signal: AbortSignal, agentId: string) {
   }
 }
 
-it.for(["commits", "fails"] as const)(
+it.for([
+  "commits",
+  "fails",
+  "fails with a pre-grace profile",
+  "fails with another pending agent",
+] as const)(
   "settles an independent profile when deferred admission %s",
   async (outcome, { signal }) => {
-    const reject = outcome === "fails";
-    const deferred = reject ? "second" : "first";
+    const beforeGrace = outcome === "fails with a pre-grace profile";
+    const partial = outcome === "fails with another pending agent";
+    const reject = outcome !== "commits";
+    const deferred = reject && !partial ? "second" : "first";
     const refresh = vi.spyOn(configuredRefresh, "refreshPreparedModelRuntimeSnapshotsNow");
     const updating = createDeferredCore();
     let watching = false;
@@ -705,10 +712,19 @@ it.for(["commits", "fails"] as const)(
           }
         },
       },
-      async ({ releaseStartup, profile, releaseProjection, snapshot, admission }) => {
-        await releaseStartup();
-        expect(snapshot("observer")).toBeDefined();
-        expect(snapshot(deferred)).toBeUndefined();
+      async ({
+        releaseStartup,
+        profile,
+        waitForProfile,
+        releaseProjection,
+        snapshot,
+        admission,
+      }) => {
+        if (!beforeGrace) {
+          await releaseStartup();
+          expect(snapshot("observer")).toBeDefined();
+          expect(snapshot(deferred)).toBeUndefined();
+        }
         const hold = createDeferredCore();
         const writer = modelsJsonState.MODELS_JSON_STATE.writeQueue.enqueue(
           path.join(fixture.state.agentDir("observer"), "models.json"),
@@ -716,10 +732,21 @@ it.for(["commits", "fails"] as const)(
         );
         watching = true;
         let settled = false;
+        let republished = false;
+        const unregister = registerPreparedModelRuntimePublicationListener(({ phase }) => {
+          if (phase === "published" && snapshot("observer")) {
+            republished = true;
+          }
+        });
         let independent: Promise<void> | undefined;
         let finishing: Promise<void> | undefined;
         try {
-          independent = profile("observer").finally(() => {
+          const pending = profile("observer");
+          if (beforeGrace) {
+            await releaseStartup();
+            await pending;
+          }
+          independent = (beforeGrace ? waitForProfile("observer") : pending).finally(() => {
             settled = true;
           });
           await withinTest(
@@ -744,7 +771,7 @@ it.for(["commits", "fails"] as const)(
             expect(admission()?.code).toBe("agent-database-inspection-failed");
             expect(getPreparedModelRuntimeStartupStatus()).toMatchObject({
               degraded: true,
-              pendingAgents: ["observer"],
+              pendingAgents: partial ? ["observer", "second"] : ["observer"],
             });
           } else {
             await withinTest(batch.value, signal);
@@ -753,16 +780,23 @@ it.for(["commits", "fails"] as const)(
             expect(snapshot("second")).toBeDefined();
           }
           expect(settled).toBe(false);
+          expect(snapshot("observer")).toBeUndefined();
           expect(snapshot(deferred)).toBeUndefined();
+          republished = false;
         } finally {
           hold.resolve();
           await Promise.allSettled([writer, independent, finishing]);
+          await nextEventLoopTurn();
+          unregister();
         }
         await Promise.all([writer, independent, finishing]);
-        expect(getPreparedModelRuntimeStartupStatus()).toEqual({
-          degraded: false,
-          pendingAgents: [],
-        });
+        expect(republished).toBe(true);
+        const status = getPreparedModelRuntimeStartupStatus();
+        if (partial) {
+          expect(status).toMatchObject({ degraded: true, pendingAgents: ["second"] });
+        } else {
+          expect(status).toEqual({ degraded: false, pendingAgents: [] });
+        }
         if (reject) {
           expect(admission()?.code).toBe("agent-database-inspection-failed");
           expect(snapshot(deferred)).toBeUndefined();
@@ -925,7 +959,9 @@ it.for(["projection", "profile"] as const)(
           () => true,
           () => false,
         );
-        if (!earlyFailure) {
+        if (earlyFailure) {
+          expect(getPreparedModelRuntimeStartupStatus()?.pendingAgents).toContain("first");
+        } else {
           await profile("observer");
         }
         await releaseProjection(!earlyFailure);
@@ -936,6 +972,7 @@ it.for(["projection", "profile"] as const)(
             : "deferred profile projection interrupted",
         );
         if (earlyFailure) {
+          expect(getPreparedModelRuntimeStartupStatus()?.pendingAgents).not.toContain("first");
           await expectDispatch(signal, "observer");
           expect(snapshot("observer")).toBeDefined();
           await profile("observer");

@@ -13,6 +13,7 @@ import {
   PreparedModelRuntimeAuthPublicationOwner,
   invalidatePreparedModelRuntimeOwnersForAuthMutation,
   type PreparedModelRuntimeAuthMutation,
+  type PreparedModelRuntimeAuthTransaction,
 } from "./prepared-model-runtime-auth-publication.js";
 import { acquirePreparedModelRuntimeLeaseFromOwners } from "./prepared-model-runtime-lease.js";
 import {
@@ -78,7 +79,10 @@ import {
   retirePreparedModelRuntimeAgentOwners,
   type AgentRuntimeRetirement,
 } from "./prepared-model-runtime.retention.js";
-import { setPreparedModelRuntimeStartupStatus } from "./prepared-model-runtime.startup-status.js";
+import {
+  getPreparedModelRuntimeStartupStatus,
+  setPreparedModelRuntimeStartupStatus,
+} from "./prepared-model-runtime.startup-status.js";
 import { PreparedModelRuntimeStartup } from "./prepared-model-runtime.startup.js";
 import type {
   PreparedModelCatalogRefreshOptions,
@@ -537,12 +541,27 @@ export function refreshPreparedModelRuntimeSnapshots(
             notifyPreparedModelRuntimePublication({ phase: "published" });
           },
           onDegraded: (publish) => {
-            authPublication.releaseAdopted(replacement.gateId);
+            const transaction = authPublication.releaseAdopted(replacement.gateId);
+            if (!transaction) {
+              return;
+            }
             void publicationQueue
               .enqueue(async () => {
-                if (isPublicationCurrent()) {
-                  await drainPendingAuthMutations(publish, options.pluginMetadataSnapshot);
+                if (
+                  requestEpoch !== refreshRequestEpoch ||
+                  !authPublication.isCurrent(transaction)
+                ) {
+                  return;
                 }
+                await drainPendingAuthMutations(() => {
+                  if (pendingModelRuntimeReplacement === replacement) {
+                    publish();
+                    return;
+                  }
+                  if (requestEpoch === refreshRequestEpoch) {
+                    commitAuthPublication(transaction);
+                  }
+                }, options.pluginMetadataSnapshot);
               })
               .catch((error: unknown) => log.warn(`startup auth refresh failed: ${String(error)}`));
           },
@@ -589,6 +608,9 @@ export function refreshPreparedModelRuntimeSnapshots(
       });
     }
     rejectPendingPreparedModelRuntimeReplacement(replacement?.gateId, error);
+    if (requestEpoch === refreshRequestEpoch) {
+      startup?.update("rejected");
+    }
   };
   const commitReplacement = (configuredOwners: readonly PreparedModelRuntimeOwner[]) => {
     if (!replacement || pendingModelRuntimeReplacement !== replacement) {
@@ -765,6 +787,28 @@ async function drainPendingAuthMutations(
   });
 }
 
+function commitAuthPublication(transaction: PreparedModelRuntimeAuthTransaction): void {
+  const replacement = getBlockingReplacement();
+  if (replacement) {
+    authPublication.adoptTransaction(transaction, replacement.gateId);
+    return;
+  }
+  if (!authPublication.resolve(transaction, owners)) {
+    return;
+  }
+  const recoveredDuringStartup =
+    getPreparedModelRuntimeStartupStatus()?.pendingAgents.length &&
+    [...transaction.publishedOwners].some((owner) => owner.provenance === "configured");
+  if (
+    pendingModelRuntimeReplacement?.degraded ||
+    recoveredDuringStartup ||
+    configuredOwnersAreRequestVisible(owners)
+  ) {
+    notifyPreparedModelRuntimePublication({ phase: "published" });
+  }
+  refreshCommittedProviderCatalogs(transaction.publishedOwners);
+}
+
 function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): void {
   const { invalidatedOwners, invalidatedConfiguredAgentIds } =
     invalidatePreparedModelRuntimeOwnersForAuthMutation(owners, event);
@@ -787,20 +831,7 @@ function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): voi
       authPublication.adoptTransaction(transaction, getBlockingReplacement()!.gateId);
       return;
     }
-    await drainPendingAuthMutations(() => {
-      if (getBlockingReplacement()) {
-        authPublication.adoptTransaction(transaction, getBlockingReplacement()!.gateId);
-        return;
-      }
-      if (!authPublication.resolve(transaction, owners)) {
-        return;
-      }
-      if (pendingModelRuntimeReplacement?.degraded || configuredOwnersAreRequestVisible(owners)) {
-        notifyPreparedModelRuntimePublication({ phase: "published" });
-      }
-      // Independent auth components can commit even when a sibling is still unavailable.
-      refreshCommittedProviderCatalogs(transaction.publishedOwners);
-    });
+    await drainPendingAuthMutations(() => commitAuthPublication(transaction));
   };
   const publication = runInDetachedAsyncContext(() =>
     modelRuntimeDrain.runAfter(publicationQueue, publish),

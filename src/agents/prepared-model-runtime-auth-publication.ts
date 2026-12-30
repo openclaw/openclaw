@@ -32,7 +32,7 @@ export type PreparedModelRuntimeAuthMutation = {
   availabilityOnly?: boolean;
 };
 
-type PreparedModelRuntimeAuthTransaction = {
+export type PreparedModelRuntimeAuthTransaction = {
   adoptedBy?: PreparedModelRuntimeReplacementGateId;
   publishedOwners: Set<PreparedModelRuntimeOwner>;
   ownerGates: Map<
@@ -143,10 +143,14 @@ export class PreparedModelRuntimeAuthPublicationOwner {
     return transaction;
   }
 
-  releaseAdopted(gateId: PreparedModelRuntimeReplacementGateId): void {
+  releaseAdopted(
+    gateId: PreparedModelRuntimeReplacementGateId,
+  ): PreparedModelRuntimeAuthTransaction | undefined {
     if (this.#transaction?.adoptedBy === gateId) {
       this.#transaction.adoptedBy = undefined;
+      return this.#transaction;
     }
+    return undefined;
   }
 
   resolve(
