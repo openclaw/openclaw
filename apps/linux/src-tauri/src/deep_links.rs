@@ -839,6 +839,11 @@ pub(crate) fn register_linux(
     let keep = matches!(action, Registration::Keep);
     let removed = matches!(action, Registration::Removed);
     if !installed && (keep || removed) {
+        // An orphan in the user index still blocks the next router. A
+        // nested or system launcher can legitimately share this ID.
+        if removed && cached && owns_entry(&generated, None, None)? {
+            set_position(None)?;
+        }
         return Ok(());
     }
     let entry = KeyFile::new();
@@ -866,6 +871,7 @@ pub(crate) fn register_linux(
             .value("Desktop Entry", "Name")
             .is_ok_and(|value| value.as_str() == product);
         let stock = named && entry.boolean("Desktop Entry", "NoDisplay").unwrap_or(false);
+        let previous = generated_target(&command, registered.as_deref(), name, product, target);
         // Generic xdg-mime scans desktop files for the literal "type;" when
         // no cache answers. Withdraw our declaration too. Only a withdrawal
         // we recorded can be undone when the user clears the removal.
@@ -879,9 +885,15 @@ pub(crate) fn register_linux(
             && entry
                 .value("Desktop Entry", WITHDRAWN)
                 .is_ok_and(|value| value.as_str() == mime);
-        // The user removes an association by ID. An edited command must
-        // retain its arguments, but it must not bypass that removal.
-        if (withdraw || restore) && stock && registered.is_some() && !custom_launch(&entry)? {
+        // Tauri's original launcher has a quoted command but no record.
+        // Launch conditions constrain command repair, not MIME withdrawal.
+        if (withdraw || restore)
+            && stock
+            && (registered.is_some() || previous.is_some())
+            && entry.string("Desktop Entry", "Type")?.as_str() == "Application"
+            && matches!(entry.boolean("Desktop Entry", "Terminal"), Ok(false))
+            && !entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
+        {
             if withdraw {
                 // Updating the key in place preserves other types and the
                 // position of a legacy Exec appended by Tauri.
@@ -895,7 +907,13 @@ pub(crate) fn register_linux(
             } else {
                 entry.remove_key("Desktop Entry", WITHDRAWN)?;
                 if !advertises {
-                    entry.set_value("Desktop Entry", "MimeType", &format!("{mime};{types}"));
+                    // The legacy format must stay recognizable until the
+                    // command and its registration are upgraded together.
+                    if registered.is_none() && types.is_empty() {
+                        entry.set_value("Desktop Entry", "MimeType", &mime);
+                    } else {
+                        entry.set_value("Desktop Entry", "MimeType", &format!("{mime};{types}"));
+                    }
                 }
             }
             entry.save_to_file(&file)?;
@@ -925,9 +943,7 @@ pub(crate) fn register_linux(
             }
             return Ok(());
         }
-        let Some(previous) =
-            generated_target(&command, registered.as_deref(), name, product, target)
-        else {
+        let Some(previous) = previous else {
             return Ok(());
         };
         if keep
