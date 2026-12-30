@@ -1203,7 +1203,7 @@ AFTER_CD
       packages: "write",
     });
     expect(releaseWorkflow.jobs.approve.environment).toBe("docker-release");
-    expect(releaseWorkflow.jobs.publish.environment).toBeUndefined();
+    expect(releaseWorkflow.jobs.publish.environment).toBe("docker-publish");
     expect(releaseWorkflow.jobs.publish.needs).toContain("approve");
   });
 
@@ -2128,17 +2128,10 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       "auto-response",
       "scripts/github/barnacle-auto-response.mjs",
       "${{ github.sha }}",
-      6,
-    ],
-    [
-      "real-behavior-proof",
-      "real-behavior-proof",
-      "scripts/github/real-behavior-proof-check.mjs",
-      "${{ github.workflow_sha }}",
-      5,
+      3,
     ],
     ["pr-ci-sweeper", "sweep", "scripts/github/pr-ci-sweeper.mjs", "${{ github.sha }}", 1],
-    ["pr-ci-sweeper", "failure-clusters", "scripts/ci-failure-clusters.py", undefined, 1],
+    ["pr-ci-sweeper", "failure-clusters", "scripts/ci-failure-clusters.mjs", undefined, 1],
   ] as const)("loads %s / %s from its sparse trusted checkout", (name, job, entry, ref, count) => {
     const steps: WorkflowStep[] = readWorkflow(`.github/workflows/${name}.yml`).jobs[job].steps;
     const inputs = steps.find((step) => step.uses === CHECKOUT_V6)?.with;
@@ -2153,22 +2146,21 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     const paths = String(inputs?.["sparse-checkout"]).trim().split("\n");
     expect(paths).toHaveLength(count);
     for (const pattern of paths) {
-      expect(pattern).toMatch(/^\/scripts\/(?:[\w-]+\/)*[\w-]+\.(?:mjs|py)$/u);
+      expect(pattern).toMatch(/^\/scripts\/(?:[\w-]+\/)*[\w-]+\.mjs$/u);
       const file = pattern.slice(1);
       const target = path.join(root, file);
       mkdirSync(path.dirname(target), { recursive: true });
       writeFileSync(target, readTrackedText(file));
     }
-    if (entry.endsWith(".py")) {
-      execFileSync(
-        "python3",
-        ["-IB", "-c", "import runpy, sys; runpy.run_path(sys.argv[1])", entry],
-        { cwd: root },
-      );
-    } else {
-      execFileSync(testNodeExecPath, ["--input-type=module", "-e", `await import("./${entry}")`], {
-        cwd: root,
-      });
+    execFileSync(testNodeExecPath, ["--input-type=module", "-e", `await import("./${entry}")`], {
+      cwd: root,
+    });
+    if (job === "failure-clusters" && process.platform !== "win32") {
+      const alias = path.join(root, "report.mjs");
+      symlinkSync(path.join(root, entry), alias);
+      const invalid = spawnSync(testNodeExecPath, [alias, "invalid"], { encoding: "utf8" });
+      expect(invalid.status).toBe(1);
+      expect(invalid.stderr).toContain("usage: ci-failure-clusters.mjs");
     }
   });
 
@@ -2744,26 +2736,48 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     const javaStep = requiredWorkflowStep(action.runs.steps, "Setup Java");
     const installStep = requiredWorkflowStep(action.runs.steps, "Install Android SDK packages");
 
-    expect(javaStep.uses).toBe("actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad");
-    expect(javaStep.with).toMatchObject({
-      distribution: "temurin",
-      "java-version": 17,
-    });
-    expect(javaStep.with?.["set-default"]).not.toBe(false);
-    const gradleJavaStep = requiredWorkflowStep(action.runs.steps, "Setup Gradle Java");
-    expect(gradleJavaStep).toMatchObject({
+    expect(javaStep).toMatchObject({
       id: "gradle-java",
-      uses: javaStep.uses,
-      with: {
-        distribution: "temurin",
-        "java-version": "21.0.12+101.0.LTS",
-        "set-default": false,
-      },
+      env: { GRADLE_JAVA_VERSION: "${{ inputs.gradle-java-version }}" },
+      run: 'bash "$GITHUB_ACTION_PATH/setup-java.sh"',
     });
     expect(action.outputs["gradle-java-home"].value).toBe("${{ steps.gradle-java.outputs.path }}");
     expect(action.outputs["gradle-java-version"].value).toBe(
       "${{ steps.gradle-java.outputs.version }}",
     );
+    expect(action.inputs["gradle-java-version"].default).toBe("21.0.12+101.0.LTS");
+    for (const job of ["android", "android-screenshots", "android-access-native"]) {
+      const setup = workflow.jobs[job].steps.find(
+        (step: WorkflowStep) =>
+          step.uses === "./.ci-harness/.github/actions/setup-android-toolchain",
+      );
+      expect(setup?.with?.["gradle-java-version"]).toBe("21");
+    }
+    const releaseSetup = releaseWorkflow.jobs.publish_signed_android_apk.steps.find(
+      (step: WorkflowStep) => step.uses === "./.github/actions/setup-android-toolchain",
+    );
+    expect(releaseSetup?.with).not.toHaveProperty("gradle-java-version");
+    for (const [file, job] of [
+      ["android-emulator-diagnostic.yml", "diagnose"],
+      ["android-release-e2e.yml", "qualify"],
+      ["codeql-android-critical-security.yml", "android"],
+    ] as const) {
+      const jobs = readWorkflow(`.github/workflows/${file}`).jobs;
+      const setup = jobs[job]?.steps?.find((step: WorkflowStep) =>
+        step.uses?.endsWith("/setup-android-toolchain"),
+      );
+      expect(setup?.with?.["gradle-java-version"], file).toBe("21");
+    }
+    const testbox = readWorkflow(".github/actions/prepare-testbox-shell/action.yml");
+    const ssh = requiredWorkflowStep(
+      testbox.runs.steps,
+      "Expose Android tools to Testbox commands",
+    );
+    expect(ssh.run).toContain(
+      'org.gradle.java.installations.paths=%s,%s\\n\' "$JAVA_HOME" "$ANDROID_GRADLE_JAVA_HOME"',
+    );
+    expect(ssh.run).toContain("org.gradle.java.installations.auto-detect=false");
+    expect(ssh.run).toContain("org.gradle.java.installations.auto-download=false");
     expect(action.inputs["cache-mode"].default).toBe("off");
     expect(sdkRestoreStep.if).toBe("inputs.cache-mode != 'off'");
     expect(sdkRestoreStep.uses).toBe(CACHE_V5);
@@ -5626,6 +5640,52 @@ ${step.run}`,
     expect(goSetup.with?.cache).toBe(false);
   });
 
+  it("reports tabs across both workflow suffixes in component order", () => {
+    const cwd = tempDirs.make("openclaw-workflow-tabs-");
+    const dir = path.join(cwd, ".github", "workflows");
+    const run = expectDefined(
+      requiredWorkflowStep(
+        readWorkflowSanityWorkflow().jobs.actionlint.steps,
+        "Fail on tabs in workflow files",
+      ).run,
+      "workflow tab check",
+    );
+    mkdirSync(path.join(dir, "a"), { recursive: true });
+    writeFileSync(path.join(dir, "good.yaml"), "name: clean\n");
+    writeFileSync(path.join(dir, "ignored.txt"), "\t");
+    // Linux permits non-UTF-8 filenames. Both filesystem lookup and output must keep the bytes.
+    const rawName = Buffer.from([0xfe, 0x2e, 0x79, 0x6d, 0x6c]);
+    const rawFile = Buffer.concat([Buffer.from(dir + "/"), rawName]);
+    if (process.platform === "linux") {
+      writeFileSync(rawFile, "clean");
+    }
+    const clean = runWorkflowShellScript(run, { cwd });
+    expect([clean.status, clean.stdout, clean.stderr]).toEqual([0, "", ""]);
+
+    const names = ["a/nested.yml", "a-sibling.yml", "\uE000.yml", ".hidden.yaml"];
+    for (const name of names) {
+      writeFileSync(path.join(dir, name), Buffer.from([0xff, 0x09]));
+    }
+    const expected = names.map((name) => Buffer.from(name));
+    if (process.platform === "linux") {
+      writeFileSync(rawFile, "\t");
+      expected.splice(2, 0, rawName);
+    }
+    const rejected = runWorkflowShellScript(`(\n${run}\n) > diagnostics`, { cwd });
+    expect(rejected.status).toBe(1);
+    expect(rejected.stderr).toBe("");
+    expect(readFileSync(path.join(cwd, "diagnostics"))).toEqual(
+      Buffer.concat([
+        Buffer.from("Tabs found in workflow file(s):\n"),
+        ...expected.flatMap((name) => [
+          Buffer.from("- .github/workflows/"),
+          name,
+          Buffer.from("\n"),
+        ]),
+      ]),
+    );
+  });
+
   it("bounds the workflow sanity ShellCheck download", () => {
     const workflow = readWorkflowSanityWorkflow();
     const shellcheckStep = requiredWorkflowStep(
@@ -6022,7 +6082,7 @@ ${buildScript}`,
       (step: WorkflowStep) => step.id === "swift-build-cache",
     );
     const nativeCachePrefix =
-      "${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ hashFiles('scripts/swift-build-cache-metadata.py') }}-graph-${{ steps.swift-toolchain.outputs.key }}-" +
+      "${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ steps.swift-toolchain.outputs.metadata }}-graph-${{ steps.swift-toolchain.outputs.key }}-" +
       "${{ hashFiles('apps/macos/Package*.swift', 'apps/macos/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved') }}-";
 
     expect(buildCache.with).toMatchObject({
@@ -6041,7 +6101,9 @@ ${buildScript}`,
     expect(restoreMetadata.if).toBe(
       "steps.validate-swift-build-cache.outputs.cache-valid == 'true' && env.HISTORICAL_TARGET != 'true'",
     );
-    expect(restoreMetadata.run).toBe("python3 -I -S scripts/swift-build-cache-metadata.py restore");
+    expect(restoreMetadata.run).toBe(
+      "node .ci-harness/scripts/swift-build-cache-metadata.mjs restore",
+    );
     const stepIndex = (step: WorkflowStep) => macosSwift.steps.indexOf(step);
     expect(stepIndex(restoreMetadata)).toBeLessThan(stepIndex(testStep));
     expect(stepIndex(recordMetadata)).toBeGreaterThan(stepIndex(testStep));
@@ -7765,32 +7827,25 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     expect(assetCheckStep.run).toContain("predates plugins:assets:check");
   });
 
-  it.each([
-    [{}, "boat-xlarge"],
-    [{ runAttempt: 2 }, "boat-xlarge"],
-    [{ eventName: "workflow_dispatch" }, "ubuntu-24.04"],
-    [{ eventName: "workflow_dispatch", runAttempt: 2 }, "ubuntu-24.04"],
-    [{ eventName: "workflow_dispatch", ref: "refs/heads/feature" }, "ubuntu-24.04"],
-    [{ eventName: "workflow_dispatch", repository: "example/fork" }, "ubuntu-24.04"],
-    [{ eventName: "workflow_dispatch", runnerBackend: "github" }, "ubuntu-24.04"],
-    [{ repository: "example/fork" }, "blacksmith-8vcpu-ubuntu-2404"],
-    [{ ref: "refs/heads/feature" }, "blacksmith-8vcpu-ubuntu-2404"],
-    [{ runnerBackend: "" }, "blacksmith-8vcpu-ubuntu-2404"],
-    [{ runnerBackend: "blacksmith" }, "blacksmith-8vcpu-ubuntu-2404"],
-    [{ runnerBackend: "hybrid" }, "blacksmith-8vcpu-ubuntu-2404"],
-    [{ runnerBackend: "runson" }, "blacksmith-8vcpu-ubuntu-2404"],
-    [{ runnerBackend: "github" }, "blacksmith-8vcpu-ubuntu-2404"],
-  ] as const)("routes Android CodeQL by schedule and manual execution: %j", (context, runner) => {
+  it("runs Android CodeQL on GitHub-hosted Ubuntu and skips fork schedules", () => {
     const job = readWorkflow(".github/workflows/codeql-android-critical-security.yml").jobs.android;
+    const scheduled = {
+      eventName: "schedule",
+      repository: "openclaw/openclaw",
+      runAttempt: 1,
+    } as const;
+    expect(job["runs-on"]).toBe("ubuntu-24.04");
+    expect(evaluateWorkflowCondition(job.if, scheduled)).toBe(true);
+    expect(evaluateWorkflowCondition(job.if, { ...scheduled, repository: "example/fork" })).toBe(
+      false,
+    );
     expect(
-      evaluateWorkflowRunner(job["runs-on"], {
-        eventName: "schedule",
-        repository: "openclaw/openclaw",
-        ref: "refs/heads/main",
-        runnerBackend: "boat",
-        ...context,
+      evaluateWorkflowCondition(job.if, {
+        ...scheduled,
+        eventName: "workflow_dispatch",
+        repository: "example/fork",
       }),
-    ).toBe(runner);
+    ).toBe(true);
   });
 
   it("prepares Android CodeQL on runners without an installed SDK or Gradle outputs", () => {
@@ -8798,6 +8853,8 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
       .filter(([, job]) => JSON.stringify(job).includes("${{ secrets.TAURI_SIGNING_PRIVATE_KEY"))
       .map(([name]) => name),
   ).toEqual(["sign_linux", "sign_desktop"]);
+  expect(linux.jobs.sign_linux.environment).toBe("release-signing");
+  expect(linux.jobs.sign_desktop.environment).toBe("release-signing");
   const linuxSteps = linux.jobs.validate_release.steps as WorkflowStep[];
   expect(requiredWorkflowStep(linuxSteps, "Checkout trusted release tooling").with).toMatchObject({
     ref: "${{ steps.request.outputs.workflow_sha }}",

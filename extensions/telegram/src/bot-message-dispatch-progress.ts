@@ -12,6 +12,7 @@ import type { dispatchReplyWithBufferedBlockDispatcher } from "openclaw/plugin-s
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { deliverFallback } from "./bot-message-dispatch-delivery.js";
 import {
+  canSharePartialAnswerPreview,
   enqueueDraftEvent,
   prepareAnswerLaneForToolProgress,
   retireAnswerLane,
@@ -261,6 +262,15 @@ export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
         await stream.clear();
       });
     },
+    fail: (text?: string) =>
+      enqueue(async () => {
+        compositor.cancel();
+        if (text !== undefined) {
+          stream.updatePreview({ text }, assertNotRetired);
+        }
+        await stream.stop();
+        retired = true;
+      }),
   };
 }
 
@@ -385,7 +395,9 @@ export async function handleItemEvent(
       turn.streamMode !== "progress" &&
       !turn.activeAnswerDraftIsToolProgressOnly
     ) {
-      await rotateAnswerLaneForNewMessage(turn);
+      if (!canSharePartialAnswerPreview(turn)) {
+        await rotateAnswerLaneForNewMessage(turn);
+      }
       turn.progressCompositor.resetActivity();
     }
     rendered =

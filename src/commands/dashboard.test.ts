@@ -232,16 +232,18 @@ it.each([true, false])(
       ok: options?.localFile === true,
     }));
     copyToClipboard.mockResolvedValue(copied);
-    formatControlUiSshHint.mockReturnValue("ssh hint");
 
     await dashboardCommand(runtime);
 
-    expect(formatControlUiSshHint).toHaveBeenCalledWith(
-      expect.objectContaining({ browserOpened: true }),
-    );
+    expect(formatControlUiSshHint).not.toHaveBeenCalled();
     expect(output()).toContain("Opened the one-time browser pairing URL in your browser.");
-    expect(output()).toContain("ssh hint");
-    expect(output().includes("To pair manually, run")).toBe(!copied);
+    expect(output()).toContain("ssh -N -L 18789:127.0.0.1:18789 <user>@<host>");
+    expect(output()).toContain(
+      copied
+        ? "Then open the copied one-time pairing URL."
+        : "Then open a fresh one-time pairing URL.",
+    );
+    expect(output().includes("dashboard --json --browser-only")).toBe(!copied);
     expect(output()).not.toContain("not delivered");
   },
 );

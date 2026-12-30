@@ -3,10 +3,17 @@ import { createHash } from "node:crypto";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { ModelRequestHeaders } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  createOpenAITextVerbosityWrapper,
+  resolveOpenAITextVerbosity,
+} from "openclaw/plugin-sdk/provider-stream";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
+  createAnthropicHostedWebSearchWrapper,
   createAnthropicThinkingPrefillPayloadWrapper,
   createOpenAIHostedWebSearchWrapper,
+  inlineOpenAIResponsesAudio,
+  streamWithPayloadPatch,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
@@ -21,7 +28,11 @@ import {
   wrapOpenCodeProxyStream,
 } from "./opencode-session.js";
 import { prepareClawRouterRequestModel } from "./provider-catalog.js";
-import { resolveClawRouterServiceTiers, resolveNativeWebSearch } from "./provider-policy-api.js";
+import {
+  resolveClawRouterServiceTiers,
+  resolveNativeWebSearch,
+  supportsTextVerbosity,
+} from "./provider-policy-api.js";
 
 export { resolveOpenCodeProxyTurnState } from "./opencode-session.js";
 
@@ -116,36 +127,6 @@ const cohereCompatibility = buildProviderStreamFamilyHooks("cohere-compatibility
 const xaiReasoning = buildProviderStreamFamilyHooks("xai-responses-reasoning");
 const log = createSubsystemLogger("clawrouter-stream");
 
-function inlineResponsesAudio(payload: unknown, replacement: unknown) {
-  const body = readRecord(replacement ?? payload);
-  if (!Array.isArray(body?.input)) {
-    return replacement;
-  }
-  let input: unknown[] | undefined;
-  for (const [index, item] of body.input.entries()) {
-    const message = readRecord(item);
-    if (message?.role !== "user" || !Array.isArray(message.content)) {
-      continue;
-    }
-    let content: unknown[] | undefined;
-    for (const [offset, part] of message.content.entries()) {
-      const block = readRecord(part);
-      const audio = block?.type === "input_audio" ? readRecord(block.input_audio) : undefined;
-      if (typeof audio?.data !== "string" || (audio.format !== "wav" && audio.format !== "mp3")) {
-        continue;
-      }
-      content ??= [...message.content];
-      const mime = audio.format === "wav" ? "audio/wav" : "audio/mpeg";
-      content[offset] = { type: "input_audio", audio_url: `data:${mime};base64,${audio.data}` };
-    }
-    if (content) {
-      input ??= [...body.input];
-      input[index] = { ...message, content };
-    }
-  }
-  return input ? { ...body, input } : replacement;
-}
-
 export function wrapClawRouterStream(
   ctx: ProviderWrapStreamFnContext,
   streamFn: StreamFn,
@@ -155,6 +136,12 @@ export function wrapClawRouterStream(
       `removed ${stripped} trailing assistant prefill message${stripped === 1 ? "" : "s"} because Anthropic extended thinking requires conversations to end with a user turn`,
     );
   });
+  const textVerbosity = supportsTextVerbosity(ctx.modelId)
+    ? resolveOpenAITextVerbosity(ctx.extraParams)
+    : undefined;
+  const defaultStream = textVerbosity
+    ? createOpenAITextVerbosityWrapper(streamFn, textVerbosity)
+    : streamFn;
   const routedStream: StreamFn = (model, context, options) => {
     const underlying =
       model.api === "anthropic-messages"
@@ -163,7 +150,7 @@ export function wrapClawRouterStream(
           ? (cohereCompatibility.wrapStreamFn?.({ ...ctx, streamFn }) ?? streamFn)
           : model.api === "openai-responses" && model.id.startsWith("xai/")
             ? (xaiReasoning.wrapStreamFn?.({ ...ctx, streamFn }) ?? streamFn)
-            : streamFn;
+            : defaultStream;
     const decorated = wrapOpenCodeProxyStream(ctx, model, underlying);
     const apiKey = options?.apiKey?.trim();
     const dispatchKey = apiKey && apiKey !== ENV_API_KEY_MARKER ? apiKey : undefined;
@@ -238,6 +225,27 @@ export function wrapClawRouterStream(
       headers,
       options,
     });
+    if (
+      model.api === "anthropic-messages" &&
+      model.id.startsWith("anthropic/") &&
+      preparedModel.id !== model.id
+    ) {
+      return streamWithPayloadPatch(
+        stream,
+        {
+          ...preparedModel,
+          id: model.id,
+          wireModelId: preparedModel.id,
+          params: { ...preparedModel.params, canonicalModelId: preparedModel.id },
+          headers,
+        },
+        context,
+        requestOptions,
+        (payload) => {
+          payload.model = preparedModel.id;
+        },
+      );
+    }
     const response = stream(
       { ...preparedModel, headers },
       context,
@@ -246,7 +254,7 @@ export function wrapClawRouterStream(
             ...requestOptions,
             onPayload: wrapProviderPayloadHook(
               requestOptions?.onPayload,
-              inlineResponsesAudio,
+              inlineOpenAIResponsesAudio,
               undefined,
               true,
             ),
@@ -258,17 +266,28 @@ export function wrapClawRouterStream(
     }
     return restoreClawRouterResponseModel(response, model);
   };
-  return createOpenAIHostedWebSearchWrapper(
+  const canSearch = ({ model }: { model: Parameters<StreamFn>[0] }) =>
+    resolveNativeWebSearch({
+      config: ctx.config,
+      provider: model.provider,
+      modelId: model.id,
+      api: model.api,
+      baseUrl: model.baseUrl,
+      modelParams: model.params,
+    });
+  const messagesSearch = createAnthropicHostedWebSearchWrapper(
     routedStream,
-    ({ model }) =>
-      ctx.nativeWebSearchAllowedByToolPolicy !== false &&
-      resolveNativeWebSearch({
-        config: ctx.config,
-        provider: model.provider,
-        modelId: model.id,
-        api: model.api,
-        baseUrl: model.baseUrl,
-        modelParams: model.params,
-      }),
+    ctx.nativeWebSearchAllowedByToolPolicy,
+    canSearch,
   );
+  const responsesSearch = createOpenAIHostedWebSearchWrapper(
+    routedStream,
+    (input) => ctx.nativeWebSearchAllowedByToolPolicy !== false && canSearch(input),
+  );
+  return (model, context, options) =>
+    (model.api === "anthropic-messages" ? messagesSearch : responsesSearch)(
+      model,
+      context,
+      options,
+    );
 }

@@ -1,6 +1,7 @@
 import { formatCliCommand } from "../cli/command-format.js";
 import type { DaemonStatus } from "../cli/daemon-cli/status.gather.js";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
+import { normalizeProfileName } from "../cli/profile-name.js";
 import { promptYesNo } from "../cli/prompt.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { openUrlPrivately } from "../infra/browser-handoff.js";
@@ -17,7 +18,11 @@ import {
   waitForControlUiDocument,
 } from "./control-ui-handoff.js";
 import { gatewayProbeResultSawGateway } from "./gateway-health-auth-diagnostic.js";
-import { detectBrowserOpenSupport, formatControlUiSshHint } from "./onboard-helpers.js";
+import {
+  detectBrowserOpenSupport,
+  formatControlUiSshHint,
+  formatControlUiTunnelRetry,
+} from "./onboard-helpers.js";
 
 const quietRuntime: RuntimeEnv = {
   log: () => {},
@@ -154,8 +159,11 @@ async function ensureDashboardTargetReady(params: {
     return { ready: false as const, reason };
   }
 
+  const profile = normalizeProfileName(process.env.OPENCLAW_PROFILE);
   const prompt = shouldInstall
-    ? "No background Gateway service was detected for this profile. Install and start one to open the dashboard?"
+    ? profile
+      ? `No background Gateway service was detected for profile "${profile}". Install and start one to open the dashboard?`
+      : "No background Gateway service was detected. Install and start one to open the dashboard?"
     : "The background Gateway service is not running. Start it to open the dashboard?";
   const interactive = allowRecovery !== false && process.stdin.isTTY;
   const approved = yes || (interactive && (await promptYesNo(prompt, true)));
@@ -372,12 +380,18 @@ export async function dashboardCommand(
     }
     const noConfirmedOpener = !(await detectBrowserOpenSupport()).ok;
     if (noConfirmedOpener || (!opened && (!copied || !browser.canOpen) && isRemoteEnvironment())) {
-      hint = formatControlUiSshHint({
-        port,
-        basePath,
-        tlsEnabled: tlsConfig?.enabled === true,
-        ...(opened ? { browserOpened: true } : {}),
-      });
+      hint = opened
+        ? formatControlUiTunnelRetry(
+            port,
+            copied
+              ? "Then open the copied one-time pairing URL."
+              : "Then open a fresh one-time pairing URL.",
+          )
+        : formatControlUiSshHint({
+            port,
+            basePath,
+            tlsEnabled: tlsConfig?.enabled === true,
+          });
     } else if (!browser.canOpen) {
       hint = copied
         ? "Automatic browser opening skipped. Open the copied one-time pairing URL in a compatible browser."
@@ -404,7 +418,7 @@ export async function dashboardCommand(
 
   if (!copied && (!opened || hint)) {
     runtime.log(
-      `${opened ? "To pair manually, run" : "One-time pairing URL not delivered. Run"} ${cli("openclaw dashboard --json --browser-only")} and open its \`browserUrl\` within ten minutes.`,
+      `${opened ? "For a fresh one-time pairing URL, run" : "One-time pairing URL not delivered. Run"} ${cli("openclaw dashboard --json --browser-only")} and open its \`browserUrl\` within ten minutes.`,
     );
     runtime.log("Treat `browserUrl` as a credential; do not share it in logs or support requests.");
   }

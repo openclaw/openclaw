@@ -5,6 +5,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UrbitHttpError } from "../urbit/errors.js";
 import { createTlonIngressMonitor } from "./ingress.js";
@@ -79,12 +80,16 @@ function start(dispatch: TlonIngressDispatch, ingressQueue = queue) {
 }
 
 afterEach(async () => {
-  for (const monitor of monitors) {
-    await monitor.stop();
+  try {
+    for (const monitor of monitors) {
+      await monitor.stop();
+    }
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+    await fs.rm(stateDir, { recursive: true, force: true });
+  } finally {
+    vi.restoreAllMocks();
   }
-  closeOpenClawStateDatabaseForTest();
-  await fs.rm(stateDir, { recursive: true, force: true });
-  vi.restoreAllMocks();
 });
 
 async function receive(

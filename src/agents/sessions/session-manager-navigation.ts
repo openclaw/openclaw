@@ -16,7 +16,7 @@ export class SessionManagerNavigation extends SessionEntryNavigation<SessionEntr
   migrated = false;
   protected fileEntries: FileEntry[] = [];
   protected opaqueFileEntries: PreservedOpaqueFileEntry[] = [];
-  protected boundedFirstKeptById = new Map<string, string>();
+  protected boundedFirstKeptById = new Map<string, { entryId: string; truncated: boolean }>();
   protected pendingDeliberateAppend = false;
 
   constructor(input?: { events: readonly unknown[]; bounded?: SessionManagerBoundedView }) {
@@ -94,7 +94,7 @@ export class SessionManagerNavigation extends SessionEntryNavigation<SessionEntr
 
   protected override normalizeEntryParent(entry: SessionEntry): SessionEntry {
     let normalized = super.normalizeEntryParent(entry);
-    const boundedFirstKept = this.boundedFirstKeptById.get(normalized.id);
+    const boundedFirstKept = this.boundedFirstKeptById.get(normalized.id)?.entryId;
     if (
       boundedFirstKept !== undefined &&
       (normalized.type === "compaction" || normalized.type === "reset")

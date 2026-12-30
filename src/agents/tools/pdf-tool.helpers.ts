@@ -100,6 +100,9 @@ export function buildPdfExtractionContext(
         text: label + [notice, text].filter(Boolean).join("\n"),
       });
     }
+    if (extractions.length > 1 && extraction.images.length > 0) {
+      content.push({ type: "text", text: `[PDF ${i + 1} page images]` });
+    }
     for (const img of extraction.images) {
       content.push({ type: "image", data: img.data, mimeType: img.mimeType });
     }

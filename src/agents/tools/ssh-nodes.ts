@@ -1,18 +1,42 @@
+import type { GatewayNodesConfig } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { allowsSshMachine, sshNodeId } from "../../shared/ssh-nodes.js";
 import { readAgentConfigEntry, tryResolveSoleAgentId } from "../agent-scope-config.js";
 
 export function resolveAgentSshNodes(config?: OpenClawConfig, agentId?: string) {
   const nodes = config?.gateway?.nodes?.ssh;
-  if (!nodes || !config?.agents?.entries) {
-    return nodes;
-  }
-  const id = agentId ?? tryResolveSoleAgentId(config);
-  const agent = id && readAgentConfigEntry(config, id);
-  if (!agent) {
+  if (!nodes) {
     return undefined;
   }
-  const allowed = agent.tools?.exec?.allowMachines;
-  return allowed
-    ? Object.fromEntries(Object.entries(nodes).filter(([name]) => allowed.includes(name)))
-    : nodes;
+  const id = agentId ?? tryResolveSoleAgentId(config);
+  const agent = id ? readAgentConfigEntry(config, id) : undefined;
+  const allowed = agent?.tools?.exec?.allowMachines ?? config.tools?.exec?.allowMachines;
+  return Object.fromEntries(
+    Object.entries(nodes).filter(([name]) => allowsSshMachine(allowed, name)),
+  );
+}
+
+export function listDeniedSshNodes(
+  saved: GatewayNodesConfig["ssh"],
+  allowed: GatewayNodesConfig["ssh"],
+) {
+  return Object.keys(saved ?? {})
+    .filter((name) => !Object.hasOwn(allowed ?? {}, name))
+    .map((name) => ({ nodeId: sshNodeId(name), displayName: name }));
+}
+
+export function describeMissingSshAccess(
+  config?: OpenClawConfig,
+  agentId?: string,
+): string | undefined {
+  const isEmpty = (nodes?: object) => Object.keys(nodes ?? {}).length === 0;
+  if (
+    !config ||
+    isEmpty(config.gateway?.nodes?.ssh) ||
+    !isEmpty(resolveAgentSshNodes(config, agentId))
+  ) {
+    return undefined;
+  }
+  const id = agentId ?? tryResolveSoleAgentId(config) ?? "<agentId>";
+  return `This agent has no access to saved SSH machines. An operator can grant it in agents.entries.${id}.tools.exec.allowMachines for this agent, or in tools.exec.allowMachines for every agent without its own list. Use machine names, or ["*"] for all saved machines. Do not retry SSH until access is granted.`;
 }

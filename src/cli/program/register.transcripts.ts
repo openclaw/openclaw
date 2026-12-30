@@ -1,6 +1,8 @@
 import type { Command } from "commander";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
-import { throwExpectedCliError } from "../expected-cli-error.js";
+import { TranscriptSessionAmbiguousError } from "../../transcripts/store-errors.js";
+import { formatRecoveryCommand } from "../command-format.js";
+import { ExpectedCliError, throwExpectedCliError } from "../expected-cli-error.js";
 
 type TranscriptsCliOptions = {
   json?: boolean;
@@ -11,6 +13,24 @@ type TranscriptsPathOptions = TranscriptsCliOptions & {
   metadata?: boolean;
   transcript?: boolean;
 };
+
+function reportAmbiguity(error: unknown): never {
+  if (!(error instanceof TranscriptSessionAmbiguousError)) {
+    throw error;
+  }
+  const failure = new ExpectedCliError({
+    message: error.message,
+    machineOutput: error.message,
+    humanOutputWritten: true,
+    humanOutput: [
+      "Several meetings match. Retry with a dated selector:",
+      ...error.selectors.map((selector) => `  ${sanitizeTerminalText(selector)}`),
+      `For all dates, run \`${formatRecoveryCommand("openclaw transcripts list")}\`.`,
+    ].join("\n"),
+  });
+  process.stderr.write(`${failure.humanOutput}\n`);
+  throw failure;
+}
 
 function writeLine(value: string): void {
   process.stdout.write(`${value}\n`);
@@ -73,7 +93,7 @@ export function registerTranscriptsCli(program: Command): void {
     .option("--json", "Print JSON")
     .action(async (sessionSelector: string, options: TranscriptsCliOptions): Promise<void> => {
       const { showLocalTranscript } = await import("../../transcripts/local-library.js");
-      const result = await showLocalTranscript(sessionSelector);
+      const result = await showLocalTranscript(sessionSelector).catch(reportAmbiguity);
       if (!result) {
         throwExpectedCliError(`transcripts session not found: ${sessionSelector}`);
       }
@@ -103,6 +123,9 @@ export function registerTranscriptsCli(program: Command): void {
     .option("--transcript", "Materialize and print transcript.jsonl")
     .option("--json", "Print JSON")
     .action(async (selector: string, options: TranscriptsPathOptions): Promise<void> => {
+      if ([options.dir, options.metadata, options.transcript].filter(Boolean).length > 1) {
+        throwExpectedCliError("Choose at most one of --dir, --metadata, or --transcript");
+      }
       const { materializeLocalTranscript } = await import("../../transcripts/local-library.js");
       const kind = options.dir
         ? "all"
@@ -111,7 +134,7 @@ export function registerTranscriptsCli(program: Command): void {
           : options.transcript
             ? "transcript"
             : "summary";
-      const result = await materializeLocalTranscript(selector, kind);
+      const result = await materializeLocalTranscript(selector, kind).catch(reportAmbiguity);
       if (!result) {
         throwExpectedCliError(`transcripts session not found: ${selector}`);
       }

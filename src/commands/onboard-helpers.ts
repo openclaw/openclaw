@@ -165,30 +165,29 @@ export function formatControlUiSshHint(params: {
   port: number;
   basePath?: string;
   tlsEnabled: boolean;
-  browserOpened?: boolean;
 }): string {
   const basePath = normalizeControlUiBasePath(params.basePath);
   const uiPath = basePath ? `${basePath}/` : "/";
   const protocol = params.tlsEnabled ? "https" : "http";
   const localUrl = `${protocol}://localhost:${params.port}${uiPath}`;
-  const tunnel = [
+  return [
+    "No GUI detected. Open from your computer:",
     terminalText`ssh -N -L ${params.port}:127.0.0.1:${params.port} <user>@<host>`,
     "Then open:",
     terminalText`${localUrl}`,
-  ];
-  if (params.browserOpened) {
-    return ["If the page does not load, use an SSH tunnel from your computer:", ...tunnel].join(
-      "\n",
-    );
-  }
-  return [
-    "No GUI detected. Open from your computer:",
-    ...tunnel,
     "BYOH note: lan, tailnet, and custom bind are currently IPv4-only.",
     "If your host is IPv6-only, use an IPv4 sidecar or proxy in front of the Gateway.",
     "Docs:",
     "https://docs.openclaw.ai/gateway/remote",
     "https://docs.openclaw.ai/web/control-ui",
+  ].join("\n");
+}
+
+export function formatControlUiTunnelRetry(port: number, nextStep: string): string {
+  return [
+    "If the page does not load, start an SSH tunnel from your computer:",
+    terminalText`ssh -N -L ${port}:127.0.0.1:${port} <user>@<host>`,
+    nextStep,
   ].join("\n");
 }
 

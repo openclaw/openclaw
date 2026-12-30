@@ -7,7 +7,7 @@ import type { CodexAppServerConnectionClass } from "./config-contracts.js";
 import { normalizeCodexDynamicToolName } from "./dynamic-tool-profile.js";
 import {
   DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
-  listAllCodexAppServerModels,
+  listCodexThreadModels,
   type CodexAppServerModel,
 } from "./models.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
@@ -28,49 +28,50 @@ export function shouldRotateCodexAppServerBindingForRuntime(params: {
   return params.connectionClass === "remote" || Boolean(params.binding);
 }
 
-type CodexMultiAgentVersions = ReadonlyMap<
-  string,
-  NonNullable<CodexAppServerModel["multiAgentVersion"]>
->;
+type CodexMultiAgentVersion = NonNullable<CodexAppServerModel["multiAgentVersion"]>;
+type CodexMultiAgentVersions = ReadonlyMap<string, CodexMultiAgentVersion>;
 
 const multiAgentVersionSnapshots = new WeakMap<
   CodexAppServerClient,
   Promise<CodexMultiAgentVersions>
 >();
 
-async function readCodexMultiAgentVersions(
+async function loadCodexMultiAgentVersions(
   client: CodexAppServerClient,
   signal: AbortSignal | undefined,
 ): Promise<CodexMultiAgentVersions> {
-  const cached = multiAgentVersionSnapshots.get(client);
-  if (cached) {
-    return await cached.catch(() => new Map());
-  }
-  const versions = listAllCodexAppServerModels({
-    includeHidden: true,
-    request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
+  const { models } = await listCodexThreadModels(
+    client,
+    <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
       client.request<T>(method, requestParams, {
         signal,
         timeoutMs: DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
       }),
-  }).then(
-    ({ models }) =>
-      new Map(
-        models.flatMap((model) =>
-          model.multiAgentVersion
-            ? [
-                [model.id.toLowerCase(), model.multiAgentVersion] as const,
-                [model.model.toLowerCase(), model.multiAgentVersion] as const,
-              ]
-            : [],
-        ),
-      ),
+    signal,
   );
-  multiAgentVersionSnapshots.set(client, versions);
+  const versions = new Map<string, CodexMultiAgentVersion>();
+  for (const model of models) {
+    if (model.multiAgentVersion) {
+      versions.set(model.id.toLowerCase(), model.multiAgentVersion);
+      versions.set(model.model.toLowerCase(), model.multiAgentVersion);
+    }
+  }
+  return versions;
+}
+
+async function readCodexMultiAgentVersions(
+  client: CodexAppServerClient,
+  signal: AbortSignal | undefined,
+): Promise<CodexMultiAgentVersions> {
+  let lookup = multiAgentVersionSnapshots.get(client);
+  if (!lookup) {
+    lookup = loadCodexMultiAgentVersions(client, signal);
+    multiAgentVersionSnapshots.set(client, lookup);
+  }
   try {
-    return await versions;
+    return await lookup;
   } catch {
-    if (multiAgentVersionSnapshots.get(client) === versions) {
+    if (multiAgentVersionSnapshots.get(client) === lookup) {
       multiAgentVersionSnapshots.delete(client);
     }
     signal?.throwIfAborted();
@@ -96,6 +97,7 @@ export async function shouldRotateCodexMultiAgentBinding(params: {
   signal: AbortSignal | undefined;
   binding: CodexAppServerThreadBinding;
   requestedModel: string;
+  observeModels?: undefined;
 }): Promise<boolean> {
   const bindingModel = params.binding.model;
   if (

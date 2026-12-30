@@ -25,6 +25,7 @@ export type TuiOptions = {
   tlsFingerprint?: string;
   session?: string;
   deliver?: boolean;
+  screenReader?: boolean;
   thinking?: string;
   timeoutMs?: number;
   historyLimit?: number;
@@ -220,6 +221,7 @@ export type TuiStateAccess = {
   currentSessionId: string | null;
   sessionGeneration?: number;
   sessionProjection?: SessionProjectionState;
+  liveTerminalErrors?: ReadonlyMap<string, string>;
   activeChatRunId: string | null;
   pendingSubmit: TuiPendingSubmit | null;
   historyLoaded: boolean;

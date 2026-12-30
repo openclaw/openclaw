@@ -34,7 +34,7 @@ type CodexNativeSubagentNotificationCompletion = CodexNativeSubagentCompletionDe
 export type CodexNativeSubagentNotification = {
   threadId?: string;
   completions: CodexNativeSubagentNotificationCompletion[];
-  receipts: Array<{ id: string; agentPath: string; result?: string }>;
+  receipts: Array<{ id: string; agentPath: string; result?: string; statusResult?: string }>;
 };
 
 function extractCodexNativeSubagentCompletions(
@@ -98,11 +98,12 @@ export function readCodexNativeSubagentNotification(
       ? extractCodexNativeSubagentCompletions(item)
       : [];
   const receipts: CodexNativeSubagentNotification["receipts"] = [];
-  const addReceipt = (agentPath: string, result?: string) => {
+  const addReceipt = (agentPath: string, result?: string, statusResult?: string) => {
     receipts.push({
       id: `${notification.method}:${readString(item, "id") ?? JSON.stringify(item)}:${agentPath}`,
       agentPath,
       result,
+      ...(statusResult !== undefined ? { statusResult } : {}),
     });
   };
   if (
@@ -121,7 +122,17 @@ export function readCodexNativeSubagentNotification(
         isJsonObject(state) &&
         ["completed", "errored", "shutdown", "notFound"].includes(readString(state, "status") ?? "")
       ) {
-        addReceipt(threadId, readString(state, "message"));
+        const message = readString(state, "message");
+        const status = state.status;
+        const nativeStatus =
+          status === "completed"
+            ? { completed: null }
+            : status === "notFound"
+              ? "not_found"
+              : status;
+        const statusResult =
+          message === undefined ? readCompletionStatus(nativeStatus)?.result : undefined;
+        addReceipt(threadId, message, statusResult);
       }
     }
   } else if (

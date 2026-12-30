@@ -1,7 +1,10 @@
 import type { Result } from "@openclaw/normalization-core/result";
+import { isGatewayRestartUnavailableError } from "../../packages/gateway-protocol/src/restart-unavailable.js";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.types.js";
 import {
+  isAgentRunResetAbortReason,
   isUserInitiatedAgentRunAbortReason,
+  readAgentRunAbortCause,
   resolveAgentRunErrorLifecycleFields,
 } from "../agents/run-termination.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
@@ -10,6 +13,8 @@ import { OperatorRefusalError } from "../gateway/operator-refusal.js";
 import {
   isOperatorAuthorityUnavailable,
   readOperatorAuthorityFailure,
+  SessionAccessRefusedError,
+  WorkTurnedOffError,
 } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
@@ -32,35 +37,53 @@ export async function completeUserTurnProcessing(
   }
   return undefined;
 }
+const isAccessRefusal = (failure: unknown) =>
+  failure instanceof OperatorRefusalError ||
+  failure instanceof SessionAccessRefusedError ||
+  Boolean(readOperatorAuthorityFailure(failure));
+
 export function resolvePendingInputEndCause(
   signal?: AbortSignal,
   failure?: unknown,
   defaultEndCause: SessionPendingInputEndCause = "failed",
+  awaitingChatAdmission = false,
 ): SessionPendingInputEndCause | undefined {
   const reason = resolveAgentRunErrorLifecycleFields(failure, signal).stopReason;
-  if (isUserInitiatedAgentRunAbortReason(signal?.aborted ? signal.reason : failure)) {
+  const abort = signal?.aborted ? signal.reason : failure;
+  if (isUserInitiatedAgentRunAbortReason(abort)) {
     return "user-stop";
   }
   if (defaultEndCause === "delete" || defaultEndCause === "user-stop") {
     return defaultEndCause;
   }
-  if (
-    reason === "auth-revoked" ||
-    failure instanceof OperatorRefusalError ||
-    readOperatorAuthorityFailure(failure)
-  ) {
+  if (reason === "auth-revoked" || isAccessRefusal(failure)) {
     return "revoked";
   }
-  if (reason === "superseded") {
+  if (failure instanceof WorkTurnedOffError) {
+    return "policy-refused";
+  }
+  if (reason === "superseded" || isAgentRunResetAbortReason(abort)) {
     return "reset";
   }
   if (
+    (awaitingChatAdmission &&
+      (reason === "restart" || isGatewayRestartUnavailableError(failure))) ||
     isOperatorAuthorityUnavailable(failure) ||
     (failure instanceof GatewayDispatchUnavailableError && failure.retryable)
   ) {
     return undefined;
   }
   return reason === "restart" ? "restart-unrecoverable" : defaultEndCause;
+}
+
+export function resolveStoppedResultEndCause(reason: unknown): "revoked" | "user-stop" | undefined {
+  const cause = readAgentRunAbortCause(reason);
+  if (cause === "authority-revoked" || isAccessRefusal(reason)) {
+    return "revoked";
+  }
+  return cause === "user-stop" || cause === "rpc" || cause === "stop" || cause === "external_signal"
+    ? "user-stop"
+    : undefined;
 }
 
 export async function settleUserTurnPendingInput(
@@ -70,7 +93,7 @@ export async function settleUserTurnPendingInput(
   deleted = false,
   disposition: "cancelled" | "interrupted" = "cancelled",
   accepted = false,
-  explicitStop?: "user-stop",
+  explicitStop?: "revoked" | "user-stop",
 ): Promise<void> {
   const consumed = recorder?.isPendingInputConsumed?.();
   const endCause = consumed

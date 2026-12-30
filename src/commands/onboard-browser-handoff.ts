@@ -5,8 +5,8 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
 import { callGateway } from "../gateway/call.js";
+import { buildControlUiSessionEntryUrl } from "../gateway/control-ui-session-entry-path.js";
 import { resolveGatewayCredentialsWithSecretInputs } from "../gateway/credentials-secret-inputs.js";
 import { READ_SCOPE } from "../gateway/operator-scopes.js";
 import { openUrlPrivately } from "../infra/browser-handoff.js";
@@ -27,6 +27,7 @@ import {
 import {
   detectBrowserOpenSupport,
   formatControlUiSshHint,
+  formatControlUiTunnelRetry,
   resolveAdvertisedControlUiLinks,
 } from "./onboard-helpers.js";
 
@@ -39,7 +40,7 @@ type BrowserHatchTarget = {
   config: OpenClawConfig;
   links: ControlUiHandoffTarget["links"];
   documentUrl: string;
-  formatSshHint?: (browserOpened: boolean) => string;
+  sshHint?: string;
   port: number;
   loopbackAliasHost?: string;
   tlsConfig?: ControlUiHandoffTarget["tlsConfig"];
@@ -98,15 +99,21 @@ export async function resolveOnboardingDashboardTarget(
     url.pathname = `${url.pathname.replace(/\/$/, "")}/custodian`;
     url.searchParams.set("onboarding", "1");
   } else if (sessionKey) {
+    const basePath = url.pathname.replace(/\/$/, "");
     const path = buildControlUiSessionPath({
       namespace: "chat",
       sessionKey,
-      basePath: url.pathname,
+      basePath,
       exactKey: true,
     });
     if (path) {
-      url.pathname = path;
       url.searchParams.set("__openclawComposerFocus", "1");
+      const entryUrl = new URL(
+        buildControlUiSessionEntryUrl(`${path}${url.search}`, basePath),
+        url,
+      );
+      entryUrl.hash = url.hash;
+      return { url: entryUrl, setupOnly };
     }
   } else if (agentId) {
     url.searchParams.set("session", `agent:${agentId}:main`);
@@ -120,7 +127,7 @@ export async function runBrowserHatchHandoff(params: {
   suppressTokenOutput?: boolean;
   agentId?: string;
   sessionKey?: string;
-  announceTerminalFallback?: boolean;
+  continuesInTerminal?: boolean;
 }): Promise<boolean> {
   const env = process.env;
   if (params.suppressTokenOutput === true || params.config.gateway?.controlUi?.enabled === false) {
@@ -151,13 +158,11 @@ export async function runBrowserHatchHandoff(params: {
       ...(shared.tlsConfig ? { tlsConfig: shared.tlsConfig } : {}),
       ...(shared.bind === "loopback" || shared.tlsConfig?.enabled !== true
         ? {
-            formatSshHint: (browserOpened: boolean) =>
-              formatControlUiSshHint({
-                port: shared.port,
-                ...(shared.basePath ? { basePath: shared.basePath } : {}),
-                tlsEnabled: shared.tlsConfig?.enabled === true,
-                browserOpened,
-              }),
+            sshHint: formatControlUiSshHint({
+              port: shared.port,
+              ...(shared.basePath ? { basePath: shared.basePath } : {}),
+              tlsEnabled: shared.tlsConfig?.enabled === true,
+            }),
           }
         : {}),
       ...(token ? { token } : {}),
@@ -245,17 +250,18 @@ export async function runBrowserHatchHandoff(params: {
     const directRemoteDisplay = remoteBind && target.tlsConfig?.enabled === true;
     const tunnelHint =
       !directRemoteDisplay && (noConfirmedOpener || remoteSession)
-        ? (target.formatSshHint?.(opened) ??
-          (remoteBind
-            ? formatControlUiSshHint({
-                port: target.port,
-                ...(target.config.gateway?.controlUi?.basePath
-                  ? { basePath: target.config.gateway.controlUi.basePath }
-                  : {}),
-                tlsEnabled: target.tlsConfig?.enabled === true,
-                browserOpened: opened,
-              })
-            : undefined))
+        ? opened
+          ? formatControlUiTunnelRetry(target.port, "Then open the link above again.")
+          : (target.sshHint ??
+            (remoteBind
+              ? formatControlUiSshHint({
+                  port: target.port,
+                  ...(target.config.gateway?.controlUi?.basePath
+                    ? { basePath: target.config.gateway.controlUi.basePath }
+                    : {}),
+                  tlsEnabled: target.tlsConfig?.enabled === true,
+                })
+              : undefined))
         : undefined;
     const sshHint = tunnelHint ? `\n\n${tunnelHint}` : "";
     const visibleLinks = directRemoteDisplay
@@ -275,49 +281,38 @@ export async function runBrowserHatchHandoff(params: {
     visible.search = issued.search;
     visible.hash = fragment.toString();
     const visibleUrl = visible.toString();
-    await params.prompter.note(
-      `${t(opened ? "wizard.guided.browserHandoffFallback" : "wizard.guided.browserHandoffCopy", { url: visibleUrl })}${sshHint}`,
-      t("wizard.guided.browserHandoffTitle"),
-    );
+    const copy = params.continuesInTerminal
+      ? t("wizard.guided.browserHandoffCopyTerminal", {
+          url: visibleUrl,
+          duration: t("common.minutes", { count: HEADLESS_HANDOFF_TIMEOUT_MS / 60_000 }),
+        })
+      : t("wizard.guided.browserHandoffCopy", { url: visibleUrl });
+    const intro = opened ? `${t("wizard.guided.browserHandoffFallback")}\n\n` : "";
+    await params.prompter.note(`${intro}${copy}${sshHint}`, t("wizard.guided.browserHandoffTitle"));
   }
 
   const baselineClientKeys = new Set(baseline);
   const deadline =
     monotonicNow() +
     (opened && !noConfirmedOpener ? GUI_HANDOFF_TIMEOUT_MS : HEADLESS_HANDOFF_TIMEOUT_MS);
-  const stopWaiting = async () => {
-    if (params.announceTerminalFallback === true) {
-      await params.prompter.note(
-        t("wizard.guided.browserHandoffTimedOut", {
-          dashboardCommand: await formatUserCliCommand("dashboard"),
-        }),
-        t("wizard.guided.browserHandoffTitle"),
-      );
-      await params.prompter.select({
-        message: t("wizard.guided.browserHandoffTerminalPrompt"),
-        options: [{ value: "terminal", label: t("wizard.guided.browserHandoffTerminalContinue") }],
-      });
-    }
-    return false;
-  };
   while (true) {
     const beforeProbeMs = deadline - monotonicNow();
     if (beforeProbeMs <= 0) {
-      return await stopWaiting();
+      return false;
     }
     const result = await probeDashboardPresence(
       target,
       Math.min(HANDOFF_PROBE_TIMEOUT_MS, beforeProbeMs),
     );
     if (!result) {
-      return await stopWaiting();
+      return false;
     }
     if (result.some((key) => !baselineClientKeys.has(key))) {
       break;
     }
     const remainingMs = deadline - monotonicNow();
     if (remainingMs <= 0) {
-      return await stopWaiting();
+      return false;
     }
     await sleep(Math.min(HANDOFF_POLL_INTERVAL_MS, remainingMs));
   }

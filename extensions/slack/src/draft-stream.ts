@@ -12,6 +12,7 @@ import { SLACK_TEXT_LIMIT } from "./limits.js";
 import type { SlackEventScope } from "./monitor/event-scope.js";
 import type { SlackSendIdentity } from "./send.js";
 import { sendMessageSlack } from "./send.js";
+import { truncateSlackText } from "./truncate.js";
 
 const DEFAULT_THROTTLE_MS = 1000;
 
@@ -80,6 +81,30 @@ export function createSlackDraftStream(params: {
       },
     );
 
+  const resolveVisibleUpdate = (
+    update: Exclude<SlackDraftStreamUpdate, string>,
+    text: string,
+  ): SlackVisibleDraftUpdate => ({
+    text: update.escapeMentions
+      ? normalizeSlackOutboundText(text, {
+          mentions: "escape-controls",
+          tableMode: resolveMarkdownTableMode({
+            cfg: params.cfg,
+            channel: "slack",
+            accountId: params.accountId ?? resolveDefaultSlackAccountId(params.cfg),
+          }),
+        })
+      : text,
+    ...(update.blocks ? { blocks: update.blocks } : {}),
+    ...(update.escapeMentions ? { textIsSlackMrkdwn: true as const } : {}),
+  });
+  const removeMessage = (message: SlackDraftMessage) =>
+    deleteSlackMessage(message.channelId, message.messageId, {
+      token: params.token,
+      accountId: params.accountId,
+      ...(params.eventScope ? { client: params.eventScope.client } : {}),
+    });
+
   const sendOrEditStreamMessage = async (pending: SlackDraftStreamUpdate) => {
     const update = normalizeUpdate(pending);
     const trimmed = update.text.trimEnd();
@@ -94,20 +119,7 @@ export function createSlackDraftStream(params: {
       params.warn?.(`slack stream preview stopped (text length ${trimmed.length} > ${maxChars})`);
       return;
     }
-    const visibleUpdate: SlackVisibleDraftUpdate = {
-      text: update.escapeMentions
-        ? normalizeSlackOutboundText(trimmed, {
-            mentions: "escape-controls",
-            tableMode: resolveMarkdownTableMode({
-              cfg: params.cfg,
-              channel: "slack",
-              accountId: params.accountId ?? resolveDefaultSlackAccountId(params.cfg),
-            }),
-          })
-        : trimmed,
-      ...(update.blocks ? { blocks: update.blocks } : {}),
-      ...(update.escapeMentions ? { textIsSlackMrkdwn: true as const } : {}),
-    };
+    const visibleUpdate = resolveVisibleUpdate(update, trimmed);
     const sentKey = JSON.stringify(visibleUpdate);
     if (sentKey === lastSentKey) {
       return;
@@ -187,11 +199,7 @@ export function createSlackDraftStream(params: {
     deleteMessage: async (message) => {
       message.stopTracking?.();
       if (!message.retained && !(preserveHumanReplies && message.detachedByHuman)) {
-        await deleteSlackMessage(message.channelId, message.messageId, {
-          token: params.token,
-          accountId: params.accountId,
-          ...(params.eventScope ? { client: params.eventScope.client } : {}),
-        });
+        await removeMessage(message);
       }
       return true;
     },
@@ -251,8 +259,34 @@ export function createSlackDraftStream(params: {
     return true;
   };
 
+  const retainMessage = (external?: { channelId: string; messageId: string }) => {
+    const message: SlackDraftMessage | undefined =
+      external ?? (streamState.stopped ? undefined : streamMessage);
+    if (!message) {
+      return undefined;
+    }
+    if (!external) {
+      lifecycle.resetMessage("keep");
+    }
+    return {
+      edit: async (next: Exclude<SlackDraftStreamUpdate, string>) => {
+        const text = truncateSlackText(next.text.trimEnd(), maxChars);
+        await editPreview(message, resolveVisibleUpdate(next, text));
+      },
+      remove: async () => {
+        if (message.retained) {
+          return false;
+        }
+        await removeMessage(message);
+        return true;
+      },
+      release: () => message.stopTracking?.(),
+    };
+  };
+
   return {
     update,
+    retainMessage,
     flush: loop.flush,
     clear,
     discardPending,

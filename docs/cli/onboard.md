@@ -42,7 +42,7 @@ openclaw onboard --mode remote --remote-url wss://gateway-host:18789
 | Flag                  | Effect                                                                                                                                                                                      |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--classic`           | Open the full step-by-step wizard. Cannot be combined with `--non-interactive`.                                                                                                             |
-| `--flow quickstart`   | Classic wizard with few prompts. Generates a Gateway secret and keeps existing auth settings.                                                                                               |
+| `--flow quickstart`   | Short classic wizard. Keeps token/password/trusted-proxy by default, not `none`. Generates Gateway tokens when needed.                                                                      |
 | `--flow manual`       | Classic wizard with prompts for port, bind address, and secret storage. Alias: `advanced`.                                                                                                  |
 | `--flow import`       | Import from another agent into a fresh setup. Use with `--import-from <provider>`, `--import-source <path>`, and `--import-secrets`.                                                        |
 | `--tui`               | Finish in the terminal instead of opening the browser.                                                                                                                                      |
@@ -66,6 +66,7 @@ afterward and can be retried. For dry runs, overwrites, and backups, use
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--gateway-port <port>`                                  | Gateway port.                                                                                                                                                                   |
 | `--gateway-bind <mode>`                                  | `loopback`, `tailnet`, `lan`, `auto`, or `custom`.                                                                                                                              |
+| `--gateway-bind-display <mode>`                          | `onboard` only: change the QuickStart bind display, not saved settings or the setup path. Used by Docker setup.                                                                 |
 | `--gateway-auth <mode>`                                  | `token` or `password`. Tailscale Funnel requires `password`.                                                                                                                    |
 | `--gateway-token <token>`                                | Token to store as plaintext. Not with `--gateway-token-ref-env`.                                                                                                                |
 | `--gateway-token-ref-env <name>`                         | Store the token as a reference to this environment variable, which must be set.                                                                                                 |
@@ -104,7 +105,7 @@ Plain `openclaw onboard` does this:
 4. Tests your choice with a real request. Nothing is saved until the test passes. If it fails, choose again.
 5. Offers to copy memories from Claude Code, Codex, and Hermes into `memory/imports/` in the workspace. You can also do this later from the Control UI [Memory import page](/web/control-ui/settings#import-agent-memory).
 6. Sets up the workspace and Gateway, then recommends plugins and skills for your installed apps. The app names go to your model and ClawHub search. Turn this off with [`wizard.appRecommendations`](/gateway/config-runtime#wizard).
-7. Opens the Control UI and gives that browser lasting administrator access. Over SSH or without a display it prints a dashboard URL, with an SSH port-forward command for a loopback Gateway. In a local WSL session without a Linux browser opener, it tries the default Windows browser and prints the same details in case the page does not load. If the browser does not connect, press Enter to continue in the terminal.
+7. Opens the Control UI and gives that browser lasting administrator access. Over SSH or without a display it prints a dashboard URL, with an SSH port-forward command for a loopback Gateway. In a local WSL session without a Linux browser opener, it tries the default Windows browser and prints the same details in case the page does not load. If the browser does not connect, it continues in the terminal.
 
 **Skip for now** prepares the workspace and Gateway config, then exits without starting the Gateway.
 Run `openclaw onboard` again when you are ready to connect a model.
@@ -212,7 +213,9 @@ OPENCLAW_LOCALE=zh-CN openclaw onboard
 system access is risky.
 
 If setup would replace a working provider credential, it saves the new one inactive and prints a
-`models auth activate` command. Run that command to switch.
+`models auth activate` command. Run that command to switch. If the Gateway is running, stop it first
+and start it again afterward, even if activation fails. See
+[Running Gateway](/cli/models#running-gateway).
 
 Pass credentials with these flags or with [`openclaw models auth`](/cli/models#auth-profiles). Do not
 write `auth-profiles.json` or the database directly.
@@ -323,8 +326,8 @@ Arcee AI. Install the `arcee` plugin first. Use `--auth-choice arceeai-openroute
 
 ```bash
 openclaw onboard --non-interactive --accept-risk --skip-health \
-  --auth-choice arceeai-api-key \
-  --arceeai-api-key "$ARCEEAI_API_KEY"
+  --auth-choice arceeai-openrouter \
+  --openrouter-api-key "$OPENROUTER_API_KEY"
 ```
 
 Cloudflare AI Gateway also needs `--cloudflare-ai-gateway-account-id <id>` and

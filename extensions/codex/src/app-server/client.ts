@@ -466,6 +466,10 @@ export class CodexAppServerClient {
     return result;
   }
 
+  get maxFrameBytes() {
+    return this.child.maxFrameBytes;
+  }
+
   notify(method: string, params?: JsonValue): void {
     this.writeMessage({ method, params });
   }

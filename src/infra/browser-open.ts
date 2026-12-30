@@ -14,12 +14,7 @@ export type BrowserOpenOptions = {
 
 const WSL_WINDOWS_RUNDLL32 = "C:\\Windows\\System32\\rundll32.exe";
 
-// Stock WSL distros ship without wslview, but WSL interop can start the opener native Windows uses.
-// The absolute System32 path, not a PATH lookup, keeps a planted rundll32.exe from being picked.
-// Only the private Control UI handoff uses it: the mounted executable is present even when interop
-// is disabled, so callers that treat detected support as proof of delivery must not see it.
 async function resolveWslWindowsOpener(): Promise<string[] | null> {
-  // A container on the same machine also sees the WSL kernel.
   if (
     process.platform !== "linux" ||
     !(await isWSL()) ||
@@ -68,7 +63,6 @@ async function resolveBrowserOpenCommand(): Promise<string[] | null> {
 }
 
 export async function detectBrowserOpenSupport(options?: {
-  // Also accept openers that only openLocalFile can use.
   localFile?: boolean;
 }): Promise<{ ok: boolean }> {
   const opener =
@@ -117,7 +111,6 @@ export async function openLocalFile(
     return await launchBrowser(opener, pathToFileURL(resolvedPath, { windows }).toString());
   }
   const windowsOpener = await resolveWslWindowsOpener();
-  // The Windows browser reads the private file through the distro's \\wsl.localhost share.
   const windowsPath = windowsOpener && convertWslPath("toWindows", resolvedPath);
   if (!windowsPath) {
     return false;

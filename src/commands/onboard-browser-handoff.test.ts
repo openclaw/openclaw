@@ -90,19 +90,25 @@ async function runHandoff(
   return (await Promise.all([result, vi.advanceTimersByTimeAsync(advanceMs)]))[0];
 }
 
-it("opens the returned chat key under the dashboard base path with its pairing fragment", async () => {
-  sharedMocks.detectBrowserOpenSupport.mockResolvedValue({ ok: true });
-  expect(
-    await runHandoff({
-      sessionKey: "agent:ada:dashboard:saved-welcome",
-      config: { gateway: { controlUi: { basePath: "/control" } } },
-    }),
-  ).toBe(true);
-  const url = new URL(sharedMocks.openUrlPrivately.mock.calls[0]![0]);
-  expect(url.pathname).toBe("/control/chat/ada/dashboard/saved-welcome");
-  expect(url.searchParams.get("__openclawComposerFocus")).toBe("1");
-  expect(url.hash).toContain("bootstrapToken=one-time-bootstrap");
-});
+it.each(["", "/control"])(
+  "opens the returned chat through the protected entry under %s",
+  async (basePath) => {
+    sharedMocks.detectBrowserOpenSupport.mockResolvedValue({ ok: true });
+    expect(
+      await runHandoff({
+        sessionKey: "agent:ada:dashboard:saved-welcome",
+        config: { gateway: { controlUi: { basePath } } },
+      }),
+    ).toBe(true);
+    const url = new URL(sharedMocks.openUrlPrivately.mock.calls[0]![0]);
+    expect(url.pathname).toBe(`${basePath}/__openclaw__/session-entry`);
+    expect(url.searchParams.get("path")).toBe(
+      `${basePath}/chat/ada/dashboard/saved-welcome?__openclawComposerFocus=1`,
+    );
+    expect(url.search).not.toContain("one-time-bootstrap");
+    expect(url.hash).toContain("bootstrapToken=one-time-bootstrap");
+  },
+);
 
 it("opens utility-only setup on the custodian route", async () => {
   sharedMocks.detectBrowserOpenSupport.mockResolvedValue({ ok: true });
@@ -198,57 +204,17 @@ it("falls back to the SSH hint and manual timeout when the browser opener reject
   sharedMocks.openUrlPrivately.mockRejectedValue(new Error("browser command failed"));
   sharedMocks.callGateway.mockReset().mockResolvedValue([]);
   vi.stubEnv("SSH_CONNECTION", "192.0.2.1 12345 192.0.2.2 22");
-  expect(await runHandoff({ announceTerminalFallback: true }, 300_000)).toBe(false);
+  const result = runBrowserHatchHandoff({ config: {}, prompter, continuesInTerminal: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(displayedNotes()).toContain(
+    "Waiting up to 5 minutes for the dashboard, then setup continues in this terminal.",
+  );
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(await result).toBe(false);
   expect(Date.now()).toBe(300_000);
   expect(sharedMocks.openUrlPrivately).toHaveBeenCalledWith(browserUrl);
   expect(displayedNotes()).toContain("ssh -N -L 18789:127.0.0.1:18789");
   expect(displayedNotes()).toContain("#bootstrapToken=one-time-bootstrap");
-  expect(prompter.note).toHaveBeenLastCalledWith(
-    "The dashboard didn't connect, so setup continues here in the terminal. Open it later with `openclaw dashboard`.",
-    "Continue in your browser",
-  );
-  expect(prompter.select).toHaveBeenCalledOnce();
-});
-
-it("holds the timeout message on screen until the user continues in the terminal", async () => {
-  sharedMocks.callGateway.mockReset().mockResolvedValue([]);
-  let confirmTerminal: (() => void) | undefined;
-  vi.mocked(prompter.select).mockImplementation(
-    async () =>
-      await new Promise((resolve) => {
-        confirmTerminal = () => resolve("terminal" as never);
-      }),
-  );
-  let settled = false;
-  const result = runBrowserHatchHandoff({
-    config: {},
-    prompter,
-    announceTerminalFallback: true,
-  }).finally(() => {
-    settled = true;
-  });
-  await vi.advanceTimersByTimeAsync(300_000);
-  await vi.waitFor(() => expect(prompter.select).toHaveBeenCalledOnce());
-  await vi.advanceTimersByTimeAsync(600_000);
-  expect(displayedNotes()).toContain("setup continues here in the terminal");
-  expect(settled).toBe(false);
-  confirmTerminal!();
-  expect(await result).toBe(false);
-});
-
-it("names the selected profile in the terminal fallback message", async () => {
-  vi.stubEnv("OPENCLAW_PROFILE", "work");
-  sharedMocks.callGateway.mockReset().mockResolvedValue([]);
-  expect(await runHandoff({ announceTerminalFallback: true }, 300_000)).toBe(false);
-  expect(displayedNotes()).toContain("Open it later with `openclaw --profile work dashboard`.");
-});
-
-it("leaves the timeout message to callers that do not switch to the terminal UI", async () => {
-  sharedMocks.callGateway.mockReset().mockResolvedValue([]);
-  expect(await runHandoff({}, 300_000)).toBe(false);
-  expect(displayedNotes()).toContain("Waiting for the dashboard to connect");
-  expect(displayedNotes()).not.toContain("setup continues here in the terminal");
-  expect(prompter.select).not.toHaveBeenCalled();
 });
 
 it("keeps SSH tunnel advice when only the Windows opener was available and it failed", async () => {
@@ -261,22 +227,28 @@ it("keeps SSH tunnel advice when only the Windows opener was available and it fa
   expect(displayedNotes()).toContain("ssh -N -L 18789:127.0.0.1:18789");
 });
 
-it("keeps manual recovery and the manual timeout after an unconfirmed Windows browser launch", async () => {
+it("leads back to the pairing link after an unconfirmed Windows browser launch", async () => {
   sharedMocks.detectBrowserOpenSupport.mockImplementation(async (options) => ({
     ok: options?.localFile === true,
   }));
   sharedMocks.callGateway.mockReset().mockResolvedValue([]);
-  expect(await runHandoff({}, 300_000)).toBe(false);
+  const result = runBrowserHatchHandoff({ config: {}, prompter, continuesInTerminal: true });
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(await result).toBe(false);
   expect(Date.now()).toBe(300_000);
   expect(sharedMocks.openUrlPrivately).toHaveBeenCalledOnce();
   const displayed = displayedNotes();
   expect(displayed).toContain("Opening the Control UI dashboard");
-  expect(displayed).toContain(
-    `If no page opens, open this URL in your browser:\n\n${links.httpUrl}`,
-  );
+  expect(displayed).toContain("If no page opened, use the link below.");
+  expect(displayed).toContain(links.httpUrl);
   expect(displayed).toContain("#bootstrapToken=one-time-bootstrap");
-  expect(displayed).toContain("If the page does not load, use an SSH tunnel");
-  expect(displayed).toContain("ssh -N -L 18789:127.0.0.1:18789");
+  expect(displayed).toContain(
+    "Waiting up to 5 minutes for the dashboard, then setup continues in this terminal.",
+  );
+  expect(displayed).toContain(
+    "ssh -N -L 18789:127.0.0.1:18789 <user>@<host>\nThen open the link above again.",
+  );
+  expect(displayed).not.toContain("http://localhost:18789");
   expect(displayed).not.toContain("No GUI detected");
 });
 

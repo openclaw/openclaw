@@ -18,7 +18,11 @@ import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { markSessionControllerInputQueuedBehindStuckRun } from "../../sessions/session-controller.mailbox-source.js";
+import { waitsForChatResult } from "../../sessions/session-controller.contracts.js";
+import {
+  markSessionControllerInputQueuedBehindStuckRun,
+  notifySessionControllerInputSteering,
+} from "../../sessions/session-controller.mailbox-source.js";
 import {
   claimSessionControllerInput,
   releaseSessionControllerClaim,
@@ -304,7 +308,7 @@ export async function runReplyAgent(
     const activeRunQueueAction = resolveActiveRunQueueAction({
       hasQueuedFollowups,
       interrupt: resolvedQueue.mode === "interrupt",
-      isActive: isActive || questionRequesterMismatch,
+      isActive: isActive || questionRequesterMismatch || waitsForChatResult(controllerInput),
       shouldFollowup: shouldFollowup || shouldQueueUnavailableSteer || questionRequesterMismatch,
       resetTriggered,
     });
@@ -340,6 +344,13 @@ export async function runReplyAgent(
           ),
       });
       if (shouldQueueUnavailableSteer) {
+        if (
+          enqueued &&
+          controllerInput.steer?.timing === "after-tool" &&
+          messageInjectionDisposition !== "none"
+        ) {
+          notifySessionControllerInputSteering(controllerInput);
+        }
         const supersededPlanFollowup =
           enqueued && yieldPlanFollowupToQueuedInput(followupRun, activeReplyOperation);
         diagnosticLogger.warn("steering rejected; applying follow-up policy", {

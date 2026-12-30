@@ -224,9 +224,6 @@ function main(args) {
   const { holds } = readDependencyHolds();
   let failed = false;
   for (const anchor of plan.anchors) {
-    // Rescan per anchor: removal can stall long enough to stale a batch-wide snapshot. This stays
-    // outside the metadata mutex, which other wrappers wait on for at most one second. A failed
-    // scan aborts the batch; earlier outcomes already printed stand.
     const scan = processScan();
     let result;
     try {

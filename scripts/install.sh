@@ -547,6 +547,7 @@ ui_panel() {
 
 show_install_plan() {
     local detected_checkout="$1"
+    local git_dir="${2:-$GIT_DIR}"
 
     ui_section "Install plan"
     ui_kv "OS" "$OS"
@@ -556,7 +557,7 @@ show_install_plan() {
         ui_kv "Beta channel" "enabled"
     fi
     if [[ "$INSTALL_METHOD" == "git" ]]; then
-        ui_kv "Git directory" "$GIT_DIR"
+        ui_kv "Git directory" "$git_dir"
         ui_info "Git installs compile OpenClaw locally. For a prebuilt installation on a small host, use --install-method npm."
         ui_kv "Git update" "$GIT_UPDATE"
     fi
@@ -572,6 +573,8 @@ show_install_plan() {
         fi
         if ! command -v git >/dev/null 2>&1; then
             ui_kv "Git" "not on PATH; install Git"
+        elif [[ "$OS" == macos && "$INSTALL_METHOD" == git ]]; then
+            ui_kv "Git" "check that Git works and install it if needed"
         fi
         if [[ "$OS" == macos ]] && ! command -v brew >/dev/null 2>&1; then
             ui_kv "Homebrew" "install if needed for Node.js or Git"
@@ -2202,23 +2205,31 @@ ensure_default_node_active_shell() {
 }
 
 load_nvm_for_node_detection() {
-    NVM_DETECTED=0
     local nvm_dir="${NVM_DIR:-}" profile
-    if [[ -n "$nvm_dir" || -d "$HOME/.nvm" ]] || command -v nvm >/dev/null 2>&1; then
-        NVM_DETECTED=1
+    # Keep the reasons for protecting nvm so recovery describes the same scan.
+    NVM_TRACES=()
+    if [[ -n "$nvm_dir" ]]; then
+        NVM_TRACES+=('NVM_DIR is set. If stale, run unset NVM_DIR in this terminal.')
+    fi
+    if [[ -d "$HOME/.nvm" ]]; then
+        NVM_TRACES+=('Directory ~/.nvm exists. Move it aside only if you no longer use it.')
     fi
 
     for profile in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" \
         "${ZDOTDIR:-$HOME}/.zshrc" "${ZDOTDIR:-$HOME}/.zprofile"; do
         if [[ -r "$profile" ]] && grep -Eq '^[[:space:]]*([^#[:space:]].*)?(NVM_DIR|nvm[.]sh)' "$profile"; then
-            NVM_DETECTED=1
+            NVM_TRACES+=("Check the nvm lines in ${profile} and remove only stale entries.")
         fi
     done
+    NVM_DETECTED=0
+    if (( ${#NVM_TRACES[@]} )) || command -v nvm >/dev/null 2>&1; then
+        NVM_DETECTED=1
+    fi
+
     if [[ ! -s "$nvm_dir/nvm.sh" && -s "$HOME/.nvm/nvm.sh" ]]; then
         nvm_dir="$HOME/.nvm"
     fi
     if [[ -n "$nvm_dir" && -s "$nvm_dir/nvm.sh" ]]; then
-        NVM_DETECTED=1
         export NVM_DIR="$nvm_dir"
 
         # shellcheck disable=SC1090,SC1091
@@ -2249,11 +2260,30 @@ use_supported_nvm_node() {
 }
 
 install_node_with_existing_nvm() {
-    local reason="${1:-no compatible Node.js runtime is available}"
-    local default_version="" default_note="Your existing default alias setting will be preserved."
-    if command -v nvm >/dev/null 2>&1; then
-        default_version="$(nvm version default 2>/dev/null || true)"
+    local reason="no compatible Node.js runtime is available"
+    local retry="Rerun the installer to resume Node.js setup."
+    if [[ "${1:-}" == npm-prefix ]]; then
+        reason="the active npm prefix is not writable"
+        retry="Rerun the installer to configure ~/.npm-global for user-local npm installs."
     fi
+    if ! command -v nvm >/dev/null 2>&1; then
+        ui_warn "Detected nvm traces but could not load nvm (${reason})"
+        echo "Still using nvm? Set and export NVM_DIR to the directory containing nvm.sh, then rerun the installer."
+        # A cached nvm command can disappear on hash -r, leaving no settings to
+        # list. Bash 3.2 aborts on an empty array expansion under nounset.
+        if [[ -n "${NVM_TRACES[0]:-}" ]]; then
+            echo "If you uninstalled nvm, clear only the stale settings listed below."
+            printf '  %s\n' "${NVM_TRACES[@]}"
+        else
+            echo "The nvm command is no longer available. Check your shell startup files."
+        fi
+        echo "  ${retry}"
+        ui_error "Installation stopped without changing Node.js or npm settings"
+        return 1
+    fi
+
+    local default_version default_note="Your existing default alias setting will be preserved."
+    default_version="$(nvm version default 2>/dev/null || true)"
     case "$default_version" in
         v*|system) default_note="Keep current default ${default_version}; if nvm refreshes aliases, pin default to ${default_version}." ;;
         *)
@@ -2270,7 +2300,7 @@ install_node_with_existing_nvm() {
     echo "Then rerun the installer. Shell profiles will not be changed."
 
     local answer=""
-    if command -v nvm >/dev/null 2>&1 && is_promptable; then
+    if is_promptable; then
         answer="$(prompt_choice "Install Node.js ${NODE_DEFAULT_MAJOR} in your existing nvm (${NVM_DIR}) for this session? ${default_note} [y/N]" || true)"
     fi
     case "$answer" in
@@ -2314,14 +2344,14 @@ check_node() {
             return 0
         else
             if [[ -n "$NODE_VERSION" ]]; then
-                ui_info "Node.js $(node -v) found, upgrading to a supported version"
+                ui_info "Node.js $(node -v) found, but it doesn't meet the runtime requirements"
             else
-                ui_info "Node.js found but version could not be parsed; reinstalling a supported version"
+                ui_info "Node.js found but its version could not be parsed"
             fi
             return 1
         fi
     else
-        ui_info "Node.js not found, installing it now"
+        ui_info "Node.js not found"
         return 1
     fi
 }
@@ -2406,6 +2436,10 @@ install_node_with_user_prefix() {
     finish_linux_node_install
 }
 
+should_install_node_with_user_prefix() {
+    { command -v dnf &> /dev/null || command -v yum &> /dev/null; } &&
+        node_version_is_supported && ! node_binary_has_safe_sqlite node
+}
 
 install_node() {
     if [[ "$OS" == "macos" ]]; then
@@ -2421,7 +2455,15 @@ install_node() {
         ui_success "Node.js installed"
         print_active_node_paths || true
     elif [[ "$OS" == "linux" ]]; then
-        require_sudo
+        if ! require_sudo suggest-install-cli &&
+            ! { command -v pacman &> /dev/null && is_arch_linux; } &&
+            ! { command -v apk &> /dev/null && is_alpine_linux; } &&
+            ! should_install_node_with_user_prefix; then
+            ui_error "Could not get administrator privileges with sudo"
+            echo "  Check your sudo access or re-run as root."
+            print_install_cli_hint
+            return 1
+        fi
 
         ui_info "Installing Linux build tools (make/g++/cmake/python3)"
         if install_build_tools_linux; then
@@ -2432,8 +2474,7 @@ install_node() {
 
 
 
-        if { command -v dnf &> /dev/null || command -v yum &> /dev/null; } &&
-            node_version_is_supported && ! node_binary_has_safe_sqlite node; then
+        if should_install_node_with_user_prefix; then
             install_node_with_user_prefix
             return 0
         fi
@@ -2504,12 +2545,25 @@ install_node() {
 
 
 check_git() {
-    if command -v git &> /dev/null; then
+    if command -v git &> /dev/null && {
+        [[ "${OS:-}" != macos || "$INSTALL_METHOD" != git ]] || (git --version &> /dev/null)
+    }; then
         ui_success "Git already installed"
         return 0
     fi
     ui_info "Git not found, installing it now"
     return 1
+}
+
+print_install_cli_hint() {
+    if command -v apk &> /dev/null; then
+        return 0
+    fi
+    echo "  If Git is already installed, you can install without administrator access:"
+    echo "    curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash"
+    echo "  Without Git, ask an administrator to install it first."
+    echo "  By default, this installs the latest release under ~/.openclaw."
+    echo "  Other options: https://docs.openclaw.ai/install/installer#install-clish"
 }
 
 require_sudo() {
@@ -2522,12 +2576,13 @@ require_sudo() {
     if command -v sudo &> /dev/null; then
         if ! sudo -n true >/dev/null 2>&1; then
             ui_info "Administrator privileges required; enter your password"
-            sudo -v
+            sudo -v || return $?
         fi
         return 0
     fi
     ui_error "sudo is required for system installs on Linux"
     echo "  Install sudo or re-run as root."
+    [[ "${1:-}" != suggest-install-cli ]] || print_install_cli_hint
     exit 1
 }
 
@@ -2535,6 +2590,10 @@ install_git() {
     if [[ "$OS" == "macos" ]]; then
         install_homebrew
         run_quiet_step "Installing Git" brew install git
+        if [[ "$INSTALL_METHOD" == git ]] && ! git --version &> /dev/null; then
+            ui_error "Git still won't run ($(command -v git || echo 'not found')). Check that your shell uses Homebrew's Git."
+            return 1
+        fi
     elif [[ "$OS" == "linux" ]]; then
         require_sudo
         local -a git_cmd=()
@@ -2551,6 +2610,7 @@ install_git() {
             git_cmd=(yum install -y -q git)
         else
             ui_error "Could not detect package manager for Git"
+            echo "Install git with your system package manager, then rerun the installer."
             exit 1
         fi
         if [[ "${git_cmd[0]}" != "apt_get_install" ]] && ! is_root; then
@@ -2580,7 +2640,7 @@ fix_npm_permissions() {
     if [[ "${NVM_DETECTED:-0}" == "1" ]]; then
 
         ui_warn "npm global prefix is not writable: ${npm_prefix}; preserving nvm-compatible npm settings"
-        use_supported_nvm_node || install_node_with_existing_nvm "the active npm prefix is not writable" || return 1
+        use_supported_nvm_node || install_node_with_existing_nvm npm-prefix || return 1
         npm_prefix="$(npm config get prefix --global 2>/dev/null || true)"
         if [[ -n "$npm_prefix" && ( -w "$npm_prefix" || -w "$npm_prefix/lib" ) ]]; then
             return 0
@@ -2685,10 +2745,15 @@ ensure_pnpm() {
     npm_cmd="$(command -v npm)"
     lifecycle_arg="$(npm_lifecycle_allow_arg "$npm_cmd" "pnpm@${version}" "$repo_dir" "pnpm@${version}")" || return 1
 
-    "$npm_cmd" install -g --prefix "$pnpm_dir/npm" "pnpm@${version}" ${lifecycle_arg:+"$lifecycle_arg"} || return 1
+    "$npm_cmd" install -g --prefix "$pnpm_dir/npm" "pnpm@${version}" ${lifecycle_arg:+"$lifecycle_arg"} || {
+        ui_error "Could not provision pnpm ${version} for ${repo_dir}"
+        echo "Fix the npm error above, then rerun the installer. If npm printed nothing, rerun with npm_config_loglevel=error to see the error."
+        return 1
+    }
     set_pnpm_cmd "$pnpm_dir/npm/bin/pnpm"
     if [[ ! -x "${PNPM_CMD[0]}" ]] || ! selected_version="$(run_pnpm -C "$repo_dir" --version 2>/dev/null)" || [[ "$selected_version" != "$version" ]]; then
         ui_error "Could not provision pnpm ${version} for ${repo_dir}"
+        echo "npm finished without a usable pnpm; rerun the installer, and if it still fails, share the pnpm version and a short description of the failure at https://community.openclaw.ai/"
         return 1
     fi
     ui_success "pnpm ready ($(pnpm_cmd_pretty))"
@@ -2882,19 +2947,33 @@ path_has_dir() {
     esac
 }
 
+openclaw_ahead_of_dir() {
+    local first=""
+    path_has_dir "$ORIGINAL_PATH" "$1" || return 0
+    first="$(PATH="$ORIGINAL_PATH" type -P openclaw 2>/dev/null || true)"
+    if [[ -n "$first" && -x "$1/openclaw" && ! "$first" -ef "$1/openclaw" ]]; then
+        echo "$first"
+    fi
+}
+
 warn_shell_path_missing_dir() {
     local dir="${1%/}"
     local label="$2"
     if [[ -z "$dir" ]]; then
         return 0
     fi
-    if path_has_dir "$ORIGINAL_PATH" "$dir"; then
+    local shadowing_claw=""
+    shadowing_claw="$(openclaw_ahead_of_dir "$dir")"
+    if [[ -z "$shadowing_claw" ]] && path_has_dir "$ORIGINAL_PATH" "$dir"; then
         return 0
     fi
 
+    local version=""
     if [[ -n "${NVM_DIR:-}" && "$dir" == "$NVM_DIR"/versions/node/*/bin ]]; then
-        local version="${dir%/bin}"
+        version="${dir%/bin}"
         version="${version##*/}"
+    fi
+    if [[ -z "$shadowing_claw" && -n "$version" ]]; then
         ui_info "OpenClaw was installed under nvm Node.js ${version}"
         echo "  For this shell and future shells, run: nvm use ${version}"
         echo "  Shell profiles were not changed."
@@ -2923,8 +3002,14 @@ warn_shell_path_missing_dir() {
     fish_dir="${fish_dir//\"/\\\"}"
     fish_dir="${fish_dir//\$/\\\$}"
     echo ""
-    ui_warn "PATH missing ${label}: ${dir}"
-    echo "  This directory was not on PATH when the installer started."
+    if [[ -n "$shadowing_claw" ]]; then
+        ui_warn "Another openclaw comes before the new install on PATH"
+        echo "  First on PATH: ${shadowing_claw}"
+        echo "  New install: ${dir}/openclaw"
+    else
+        ui_warn "PATH missing ${label}: ${dir}"
+        echo "  This directory was not on PATH when the installer started."
+    fi
     case "$shell_name" in
         bash|zsh)
             echo "  For this shell, run:"
@@ -2940,7 +3025,16 @@ warn_shell_path_missing_dir() {
             printf "    Fish: set -gx PATH \"%s\" \$PATH\n" "$fish_dir"
             ;;
     esac
-    local shadowing_claw=""
+    if [[ -n "$shadowing_claw" && -n "$version" ]]; then
+        echo "  If a new terminal does not inherit an nvm bin directory on PATH, load nvm after any startup file line that adds ${shadowing_claw%/*}."
+        echo "  This install uses nvm's Node.js ${version}."
+        echo "  If the older OpenClaw still comes first in a new terminal, run the command above there."
+        return 0
+    fi
+    if [[ -n "$shadowing_claw" ]]; then
+        echo "  For future shells, add the command for your shell at the end of its startup file, after any line that adds ${shadowing_claw%/*}."
+        return 0
+    fi
     shadowing_claw="$(PATH="$ORIGINAL_PATH" type -P openclaw 2>/dev/null || true)"
     if [[ -n "$shadowing_claw" && -x "$dir/openclaw" && "$shadowing_claw" != "$dir/openclaw" ]]; then
         echo "  Until then, openclaw in this shell runs a different install: ${shadowing_claw}"
@@ -4920,7 +5014,14 @@ main() {
         exit 2
     fi
 
-    show_install_plan "$detected_checkout"
+    local final_git_dir=""
+    if [[ "$INSTALL_METHOD" == "git" ]]; then
+        final_git_dir="$GIT_DIR"
+        if [[ -z "$GIT_DIR_EXPLICIT" && -n "$detected_checkout" ]]; then
+            final_git_dir="$detected_checkout"
+        fi
+    fi
+    show_install_plan "$detected_checkout" "$final_git_dir"
 
     if [[ "$DRY_RUN" == "1" ]]; then
         ui_success "Dry run complete (no changes made)"
@@ -4945,12 +5046,7 @@ main() {
 
     ui_stage "Installing OpenClaw"
 
-    local final_git_dir=""
     if [[ "$INSTALL_METHOD" == "git" ]]; then
-        final_git_dir="$GIT_DIR"
-        if [[ -z "$GIT_DIR_EXPLICIT" && -n "$detected_checkout" ]]; then
-            final_git_dir="$detected_checkout"
-        fi
         install_openclaw_from_git "$final_git_dir"
         if npm list -g openclaw &>/dev/null; then
             retire_npm_owner_after_git_install || return $?
@@ -5127,6 +5223,9 @@ finish_install() {
         staged_version="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).version)' "$NPM_GATEWAY_RELEASE")"
         installed_version="$staged_version"
     fi
+    if [[ -n "$shell_bin" && -z "$staged_version" && -n "$(openclaw_ahead_of_dir "$shell_bin")" ]]; then
+        shell_setup_needed=true
+    fi
     echo ""
     if [[ "$shell_setup_needed" == "true" ]]; then
         ui_warn "Installed; one shell setup step remains${installed_version:+ (${installed_version})}"
@@ -5142,6 +5241,7 @@ finish_install() {
         warn_shell_path_missing_dir "$shell_bin" "$shell_bin_label"
     elif [[ -n "$staged_version" ]]; then
         ui_info "The Gateway is still stopped."
+        warn_shell_path_missing_dir "$shell_bin" "$shell_bin_label"
     elif [[ "$is_upgrade" == "true" ]]; then
         ui_info "Upgrade complete"
     else

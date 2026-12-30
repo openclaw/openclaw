@@ -521,12 +521,6 @@ openclaw-custodian-page {
   animation: btn-spinner-spin 0.7s linear infinite;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .custodian__history-spinner {
-    animation: none;
-  }
-}
-
 .custodian__change-list {
   display: flex;
   min-height: 0;

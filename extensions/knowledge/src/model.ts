@@ -144,6 +144,8 @@ export const Scope = Type.Union([
   ),
 ]);
 export type Scope = Static<typeof Scope>;
+export const scopeKey = (scope: Scope) =>
+  scope.visibility === "conversation" ? `conversations/${scope.sessionId}` : "private";
 export const MergedFrom = Type.Object(
   {
     id,

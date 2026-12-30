@@ -5,10 +5,14 @@ type ProviderUsageRequestResult = { ok: true; value: UsageSummary } | { ok: fals
 
 export async function requestProviderUsage(
   client: GatewayBrowserClient,
-  opts?: { signal?: AbortSignal },
+  opts?: { agentId?: string; signal?: AbortSignal },
 ): Promise<ProviderUsageRequestResult> {
   try {
-    const summary = await client.request<UsageSummary>("usage.status", undefined, opts);
+    const summary = await client.request<UsageSummary>(
+      "usage.status",
+      opts?.agentId ? { agentId: opts.agentId } : undefined,
+      opts && { signal: opts.signal },
+    );
     return { ok: true, value: summary };
   } catch (error) {
     if (opts?.signal?.aborted) {

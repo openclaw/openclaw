@@ -142,7 +142,7 @@ describe("stripSessionsYieldArtifacts", () => {
     const session = buildSession([toolResult, ...assistants, marker], sessionManager);
     await appendTranscriptMessage(scope, { cwd: dir, eventId: "concurrent", message: user });
     await expect(stripSessionsYieldArtifacts(session)).rejects.toThrow(
-      "SQLite transcript changed while preparing suffix removal",
+      "Transcript changed while preparing rewrite",
     );
     expect(session.agent.state.messages).toEqual([toolResult, ...assistants, marker]);
     expect(

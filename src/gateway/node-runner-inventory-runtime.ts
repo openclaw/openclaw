@@ -150,9 +150,15 @@ export async function waitForNodeRunnerAvailability(
     getCurrentNode: (nodeId: string) => Promise<NodeWorkerSupervisorNodeProof | undefined>;
     isCurrent: (node: NodeWorkerSupervisorNodeProof) => boolean;
     getIssue?: (nodeId: string) => NodeRunnerInventoryIssue | undefined;
+    isHostingDisabled?: (nodeId: string) => boolean;
   },
   nodeId: string,
-  options: { signal: AbortSignal; assertCurrent: () => void; afterConnId?: string },
+  options: {
+    signal: AbortSignal;
+    assertCurrent: () => void;
+    afterConnId?: string;
+    endWhenHostingDisabled?: boolean;
+  },
 ): Promise<void> {
   let changed = createDeferredCore();
   const unsubscribe = publisher.subscribe(nodeId, () => changed.resolve());
@@ -175,6 +181,9 @@ export async function waitForNodeRunnerAvailability(
       if (issue) {
         throw createNodeRunnerInventoryIssueError(nodeId, issue);
       }
+      if (options.endWhenHostingDisabled && transport.isHostingDisabled?.(nodeId)) {
+        return;
+      }
       await racePromiseWithAbortSignal(changed.promise, options.signal);
       changed = createDeferredCore();
     }
@@ -192,6 +201,7 @@ export function collectNodeRunnerCatalogState(params: {
     getNode: (nodeId: string) => NodeRunnerRegistrySession | undefined;
     runnerInventoryByConn: ReadonlyMap<string, NodeRunnerInventoryRecord>;
     bundleStatusByConn: ReadonlyMap<string, NodeWorkerBundleStatusObservation>;
+    isEnvironmentOwnedNode?: (nodeId: string) => boolean;
   };
 }) {
   const sessionHostNodeIds = new Set<string>();
@@ -213,9 +223,12 @@ export function collectNodeRunnerCatalogState(params: {
       requesterProcessStopByNodeId.set(
         node.nodeId,
         proof.workerHost.requesterProcessStop === 1 &&
-          installed?.status.status === "installed" &&
-          installed.protocolFeatures?.includes(WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE) ===
-            true,
+          (installed
+            ? installed.status.status === "installed" &&
+              installed.protocolFeatures?.includes(
+                WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
+              ) === true
+            : state.isEnvironmentOwnedNode?.(node.nodeId) === false),
       );
       if (proof.workerHost.deviceFolders === true) {
         deviceFolderNodeIds.add(node.nodeId);

@@ -5,6 +5,11 @@ enum ComputerControlProvider: String, CaseIterable, Sendable {
     case peekaboo
     case cua
 
+    var supportsPerAppControl: Bool {
+        if #available(macOS 27, *) { return self == .peekaboo }
+        return false
+    }
+
     /// Peekaboo lives in this process; reading its advertisement does not restart the provider.
     private static let peekabooGeneration = "peekaboo-v2:\(UUID().uuidString.lowercased())"
 
@@ -47,7 +52,7 @@ enum ComputerControlProvider: String, CaseIterable, Sendable {
             "observations": ["image", "accessibility"],
             "features": [
                 "recording": false,
-                "agentCursor": false,
+                "agentCursor": true,
                 "multiDisplay": true,
             ],
         ] as [String: Any])

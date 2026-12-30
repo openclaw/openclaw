@@ -315,6 +315,7 @@ async function runSetupWizardOnce(
       formatQuickstartGatewaySummary(
         quickstartGateway,
         quickstartGateway.hasExisting && !hasExplicitQuickstartGatewayOverrides,
+        opts.gatewayBindDisplay,
       ),
       "QuickStart",
     );
@@ -684,7 +685,12 @@ async function runSetupWizardOnce(
 
   if (!usedImportFlow) {
     const { runSetupMemoryImportStep } = await import("./setup.memory-import.js");
-    await runSetupMemoryImportStep({ config: nextConfig, prompter, runtime });
+    await runSetupMemoryImportStep({
+      config: nextConfig,
+      agentId: onboardingTarget.agentId,
+      prompter,
+      runtime,
+    });
   }
 
   if (!opts.nonInteractive) {

@@ -59,6 +59,7 @@ import {
 } from "../providers/tool-result-text.js";
 import { STREAM_ERROR_FALLBACK_TEXT } from "../replay-turn-classification.js";
 import { projectLegacyRuntimeContextMessage } from "../transcript-transform.js";
+import { resolveAnthropicMessagesUrl } from "./anthropic-endpoint.js";
 import {
   applyAnthropicContextManagementToRequest,
   applyAnthropicRequestCacheControl,
@@ -68,6 +69,11 @@ import {
   resolveAnthropicRequestCache,
 } from "./anthropic-payload-policy.js";
 import { applyAnthropicPayloadHook } from "./anthropic-request-body.js";
+import {
+  pendingSearchUses,
+  restorePausedSearchReplay,
+  restoreSearchReplay,
+} from "./anthropic-search-replay.js";
 import { resolveAnthropicMessagesMaxTokens } from "./anthropic-transport-options.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
 import {
@@ -87,6 +93,45 @@ type AnthropicWireMessage = {
   content: string | AnthropicReplayBlock[];
   reasoning_content?: string;
 };
+
+function omitAbandonedSearchUses(
+  messages: AnthropicWireMessage[],
+  from: number,
+  cacheOptOut: Set<number>,
+): void {
+  const pending = pendingSearchUses(messages, from);
+  if (!pending.size) {
+    return;
+  }
+  let write = from;
+  for (let i = from; i < messages.length; i++) {
+    let message = messages[i];
+    if (!message) {
+      continue;
+    }
+    const optedOut = cacheOptOut.delete(i);
+    if (message.role === "assistant" && Array.isArray(message.content)) {
+      const content = message.content.filter(
+        (block) =>
+          block.type !== "server_tool_use" ||
+          block.name !== "web_search" ||
+          pending.get(block.id) !== i,
+      );
+      if (!content.length) {
+        continue;
+      }
+      if (content.length !== message.content.length) {
+        message = { ...message, content };
+      }
+    }
+    messages[write] = message;
+    if (optedOut) {
+      cacheOptOut.add(write);
+    }
+    write++;
+  }
+  messages.length = write;
+}
 
 type AnthropicMessageProjection = {
   key: string;
@@ -241,10 +286,22 @@ export async function buildAnthropicRequest(
   const inHistorySystemUpdates =
     !isOAuthToken && isDirectAnthropicModel(model) && supportsClaudeInHistorySystemMessages(model);
   const imageBudget = createAnthropicInlineImageBudget();
+  const pausedSearches = new Map<number, NonNullable<ReturnType<typeof restoreSearchReplay>>>();
+  if (supportsTools && !replayThinkingEnabled) {
+    for (let i = transformed.length - 1; i >= 0; i--) {
+      const paused = restorePausedSearchReplay(transformed[i], model, options);
+      if (!paused) {
+        break;
+      }
+      pausedSearches.set(i, paused);
+    }
+  }
   const activeToolTurnAssistantIndex =
-    !supportsTools || replayThinkingEnabled
+    !supportsTools || replayThinkingEnabled || pausedSearches.size > 0
       ? -1
       : findActiveAnthropicToolTurnAssistantIndex(transformed);
+  const activeThinking = (index: number) =>
+    index === activeToolTurnAssistantIndex || pausedSearches.has(index);
   const convertMessage = async (
     msg: Context["messages"][number],
     i: number,
@@ -306,13 +363,20 @@ export async function buildAnthropicRequest(
       const blocks: AnthropicReplayBlock[] = [];
       const reasoningContent: string[] = [];
       let omittedThinking = false;
-      for (const block of msg.content) {
+      const search = pausedSearches.get(i) ?? restoreSearchReplay(msg, model, options);
+      for (const [index, block] of msg.content.entries()) {
+        const before = search?.before.get(index);
+        if (before) {
+          blocks.push(...before);
+        }
+        const cited = search?.text.get(index);
+        if (cited) {
+          blocks.push(cited);
+          continue;
+        }
         if (block.type === "text") {
           const progressUpdateSignature = readAnthropicProgressUpdateSignature(block.textSignature);
-          if (
-            progressUpdateSignature &&
-            (replayThinkingEnabled || i === activeToolTurnAssistantIndex)
-          ) {
+          if (progressUpdateSignature && (replayThinkingEnabled || activeThinking(i))) {
             blocks.push({
               type: "thinking",
               thinking: block.text,
@@ -329,11 +393,7 @@ export async function buildAnthropicRequest(
         if (block.type === "thinking") {
           const thinkingSignature = block.thinkingSignature?.trim();
           const isReasoningContent = thinkingSignature === "reasoning_content";
-          if (
-            !replayThinkingEnabled &&
-            i !== activeToolTurnAssistantIndex &&
-            (!managed || !isReasoningContent)
-          ) {
+          if (!replayThinkingEnabled && !activeThinking(i) && (!managed || !isReasoningContent)) {
             omittedThinking = true;
             continue;
           }
@@ -381,6 +441,10 @@ export async function buildAnthropicRequest(
               : (block.arguments ?? {}),
           });
         }
+      }
+      const tail = search?.before.get(msg.content.length);
+      if (tail) {
+        blocks.push(...tail);
       }
       if (blocks.length === 0 && omittedThinking) {
         blocks.push({ type: "text", text: ANTHROPIC_OMITTED_REASONING_TEXT });
@@ -506,6 +570,7 @@ export async function buildAnthropicRequest(
     immutable?.isDeeplyFrozenPlainData(message) &&
     (typeof message.content === "string" ||
       !message.content.some((block) => block.type === "image"));
+  let searchTurnStart: number | undefined;
   for (let i = 0; i < transformed.length;) {
     const msg = transformed[i];
     if (!msg) {
@@ -523,7 +588,17 @@ export async function buildAnthropicRequest(
       const following = transformed[j];
       reusable = following !== undefined && canReuse(following);
     }
-    const key = i === activeToolTurnAssistantIndex ? activeProjectionKey : projectionKey;
+    const baseKey = activeThinking(i) ? activeProjectionKey : projectionKey;
+    const key =
+      msg.role === "assistant" && msg.providerReplay
+        ? JSON.stringify([
+            baseKey,
+            resolveAnthropicMessagesUrl(model.baseUrl),
+            model.wireModelId,
+            options?.sessionId,
+            options?.authProfileId,
+          ])
+        : baseKey;
     let projections = reusable ? anthropicMessageProjections.get(msg) : undefined;
     const projection = projections?.find(
       (entry) =>
@@ -547,6 +622,12 @@ export async function buildAnthropicRequest(
       }
     }
     if (output) {
+      if (msg.role === "user" && output.role === "user" && searchTurnStart !== undefined) {
+        omitAbandonedSearchUses(messages, searchTurnStart, cacheBreakpointOptOutMessageIndexes);
+        searchTurnStart = undefined;
+      } else if (msg.role === "assistant" && msg.providerReplay) {
+        searchTurnStart ??= messages.length;
+      }
       appendMessage(output);
       if (msg.role === "user") {
         if (

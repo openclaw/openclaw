@@ -196,7 +196,6 @@ describe("browser support and launch", () => {
     beforeEach(() => {
       mockProcessPlatform("linux");
       vi.stubEnv("WSL_DISTRO_NAME", "Ubuntu");
-      // WSLg sets a display on stock Windows 11 distros, which ship without wslview and xdg-open.
       vi.stubEnv("DISPLAY", ":0");
       detect.mockImplementation(async (binary) => binary === rundll32);
       execFile.mockImplementation((file: string, args: readonly string[]) => {
@@ -244,7 +243,6 @@ describe("browser support and launch", () => {
       await expect(openLocalFile(handoffFile)).resolves.toBe(true);
 
       openedWith(rundll32, "url.dll,FileProtocolHandler", sharedHandoffUrl);
-      // A rundll32.exe found on PATH could be planted; only the System32 copy is used.
       expect(detect).not.toHaveBeenCalledWith("rundll32.exe");
     });
 
