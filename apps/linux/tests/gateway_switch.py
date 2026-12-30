@@ -5,6 +5,7 @@ dashboard; onboarding renders the production setup card with fixed Gateway data.
 """
 
 import hashlib
+from itertools import product
 import json
 import mimetypes
 import os
@@ -553,7 +554,10 @@ class GatewaySwitchFixture(GatewayFixture):
         system_index = launcher.with_name("mimeinfo.cache")
         system_index.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
         package_list = launcher.with_name("mimeapps.list")
-        for preference in (preferences, applications / "mimeapps.list", package_list):
+        for command, preference in product(
+            (binary.name, f"{binary.name} %u"), (preferences, applications / "mimeapps.list", package_list)
+        ):
+            write_launcher(command)
             preference.write_text(f"[Removed Associations]\n{mime}={launcher.name};\n")
             saved = {p: p.read_bytes() for p in (preference, launcher, system_index)}
             # GLib can still list the package beside its own cache. Both
@@ -1522,6 +1526,22 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("The moved app did not reclaim its slot")
         if preferences.read_bytes() != saved_test or test_row not in cache.read_text().splitlines():
             raise RuntimeError("Ordinary registration changed the test profile's saved backup")
+        # A surviving offline slot must not hide a second, unindexed
+        # launcher just because its executable is away during recovery.
+        generated.write_text(old_entry)
+        alternate_router.write_text(router.read_text().replace("/usr/bin/echo", "/offline/router"))
+        returning = applications / "returning.desktop"
+        returning.write_text(router.read_text().replace("/usr/bin/echo", "/offline/app"))
+        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{alternate_router.name};\n{test_row}\n")
+        if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
+            raise RuntimeError("GIO unexpectedly resolved the offline fallback before repair")
+        app = restart_for_registration()
+        expect_current_handler()
+        row = f"{mime}={generated.name};{alternate_router.name};{returning.name};{router.name};"
+        if row not in cache.read_text().splitlines() or test_row not in cache.read_text().splitlines():
+            raise RuntimeError("Recovery lost an offline local fallback or reordered a surviving ID")
+        returning.unlink()
+        alternate_router.write_bytes(router.read_bytes())
         generated.write_text(old_entry)
         if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
             raise RuntimeError("An offline launcher hid the local GIO fallback after recovery")
