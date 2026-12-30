@@ -326,7 +326,7 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig, configBeforeRepair: OpenCl
     const people = listed.filter((id) => !accessGroups.includes(id));
     const [first, second] = people;
     if (accessGroups.length > 0 && entry.dmPolicy !== "open" && entry.dmPolicy !== "disabled") {
-      const text = `The bot doesn't answer direct messages from people who are only in an access group, because QQBot 2 doesn't read access groups in ${entryPath}.allowFrom. Move the groups to ${entryPath}.directSenderAllowFrom, written like "accessGroup:name", and set ${entryPath}.dmPolicy to "pairing". Anyone else who writes to the bot then gets a pairing code.`;
+      const text = `The bot doesn't answer direct messages from people who are only in an access group, because QQBot 2 doesn't read access groups in ${entryPath}.allowFrom. Move the groups to ${entryPath}.directSenderAllowFrom, written like "accessGroup:name"${entry.dmPolicy === "pairing" ? "." : `, then run openclaw doctor again. It shows what to check before you set ${entryPath}.dmPolicy to "pairing".`}`;
       note(sanitizeDoctorNote(text), "QQBot");
     }
     const extra = people.filter(

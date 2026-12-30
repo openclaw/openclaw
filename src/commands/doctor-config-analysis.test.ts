@@ -487,16 +487,23 @@ describe("origin warnings", () => {
   it.each([
     [undefined, true],
     ["allowlist", true],
-    ["open", false],
-    ["disabled", false],
-  ])("notes QQBot access groups in allowFrom with dmPolicy %s", async (dmPolicy, noted) => {
+    ["pairing", false],
+  ])("leads from QQBot access groups in allowFrom to the check, %s", async (dmPolicy, checks) => {
     const qqbot = { appId: "app-1", dmPolicy, allowFrom: ["M1", "accessGroup:oncall"] };
-    expect(await collectWarnings({ channels: { qqbot } })).toEqual(
-      noted
-        ? [expect.stringContaining("doesn't read access groups in channels.qqbot.allowFrom")]
-        : [],
-    );
+    const notes = await collectWarnings({ channels: { qqbot } });
+    expect(notes).toEqual([
+      expect.stringContaining("doesn't read access groups in channels.qqbot.allowFrom"),
+    ]);
+    expect(notes[0]?.includes("then run openclaw doctor again")).toBe(checks);
   });
+
+  it.each(["open", "disabled"])(
+    "accepts QQBot access groups with dmPolicy %s",
+    async (dmPolicy) => {
+      const qqbot = { appId: "app-1", dmPolicy, allowFrom: ["M1", "accessGroup:oncall"] };
+      expect(await collectWarnings({ channels: { qqbot } })).toEqual([]);
+    },
+  );
 
   it.each<[string | undefined, string, Record<string, unknown>, boolean]>([
     ["2026.7.35", "openclaw-qqbot", {}, true],
