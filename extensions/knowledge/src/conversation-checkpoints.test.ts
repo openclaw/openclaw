@@ -607,6 +607,39 @@ it("keeps a bare punctuated cutoff with its owner after it rolls into a new part
   expect(resolve(full).cursor?.through).toBe(later + 1);
 });
 
+it("keeps rollover ownership when the shorter chat first appears without a checkpoint", () => {
+  const full = key + ".";
+  const root = note(1, `- ${full} ${iso}\n${"x".repeat(9950)}\n`);
+  const pages = new Map([[1, root]]);
+  const resolve = conversationCheckpoints(pages, receipts, new Set([full]));
+  expect(resolve(full).cursor?.through).toBe(through);
+  const rollover = resolve(full).write(through + 1, through + 2, nextReceipt);
+  expect(rollover.title).toBe(note(2, "").title);
+  pages.set(2, note(2, rollover.body));
+  const listed = new Set([key, full]);
+  const after = conversationCheckpoints(pages, receipts, listed);
+  expect(after(key).cursor).toBeUndefined();
+  expect(after(full).cursor?.through).toBe(through + 1);
+
+  const update = after(full).write(through + 2, through + 3, different);
+  pages.set(2, note(2, update.body));
+  const reopened = conversationCheckpoints(pages, receipts, listed);
+  expect(reopened(key).cursor).toBeUndefined();
+  expect(reopened(full).cursor?.through).toBe(through + 2);
+});
+
+it("keeps a true Markdown delimiter beside a later exact punctuated publication", () => {
+  const full = key + ".";
+  const pages = new Map([
+    [1, note(1, `${key}\t${new Date(through - 1).toISOString()}\n`)],
+    [2, note(2, `- ${full} ${iso}\n`)],
+    [3, note(3, `${full}\t${new Date(through + 1).toISOString()}\t\t${nextReceipt}\n`)],
+  ]);
+  const resolve = conversationCheckpoints(pages, receipts, new Set([key, full]));
+  expect(resolve(key).cursor?.through).toBe(through);
+  expect(resolve(full).cursor?.through).toBe(through + 1);
+});
+
 it("does not give a single bare cutoff to either of two equally plausible listed keys", () => {
   const full = key + ".";
   const pages = new Map([[1, note(1, `- ${full} ${iso}\n`)]]);
@@ -1088,6 +1121,22 @@ it("separates a nested skip reason from same-line labeled progress", () => {
   expect(resolve(iso).cursor?.through).toBe(through);
   expect(() => resolve(later)).toThrow("ambiguous");
 });
+
+it.each(["global", "`global`"])(
+  "separates a nested skip reason from progress for %s",
+  (display) => {
+    const later = new Date(through + 10_000).toISOString();
+    const body = `global\t${iso}\n- ${display} — skipped (export unavailable (retry after ${later})) Last learned: `;
+    const resolve = (date: string) =>
+      conversationCheckpoints(
+        new Map([[1, note(1, body + date)]]),
+        receipts,
+        new Set(["global"]),
+      )("global");
+    expect(resolve(iso).cursor?.through).toBe(through);
+    expect(() => resolve(later)).toThrow("ambiguous");
+  },
+);
 
 it("refuses a qualified last-learned continuation after a skip with an inline reason", () => {
   const body = `- ${key} — skipped: history unavailable\n\nLast learned: ${iso} (from archive)`;

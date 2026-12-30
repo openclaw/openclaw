@@ -96,7 +96,7 @@ function legacyKeys(line: string) {
 
 function legacySkipKey(line: string) {
   const [, wrapped, bare, status] =
-    /^\s*[-*+]\s+(?:`(agent:[^`]+)`|(agent:\S+))\s+[—–-]\s+(.+)$/u.exec(line) ?? [];
+    /^\s*[-*+]\s+(?:`(agent:[^`]+|global)`|(agent:\S+|global))\s+[—–-]\s+(.+)$/u.exec(line) ?? [];
   const key = wrapped ?? bare;
   return key && isSkipStatus(status) ? key : undefined;
 }
@@ -548,7 +548,8 @@ export function conversationCheckpoints(
   const owned = new Set<string>();
   const separators: { page: Page; line: number; key: string; exactKey: string; through: number }[] =
     [];
-  const structured = new Map<string, { part: number; through: number }>();
+  const ownerMarkers = new Set<string>();
+  const pendingOwners = new Map<string, { page: Page; line: number; marker: string }[]>();
   function add(key: string, page: Page, line: number, alias = false) {
     const pages = index.get(key) ?? new Map<Page, { line: number; alias: boolean }[]>();
     const positions = pages.get(page) ?? [];
@@ -563,6 +564,10 @@ export function conversationCheckpoints(
     last ??= page;
     nextPart = Math.max(nextPart, part + 1);
     for (const [n, line] of page.lines.entries()) {
+      if (line.startsWith("<!-- checkpoint-owner:") && line.endsWith(" -->")) {
+        ownerMarkers.add(line);
+        continue;
+      }
       const partial = partialCursor(line);
       const tab = partial ? undefined : tabCursor(line, receipts);
       const separator = tab || partial ? undefined : bareSeparator(line, page.lines[n + 1]);
@@ -584,12 +589,6 @@ export function conversationCheckpoints(
       const owner = partial?.key ?? tab?.owner ?? separatorKey;
       if (owner !== undefined) {
         owned.add(owner);
-        if (!tab?.skip && tab?.writable && tab.entry?.requestId && line.startsWith(owner + "\t")) {
-          const latest = structured.get(owner);
-          if (!latest || tab.entry.through > latest.through) {
-            structured.set(owner, { part, through: tab.entry.through });
-          }
-        }
       } else if (!tab && !partial && exact === undefined) {
         const [key, other] = [...keys].filter((name) => name.startsWith("agent:"));
         if (key !== undefined && other === undefined) {
@@ -620,19 +619,28 @@ export function conversationCheckpoints(
   const ambiguousKeys = new Set<string>();
   const separatorOwners = [];
   for (const { page, line, key, exactKey, through } of separators) {
-    if (!owned.has(key) && !owned.has(exactKey) && listed.has(exactKey) && listed.has(key)) {
+    const marker = `<!-- checkpoint-owner:${page.part}:${through.toString(36)}:${encodeURIComponent(exactKey)} -->`;
+    const recorded = ownerMarkers.has(marker);
+    if (
+      !recorded &&
+      !owned.has(key) &&
+      !owned.has(exactKey) &&
+      listed.has(exactKey) &&
+      listed.has(key)
+    ) {
       ambiguousKeys.add(key);
       ambiguousKeys.add(exactKey);
       continue;
     }
-    const rolled = structured.get(exactKey);
-    const keepPunctuation = owned.has(exactKey)
-      ? owned.has(key) &&
-        rolled !== undefined &&
-        rolled.part > page.part &&
-        rolled.through > through
-      : listed.has(exactKey) && (!listed.has(key) || owned.has(key));
+    const keepPunctuation =
+      recorded ||
+      (!owned.has(exactKey) && listed.has(exactKey) && (!listed.has(key) || owned.has(key)));
     const owner = keepPunctuation ? exactKey : key;
+    if (keepPunctuation && !recorded) {
+      const pending = pendingOwners.get(owner) ?? [];
+      pending.push({ page, line, marker });
+      pendingOwners.set(owner, pending);
+    }
     separatorOwners.push(owner);
     add(owner, page, line);
   }
@@ -797,6 +805,14 @@ export function conversationCheckpoints(
               "\t",
             );
         const observation = refreshId ? row + "\t" + refreshId : row;
+        const withOwners = (value: string, location?: Location) => {
+          const markers = new Set(
+            (pendingOwners.get(key) ?? []).flatMap(({ page, line, marker }) =>
+              location?.page === page && location.rows.includes(line) ? [] : [marker],
+            ),
+          );
+          return [value, ...markers].join("\n");
+        };
         const appendHere: Location | undefined = target && { page: target.page, rows: [] };
         const active = writingPartial
           ? ((activePartial ? partialTarget : undefined) ?? appendHere)
@@ -811,7 +827,7 @@ export function conversationCheckpoints(
         if (active) {
           const edit = replaceOrAppend(
             active,
-            entries.length === 1 && !active.keepsBoundary ? row : observation,
+            withOwners(entries.length === 1 && !active.keepsBoundary ? row : observation, active),
           );
           if (edit) {
             return edit;
@@ -821,7 +837,7 @@ export function conversationCheckpoints(
           const tailLocation = writingPartial
             ? (partialLocations.get(tail.page) ?? { page: tail.page, rows: [] })
             : completedTarget(tail);
-          const edit = replaceOrAppend(tailLocation, observation);
+          const edit = replaceOrAppend(tailLocation, withOwners(observation, tailLocation));
           if (edit) {
             return edit;
           }
@@ -831,7 +847,7 @@ export function conversationCheckpoints(
         }
         return {
           title: nextPart === 1 ? checkpointTitle : partPrefix + nextPart,
-          body: observation + "\n",
+          body: withOwners(observation) + "\n",
         };
       },
     };
