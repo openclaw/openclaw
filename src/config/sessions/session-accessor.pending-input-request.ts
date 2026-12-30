@@ -22,16 +22,20 @@ function resolvePendingInputRequestHash(
   if (requestFingerprint) {
     return `request:${requestFingerprint}`;
   }
-  // Aliases are derived sender identity, not request content; redelivery must hash the same.
+  // Keep the released receipt identity. Source tracking and sender aliases are derived metadata.
   const metadata = asOptionalRecord(message["__openclaw"]);
   const origin = asOptionalRecord(metadata?.requesterOrigin);
-  if (!origin || !Object.hasOwn(origin, "senderAliases")) {
+  const aliases = origin && Object.hasOwn(origin, "senderAliases");
+  if (metadata?.mediaSourceRecorded !== true && !aliases) {
     return sha256Hex(stableStringify(message));
   }
-  const { senderAliases: _senderAliases, ...hashedOrigin } = origin;
-  return sha256Hex(
-    stableStringify({ ...message, __openclaw: { ...metadata, requesterOrigin: hashedOrigin } }),
-  );
+  const stable = { ...metadata };
+  delete stable.mediaSourceRecorded;
+  if (aliases) {
+    const { senderAliases: _senderAliases, ...hashedOrigin } = origin;
+    stable.requesterOrigin = hashedOrigin;
+  }
+  return sha256Hex(stableStringify({ ...message, __openclaw: stable }));
 }
 
 function preparePendingInputMessage(

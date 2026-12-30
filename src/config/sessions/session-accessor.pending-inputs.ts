@@ -573,13 +573,8 @@ async function stagePreparedPendingInput(
         options.sourceMedia.locations[0]
       ) {
         const accepted = parseSessionPendingInputMessage(voiceSource.message_json);
-        // Compare the accepted words using the source format of the original receipt.
-        const metadata = { ...message["__openclaw"] };
-        if (accepted["__openclaw"]?.mediaSourceRecorded !== true) {
-          delete metadata.mediaSourceRecorded;
-        }
         reclaimedVoiceTranscript = matchRedeliveredVoiceTranscript(
-          { ...message, __openclaw: metadata },
+          message,
           options.voiceRedelivery.transcript,
           options.sourceMedia.identities,
           accepted.content,
@@ -621,9 +616,6 @@ async function stagePreparedPendingInput(
       Array.isArray(media) &&
       (meta?.mediaSourceRecorded === true || media.some((fact) => fact.source === "quote"))
     ) {
-      const metadata = { ...meta };
-      delete metadata.mediaSourceRecorded;
-      const legacyMessage = { ...message, __openclaw: metadata };
       const legacyIdentity = (value: unknown) => {
         const item = asOptionalRecord(value);
         if (!item) {
@@ -640,7 +632,7 @@ async function stagePreparedPendingInput(
           continue;
         }
         const legacyMedia = shape.map(shape === media ? legacyAttachmentIdentity : legacyIdentity);
-        if (sourceTurnMediaRequestHash(legacyMessage, legacyMedia) !== replayReceipt.request_hash) {
+        if (sourceTurnMediaRequestHash(message, legacyMedia) !== replayReceipt.request_hash) {
           continue;
         }
         requestHash = replayReceipt.request_hash;

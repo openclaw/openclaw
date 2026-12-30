@@ -30,7 +30,7 @@ async function converse(options: {
   allow: boolean;
   quoted?: boolean;
   forwarded?: boolean;
-  input: ("text" | "image" | "audio")[];
+  input: ("text" | "image" | "audio" | "video")[];
   turns: { text: string; call?: Record<string, unknown> }[];
 }): Promise<string[]> {
   return await withOpenClawTestState(
@@ -255,6 +255,19 @@ it.skipIf(!ffmpeg || !ffprobe)(
     });
     expect(request).toContain("video_view");
     expect(request).not.toContain("source_ref=");
+  },
+  120_000,
+);
+it.skipIf(!ffmpeg || !ffprobe)(
+  "uses a reference when Responses cannot carry declared video",
+  async () => {
+    const requests = await converse({
+      allow: true,
+      input: ["text", "image", "audio", "video"],
+      turns: [{ text: "what do you see?", call: { show: "frames" } }],
+    });
+    expect(requests[0]).toContain("source_ref=");
+    expect(count(requests[1]!, "data:image/png")).toBe(4);
   },
   120_000,
 );

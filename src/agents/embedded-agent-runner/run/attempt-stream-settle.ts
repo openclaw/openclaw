@@ -5,6 +5,7 @@ import {
   PROVIDER_MODEL_INPUT,
   PROVIDER_STATE_SCOPE,
   PROVIDER_STATE_SOURCE,
+  transportMedia,
 } from "@openclaw/ai/provider-types";
 import { isAnthropicServerToolClearingEnabled } from "@openclaw/ai/transports";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
@@ -569,6 +570,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     profileId,
     privateOutcomes,
   );
+  const transport = transportMedia(attempt.model.api);
   const supportsNativeAudio = providerInput?.includes("audio") ?? false;
   const audio = supportsNativeAudio ? undefined : promptAudioInput(attempt);
   if (audio === "recording") {
@@ -626,13 +628,11 @@ export async function prepareEmbeddedAttemptTransport(input: {
         supportsNativeAudio,
         videoViewOwner: input.abortSignal,
         blockVideoFrames: input.settingsManager.getBlockImages(),
-        // Responses has no video input. Other APIs keep "unknown" when the input list is not known.
+        // A model declaration cannot add video blocks to the Responses wire format.
         supportsNativeVideo:
-          providerInput?.includes("video") ??
-          (attempt.model.api === "openai-responses" ||
-          attempt.model.api === "openai-chatgpt-responses"
+          transport?.audio === "responses" && !transport.video
             ? false
-            : undefined),
+            : providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,
         agentWorkspaceDir: attempt.workspaceDir,
