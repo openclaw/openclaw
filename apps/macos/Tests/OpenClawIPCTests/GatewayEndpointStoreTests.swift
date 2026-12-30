@@ -222,7 +222,7 @@ struct GatewayEndpointStoreTests {
                     running.setValue(route)
                     return route
                 },
-                stopRemoteTunnel: { admitted in
+                stopRemoteTunnel: { _, admitted in
                     guard await admitted() else { return }
                     effects.withValue { $0.append("stop") }
                 })
@@ -241,7 +241,7 @@ struct GatewayEndpointStoreTests {
                     try await store.requireEndpoint(ifSameSourceAs: originalSource)
                 }
                 await #expect(throws: CancellationError.self) {
-                    try await store.recoverRemoteControlTunnel(expectedSource: originalSource)
+                    try await store.recoverRemoteControlTunnel(expectedSource: originalSource, failedRouteAuthority: 7)
                 }
                 #expect(effects.value.isEmpty)
                 #expect(store.routeRevision == original.revision)
@@ -334,7 +334,7 @@ struct GatewayEndpointStoreTests {
         ensureRemoteTunnel: @escaping @Sendable () async throws -> RemoteTunnelManager.Route = {
             throw CancellationError()
         },
-        stopRemoteTunnel: @escaping @Sendable (@escaping @Sendable () async -> Bool) async -> Void = { _ in
+        stopRemoteTunnel: @escaping @Sendable (UInt64?, @escaping @Sendable () async -> Bool) async -> Void = { _, _ in
             Issue.record("Unexpected tunnel stop")
         },
         retireStaleRemoteTunnel: @escaping @Sendable (@escaping @Sendable () async -> Bool) async -> Void = { _ in
@@ -1485,7 +1485,9 @@ extension GatewayEndpointStoreTests {
             }
             await expectActionableFailure { _ = try await store.requireEndpoint() }
             await expectActionableFailure { _ = try await store.ensureRemoteControlTunnel() }
-            await expectActionableFailure { try await store.recoverRemoteControlTunnel(expectedSource: capturedInvalid)
+            await expectActionableFailure { try await store.recoverRemoteControlTunnel(
+                expectedSource: capturedInvalid,
+                failedRouteAuthority: 7)
             }
             #expect(store.routeRevision == revision)
             #expect(observations.value == 0 && starts.value == 0)
@@ -1677,7 +1679,119 @@ extension GatewayEndpointStoreTests {
             reads.setValue(0)
             let unchanged = try await store.requireEndpoint()
             #expect(unchanged.revision == original.revision)
-            #expect(reads.value == 4)
+            #expect(reads.value == 5)
+        }
+    }
+
+    @Test func `exited SSH candidate cannot retire Primary chat`() async throws {
+        try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
+            let source = self.source(mode: .remote)
+            let retirements = LockIsolated(0)
+            let store = self.makeStore(
+                sourceSnapshot: { source },
+                remoteRouteIfRunning: { .init(localPort: 49218, generation: 7) },
+                remoteRouteIsCurrent: { _ in false },
+                preparePrimaryGateway: { _ in
+                    retirements.withValue { $0 += 1 }
+                    return true
+                })
+            await #expect(throws: CancellationError.self) { try await store.requireEndpoint() }
+            #expect(retirements.value == 0)
+        }
+    }
+
+    @Test func `SSH ensure checks routes before and after chat retirement`() async throws {
+        try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
+            let source = self.source(mode: .remote)
+            let effects = LockIsolated<[String]>([])
+            let attempts = LockIsolated<UInt64>(6)
+            let store = self.makeStore(
+                sourceSnapshot: { source },
+                remoteRouteIsCurrent: { route in
+                    effects.withValue { $0.append("verify-\(route.generation)") }
+                    return route.generation == 8
+                },
+                ensureRemoteTunnel: {
+                    let generation = attempts.withValue { $0 += 1
+                        return $0
+                    }
+                    effects.withValue { $0.append("ensure-\(generation)") }
+                    return .init(localPort: 49219, generation: generation)
+                },
+                preparePrimaryGateway: { _ in
+                    effects.withValue { $0.append("retire-chat") }
+                    return true
+                })
+            let endpoint = try await store.requireEndpoint()
+            #expect(endpoint.routeAuthority == 8)
+            #expect(effects.value == ["ensure-7", "verify-7", "ensure-8", "verify-8", "retire-chat", "verify-8"])
+        }
+    }
+
+    @Test func `Tailnet fallback rejects a live address change during chat preparation`() async throws {
+        try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
+            let sourceGate = GatewayEndpointSourceGate(self.source(mode: .local, bindMode: "tailnet"))
+            let liveHost = LockIsolated("127.0.0.1")
+            let store = self.makeStore(
+                sourceSnapshot: { await sourceGate.snapshot() },
+                preparePrimaryGateway: { source in
+                    if source.localHost == "100.64.1.8" { liveHost.setValue("100.64.1.9") }
+                    return true
+                },
+                liveSourceIsCurrent: { GatewayEndpointStore.liveSourceIsCurrent(
+                    $0, currentRoutingGeneration: 1, currentTailnetIP: liveHost.value) })
+            let loopback = try await store.requireEndpoint()
+            let tailnet = self.source(
+                mode: .local, localHost: "100.64.1.8", bindMode: "tailnet", routingGeneration: 1)
+            liveHost.setValue("100.64.1.8")
+            await sourceGate.update(tailnet)
+            #expect(await store.maybeFallbackToTailnet(from: loopback.config.url) == nil)
+            if case let .ready(_, url, _, _, _) = await store.currentState() {
+                #expect(url.host != "100.64.1.8")
+            }
+        }
+    }
+
+    @MainActor
+    @Test(arguments: [false, true])
+    func `superseded recovery candidate converges on newest same selection route`(publishSuccessor: Bool) async throws {
+        try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
+            let source = self.source(mode: .remote)
+            let running = LockIsolated(RemoteTunnelManager.Route(localPort: 49219, generation: 8))
+            let holdNext = LockIsolated(false)
+            let entered = LockIsolated(false)
+            let preparing = AsyncTestSignal()
+            let release = AsyncTestGate()
+            defer { release.open() }
+            let store = self.makeStore(
+                sourceSnapshot: { source },
+                remoteRouteIfRunning: { running.value },
+                remoteRouteIsCurrent: { running.value == $0 },
+                ensureRemoteTunnel: { running.value },
+                preparePrimaryGateway: { _ in
+                    if holdNext.withValue({ let hold = $0
+                        $0 = false
+                        return hold })
+                    {
+                        entered.setValue(true)
+                        preparing.notify()
+                        await release.wait()
+                    }
+                    return true
+                })
+            _ = try await store.requireEndpoint()
+            holdNext.setValue(true)
+            let pending = Task { try await store.recoverRemoteControlTunnel(
+                expectedSource: source, failedRouteAuthority: 7) }
+            defer { pending.cancel() }
+            try await preparing.wait("recovery candidate preparation") { entered.value }
+            running.setValue(.init(localPort: 49220, generation: 9))
+            if publishSuccessor { _ = try await store.requireEndpoint() }
+            release.open()
+            try await pending.value
+            let endpoint = try await store.requireEndpoint()
+            #expect(endpoint.routeAuthority == 9)
+            #expect(endpoint.config.url.port == 49220)
         }
     }
 
@@ -1784,7 +1898,7 @@ extension GatewayEndpointStoreTests {
                     running.setValue(route)
                     return route
                 },
-                stopRemoteTunnel: { admitted in
+                stopRemoteTunnel: { _, admitted in
                     if selection == "queued-ssh" {
                         await sourceGate.update(self.source(
                             mode: .remote,
@@ -1810,12 +1924,12 @@ extension GatewayEndpointStoreTests {
                         sshHostKeyPolicy: selection == "ssh" ? "openssh" : "strict"))
                 }
                 await #expect(throws: CancellationError.self) {
-                    try await store.recoverRemoteControlTunnel(expectedSource: captured)
+                    try await store.recoverRemoteControlTunnel(expectedSource: captured, failedRouteAuthority: 7)
                 }
                 #expect(effects.value.isEmpty)
                 #expect(running.value?.generation == 7)
             } else {
-                try await store.recoverRemoteControlTunnel(expectedSource: captured)
+                try await store.recoverRemoteControlTunnel(expectedSource: captured, failedRouteAuthority: 7)
                 #expect(effects.value == ["stop", "ensure"])
                 let recovered = try await store.requireEndpoint()
                 #expect(recovered.routeAuthority == 8)
@@ -1855,7 +1969,7 @@ extension GatewayEndpointStoreTests {
                     ensureRemoteTunnel: { ensures.withValue { $0 += 1 }
                         throw CancellationError()
                     },
-                    stopRemoteTunnel: { admitted in
+                    stopRemoteTunnel: { _, admitted in
                         _ = await gate.lookup()
                         guard await admitted() else { refusals.withValue { $0 += 1 }
                             return
@@ -1869,7 +1983,9 @@ extension GatewayEndpointStoreTests {
                 let ready = await store.currentState()
                 let captured = try #require(original.sourceSelection)
                 let generation = state.gatewayRoutingGeneration
-                let recovery = Task { try await store.recoverRemoteControlTunnel(expectedSource: captured) }
+                let recovery = Task { try await store.recoverRemoteControlTunnel(
+                    expectedSource: captured,
+                    failedRouteAuthority: 7) }
                 await gate.waitUntilStarted()
                 try write("synthetic-after")
                 #expect(state.gatewayRoutingGeneration == generation)
@@ -1900,7 +2016,7 @@ extension GatewayEndpointStoreTests {
                     running.setValue(route)
                     return route
                 },
-                stopRemoteTunnel: { admitted in
+                stopRemoteTunnel: { _, admitted in
                     let call = stops.withValue { $0 += 1
                         return $0
                     }
@@ -1913,9 +2029,11 @@ extension GatewayEndpointStoreTests {
                 })
             let original = try await store.requireEndpoint()
             let captured = try #require(original.sourceSelection)
-            let older = Task { try await store.recoverRemoteControlTunnel(expectedSource: captured) }
+            let older = Task { try await store.recoverRemoteControlTunnel(
+                expectedSource: captured,
+                failedRouteAuthority: 7) }
             await stopGate.waitUntilStarted()
-            try await store.recoverRemoteControlTunnel(expectedSource: captured)
+            try await store.recoverRemoteControlTunnel(expectedSource: captured, failedRouteAuthority: 7)
             let newer = try await store.requireEndpoint()
             let ready = await store.currentState()
             #expect(newer.revision != original.revision)
@@ -1925,6 +2043,11 @@ extension GatewayEndpointStoreTests {
             #expect(refusals.value == 1)
             #expect(ensures.value == 1)
             #expect(await store.currentState() == ready)
+            #expect(store.routeRevision == newer.revision)
+            #expect(running.value == .init(localPort: 49219, generation: 8))
+            try await store.recoverRemoteControlTunnel(expectedSource: captured, failedRouteAuthority: 7)
+            #expect(ensures.value == 1)
+            #expect(stops.value == 2)
             #expect(store.routeRevision == newer.revision)
             #expect(running.value == .init(localPort: 49219, generation: 8))
         }
