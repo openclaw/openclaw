@@ -390,22 +390,13 @@ export function startWorktreeMaintenance(params: {
                   storagePressure = hostPressure || statePressure;
                 };
                 try {
-                  await updateStoragePressure();
-                  const assertScratchCurrent = () => {
-                    assertBetweenRemovals();
-                    if (storagePressure || scheduler.now() < pressureBackoffUntil) {
-                      throw scratchDeferred;
-                    }
-                  };
-                  assertScratchCurrent();
                   const pacing = {
                     now: scheduler.now(),
-                    assertCurrent: assertScratchCurrent,
+                    assertCurrent: assertBetweenRemovals,
                     pause: async (milliseconds: number) => {
                       assertBetweenRemovals();
                       await pause(milliseconds, suspension.signal);
                       assertBetweenRemovals();
-                      await updateStoragePressure();
                     },
                     signal: scheduler.signal,
                   };
@@ -422,8 +413,21 @@ export function startWorktreeMaintenance(params: {
                   } finally {
                     scratch.release();
                   }
+                  await updateStoragePressure();
+                  const assertSavedOutputCurrent = () => {
+                    assertBetweenRemovals();
+                    if (storagePressure || scheduler.now() < pressureBackoffUntil) {
+                      throw scratchDeferred;
+                    }
+                  };
+                  assertSavedOutputCurrent();
                   await cleanSavedOutput({
                     ...pacing,
+                    assertCurrent: assertSavedOutputCurrent,
+                    pause: async (milliseconds: number) => {
+                      await pacing.pause(milliseconds);
+                      await updateStoragePressure();
+                    },
                     root: tmpdir(),
                     directory: spillRootName(),
                     listRunning: listRunningOutput,
