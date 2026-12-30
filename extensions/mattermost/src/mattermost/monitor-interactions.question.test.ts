@@ -46,7 +46,7 @@ const denied = { ok: false, denyReason: "channel-no-allowlist", roomLabel: "#tow
 function captureHandlers(current?: () => OpenClawConfig) {
   const cfg: OpenClawConfig = {
     agents: { ownership: "explicit", entries: { main: {}, helper: {} } },
-    bindings: [{ agentId: "main", match: { channel: "mattermost" } }],
+    bindings: [{ agentId: "main", match: { channel: "mattermost", accountId: "main" } }],
   };
   registerMattermostInteractions({
     monitor: {
@@ -202,7 +202,7 @@ it("still hands every other click to the model picker", async () => {
 it("keeps a button on its admitted isolated route while config changes", async () => {
   let current: OpenClawConfig = {
     agents: { ownership: "explicit", entries: { main: {}, helper: {} } },
-    bindings: [{ agentId: "main", match: { channel: "mattermost" } }],
+    bindings: [{ agentId: "main", match: { channel: "mattermost", accountId: "main" } }],
   };
   const handler = captureHandlers(() => current);
   const click = {
@@ -220,7 +220,7 @@ it("keeps a button on its admitted isolated route while config changes", async (
   current = {
     ...current,
     session: { dmScope: "per-channel-peer" },
-    bindings: [{ agentId: "helper", match: { channel: "mattermost" } }],
+    bindings: [{ agentId: "helper", match: { channel: "mattermost", accountId: "main" } }],
   };
   const isolated = await handler.authorize(click as never);
   current = {};
