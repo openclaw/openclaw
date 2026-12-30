@@ -115,8 +115,9 @@ it("requests live output when reply navigation reveals an auto-expanded running 
     ],
   };
   const followUp = turn("followup", "user", "Follow up", { replyToId: "original" }, 2000);
+  const later = turn("later", "assistant", "Still working on it", { runId }, 3000);
   const access = replyAccess(() => source);
-  const props = threadProps("reply-tool", sessionKey, [source, followUp], {
+  const props = threadProps("reply-tool", sessionKey, [source, followUp, later], {
     ...createChatPaneResourceProps()(host, createInitializationContext()),
     runId,
     runActive: true,
@@ -147,7 +148,7 @@ it("requests live output when reply navigation reveals an auto-expanded running 
   requireElement(container, inlineReply).click();
   expect(access.open).toHaveBeenCalledWith("original");
   props.replyMessageAccess = { ...access, revision: 1, navigationId: "original" };
-  props.messages = [source, followUp];
+  props.messages = [source, followUp, later];
   render(renderChatThread({ ...props }, transcript), container);
   await vi.dynamicImportSettled();
   expect(transcript.revealMessage("original")).toBe(true);
@@ -462,7 +463,7 @@ it("keeps one reply header when a context handoff is recorded after commentary s
   });
   const { container, start, rerender } = threadView(props);
   await start();
-  expect(container.textContent).toContain("Context handoff");
+  await waitForSolid(() => expect(container.textContent).toContain("Context handoff"));
   expectEntryText(container, "a3", "Checking the layout");
   expectEntryText(container, "a5", "Checking the controls");
   const names = () =>

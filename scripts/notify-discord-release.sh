@@ -29,13 +29,8 @@ feedback="${DISCORD_RELEASE_FEEDBACK_THREAD_ID:?Set the DISCORD_RELEASE_FEEDBACK
 beta_role="${DISCORD_BETA_ROLE_ID:?Set the DISCORD_BETA_ROLE_ID variable}"
 [[ "$clawtributors" =~ ^[0-9]+$ && "$feedback" =~ ^[0-9]+$ && "$beta_role" =~ ^[0-9]+$ ]]
 printf -v content '%s\n' \
-  "<@&$beta_role>  \`$version\` is live!" \
-  "" \
-  "Give it a spin and post any feedback here!: <#$feedback>" \
-  "" \
-  "If you're not already on the beta channel, you can switch to it using \`openclaw update --channel beta\`, or by going to Settings -> Updates (/settings/updates) -> Release Channel -> \`Beta\` in the Control UI" \
-  "" \
-  "_if you're using the dev channel you may have issues downgrading if your current sqlite schema version is higher_"
+  "<@&$beta_role>  \`$version\` is live! Feedback valued here: <#$feedback>" \
+  "_Switch to beta using \`openclaw update --channel beta\` or Settings -> Updates (/settings/updates) -> Release Channel -> \`Beta\` in the Control UI. Warning: you may need to wait a few days to downgrade back to stable if the SQLite schema version changes._"
 content="${content%$'\n'}"
 message_id=$(jq -n --arg content "$content" --arg role "$beta_role" --arg nonce "beta-${digest:0:20}" \
   '{content: $content, allowed_mentions: {parse: [], roles: [$role]}, nonce: $nonce, enforce_nonce: true}' |

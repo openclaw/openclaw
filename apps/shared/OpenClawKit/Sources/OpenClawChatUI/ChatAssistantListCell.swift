@@ -145,8 +145,7 @@ struct ChatAssistantListCell: Identifiable {
                 // belong to a historical group; don't guess its placement.
                 if let extra {
                     let part = ChatAssistantRunGroup.Part.row(extra)
-                    guard part.runID == nil || previous.search ||
-                        (part.runID == previous.liveRunID && previous.liveRunID != nil) else { return nil }
+                    guard part.runID == nil || previous.search else { return nil }
                     group = ChatAssistantRunGroup(id: .row(extra.id), runID: nil, parts: [part])
                 }
             } else {

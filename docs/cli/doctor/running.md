@@ -23,6 +23,14 @@ Choose how to run `openclaw doctor`, and look up its options.
 `--non-interactive` stops the questions, not the changes. Use `--lint` or `--json` when nothing may change.
 </Warning>
 
+### Fresh installs
+
+Run `openclaw onboard` to set up the default profile, or `openclaw --profile work onboard` for a profile named `work`.
+
+On a fresh install, plain `openclaw doctor` can print the onboarding command for the selected profile and exit `0` without running checks. An existing config or a config backup in the profile’s state directory skips this hint, as does passing a Doctor option.
+
+For other modes, see [Doctor options](#options). If your Node.js version is unsupported, see [private Node recovery](/install/installer#private-node-recovery).
+
 ### Exit codes
 
 | Exit  | Meaning                                                                                                       |

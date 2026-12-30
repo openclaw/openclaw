@@ -193,6 +193,17 @@ export function prepareCodexNativeSubagentBindingGuard(
   });
 }
 
+export function prepareCodexBindingGuard(
+  state: Pick<CodexBindingStateStore, "prepareGuard">,
+  identity: CodexAppServerBindingIdentity,
+  assertBinding: (binding: CodexAppServerThreadBinding | undefined) => void,
+) {
+  const key = bindingStoreKey(identity);
+  return state.prepareGuard(key, (raw) =>
+    assertBinding(decodeCurrentCodexAppServerBinding(key, raw, identity)),
+  );
+}
+
 export async function* readCurrentCodexAppServerBindings(
   state: Pick<PluginStateKeyedStore<StoredCodexAppServerBinding, 2>, "lookupMany">,
   identities: readonly CodexAppServerBindingIdentity[],

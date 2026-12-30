@@ -28,6 +28,7 @@ export function writeNpmInstallRetryFixture(path: string) {
       "  exit 0",
       "fi",
       'for arg in "$@"; do [[ "$arg" == "--silent" ]] && exit 1; done',
+      'if [[ "$NPM_FAKE_OUTCOME" == "silent" ]]; then exit 1; fi',
       'printf "%s (attempt %s)\\n" "$NPM_FAKE_ERROR" "$attempt" >&2',
       "exit 1",
       "",
