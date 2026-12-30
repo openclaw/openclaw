@@ -63,6 +63,7 @@ import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-st
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
+import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import {
   resolveStoppedResultEndCause,
   settleUserTurnPendingInput,
@@ -1087,7 +1088,7 @@ export function enqueueSessionEventForHost(
               return false;
             }
             if (options.execResultStored === true) {
-              return !inputRecorder?.isPendingInputConsumed?.();
+              return !isCronRunSessionKey(sessionKey) && !inputRecorder?.isPendingInputConsumed?.();
             }
             return admissionPolicy.canReadmit(retry.configAttempt);
           },

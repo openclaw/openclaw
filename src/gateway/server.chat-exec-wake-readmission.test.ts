@@ -19,8 +19,16 @@ it(
   async () => {
     let workspace = "";
     let calls = 0;
+    let wakeStarts = 0;
     let patchedDuringWake = false;
     const failureFrames: Array<{ runId?: string; suppressErrorNotice?: boolean }> = [];
+    const publishInitialSkillsWatchConfig = async () => {
+      const initialConfig = await fixture.client.request<{ hash: string }>("config.get", {});
+      await fixture.client.request("config.patch", {
+        baseHash: initialConfig.hash,
+        raw: JSON.stringify({ skills: { load: { watch: false } } }),
+      });
+    };
     const visibleAnswer = (value: unknown) => {
       const message =
         value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
@@ -94,13 +102,16 @@ it(
     const runSpy = vi
       .spyOn(embeddedAgentModule, "runEmbeddedAgent")
       .mockImplementation(async (params) => {
-        if (!patchedDuringWake && params.prompt?.includes("Exec completed (")) {
-          patchedDuringWake = true;
-          const current = await fixture.client.request<{ hash: string }>("config.get", {});
-          await fixture.client.request("config.patch", {
-            baseHash: current.hash,
-            raw: JSON.stringify({ skills: { load: { watch: true } } }),
-          });
+        if (params.prompt?.includes("Exec completed (")) {
+          wakeStarts += 1;
+          if (!patchedDuringWake) {
+            patchedDuringWake = true;
+            const current = await fixture.client.request<{ hash: string }>("config.get", {});
+            await fixture.client.request("config.patch", {
+              baseHash: current.hash,
+              raw: JSON.stringify({ skills: { load: { watch: true } } }),
+            });
+          }
         }
         return await originalRunEmbeddedAgent(params);
       });
@@ -109,13 +120,7 @@ it(
       await runQaGatewayFixture(
         async () => {
           await fixture.start();
-          // Prime the config snapshot before the job starts so the fixture's own first write
-          // does not trigger the refusal ahead of the wake attempt.
-          const initialConfig = await fixture.client.request<{ hash: string }>("config.get", {});
-          await fixture.client.request("config.patch", {
-            baseHash: initialConfig.hash,
-            raw: JSON.stringify({ skills: { load: { watch: false } } }),
-          });
+          await publishInitialSkillsWatchConfig();
 
           const { key: sessionKey } = await fixture.client.request<{ key: string }>(
             "sessions.create",
@@ -141,7 +146,8 @@ it(
             .toBe(true);
 
           expect(patchedDuringWake).toBe(true);
-          expect(failureFrames.filter((frame) => frame.suppressErrorNotice !== true)).toEqual([]);
+          expect(wakeStarts).toBe(2);
+          expect(failureFrames).toEqual([{ runId: expect.any(String), suppressErrorNotice: true }]);
 
           const history = await fixture.client.request<{ messages: unknown[] }>("chat.history", {
             sessionKey,

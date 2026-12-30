@@ -1646,18 +1646,12 @@ describe("session event requester origin", () => {
     receiptState: { env },
     signal,
   }) => {
-    const target = await captureTarget("main", sessionKey, { env });
-    const observations: Array<{
-      onConfigRefusal: boolean;
-      onOtherError: boolean;
-      afterStart: boolean;
-    }> = [];
+    const preStartTarget = await captureTarget("main", sessionKey, { env });
+    let onConfigRefusal = false;
+    let onOtherError = true;
     dispatch.mockReset();
     dispatch.mockImplementationOnce(async ({ replyOptions }) => {
       const execution = replyOptions!.internalEventExecution!;
-      const configError = new SessionWorkStartChangedError(
-        "Session event configuration changed; inspect the run before retrying",
-      );
       setRuntimeConfigSnapshot({
         agents: { entries: { main: {} } },
         tools: { deny: ["exec"] },
@@ -1665,27 +1659,98 @@ describe("session event requester origin", () => {
       try {
         execution.assertCurrent!();
       } catch (error) {
-        const onConfigRefusal = execution.shouldSuppressFailureNotice?.(error) ?? false;
-        const onOtherError = execution.shouldSuppressFailureNotice?.(new Error("boom")) ?? false;
-        observations.push({ onConfigRefusal, onOtherError, afterStart: false });
-        try {
-          execution.onStarted("run-after-refusal");
-          observations[0]!.afterStart =
-            execution.shouldSuppressFailureNotice?.(configError) ?? false;
-        } catch {
-          // Ignore if ownership/state rejects start after refusal in mock dispatch.
-        }
+        onConfigRefusal = execution.shouldSuppressFailureNotice?.(error) ?? false;
+        onOtherError = execution.shouldSuppressFailureNotice?.(new Error("boom")) ?? false;
         throw error;
       }
       return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
     });
 
-    const receipt = enqueueCompletion(target, { execResultStored: true });
-    await withinTest(receipt.settled, signal);
-    expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(observations).toEqual([
-      { onConfigRefusal: true, onOtherError: false, afterStart: false },
-    ]);
+    const preStartReceipt = enqueueCompletion(preStartTarget, { execResultStored: true });
+    await withinTest(preStartReceipt.settled, signal);
+    expect(onConfigRefusal).toBe(true);
+    expect(onOtherError).toBe(false);
+
+    setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+    const startedTarget = await captureTarget("main", sessionKey, { env });
+    let afterStart = true;
+    let startedRun = false;
+    dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+      const execution = replyOptions!.internalEventExecution!;
+      execution.onStarted("run-after-start");
+      startedRun = true;
+      setRuntimeConfigSnapshot({
+        agents: { entries: { main: {} } },
+        tools: { deny: ["exec"] },
+      });
+      afterStart =
+        execution.shouldSuppressFailureNotice?.(
+          new SessionWorkStartChangedError(
+            "Session event configuration changed; inspect the run before retrying",
+          ),
+        ) ?? true;
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    });
+
+    const startedReceipt = enqueueCompletion(startedTarget, { execResultStored: true });
+    await withinTest(startedReceipt.settled, signal);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(startedRun).toBe(true);
+    expect(afterStart).toBe(false);
+  });
+
+  it("keeps failure notices visible for saved exec results in dedicated cron run sessions", async ({
+    receiptState: { env },
+    signal,
+  }) => {
+    const cronRunSessionKey = "agent:main:cron:job-1:run:run-1";
+    const database = openOpenClawAgentDatabase({ agentId: "main", env });
+    writeSessionEntry(database, cronRunSessionKey, {
+      sessionId: "cron-run-session",
+      lifecycleRevision: "cron-run-revision",
+      updatedAt: 1,
+    });
+    const target = await captureTarget("main", cronRunSessionKey, { env });
+    const claim = claimAgentRunContext(
+      "cron-run-context",
+      {
+        sessionKey: cronRunSessionKey,
+        sessionId: target.sessionId,
+        agentId: "main",
+        cronRunsByJobId: new Map([["job-1", { nextCheckEnabled: false }]]),
+      },
+      { trackOwner: true },
+    );
+    let suppressed: boolean | undefined;
+    dispatch.mockReset();
+    dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+      const execution = replyOptions!.internalEventExecution!;
+      setRuntimeConfigSnapshot({
+        agents: { entries: { main: {} } },
+        tools: { deny: ["exec"] },
+      });
+      try {
+        execution.assertCurrent!();
+      } catch (error) {
+        suppressed = execution.shouldSuppressFailureNotice?.(error);
+        throw error;
+      }
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    });
+
+    try {
+      const receipt = enqueueEvent("Process completed", {
+        agentId: "main",
+        sessionKey: cronRunSessionKey,
+        source: "exec",
+        expectedTarget: target,
+        execResultStored: true,
+      });
+      await withinTest(receipt.settled, signal);
+    } finally {
+      releaseAgentRunContext("cron-run-context", claim);
+    }
+    expect(suppressed).toBe(false);
   });
 
   it("stops suppressing failure notices once config readmission retries are exhausted", async ({
@@ -1694,6 +1759,7 @@ describe("session event requester origin", () => {
   }) => {
     const target = await captureTarget("main", sessionKey, { env });
     const suppressedOnAttempt: boolean[] = [];
+    dispatch.mockReset();
     dispatch.mockImplementation(async ({ replyOptions }) => {
       const execution = replyOptions!.internalEventExecution!;
       setRuntimeConfigSnapshot({
