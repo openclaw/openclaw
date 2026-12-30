@@ -204,7 +204,11 @@ export function stripLegacyBracketToolCallBlocks(text: string, preserveUnclosed 
   return scanLegacyBracketToolCallBlocks(text, findCodeRegions(text), preserveUnclosed).text;
 }
 
-export function stripRelevantMemoriesTags(text: string, preserveUnclosed = false): string {
+export function stripRelevantMemoriesTags(
+  text: string,
+  preserveUnclosed = false,
+  onClosedPayload?: (start: number, end: number) => void,
+): string {
   if (!text || !MEMORY_TAG_QUICK_RE.test(text)) {
     return text;
   }
@@ -228,6 +232,7 @@ export function stripRelevantMemoriesTags(text: string, preserveUnclosed = false
         memoryStart = idx;
       }
     } else if (isClose) {
+      onClosedPayload?.(memoryStart, idx + match[0].length);
       memoryStart = undefined;
     }
 

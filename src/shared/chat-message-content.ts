@@ -88,7 +88,7 @@ export function inferSplitAnswerPhase(message: {
   openclawSplitAnswer?: unknown;
   content?: unknown;
   phase?: unknown;
-}): AssistantPhase | undefined {
+}): AssistantPhase | null | undefined {
   if (message.openclawSplitAnswer !== true || !Array.isArray(message.content)) {
     return undefined;
   }
@@ -100,21 +100,21 @@ export function inferSplitAnswerPhase(message: {
       parseAssistantTextSignature(block)?.phase === "final_answer"
     );
   });
-  return hasFinal ? undefined : message.phase === "commentary" ? "commentary" : "final_answer";
+  return hasFinal ? null : message.phase === "commentary" ? "commentary" : "final_answer";
 }
 
 export function assistantBlockPhase(
-  fallback: AssistantPhase | undefined,
+  fallback: ReturnType<typeof inferSplitAnswerPhase>,
   block: { text?: unknown; textSignature?: unknown },
 ): AssistantPhase | undefined {
   const signature = parseAssistantTextSignature(block);
-  if (!fallback || signature?.phase) {
+  if (fallback === undefined || signature?.phase) {
     return signature?.phase;
   }
   if (signature?.narration) {
     return "commentary";
   }
-  return typeof block.text === "string" && block.text.trim() ? fallback : undefined;
+  return fallback && typeof block.text === "string" && block.text.trim() ? fallback : undefined;
 }
 
 export function resolveProjectedAssistantMessagePhase(
@@ -236,11 +236,7 @@ function inferredAnswerBlocks(message: unknown) {
     if (!isAssistantTextBlock(block)) {
       continue;
     }
-    const phase =
-      index < lastCall
-        ? "commentary"
-        : (assistantBlockPhase(inferFinal, block) ??
-          (parseAssistantTextSignature(block)?.narration ? "commentary" : undefined));
+    const phase = index < lastCall ? "commentary" : assistantBlockPhase(inferFinal, block);
     if (phase) {
       blocks[pending ? "commentary" : phase].push(block);
     }
@@ -346,7 +342,7 @@ type AssistantSilenceBlockFact = {
 };
 
 function collectAssistantSilenceBlockFact(
-  inferFinal: AssistantPhase | undefined,
+  inferFinal: ReturnType<typeof inferSplitAnswerPhase>,
   value: unknown,
 ): AssistantSilenceBlockFact {
   const block = asOptionalRecord(value);

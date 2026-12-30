@@ -2,6 +2,7 @@ import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
 import {
   createAssistantVisibleStreamText,
+  extractAssistantCommentaryText,
   extractEmbeddedAssistantText,
   extractAssistantThinking,
   extractAssistantVisibleText,
@@ -354,6 +355,20 @@ describe("extractAssistantVisibleText", () => {
     const message = makeAssistantMessage({ content: [progress, { type: "text", text: "Done." }] });
     expect(extractAssistantVisibleText(message)).toBe("Checking.\nDone.");
     expect(extractAssistantVisibleText({ ...message, openclawSplitAnswer: true })).toBe("Done.");
+    const signed = {
+      ...message,
+      openclawSplitAnswer: true,
+      content: [
+        progress,
+        {
+          type: "text",
+          text: "Done.",
+          textSignature: JSON.stringify({ v: 1, id: "answer", phase: "final_answer" }),
+        },
+      ],
+    };
+    expect(extractAssistantVisibleText(signed)).toBe("Done.");
+    expect(extractAssistantCommentaryText(signed)).toBe("Checking.");
   });
   it.each(["Visible prefix <think>private reasoning tail", ""])(
     "captures legacy string content before it changes: %j",

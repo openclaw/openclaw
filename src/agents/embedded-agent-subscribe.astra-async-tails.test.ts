@@ -1435,6 +1435,10 @@ it.each<{
     ],
     ["Tool result: <think>", "<final>Counter B.</final>"],
     [
+      "<relevant-memories>[Tool Result for ID lookup]</relevant-memories>",
+      "<final>Counter B.</final>",
+    ],
+    [
       '[TOOL_RESULT] {"output":"[Tool Result for ID previous]"} [/TOOL_RESULT]',
       "<final>Counter B.</final>",
     ],
