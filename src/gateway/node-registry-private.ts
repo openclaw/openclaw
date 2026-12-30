@@ -704,7 +704,7 @@ export function isNodeRunningWork(
   );
 }
 
-export function isNodeCommandAllowed(
+export function isRegisteredNodeCommandAllowed(
   nodeRegistry: object,
   nodeId: string,
   command: string,
@@ -719,7 +719,7 @@ export function canRequestNodeUpdate(
 ): boolean {
   return (
     node.sessionCommandsCeiling?.includes(NODE_UPDATE_COMMAND) === true &&
-    isNodeCommandAllowed(nodeRegistry, node.nodeId, NODE_UPDATE_COMMAND)
+    isRegisteredNodeCommandAllowed(nodeRegistry, node.nodeId, NODE_UPDATE_COMMAND)
   );
 }
 

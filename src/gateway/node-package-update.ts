@@ -10,7 +10,7 @@ import { redactSensitiveText } from "../logging/redact.js";
 import { VERSION } from "../version.js";
 import {
   invokePublicNodeRegistry,
-  isNodeCommandAllowed,
+  isRegisteredNodeCommandAllowed,
   isNodeRunningWork,
   readNodeUpdateStatus,
   setNodeUpdateStatus,
@@ -61,8 +61,8 @@ export function canUpdateNodePackage(nodeRegistry: object, node: NodeSession): b
     (compareOpenClawVersions(version, VERSION) ?? 0) < 0 &&
     (compareOpenClawVersions(version, FIRST_SELF_UPDATING_VERSION) ?? 0) < 0 &&
     node.commands.includes("system.run") &&
-    isNodeCommandAllowed(nodeRegistry, node.nodeId, NODE_UPDATE_COMMAND) &&
-    isNodeCommandAllowed(nodeRegistry, node.nodeId, "system.run")
+    isRegisteredNodeCommandAllowed(nodeRegistry, node.nodeId, NODE_UPDATE_COMMAND) &&
+    isRegisteredNodeCommandAllowed(nodeRegistry, node.nodeId, "system.run")
   );
 }
 
