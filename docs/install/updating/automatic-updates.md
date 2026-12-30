@@ -78,9 +78,7 @@ openclaw update
 openclaw node start
 ```
 
-If `openclaw update` reports a newer database and you installed OpenClaw with npm, run these instead, with the
-version the message names or a newer one. They also start the node (omit `--allow-scripts=openclaw` on
-npm 11.15 and earlier):
+If `openclaw update` says that a newer OpenClaw release wrote the database and you installed OpenClaw with npm, run these instead, with the version the message names or a newer one. They also start the node (omit `--allow-scripts=openclaw` on npm 11.15 and earlier):
 
 ```bash
 npm install -g openclaw@<version> --allow-scripts=openclaw
@@ -89,7 +87,7 @@ openclaw node install --force
 
 Use the npm that installed OpenClaw. A second npm on the machine can have a different global folder.
 
-If the node uses a custom `OPENCLAW_STATE_DIR` or `OPENCLAW_CONFIG_PATH`, set the same values when you run `openclaw node install --force`. If you installed the service with `--auth-from-env`, set the same credentials in the environment and add that flag again.
+If you installed the service with `--auth-from-env`, set the same credentials in the environment and add that flag again.
 
 **Service added with `npx`.** A node can share the Gateway's copy of OpenClaw in the same profile and state directory. If the installer says they share a copy, it stops before replacing it.
 
@@ -112,7 +110,7 @@ On Linux, the node keeps a proxy you set in the shell with `OPENCLAW_PROXY_URL`.
 
 To stop using the [proxy](/security/network-proxy), first remove `proxy.proxyUrl` from config and `OPENCLAW_PROXY_URL` from the state directory's `.env` if present. If you use the default state directory, also remove `OPENCLAW_PROXY_URL` from `~/.config/openclaw/gateway.env` if present. Then clear the service's saved value with `OPENCLAW_PROXY_URL= npx -y openclaw@latest node install --force`.
 
-**Node in a terminal.** Stop it there, run `openclaw update`, then run `openclaw node run`. Repeat other options such as `--session-host`, but leave out pairing codes and join links: the pairing is saved. If you started it with `npx`, skip `openclaw update` and run `npx -y openclaw@latest node run`.
+**Node in a terminal.** Stop it there, run `openclaw update`, then run `openclaw node run`. If the update reports a newer database, use the `npm install` command above instead of `openclaw update`. Repeat other options such as `--session-host`, but leave out pairing codes and join links: the pairing is saved. If you started it with `npx`, skip `openclaw update` and run `npx -y openclaw@latest node run`.
 
 **OpenClaw app.** Update the app.
 
