@@ -1032,36 +1032,85 @@ test.for([
   },
 );
 
+async function writeUsageSession(agentId: string) {
+  const { logical, physical, storePath } = usageMarkers(agentId);
+  const now = Date.now() - 1_000;
+  const target = {
+    agentId,
+    storePath,
+    sessionId: "shared-id",
+    sessionKey: `agent:${agentId}:dashboard:shared-id`,
+  };
+  await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: now });
+  await persistSessionTranscriptTurn(target, {
+    config,
+    updateMode: "none",
+    messages: [
+      {
+        now,
+        message: {
+          role: "assistant",
+          timestamp: now,
+          provider: "fixture",
+          model: "test",
+          content: [{ type: "text", text: "Sample" }],
+          usage: { input: 10, output: 0, totalTokens: 10 },
+        },
+      },
+    ],
+  });
+
+  return { logical, physical, storePath, target, now };
+}
+
+it.each(["coalesced", "explicit"] as const)(
+  "ignores a missing SQLite publication replaced before the reader joined (%s)",
+  async (phase) => {
+    await withRefreshFixture(
+      async ({ agentId, refresh, read, request, event }) => {
+        const { logical, physical, storePath } = await writeUsageSession(agentId);
+        const rebuild = await useRealRefresh();
+        const missing = event();
+        const replacement = event();
+        refresh
+          .mockImplementationOnce(async (params) => {
+            await missing.promise;
+            params.onMissingTranscripts?.([logical]);
+            return "refreshed";
+          })
+          .mockImplementationOnce(async (params) => {
+            await replacement.promise;
+            return rebuild(params);
+          })
+          .mockResolvedValue("refreshed");
+        vi.useFakeTimers();
+        request({ storePath, sessionFiles: [logical], coalesce: true });
+        await tick(30_000, 1);
+        request({ storePath, sessionFiles: [physical], coalesce: phase === "coalesced" });
+        const reading = read(physical);
+        const settled = vi.fn();
+        void reading.then(settled, settled);
+        missing.resolve();
+        await tick(1, 2);
+        expect(refresh.mock.calls.map(([p]) => p.sessionFiles)).toEqual([[logical], [physical]]);
+        expect(settled).not.toHaveBeenCalled();
+        replacement.resolve();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await reading).toMatchObject({
+          summaries: [{ totalTokens: 10 }],
+          cacheStatus: { status: "fresh" },
+        });
+      },
+      { fileCount: 0, fakeTimers: false },
+    );
+  },
+);
+
 it("matches SQLite publications for SQL and packed overviews across scopes", async () => {
   await withRefreshFixture(
     async ({ agentId, refresh, newScope, request }) => {
-      const { logical, physical, storePath } = usageMarkers(agentId);
-      const now = Date.now() - 1_000;
+      const { logical, physical, storePath, target, now } = await writeUsageSession(agentId);
       const startMs = Math.floor(now / 86_400_000) * 86_400_000;
-      const target = {
-        agentId,
-        storePath,
-        sessionId: "shared-id",
-        sessionKey: `agent:${agentId}:dashboard:shared-id`,
-      };
-      await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: now });
-      await persistSessionTranscriptTurn(target, {
-        config,
-        updateMode: "none",
-        messages: [
-          {
-            now,
-            message: {
-              role: "assistant",
-              timestamp: now,
-              provider: "fixture",
-              model: "test",
-              content: [{ type: "text", text: "Sample" }],
-              usage: { input: 10, output: 0, totalTokens: 10 },
-            },
-          },
-        ],
-      });
       const rebuild = await useRealRefresh();
       expect(await rebuild({ config, agentId, storePath, waitForRefresh: true })).toBe("refreshed");
       // Simulate a missed usage write. SQL checks the sequence while the packed
@@ -1112,9 +1161,10 @@ test("matches SQLite publication loss to the marker requested by the reader", as
   const { storePath, logical, physical } = usageMarkers(agentId);
   const missing = event();
   refresh
-    .mockImplementationOnce(async () => {
+    .mockImplementationOnce(async (params) => {
       await missing.promise;
-      throw new MissingUsageTranscriptsError([logical]);
+      params.onMissingTranscripts?.([logical]);
+      return "refreshed";
     })
     .mockResolvedValue("refreshed");
   request({ storePath, sessionFiles: [logical], coalesce: true });

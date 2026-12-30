@@ -131,7 +131,7 @@ type UsageCostRefreshState = {
   fullRefreshRequested: boolean;
   publishRequested?: boolean;
   completion?: ReturnType<typeof runQueuedUsageCostRefresh>;
-  lossReaders: Set<(files: string[]) => void>;
+  lossReaders: Set<(files: string[], state: UsageCostRefreshState) => void>;
   pendingSessionFiles: Map<string, UsageCostRefreshWindow | null>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
   pendingForkRecount?: string[];
@@ -256,11 +256,20 @@ async function flushPendingUsageCostRefresh(
   const watching: UsageCostRefreshState[] = [];
   const aliases = usagePublicationFiles(prepared.stores);
   const selectors = sessionFiles && new Set(sessionFiles);
-  const recordLoss = (files: string[]) => {
-    const lost = files.flatMap(aliases);
+  const pending = new Set<UsageCostPublication>();
+  const recordLoss = (files: string[], state: UsageCostRefreshState) => {
+    // A replacement under another selector can already be queued when we join.
+    // Only ignore loss if this reader is also waiting for that publication.
+    const lost = files.flatMap((file) => {
+      const equivalents = aliases(file);
+      const replaced = equivalents.some((candidate) => {
+        const next = state.readingSessionFiles.get(candidate);
+        return next && pending.has(next) && state.pendingSessionFiles.has(candidate);
+      });
+      return replaced ? [] : equivalents;
+    });
     record(selectors ? lost.filter((file) => selectors.has(file)) : lost);
   };
-  const pending = new Set<UsageCostPublication>();
   for (const refreshes of usageCostRefreshes.values()) {
     const state = refreshes.get(key);
     if (!state) {
@@ -1157,7 +1166,7 @@ async function runQueuedUsageCostRefresh(
           }
           if (missing.length > 0) {
             for (const record of state.lossReaders) {
-              record(missing);
+              record(missing, state);
             }
           }
           if (result === "busy") {
