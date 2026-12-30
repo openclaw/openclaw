@@ -32,6 +32,7 @@ import {
 import {
   getActiveTranscriptKysely,
   withBorrowedProjectionSnapshot,
+  selectActiveTranscriptEventRows,
   selectActiveTranscriptIdentityRows,
   selectActiveTranscriptMetadataRows,
   type CurrentTranscriptProjection,
@@ -681,7 +682,38 @@ export function createSessionTranscriptActiveContextReader(
       !projection.hasUnindexedPrefix &&
       fitted.rows.some(isReplaced) &&
       !hasForkRowsStoredBeforeParents(projection, { orActiveLabel: true });
-    const contextRows = omitsReplaced ? fitted.rows.filter((row) => !isReplaced(row)) : fitted.rows;
+    const replies =
+      omitsReplaced && window?.boundaryType === "compaction"
+        ? iterateSqliteQuerySync(
+            projection.database.db,
+            selectActiveTranscriptEventRows(projection.database)
+              .select([
+                "active.event_seq",
+                transcriptEventModelNavigationSql(projection.database.db, "event").as(
+                  "navigation_json",
+                ),
+              ])
+              .where("active.session_id", "=", projection.resolved.sessionId)
+              .where("active.active_position", ">=", selectedRows.at(-1)!.active_position)
+              .where(
+                transcriptPredicateSql(projection.database.db, "message_role", "event"),
+                "=",
+                "assistant",
+              )
+              .orderBy("active.active_position", "desc"),
+          )
+        : [];
+    let latestReplySeq: number | undefined;
+    for (const row of replies) {
+      const message = asOptionalRecord(asOptionalRecord(JSON.parse(row.navigation_json))?.message);
+      if (selectedBySeq.has(row.event_seq) && !isTranscriptArtifactProvider(message?.provider)) {
+        latestReplySeq = row.event_seq;
+        break;
+      }
+    }
+    const contextRows = omitsReplaced
+      ? fitted.rows.filter((row) => row.seq === latestReplySeq || !isReplaced(row))
+      : fitted.rows;
     const contextSequences = contextRows.map((row) => row.seq);
     const serializedBytes = contextRows.reduce(
       (total, row) => total + row.serialized_bytes,

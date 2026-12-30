@@ -100,9 +100,10 @@ const contextLimits = { maxBytes: 8192, maxEvents: 20 };
 const privateAnswer = (upstreamUserText: string, text = "answer") =>
   Object.assign(assistantText(text), { __openclaw: { upstreamUserText } });
 function openCohort(target: Parameters<typeof SessionManager.openAsync>[0], maxEvents = 20) {
+  const limits = { ...contextLimits, maxEvents, omitReplacedMessages: true as const };
   return SessionManager[sessionManagerOpenTranscriptCohort](
     target,
-    { ...contextLimits, maxEvents },
+    limits,
     { sessionKey: target.sessionKey, entryIds: [] },
     () => {},
   );
@@ -421,6 +422,7 @@ it("reads history once and keeps its messages while each turn saves a new system
 it.each([
   ["old messages past the limit", 0],
   ["a kept reply before the summary", 0],
+  ["the last model reply before the kept messages", 0],
   ["a hidden first kept entry", 0],
   ["kept messages past the limit", 1],
   ["a waiting background result", 0],
@@ -463,7 +465,10 @@ it.each([
       await source.appendMessageAsync(assistantText("kept after the hidden entry"));
     } else if (kind === "kept messages past the limit") {
       keptId = oldIds[5];
-    } else if (kind === "the last model reply before the loaded messages") {
+    } else if (
+      kind === "the last model reply before the loaded messages" ||
+      kind === "the last model reply before the kept messages"
+    ) {
       keptId = await source.appendMessageAsync(userMessage("latest question", 39));
     } else if (kind === "a kept reply before the summary") {
       await source.appendMessageAsync(userMessage("kept question", 40));
