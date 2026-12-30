@@ -39,6 +39,10 @@ import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.tes
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import {
+  readRunFailureNotice,
+  UNCONFIRMED_DISK_FULL_PRESENTATION,
+} from "../../shared/run-failure-notice.js";
+import {
   AgentDatabaseAdmissionError,
   createAgentDatabaseInspectionRefusal,
 } from "../../state/agent-database-admission.js";
@@ -240,6 +244,8 @@ describe("createChatSendDispatchErrorLifecycle", () => {
     { missingProfile: false, policyFailure: true, sessionChanged: false },
     { missingProfile: false, policyFailure: false, sessionChanged: true },
     { injectionAuthorityFailure: true },
+    { fullDisk: true },
+    { unstarted: true, fullDisk: true, flattenedStartup: true },
   ])(
     "records the rejected input and bounded error in case %#",
     async ({
@@ -254,6 +260,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       rolloverTimeout,
       providerTimeout,
       flattenedStartup,
+      fullDisk,
     }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
         setRuntimeConfigSnapshot({});
@@ -366,6 +373,36 @@ describe("createChatSendDispatchErrorLifecycle", () => {
                     : new Error(
                         providerTimeout ? "provider request timed out" : "Cloud worker unavailable",
                       );
+        if (fullDisk) {
+          const diskFailure = wrapSqliteWorkerError(
+            "PRIVATE_FULL_WRITE",
+            "outcome-unknown",
+            Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }),
+          );
+          if (flattenedStartup) {
+            expect(() => lifecycle.captureUnstartedFailure(diskFailure)).toThrow(diskFailure);
+            await lifecycle.recordUnstartedFailure({
+              error: "Wrapped startup failure",
+              notice: "Wrapped startup failure",
+            });
+          } else {
+            await lifecycle.handleError(diskFailure);
+          }
+          await lifecycle.finalize();
+          const saved = (await loadTranscriptEvents(target)).find(
+            (entry) => isRecord(entry) && entry.type === "custom_message",
+          );
+          const [restored] = projectChatDisplayMessages([
+            { role: "custom", ...(isRecord(saved) ? saved : {}) },
+          ]);
+          const steps = /disk is full\. Free up space.*check.*history.*before trying again/;
+          expect(restored?.content).toMatch(steps);
+          expect(readRunFailureNotice(restored, { audience: "desktop" })).toMatchObject({
+            summary: expect.stringMatching(steps),
+            presentation: UNCONFIRMED_DISK_FULL_PRESENTATION,
+          });
+          return;
+        }
         const resetSummary =
           "This conversation couldn't reset because earlier work didn't finish in time. Check for completed work before trying again.";
         if (rolloverTimeout && flattenedStartup) {

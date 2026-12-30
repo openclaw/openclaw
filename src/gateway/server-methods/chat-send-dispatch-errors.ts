@@ -37,7 +37,10 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { resolveStateContentionPresentation } from "../../sessions/session-run-error-presentation.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
-import { SESSION_REFRESH_GUIDANCE } from "../../shared/run-failure-notice.js";
+import {
+  SESSION_REFRESH_GUIDANCE,
+  UNCONFIRMED_DISK_FULL_MESSAGE,
+} from "../../shared/run-failure-notice.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import {
   captureChatAbortRegistrationGuard,
@@ -180,6 +183,9 @@ function resolveChatSendErrorNotices(error: unknown) {
       notice: `${desktopNotice} Check for completed work before trying again.`,
       summaryAsTitle: true as const,
     };
+  }
+  if (resolveChatSendStorageErrorMessage(error) === UNCONFIRMED_DISK_FULL_MESSAGE) {
+    return { notice: `⚠️ ${UNCONFIRMED_DISK_FULL_MESSAGE}` };
   }
   return {
     notice: error instanceof ProjectCloneError ? error.message : undefined,
@@ -732,7 +738,10 @@ export function createChatSendDispatchErrorLifecycle(params: {
       ...failure,
       errorKind: resolveStateContentionPresentation(failure.error)?.errorKind,
       ...unstarted,
-      notice: unstarted?.summaryAsTitle ? unstarted.notice : (failure.notice ?? unstarted?.notice),
+      notice:
+        unstarted?.desktopNotice && !unstarted.summaryAsTitle
+          ? (failure.notice ?? unstarted.notice)
+          : (unstarted?.notice ?? failure.notice),
       sessionId: getRpcSourceIdentity(activeRunAbort.entry).sessionId,
       lifecycleRevision:
         session.entry?.lifecycleRevision ?? admission.initialSessionEntry?.lifecycleRevision,
