@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { persistSubagentSessionTiming } from "../agents/subagents/registry/subagent-registry-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { buildSubagentRunReadIndexFromRuns } from "../agents/subagents/registry/subagent-registry-queries.js";
 import {
@@ -13,11 +14,13 @@ import {
   resetSubagentRegistryForTests,
   seedSubagentRunForReadTest,
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { resolveSubagentSessionCompletion } from "../agents/subagents/registry/subagent-session-reconciliation.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore, type SessionEntry } from "../config/sessions.js";
 import {
   deleteSessionEntryLifecycle,
+  loadSessionEntry,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { resetAgentEventsForTest } from "../infra/agent-events.js";
@@ -319,6 +322,60 @@ describe("session list subagent metadata", () => {
   );
 
   registerSubagentSessionStatusTests(listSubagentSessions);
+
+  test("keeps collector display separate from stored and recovered worker outcomes", () =>
+    withRegistry(async () => {
+      const now = Date.now();
+      const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+      for (const status of ["failed", "done"] as const) {
+        const childSessionKey = `agent:main:subagent:collector-${status}`;
+        const target = { storePath, sessionKey: childSessionKey };
+        const run = runFixture(`collector-${status}`, childSessionKey, now - 3_000, now - 2_000, {
+          endedAt: now - 1_000,
+          outcome: { status: "ok" },
+          collect: true,
+          collectorCompletion: { status },
+        });
+        const runs = canonicalSubagentRunFixtures(new Map([[run.runId, run]]));
+        saveSubagentRegistryToSqlite(runs);
+        for (const retained of [false, true]) {
+          await replaceSessionEntry(
+            target,
+            childEntry(`session-${status}`, now, {
+              status: retained ? "done" : undefined,
+              lifecycleRunId: retained ? undefined : run.runId,
+              lastRunId: retained ? run.runId : undefined,
+              startedAt: now - 2_000,
+              endedAt: retained ? now - 1_000 : undefined,
+            }),
+          );
+          if (!retained) {
+            await persistSubagentSessionTiming(expectDefined(runs.get(run.runId), "collector"));
+          }
+          expect.soft(loadSessionEntry(target)?.status).toBe("done");
+          expect
+            .soft(
+              await resolveSubagentSessionCompletion({
+                childSessionKey,
+                cfg,
+                fallbackEndedAt: now,
+              }),
+            )
+            .toMatchObject({ outcome: { status: "ok" } });
+          expect.soft((await rowReader.row(childSessionKey, { now }))?.status).toBe(status);
+        }
+        await replaceSessionEntry(
+          target,
+          childEntry(`session-${status}`, now + 2, {
+            lastRunId: "later-follow-up",
+            status: "done",
+            startedAt: now + 1,
+            endedAt: now + 2,
+          }),
+        );
+        expect((await rowReader.row(childSessionKey, { now: now + 2 }))?.status).toBe("done");
+      }
+    }, true));
 
   test("uses the newest child-session row for stale/current replacement pairs", async () => {
     const now = Date.now();
