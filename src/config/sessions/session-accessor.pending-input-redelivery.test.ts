@@ -940,3 +940,54 @@ it.each(["direct", "quote", "video"])(
     await settleUserTurnPendingInput(delivered.recorder);
   },
 );
+
+it.each(["digest", "exact"] as const)(
+  "resumes a reclaimed legacy quote without granting access: %s",
+  async (format) => {
+    const original = await download();
+    const wrap = (fact: MediaFact) => ({
+      ...fact,
+      kind: "video" as const,
+      contentType: "video/mp4",
+      fileName: "sample.mp4",
+    });
+    await failBeforeSourceTracking([wrap(original.fact)]);
+    let fresh = original;
+    if (format === "exact") {
+      const row = storedRow();
+      const message = parseSessionPendingInputMessage(String(row?.message_json));
+      const media = message["__openclaw"]?.media;
+      assert(Array.isArray(media));
+      openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
+        .db.prepare("UPDATE session_pending_inputs SET request_hash = ? WHERE input_id = ?")
+        .run(sourceTurnMediaRequestHash(message, media), String(row?.input_id));
+      await expect(
+        attempt("other", [{ ...wrap((await download()).fact), source: "quote" }]).stage(),
+      ).rejects.toThrow("idempotency key conflicts");
+    } else {
+      await original.remove();
+      fresh = await download();
+    }
+    const { recorder } = await answer([{ ...wrap(fresh.fact), source: "quote" }]);
+    const accepted = recorder.getPendingInputMessage!()!;
+    expect(accepted["__openclaw"]?.media).toMatchObject([
+      { path: fresh.fact.path, source: "quote" },
+    ]);
+    recorder.relinquishPendingInput!();
+    await recorder.waitForPendingInputSettlement!();
+    const queued = storedRow();
+    expect(queued?.state).toBe("queued");
+    expect(await recorder.stageApproved!({ runId: "resume", assertCurrent() {} })).toBe(true);
+    expect(storedRow()).toEqual(queued);
+    try {
+      const result = await recorder.persistApproved();
+      expect(result).toMatchObject({
+        appended: true,
+        message: { __openclaw: { media: [{ path: fresh.fact.path, source: "quote" }] } },
+      });
+      expect(JSON.stringify(result?.message)).not.toContain("directUpload");
+    } finally {
+      await settleUserTurnPendingInput(recorder);
+    }
+  },
+);

@@ -536,19 +536,21 @@ async function stagePreparedPendingInput(
         : undefined;
     let redeliveredMedia: SessionPendingInputOwner["redeliveredMedia"];
     let reclaimedVoiceTranscript: string | undefined;
+    const sameRunMedia =
+      options.reclaimCancelledSourceTurn &&
+      !options.requestFingerprint &&
+      !previous &&
+      existing?.run_id === options.runId &&
+      isDeepStrictEqual(
+        parseSessionPendingInputMessage(existing.message_json, reattachMedia)["__openclaw"]?.media,
+        message["__openclaw"]?.media,
+      );
     if (
       options.reclaimCancelledSourceTurn &&
       options.sourceMedia &&
       !options.requestFingerprint &&
       !previous &&
-      (fresh ||
-        cancelledSourceTurn ||
-        (existing?.run_id === options.runId &&
-          isDeepStrictEqual(
-            parseSessionPendingInputMessage(existing.message_json, reattachMedia)["__openclaw"]
-              ?.media,
-            message["__openclaw"]?.media,
-          )))
+      (fresh || cancelledSourceTurn || sameRunMedia)
     ) {
       let sourceHash = sourceTurnMediaRequestHash(message, options.sourceMedia.identities);
       // Earlier receipts may use exact host paths, omit quote provenance, or both.
@@ -600,8 +602,9 @@ async function stagePreparedPendingInput(
       cancelledSourceTurn ??
       (options.reclaimCancelledSourceTurn &&
       !previous &&
-      existing?.consumed_event_id != null &&
-      existing.run_id === options.runId
+      existing &&
+      ((existing.consumed_event_id != null && existing.run_id === options.runId) ||
+        (reattachMedia && sameRunMedia))
         ? existing
         : undefined);
     const prior = replayReceipt
@@ -642,6 +645,8 @@ async function stagePreparedPendingInput(
         }
         requestHash = replayReceipt.request_hash;
         if (!cancelledSourceTurn) {
+          // The stored legacy row predates the verified location and quote restriction.
+          redeliveredMedia = reattachMedia;
           break;
         }
         redeliveredMedia = media.map(
