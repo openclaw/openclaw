@@ -32,11 +32,11 @@ const replyWith = (text: string) =>
 
 describeTelegramDispatch("DM topic label recovery", () => {
   let settleTopicLabels: () => Promise<void>;
-  let releaseGate: (() => void) | undefined;
+  let releaseBlockedLabel: (() => void) | undefined;
   const holdLabelWork = <T>(value: T) => {
     const { promise, resolve } = Promise.withResolvers<T>();
-    releaseGate = () => resolve(value);
-    return { promise, release: releaseGate };
+    releaseBlockedLabel = () => resolve(value);
+    return { promise, release: releaseBlockedLabel };
   };
   beforeEach(() => {
     const work = vi.spyOn(concurrency, "runInDetachedAsyncContext");
@@ -46,12 +46,10 @@ describeTelegramDispatch("DM topic label recovery", () => {
   });
   afterEach(async () => {
     try {
-      // A timeout can leave dispatch suspended before the test body's finally runs.
-      // Unblock the label before joining its work so teardown can still restore the spies.
-      releaseGate?.();
+      releaseBlockedLabel?.();
       await settleTopicLabels();
     } finally {
-      releaseGate = undefined;
+      releaseBlockedLabel = undefined;
       vi.restoreAllMocks();
     }
   });
