@@ -697,6 +697,7 @@ it.each([
   "elicitation",
   "steer",
   "abort",
+  "timeout",
   "empty final",
 ])("OpenCode free limit after %s", async (activity) => {
   const abort = new AbortController();
@@ -731,6 +732,8 @@ it.each([
       }
       if (activity === "abort") {
         abort.abort();
+      } else if (activity === "timeout") {
+        await vi.advanceTimersByTimeAsync(5_000);
       } else if (activity === "permission") {
         await turn.onPermissionRequest(
           { raw: { toolCall: { title: "openclaw_message" } } },
@@ -773,6 +776,9 @@ it.each([
       throw failure;
     },
   );
+  if (activity === "timeout") {
+    vi.useFakeTimers();
+  }
   const result = await runAttempt(
     withTools(makeInput({ abortSignal: abort.signal })),
     runtime,
@@ -784,6 +790,8 @@ it.each([
   }
   if (activity === "abort") {
     expect(result.terminal.kind).toBe("aborted");
+  } else if (activity === "timeout") {
+    expect(result.terminal.kind).toBe("timeout");
   } else if (activity === "empty final") {
     expect(result.terminal.kind).toBe("ok");
   } else {
@@ -3762,6 +3770,70 @@ describe("runAcpHarnessAttempt context budget", () => {
   };
   const sentTexts = () =>
     streamMock.consume.mock.calls.map((call) => (call[0] as { turn: { text: string } }).turn.text);
+
+  it.each([
+    ["completed", true],
+    ["failed", true],
+    ["cancelled", true],
+    ["retry", true],
+    ["under", false],
+    ["omitted", false],
+    ["disabled", false],
+    ["unsupported", false],
+    ["prior", false],
+    ["no history", false],
+    ["withdrawn", false],
+  ] as const)("budget replay: %s", async (kind, compact) => {
+    const runtime = continuing(
+      kind === "under" ? 70_000 : 90_000,
+      kind === "prior"
+        ? "previous-user:acp-compact:x"
+        : kind === "retry"
+          ? "previous-user:acp:done:acp-retry"
+          : undefined,
+      kind === "unsupported" ? [] : undefined,
+    );
+    if (kind === "no history" || kind === "withdrawn") {
+      const status = await runtime.getStatus();
+      runtime.getStatus.mockResolvedValueOnce(status).mockResolvedValueOnce({
+        ...status,
+        ...(kind === "no history" ? { lastRequestId: "" } : { availableCommands: [] }),
+      });
+    }
+    const failure = new AcpRuntimeError("ACP_TURN_FAILED", openCodeFreeLimit);
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onBeforePrompt?.();
+        await params.onPromptStarted?.({ authoritative: true });
+        if (params.turn.text === "/compact") {
+          if (kind === "failed") {
+            throw new Error("compact failed");
+          }
+          return {
+            sawOutput: false,
+            terminalStatus: kind === "cancelled" ? "cancelled" : "completed",
+          };
+        }
+        throw failure;
+      },
+    );
+    const result = await runAttempt(
+      makeInput({
+        contextTokenBudget: kind === "omitted" ? undefined : 100_000,
+        config:
+          kind === "disabled" ? { agents: { defaults: { compaction: { enabled: false } } } } : {},
+      }),
+      runtime,
+      ["fixture"],
+      "opencode",
+    );
+    expect(sentTexts()).toEqual([
+      ...(compact ? ["/compact"] : []),
+      expect.stringContaining("hello"),
+    ]);
+    expect(result.terminal).toMatchObject({ kind: "failed", error: failure });
+    expect(result.replayMetadata?.replaySafe).toBe(!compact);
+  });
 
   it.each([
     ["at 85% of a large budget", 1_000_000, 860_000, "hello"],

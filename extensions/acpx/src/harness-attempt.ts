@@ -792,6 +792,7 @@ export async function runAcpHarnessAttempt(params: {
   }
   let toolFacts: Awaited<ReturnType<ToolLoopback["close"]>> | undefined;
   let compacting = false;
+  let budgetCompactRequested = false;
   let steerTurn: { handle: AcpRuntimeTurnInput["handle"]; requestId: string } | undefined;
   let steerGate: "pending" | "ready" | "closed" = "pending";
   let resolveSteerGate = () => {};
@@ -1669,6 +1670,9 @@ export async function runAcpHarnessAttempt(params: {
         handle: prepared.handle,
         sessionId: input.sessionId,
         label: params.label,
+        onBeforeCompact: () => {
+          budgetCompactRequested = true;
+        },
         signal: AbortSignal.any([
           signal,
           AbortSignal.timeout(
@@ -2422,6 +2426,7 @@ export async function runAcpHarnessAttempt(params: {
   const openCodeFreeLimit =
     params.agent === "opencode" &&
     terminal.kind === "failed" &&
+    !budgetCompactRequested &&
     !hadPotentialSideEffects &&
     terminal.error instanceof AcpRuntimeError &&
     terminal.error.code === "ACP_TURN_FAILED" &&
