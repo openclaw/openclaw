@@ -791,7 +791,8 @@ test("links channel deliveries to their exported turn or marks a missing parent"
     ["telegram", "early"],
     ["discord", "late"],
     ["slack", "resolver"],
-    ["imessage", "untracked"],
+    ["imessage", "sessionless"],
+    ["matrix", "untracked"],
   ] as const;
   for (const [channel, phase] of cases) {
     await sendOtelChannelReply(channel, phase);
@@ -823,6 +824,30 @@ test("links channel deliveries to their exported turn or marks a missing parent"
       }
     }
   }
+});
+
+test("keeps a propagated remote parent on delivery failure", async () => {
+  const { service, ctx } = await startOtelService({ traces: true });
+  const remote = parseDiagnosticTraceparent(`00-${TRACE_ID}-${SPAN_ID}-01`);
+  await runWithDiagnosticTraceContext(remote, async () => {
+    emit({
+      type: "message.delivery.error",
+      channel: "telegram",
+      deliveryKind: "text",
+      errorCategory: "timeout",
+      durationMs: 1,
+    });
+    await waitForDiagnosticEventsDrained();
+  });
+  await service.stop?.(ctx);
+  const spans = sdk.exporter.getFinishedSpans();
+  expect(spans).toHaveLength(1);
+  expect(spans[0]?.parentSpanContext).toMatchObject({
+    traceId: TRACE_ID,
+    spanId: SPAN_ID,
+    isRemote: true,
+  });
+  expect(spans[0]?.attributes["openclaw.parent_missing"]).toBeUndefined();
 });
 
 test("exports cache-write TTL facts without duplicate generic usage", async () => {

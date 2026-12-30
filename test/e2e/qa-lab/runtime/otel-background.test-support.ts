@@ -119,13 +119,14 @@ export function sendOtelCronAnnouncement() {
 }
 
 export async function sendOtelChannelReply(
-  channel: "telegram" | "discord" | "slack" | "imessage",
-  phase: "early" | "late" | "resolver" | "untracked",
+  channel: string,
+  phase: "early" | "late" | "resolver" | "sessionless" | "untracked",
 ) {
-  const sessionKey = `agent:main:${channel}:direct:test`;
+  const routeSessionKey = `agent:main:${channel}:direct:test`;
+  const sessionKey = phase === "sessionless" ? undefined : routeSessionKey;
   await runPreparedChannelTurn({
     channel,
-    routeSessionKey: sessionKey,
+    routeSessionKey,
     storePath: ":memory:",
     ctxPayload: finalizeInboundContext({ SessionKey: sessionKey, Provider: channel }),
     recordInboundSession: async () => {},
@@ -135,7 +136,7 @@ export async function sendOtelChannelReply(
         channel,
         sessionKey,
         source: "dispatch",
-        trackSessionState: true,
+        trackSessionState: Boolean(sessionKey),
       });
       lifecycle.markProcessing();
       if (phase === "resolver") {

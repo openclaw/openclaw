@@ -1,5 +1,8 @@
 import { SpanStatusCode } from "@opentelemetry/api";
-import { normalizeDiagnosticValue } from "openclaw/plugin-sdk/diagnostic-runtime";
+import {
+  isLocalDiagnosticSpan,
+  normalizeDiagnosticValue,
+} from "openclaw/plugin-sdk/diagnostic-runtime";
 import type {
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
@@ -305,7 +308,13 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
         span.setStatus({ code: SpanStatusCode.ERROR, message: redactSensitiveText(evt.error) });
       }
       const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
-      runtime.completeTrackedLifecycleSpan(trackedSpan ? traceContext : undefined, span, evt.ts);
+      const localTurn =
+        metadata.internal && !traceContext?.httpRequest && isLocalDiagnosticSpan(traceContext);
+      runtime.completeTrackedLifecycleSpan(
+        trackedSpan || localTurn ? traceContext : undefined,
+        span,
+        evt.ts,
+      );
     },
     "message.delivery.started"(evt) {
       runtime.messageDeliveryStartedCounter.add(1, messageDeliveryAttrs(evt));

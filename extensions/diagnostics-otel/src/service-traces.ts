@@ -12,6 +12,7 @@ import {
 } from "@opentelemetry/api";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import {
+  isLocalDiagnosticSpan,
   normalizeDiagnosticTraceContext,
   normalizeDiagnosticValue,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
@@ -253,7 +254,11 @@ export function createDiagnosticsTraceRuntime(
     if (parent === null) {
       return internalOrTrustedExplicitParentContext(evt, metadata) ?? null;
     }
-    return parent ?? (internalOrTrustedTraceContext(evt, metadata)?.spanId ? null : undefined);
+    if (parent) {
+      return parent;
+    }
+    const scope = internalOrTrustedTraceContext(evt, metadata);
+    return isLocalDiagnosticSpan(scope) ? null : contextForTraceContext(scope);
   };
   const trackInternalOrTrustedSpan = (
     evt: DiagnosticEventPayload,
