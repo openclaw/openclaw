@@ -59,6 +59,13 @@ describe("resolveVoiceResponseModel", () => {
       expected: { provider: "openai", model: "gpt-5.4-mini" },
     },
     {
+      name: "keeps an account-qualified override when its model id is also an alias",
+      cfg: { agents: { defaults: { models: { "openai/gpt-5.4": { alias: "gpt-5.4-mini" } } } } },
+      agentId: "main",
+      responseModel: "gpt-5.4-mini@openai:work",
+      expected: { provider: "together", model: "gpt-5.4-mini@openai:work" },
+    },
+    {
       name: "inherits the call agent's configured model when responseModel is unset",
       cfg: { agents: { entries: { support: { model: configuredModel } } } },
       agentId: "support",

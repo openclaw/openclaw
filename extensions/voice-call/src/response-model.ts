@@ -37,7 +37,8 @@ export function resolveVoiceResponseModel(params: {
     raw: modelRef,
     aliasIndex: buildModelAliasIndex(selection),
   });
-  return aliased?.alias
+  const isExactAlias = aliased?.alias?.toLowerCase() === modelRef.trim().toLowerCase();
+  return aliased && isExactAlias
     ? { provider: aliased.ref.provider, model: aliased.ref.model }
     : { provider: defaultProvider, model: modelRef };
 }
