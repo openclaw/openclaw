@@ -158,6 +158,29 @@ fn publishes_a_durable_verified_copy_and_reuses_it() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn fresh_runtime_and_launcher_directories_are_private_without_changing_existing_folders() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    fs::set_permissions(&fixture.root, fs::Permissions::from_mode(0o775)).unwrap();
+    let runtime = fixture.seed().unwrap();
+    let entry = fixture.prefix.join("openclaw.mjs");
+    fs::write(&entry, "synthetic entry").unwrap();
+    crate::runtime_action::install_launcher(
+        &fixture.prefix,
+        &runtime,
+        &entry,
+        crate::runtime_action::Purpose::Gateway,
+    )
+    .unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&fixture.root), 0o775);
+    for path in ["", "tools", "tools/desktop-runtime", "bin"] {
+        assert_eq!(mode(&fixture.prefix.join(path)), 0o700, "{path}");
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn darwin_jit_requires_and_verifies_its_bundled_sqlite() {

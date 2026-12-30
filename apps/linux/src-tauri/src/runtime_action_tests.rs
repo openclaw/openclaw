@@ -293,6 +293,46 @@ fn fresh_install_inside_a_shared_container_shows_the_refusal_guidance_instead_of
     assert_eq!(fs::read(wrapper).unwrap(), original);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn fresh_install_shows_the_unsafe_folder_and_safe_repair_instead_of_reinstalling() {
+    let fixture = Fixture::new();
+    fixture.write_state(&fixture.absent());
+    let guidance = "Gateway install blocked: SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions] The service directory (~/.config/systemd/user) or its nearest existing ancestor \"/home/test/.config\" is group/world-writable. Inspect ownership and permissions locally. Do not use recursive chmod or sudo to bypass this check.";
+    fs::write(
+        fixture.0.join("install-refusal"),
+        serde_json::to_vec(&serde_json::json!({"action":"install", "ok":false, "error":guidance}))
+            .unwrap(),
+    )
+    .unwrap();
+    let error = fresh(&fixture.cli(), &fixture.runtime(), &|| true).unwrap_err();
+    assert!(error.contains(guidance), "{error}");
+    assert!(!error.contains("--force"));
+    assert_eq!(fixture.installs(), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fresh_install_rechecks_only_transient_startup_maintenance_without_reinstalling() {
+    for (reason, busy) in [
+        ("OpenClaw state is undergoing offline maintenance by sqlite-maintenance process 42, started now; retry when it finishes.", true),
+        ("database disk image is malformed", false),
+    ] {
+        let fixture = Fixture::new();
+        fixture.write_state(&fixture.absent());
+        let message = format!("Gateway status failed: shared state database inspection was interrupted at /home/test/state.db: {reason}");
+        fs::write(fixture.0.join("startup-refusal"), serde_json::to_vec(&serde_json::json!({"ok":false,"error":{"type":"cli_error","message":message}})).unwrap()).unwrap();
+        let result = fresh(&fixture.cli(), &fixture.runtime(), &|| true);
+        assert!(fixture.0.join("observed-refusal").is_file());
+        assert_eq!(fixture.installs(), 1);
+        if busy {
+            result.unwrap();
+        } else {
+            assert!(result.unwrap_err().contains(reason));
+        }
+    }
+}
+
 #[test]
 fn install_refusals_without_the_container_result_keep_the_manual_runtime_command() {
     let fixture = Fixture::new();
