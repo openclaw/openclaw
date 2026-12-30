@@ -327,6 +327,10 @@ function produceMemorySearchConfig(
     scopeInheritedCredentialsToDestination?: boolean;
     skipIndexMediaChecks?: boolean;
     withholdRemoteCredentials?: boolean;
+    matchedProviderAdapter?: {
+      providerId: string;
+      adapter: NonNullable<ReturnType<typeof getMemoryEmbeddingProvider>>;
+    };
   },
 ) {
   const indexConfig = resolveMemorySearchIndexConfig(cfg, agentId);
@@ -337,7 +341,13 @@ function produceMemorySearchConfig(
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
   const selection = resolveMemorySearchEmbeddingSelection(cfg, agentId);
   const provider = selection.provider;
-  const primaryAdapter = getConfiguredMemoryEmbeddingProvider(provider, cfg);
+  const resolveConfiguredAdapter = (providerId: string) => {
+    const matched = options?.matchedProviderAdapter;
+    return matched && sameConfiguredProviderIdentity(providerId, matched.providerId, cfg)
+      ? matched.adapter
+      : getConfiguredMemoryEmbeddingProvider(providerId, cfg);
+  };
+  const primaryAdapter = resolveConfiguredAdapter(provider);
   const sameProvider = isSameMemorySearchProvider(provider, defaults?.provider);
   const providerDefaults = sameProvider ? defaults : undefined;
   const defaultRemote = defaults?.remote;
@@ -365,7 +375,7 @@ function produceMemorySearchConfig(
     }
     if (candidateInheritedRemote) {
       const defaultProviderId = resolveMemorySearchProviderId(defaults?.provider);
-      const defaultAdapter = getConfiguredMemoryEmbeddingProvider(defaultProviderId, cfg);
+      const defaultAdapter = resolveConfiguredAdapter(defaultProviderId);
       const defaultAdapterId =
         defaultAdapter?.id ??
         (defaultProviderId === DEFAULT_MEMORY_EMBEDDING_PROVIDER
@@ -540,6 +550,7 @@ export function resolveMemorySearchConfigForProvider(
     scopeInheritedCredentialsToDestination: true,
     skipIndexMediaChecks: true,
     withholdRemoteCredentials,
+    matchedProviderAdapter: { providerId: memoryProvider, adapter: requestedAdapter },
   });
   if (!inheritedModel) {
     return null;

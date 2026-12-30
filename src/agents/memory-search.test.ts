@@ -935,6 +935,43 @@ describe("memory search config", () => {
     });
   });
 
+  it("keeps shared Memory credentials when the saved core provider differs only by case", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          provider: "OpenAI-Compatible",
+          model: "OpenAI-Compatible/bge-m3",
+          outputDimensionality: 4,
+          remote: {
+            baseUrl: "https://provider.example/v1",
+            apiKey: "shared-memory-key",
+            headers: { "X-Memory": "on" },
+          },
+        },
+      },
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "openai-completions",
+            baseUrl: "https://provider.example/v1",
+            models: [],
+          },
+        },
+      },
+    });
+
+    expect(resolveMemorySearchConfigForProvider(cfg, "main", "openai-compatible")).toMatchObject({
+      provider: "OpenAI-Compatible",
+      model: "bge-m3",
+      outputDimensionality: 4,
+      remote: {
+        baseUrl: "https://provider.example/v1",
+        apiKey: "shared-memory-key",
+        headers: { "X-Memory": "on" },
+      },
+    });
+  });
+
   it("leaves a nested saved-provider prefix for the adapter to remove once", () => {
     const cfg = asConfig({
       memory: {

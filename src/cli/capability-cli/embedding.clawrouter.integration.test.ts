@@ -732,7 +732,12 @@ it("withholds router-bound agent credentials when provider-only embeddings targe
 });
 
 it("uses the explicit core provider id with a case-variant saved memory provider", async () => {
-  const requests: Array<{ url?: string; authorization?: string; body: unknown }> = [];
+  const requests: Array<{
+    url?: string;
+    authorization?: string;
+    memoryOwner?: string | string[];
+    body: unknown;
+  }> = [];
   const fixture = await reserveTestPortListener({
     offsets: [0],
     createListener: () =>
@@ -742,6 +747,7 @@ it("uses the explicit core provider id with a case-variant saved memory provider
             requests.push({
               url: request.url,
               authorization: request.headers.authorization,
+              memoryOwner: request.headers["x-memory-owner"],
               body: JSON.parse(text),
             });
             respondJson(response, { data: [{ index: 0, embedding: [1, 0, 0, 0] }] });
@@ -757,26 +763,24 @@ it("uses the explicit core provider id with a case-variant saved memory provider
       { label: "embedding-core-case-variant-provider" },
       async (state) => {
         await state.writeConfig({
-          agents: {
-            ownership: "explicit",
-            entries: {
-              main: {
-                memory: {
-                  search: {
-                    provider: "OpenAI-Compatible",
-                    model: "OpenAI-Compatible/bge-m3",
-                    outputDimensionality: 4,
-                  },
-                },
+          memory: {
+            search: {
+              provider: "OpenAI-Compatible",
+              model: "OpenAI-Compatible/bge-m3",
+              outputDimensionality: 4,
+              remote: {
+                baseUrl,
+                apiKey: "synthetic-memory-key",
+                headers: { "x-memory-owner": "main" },
               },
             },
           },
+          agents: { ownership: "explicit", entries: { main: {} } },
           models: {
             providers: {
               "OpenAI-Compatible": {
                 api: "openai-completions",
                 baseUrl,
-                apiKey: "synthetic-provider-key",
                 models: [],
               },
             },
@@ -807,7 +811,8 @@ it("uses the explicit core provider id with a case-variant saved memory provider
         expect(requests).toEqual([
           {
             url: "/v1/embeddings",
-            authorization: "Bearer synthetic-provider-key",
+            authorization: "Bearer synthetic-memory-key",
+            memoryOwner: "main",
             body: { model: "bge-m3", input: ["hello"], dimensions: 4 },
           },
         ]);
