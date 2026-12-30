@@ -358,6 +358,7 @@ export async function runMemoryFlushIfNeeded(
       abortSignal: deferredLifecycle.signal,
       runCandidate: async (provider, model, runOptions) => {
         stallGuard?.setModel(provider, model);
+        const { servedSpeed } = params;
         const sessionRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
         const keepPin =
           !sessionRuntimeOverride ||
@@ -367,14 +368,20 @@ export async function runMemoryFlushIfNeeded(
             ...maintenanceRun,
             thinkLevel: runOptions.plan.thinkLevel,
             thinkingExplicit: runOptions.plan.thinkingExplicit,
-            ...resolveRunFastModeForFallbackCandidate({
-              run: maintenanceRun,
-              config: params.cfg,
-              provider,
-              model,
-              sessionEntry: entry,
-              sessionModel: resolveSessionSpeedModelRef(params.cfg, entry, maintenanceRun.agentId),
-            }),
+            ...(servedSpeed?.provider === provider && servedSpeed.model === model
+              ? { fastMode: servedSpeed.fastMode }
+              : resolveRunFastModeForFallbackCandidate({
+                  run: maintenanceRun,
+                  config: params.cfg,
+                  provider,
+                  model,
+                  sessionEntry: entry,
+                  sessionModel: resolveSessionSpeedModelRef(
+                    params.cfg,
+                    entry,
+                    maintenanceRun.agentId,
+                  ),
+                })),
           },
           sessionCtx: {},
           hasRepliedRef: undefined,
