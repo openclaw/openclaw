@@ -993,6 +993,33 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
     ).toEqual(["beyond", "replaced", "kept", "rewritten"]);
   });
 
+  it("does not restore replaced messages after another view rewrote the chat", async () => {
+    const { directory, target } = await persistedTarget("rewritten-elsewhere");
+    const full = await SessionManager.openAsync(target, directory);
+    const ids: string[] = [];
+    for (const text of ["beyond", "replaced", "kept"]) {
+      ids.push((await full.appendMessageAsync(makeUserMessage(text, 1)))!);
+    }
+    await full.appendCompactionAsync("Earlier work.", ids[2]!, 100);
+    const limits = { maxBytes: 65_536, maxEvents: 3, omitReplacedMessages: true as const };
+    const bounded = await SessionManager.openAsync(target, directory, limits);
+    expect(bounded.getEntry(ids[1]!)).toBeUndefined();
+    const loaded = [...bounded.getEntries()];
+    const events = [full.getHeader()!, ...full.getEntries()];
+    replaceTranscriptEventsSync(
+      target,
+      events.map((event) =>
+        event.id === ids[1]
+          ? Object.assign({}, event, { message: makeUserMessage("other", 1) })
+          : event,
+      ),
+    );
+    const refused = "Cannot restore replaced messages after a session transcript rewrite";
+    expect(() => bounded.branch(ids[2]!)).toThrow(refused);
+    await expect(bounded.branchAsync(ids[2]!)).rejects.toThrow(refused);
+    expect(bounded.getEntries()).toEqual(loaded);
+  });
+
   it.each(["branchAsync", "branch", "branch summary", "rewrite kept", "rewrite replaced", "label"])(
     "finds after later messages what it held: %s",
     async (kind) => {

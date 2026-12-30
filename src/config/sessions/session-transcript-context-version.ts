@@ -27,3 +27,14 @@ export function sameSessionTranscriptContextVersion(
     left.updatedAt === right.updatedAt
   );
 }
+
+export function continuesSessionTranscriptContextVersion(
+  before: SessionTranscriptContextVersion | undefined,
+  after: SessionTranscriptContextVersion,
+): boolean {
+  return (
+    before !== undefined &&
+    after.generation === before.generation &&
+    (after.rawSeq ?? -1) >= (before.rawSeq ?? -1)
+  );
+}

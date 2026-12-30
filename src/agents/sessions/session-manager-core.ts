@@ -20,7 +20,10 @@ import { sessionActorTranscriptExtends } from "../../config/sessions/session-act
 import { assertCurrentSessionTranscriptHeader } from "../../config/sessions/session-entry-codec.js";
 import { hasCompleteSessionTranscriptNavigation } from "../../config/sessions/session-entry-navigation.js";
 import type { SessionTranscriptContextSelection } from "../../config/sessions/session-history-read.types.js";
-import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
+import {
+  continuesSessionTranscriptContextVersion,
+  sameSessionTranscriptContextVersion,
+} from "../../config/sessions/session-transcript-context-version.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import {
   cloneTranscriptView,
@@ -474,8 +477,8 @@ export class SessionManagerCore extends SessionManagerNavigation {
   }
 
   protected addReplacedMessages(bounded: SessionTranscriptBoundedActiveContext): void {
-    if (bounded.version.generation !== this.transcriptVersion?.generation) {
-      throw new Error("Session transcript changed before its replaced messages were restored");
+    if (!continuesSessionTranscriptContextVersion(this.transcriptVersion, bounded.version)) {
+      throw new Error("Cannot restore replaced messages after a session transcript rewrite");
     }
     const read = new SessionManagerCore(this.cwd);
     read.setLoadedSessionTarget(this.persistenceTarget, bounded.events, bounded, bounded.version);
