@@ -124,7 +124,7 @@ describe("daemon install verification", () => {
     );
     await installDaemonServiceAndEmit(params);
     expect(params.fail).toHaveBeenCalledWith(
-      ...(failure === "manager" ? [message, undefined] : [message]),
+      ...(failure === "manager" ? [message, undefined, undefined] : [message]),
     );
     expect(params.emit).not.toHaveBeenCalled();
   });

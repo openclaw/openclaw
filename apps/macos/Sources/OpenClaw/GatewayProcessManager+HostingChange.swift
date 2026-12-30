@@ -297,6 +297,7 @@ extension GatewayProcessManager {
         let failure = await stop.value
         await self.waitForPendingLaunchAgentDisable()
         try checkCurrent()
+        if let failure, GatewayHostingError.isRuntimeSelectionChanged(failure) { throw failure }
         let current: ManagedNodeGatewayMigration.ServiceCustody
         do { current = try await Self.hostingServiceCustody() } catch {
             try checkCurrent()

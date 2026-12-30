@@ -1354,10 +1354,9 @@ struct GatewayProcessManagerTests {
         }
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func `hosting stop settlement cannot overwrite newer Pause or Resume`(
-        resumed: Bool, custodyReadFails: Bool) async throws
-    {
+    @Test(arguments: ["missing-service", "pause", "resume"])
+    func `hosting stop preserves refusal identity and newer activation intent`(scenario: String) async throws {
+        let resumed = scenario == "resume"
         let home = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: home) }
         let enteredRead = AsyncTestGate()
@@ -1396,8 +1395,17 @@ struct GatewayProcessManagerTests {
                     return count
                 }
                 GatewayLaunchAgentManager.setTestingDaemonStatusPayload(
-                    read == 2 || (read == 3 && custodyReadFails) ? failure : status)
-                if read == 4 {
+                    read == 2 ? failure : scenario == "missing-service" && read >= 3
+                        ? Self.pinnedStatus(executable: "/operator/bin/node") : status)
+                if read == 2, scenario == "missing-service" {
+                    do {
+                        try FileManager.default
+                            .removeItem(at: GatewayLaunchAgentManager.gatewayServiceAuthority().plist)
+                    } catch {
+                        Issue.record(error)
+                    }
+                }
+                if read == 3, scenario != "missing-service" {
                     enteredRead.open()
                     await releaseRead.wait()
                 }
@@ -1407,25 +1415,33 @@ struct GatewayProcessManagerTests {
                 try await manager.repairPreparedBundledRuntime(
                     runtime: runtime, source: .request, expectedService: original)
             }
-            await enteredRead.wait()
-            let pause = manager.stop()
-            #expect(await pause.value == nil)
-            if resumed { manager.setActive(true) }
+            var pause: Task<GatewayHostingError?, Never>?
+            if scenario != "missing-service" {
+                await enteredRead.wait()
+                pause = manager.stop()
+                if resumed { manager.setActive(true) }
+                releaseRead.open()
+                #expect(await pause?.value == nil)
+            }
             let newerStatus = manager.status
             let newerGeneration = manager.gatewayStartGeneration
-            releaseRead.open()
             do {
                 _ = try await transition.value
                 Issue.record("Expected the superseded hosting transition to stop")
             } catch {
-                #expect(!GatewayHostingError.isRuntimeSelectionChanged(error))
+                #expect(GatewayHostingError.isRuntimeSelectionChanged(error) == (scenario == "missing-service"))
+                if scenario == "missing-service" {
+                    #expect(error.localizedDescription.contains("transient runtime inspection failure"))
+                }
             }
-            #expect(manager.desiredActive == resumed)
-            #expect(manager.status == newerStatus)
-            #expect(manager.gatewayStartGeneration == newerGeneration)
-            #expect(manager.lastFailureReason == nil)
+            if scenario != "missing-service" {
+                #expect(manager.desiredActive == resumed)
+                #expect(manager.status == newerStatus)
+                #expect(manager.gatewayStartGeneration == newerGeneration)
+                #expect(manager.lastFailureReason == nil)
+            }
             let commands = GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot()
-            #expect(commands.filter { $0.first == "uninstall" }.count == 1)
+            #expect(commands.filter { $0.first == "uninstall" }.count == (scenario == "missing-service" ? 0 : 1))
             #expect(!commands.contains { ["start", "install"].contains($0.first ?? "") })
         }
     }
@@ -1790,12 +1806,13 @@ struct GatewayProcessManagerTests {
                             port: 29871,
                             serviceForRestoration: .init(retained: cli, installer: installer),
                             expectedServiceAuthority: authority)
-                        if let failure = result.error { throw GatewayHostingError(message: failure) }
+                        if let failure = result.failure { throw failure }
                     },
                     verifyHealth: { healthChecks += 1 }))
                 Issue.record("Expected the prior-build restoration custody refusal")
             } catch {
                 #expect(error.localizedDescription.contains("Previous Gateway recovery: " + refusal))
+                #expect(GatewayHostingError.isRuntimeSelectionChanged(error))
             }
             #expect(healthChecks == 0)
             let calls = GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot()

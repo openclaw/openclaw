@@ -3,7 +3,10 @@ import { z } from "zod";
 import { buildGatewayInstallEntrypointCandidates } from "../../daemon/gateway-entrypoint.js";
 import { OPENCLAW_WRAPPER_ENV_KEY } from "../../daemon/program-args.js";
 import { resolvePinnedDaemonRuntimePath } from "../../daemon/runtime-paths.js";
-import type { DaemonRuntimePinSnapshot } from "../../daemon/runtime-pin-types.js";
+import {
+  RuntimePinSelectionChangedError,
+  type DaemonRuntimePinSnapshot,
+} from "../../daemon/runtime-pin-types.js";
 import { isUpdateOwnedGatewayServiceCommand } from "../../daemon/service-update-authority.js";
 import { isTruthyEnvValue } from "../../infra/env.js";
 import { isRegularFile } from "../../infra/executable-path.js";
@@ -15,15 +18,6 @@ const expectedRuntimePinSchema = z.strictObject({
   revision: z.string(),
   definition: z.string().nullable(),
 });
-
-export class RuntimePinSelectionChangedError extends Error {
-  constructor(service: "Gateway" | "Node") {
-    super(
-      `${service} service or runtime pin changed before installation. The newer selection was preserved; inspect it before retrying.`,
-    );
-    this.name = "RuntimePinSelectionChangedError";
-  }
-}
 
 export function assertExpectedRuntimePin(
   raw: string,
