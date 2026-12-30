@@ -43,9 +43,13 @@ export type {
 
 export { CHANNEL_INGRESS_RETENTION_DEFAULTS } from "./ingress-monitor-owner.js";
 
-export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetadata = unknown>(
-  params: CreateChannelIngressMonitorOptions<TRaw, TBody, TStoredPayload, TMetadata>,
-) {
+export function createChannelIngressMonitor<
+  TRaw,
+  TBody,
+  TStoredPayload,
+  TMetadata = unknown,
+  TRefusal extends { kind: "refused" } = never,
+>(params: CreateChannelIngressMonitorOptions<TRaw, TBody, TStoredPayload, TMetadata, TRefusal>) {
   const monitorOwner = createIngressMonitorOwner(params);
   const { options, now, getQueue, getCustodyQueue, isPluginQuiesced, reportError } = monitorOwner;
   const waitForDeliveryIdleBeforeRepump = options.waitForDeliveryIdleBeforeRepump ?? false;
@@ -527,9 +531,17 @@ export function createChannelIngressMonitor<TRaw, TBody, TStoredPayload, TMetada
     isGatewayRestartDraining() ||
     getGatewayRestartDrainSignal().aborted ||
     getGatewaySuspendAdmissionPhase() !== "accepting";
-  const admitRawBatch = createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMetadata>({
+  const admitRawBatch = createChannelIngressAdmission<
+    TRaw,
+    TBody,
+    TStoredPayload,
+    TMetadata,
+    TRefusal
+  >({
     payload: options.payload,
     prepareAdmission: options.prepareAdmission,
+    isPreparationActive: options.isPreparationActive,
+    onPreparationRefused: options.onPreparationRefused,
     signal: drainAbortSignal,
     reuseAdmissionFactsForFreshClaims: options.reuseAdmissionFactsForFreshClaims,
     appendRetryDelaysMs: options.appendRetryDelaysMs,

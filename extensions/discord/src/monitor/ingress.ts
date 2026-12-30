@@ -197,10 +197,7 @@ export function createDiscordIngressMonitor(params: {
 
   return {
     accept: async (rawMessage) => {
-      const result = await monitor.admit(rawMessage);
-      if (result.kind === "refused") {
-        throw result.error;
-      }
+      await monitor.admit(rawMessage);
     },
     start: monitor.start,
     stop: monitor.stop,

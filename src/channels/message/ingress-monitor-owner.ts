@@ -17,9 +17,13 @@ export const CHANNEL_INGRESS_RETENTION_DEFAULTS = Object.freeze({
   failedMaxEntries: 20_000,
 } satisfies ChannelIngressMonitorRetention);
 
-export function createIngressMonitorOwner<TRaw, TBody, TStoredPayload, TMetadata>(
-  params: CreateChannelIngressMonitorOptions<TRaw, TBody, TStoredPayload, TMetadata>,
-) {
+export function createIngressMonitorOwner<
+  TRaw,
+  TBody,
+  TStoredPayload,
+  TMetadata,
+  TRefusal extends { kind: "refused" } = never,
+>(params: CreateChannelIngressMonitorOptions<TRaw, TBody, TStoredPayload, TMetadata, TRefusal>) {
   const {
     queue: suppliedQueue,
     now: clock = Date.now,

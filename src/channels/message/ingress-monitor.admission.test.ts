@@ -29,11 +29,16 @@ function createQueue() {
   });
 }
 
-function createMonitor(
+function createMonitor<TRefusal extends { kind: "refused" } = never>(
   queue: ChannelIngressQueue<StoredEvent>,
-  options: Partial<Omit<MonitorOptions, "queue" | "payload">>,
+  options: Partial<
+    Omit<
+      CreateChannelIngressMonitorOptions<RawEvent, string, StoredEvent, unknown, TRefusal>,
+      "queue" | "payload"
+    >
+  >,
 ) {
-  return createChannelIngressMonitor<RawEvent, string, StoredEvent>({
+  return createChannelIngressMonitor<RawEvent, string, StoredEvent, unknown, TRefusal>({
     queue,
     inspect: (raw) => ({ eventId: raw.id, laneKey: raw.lane ?? "lane:a" }),
     payload: {
@@ -64,7 +69,7 @@ function holdClaimInspection() {
 }
 
 describe("channel ingress monitor admission", () => {
-  it("reports policy refusal separately from durable receipt", async () => {
+  it("rejects SDK receive on policy failure without acknowledging a durable receipt", async () => {
     const error = new Error("policy refused");
     const monitor = createStandardRawEventIngressMonitor({
       queue: createQueue(),
@@ -84,12 +89,15 @@ describe("channel ingress monitor admission", () => {
     });
     monitor.start();
     try {
-      await expect(monitor.receive("refused")).resolves.toEqual({ kind: "refused", error });
+      await expect(monitor.receive("refused")).rejects.toBe(error);
       await expect(monitor.receive("accepted")).resolves.toEqual({ kind: "durable" });
     } finally {
       await monitor.stop();
     }
   });
+
+  const refuse = (_raw: RawEvent, _reason: string, error: unknown) =>
+    ({ kind: "refused", error }) as const;
 
   it("admits the rest of a batch when one policy refuses", async () => {
     const queue = createQueue();
@@ -97,6 +105,7 @@ describe("channel ingress monitor admission", () => {
     const onAdmissionFailure = vi.fn();
     const onDurableAdmission = vi.fn();
     const monitor = createMonitor(queue, {
+      onPreparationRefused: refuse,
       prepareAdmission: async (raw) => {
         if (raw.id === "second") {
           throw error;
@@ -127,6 +136,7 @@ describe("channel ingress monitor admission", () => {
     async (change) => {
       const queue = createQueue();
       const monitor = createMonitor(queue, {
+        onPreparationRefused: refuse,
         prepareAdmission: async (raw) =>
           raw.id === "second" ? { raw: { ...raw, ...change }, assertCurrent: () => {} } : undefined,
       });
@@ -153,13 +163,17 @@ describe("channel ingress monitor admission", () => {
 
   it("skips policy for stored ids and preserves the duplicate enqueue result", async () => {
     const queue = createQueue();
-    const findStoredIds = vi.spyOn(queue, "findStoredIds");
+    const findStoredAdmissions = vi.spyOn(queue, "findStoredAdmissions");
     const prepareAdmission = vi.fn(async (raw: RawEvent) => ({
       raw: { ...raw, text: "transformed" },
       assertCurrent: () => {},
     }));
     const onDurableAdmission = vi.fn();
-    const monitor = createMonitor(queue, { prepareAdmission, onDurableAdmission });
+    const monitor = createMonitor(queue, {
+      isPreparationActive: () => true,
+      prepareAdmission,
+      onDurableAdmission,
+    });
     const raw = { id: "first", text: "original" };
     try {
       const first = await monitor.admit(raw);
@@ -169,17 +183,58 @@ describe("channel ingress monitor admission", () => {
       }
       expect(prepareAdmission).toHaveBeenCalledOnce();
       prepareAdmission.mockClear();
-      findStoredIds.mockClear();
+      findStoredAdmissions.mockClear();
+      const enqueue = vi.spyOn(queue, "enqueue");
+      const enqueueAndClaim = vi.spyOn(queue, "enqueueAndClaim");
       await expect(monitor.admit(raw)).resolves.toEqual({
         kind: "durable",
         queueResult: { ...first.queueResult, kind: "pending", duplicate: true },
       });
-      expect(findStoredIds).toHaveBeenCalledExactlyOnceWith([raw.id]);
+      expect(findStoredAdmissions).toHaveBeenCalledExactlyOnceWith([raw.id]);
       expect(prepareAdmission).not.toHaveBeenCalled();
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(enqueueAndClaim).not.toHaveBeenCalled();
       expect(onDurableAdmission).toHaveBeenLastCalledWith(
         raw,
         expect.objectContaining({ isNew: false }),
       );
+    } finally {
+      await monitor.stop();
+    }
+  });
+
+  it("rejects cancellation without consuming the update as a policy refusal", async () => {
+    const queue = createQueue();
+    const controller = new AbortController();
+    const failure = new Error("policy interrupted");
+    const onPreparationRefused = vi.fn(refuse);
+    const monitor = createMonitor(queue, {
+      abortSignal: controller.signal,
+      prepareAdmission: async () => {
+        controller.abort(failure);
+        throw failure;
+      },
+      onPreparationRefused,
+    });
+    try {
+      await expect(monitor.admit({ id: "first" })).rejects.toBe(failure);
+      expect(onPreparationRefused).not.toHaveBeenCalled();
+      expect(await queue.listPending()).toEqual([]);
+    } finally {
+      await monitor.stop();
+    }
+  });
+
+  it("uses the normal append path with no duplicate lookup for inactive preparation", async () => {
+    const queue = createQueue();
+    const lookup = vi.spyOn(queue, "findStoredAdmissions");
+    const prepareAdmission = vi.fn(async () => undefined);
+    const monitor = createMonitor(queue, { isPreparationActive: () => false, prepareAdmission });
+    try {
+      const result = await monitor.admit({ id: "first" });
+      expect(result.queueResult?.kind).toBe("accepted");
+      expect(prepareAdmission).not.toHaveBeenCalled();
+      expect(lookup).not.toHaveBeenCalled();
     } finally {
       await monitor.stop();
     }

@@ -202,11 +202,21 @@ describe("Telegram ingress before_channel_ingress", () => {
         if (event.update_id === 52) {
           throw new Error("PRIVATE_POLICY_SCOPE_SENTINEL");
         }
+        if (event.update_id === 53) {
+          return { event: { message: { text: "PRIVATE_REPLACEMENT_SENTINEL" } } };
+        }
         return undefined;
       });
       installIngressPolicy(policy);
       const dispatch = recordDispatch();
-      const monitor = makeMonitor(queue, dispatch);
+      const log: string[] = [];
+      const monitor = createTelegramIngressMonitor({
+        queue,
+        dispatch,
+        accountId: "default",
+        getConfig: () => cfg,
+        onLog: (line) => log.push(line),
+      });
       monitor.start();
       await monitor.waitForIdle();
       try {
@@ -214,9 +224,24 @@ describe("Telegram ingress before_channel_ingress", () => {
           updatePayload(51).update,
           updatePayload(52).update,
           updatePayload(53).update,
+          updatePayload(54).update,
         ]);
-        expect(results.map((result) => result.kind)).toEqual(["durable", "refused", "durable"]);
-        expect(policy).toHaveBeenCalledTimes(3);
+        expect(results.map((result) => result.kind)).toEqual([
+          "durable",
+          "refused",
+          "refused",
+          "durable",
+        ]);
+        expect(policy).toHaveBeenCalledTimes(4);
+        const notices = log.filter((line) => line.includes("before_channel_ingress"));
+        expect(notices).toEqual([
+          expect.stringContaining("(policy)"),
+          expect.stringContaining("(invalid-replacement)"),
+        ]);
+        for (const line of notices) {
+          expect(line).toContain("Check the receiving account");
+          expect(line).not.toMatch(/PRIVATE|SENTINEL|hello|111|52|53/);
+        }
         await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
         await monitor.waitForIdle();
       } finally {
@@ -335,6 +360,84 @@ describe("Telegram ingress before_channel_ingress", () => {
         account = { named: {} };
         await monitor.admit(updatePayload(35).update);
         expect(policy).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+
+  it("does not give a binding-named account the root opt-in when the accounts map is empty", async () => {
+    await withQueue(async ({ queue }) => {
+      const policy = vi.fn();
+      installIngressPolicy(policy);
+      const monitor = createTelegramIngressMonitor({
+        queue,
+        dispatch: recordDispatch(),
+        accountId: "ops",
+        getConfig: () => ({
+          bindings: [{ match: { channel: "telegram", accountId: "ops" }, agentId: "ops" }],
+          channels: { telegram: { botToken: "1:test", beforeChannelIngress: true } },
+        }),
+      });
+      await withStartedMonitor(monitor, async () => {
+        expect(await monitor.admit(updatePayload(63).update)).toMatchObject({ kind: "durable" });
+        expect(policy).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  it("keeps the root opt-in for the implicit default account when another named account exists", async () => {
+    await withQueue(async ({ queue }) => {
+      const policy = vi.fn();
+      installIngressPolicy(policy);
+      const monitor = createTelegramIngressMonitor({
+        queue,
+        dispatch: recordDispatch(),
+        accountId: "default",
+        getConfig: () => ({
+          channels: { telegram: { beforeChannelIngress: true, accounts: { named: {} } } },
+        }),
+      });
+      await withStartedMonitor(monitor, async () => {
+        await monitor.admit(updatePayload(64).update);
+        expect(policy).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+
+  it("restores omitted and malformed provider identity, including channel_post sender_chat", async () => {
+    await withQueue(async ({ queue }) => {
+      const channel = { id: -10055, type: "channel", title: "Ops" };
+      const channelPost = {
+        message_id: 55,
+        chat: channel,
+        sender_chat: channel,
+        text: "secret-post",
+      };
+      installIngressPolicy((input) => {
+        const event = (input as { event: Record<string, unknown> }).event;
+        if ("channel_post" in event) {
+          return {
+            event: {
+              ...event,
+              channel_post: { message_id: 55, chat: channel, from: 55, text: "[redacted]" },
+            },
+          };
+        }
+        const message = event.message as Record<string, unknown>;
+        return {
+          event: { ...event, message: { ...message, from: 111, chat: null, text: "[redacted]" } },
+        };
+      });
+      const durableAppend = vi.spyOn(queue, "enqueueBatchAuthorized");
+      const monitor = makeMonitor(queue, recordDispatch());
+      await withStartedMonitor(monitor, async () => {
+        await monitor.admitBatch([
+          updatePayload(61).update,
+          { update_id: 62, channel_post: channelPost },
+        ]);
+        expect(durableAppend.mock.calls[0]?.[0].map(({ payload }) => payload.update)).toEqual([
+          { update_id: 61, message: { ...updatePayload(61).update.message, text: "[redacted]" } },
+          { update_id: 62, channel_post: { ...channelPost, text: "[redacted]" } },
+        ]);
       });
     });
   });

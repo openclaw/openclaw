@@ -27,6 +27,7 @@ type CreateTelegramTransportIngressMonitorParams = {
   botInfo?: TelegramBotInfo;
   adoptionStallTimeoutMs?: number;
   pollIntervalMs?: number;
+  onPreparationSettled?: () => void;
   onLog?: (message: string) => void;
   onError?: (error: unknown) => void;
   abortSignal?: AbortSignal;
@@ -48,6 +49,7 @@ export function createTelegramTransportIngressMonitor(
     nativeCommandNames: params.bot.nativeCommandNames,
     adoptionStallTimeoutMs,
     ...(params.pollIntervalMs === undefined ? {} : { pollIntervalMs: params.pollIntervalMs }),
+    ...(params.onPreparationSettled ? { onPreparationSettled: params.onPreparationSettled } : {}),
     ...(params.onLog ? { onLog: params.onLog } : {}),
     ...(params.onError ? { onError: params.onError } : {}),
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),

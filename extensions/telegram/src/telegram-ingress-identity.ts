@@ -1,45 +1,54 @@
-const identityKeys = new Set(["from", "sender_chat", "chat", "user", "sender_user"]);
+const identityKeys = new Set([
+  "from",
+  "sender_chat",
+  "chat",
+  "user",
+  "sender_user",
+  "sender_business_bot",
+  "via_bot",
+]);
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/**
- * Returns the policy replacement with every Telegram identity object taken from
- * the provider's original update at the same path (from, sender_chat, chat, user,
- * sender_user); identity the policy introduces is dropped.
- */
 export function restoreTelegramProviderIdentity(original: unknown, replacement: unknown): unknown {
   const ancestors = new WeakSet<object>();
   function restore(source: unknown, target: unknown): unknown {
-    if (!isObject(target)) {
+    if (typeof target !== "object" || target === null) {
       return target;
     }
     if (ancestors.has(target)) {
       throw new Error("Telegram ingress replacement cannot contain cycles");
     }
     ancestors.add(target);
-    if (!Array.isArray(target) && Object.getPrototypeOf(target) !== Object.prototype) {
-      ancestors.delete(target);
-      return target;
-    }
-    const result = Array.isArray(target) ? Array.from({ length: target.length }) : {};
-    for (const [key, value] of Object.entries(target)) {
-      const hasProviderValue = isObject(source) && Object.hasOwn(source, key);
-      const providerValue = hasProviderValue ? source[key] : undefined;
-      const isIdentity = identityKeys.has(key) && isObject(value);
-      if (isIdentity && !hasProviderValue) {
-        continue;
+    try {
+      if (Array.isArray(target)) {
+        const values: unknown[] = Array.isArray(source) ? source : [];
+        return target.map((item, index) => restore(values[index], item));
       }
-      Object.defineProperty(result, key, {
-        value: isIdentity ? structuredClone(providerValue) : restore(providerValue, value),
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
+      if (!isRecord(target) || Object.getPrototypeOf(target) !== Object.prototype) {
+        return target;
+      }
+      const provider = isRecord(source) ? source : {};
+      const entries: [string, unknown][] = [];
+      for (const [key, value] of Object.entries(target)) {
+        if (!identityKeys.has(key)) {
+          entries.push([
+            key,
+            restore(Object.hasOwn(provider, key) ? provider[key] : undefined, value),
+          ]);
+        }
+      }
+      for (const key of identityKeys) {
+        if (Object.hasOwn(provider, key)) {
+          entries.push([key, structuredClone(provider[key])]);
+        }
+      }
+      return Object.fromEntries(entries);
+    } finally {
+      ancestors.delete(target);
     }
-    ancestors.delete(target);
-    return result;
   }
   return restore(original, structuredClone(replacement));
 }

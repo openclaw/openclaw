@@ -102,10 +102,11 @@ Primary reference: [Configuration reference - Telegram](/gateway/config-channels
 - reactions: `reactionNotifications`, `reactionLevel`
 - errors: `errorPolicy`, `silentErrorReplies`
 - ingress policy: `beforeChannelIngress` (default: `false`). Set
-  `channels.telegram.beforeChannelIngress: true` for a single account or
-  `channels.telegram.accounts.<id>.beforeChannelIngress: true` for each named
-  account you want to enable. The [plugin hook](/plugins/hooks#before-durable-channel-ingress)
-  sees raw updates before Telegram sender access checks.
+  `channels.telegram.beforeChannelIngress: true` for an implicit default bot. Explicit accounts
+  (including `accounts.default`) need `channels.telegram.accounts.<id>.beforeChannelIngress: true`, even if they use
+  the root credentials. A [plugin with conversation access](/plugins/hooks#before-durable-channel-ingress)
+  can then see raw updates before Telegram sender checks, including messages from
+  senders outside the allowlist. Normal delivery still requires authorization.
 - writes/history: `configWrites`, `historyLimit`, `dmHistoryLimit`, `dms.*.historyLimit`
 
 </Accordion>

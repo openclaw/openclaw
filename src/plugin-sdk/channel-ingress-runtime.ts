@@ -25,7 +25,10 @@ import {
   type PluginInstanceHandle,
 } from "../plugins/plugin-instance-scope.js";
 import { getPluginRecordRegistry } from "../plugins/registry-lifecycle.js";
-export { prepareChannelIngressEvent } from "../channels/message/ingress-hooks.js";
+export {
+  hasChannelIngressPolicy,
+  prepareChannelIngressEvent,
+} from "../channels/message/ingress-hooks.js";
 export { channelIngressRoutes } from "../channels/message-access/runtime.js";
 export {
   meetsIdentifierAuthentication,
@@ -129,7 +132,6 @@ type ChannelIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission">
 type StandardRawEventPayload = { version: 1; rawEvent: string };
 type StandardRawEventAdmission<TInspection> =
   | { kind: "invalid"; message: string }
-  | { kind: "refused"; error: unknown }
   | { kind: "durable" | (null extends TInspection ? "ignored" : never) };
 type StandardRawEventIngressOptions<TRaw, TMetadata, TInspection> = Omit<
   CreateChannelIngressMonitorOptions<TRaw, string, StandardRawEventPayload, TMetadata>,
@@ -188,8 +190,8 @@ export function createStandardRawEventIngressMonitor<
       if (!facts) {
         return { kind: "ignored" } as StandardRawEventAdmission<TInspection>;
       }
-      const result = await monitor.admit(raw, { facts });
-      return result.kind === "refused" ? result : { kind: "durable" };
+      await monitor.admit(raw, { facts });
+      return { kind: "durable" };
     },
     start: monitor.start,
     stop: monitor.stop,

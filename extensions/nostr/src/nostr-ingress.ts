@@ -256,9 +256,7 @@ export function createNostrIngress(options: {
       return monitor
         .admit(prepared, { receivedAt: prepared.receivedAt })
         .then((result): "accepted" | "duplicate" =>
-          result.kind === "durable" && result.queueResult.kind === "accepted"
-            ? "accepted"
-            : "duplicate",
+          result.queueResult?.kind === "accepted" ? "accepted" : "duplicate",
         )
         .finally(() => {
           queuedAdmissions -= 1;
