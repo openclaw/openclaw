@@ -198,9 +198,6 @@ Register each capability inside `register(api)` alongside your existing
       works.
     - For cumulative provisional transcripts, pass `{ textMode: "snapshot" }` as the fourth `onTranscript` argument. Send one
       final per utterance, at the real completion boundary.
-    - `onAssistantTranscriptItem(text, itemId?)` is an optional playback notification. A repeated ID revises the same item. xAI sends it when an item finishes,
-      before the response outcome is known. It works independently of `onIncompleteTranscript`. Do not use it as
-      confirmation that a reply is complete.
     - When an assistant reply ends with unfinished text, call `onIncompleteTranscript(text)` instead of sending a
       final transcript if the consumer supplied that callback. Otherwise keep the existing transcript behavior.
     - `onEvent` observes diagnostics. It does not confirm receipt.

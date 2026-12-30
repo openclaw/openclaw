@@ -82,92 +82,48 @@ defineDiscordVoiceTests((harness) => {
 
   const controlText = "Cancelled the active OpenClaw run.";
   it.each([
-    ["Thursday at two. ", "Thursday at two."],
-    ["Thursday at 2. ", "Thursday at two.", "revised"],
-    ["Friday. ", "Friday.", "control-revision"],
-    ["Thursday at 2. ", "I said " + controlText, "unkeyed"],
-    ["Thursday at 2. ", "I heard " + controlText + " earlier.", "revised"],
-    ["Thursday at 2. ", "Thursday at two. See you.", "middle"],
-    ["Thursday at two. ", "Thursday at two. See you.", "normalized"],
-    ["Thursday at 2. ", "Thursday at two. I said " + controlText, "legitimate"],
-  ] as const)(
-    "keeps audible words when a later item repeats a control acknowledgement (%s -> %s)",
-    async (item, confirmed, revision?: string) => {
-      harness.controlRealtimeVoiceAgentRunMock.mockResolvedValueOnce({
-        ok: true,
-        mode: "cancel",
-        sessionKey: "discord:g1:c1",
-        sessionId: "embedded-active",
-        active: true,
-        queued: false,
-        target: "embedded_run",
-        message: controlText,
-        speak: true,
-        show: true,
-        suppress: false,
-      });
-      const { f, batch, provider, rows } = await askWithPendingBatch(false);
-      batch.resolve();
-      await f.entry.processingQueue;
-      await harness.emitFinalRealtimeUserTranscript(provider, "cancel");
-      await vi.waitFor(() => expect(harness.controlRealtimeVoiceAgentRunMock).toHaveBeenCalled());
-      const before = harness.realtimeSessionMock.handleBargeIn.mock.calls.length;
-      provider.onAssistantTranscriptItem?.(controlText);
-      provider.onTranscript?.("assistant", controlText, true);
-      provider.onResponseDone?.({ status: "completed" });
-      provider.onEvent?.({ direction: "server", type: "response.created" });
-      const player = harness.getLastAudioPlayer();
-      const plays = player.play.mock.calls.length;
-      provider.audioSink.sendAudio(Buffer.alloc(96000, 1));
-      await vi.waitFor(() => expect(player.play.mock.calls.length).toBeGreaterThan(plays));
-      if (revision === "unkeyed") {
-        provider.onAssistantTranscriptItem?.(item);
-        provider.onAssistantTranscriptItem?.(controlText);
-        provider.onTranscript?.("assistant", confirmed, true);
-      } else if (revision) {
-        provider.onAssistantTranscriptItem?.(item, "a");
-        if (revision === "control-revision") {
-          provider.onAssistantTranscriptItem?.("Draft words", "b");
-        }
-        provider.onAssistantTranscriptItem?.(controlText, "b");
-        if (revision === "control-revision") {
-          provider.onTranscript?.("assistant", item + controlText, true);
-        } else if (revision === "revised") {
-          provider.onAssistantTranscriptItem?.(confirmed + " ", "a");
-          provider.onTranscript?.("assistant", confirmed + " " + controlText, true);
-        } else if (revision === "normalized") {
-          const revised = controlText.toUpperCase().replaceAll(" ", "  ");
-          provider.onAssistantTranscriptItem?.(revised, "b");
-          provider.onAssistantTranscriptItem?.("See you.", "c");
-          provider.onTranscript?.("assistant", item + revised + "See you.", true);
-        } else if (revision === "middle") {
-          provider.onAssistantTranscriptItem?.("See you.", "c");
-          provider.onAssistantTranscriptItem?.("Thursday at two. ", "a");
-          provider.onTranscript?.(
-            "assistant",
-            "Thursday at two. " + controlText + "See you.",
-            true,
-          );
-        } else {
-          provider.onAssistantTranscriptItem?.("I said " + controlText, "b");
-          provider.onAssistantTranscriptItem?.("Thursday at two. ", "a");
-          provider.onTranscript?.("assistant", confirmed, true);
-        }
-      } else {
-        provider.onAssistantTranscriptItem?.(item);
-        provider.onAssistantTranscriptItem?.(controlText);
-        expect(harness.realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before + 1);
-        provider.onTranscript?.("assistant", confirmed + " " + controlText, true);
-      }
-      await stopTranscripts();
-      expect(harness.realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before + 1);
-      expect(
-        rows()
-          .filter(([who]) => who === "Assistant")
-          .map(([, words]) => words),
-      ).toEqual([controlText, confirmed]);
-    },
-  );
+    `Thursday at two. ${controlText}`,
+    `${controlText} Thursday at two.`,
+    `Thursday at two. ${controlText} See you.`,
+    `I heard ${controlText} earlier.`,
+  ])("keeps mixed speech without interrupting the response: %s", async (confirmed) => {
+    harness.controlRealtimeVoiceAgentRunMock.mockResolvedValueOnce({
+      ok: true,
+      mode: "cancel",
+      sessionKey: "discord:g1:c1",
+      sessionId: "embedded-active",
+      active: true,
+      queued: false,
+      target: "embedded_run",
+      message: controlText,
+      speak: true,
+      show: true,
+      suppress: false,
+    });
+    const { f, batch, provider, rows } = await askWithPendingBatch(false);
+    batch.resolve();
+    await f.entry.processingQueue;
+    await harness.emitFinalRealtimeUserTranscript(provider, "cancel");
+    await vi.waitFor(() => expect(harness.controlRealtimeVoiceAgentRunMock).toHaveBeenCalled());
+    const before = harness.realtimeSessionMock.handleBargeIn.mock.calls.length;
+    provider.onTranscript?.("assistant", controlText, true);
+    provider.onResponseDone?.({ status: "completed" });
+    provider.onEvent?.({ direction: "server", type: "response.created" });
+    const player = harness.getLastAudioPlayer();
+    const plays = player.play.mock.calls.length;
+    provider.audioSink.sendAudio(Buffer.alloc(96000, 1));
+    await vi.waitFor(() => expect(player.play.mock.calls.length).toBeGreaterThan(plays));
+    provider.onTranscript?.("assistant", controlText, false);
+    expect(harness.realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before);
+    provider.onTranscript?.("assistant", confirmed, true);
+    await stopTranscripts();
+    expect(harness.realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before);
+    expect(
+      rows()
+        .filter(([who]) => who === "Assistant")
+        .map(([, words]) => words),
+    ).toEqual([controlText, confirmed]);
+  });
 
   it("records a final assistant reply once, after the question it follows", async () => {
     const { f, batch, provider, rows } = await askWithPendingBatch();

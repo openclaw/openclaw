@@ -12,7 +12,6 @@ import { buildXaiRealtimeVoiceProvider } from "./realtime-voice-provider.js";
 
 type CaptureRealtimeOutcomeOptions = {
   onIncompleteTranscript?: (text: string) => void;
-  observeItem?: boolean;
   closeOnToolCall?: boolean;
   completeQueuedResponse?: boolean;
   queuedUserMessage?: string;
@@ -65,13 +64,6 @@ async function captureRealtimeOutcome(
     providerConfig: { apiKey: "fixture-value", baseUrl: `http://127.0.0.1:${port}/v1` },
     ...(options.onIncompleteTranscript
       ? { onIncompleteTranscript: options.onIncompleteTranscript }
-      : {}),
-    ...(options.observeItem
-      ? {
-          onAssistantTranscriptItem: (text: string) => {
-            callbackOrder.push(`item:${text}`);
-          },
-        }
       : {}),
     onAudio() {},
     onClearAudio() {},
@@ -352,40 +344,40 @@ it("keeps a cancelled item out of confirmed transcripts", async () => {
   expect(result.transcripts).toEqual([]);
   expect(fragments).toEqual(["Bring the"]);
 });
-it("delivers playback text before the terminal recording callback", async () => {
+it("confirms the transcript before the response outcome", async () => {
   const result = await captureRealtimeOutcome(
     [
       { type: "response.output_text.done", item_id: "first", text: "Stop now" },
       terminal("completed"),
     ],
-    { observeItem: true, onIncompleteTranscript: () => {} },
+    { onIncompleteTranscript: () => {} },
   );
-  expect(result.callbackOrder).toEqual(["item:Stop now", "transcript", "outcome", "terminal"]);
+  expect(result.callbackOrder).toEqual(["transcript", "outcome", "terminal"]);
   expect(result.transcripts).toEqual([{ speaker: "assistant", text: "Stop now", final: true }]);
 });
 
-it("notifies an item-only observer without delaying legacy transcript delivery", async () => {
+it("preserves legacy transcript delivery", async () => {
   const result = await captureRealtimeOutcome(
     { type: "response.output_text.done", item_id: "first", text: "Stop now" },
-    { observeItem: true },
+    {},
   );
   expect(result.transcripts).toEqual([{ speaker: "assistant", text: "Stop now", final: true }]);
-  expect(result.callbackOrder).toEqual(["item:Stop now", "transcript"]);
+  expect(result.callbackOrder).toEqual(["transcript"]);
 });
 
-it("delivers buffered deltas to an item-only observer before the legacy final", async () => {
+it("delivers buffered deltas before the legacy final", async () => {
   const result = await captureRealtimeOutcome(
     [
       { type: "response.output_text.delta", item_id: "first", delta: "Stop " },
       { type: "response.output_text.delta", item_id: "first", delta: "now" },
       { type: "response.output_text.done", item_id: "first" },
     ],
-    { observeItem: true },
+    {},
   );
   expect(result.transcripts.filter((t) => t.final)).toEqual([
     { speaker: "assistant", text: "Stop now", final: true },
   ]);
-  expect(result.callbackOrder).toEqual(["transcript", "transcript", "item:Stop now", "transcript"]);
+  expect(result.callbackOrder).toEqual(["transcript", "transcript", "transcript"]);
 });
 
 it("keeps the first item when terminal output revises only the second", async () => {
@@ -404,13 +396,8 @@ it("keeps the first item when terminal output revises only the second", async ()
         ],
       }),
     ],
-    { onIncompleteTranscript: vi.fn(), observeItem: true },
+    { onIncompleteTranscript: vi.fn() },
   );
-  expect(result.callbackOrder.filter((step) => step.startsWith("item:"))).toEqual([
-    "item:First. ",
-    "item:Draft.",
-    "item:Second.",
-  ]);
   expect(result.transcripts).toEqual([
     { speaker: "assistant", text: "First. Second.", final: true },
   ]);
@@ -422,7 +409,7 @@ it("does not duplicate an identified delta when the done event omits its ID", as
       { type: "response.output_text.done", text: "Hi" },
       terminal("completed"),
     ],
-    { onIncompleteTranscript: vi.fn(), observeItem: true },
+    { onIncompleteTranscript: vi.fn() },
   );
   expect(result.transcripts.filter((t) => t.final)).toEqual([
     { speaker: "assistant", text: "Hi", final: true },
@@ -435,7 +422,7 @@ it("keeps a completed item before a different unkeyed final", async () => {
       { type: "response.output_text.done", text: "Second." },
       terminal("completed"),
     ],
-    { onIncompleteTranscript: vi.fn(), observeItem: true },
+    { onIncompleteTranscript: vi.fn() },
   );
   expect(result.transcripts.filter((t) => t.final)).toEqual([
     { speaker: "assistant", text: "First. Second.", final: true },
@@ -453,7 +440,7 @@ it.each([
         output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }],
       }),
     ],
-    { onIncompleteTranscript: vi.fn(), observeItem: true },
+    { onIncompleteTranscript: vi.fn() },
   );
   expect(result.transcripts.filter((t) => t.final)).toEqual([
     { speaker: "assistant", text: expected, final: true },
@@ -498,17 +485,12 @@ it.each([
         })),
       }),
     ],
-    { onIncompleteTranscript: vi.fn(), observeItem: true },
+    { onIncompleteTranscript: vi.fn() },
   );
   expect(result.transcripts.filter((t) => t.final)).toEqual([
     { speaker: "assistant", text: expected, final: true },
   ]);
-  expect(
-    result.callbackOrder
-      .filter((v) => v.startsWith("item:"))
-      .map((v) => v.slice(5))
-      .join(""),
-  ).toBe(expected);
+  expect(result.transcripts.filter((t) => t.final)).toHaveLength(1);
 });
 it("preserves sequential anonymous item finals", async () => {
   const result = await captureRealtimeOutcome(
@@ -519,7 +501,7 @@ it("preserves sequential anonymous item finals", async () => {
       ]),
       terminal("completed"),
     ],
-    { onIncompleteTranscript: vi.fn(), observeItem: true },
+    { onIncompleteTranscript: vi.fn() },
   );
   expect(result.transcripts.filter((t) => t.final)).toEqual([
     { speaker: "assistant", text: "First. Second.", final: true },
@@ -540,7 +522,7 @@ it("does not duplicate an anonymous delta confirmed with an ID", async () => {
         ],
       }),
     ],
-    { onIncompleteTranscript: vi.fn(), observeItem: true },
+    { onIncompleteTranscript: vi.fn() },
   );
   expect(result.transcripts.filter((t) => t.final)).toEqual([
     { speaker: "assistant", text: "Hi", final: true },
@@ -599,7 +581,7 @@ it.each([
         })),
       }),
     ],
-    { onIncompleteTranscript: vi.fn(), observeItem: true },
+    { onIncompleteTranscript: vi.fn() },
   );
   expect(result.transcripts.filter((t) => t.final)).toEqual([
     { speaker: "assistant", text: expected, final: true },

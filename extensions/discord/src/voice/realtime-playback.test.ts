@@ -147,8 +147,8 @@ defineDiscordVoiceTests(
         try {
           beginSpeakerTurn(entry, { realAdmission: true });
           bridgeParams.onEvent?.({ direction: "server", type: "response.created" });
-          bridgeParams.onAssistantTranscriptItem!("Earlier item");
-          expect(dedupe).toHaveBeenCalledWith("Earlier item");
+          bridgeParams.onTranscript?.("assistant", "Earlier item", false);
+          expect(dedupe).not.toHaveBeenCalledWith("Earlier item");
           if (boundary === "reset") {
             bridgeParams.onEvent?.({ direction: "client", type: "session.continuity.reset" });
             bridgeParams.onEvent?.({ direction: "client", type: "session.reconnect.ready" });
@@ -164,7 +164,7 @@ defineDiscordVoiceTests(
       },
     );
 
-    it("stops repeated control speech on the item before the response ends", async () => {
+    it("stops repeated standalone control speech only on confirmation", async () => {
       const text = "Cancelled the active OpenClaw run.";
       controlRealtimeVoiceAgentRunMock.mockResolvedValueOnce({
         ok: true,
@@ -187,16 +187,15 @@ defineDiscordVoiceTests(
         beginSpeakerTurn(entry, { realAdmission: true });
         await emitFinalRealtimeUserTranscript(bridgeParams, "cancel");
         await vi.waitFor(() => expect(controlRealtimeVoiceAgentRunMock).toHaveBeenCalled());
-        expect(bridgeParams.onAssistantTranscriptItem).toBeTypeOf("function");
         const before = realtimeSessionMock.handleBargeIn.mock.calls.length;
-        bridgeParams.onAssistantTranscriptItem!(text);
+        bridgeParams.onTranscript?.("assistant", text, false);
         bridgeParams.onTranscript?.("assistant", text, true);
         expect(realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before);
         bridgeParams.onResponseDone?.({ status: "completed" });
         bridgeParams.onEvent?.({ direction: "server", type: "response.created" });
         bridgeParams.audioSink.sendAudio(Buffer.alloc(24000, 1));
-        bridgeParams.onAssistantTranscriptItem!(text);
-        expect(realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before + 1);
+        bridgeParams.onTranscript?.("assistant", text, false);
+        expect(realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before);
         bridgeParams.onTranscript?.("assistant", text, true);
         expect(realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before + 1);
       } finally {

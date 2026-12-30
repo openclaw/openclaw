@@ -182,8 +182,6 @@ export type RealtimeVoiceBridgeCallbacks = {
   onMark?: (markName: string, acknowledge?: () => void) => void;
   /** Receive unfinished assistant text instead of a final transcript. */
   onIncompleteTranscript?: (text: string) => void;
-  /** Item text for immediate playback controls, not recording admission. */
-  onAssistantTranscriptItem?: (text: string, itemId?: string) => void;
   onTranscript?: (
     role: RealtimeVoiceRole,
     text: string,

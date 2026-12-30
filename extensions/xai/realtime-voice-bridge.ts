@@ -413,9 +413,6 @@ export class XaiRealtimeVoiceBridge
           event.transcript ||
           event.text ||
           this.assistantTranscript.get(this.transcriptKey(itemId));
-        if (itemText) {
-          this.config.onAssistantTranscriptItem?.(itemText, itemId);
-        }
         if (this.config.onIncompleteTranscript) {
           if (itemText) {
             if (!itemId) {
@@ -536,11 +533,7 @@ export class XaiRealtimeVoiceBridge
                 continue;
               }
               if (!id && messages.length === 1 && buffered && text.startsWith(buffered)) {
-                const tail = text.slice(buffered.length);
-                if (tail && outcome.status === "completed") {
-                  this.config.onAssistantTranscriptItem?.(tail);
-                }
-                confirmed.push(buffered, tail);
+                confirmed.push(text);
                 pending.clear();
                 continue;
               }
@@ -552,7 +545,6 @@ export class XaiRealtimeVoiceBridge
                       ([candidate, value]) =>
                         (!id || !candidate || typeof candidate === "symbol") && value === text,
                     )?.[0];
-              const previous = key === undefined ? undefined : pending.get(key);
               if (key !== undefined) {
                 // Keep omitted earlier items ahead of the first terminal item they precede.
                 for (const [earlier, value] of pending) {
@@ -565,9 +557,6 @@ export class XaiRealtimeVoiceBridge
                   }
                   confirmed.push(value);
                 }
-              }
-              if (previous !== text && outcome.status === "completed") {
-                this.config.onAssistantTranscriptItem?.(text, id);
               }
               if (
                 key === undefined &&

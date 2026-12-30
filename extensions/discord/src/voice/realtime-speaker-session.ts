@@ -22,7 +22,7 @@ import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { DiscordVoiceIngressContext } from "./ingress.js";
 import { formatRealtimeInfoLog } from "./log-preview.js";
 import { DiscordRealtimeConsults, type AgentProxyConsultState } from "./realtime-consults.js";
-import { DiscordRealtimePlayback, normalizeControlSpeechText } from "./realtime-playback.js";
+import { DiscordRealtimePlayback } from "./realtime-playback.js";
 import type { DiscordRealtimePlayer } from "./realtime-player.js";
 import {
   DiscordRealtimeRecording,
@@ -226,7 +226,6 @@ export class DiscordRealtimeSpeakerSession {
         this.playback.drainQueuedExactSpeechMessages();
       }
     };
-    const playbackItems: { id?: string; text: string; suppressed: boolean }[] = [];
     this.bridge = this.harness.createBridge({
       provider: resolved.provider,
       capabilities,
@@ -270,27 +269,7 @@ export class DiscordRealtimeSpeakerSession {
           this.harness.flushOutput(() => this.playback.clearOutputAudio("provider-clear-audio"));
         },
       },
-      onAssistantTranscriptItem: (text, id) => {
-        const previous = id && playbackItems.find((item) => item.id === id);
-        if (previous) {
-          if (previous.text !== text) {
-            if (normalizeControlSpeechText(previous.text) !== normalizeControlSpeechText(text)) {
-              previous.suppressed = this.playback.suppressDuplicateControlSpeech(text);
-            }
-            previous.text = text;
-          }
-          return;
-        }
-        playbackItems.push({
-          id,
-          text,
-          suppressed: this.playback.suppressDuplicateControlSpeech(text),
-        });
-      },
-      onIncompleteTranscript: () => {
-        playbackItems.length = 0;
-        this.recording.endReply();
-      },
+      onIncompleteTranscript: () => this.recording.endReply(),
       onTranscript: (role, text, isFinal) => {
         if (this.lifecycle.status === "stopped") {
           return;
@@ -299,25 +278,14 @@ export class DiscordRealtimeSpeakerSession {
           this.recording.beginReply(this.playback.activeExactSpeech());
         }
         if (isFinal && role === "assistant") {
-          const items = playbackItems.splice(0);
-          let recorded = text;
-          if (!items.length) {
-            if (this.playback.suppressDuplicateControlSpeech(text)) {
-              recorded = "";
-            }
-          } else if (items.map((item) => item.text).join("") === text) {
-            recorded = items
-              .filter((item) => !item.suppressed)
-              .map((item) => item.text)
-              .join("");
-          }
+          const recorded = this.playback.suppressDuplicateControlSpeech(text) ? "" : text.trim();
           if (
             !this.playback.isDiscardedUnheard() &&
             this.outputEnabled &&
             !this.policy.handlesAgentConsult &&
-            recorded.trim()
+            recorded
           ) {
-            this.recording.reply(recorded.trim(), this.playback.activeExactSpeech());
+            this.recording.reply(recorded, this.playback.activeExactSpeech());
           } else {
             this.recording.endReply();
           }
@@ -358,12 +326,6 @@ export class DiscordRealtimeSpeakerSession {
         if (this.isStopped()) {
           return;
         }
-        if (
-          (event.direction === "client" && event.type === "session.continuity.reset") ||
-          (event.direction === "server" && event.type === "response.created")
-        ) {
-          playbackItems.length = 0;
-        }
         this.handleBridgeEvent(event);
         if (event.direction === "client" && event.type === "session.reconnect.ready") {
           onReady();
@@ -375,7 +337,6 @@ export class DiscordRealtimeSpeakerSession {
         }
         this.markProviderGenerationObserved();
         this.recording.endReply();
-        playbackItems.length = 0;
         this.playback.handleResponseDone(outcome);
         if (outcome.status === "cancelled") {
           logger.info(
