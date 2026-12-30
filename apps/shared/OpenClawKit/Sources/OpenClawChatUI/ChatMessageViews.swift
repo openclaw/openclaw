@@ -1977,8 +1977,12 @@ struct ChatOutboxStatusLabel: View {
             ("Confirming…", "checkmark.circle", "Sent, waiting for chat history confirmation")
         case let .failed(reason) where reason == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError:
             ("Delivery unknown", "questionmark.circle", "Delivery unconfirmed, touch and hold to retry or delete")
-        case .failed:
-            ("Not sent", "exclamationmark.circle", "Not sent, touch and hold to retry or delete")
+        case let .failed(reason):
+            if let dropped = ChatDroppedInput(error: reason) {
+                (dropped.title, "exclamationmark.circle", dropped.title)
+            } else {
+                ("Not sent", "exclamationmark.circle", "Not sent, touch and hold to retry or delete")
+            }
         }
     }
 }
