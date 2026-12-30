@@ -7,6 +7,7 @@ import {
   type FenceScanState,
 } from "./fences.js";
 import { findFinalTagMatches } from "./final-tags.js";
+import { findMarkdownCodeRegions, isInsideMarkdownCodeRegion } from "./markdown-code-regions.js";
 import { parseReasoningTagAt } from "./reasoning-tag-syntax.js";
 
 function isPotentialTrailingFinalTagFragment(fragment: string): boolean {
@@ -166,14 +167,23 @@ function separateFinalFence(parts: readonly string[]): readonly string[] {
     return parts;
   }
   const text = parts.join("");
-  const opening = findFinalTagMatches(text)[0];
-  if (!opening || opening.isClose || opening.isSelfClosing) {
+  if (!text.includes(">~~~") && !text.includes(">```")) {
+    return parts;
+  }
+  const regions = findMarkdownCodeRegions(text);
+  const opening = findFinalTagMatches(text).find((tag) => {
+    const end = tag.index + tag.text.length;
+    return (
+      !tag.isClose &&
+      !tag.isSelfClosing &&
+      (text.startsWith("~~~", end) || text.startsWith("```", end)) &&
+      !isInsideMarkdownCodeRegion(tag.index, regions)
+    );
+  });
+  if (!opening) {
     return parts;
   }
   let end = opening.index + opening.text.length;
-  if (!text.startsWith("~~~", end) && !text.startsWith("```", end)) {
-    return parts;
-  }
   for (const [index, part] of parts.entries()) {
     if (end < part.length) {
       return end === 0 ? parts : parts.with(index, part.slice(0, end) + "\n" + part.slice(end));
@@ -188,9 +198,6 @@ export function assembleReplyBlocks(
   remainingFromLast?: () => string,
 ): readonly string[] {
   const source = separateFinalFence(parts);
-  if (source.length < 2) {
-    return source;
-  }
   let separators = replyBlockSeparators(source, remainingFromLast);
   const blocks = source.some((part) => part.includes("["))
     ? stripBlockToolResults(source, separators)
