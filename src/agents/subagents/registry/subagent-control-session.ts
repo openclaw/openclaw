@@ -2,6 +2,7 @@ import { cloneEnvWithPlatformSemantics } from "../../../config/config-env-vars.j
 import { applySessionEntryExactReplacements } from "../../../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
 import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import { isIndependentSessionOwnedByAnotherRun } from "../../../config/sessions/session-restart-resume-scope.js";
 import { acquireTranscriptLease } from "../../../config/sessions/transcript-lease.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -17,7 +18,6 @@ import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import { resolveSubagentChildSessionOwner } from "./subagent-child-session-owner.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { isIndependentSessionOwnedByAnotherRun } from "./subagent-session-reconciliation.js";
 
 export type SubagentKillSession = {
   agentId: string;

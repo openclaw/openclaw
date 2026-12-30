@@ -5,6 +5,7 @@ import {
   readSessionEntryReadOnlyInWorker,
   withSessionEntryReadOnlyInWorker,
 } from "../../../config/sessions/session-entry-read-runtime.js";
+import { isIndependentSessionOwnedByAnotherRun } from "../../../config/sessions/session-restart-resume-scope.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import type { AgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.types.js";
@@ -25,14 +26,6 @@ export type SubagentSessionCompletion = {
   reason: SubagentLifecycleEndedReason;
   terminalReply?: AgentRunTerminalReplySnapshot;
 };
-
-export function isIndependentSessionOwnedByAnotherRun(
-  entry: Pick<SessionEntry, "createdIndependently" | "lifecycleRunId" | "lastRunId"> | undefined,
-  runId: string,
-): boolean {
-  const owner = entry?.lifecycleRunId ?? entry?.lastRunId;
-  return entry?.createdIndependently === true && owner !== undefined && owner !== runId;
-}
 
 function terminalSessionTimestamp(sessionEntry: SessionEntry | undefined): number | undefined {
   return asFiniteNumber(sessionEntry?.endedAt) ?? asFiniteNumber(sessionEntry?.updatedAt);

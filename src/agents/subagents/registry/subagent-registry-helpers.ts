@@ -8,6 +8,7 @@ import type {
   SessionEntryCurrentFacts,
 } from "../../../config/sessions/session-entry-current.types.js";
 import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import { isIndependentSessionOwnedByAnotherRun } from "../../../config/sessions/session-restart-resume-scope.js";
 import {
   isTerminalSessionStatus,
   type InternalSessionEntry,
@@ -33,10 +34,7 @@ import {
   getSubagentSessionStartedAt,
   resolveSubagentSessionStatus,
 } from "./subagent-session-metrics.js";
-import {
-  isIndependentSessionOwnedByAnotherRun,
-  resolveCompletionFromSessionEntry,
-} from "./subagent-session-reconciliation.js";
+import { resolveCompletionFromSessionEntry } from "./subagent-session-reconciliation.js";
 
 export const PROVISIONAL_KILL_RECONCILIATION_MS = 5 * 60_000;
 export const GATEWAY_ADMISSION_RETRY_DELAY_MS = 1_000;

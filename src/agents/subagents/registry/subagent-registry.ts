@@ -628,7 +628,8 @@ export async function adoptRestartRetainedSubagentRun(params: {
   const retained = findRestartRetainedSubagentRun(params.childSessionKey);
   if (
     !retained ||
-    (params.interruptedRunId !== undefined && retained.runId !== params.interruptedRunId) ||
+    (params.interruptedRunId !== undefined &&
+      !isSameSubagentRunOwner(subagentRuns.get(params.interruptedRunId), retained)) ||
     (params.sessionEntry && !matchesSubagentChildSessionIdentity(retained, params.sessionEntry))
   ) {
     return false;

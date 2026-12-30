@@ -347,11 +347,15 @@ it.each(["gateway", "channel-owner"] as const)(
         sessionId: "opening",
         storePath: resolveDefaultSessionStorePath("main"),
       };
-      const { sourceAuthority } = await recoveryFixture(
-        stateDir,
-        ensureGatewayOwnerProfile(null).id,
-        { config: cfg },
-      );
+      const operatorAuthority =
+        kind === "gateway"
+          ? (await recoveryFixture(stateDir, ensureGatewayOwnerProfile(null).id, { config: cfg }))
+              .sourceAuthority
+          : createTestOperatorAuthority({
+              profileId: "gateway-owner",
+              scopes: ["operator.admin"],
+              channelOwner: { channelId: "telegram", accountId: "default", senderId: "owner" },
+            });
       const entry = {
         sessionId: target.sessionId,
         updatedAt: Date.now(),
@@ -393,14 +397,7 @@ it.each(["gateway", "channel-owner"] as const)(
           inputProvenance: { kind: "inter_session", sourceTool: "sessions_create" },
         });
         followupRun.controllerInput = rpc.entry!.input;
-        followupRun.operatorAuthority =
-          kind === "gateway"
-            ? sourceAuthority
-            : createTestOperatorAuthority({
-                profileId: "gateway-owner",
-                scopes: ["operator.admin"],
-                channelOwner: { channelId: "telegram", accountId: "default", senderId: "owner" },
-              });
+        followupRun.operatorAuthority = operatorAuthority;
         followupRun.originatingChannel = "webchat";
         await createReplyInputAdmission({
           ...target,
