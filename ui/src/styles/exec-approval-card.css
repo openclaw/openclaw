@@ -429,6 +429,16 @@
   font-family: var(--font-body);
 }
 
+.exec-approval-card.exec-approval-card--login {
+  max-block-size: 8.5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+
+  > * {
+    flex-shrink: 0;
+  }
+}
+
 .exec-approval-mobile-disclosure {
   min-width: 0;
   flex-shrink: 0;

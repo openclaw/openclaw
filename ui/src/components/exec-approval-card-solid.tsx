@@ -365,6 +365,11 @@ function ExecApprovalCardContent(
   const active = createMemo(() => props.approval);
   const canGrant = () => canDecideApproval(active(), props.canGrant);
   const [card, setCard] = createSignal<HTMLDivElement>();
+  const inlineLogin = createMemo(
+    () =>
+      props.variant === "inline" &&
+      requiresLoginReview(active().kind, active().request.warningText),
+  );
   const mobile = createMemo(
     () => props.presentation === "mobile" && props.variant === "inline" && active().kind === "exec",
   );
@@ -552,7 +557,7 @@ function ExecApprovalCardContent(
       >
         {(_requestId) => (
           <Show
-            when={mobile() && !requiresLoginReview(active().kind, active().request.warningText)}
+            when={mobile() && !inlineLogin()}
             fallback={
               <ExecApprovalBody
                 request={active().request}
@@ -680,10 +685,14 @@ function ExecApprovalCardContent(
         `exec-approval-card--severity-${severity()}`,
         {
           "exec-approval-card--mobile": mobile(),
+          "exec-approval-card--login": inlineLogin(),
           "exec-approval-card--command": active().kind === "exec",
         },
       ]}
       data-approval-id={active().id}
+      role={inlineLogin() ? "region" : undefined}
+      aria-label={inlineLogin() ? approvalTitle(active()) : undefined}
+      tabindex={inlineLogin() ? 0 : undefined}
     >
       <Show when={props.variant === "modal"} fallback={content()}>
         <div class="exec-approval-modal-content">{content()}</div>
