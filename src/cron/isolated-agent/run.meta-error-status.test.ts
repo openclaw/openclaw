@@ -74,7 +74,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
 
   it.each([
     ["correction", "could not replace"],
-    ["reader", "set up this Scribe again"],
+    ["reader", "In Automations, choose More actions → Delete"],
     ["no read", "Check the connection"],
   ])(
     "reports incomplete Scribe work even when the model says it succeeded (%s)",

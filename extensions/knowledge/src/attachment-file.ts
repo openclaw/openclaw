@@ -145,6 +145,7 @@ export async function retainRememberDocument(
   const range = { start_line: document.start_line, end_line: document.end_line };
   const quote = excerpt.replace(/\r\n/g, "\n");
   const result = (original: Evidence, passage: ReturnType<typeof inspectEvidence>) => ({
+    attribution: `Document: ${original.filename ?? path.basename(original.path)}`,
     evidence: {
       ...original,
       ...range,

@@ -25,15 +25,16 @@ Open **Knowledge** from the Control UI sidebar.
   For apps connected through MCP with OAuth, your agent's model checks descriptions
   of available read-only tools when you open this tab. If the app has no Scribe,
   Knowledge can suggest one without reading your records. You may need to start
-  a chat first so the agent can see the app's tools.
+  a chat first so the agent can see the app's tools. If the check fails, reload
+  the page to try again.
   Under **Suggested**, choose **Set up…** to review what a connected app can share.
   To change how long the agent can spend checking each group of tools, set
   `"knowledge.scribe-assess"` in [`timeouts`](/gateway/configuration-reference#operation-timeouts)
   in milliseconds. The default is 180,000 ms (three minutes).
   **Start daily Scribe** reads the past seven days now and again at 7 AM each day.
   Open the subject page to check each saved claim and its supporting passage.
-  If you sign out and reconnect the app, disable the old schedule and set up
-  a new Scribe for that connection.
+  If the app's access changes, open **Automations** and choose **More actions → Delete**
+  for the old schedule. Return to **Scribes** to set it up again.
 - Entity pages show a **Timeline** with one row per dated source, linked claims with
   evidence, connections, backlinks, and original files under **File details**.
 - The clock button on a page, claim, or connection with more than one version opens its

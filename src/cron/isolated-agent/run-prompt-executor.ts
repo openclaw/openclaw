@@ -693,7 +693,7 @@ export function createCronPromptExecutor(
       const message = pending.has("store")
         ? "The Knowledge store changed. Set up this Scribe again for the new store."
         : pending.has("reader")
-          ? "This app’s access changed. Check the connected account and set up this Scribe again."
+          ? "This app’s access changed. In Automations, choose More actions → Delete for this schedule, then set up this Scribe again."
           : !pending.size
             ? "The Scribe couldn’t read the app. Check the connection and try again."
             : "The Scribe could not replace a saved fact. Review the original and try again.";

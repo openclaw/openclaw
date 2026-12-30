@@ -309,10 +309,7 @@ export async function offerPluginScribes(
     const { plugin } = source;
     const key = JSON.stringify([agentId, entry.binding, plugin.id, source.readers]);
     const record = cache.get(key) ?? {
-      answer: assess(ui, agentId, source).catch(() => {
-        cache.delete(key);
-        return null;
-      }),
+      answer: assess(ui, agentId, source).catch(() => null),
       dismissed: false,
     };
     cache.set(key, record);

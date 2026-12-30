@@ -143,6 +143,7 @@ it("links separate claims to a page and keeps the original item as evidence", as
   for (const item of items) {
     expect(item.subjectId).toBe(page.id);
     const claim = await tool("knowledge_record", { id: item.id, includeEvidence: true });
+    expect(claim.record.attribution).toBe(`Document: ${path.basename(evidence[0].path)}`);
     expect(claim.evidence[0]).toMatchObject({
       source,
       excerpt: text,
@@ -195,9 +196,10 @@ it("keeps a connected Scribe from citing a changed passage or writing to another
   await expect(save("P-1070 Due October 22.")).rejects.toThrow(
     /No item matched source.attribution/,
   );
-  run.readings.add("P-107 Due October 14.\nP-108 Due October 22.");
+  run.readings.add("P-107 Due October 14. Blocks P-108\nP-108 Due October 22.");
+  await expect(save("Due October 14.", "P-108")).rejects.toThrow(/exact passage/);
   await expect(save("Due October 22.")).rejects.toThrow(/exact passage/);
-  await expect(save("P-107 Due October 14.\nP-108 Due October 22.")).rejects.toThrow(
+  await expect(save("P-107 Due October 14. Blocks P-108\nP-108 Due October 22.")).rejects.toThrow(
     /exact passage/,
   );
   await expect(save("P-107 Due October 14.")).resolves.toHaveProperty("id");

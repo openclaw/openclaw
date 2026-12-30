@@ -2016,6 +2016,10 @@ it("offers a connected source and schedules only its readers after confirmation"
   await flush();
   expect(page.textContent).not.toContain("Learn from Boards?");
   await render();
+  await flush();
+  expect(assess).toHaveBeenCalledTimes(1);
+  statusTools[0]!.description = "Check board availability";
+  await render();
   await vi.waitFor(() => expect(page.textContent).toContain("Learn from Boards?"));
   expect(assess).toHaveBeenCalledWith(
     "scribe_assess",

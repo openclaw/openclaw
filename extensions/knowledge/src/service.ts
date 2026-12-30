@@ -144,7 +144,7 @@ function checkScribeSource(readings: Set<string>, source?: { text: string; attri
       value = JSON.parse(reading);
     } catch {
       for (const line of reading.split(/[\r\n]/u)) {
-        if (!line.split(/\s+/u).includes(source.attribution)) {
+        if (line.trimStart().split(/\s+/u, 1)[0] !== source.attribution) {
           continue;
         }
         found = true;
@@ -183,8 +183,8 @@ function checkScribeSource(readings: Set<string>, source?: { text: string; attri
   }
   throw new Error(
     found
-      ? "The item was found but source.text did not match. Copy a shorter exact passage containing the changed fact from one field. For plain text quote one line containing the item ID or URL."
-      : "No item matched source.attribution. Read the record and copy only its URL or ID into source.attribution.",
+      ? "The item was found but source.text did not match. Copy a shorter exact passage containing the changed fact from one field. For plain text quote one line starting with the item ID or URL."
+      : "No item matched source.attribution. Copy the record’s URL or ID. For plain text, use the ID or URL at the start of the line.",
   );
 }
 
