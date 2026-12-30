@@ -544,6 +544,25 @@ it.each([".", ":"])("keeps the cutoff for the only listed key ending in %s", (su
   expect(updated.body).toContain(`${full}\t`);
 });
 
+it.each(["inline", "continuation"])(
+  "keeps the only listed punctuated key separate from a saved shorter key (%s)",
+  (layout) => {
+    const full = key + ".";
+    const row = layout === "inline" ? `- ${full} ${iso}` : `- ${full}\nLast learned: ${iso}`;
+    const shorter = `${key}\t${iso}`;
+    const pages = new Map([[1, note(1, `${shorter}\n${row}\n`)]]);
+    const resolve = conversationCheckpoints(pages, receipts, new Set([full]));
+    expect(resolve(full).cursor?.through).toBe(through);
+    expect(resolve(key).cursor?.through).toBe(through);
+    const updated = resolve(full).write(through + 1, through + 5, nextReceipt);
+    expect(updated.body).not.toContain(row);
+    expect(updated.body.trimEnd().split("\n")).toEqual([
+      shorter,
+      [full, new Date(through + 1).toISOString(), through + 5, nextReceipt].join("\t"),
+    ]);
+  },
+);
+
 it("does not give a single bare cutoff to either of two equally plausible listed keys", () => {
   const full = key + ".";
   const pages = new Map([[1, note(1, `- ${full} ${iso}\n`)]]);
@@ -998,6 +1017,20 @@ it("keeps a saved cursor when the skip reason only mentions an availability date
   expect(
     conversationCheckpoints(new Map([[1, note(1, body)]]), receipts)(key).cursor?.through,
   ).toBe(through);
+});
+
+it("ignores an availability date in a parenthesized skip reason", () => {
+  const later = new Date(through + 10_000).toISOString();
+  const body = `${key}\t${iso}\n- ${key} — skipped (export unavailable until ${later})`;
+  expect(
+    conversationCheckpoints(new Map([[1, note(1, body)]]), receipts)(key).cursor?.through,
+  ).toBe(through);
+  expect(() =>
+    conversationCheckpoints(
+      new Map([[1, note(1, body + `\n\nLast learned: ${later}`)]]),
+      receipts,
+    )(key),
+  ).toThrow("ambiguous");
 });
 
 it("refuses a qualified last-learned continuation after a skip with an inline reason", () => {

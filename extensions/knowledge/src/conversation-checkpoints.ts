@@ -227,18 +227,17 @@ function tabCursor(line: string, receipts: Receipts) {
 function bareSeparator(line: string, next: string | undefined) {
   const [, key, suffix, progress = ""] =
     /^\s*[-*+]\s+(agent:\S+)([.:])(?:\s+(.*))?$/u.exec(line) ?? [];
-  if (
-    !key ||
-    tokens(key)[0] !== key ||
-    !progressLine(progress) ||
-    !markdownProgress(progress, next).dates.length
-  ) {
+  const { dates, continued } = markdownProgress(progress, next);
+  if (!key || tokens(key)[0] !== key || !progressLine(progress) || !dates.length) {
     return undefined;
   }
   const exact = progress.trim();
   return {
     key,
-    exactKey: exact && exact.match(timestamp)?.[0] === exact ? key + suffix : undefined,
+    exactKey:
+      (!exact && continued) || (exact && exact.match(timestamp)?.[0] === exact)
+        ? key + suffix
+        : undefined,
   };
 }
 
@@ -250,15 +249,16 @@ function markdownProgress(remaining: string, next: string | undefined) {
 
 function skipEvidence(lines: string[], index: number, remaining: string, explicit: boolean) {
   const inlineReason = explicit
-    ? /\b(?:skipped|unread|failed|not (?:read|learned|processed))(?:[ ]*[:=—–]| +-)[ ]*([^\t]*)/iu.exec(
+    ? /\b(?:skipped|unread|failed|not (?:read|learned|processed))(?:[ ]*\((?<parenthesized>[^()\t]+)\)|(?:[ ]*[:=—–]| +-)[ ]*(?<delimited>[^\t]*))/iu.exec(
         remaining,
       )
     : undefined;
-  const detail = inlineReason?.[1]?.trimStart();
+  const parenthesized = inlineReason?.groups?.parenthesized;
+  const detail = (parenthesized ?? inlineReason?.groups?.delimited)?.trimStart();
   const dates = times(
     inlineReason &&
       detail &&
-      !progressLine(detail) &&
+      !(progressLine(detail) && (parenthesized === undefined || progressLabel.test(detail))) &&
       !qualifiedProgressField.test(detail) &&
       !namedLastProgressField.test(detail)
       ? remaining.replace(inlineReason[0], "")
@@ -585,10 +585,7 @@ export function conversationCheckpoints(
       ambiguousKeys.add(exactKey);
       continue;
     }
-    const owner =
-      listed.has(exactKey) && !listed.has(key) && !owned.has(key) && !owned.has(exactKey)
-        ? exactKey
-        : key;
+    const owner = listed.has(exactKey) && !listed.has(key) && !owned.has(exactKey) ? exactKey : key;
     separatorOwners.push(owner);
     add(owner, page, line);
   }
