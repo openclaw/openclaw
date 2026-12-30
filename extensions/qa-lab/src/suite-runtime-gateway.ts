@@ -6,7 +6,7 @@ import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { writeGatewayRestartIntentSync } from "openclaw/plugin-sdk/qa-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord as isPlainObject } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { QaSuiteInfraError } from "./errors.js";
 import { discardIgnoredResponseBody } from "./ignored-response-body.js";
 import { resolveQaLiveTurnTimeoutMs } from "./live-timeout.js";
@@ -109,39 +109,50 @@ async function waitForConfigRestartSettle(
           budget?.mutationTimeoutMs ?? 60_000,
           env.cfg,
         );
-  const startedAt = Date.now();
+  const deferred = typeof budget === "object" && budget.restartDeferred;
+  const startedAt = performance.now();
   const deadline = startedAt + timeoutMs;
-  const readyAfterMs = restartDelayMs + settleBufferMs;
-  let lastHealthError: unknown = null;
+  const readyAt = deferred ? startedAt : startedAt + restartDelayMs + settleBufferMs;
+  const probeTimeoutMs = deferred
+    ? timeoutMs
+    : resolveTimeoutMs("plugin.qa-lab.config-restart-health-probe", 1_000, env.cfg);
+  let lastHealthError: unknown;
 
-  if (typeof budget === "object" && budget.restartDeferred) {
-    await waitForGatewayHealthy(env, timeoutMs);
-    await waitForTransportReady(env, Math.max(1, deadline - Date.now()));
+  const settle = async () => {
+    for (;;) {
+      const probeStart = performance.now();
+      if (probeStart >= deadline) {
+        return false;
+      }
+      try {
+        await waitForGatewayHealthy(
+          env,
+          Math.min(probeTimeoutMs, Math.ceil(deadline - probeStart)),
+        );
+        if (probeStart >= readyAt) {
+          const remainingMs = Math.ceil(deadline - performance.now());
+          if (remainingMs <= 0) {
+            return false;
+          }
+          await waitForTransportReady(env, remainingMs);
+          return true;
+        }
+      } catch (error) {
+        if (deferred) {
+          throw error;
+        }
+        lastHealthError = error;
+      }
+      const nextProbe = probeStart < readyAt ? Math.min(readyAt, deadline) : deadline;
+      const pauseMs = Math.min(250, nextProbe - performance.now());
+      if (pauseMs > 0) {
+        await sleep(pauseMs);
+      }
+    }
+  };
+  if ((await raceWithTimeout(settle, timeoutMs, () => false)) && performance.now() < deadline) {
     return;
   }
-
-  const probeTimeoutMs = resolveTimeoutMs(
-    "plugin.qa-lab.config-restart-health-probe",
-    1_000,
-    env.cfg,
-  );
-  while (Date.now() < deadline) {
-    try {
-      await waitForGatewayHealthy(
-        env,
-        Math.max(1, Math.min(probeTimeoutMs, deadline - Date.now())),
-      );
-      if (Date.now() - startedAt >= readyAfterMs) {
-        const remainingMs = Math.max(1, deadline - Date.now());
-        await waitForTransportReady(env, remainingMs);
-        return;
-      }
-    } catch (error) {
-      lastHealthError = error;
-    }
-    await sleep(Math.min(250, Math.max(1, deadline - Date.now())));
-  }
-
   throw new QaSuiteInfraError(
     "transport_ready_timeout",
     `timed out after ${timeoutMs}ms waiting for config restart readiness${

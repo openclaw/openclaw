@@ -367,10 +367,7 @@ export async function createMatrixQaTransportAdapter(
         gateway,
         accountId,
         deadline: Date.now() + readyTimeoutMs,
-        fixedPolling: {
-          requestTimeoutMs: readyTimeoutMs,
-          intervalMs: pollIntervalMs ?? 500,
-        },
+        pollIntervalMs,
       });
     },
     buildAgentDelivery: () => ({

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   patchLiveQaGatewayConfig,
   readLiveQaGatewayConfig,
+  waitForLiveQaGatewayConfigApplied,
 } from "./live-gateway-config.runtime.js";
 
 afterEach(() => {
@@ -59,6 +60,30 @@ describe("live QA gateway config", () => {
       { timeoutMs: 60_000 },
     );
     expect(waitForConfigRestartSettle).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("stops at the revision deadline (matching reply: %s)", async (matches) => {
+    vi.useFakeTimers();
+    const call = vi.fn(async () => {
+      vi.advanceTimersByTime(100);
+      return {
+        hash: "next",
+        configRevisionHash: "next",
+        appliedConfigHash: matches ? "next" : "old",
+      };
+    });
+    const deadline = Date.now() + 100;
+    const applied = waitForLiveQaGatewayConfigApplied({
+      gateway: { call },
+      expectedHash: "next",
+      timeoutMs: 100,
+    });
+    await Promise.all([
+      expect(applied).rejects.toThrow("live QA config was not applied"),
+      vi.runAllTimersAsync(),
+    ]);
+    expect(call).toHaveBeenCalledExactlyOnceWith("config.get", {}, { timeoutMs: 100 });
+    expect(Date.now()).toBe(deadline);
   });
 
   it("does not wait for a no-op config patch", async () => {

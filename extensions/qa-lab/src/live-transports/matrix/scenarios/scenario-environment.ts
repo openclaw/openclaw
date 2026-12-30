@@ -176,23 +176,21 @@ export async function waitForMatrixAccountReady(params: {
   accountId: string;
   deadline: number;
   gateway: Pick<FlowPreparationInput["gateway"], "call">;
-  fixedPolling?: { intervalMs: number; requestTimeoutMs: number };
+  pollIntervalMs?: number;
 }) {
   const deadline = params.deadline;
   let lastAccounts: unknown;
   let remainingMs: number;
   while ((remainingMs = deadline - Date.now()) > 0) {
     try {
-      const accounts = await readLiveQaChannelAccounts(
-        params.gateway,
-        "matrix",
-        params.fixedPolling
-          ? { timeoutMs: params.fixedPolling.requestTimeoutMs }
-          : { timeoutMs: remainingMs, deadlineMs: params.deadline },
-      );
+      const accounts = await readLiveQaChannelAccounts(params.gateway, "matrix", {
+        timeoutMs: remainingMs,
+        deadlineMs: deadline,
+      });
       lastAccounts = accounts;
       const account = accounts.find((entry) => entry.accountId === params.accountId);
       if (
+        Date.now() < deadline &&
         isMatrixQaAccountReady(account) &&
         (params.afterStartAt === undefined ||
           (typeof account.lastStartAt === "number" && account.lastStartAt > params.afterStartAt))
@@ -200,9 +198,10 @@ export async function waitForMatrixAccountReady(params: {
         return;
       }
     } catch {}
-    await sleep(
-      params.fixedPolling?.intervalMs ?? Math.min(500, Math.max(0, deadline - Date.now())),
-    );
+    remainingMs = deadline - Date.now();
+    if (remainingMs > 0) {
+      await sleep(Math.min(params.pollIntervalMs ?? 500, remainingMs));
+    }
   }
   throw new Error(
     `matrix account "${params.accountId}" did not become ready; last accounts: ${JSON.stringify(lastAccounts ?? [])}`,

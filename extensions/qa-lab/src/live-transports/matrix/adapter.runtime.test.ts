@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { waitForMatrixQaObserverEvent } from "./adapter.runtime.js";
+import { waitForMatrixAccountReady } from "./scenarios/scenario-environment.js";
 import type { MatrixQaRoomObserver } from "./substrate/sync.js";
 
 vi.mock("node:timers/promises", async (importOriginal) => ({
@@ -17,6 +18,54 @@ function makeObserver(
     waitForRoomEvent: vi.fn(),
   };
 }
+
+describe("Matrix QA adapter readiness", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.mocked(sleep).mockReset();
+  });
+
+  it.each([false, true])(
+    "bounds the final status poll and sleep (late ready: %s)",
+    async (lateReady) => {
+      vi.useFakeTimers();
+      vi.mocked(sleep).mockImplementation(async (delay = 0) => {
+        vi.advanceTimersByTime(delay);
+      });
+      const deadline = Date.now() + 501;
+      const call = vi
+        .fn()
+        .mockResolvedValueOnce({})
+        .mockImplementationOnce(async () => {
+          if (lateReady) {
+            vi.advanceTimersByTime(1);
+            return {
+              channelAccounts: { matrix: [{ accountId: "sut", running: true, connected: true }] },
+            };
+          }
+          return {};
+        });
+      await expect(
+        waitForMatrixAccountReady({
+          accountId: "sut",
+          gateway: { call },
+          deadline,
+          pollIntervalMs: 500,
+        }),
+      ).rejects.toThrow('matrix account "sut" did not become ready');
+      expect(call).toHaveBeenCalledTimes(2);
+      expect(call).toHaveBeenLastCalledWith(
+        "channels.status",
+        { probe: false, timeoutMs: 1 },
+        { deadlineMs: deadline, timeoutMs: 1 },
+      );
+      expect(vi.mocked(sleep).mock.calls.map(([delay]) => delay)).toEqual(
+        lateReady ? [500] : [500, 1],
+      );
+      expect(Date.now()).toBe(deadline);
+    },
+  );
+});
 
 describe("Matrix QA adapter observer recovery", () => {
   afterEach(() => vi.clearAllMocks());

@@ -13,7 +13,12 @@ export async function waitForLiveQaGatewayConfigApplied(params: {
   gateway: GatewayConfigClient;
   timeoutMs: number;
 }) {
-  const deadline = Date.now() + params.timeoutMs;
+  const deadline = performance.now() + params.timeoutMs;
+  const probeMs = resolveTimeoutMs(
+    "plugin.qa-lab.gateway-config.probe",
+    5_000,
+    params.cfg ?? params.gateway.cfg,
+  );
   let lastStatus:
     | {
         appliedConfigHash?: string;
@@ -21,23 +26,14 @@ export async function waitForLiveQaGatewayConfigApplied(params: {
         hash?: string;
       }
     | undefined;
-  while (Date.now() < deadline) {
+  let remainingMs: number;
+  while ((remainingMs = deadline - performance.now()) > 0) {
     try {
       const status = (await params.gateway.call(
         "config.get",
         {},
         {
-          timeoutMs: Math.max(
-            1,
-            Math.min(
-              resolveTimeoutMs(
-                "plugin.qa-lab.gateway-config.probe",
-                5_000,
-                params.cfg ?? params.gateway.cfg,
-              ),
-              deadline - Date.now(),
-            ),
-          ),
+          timeoutMs: Math.min(probeMs, Math.ceil(remainingMs)),
         },
       )) as {
         appliedConfigHash?: string;
@@ -50,6 +46,7 @@ export async function waitForLiveQaGatewayConfigApplied(params: {
         hash: status.hash,
       };
       if (
+        performance.now() < deadline &&
         status.hash === params.expectedHash &&
         typeof status.configRevisionHash === "string" &&
         status.appliedConfigHash === status.configRevisionHash
@@ -57,7 +54,10 @@ export async function waitForLiveQaGatewayConfigApplied(params: {
         return;
       }
     } catch {}
-    await sleep(Math.min(250, Math.max(1, deadline - Date.now())));
+    remainingMs = deadline - performance.now();
+    if (remainingMs > 0) {
+      await sleep(Math.min(250, remainingMs));
+    }
   }
   throw new Error(
     `live QA config was not applied by the active Gateway; last status: ${JSON.stringify(lastStatus ?? {})}`,
