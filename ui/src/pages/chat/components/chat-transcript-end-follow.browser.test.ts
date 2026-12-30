@@ -697,6 +697,25 @@ it("keeps the working indicator steady while a tool row appears above it", async
   expect(distance()).toBe(0);
 });
 
+it("keeps the working indicator below the reply when a tool row collapses during reveal", async () => {
+  const { row, text, indicator, resized, top } = await mountWorkingRun();
+  const activity = document.createElement("div");
+  activity.className = "chat-activity-group";
+  activity.style.height = "24px";
+  activity.textContent = "Checking files";
+  const start = resized(() => {
+    for (const animation of row.closest(".chat-virtual-sizer")!.getAnimations({ subtree: true })) {
+      animation.pause();
+    }
+  });
+  indicator.before(activity);
+  await start;
+  await settleFrames();
+  const collapsed = resized(() => top(indicator) - text.getBoundingClientRect().bottom);
+  activity.hidden = true;
+  expect(await collapsed).toBeGreaterThanOrEqual(0);
+});
+
 const followOffset = (element: Element) =>
   Number.parseFloat(getComputedStyle(element).getPropertyValue("--chat-follow-offset"));
 

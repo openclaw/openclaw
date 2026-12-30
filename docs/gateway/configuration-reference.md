@@ -127,6 +127,7 @@ These waits have their own settings in `timeouts`. Raising `session-title` does 
 
 | Operation key                    | Default  | What it controls                                                                                                  |
 | -------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
+| `gateway.chat-history-wait`      | 3000 ms  | How long a send tied to a chat branch waits for history to rebuild before asking you to try again.                |
 | `gateway.cron-add-naming`        | 5000 ms  | An unnamed automation is saved with its prompt-derived name if the model has not answered.                        |
 | `gateway.discussion-title-wait`  | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later.                   |
 | `projects.project-checkout-wait` | 30000 ms | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out. |

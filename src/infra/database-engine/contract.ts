@@ -34,6 +34,8 @@ export type PostgresSchemaFragment = {
   sql: string;
   dependencies: readonly string[];
   activation: "first-use" | "version-additive";
+  /** Oldest store version that may open a database once it contains this fragment. */
+  minReader?: number;
 };
 export type PostgresTextSearchVersion = 1 | 2 | 3;
 
