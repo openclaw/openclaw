@@ -622,7 +622,11 @@ fn declared_backup(
     mime: &str,
     candidate: impl Fn(&str) -> bool,
 ) -> std::io::Result<bool> {
-    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    use std::{
+        collections::HashSet,
+        io::Read,
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
+    };
 
     // Generic xdg-mime searches desktop files recursively when there is
     // no index. GIO omits even valid declarations while Exec is offline.
@@ -630,9 +634,16 @@ fn declared_backup(
     let mut remaining = 16 * 1024 * 1024;
     let mut count = 0;
     let mut bytes = Vec::new();
+    let mut visited = HashSet::new();
     for root in roots.filter(|dir| dir.is_dir()) {
         let mut directories = vec![root.clone()];
         while let Some(dir) = directories.pop() {
+            // Both xdg-utils versions descend through directory links.
+            // Scan the target once, including when a link points back up.
+            let metadata = dir.metadata()?;
+            if !visited.insert((metadata.dev(), metadata.ino())) {
+                continue;
+            }
             for item in std::fs::read_dir(dir)? {
                 let item = item?;
                 count += 1;
@@ -640,7 +651,7 @@ fn declared_backup(
                     return Ok(true);
                 }
                 let path = item.path();
-                if item.file_type()?.is_dir() {
+                if path.is_dir() {
                     directories.push(path);
                     continue;
                 }
@@ -1749,11 +1760,14 @@ mod tests {
     #[test]
     fn cacheless_backup_uses_the_full_desktop_id_and_exact_scheme() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        let vendor = root.join("vendor");
+        let applications = root.join("applications");
+        let vendor = root.join("elsewhere");
         std::fs::create_dir_all(&vendor).unwrap();
+        std::fs::create_dir(&applications).unwrap();
+        std::os::unix::fs::symlink(&vendor, applications.join("vendor")).unwrap();
         let mime = "x-scheme-handler/openclaw";
         let inspect = || {
-            declared_backup(std::iter::once(root.clone()), mime, |id| {
+            declared_backup(std::iter::once(applications.clone()), mime, |id| {
                 id != "vendor-primary.desktop"
             })
             .unwrap()
@@ -1763,7 +1777,7 @@ mod tests {
         std::fs::write(vendor.join("backup.desktop.old"), &declaration).unwrap();
         let backup = vendor.join("backup.desktop");
         std::fs::write(&backup, declaration.replace(mime, &format!("{mime}-aot"))).unwrap();
-        std::os::unix::fs::symlink(&root, vendor.join("loop")).unwrap();
+        std::os::unix::fs::symlink(&applications, vendor.join("loop")).unwrap();
         assert!(!inspect());
         std::fs::write(&backup, &declaration).unwrap();
         assert!(inspect());
