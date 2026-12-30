@@ -36,6 +36,7 @@ import type { ReplySourceBinding } from "./reply-source-binding.types.js";
 import type {
   ScheduledSessionAutomation,
   SessionEventExecution,
+  SessionEventOptions,
 } from "./session-event-contract.js";
 
 export type ReplySessionBinding = {
@@ -78,7 +79,7 @@ type InternalReplySessionOptions = {
   awaitSessionDiffBaseline?: () => Promise<void>;
   modelOverride?: string;
   scheduledAutomation?: ScheduledSessionAutomation;
-  replyExpectation?: "optional";
+  replyExpectation?: SessionEventOptions["replyExpectation"];
   internalEventExecution?: SessionEventExecution;
   sessionPrincipalTurn?: boolean;
   queuedFollowupAbortSignal?: AbortSignal;

@@ -182,6 +182,7 @@ const viewOf = (
   route: string,
   pendingStart = messages.length,
   cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined = lifetime,
+  activeGoal?: string,
 ) =>
   selectSwitchView({
     messages,
@@ -190,7 +191,7 @@ const viewOf = (
     maxBytes: 20_000,
     now: clock,
     cacheLifetimeMs,
-    pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+    pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true, activeGoal }),
     entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
   });
 const A = "anthropic/opus";
@@ -226,6 +227,24 @@ it("keeps one bounded, byte-stable prefix on the switched model's later turns", 
       cacheLifetimeMs: lifetime,
     })?.kind,
   ).toBe("switch");
+});
+
+it("keeps the active goal and stable prefix when a bounded reload loses the old task", () => {
+  const history = [
+    userTurn("Publish the draft"),
+    ...Array.from({ length: 30 }, (_, i) => [
+      userTurn(`status ${i} ${"x".repeat(800)}`),
+      reply(A, "y".repeat(3000)),
+    ]).flat(),
+  ];
+  const view = (messages: AgentMessage[], goal: string) =>
+    viewOf(messages, B, messages.length, lifetime, goal)!.messages;
+  const goal = "Cancel publication and investigate";
+  const first = view(history, goal);
+  expect(JSON.stringify(first[0])).toContain(goal);
+  const later = [...history.slice(2), ...exchange(B, 40)];
+  expect(view(later, goal).slice(0, first.length)).toEqual(first);
+  expect(JSON.stringify(view(later, "Resume publication")[0])).toContain("Resume publication");
 });
 
 it("keeps a fallback's pending turn and completed tool call verbatim and stable", () => {
