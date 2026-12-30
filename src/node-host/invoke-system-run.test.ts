@@ -1730,6 +1730,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it("binds the direct Windows child while wrapped PowerShell approval is pending", async () => {
+    const windowsApprovalWorker = process.platform === "win32";
     await withMockedWindowsPlatform(async () => {
       const cwd = fixtureDir("dispatch-child-");
       fs.mkdirSync(path.join(cwd, "bin"));
@@ -1760,13 +1761,24 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const request = { command: absolute, cwd, security: "allowlist" } as const;
       const save = await runLocal({ ...request, ask: "on-miss", approvalDecision: "allow-always" });
       expect(runArgv(save.runCommand)).toEqual(absolute);
-      expect(loadExecApprovals().agents?.main?.allowlist?.map((rule) => rule.pattern)).toEqual([
-        launcher,
-        receiver,
-        child,
-      ]);
-      const repeat = await runLocal({ ...request, ask: "off" });
-      expect(runArgv(repeat.runCommand)).toEqual(absolute);
+      const paths = [launcher, receiver, child];
+      const saved = loadExecApprovals().agents?.main?.allowlist;
+      expect(saved?.map((rule) => rule.pattern)).toEqual(paths);
+      const commit = vi.fn(commitExecAuthorizationLocked);
+      const repeat = await runLocal({ ...request, ask: "off", commitExecAuthorization: commit });
+      const [input] = firstMockCall(commit);
+      expect(input.authorization.allowlistSatisfied).toBe(true);
+      expect(input.command).toBe(formatExecCommand(absolute));
+      expect(input.matches).toMatchObject(
+        paths.map((pattern) => ({ pattern, source: "allow-always" })),
+      );
+      if (windowsApprovalWorker) {
+        expect(runArgv(repeat.runCommand)).toEqual(absolute);
+      } else {
+        await expect(commit.mock.results[0]?.value).rejects.toThrow(/changed before execution/u);
+        expectWriteDenied(repeat);
+        expect(repeat.runCommand).not.toHaveBeenCalled();
+      }
     });
   });
 
