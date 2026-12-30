@@ -155,35 +155,33 @@ describe("alert after a failed repair turn", () => {
   it.each([
     { delivered: false, alerts: 1 },
     { delivered: true, alerts: 0 },
-  ])(
-    "sends $alerts alerts when the answer was delivered: $delivered",
-    ({ alerts, delivered }) =>
-      withFailureAlertCron({}, async (f) => {
-        const context = { cron: f.cron } as unknown as GatewayRequestContext;
-        const { runCronFailureRepair } = createGatewayCronFailureRepair({}, () => context);
-        f.runCronFailureRepair.mockImplementation(runCronFailureRepair);
-        mocks.enqueueSessionEventForHost.mockReturnValue({
-          accepted: Promise.resolve({ ok: true }),
-          settled: Promise.resolve({
-            status: "failed",
-            executionStarted: true,
-            delivered,
-          }),
-          cancel: () => true,
-        });
-        const job = await f.addJob("daily report", {
-          delivery: createTelegramDelivery(),
-          owner: { agentId: "main", sessionKey: "agent:main:main" },
-          failureAlert: { cooldownMs: 0 },
-        });
-        await f.cron.run(job.id, "force");
-        await vi.waitFor(() => expect(f.runCronFailureRepair).toHaveBeenCalledOnce());
-        await Promise.allSettled(f.runCronFailureRepair.mock.results.map(({ value }) => value));
-        await vi.waitFor(() =>
-          expect(f.cron.getJob(job.id)?.state.lastFailureNotificationId).toBeDefined(),
-        );
-        await vi.advanceTimersByTimeAsync(100);
-        expect(f.sendCronFailureAlert).toHaveBeenCalledTimes(alerts);
-      }),
+  ])("sends $alerts alerts when the answer was delivered: $delivered", ({ alerts, delivered }) =>
+    withFailureAlertCron({}, async (f) => {
+      const context = { cron: f.cron } as unknown as GatewayRequestContext;
+      const { runCronFailureRepair } = createGatewayCronFailureRepair({}, () => context);
+      f.runCronFailureRepair.mockImplementation(runCronFailureRepair);
+      mocks.enqueueSessionEventForHost.mockReturnValue({
+        accepted: Promise.resolve({ ok: true }),
+        settled: Promise.resolve({
+          status: "failed",
+          executionStarted: true,
+          delivered,
+        }),
+        cancel: () => true,
+      });
+      const job = await f.addJob("daily report", {
+        delivery: createTelegramDelivery(),
+        owner: { agentId: "main", sessionKey: "agent:main:main" },
+        failureAlert: { cooldownMs: 0 },
+      });
+      await f.cron.run(job.id, "force");
+      await vi.waitFor(() => expect(f.runCronFailureRepair).toHaveBeenCalledOnce());
+      await Promise.allSettled(f.runCronFailureRepair.mock.results.map(({ value }) => value));
+      await vi.waitFor(() =>
+        expect(f.cron.getJob(job.id)?.state.lastFailureNotificationId).toBeDefined(),
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      expect(f.sendCronFailureAlert).toHaveBeenCalledTimes(alerts);
+    }),
   );
 });
