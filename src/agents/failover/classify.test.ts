@@ -221,38 +221,80 @@ describe("failover classification", () => {
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
   });
 
+  const rejections = [
+    "'claude-zzz-9-9' does not support the `speed` parameter. This feature is only available on supported models.",
+    "This model doesn't support the logprobs option",
+    "The provider cannot accept field 'logprobs'",
+    "This endpoint does not currently allow the parameter top_k",
+    "does not support provider option fast_pretreatment",
+    "This model endpoint does not support reasoning_effort.",
+    "Unrecognized request argument supplied: logprobs",
+    'Unrecognized field "quoteTimestamp"',
+    "Unknown parameter: 'input[0].content[0].image_url'",
+    "Unknown request parameter.",
+    "Unsupported parameter: messages.1.reasoning_content",
+    "Unsupported parameter temperature",
+    "Unsupported 'logprobs' parameter",
+    "Unsupported parameter value for dimensions: 4",
+    "Unsupported thinking field",
+    "unsupported_parameter",
+    "Invalid parameter provider-key",
+    "Invalid service_tier argument",
+    "code 1210: invalid request parameters",
+    "Client specified an invalid argument",
+    "InternalError.Algo.InvalidParameter: Value error, batch size is invalid, it should not be larger than 10.: input.contents",
+    "Invalid value \"high\" for parameter 'mode'",
+    "Invalid value for 'temperature'.",
+    "Invalid value 'off' for reasoning.effort.",
+    "property 'reasoning' is unsupported",
+    "unrecognized property 'reasoning_content'",
+    "The 'logprobs' option was not accepted",
+    "The 'reasoning.effort' parameter is not supported",
+    "The requested parameter is not supported for this model",
+    "`file` attachment-intent parameter is not supported",
+    "The parameter input specified in the request is not valid.",
+    "Parameter top_k is deprecated for this model.",
+    "The model parameter `max_tokens` is deprecated; use `max_completion_tokens`.",
+    "`temperature` is deprecated for this model.",
+    "'reasoning_effort' is not supported for this model",
+    "reasoning is required; reasoning_content is unsupported",
+    "'logprobs' is not a valid parameter",
+    "Unsupported value: 'off' is not supported with the 'reasoning_effort' parameter.",
+    "Unsupported reasoning_effort",
+    "Unsupported reasoning.effort; supported values are: low, medium",
+    "Invalid reasoning_effort. Supported values are: low.",
+    "Extra inputs are not permitted: body.dimensions",
+  ];
+  const outages = [
+    "The request could not be completed",
+    "The model is temporarily unavailable",
+    "This model does not support requests right now",
+    "This model cannot accept requests right now",
+    "Model 'local_model' is not recognized right now",
+    "Service unavailable, retry in 15 seconds",
+    "The request could not be processed, server overloaded",
+    "Parameter server is temporarily unavailable",
+    "Unknown upstream_error, please retry",
+    "Unknown error while loading model parameters",
+    "Unsupported region right now; this option will return shortly",
+  ];
   it.each([
-    ...[
-      "Unrecognized request argument supplied: logprobs",
-      "Unknown field 'logprobs'",
-      "Unsupported 'logprobs' parameter",
-      "invalid_parameter: logprobs",
-      "Invalid value for parameter `logprobs`",
-      "The 'logprobs' option was not accepted",
-      "Parameter logprobs is not currently supported by this model",
-      "Request fields are invalid",
-      "'logprobs' is not a valid parameter",
-    ].map((message) => [message, "format"] as const),
-    ...[
-      "The request could not be completed",
-      "The model is temporarily unavailable",
-      "Service unavailable, retry in 15 seconds",
-      "The request could not be processed, server overloaded",
-      "Parameter server is temporarily unavailable",
-      "Unknown error while loading model parameters",
-      "Unsupported region right now; this option will return shortly",
-    ].map((message) => [message, "retry"] as const),
+    ...rejections.map((message) => [message, "format"] as const),
+    ...outages.map((message) => [message, "retry"] as const),
   ])("reads a named outage with the message: %s", (message, expected) => {
-    const send = (text: string, body: string) =>
-      buildAssistantFailoverSignal(
+    for (const [headline, body] of [
+      [message, message],
+      [message, catalogMiss.message],
+      [catalogMiss.message, message],
+    ]) {
+      const signal = buildAssistantFailoverSignal(
         recordProviderFailure({
           status: 503,
-          message: `503 ${text}`,
+          message: `503 ${headline}`,
           headers: new Headers({ "retry-after": "15" }),
           error: { ...catalogMiss, message: body },
         }),
       );
-    for (const signal of [send(message, message), send(message, catalogMiss.message)]) {
       const classification = classifyFailoverSignal(signal, noPlugin);
       expect(classification?.kind === "reason" && classification.reason === "format").toBe(
         expected === "format",

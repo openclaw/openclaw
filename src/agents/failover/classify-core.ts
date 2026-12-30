@@ -256,16 +256,28 @@ function hasIndependentTransientMessage(
 
 const OUTAGE_CODE_RE = /(?:^|_)temporarily_unavailable$/i;
 
-const REQUEST_FIELD = "(?:argument|parameter|field|option)s?";
+const REQUEST_FIELD =
+  "(?:arguments?|parameters?|fields?|options?|propert(?:y|ies)|extra\\s+inputs?)";
 const QUOTED = "[\"'`][^\"'`]{1,80}[\"'`]";
 const FIELD_NAME = `(?:${QUOTED}|[\\w.[\\]-]{1,80})`;
-const REJECTED = "(?:unrecogni[sz]ed|unknown|unsupported|unexpected|invalid)";
+const FIELD_PATH = "(?<![\\w.-])[a-z]+(?:[_.][a-z]+)+(?![\\w.-]*\\w)";
+const REJECTED = "(?:unrecogni[sz]ed|unknown|unsupported|unexpected|invalid|deprecated)";
 const ACCEPTED = "(?:accepted|allowed|known|permitted|recogni[sz]ed|supported|valid)";
+const NOT_ACCEPTED = `(?:not\\s+(?:currently\\s+)?${ACCEPTED}|${REJECTED})\\b`;
+const REJECTS =
+  "(?:(?:do(?:es)?|can)\\s?(?:not|n['’]t)|can['’]t)\\s+(?:currently\\s+)?(?:support|accept|allow|recogni[sz]e)";
 const REJECTED_FIELD_RE = new RegExp(
   [
-    `\\b${REJECTED}[\\s_-]+(?:value\\s+for\\s+)?(?:(?:request|keyword|input|model)[\\s_-]+|${QUOTED}\\s+)?${REQUEST_FIELD}\\b`,
-    `\\b${REQUEST_FIELD}:?\\s+(?:${FIELD_NAME}\\s+)?(?:(?:is|are|was|were)\\s+)?(?:not\\s+(?:currently\\s+)?${ACCEPTED}|${REJECTED})\\b`,
+    `\\b${REJECTED}[\\s_-]*(?:${FIELD_NAME}[\\s_-]+)?${REQUEST_FIELD}\\b`,
+    `\\b${REQUEST_FIELD}:?\\s+(?:${FIELD_NAME}\\s+)?(?:specified\\s+in\\s+the\\s+request\\s+)?(?:(?:is|are|was|were)\\s+)?${NOT_ACCEPTED}`,
     `\\bnot\\s+an?\\s+${ACCEPTED}\\s+(?:request\\s+)?${REQUEST_FIELD}\\b`,
+    `\\b${REJECTS}\\s+(?:${FIELD_NAME}\\s+){0,3}${REQUEST_FIELD}\\b`,
+    `\\b${REJECTS}\\s+(?:the\\s+)?["'\`]?${FIELD_PATH}`,
+    `\\bunsupported\\s+["'\`]?${FIELD_PATH}`,
+    `(?<!\\bmodel:?\\s+["'\`]?)${FIELD_PATH}["'\`]?\\s+(?:is|are|was|were)\\s+${NOT_ACCEPTED}`,
+    `${QUOTED}\\s+is\\s+deprecated\\b`,
+    "\\b(?:invalid|unsupported)\\s+value\\b",
+    "\\bsupported\\s+values(?:\\s+are)?:",
   ].join("|"),
   "i",
 );
