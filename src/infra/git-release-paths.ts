@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolveStateDir } from "../config/paths.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import { isMissingPathError } from "./errno.js";
 import {
   packageReleaseGlobalRoot,

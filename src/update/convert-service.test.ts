@@ -172,11 +172,11 @@ it.each(["npm", "pnpm"] as const)(
       await fs.writeFile(installedInfo, '{"buildId":"installed"}');
       await fs.writeFile(selectedInfo, '{"buildId":"selected"}');
       await expect(select("--version")).resolves.toBe(launcher);
-      const resolver = path.join(root, "dist", "cli", "profile-launcher.js");
+      const resolver = path.join(root, "dist", "cli", "profile-launcher-bootstrap.js");
       await fs.mkdir(path.dirname(resolver), { recursive: true });
       await fs.writeFile(
         resolver,
-        `export { resolveProfileLauncher } from ${JSON.stringify(new URL("../cli/profile-launcher.ts", import.meta.url).href)};`,
+        `export { resolveProfileLauncher } from ${JSON.stringify(new URL("../cli/profile-launcher-bootstrap.ts", import.meta.url).href)};`,
       );
       vi.stubEnv("OPENCLAW_RELEASE_LAUNCHER_FORWARDED", undefined);
       vi.stubEnv("OPENCLAW_CONTAINER", undefined);
