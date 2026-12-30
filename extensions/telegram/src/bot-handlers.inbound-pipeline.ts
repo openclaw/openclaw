@@ -16,10 +16,7 @@ import {
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { asFiniteNumber } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
-import {
-  buildTelegramInboundDebounceKey,
-  resolveTelegramBatchSenderId,
-} from "./bot-handlers.debounce-key.js";
+import { buildTelegramInboundDebounceKey } from "./bot-handlers.debounce-key.js";
 import type { TelegramHandlerAuthorization } from "./bot-handlers.inbound-authorization.js";
 import {
   createTelegramInboundBuffers,
@@ -71,21 +68,6 @@ import { isTelegramControlLaneText } from "./sequential-key.js";
 
 const mediaLog = createSubsystemLogger("telegram/media");
 
-async function keepSpooledReplayAlive(work: Promise<unknown>): Promise<void> {
-  const lifecycle = getTelegramSpooledReplayLifecycle();
-  const intervalMs = lifecycle?.deferredHeartbeatIntervalMs;
-  const heartbeat =
-    intervalMs === undefined
-      ? undefined
-      : setInterval(() => lifecycle?.onDeferredHeartbeat?.(), intervalMs);
-  heartbeat?.unref();
-  try {
-    await work;
-  } finally {
-    clearInterval(heartbeat);
-  }
-}
-
 export function createTelegramInboundPipeline({
   params: handlerParams,
   message: messageRuntime,
@@ -106,7 +88,7 @@ export function createTelegramInboundPipeline({
     recordMessageForReplyChain,
   } = messageRuntime;
   const { authorizeInboundMessage, isTelegramAbortAuthorized } = authorizationRuntime;
-  const { cancelPending, inboundDebouncer, resolveTelegramDebounceLane, waitForJoinedTextAhead } =
+  const { cancelPending, inboundDebouncer, resolveTelegramDebounceLane } =
     createTelegramInboundBuffers({ params: handlerParams, message: messageRuntime });
 
   const {
@@ -335,14 +317,6 @@ export function createTelegramInboundPipeline({
           })
         : 0;
 
-      const batchSenderId = senderId || resolveTelegramBatchSenderId(normalizedMsg, isChannelPost);
-      const joinedTextAhead =
-        normalizedMsg.media_group_id &&
-        waitForJoinedTextAhead({ chatId, threadSpec, senderId: batchSenderId });
-      if (joinedTextAhead) {
-        await keepSpooledReplayAlive(joinedTextAhead);
-      }
-
       if (
         handleMediaGroup({
           ...mediaInput,
@@ -354,7 +328,18 @@ export function createTelegramInboundPipeline({
 
       const pendingAlbums = !bypassTextBuffer && pendingMediaGroups(mediaInput);
       if (pendingAlbums) {
-        await keepSpooledReplayAlive(pendingAlbums);
+        const lifecycle = getTelegramSpooledReplayLifecycle();
+        const intervalMs = lifecycle?.deferredHeartbeatIntervalMs;
+        const heartbeat =
+          intervalMs === undefined
+            ? undefined
+            : setInterval(() => lifecycle?.onDeferredHeartbeat?.(), intervalMs);
+        heartbeat?.unref();
+        try {
+          await pendingAlbums;
+        } finally {
+          clearInterval(heartbeat);
+        }
       }
 
       const mediaDisposition = await resolveUnaddressedGroupMediaDisposition(mediaInput);
@@ -448,11 +433,13 @@ export function createTelegramInboundPipeline({
       };
       const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
       const debounceLane = resolveTelegramDebounceLane(normalizedMsg);
-      const debounceKey = batchSenderId
+      const debounceSenderId =
+        senderId || (normalizedMsg.from?.id != null ? String(normalizedMsg.from.id) : "");
+      const debounceKey = debounceSenderId
         ? buildTelegramInboundDebounceKey({
             accountId,
             conversationKey,
-            senderId: batchSenderId,
+            senderId: debounceSenderId,
           })
         : null;
       const createDebounceEntry = (allMedia: TelegramMediaRef[]): TelegramDebounceEntry => ({

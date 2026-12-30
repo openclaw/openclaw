@@ -45,7 +45,6 @@ import type { TelegramContext } from "./bot/types.js";
 type TelegramDebounceLane = "default" | "forward";
 
 const FORWARD_BURST_QUIET_MS = 1_000;
-const FORWARD_BURST_MAX_WAIT_MS = FORWARD_BURST_QUIET_MS * 5;
 
 export type TelegramInboundMediaHydration =
   | { kind: "ready"; allMedia: TelegramMediaRef[] }
@@ -109,10 +108,6 @@ export function createTelegramInboundBuffers({
     entry: TelegramDebounceEntry,
     pending?: readonly TelegramDebounceEntry[],
   ): number => {
-    const collecting = !pending && joinedBatches.get(entry.debounceKey ?? "");
-    if (collecting) {
-      collecting.superseded = true;
-    }
     if (entry.debounceLane === "forward") {
       return FORWARD_BURST_QUIET_MS;
     }
@@ -121,16 +116,11 @@ export function createTelegramInboundBuffers({
       ? Math.max(debounceMs, fragmentGapMs)
       : debounceMs;
   };
-  const sentWithinTextWindow = (text: Message, forwardDate: number) =>
-    forwardDate >= text.date && (forwardDate - text.date) * 1_000 < resolveDebounceMs() + 1_000;
-  const hasForwardContent = (msg: Message) =>
-    Boolean(getTelegramTextParts(msg).text.trim()) ||
-    resolveTelegramPrimaryMedia(msg) !== undefined;
   const shouldDebounceTelegramEntry = (entry: TelegramDebounceEntry): boolean => {
     const textParts = getTelegramTextParts(entry.msg);
     if (entry.debounceLane === "forward") {
       // Forwarded text is content, so a forwarded command stays in its burst.
-      return hasForwardContent(entry.msg);
+      return Boolean(textParts.text.trim()) || resolveTelegramPrimaryMedia(entry.msg) !== undefined;
     }
     if (textParts.entities.some((entity) => entity.type === "bot_command" && entity.offset === 0)) {
       return false;
@@ -162,94 +152,17 @@ export function createTelegramInboundBuffers({
     return hydrated;
   };
   const updateIdOf = (entry: TelegramDebounceEntry) => entry.ctx.update?.update_id ?? 0;
-  type JoinedBatch = {
-    live: Set<TelegramDebounceEntry>;
-    superseded: boolean;
-    done: Promise<void>;
-    release: () => void;
-  };
-  const joinedBatchOf = new WeakMap<TelegramDebounceEntry, JoinedBatch>();
-  const joinedBatches = new Map<string, JoinedBatch>();
-  const findJoinedBatch = (entries: readonly TelegramDebounceEntry[]) =>
-    entries.map((entry) => joinedBatchOf.get(entry)).find((batch) => batch !== undefined);
-  const createJoinedBatch = (key: string): JoinedBatch => {
-    let resolve = () => {};
-    const done = new Promise<void>((settle) => {
-      resolve = settle;
-    });
-    const batch: JoinedBatch = {
-      live: new Set(),
-      superseded: false,
-      done,
-      release: () => {
-        if (joinedBatches.get(key) === batch) {
-          joinedBatches.delete(key);
-        }
-        resolve();
-      },
-    };
-    return batch;
-  };
-  const fitsBatch = (pending: readonly TelegramDebounceEntry[], msg: Message) =>
-    pending.length < 12 &&
-    pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
-      getTelegramTextParts(msg).text.length <=
-      50_000;
-  const followsTypedText = (
-    pending: readonly TelegramDebounceEntry[],
-    msg: Message,
-    updateId: number,
-  ) => {
-    const typed = pending.findLast((item) => item.debounceLane === "default");
-    return !typed || (msg.date >= typed.msg.date && updateId >= updateIdOf(typed));
-  };
-  const canJoinForward = (
-    pending: readonly TelegramDebounceEntry[],
-    msg: Message,
-    updateId: number,
-  ) => {
-    const previous = pending.at(-1);
-    if (!previous) {
-      return false;
-    }
-    const mixed = pending.some((item) => item.debounceLane === "default");
-    if (previous.debounceLane === "forward" && !mixed) {
-      return true;
-    }
-    const followsPrevious =
-      previous.debounceLane === "forward"
-        ? msg.date >= previous.msg.date &&
-          (msg.date - previous.msg.date) * 1_000 < FORWARD_BURST_QUIET_MS + 1_000 &&
-          updateId >= updateIdOf(previous)
-        : !pending.some(isNearLimit) && sentWithinTextWindow(previous.msg, msg.date);
-    return followsPrevious && followsTypedText(pending, msg, updateId) && fitsBatch(pending, msg);
-  };
   let cancelledCount = 0;
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
-    maxWaitMs: (entry) =>
-      entry.debounceLane === "forward" ? FORWARD_BURST_MAX_WAIT_MS : fragmentGapMs * 5,
-    resolveAppendMaxWaitMs: (entry, pending) => {
-      const joins = entry.debounceLane === "forward" && pending.at(-1)?.debounceLane === "default";
-      const key = entry.debounceKey;
-      const existing = findJoinedBatch(pending);
-      if (key && (existing || joins)) {
-        const batch = existing ?? createJoinedBatch(key);
-        for (const item of [...pending, entry]) {
-          joinedBatchOf.set(item, batch);
-          batch.live.add(item);
-        }
-        joinedBatches.set(key, batch);
-      }
-      return joins ? FORWARD_BURST_MAX_WAIT_MS : undefined;
-    },
+    maxWaitMs: (entry) => (entry.debounceLane === "forward" ? undefined : fragmentGapMs * 5),
     serializeImmediate: true,
     resolveDebounceMs: resolveTelegramDebounceEntryMs,
     buildKey: (entry) => entry.debounceKey,
     shouldDebounce: shouldDebounceTelegramEntry,
     shouldHoldFlush: async (entries) => {
       const first = entries[0];
-      if (first?.debounceLane !== "forward") {
+      if (!first || entries.at(-1)?.debounceLane !== "forward") {
         return false;
       }
       const participant = entries.findLast(
@@ -269,13 +182,22 @@ export function createTelegramInboundBuffers({
       });
     },
     canAppend: (entry, pending) => {
-      if (entry.debounceLane === "forward") {
-        return canJoinForward(pending, entry.msg, updateIdOf(entry));
+      const forwarded = entry.debounceLane === "forward";
+      if (pending[0]?.debounceLane === "forward") {
+        return forwarded;
       }
-      return pending.at(-1)?.debounceLane !== "forward" && fitsBatch(pending, entry.msg);
+      if (forwarded ? pending.some(isNearLimit) : pending.at(-1)?.debounceLane === "forward") {
+        return false;
+      }
+      return (
+        pending.length < 12 &&
+        pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
+          getTelegramTextParts(entry.msg).text.length <=
+          50_000
+      );
     },
-    onFlush: (bufferedEntries, createFlush) => {
-      const flush = createFlush({
+    onFlush: (bufferedEntries, createFlush) =>
+      createFlush({
         dispatch: async (lifecycle) => {
           const participants = spooledReplayParticipants(bufferedEntries);
           try {
@@ -382,13 +304,7 @@ export function createTelegramInboundBuffers({
             throw error;
           }
         },
-      });
-      const joined = findJoinedBatch(bufferedEntries);
-      if (joined) {
-        void flush.admission.catch(() => undefined).then(joined.release);
-      }
-      return flush;
-    },
+      }),
     onError: (error, items) => {
       releaseDispatchDedupeClaims(
         mergeDispatchDedupeClaims(...items.map((item) => item.dispatchDedupeClaims)),
@@ -415,12 +331,6 @@ export function createTelegramInboundBuffers({
       }
     },
     onCancel: (items) => {
-      for (const item of items) {
-        const joined = joinedBatchOf.get(item);
-        if (joined?.live.delete(item) && joined.live.size === 0) {
-          joined.release();
-        }
-      }
       cancelledCount += items.length;
       releaseDispatchDedupeClaims(
         mergeDispatchDedupeClaims(...items.map((item) => item.dispatchDedupeClaims)),
@@ -461,34 +371,8 @@ export function createTelegramInboundBuffers({
     return cancelledCount;
   };
 
-  const waitForJoinedTextAhead = ({
-    chatId,
-    threadSpec,
-    senderId,
-  }: Omit<TelegramPendingInboundTarget, "stopUpdateId">): Promise<void> | undefined => {
-    if (!senderId) {
-      return undefined;
-    }
-    const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
-    const ownKey = buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId });
-    const prefix = ownKey.slice(0, ownKey.length - senderId.length);
-    const ahead = [...joinedBatches].filter(
-      ([key]) => key.startsWith(prefix) && !key.slice(prefix.length).includes(":"),
-    );
-    if (ahead.length === 0) {
-      return undefined;
-    }
-    for (const [key, batch] of ahead) {
-      if (key === ownKey && !batch.superseded) {
-        void inboundDebouncer.flushKey(key);
-      }
-    }
-    return Promise.all(ahead.map(([, batch]) => batch.done)).then(() => undefined);
-  };
-
   return {
     cancelPending,
-    waitForJoinedTextAhead,
     inboundDebouncer,
     resolveTelegramDebounceLane,
   };
