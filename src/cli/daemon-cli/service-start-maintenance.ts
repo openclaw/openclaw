@@ -71,20 +71,15 @@ function inspectStartupHolder(
   if (held.holderPid === servicePid) {
     return "managed";
   }
-  if (held instanceof StateDatabaseAdmissionPendingError) {
-    try {
-      const ancestry = readProcessAncestry(held.holderPid, { throughPid: servicePid });
-      if (ancestry === null) {
-        return held;
-      }
-      if (ancestry.stoppedBy === "through-pid") {
-        return "managed";
-      }
-    } catch {
-      return undefined;
+  try {
+    const ancestry = readProcessAncestry(held.holderPid, { throughPid: servicePid });
+    if (ancestry === null) {
+      return held instanceof StateDatabaseAdmissionPendingError ? held : undefined;
     }
+    return ancestry.stoppedBy === "through-pid" ? "managed" : undefined;
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 export async function readServiceStartupState<T>(
