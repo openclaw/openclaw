@@ -301,13 +301,17 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     },
   );
 
-  it.each([{ model: "other/replacement" }, { fallbacks: ["other/replacement"] }])(
-    "continues a running learning batch after a model-only edit %j",
-    async (route) => {
+  it.each<[{ model: string } | { fallbacks: string[] }, boolean]>([
+    [{ model: "other/replacement" }, false],
+    [{ fallbacks: ["other/replacement"] }, false],
+    [{ model: "other/replacement" }, true],
+  ])(
+    "keeps progress but not failures after a model-only edit %j (failed: %s)",
+    async (route, failed) => {
       const { storePath } = await makeStorePath();
       const run = vi.fn<CronServiceDeps["runIsolatedAgentJob"]>(async (params) => {
         await cron.update(params.job.id, { payload: { kind: "agentTurn", ...route } });
-        return productiveRun()(params);
+        return failed ? throttle() : productiveRun()(params);
       });
       const cron = restartService(storePath, { runIsolatedAgentJob: run });
       onTestFinished(() => cron.stop());
@@ -318,6 +322,11 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       await cron.run(job.id, "due");
       const state = (await cron.readJob(job.id))?.state;
       expect(state?.scheduleActivatedAtMs).toBe(activatedAt);
+      if (failed) {
+        expect(state?.consecutiveErrors).toBe(0);
+        expect(state?.nextRunAtMs).toBe(FIRST_RUN_AT + 24 * 60 * MINUTE);
+        return;
+      }
       expect(state?.nextRunAtMs).toBe(FIRST_RUN_AT + 2_000);
       vi.setSystemTime(FIRST_RUN_AT + 2_000);
       await cron.run(job.id, "due");
@@ -361,6 +370,16 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     },
   );
 
+  it("keeps daily billing cadence after a forced run during a throttle wait", async () => {
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockResolvedValueOnce(throttle())
+      .mockResolvedValueOnce(throttle("Payment required", "billing"));
+    const { cron, id } = await runLearning(run);
+    await cron.run(id, "force");
+    expect((await cron.readJob(id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 24 * 60 * MINUTE);
+  });
+
   it.each([{ model: "other/replacement" }, { fallbacks: ["other/replacement"] }])(
     "retires the learning failure streak with the old route %j",
     async (route) => {
@@ -370,11 +389,13 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       }));
       expect((await cron.readJob(id))?.state.consecutiveErrors).toBe(1);
       await cron.update(id, {
-        schedule: { kind: "cron", expr: "1 12 * * *", tz: "UTC", staggerMs: 0 },
+        ...("fallbacks" in route && {
+          schedule: { kind: "cron" as const, expr: "1 12 * * *", tz: "UTC", staggerMs: 0 },
+        }),
         payload: { kind: "agentTurn", ...route },
       });
       expect((await cron.readJob(id))?.state).toMatchObject({
-        nextRunAtMs: FIRST_RUN_AT + MINUTE,
+        nextRunAtMs: FIRST_RUN_AT + ("fallbacks" in route ? 1 : 24 * 60) * MINUTE,
         consecutiveErrors: 0,
       });
     },
