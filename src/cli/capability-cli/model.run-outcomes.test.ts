@@ -373,6 +373,31 @@ it("resolves a configured model alias for Gateway --model runs", async () =>
     });
   }));
 
+it.each([
+  ["quick", "claude-haiku-4-5@home"],
+  ["quick@work", "claude-haiku-4-5@work"],
+  ["dated@work", "claude-opus-4-6@20260101@work"],
+])("sends alias %s with one auth profile", async (alias, model) =>
+  withOpenClawTestState({}, async (state) => {
+    await state.writeConfig({
+      agents: {
+        defaults: {
+          models: {
+            "anthropic/claude-haiku-4-5@home": { alias: "quick" },
+            "anthropic/claude-opus-4-6@20260101": { alias: "dated" },
+          },
+        },
+      },
+    });
+    mocks.callGateway.mockResolvedValue({ result: { payloads: [{ text: "ok" }] } });
+    await runModel("--gateway", "--model", alias);
+    expect(mocks.callGateway.mock.calls[0]?.[0]?.params).toMatchObject({
+      provider: "anthropic",
+      model,
+    });
+  }),
+);
+
 it("still rejects a bare --model that is not a configured alias", async () => {
   vi.mocked(resolveLocalCapabilityRuntimeConfig).mockResolvedValueOnce(haikuAliasConfig);
   await expect(runModel("--local", "--model", "sonnet")).rejects.toThrow(

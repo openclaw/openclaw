@@ -122,8 +122,12 @@ async function expandConfiguredModelAlias(
   if (!resolved?.alias) {
     return raw;
   }
-  const ref = `${resolved.ref.provider}/${resolved.ref.model}`;
-  return profile ? `${ref}@${profile}` : ref;
+  const { provider, model: target } = resolved.ref;
+  if (!profile) {
+    return `${provider}/${target}`;
+  }
+  // The caller's profile replaces one configured on the alias target.
+  return `${provider}/${splitTrailingAuthProfile(target).model}@${profile}`;
 }
 
 export function registerModelCapabilityCommands(capability: Command): void {
