@@ -4832,6 +4832,7 @@ class ChatController internal constructor(
     mutationReconciliationState: ChatOutboxBranchState? = null,
     transcriptOwner: ChatTranscriptHistoryRefresh.Owner? = null,
     openRetries: HistoryOpenRetries? = null,
+    onPublished: () -> Unit = {},
   ): HistoryRefreshResult {
     // Snapshot-only Gateways retain their existing independent read semantics.
     // A cursor-backed window has one read/publication lane; route retirement does
@@ -4842,7 +4843,7 @@ class ChatController internal constructor(
       }
     if (mutex != null) mutex.lock()
     try {
-      return fetchAndApplyHistoryOwned(sessionKey, generation, purpose, runIdsToReconcile, markCompletedTranscript, refreshBranches, mutationReconciliationState, transcriptOwner, openRetries)
+      return fetchAndApplyHistoryOwned(sessionKey, generation, purpose, runIdsToReconcile, markCompletedTranscript, refreshBranches, mutationReconciliationState, transcriptOwner, openRetries, onPublished)
     } finally {
       mutex?.unlock()
     }
@@ -4858,6 +4859,7 @@ class ChatController internal constructor(
     mutationReconciliationState: ChatOutboxBranchState?,
     transcriptOwner: ChatTranscriptHistoryRefresh.Owner?,
     openRetries: HistoryOpenRetries?,
+    onPublished: () -> Unit,
   ): HistoryRefreshResult {
     var requestSequence = historyRequestSequence.incrementAndGet()
     val healthRefresh =
@@ -5222,6 +5224,7 @@ class ChatController internal constructor(
         if (refreshBranches && branchSnapshot != null) {
           refreshSessionBranches(branchSnapshot, historyBranchState, BranchRefreshPurpose.Reconcile, historySequence = requestSequence)
         }
+        onPublished()
         pollHealthIfNeeded(sessionKey, generation)
         if (outboxChanged) kickFlushForRoutedBacklog()
         if (history.newerCursor != null) loadHistoryPage(older = false)
@@ -8396,7 +8399,10 @@ class ChatController internal constructor(
     val sessionKey = _sessionKey.value
     val generation = historyLoadGeneration.get()
 
-    suspend fun refresh(transcriptOwner: ChatTranscriptHistoryRefresh.Owner? = null) {
+    suspend fun refresh(
+      transcriptOwner: ChatTranscriptHistoryRefresh.Owner? = null,
+      onPublished: () -> Unit = {},
+    ) {
       val result =
         try {
           fetchAndApplyHistory(
@@ -8406,6 +8412,7 @@ class ChatController internal constructor(
             runIdsToReconcile = runIdsToReconcile,
             markCompletedTranscript = runIdsToReconcile.isNotEmpty(),
             transcriptOwner = transcriptOwner,
+            onPublished = onPublished,
           )
         } catch (err: Throwable) {
           if (purpose == HistoryRefreshPurpose.Transcript) throw err
@@ -8439,7 +8446,7 @@ class ChatController internal constructor(
               owner.gatewayScope == currentCacheScope() && owner.agentId == resolveAgentIdForSessionKey(_sessionKey.value)
           }
         },
-        refresh = { refresh(owner) },
+        refresh = { onPublished -> refresh(owner, onPublished) },
       )
       return
     }

@@ -59,6 +59,52 @@ class ChatControllerSessionMessageSubscriptionTest {
     }
 
   @Test
+  fun aSlowSessionListDoesNotHoldBackTheNextSavedMessage() =
+    runTest {
+      val refreshHistory = CompletableDeferred<Unit>()
+      val sessionList = CompletableDeferred<Unit>()
+      var holdSessionList = false
+      var listing = false
+      var saved = 1
+      var refreshing = false
+      val (controller, _) =
+        backgroundScope.chatControllerTestSetup {
+          respond("chat.history") {
+            if (refreshing) {
+              refreshing = false
+              refreshHistory.await()
+            }
+            historyResponse("physical-first", (1..saved).map { ReplayHistoryMessage("assistant", "m$it", it.toLong(), entryId = "m$it") })
+          }
+          respond("sessions.list") { _ ->
+            if (holdSessionList) {
+              listing = true
+              sessionList.await()
+            }
+            emptyChatGatewayResponse("sessions.list")
+          }
+        }
+      controller.load(first)
+      runCurrent()
+      refreshing = true
+      controller.refresh()
+      runCurrent()
+
+      fun save(): String? {
+        saved += 1
+        controller.handleGatewayEvent("session.message", """{"sessionKey":"$first","agentId":"main","phase":"message"}""")
+        runCurrent()
+        return controller.messages.value
+          .lastOrNull()
+          ?.entryId
+      }
+      holdSessionList = true
+      assertEquals("m2", save())
+      assertTrue(listing)
+      assertEquals("m3", save())
+    }
+
+  @Test
   fun switchingAndReconnectingMoveTheSubscription() =
     runTest {
       val (controller, requests) =

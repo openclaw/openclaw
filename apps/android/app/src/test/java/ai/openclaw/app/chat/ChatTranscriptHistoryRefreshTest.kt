@@ -12,7 +12,6 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -115,6 +114,33 @@ class ChatTranscriptHistoryRefreshTest {
     }
 
   @Test
+  fun aPublishedReadLetsTheNextOneStartWhileItSettles() =
+    runTest {
+      val refresh = ChatTranscriptHistoryRefresh(backgroundScope, 750)
+      val owner = ChatTranscriptHistoryRefresh.Owner("main", 1, ChatCacheScope("gateway", 1), "main")
+      val publish = CompletableDeferred<Unit>()
+      val sessionList = CompletableDeferred<Unit>()
+      var reads = 0
+
+      fun messageEvent() =
+        refresh.request(owner, isCurrent = { true }, refresh = { published ->
+          if (++reads == 1) {
+            publish.await()
+            published()
+            sessionList.await()
+          }
+        })
+      messageEvent()
+      runCurrent()
+      messageEvent()
+      runCurrent()
+      assertEquals(1, reads)
+      publish.complete(Unit)
+      runCurrent()
+      assertEquals(2, reads)
+    }
+
+  @Test
   fun aNewOwnerReadsWithoutWaitingForTheOldOne() =
     runTest {
       val refresh = ChatTranscriptHistoryRefresh(backgroundScope, 750)
@@ -143,23 +169,27 @@ class ChatTranscriptHistoryRefreshTest {
       if (refused) recoveryWantsLock.countDown()
       synchronized(controllerLock) { true }
     }
-    refresh.request(owner, isCurrent, refresh = {
-      readStarted.countDown()
-      eventHoldsLock.await()
-      refused = true
-      throw refusal()
-    })
-    assertTrue(readStarted.await(5, TimeUnit.SECONDS))
-    val event =
+    try {
+      refresh.request(owner, isCurrent, refresh = {
+        readStarted.countDown()
+        eventHoldsLock.await(5, TimeUnit.SECONDS)
+        refused = true
+        throw refusal()
+      })
+      assertTrue(readStarted.await(5, TimeUnit.SECONDS))
+      val eventFinished = CountDownLatch(1)
       thread(isDaemon = true) {
         synchronized(controllerLock) {
           eventHoldsLock.countDown()
-          recoveryWantsLock.await()
-          refresh.request(owner, isCurrent = { true }, refresh = {})
+          if (recoveryWantsLock.await(5, TimeUnit.SECONDS)) {
+            refresh.request(owner, isCurrent = { true }, refresh = {})
+            eventFinished.countDown()
+          }
         }
       }
-    event.join(5_000)
-    assertFalse("the event is still waiting for the refused read", event.isAlive)
-    scope.cancel()
+      assertTrue("the event is still waiting for the refused read", eventFinished.await(10, TimeUnit.SECONDS))
+    } finally {
+      scope.cancel()
+    }
   }
 }

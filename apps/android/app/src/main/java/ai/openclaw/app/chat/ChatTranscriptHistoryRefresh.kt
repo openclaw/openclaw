@@ -1,6 +1,7 @@
 package ai.openclaw.app.chat
 
 import ai.openclaw.app.gateway.GatewayRequestRejected
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -38,7 +39,6 @@ internal class HistoryOpenRetries {
   }
 }
 
-/** Merges events during a read into one trailing read and coalesces recovery after worker refusals. */
 internal class ChatTranscriptHistoryRefresh(
   private val scope: CoroutineScope,
   private val retryDelayMs: Long,
@@ -72,7 +72,7 @@ internal class ChatTranscriptHistoryRefresh(
   fun request(
     owner: Owner,
     isCurrent: () -> Boolean,
-    refresh: suspend () -> Unit,
+    refresh: suspend (published: () -> Unit) -> Unit,
   ) {
     if (!isCurrent()) return
     val read =
@@ -87,9 +87,15 @@ internal class ChatTranscriptHistoryRefresh(
       .launch {
         while (isCurrent()) {
           synchronized(readingLock) { read.readAgain = false }
-          var refused = false
-          runCatchingCancellable { refresh() }.onFailure { err -> refused = isRetryableRefusal(err) }
-          if (refused) queueRecovery(owner, isCurrent, refresh)
+          val settled = CompletableDeferred<Boolean>()
+          scope
+            .launch {
+              val failure = runCatchingCancellable { refresh { settled.complete(false) } }.exceptionOrNull()
+              val refused = failure != null && isRetryableRefusal(failure)
+              if (refused) queueRecovery(owner, isCurrent, refresh)
+              settled.complete(refused)
+            }.invokeOnCompletion { settled.complete(false) }
+          val refused = settled.await()
           val finished =
             synchronized(readingLock) {
               (refused || !read.readAgain).also { if (it && reading === read) reading = null }
@@ -104,7 +110,7 @@ internal class ChatTranscriptHistoryRefresh(
   private fun queueRecovery(
     owner: Owner,
     isCurrent: () -> Boolean,
-    refresh: suspend () -> Unit,
+    refresh: suspend (published: () -> Unit) -> Unit,
   ) {
     val job =
       synchronized(this) {
@@ -134,7 +140,7 @@ internal class ChatTranscriptHistoryRefresh(
                 if (!shouldRead) break
                 delay(retryDelayMs)
                 if (!isCurrent()) break
-                runCatchingCancellable { refresh() }.onFailure { err ->
+                runCatchingCancellable { refresh {} }.onFailure { err ->
                   if (isRetryableRefusal(err)) {
                     // A worker refusal does not discharge a committed transcript invalidation.
                     synchronized(this@ChatTranscriptHistoryRefresh) { request.requested = true }
