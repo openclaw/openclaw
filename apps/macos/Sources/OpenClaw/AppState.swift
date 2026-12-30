@@ -1196,12 +1196,13 @@ extension AppState {
     private static func preservesLocalMode(_ root: [String: Any]) -> Bool {
         guard ConnectionModeResolver.fileMode(root["gateway"] as? [String: Any]) == "local" else { return false }
         let manager = GatewayProcessManager.shared
-        let retained = AppDefaults.standard.bool(forKey: pauseDefaultsKey) &&
-            (try? manager.retainedServiceIntent()) != nil
-        let pausedService = retained || (try? manager.shouldDeferLegacyServiceWhilePaused()) == true
+        let paused = AppDefaults.standard.bool(forKey: pauseDefaultsKey)
+        let retained = paused && (try? manager.retainedServiceIntent()) != nil
+        let pausedChild = paused && manager.gatewayHosting == .app && manager.usesSeededGateway
+        let managed = retained || pausedChild || (try? manager.shouldDeferLegacyServiceWhilePaused()) == true
         return manager.installation(
             for: GatewayEnvironment.gatewayPort(root: root),
-            whenMissing: pausedService ? .managed : .external) != .managed
+            whenMissing: managed ? .managed : .external) != .managed
     }
 
     static func syncedGatewayRoot(
