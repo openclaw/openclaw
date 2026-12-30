@@ -483,7 +483,7 @@ export function applyJobResult(
       job.state.lastError =
         (learningProviderLimit
           ? "Paused: provider limit reached. "
-          : "Paused after three unsuccessful batches. ") + (result.error ?? "Check Recent runs.");
+          : "Paused after unsuccessful batches. ") + (result.error ?? "Check Recent runs.");
       if (uncertainLearningWrite) {
         job.state.lastError += " Verify earlier writes before enabling learning again.";
       } else if (

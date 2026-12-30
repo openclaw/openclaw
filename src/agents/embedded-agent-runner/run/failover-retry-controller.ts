@@ -456,6 +456,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       retryDelaysMs?: readonly number[];
       message?: string;
       code?: string;
+      errorType?: string;
       retryAfterMs?: number;
       maxRetryDelayMs?: number;
       idleTimedOut?: boolean;

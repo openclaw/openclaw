@@ -98,7 +98,7 @@ export type RunEmbeddedAgentParams = Pick<
   retryTransientErrors?: boolean;
   rejectedStepRetryLimit?: (refusal: {
     message?: string;
-    code?: string;
+    errorType?: string;
     retryAfterMs?: number;
   }) => number;
   disableTrajectory?: boolean;

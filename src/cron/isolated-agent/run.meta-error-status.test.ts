@@ -509,6 +509,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         const retry = controller.maybeRetryTransient;
         expect(await retry({ ...refusal, retryAfterMs: 60_000 })).toBe(false);
         expect(await retry({ ...refusal, rejectedWithoutOutput: false })).toBe(false);
+        expect(await retry({ ...refusal, errorType: "usage_limit_reached" })).toBe(false);
         expect(sleep).not.toHaveBeenCalled();
         expect(await retry(refusal)).toBe(true);
         expect(await retry(refusal)).toBe(true);
@@ -612,12 +613,21 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     hadPotentialSideEffects: boolean;
     attempts?: FallbackAttempt[];
     message?: string;
+    errorType?: string;
+    errorCode?: string;
     wait?: number;
   }>([
     { kind: "codex-prompt", hadPotentialSideEffects: true },
     { kind: "codex-prompt", hadPotentialSideEffects: false },
     { kind: "assistant-payload", hadPotentialSideEffects: true },
     { kind: "wrapped-tpm", hadPotentialSideEffects: false, wait: 118 },
+    ...["plan-quota", "wrapped-plan-quota"].map((kind) => ({
+      kind,
+      hadPotentialSideEffects: false,
+      message: "Request cannot be served. Please retry in 30 seconds.",
+      errorType: "usage_limit_reached",
+      errorCode: "google_plan_allowance_exhausted",
+    })),
     ...perMinuteRefusals.map(({ kind, message }) => ({
       kind,
       message,
@@ -667,7 +677,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     },
   ])(
     "preserves $kind rate limit and replay evidence (effects: $hadPotentialSideEffects)",
-    async ({ kind, hadPotentialSideEffects, attempts, message, wait }) => {
+    async ({ kind, hadPotentialSideEffects, attempts, message, errorType, errorCode, wait }) => {
       const learning = kind !== "codex-prompt" && kind !== "assistant-payload";
       await useRealOutcome();
       const ctx = { provider: "openai", model: "gpt-5.4" };
@@ -681,6 +691,8 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       const assistant = emptyAssistant({
         ...ctx,
         stopReason: "error",
+        errorType,
+        errorCode,
         errorMessage:
           codexErr?.message ?? (learning ? (message ?? tpmMessage) : "429 Too Many Requests"),
         ...(kind === "assistant-payload" && { retryAfterMs: 300_000 }),
@@ -707,7 +719,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       });
       expectComplete(resolved);
       expect(resolved.result.meta.error?.fallbackSafe).toBe(learning && !hadPotentialSideEffects);
-      if (kind === "wrapped-tpm") {
+      if (kind === "wrapped-tpm" || kind === "wrapped-plan-quota") {
         const failure = classifyEmbeddedRunnerResultForModelFallback({
           ...ctx,
           result: resolved.result,

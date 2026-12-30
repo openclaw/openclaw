@@ -297,7 +297,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
         expect(saved?.state.lastError).toContain(error);
       }
       expect(run).toHaveBeenCalledTimes(3);
-      expect((await cron.readJob(id))?.state.lastError).toContain("three unsuccessful batches");
+      expect((await cron.readJob(id))?.state.lastError).toContain("unsuccessful batches");
     },
   );
 
