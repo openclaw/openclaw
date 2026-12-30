@@ -20,8 +20,7 @@ type McpRequest = {
 };
 
 type EndMcpRequest = (failure?: { type: string; rpcCode?: string }) => void;
-type ChannelTurnOutcome = DispatchProcessedNote & { errorType?: string };
-type EndDiagnosticSpan = (failed: boolean, note?: ChannelTurnOutcome, aborted?: boolean) => void;
+type EndDiagnosticSpan = (failed: boolean, note?: DispatchProcessedNote, aborted?: boolean) => void;
 
 type PropagatedTraceContext = DiagnosticTraceContext & {
   readonly exportEligible?: boolean;
@@ -88,7 +87,7 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
 async function withDiagnosticSpan<T>(
   start: () => EndDiagnosticSpan | undefined,
   run: () => Promise<T>,
-  readOutcome?: (failure: unknown) => ChannelTurnOutcome | undefined,
+  readOutcome?: (failure: unknown) => DispatchProcessedNote | undefined,
   isInterrupted?: (error: unknown) => boolean,
 ): Promise<T> {
   let end: ReturnType<typeof start>;
@@ -114,7 +113,7 @@ async function withDiagnosticSpan<T>(
 export function runWithChannelTurnTrace<T>(
   channel: string,
   run: () => Promise<T>,
-  readOutcome: (failure: unknown) => ChannelTurnOutcome | undefined,
+  readOutcome: (failure: unknown) => DispatchProcessedNote | undefined,
   isInterrupted: (error: unknown) => boolean,
 ): Promise<T> {
   const start = tracePropagationState.activeBridge?.startChannelTurn;

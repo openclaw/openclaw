@@ -878,10 +878,13 @@ test.each([
   ]);
 });
 
-test("reports a terminal partial delivery instead of a superseded dispatch error", async () => {
+test.each([
+  ["partial-after-error", "CHANNEL_PARTIAL_DELIVERY"],
+  ["deferred-after-error", "CHANNEL_DELIVERY_FAILED"],
+] as const)("reports the terminal delivery failure for %s", async (phase, errorType) => {
   await startOtelService({ traces: true });
-  await expect(sendOtelChannelReply("telegram", "partial-after-error")).rejects.toMatchObject({
-    code: "CHANNEL_PARTIAL_DELIVERY",
+  await expect(sendOtelChannelReply("slack", phase)).rejects.toMatchObject({
+    ...(phase === "partial-after-error" ? { code: "CHANNEL_PARTIAL_DELIVERY" } : {}),
     message: "finalization failed",
   });
   const spans = sdk.exporter.getFinishedSpans();
@@ -889,11 +892,11 @@ test("reports a terminal partial delivery instead of a superseded dispatch error
   expect.soft(spans[0]?.attributes["openclaw.reason"]).toBeUndefined();
   expect.soft(spans[0]?.attributes).toMatchObject({
     "openclaw.outcome": "error",
-    "error.type": "CHANNEL_PARTIAL_DELIVERY",
+    "error.type": errorType,
   });
   expect(spans[0]?.status).toEqual({
     code: SpanStatusCode.ERROR,
-    message: "CHANNEL_PARTIAL_DELIVERY",
+    message: errorType,
   });
 });
 

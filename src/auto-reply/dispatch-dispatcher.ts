@@ -3,6 +3,7 @@ import { logVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { noteDeliverySettlementFailure } from "./reply/dispatch-processed-outcome.js";
 import type { ReplyDispatchReceipt, ReplyDispatcher } from "./reply/reply-dispatcher.types.js";
 
 type ReplyDispatcherSettledTask = () => Promise<void> | void;
@@ -102,6 +103,7 @@ export async function withReplyDispatcher<T>(params: {
     params.onSettledReceipt?.(receipt);
   } catch (error) {
     if ("value" in run) {
+      noteDeliverySettlementFailure();
       throw error;
     }
   }

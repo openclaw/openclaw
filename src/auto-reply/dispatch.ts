@@ -27,6 +27,7 @@ import type {
   DispatchFromConfigResult,
   DispatchReplyFromConfig,
 } from "./reply/dispatch-from-config.types.js";
+import { noteDeliverySettlementFailure } from "./reply/dispatch-processed-outcome.js";
 import type {
   InternalGetReplyFromConfig,
   InternalGetReplyOptions,
@@ -344,9 +345,14 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
       onSessionMetadataChanges: params.onSessionMetadataChanges,
     });
   } finally {
+    let settled = false;
     try {
       await settledDeliveries;
+      settled = true;
     } finally {
+      if (!settled) {
+        noteDeliverySettlementFailure();
+      }
       foregroundReplyLease?.release();
       markRunComplete();
       markDispatchIdle();

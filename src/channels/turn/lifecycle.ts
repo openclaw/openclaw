@@ -8,6 +8,7 @@ import {
   settleReplyPendingFinalDelivery,
   suppressPendingFinalDelivery,
 } from "../../auto-reply/reply/dispatch-from-config.pending-final.js";
+import { noteDeliverySettlementFailure } from "../../auto-reply/reply/dispatch-processed-outcome.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import { isReplyDispatchDeliveryPending } from "../../auto-reply/reply/reply-dispatch-outcome.js";
 import { runWithSessionInitConflictRetry } from "../../auto-reply/reply/session-init-conflict-retry.js";
@@ -693,6 +694,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
           throw toErrorObject(dispatchError, "channel dispatch failed");
         }
         if (settlementError !== undefined) {
+          noteDeliverySettlementFailure();
           throw toErrorObject(settlementError, "channel delivery settlement failed");
         }
         return dispatchResult!;

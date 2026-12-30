@@ -159,6 +159,7 @@ export async function sendOtelChannelReply(
     | "adapter-abort"
     | "partial-delivery"
     | "partial-after-error"
+    | "deferred-after-error"
     | "reported-error"
     | "recovered"
     | "refused",
@@ -217,11 +218,33 @@ export async function sendOtelChannelReply(
         );
       }
       lifecycle.markProcessing();
-      if (phase === "partial-after-error") {
-        const reason = "dispatch_failed";
-        noteDispatchProcessedOutcome({ outcome: "error", reason });
-        lifecycle.markProcessed("error", { reason, error: "earlier dispatch failure" });
-        lifecycle.markIdle();
+      if (phase === "partial-after-error" || phase === "deferred-after-error") {
+        const reportFailure = () => {
+          const reason = "dispatch_failed";
+          noteDispatchProcessedOutcome({ outcome: "error", reason });
+          lifecycle.markProcessed("error", { reason, error: "earlier dispatch failure" });
+          lifecycle.markIdle();
+        };
+        if (phase === "deferred-after-error") {
+          const { dispatchInboundMessageWithBufferedDispatcher } =
+            await import("../../../../src/auto-reply/dispatch.js");
+          return dispatchInboundMessageWithBufferedDispatcher({
+            ctx: { SessionKey: sessionKey, Provider: channel, ChatType: "direct" },
+            cfg: {},
+            dispatcherOptions: {
+              deliver: async () => undefined,
+              onSettled: async () => {
+                throw new Error("finalization failed");
+              },
+            },
+            dispatchReplyFromConfig: async ({ dispatcher }) => {
+              dispatcher.sendFinalReply({ text: "synthetic failure", isError: true });
+              reportFailure();
+              return result;
+            },
+          });
+        }
+        reportFailure();
         throw createChannelPartialDeliveryError(new Error("finalization failed"), {
           visibleReplySent: true,
           content: "private preview",

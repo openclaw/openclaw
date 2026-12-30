@@ -4,6 +4,7 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 export type DispatchProcessedNote = {
   outcome: "completed" | "skipped" | "error";
   reason?: string;
+  errorType?: "CHANNEL_DELIVERY_FAILED" | "CHANNEL_PARTIAL_DELIVERY";
 };
 
 type DispatchProcessedOutcomeSink = { current?: DispatchProcessedNote };
@@ -26,6 +27,10 @@ export async function withDispatchProcessedOutcomeSink<T>(
 
 export function readDispatchProcessedOutcome(): DispatchProcessedNote | undefined {
   return dispatchProcessedOutcomeSink.getStore()?.current;
+}
+
+export function noteDeliverySettlementFailure(): void {
+  noteDispatchProcessedOutcome({ outcome: "error", errorType: "CHANNEL_DELIVERY_FAILED" });
 }
 
 export function noteDispatchProcessedOutcome(note: DispatchProcessedNote): void {
