@@ -535,7 +535,6 @@ export function readToolTurn(input: ResponsesInputItem[], findPlan?: FindMockToo
   const start = taskTurnStart(input, end);
   const lastId = readToolOutputCallId(output);
   const call = start > 0 && findToolCallByCallId(input, lastId);
-  // Only displace a late result when its call predates this prompt or its task retired.
   if ((!call || input.lastIndexOf(call) >= start) && !findPlan?.(lastId)?.retired) {
     return { output };
   }
@@ -555,8 +554,6 @@ export function readToolTurn(input: ResponsesInputItem[], findPlan?: FindMockToo
       }
     } else if (isResponsesToolCallOutput(item)) {
       const id = readToolOutputCallId(item);
-      // An incremental request can omit either call. Match the whole wire ID,
-      // including any item suffix, against the session before trusting an echo.
       const plan = findPlan?.(id);
       const owner = calls.get(baseCallId(id));
       if (plan ? !plan.retired : owner && matchesMockCall(id, owner.call_id, owner.id)) {

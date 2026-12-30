@@ -211,8 +211,6 @@ export function resolveActiveScenarioTask(
         return {
           prompt: text,
           readAnswered,
-          // A switch can drop receipts but retain the answer. The remaining
-          // history is strictly before this request, even inside a projection.
           priorReadCodes:
             /tool continuity check/i.test(text) || text.includes("QA_MODEL_SWITCH.md")
               ? priorReadCodes(history)

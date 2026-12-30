@@ -1691,8 +1691,6 @@ async function buildResponsesPayload(
     }
     return assistantReply();
   }
-  // A pending kickoff can survive a resume. Reading again after the answer
-  // would expose a file the harness has already rewritten for the next turn.
   const readPrompt = options.activeTask.readAnswered
     ? ""
     : (options.activeTask.prompt ?? currentPrompt);
@@ -1859,8 +1857,6 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     );
     const activeTask = resolveActiveScenarioTask(input, findPlan, {
       taskOrigin: completion.taskOrigin,
-      // A cold replay has no earlier task to retire. Otherwise only a
-      // validated receipt dates a prompt that precedes the final resume.
       canLinkAcrossResume: !previousState?.task.started || completion.currentTaskReceipt,
     });
     const taskPrompt = activeTask.prompt ?? "";
@@ -1885,8 +1881,6 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const compactionRequested = QA_COMPACTION_RETRY_PROMPT_RE.test(taskPrompt);
     const compactionTask =
       compactionRequested || taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER);
-    // When compaction drops a call but keeps its result, the saved task
-    // identifies its prompt without keeping an unbounded transcript alive.
     const promptDigest = taskPrompt
       ? createHash("sha256").update(taskPrompt).digest("hex")
       : undefined;
@@ -1919,10 +1913,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       (!attachedWrite || newWriteAfterResult) &&
       (activeTask.startsTask ||
         replacesUnanchoredCall ||
-        // Earlier user items can be history for a resume. Only a write
-        // checkpoint needs to claim the task before we issue a new call.
         (requestKind === "agent-initial" && !prior.started && compactionTask));
-    // Resolve ownership against the previous task before retiring its plans.
     const replacement =
       startsTask &&
       requestKind === "tool-continuation" &&
@@ -1978,8 +1969,6 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         echoedPlan.plannedWireToolName === "exec" &&
         codeModeControlJson?.status === "waiting" &&
         !compactionTask &&
-        // A pending write without its checkpoint must not claim an ordinary
-        // exec slot and prevent recovery when that checkpoint arrives.
         !compactionWrite
       ) {
         task.exec = echoedPlan;
@@ -2198,8 +2187,6 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     });
     if (recorded.outcome === "success") {
       if (plan.plannedToolCallId) {
-        // Even a projected prompt can issue a fresh call. Its receipt now
-        // belongs to this task, so a later replay cannot open another one.
         task.issued.add(recorded);
         task.started = true;
         task.promptDigest ??= promptDigest;

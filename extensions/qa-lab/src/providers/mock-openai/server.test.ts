@@ -1794,7 +1794,6 @@ describe("qa mock openai server", () => {
       expect(await openAiReply(server, priorWait, restored)).toBe(marker);
       expect(await openAiReply(server, [redirected, done], restored)).toBe("");
       expect(await openAiReply(server, [...chain, second, done], restored)).toBe(marker);
-      // A second poll issued from the first poll's pending result is a chain.
       expect(await openAiReply(server, [resumed, done], restored)).toBe("");
       expect(await openAiReply(server, [resumed, done], polling)).toBe("");
       for (const invalid of [wrongTarget, otherWait]) {
@@ -3146,7 +3145,6 @@ describe("qa mock openai server", () => {
         toolResult("image", '{"status":"accepted"}'),
       );
       const issued = findToolCall(await respondOpenAi(server, input, options), name);
-      // Reuse valid generated code so both the target marker and its source agree.
       const other = findToolCall(
         await respondOpenAi(server, "Subagent self yield QA worker.", {
           ...options,
@@ -4547,12 +4545,10 @@ describe("qa mock openai server", () => {
       expect(response.status).toBe(code);
       expect(await response.json()).toEqual(error);
     }
-    // Evict the wait as well as the original call, then resume by ID alone.
     await send(limit + 1);
     await send(limit + 2);
     const receipt = JSON.stringify(compactionWriteResult);
     const result = toolResult(id, receipt);
-    // Evict both yields. Replaying the old call cannot settle the fresh task.
     await send(limit + 3);
     await send(limit + 4);
     await send(limit + 5);

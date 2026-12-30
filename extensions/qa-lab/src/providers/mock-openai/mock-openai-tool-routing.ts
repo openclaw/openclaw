@@ -386,8 +386,6 @@ export function replayCodeModeWait(
   args: Record<string, unknown> | undefined,
 ) {
   const parentId = baseCallId(receipt);
-  // A later exec can replace the active read. Only the live tail can advance,
-  // but an earlier receipt can still recover its own recorded successor.
   const last = root && task.waits.findLast((wait) => wait.root === root);
   if ((last ?? root)?.plannedToolCallId === parentId) {
     return undefined;
@@ -598,8 +596,6 @@ function readEchoedWaits(
     return null;
   }
   if (matchedWait !== waits.at(-1)) {
-    // A restart can echo a pending parent after its wait was issued. Only
-    // replay a linked edge. Terminal or conflicting receipts cannot rewind it.
     const id = output && baseCallId(readToolOutputCallId(output));
     if (
       closed ||
@@ -712,8 +708,6 @@ export function readScenarioToolCompletion(
     toolOutputCallId,
     toolOutputStructuredError: readToolOutputStructuredError(output),
     currentTaskReceipt,
-    // A poll may arrive after a different user task starts. Date its result by
-    // the original exec or the pending receipt if compaction removed that call.
     taskOrigin:
       activeCall ??
       waitTarget ??
