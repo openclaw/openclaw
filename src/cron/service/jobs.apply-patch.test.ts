@@ -4,10 +4,7 @@ import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { projectCronJobThroughStorageCodec } from "../store/row-codec.js";
 import type { CronJob, CronJobCreate, CronJobPatch } from "../types.js";
-import {
-  resolveCronOperatorExecutionRevision,
-  resolveCronScriptCopyEditRevision,
-} from "./jobs-tool-policy.js";
+import { cronTaskChanged } from "./jobs-tool-policy.js";
 import { applyJobPatch, createJob } from "./jobs.js";
 
 function makeJob(overrides: Partial<CronJob> = {}): CronJob {
@@ -40,10 +37,9 @@ describe("applyJobPatch schedule retention", () => {
     const before = makeJob({ schedule: { kind: "every", everyMs: 60000 } });
     const after = structuredClone(before);
     applyJobPatch(after, { lifetime: "temporary" });
-    const original = resolveCronOperatorExecutionRevision(before);
-    expect(resolveCronScriptCopyEditRevision(before, after)).toBe(original);
+    expect(cronTaskChanged(before, after)).toBe(false);
     applyJobPatch(after, { payload: { kind: "agentTurn", message: "A different task" } });
-    expect(resolveCronScriptCopyEditRevision(before, after)).not.toBe(original);
+    expect(cronTaskChanged(before, after)).toBe(true);
   });
   it("keeps the selected lifetime across schedule changes and rejects destructive overrides", () => {
     const job = makeJob({ schedule: { kind: "every", everyMs: 60_000 }, lifetime: "temporary" });
