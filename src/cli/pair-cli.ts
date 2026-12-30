@@ -1,4 +1,5 @@
-import { hasNonEmptyString, isRecord } from "@openclaw/normalization-core";
+import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
+import { asSafeIntegerInRange, hasNonEmptyString, isRecord } from "@openclaw/normalization-core";
 import type { Command } from "commander";
 import type {
   DevicePairCodeParams,
@@ -20,6 +21,7 @@ import type { GatewayRpcOpts } from "./gateway-rpc.types.js";
 import { formatDocsHelp } from "./help-format.js";
 import { normalizeProfileName } from "./profile-utils.js";
 import { promptYesNo } from "./prompt.js";
+import { quoteCliArg } from "./quote-cli-arg.js";
 
 type PairOpts = GatewayRpcOpts & { yes?: boolean; json?: boolean };
 
@@ -75,6 +77,21 @@ function logRequest(request: DevicePairCodeResult): void {
   );
 }
 
+async function decisionRecovery({ url: endpoint, port, token, password }: PairOpts) {
+  let url = endpoint?.trim();
+  const localPortOverride = Number(port);
+  if (localPortOverride) {
+    url = await import("../gateway/call.js")
+      .then((gateway) => gateway.buildGatewayConnectionDetails({ localPortOverride }).url)
+      .catch(() => `ws://127.0.0.1:${localPortOverride}`);
+  }
+  const target = url ? ` --url ${quoteCliArg(redactSensitiveUrlLikeString(url))}` : "";
+  const check = `Check \`${formatRecoveryCommand("openclaw devices list" + target)}\``;
+  const flags = [token?.trim() && "`--token`", password?.trim() && "`--password`"].filter(Boolean);
+  const hint = url ? " (pass `--token` or `--password` if required)" : "";
+  return flags.length ? `${check} with the same ${flags.join(" and ")}.` : `${check}${hint}.`;
+}
+
 export async function runPairCommand(rawCode: string, opts: PairOpts): Promise<void> {
   const code = normalizeBrowserPairCode(splitBrowserPairCodeProfile(rawCode).code);
   if (!code) {
@@ -83,15 +100,14 @@ export async function runPairCommand(rawCode: string, opts: PairOpts): Promise<v
     );
   }
   const request = await callPairCode(opts, { code });
+  const optionalText = (value: unknown) => value === undefined || typeof value === "string";
   if (
     !isRecord(request) ||
     request.status !== "pending" ||
-    ![request.deviceId, request.requestId, request.code].every(hasNonEmptyString) ||
-    !Number.isSafeInteger(request.createdAtMs) ||
-    request.createdAtMs < 0 ||
-    [request.remoteIp, request.userAgent, request.origin].some(
-      (value) => value !== undefined && typeof value !== "string",
-    )
+    request.code !== code ||
+    ![request.deviceId, request.requestId].every(hasNonEmptyString) ||
+    asSafeIntegerInRange(request.createdAtMs, { min: 0 }) === undefined ||
+    ![request.remoteIp, request.userAgent, request.origin].every(optionalText)
   ) {
     throwExpectedCliError(
       "Couldn’t read the pairing request. Cancel it in the browser, then get a new code.",
@@ -105,22 +121,22 @@ export async function runPairCommand(rawCode: string, opts: PairOpts): Promise<v
       "Nothing was approved because this run cannot answer a prompt. Use `ssh -t`, or rerun with --yes after checking the request details.",
     );
   }
-  const { requestId, deviceId } = request;
+  const { requestId } = request;
+  const matchesDecisionReply = (reply: unknown, status: "approved" | "rejected") =>
+    isRecord(reply) &&
+    reply.status === status &&
+    (["requestId", "deviceId", "code"] as const).every((key) => reply[key] === request[key]);
   if (!opts.yes && !(await promptYesNo("Approve this browser?", false))) {
     const rejected = await callPairCode(opts, { code, requestId, decision: "reject" });
-    if (!isRecord(rejected) || rejected.status !== "rejected" || rejected.deviceId !== deviceId) {
-      throwExpectedCliError(
-        `Couldn’t confirm the decline. Check \`${formatRecoveryCommand("openclaw devices list")}\`.`,
-      );
+    if (!matchesDecisionReply(rejected, "rejected")) {
+      throwExpectedCliError(`Couldn’t confirm the decline. ${await decisionRecovery(opts)}`);
     }
     defaultRuntime.log("Declined. The browser was told it was not approved.");
     return;
   }
   const approved = await callPairCode(opts, { code, requestId, decision: "approve" });
-  if (!isRecord(approved) || approved.status !== "approved" || approved.deviceId !== deviceId) {
-    throwExpectedCliError(
-      `Couldn’t confirm approval. Check \`${formatRecoveryCommand("openclaw devices list")}\`.`,
-    );
+  if (!matchesDecisionReply(approved, "approved")) {
+    throwExpectedCliError(`Couldn’t confirm approval. ${await decisionRecovery(opts)}`);
   }
   if (opts.json) {
     defaultRuntime.writeJson({ approved: true, deviceId: approved.deviceId });

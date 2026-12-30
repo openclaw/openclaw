@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   call: vi.fn<(method: string, params: Record<string, unknown>) => Promise<unknown>>(),
@@ -25,7 +25,6 @@ vi.mock("../runtime.js", async (importOriginal) => ({
 }));
 
 import { defaultRuntime } from "../runtime.js";
-import { withEnvAsync } from "../test-utils/env.js";
 import { registerPairCli } from "./pair-cli.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 
@@ -41,17 +40,15 @@ const request = {
   expiresAtMs: Date.now() + 480_000,
 };
 
-const approved = { ...request, status: "approved" };
-const rejected = { ...request, status: "rejected" };
-
 async function run(...args: string[]) {
   const program = new Command().exitOverride();
   registerPairCli(program);
   await program.parseAsync(["pair", ...args], { from: "user" });
 }
 
-const { set: setTty, restore } = createCliTtyMock([process.stdin]);
-afterEach(restore);
+function setTty(value: boolean) {
+  Object.defineProperty(process.stdin, "isTTY", { value, configurable: true });
+}
 
 const decisions = () => mocks.call.mock.calls.map(([, params]) => params.decision);
 const output = () => mocks.log.mock.calls.map(([line]) => line).join("\n");
@@ -59,13 +56,15 @@ const output = () => mocks.log.mock.calls.map(([line]) => line).join("\n");
 describe("openclaw pair", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.call.mockReset().mockResolvedValue(request);
+    mocks.call.mockResolvedValue(request);
+    return createCliTtyMock([process.stdin]).restore;
   });
+  beforeEach(() => setTty(true));
 
   it("shows who is asking and approves only after the operator agrees", async () => {
     setTty(true);
     mocks.prompt.mockResolvedValue(true);
-    mocks.call.mockResolvedValueOnce(request).mockResolvedValueOnce(approved);
+    mocks.call.mockResolvedValueOnce(request).mockResolvedValue({ ...request, status: "approved" });
     vi.stubEnv("OPENCLAW_PROFILE", "work");
     await run("work:abcd-efgh");
     vi.unstubAllEnvs();
@@ -85,49 +84,60 @@ describe("openclaw pair", () => {
     });
   });
 
-  const invalid = [null, {}, { ...request, status: undefined }, { ...request, status: "unknown" }];
-  const lookups = [
-    ...invalid,
-    approved,
-    rejected,
-    ...["deviceId", "requestId", "code"].map((key) => Object.assign({}, request, { [key]: " " })),
-    ...["remoteIp", "userAgent", "origin"].map((key) => Object.assign({}, request, { [key]: 1 })),
-    ...[-1, 1.5, 2 ** 53].map((createdAtMs) => Object.assign({}, request, { createdAtMs })),
-  ];
-  const approvals = [...invalid, request, rejected, { ...approved, deviceId: "other" }];
-  const declines = [...invalid, request, approved, { ...rejected, deviceId: "other" }];
-  const env = { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined };
-  const unreadable =
-    "Couldn’t read the pairing request. Cancel it in the browser, then get a new code.";
-  for (const [decision, replies, humanOutput] of [
-    [undefined, lookups, unreadable],
-    ["approve", approvals, "Couldn’t confirm approval. Check `openclaw devices list`."],
-    ["reject", declines, "Couldn’t confirm the decline. Check `openclaw devices list`."],
-  ] as const) {
-    for (const json of decision === "reject" ? [false] : [false, true]) {
-      it.each(replies)(`bad ${decision ?? "lookup"} %# (json=${json})`, async (reply) => {
-        setTty(true);
-        mocks.prompt.mockResolvedValue(decision === "approve");
-        if (decision) {
-          mocks.call.mockResolvedValueOnce(request);
-        }
-        mocks.call.mockResolvedValueOnce(reply);
-        const args = json ? ["--yes", "--json"] : [];
-        await withEnvAsync(env, async () => {
-          const pair = run("ABCD-EFGH", ...args);
-          await expect(pair).rejects.toMatchObject({ name: "ExpectedCliError", humanOutput });
-        });
-        expect(decisions()).toEqual(decision ? [undefined, decision] : [undefined]);
-        expect(output()).not.toMatch(/Approved\.|Declined\./u);
-        expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
-      });
-    }
+  const variants = (key: keyof typeof request, ...values: unknown[]) =>
+    values.map((value) => Object.assign({}, request, { [key]: value }));
+  const invalid = [null, {}, ...variants("status", undefined, "unknown")];
+  for (const flags of [[], ["--yes", "--json"]]) {
+    it.each([
+      ...invalid,
+      ...variants("status", "approved", "rejected"),
+      ...variants("code", " ", "ABCD-EFGH", "JKLMNPQR"),
+      ...variants("createdAtMs", -1, 1.5, 2 ** 53),
+      ...(["deviceId", "requestId"] as const).flatMap((key) => variants(key, " ")),
+      ...(["origin", "remoteIp", "userAgent"] as const).flatMap((key) => variants(key, 1)),
+    ])(`bad lookup %# ${flags.join(" ")}`, async (reply) => {
+      mocks.call.mockResolvedValue(reply);
+      await expect(run("ABCD-EFGH", ...flags)).rejects.toThrow("Couldn’t read the pairing request");
+      expect(decisions()).toEqual([undefined]);
+      expect(mocks.log).not.toHaveBeenCalled();
+      expect(mocks.prompt).not.toHaveBeenCalled();
+      expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+    });
+  }
+  const url = "ws://127.0.0.1:19876";
+  const hint = " (pass `--token` or `--password` if required)";
+  for (const [status, ...flags] of [["approved"], ["approved", "--yes", "--json"], ["rejected"]]) {
+    const approve = status === "approved";
+    const mismatch = (key: keyof typeof request) => ({ ...request, status, [key]: "JKLMNPQR" });
+    const bad = [...invalid, request, ...variants("status", approve ? "rejected" : "approved")];
+    bad.push(mismatch("code"), mismatch("requestId"), mismatch("deviceId"));
+    it.each([
+      ...bad.map((reply) => [reply, [], "", ""] as const),
+      [{}, ["--url", url], ` --url ${url}`, hint],
+      [{}, ["--port", "19876"], ` --url ${url}`, hint],
+      [{}, ["--password", "secret"], "", " with the same `--password`"],
+      [{}, ["--url", url, "--token", "secret"], ` --url ${url}`, " with the same `--token`"],
+      [{}, ["--url", "wss://u:secret@gw/?token=key"], " --url 'wss://***:***@gw/?token=***'", hint],
+      [{}, ["--token", "x", "--password", "y"], "", " with the same `--token` and `--password`"],
+    ] as const)(`${status} ${flags.join(" ")} %#`, async (reply, args, target, note) => {
+      vi.stubEnv("OPENCLAW_PROFILE", "work").stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", "missing-pair.json");
+      mocks.prompt.mockResolvedValue(approve);
+      mocks.call.mockResolvedValueOnce(request).mockResolvedValue(reply);
+      const action = approve ? "approval" : "the decline";
+      const command = `openclaw --profile work devices list${target}`;
+      const humanOutput = `Couldn’t confirm ${action}. Check \`${command}\`${note}.`;
+      await expect(run("work:ABCD-EFGH", ...flags, ...args)).rejects.toMatchObject({ humanOutput });
+      expect(decisions()).toEqual([undefined, approve ? "approve" : "reject"]);
+      expect(output()).not.toMatch(/Approved\.|Declined\./u);
+      expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+    });
   }
 
   it("rejects the request when the operator answers no", async () => {
     setTty(true);
     mocks.prompt.mockResolvedValue(false);
-    mocks.call.mockResolvedValueOnce(request).mockResolvedValueOnce(rejected);
+    mocks.call.mockResolvedValueOnce(request).mockResolvedValue({ ...request, status: "rejected" });
     await run("ABCD-EFGH");
     expect(decisions()).toEqual([undefined, "reject"]);
   });
