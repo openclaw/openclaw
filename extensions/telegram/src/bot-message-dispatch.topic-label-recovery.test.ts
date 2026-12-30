@@ -32,6 +32,12 @@ const replyWith = (text: string) =>
 
 describeTelegramDispatch("DM topic label recovery", () => {
   let settleTopicLabels: () => Promise<void>;
+  let releaseGate: (() => void) | undefined;
+  const holdLabelWork = <T>(value: T) => {
+    const { promise, resolve } = Promise.withResolvers<T>();
+    releaseGate = () => resolve(value);
+    return { promise, release: releaseGate };
+  };
   beforeEach(() => {
     const work = vi.spyOn(concurrency, "runInDetachedAsyncContext");
     settleTopicLabels = async () => {
@@ -40,8 +46,12 @@ describeTelegramDispatch("DM topic label recovery", () => {
   });
   afterEach(async () => {
     try {
+      // A timeout can leave dispatch suspended before the test body's finally runs.
+      // Unblock the label before joining its work so teardown can still restore the spies.
+      releaseGate?.();
       await settleTopicLabels();
     } finally {
+      releaseGate = undefined;
       vi.restoreAllMocks();
     }
   });
@@ -79,7 +89,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       modelOverride: "test-model",
     });
     const turn = new concurrency.AsyncWorkScope();
-    const finishLabel = Promise.withResolvers<void>();
+    const finishLabel = holdLabelWork(undefined);
     generateTopicLabel.mockImplementationOnce(async () => {
       await finishLabel.promise;
       concurrency.getAsyncWorkSignal()?.throwIfAborted();
@@ -91,7 +101,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       await turn.drain();
       expect(edit).not.toHaveBeenCalled();
     } finally {
-      finishLabel.resolve();
+      finishLabel.release();
     }
     await settleTopicLabels();
     expect(generateTopicLabel).toHaveBeenCalledExactlyOnceWith(
@@ -142,7 +152,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       .mockResolvedValueOnce("Invoice review")
       .mockResolvedValueOnce("Payment terms");
     const editStarted = Promise.withResolvers<void>();
-    const finishEdit = Promise.withResolvers<void>();
+    const finishEdit = holdLabelWork(undefined);
     let nativeTitle = "New Thread";
     const edit = vi
       .spyOn(bot.api, "editForumTopic")
@@ -159,7 +169,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       await dispatchWithContext({ context: second, bot, streamMode: "off" });
       expect(generateTopicLabel).toHaveBeenCalledTimes(2);
     } finally {
-      finishEdit.resolve();
+      finishEdit.release();
     }
     await settleTopicLabels();
     expect(log).toHaveBeenCalledWith("auto-topic-label: topic name changed, skipping rename");
@@ -176,7 +186,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
     async (change) => {
       replyWith("Done");
       mockDefaultSessionEntry({ sessionId: "original" });
-      const pending = Promise.withResolvers<string>();
+      const pending = holdLabelWork("Invoice review");
       generateTopicLabel.mockReturnValueOnce(pending.promise);
       const log = vi.spyOn(runtimeEnv, "logVerbose");
       const bot = createBot();
@@ -197,7 +207,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
           mockDefaultSessionEntry({ sessionId: "original", label: "Personal" });
         }
       } finally {
-        pending.resolve("Invoice review");
+        pending.release();
       }
       await settleTopicLabels();
       expect(log).toHaveBeenCalledWith("auto-topic-label: session changed, skipping rename");
