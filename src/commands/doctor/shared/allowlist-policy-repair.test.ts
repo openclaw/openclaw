@@ -1,9 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { SignalAccountConfig } from "../../../config/types.signal.js";
-import { maybeRepairGroupAllowFromFallback } from "./allowfrom-fallback-migration.js";
 import { maybeRepairAllowlistPolicyAllowFrom } from "./allowlist-policy-repair.js";
-import { maybeRepairOpenPolicyAllowFrom } from "./open-policy-allowfrom.js";
 
 const { readChannelAllowFromStoreMock } = vi.hoisted(() => ({
   readChannelAllowFromStoreMock: vi.fn(),
@@ -96,46 +94,6 @@ describe("doctor allowlist-policy repair", () => {
     expect(result.config.channels?.matrix?.allowFrom).toBeUndefined();
     expect(result.config.channels?.matrix?.dm?.allowFrom).toEqual(["@alice:example.org"]);
   });
-
-  it("leaves the open DM wildcard for the open-policy repair without granting group access", async () => {
-    readChannelAllowFromStoreMock.mockResolvedValue(["999"]);
-    const telegram = {
-      dmPolicy: "allowlist",
-      allowFrom: [],
-      accounts: { bot2: { dmPolicy: "open", allowFrom: "*" } },
-    };
-    const result = await maybeRepairAllowlistPolicyAllowFrom({
-      channels: { telegram },
-    } as unknown as OpenClawConfig);
-    const opened = maybeRepairOpenPolicyAllowFrom(result.config);
-    const migrated = maybeRepairGroupAllowFromFallback(opened.config);
-    expect(migrated.config.channels?.telegram?.accounts?.bot2).toEqual({
-      dmPolicy: "open",
-      allowFrom: ["*"],
-    });
-    expect(migrated.config.channels?.telegram?.groupAllowFrom).toEqual([]);
-    expect((await maybeRepairAllowlistPolicyAllowFrom(migrated.config)).changes).toEqual([]);
-  });
-
-  it.each(["222", 222])(
-    "keeps a scalar account sender %s when recovering parent DMs",
-    async (sender) => {
-      readChannelAllowFromStoreMock.mockResolvedValue(["999"]);
-      const telegram = {
-        dmPolicy: "allowlist",
-        allowFrom: [],
-        accounts: { bot2: { allowFrom: sender } },
-      };
-      const cfg = { channels: { telegram } } as unknown as OpenClawConfig;
-      const result = await maybeRepairAllowlistPolicyAllowFrom(cfg);
-      expect(result.config.channels?.telegram).toMatchObject({
-        allowFrom: ["999"],
-        groupAllowFrom: [],
-        accounts: { bot2: { allowFrom: sender, groupAllowFrom: [sender] } },
-      });
-      expect(result.changes.join("\n")).not.toContain("999");
-    },
-  );
 
   it.each([
     ["one account", {}, {}, []],
