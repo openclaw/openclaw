@@ -1,3 +1,4 @@
+import { mkdirSync, writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pickSandboxToolPolicy } from "../../../agents/sandbox-tool-policy.js";
 import type { SandboxToolPolicy } from "../../../agents/sandbox/types.js";
@@ -6,7 +7,9 @@ import { findLegacyConfigIssues } from "../../../config/legacy.js";
 import { getRecord } from "../../../config/legacy.shared.js";
 import { widenOfficialExternalChannelSecretSchema } from "../../../config/official-external-channel-secret-schema.js";
 import { ToolPolicySchema } from "../../../config/zod-schema.agent-runtime.js";
+import { addChannelAllowFromStoreEntry } from "../../../pairing/pairing-store.js";
 import { validateJsonSchemaValue } from "../../../plugins/schema-validator.js";
+import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { LEGACY_CONFIG_MIGRATIONS_QQBOT } from "./legacy-config-migrations.qqbot.js";
 import { maybeRepairOpenPolicyAllowFrom } from "./open-policy-allowfrom.js";
 
@@ -494,6 +497,39 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(changes).toContainEqual(expect.stringContaining("message the bot directly: M1. "));
     expect(changes.join("\n")).not.toContain("Removed from");
   });
+
+  it.each<[string, string | undefined, boolean, boolean]>([
+    ["allowlist", "M2", false, false],
+    ["allowlist", "M1", false, true],
+    ["allowlist", undefined, false, true],
+    ["allowlist", undefined, true, false],
+    ["pairing", "M2", false, true],
+  ])(
+    "with %s and %s paired (old file: %s), moves people: %s",
+    async (dmPolicy, paired, file, moves) => {
+      await withOpenClawTestState({ label: "qqbot-paired" }, async (state) => {
+        if (paired) {
+          await addChannelAllowFromStoreEntry({ channel: "qqbot", entry: paired });
+        }
+        if (file) {
+          mkdirSync(state.statePath("credentials"), { recursive: true });
+          writeFileSync(state.statePath("credentials", "qqbot-default-allowFrom.json"), "{}");
+        }
+        const entry = { ...groupsOff, dmPolicy, allowFrom: ["M9", "M1"] };
+        const { qqbot, changes } = migrate({
+          commands: { allowFrom: { qqbot: ["M9"] } },
+          channels: { qqbot: { ...entry, accounts: { work: entry } } },
+        });
+        const moved = { dmPolicy: "pairing", allowFrom: m9, directSenderAllowFrom: ["M1"] };
+        const same = { ...groupsOff, dmPolicy, allowFrom: m9 };
+        expect(qqbot).toEqual({
+          ...(moves ? { ...groupsOff, ...moved } : same),
+          accounts: { work: file ? same : { ...groupsOff, ...moved } },
+        });
+        expect(changes.some((line) => line.includes("any more: M1. "))).toBe(!moves);
+      });
+    },
+  );
 
   it("still separates an open list from approvals with the Tencent plugin installed", () => {
     installed.load = () => ({ "openclaw-qqbot": {} });

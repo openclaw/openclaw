@@ -1,3 +1,4 @@
+import { globSync } from "node:fs";
 import {
   normalizeUniqueStringEntries,
   uniqueStrings,
@@ -7,10 +8,14 @@ import {
   type LegacyConfigMigrationSpec,
   type LegacyConfigRule,
 } from "../../../config/legacy.shared.js";
+import { resolveOAuthDir } from "../../../config/paths.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import { compareOpenClawVersions } from "../../../config/version.js";
 import { ToolPolicySchema } from "../../../config/zod-schema.agent-runtime.js";
+import { resolveAllowFromAccountId } from "../../../pairing/pairing-store-keys.js";
+import { readChannelAllowEntries } from "../../../pairing/pairing-store-sqlite.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "../../../plugins/installed-plugin-index-record-reader.js";
+import { withExistingOpenClawStateDatabaseReadOnly } from "../../../state/openclaw-state-db-readonly.js";
 import {
   listQQBotConfigEntries,
   migrateClientSecretFile,
@@ -190,8 +195,22 @@ function migrateGroupAccess(
   );
 }
 
+function readPairedIds(accountId?: string): string[] | undefined {
+  try {
+    if (globSync("qqbot*-allowFrom.json", { cwd: resolveOAuthDir() }).length > 0) {
+      return undefined;
+    }
+    const paired = withExistingOpenClawStateDatabaseReadOnly(({ db }) =>
+      readChannelAllowEntries(db, "qqbot"),
+    );
+    return normalizeLegacyAllowFrom(paired?.[resolveAllowFromAccountId(accountId)]);
+  } catch {
+    return undefined;
+  }
+}
+
 function migrateDirectSenders(
-  { entry, inheritedEntry, path, changes }: QQBotConfigMigrationParams,
+  { entry, inheritedEntry, path, aliasSuffix, changes }: QQBotConfigMigrationParams,
   allowFromBefore: unknown,
 ) {
   const dmPolicy = entry.dmPolicy ?? "allowlist";
@@ -205,6 +224,13 @@ function migrateDirectSenders(
     .flatMap((id) => (id.startsWith("accessGroup:") ? id : normalizeLegacyAllowFrom([id])))
     .filter((id) => !["*", APPROVALS_DISABLED_SENTINEL, ...kept].includes(id));
   if (lost.length === 0) {
+    return;
+  }
+  const others = readPairedIds(aliasSuffix)?.filter((id) => ![...kept, ...lost].includes(id));
+  if (dmPolicy !== "pairing" && others?.length !== 0) {
+    changes.push(
+      `These people can't message the bot directly any more: ${lost.join(", ")}. Doctor didn't move them to ${path}.directSenderAllowFrom, because people paired earlier could then message the bot again (${others?.join(", ") ?? "their list couldn't be read"}). Check the saved pairings, then add the people there and set ${path}.dmPolicy to "pairing".`,
+    );
     return;
   }
   entry.allowFrom = kept.length > 0 ? kept : [APPROVALS_DISABLED_SENTINEL];
