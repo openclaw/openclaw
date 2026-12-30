@@ -102,6 +102,7 @@ export type SharedMemorySearchParams = {
   memoryContext?: MemoryCallerContext;
   signal?: AbortSignal;
   query: string;
+  onUnavailable?: (message: string) => void;
 };
 
 export type SharedMemorySearchOptions<M extends string> = {
@@ -115,8 +116,12 @@ export async function searchSharedMemory<M extends string>(
   options: SharedMemorySearchOptions<M>,
 ): Promise<SharedMemorySearchResult<M>[]> {
   if (await usesNativeMemoryProvider(params)) {
-    return await withActiveMemoryProvider(params, async ({ provider }) => {
+    return await withActiveMemoryProvider(params, async ({ provider, error }) => {
       if (!provider) {
+        params.onUnavailable?.(
+          error?.trim() ||
+            "Shared memory could not be searched. Use --corpus wiki for local results only.",
+        );
         return [];
       }
       const page = await provider.search({
@@ -124,6 +129,9 @@ export async function searchSharedMemory<M extends string>(
         maxResults: options.maxResults,
         ...(options.protectedSessionRecall ? { sources: ["sessions" as const] } : {}),
       });
+      if (!page.coverage && !page.hits.length && page.warning) {
+        params.onUnavailable?.(page.warning);
+      }
       return page.hits.map((result) => {
         const citation = result.citations?.[0];
         const hit: SharedMemorySearchResult<M> = {
