@@ -650,6 +650,25 @@ export class VoiceCallWebhookServer {
           return cachedResponse;
         }
         if (this.provider.name === "twilio") {
+          const sid = new URLSearchParams(ctx.rawBody).get("CallSid");
+          const key = verification.verifiedRequestKey;
+          if (sid && key) {
+            const saved = await this.manager.getCallFromMemoryOrStore(sid);
+            if (
+              saved?.provider === "twilio" &&
+              saved.providerCallId === sid &&
+              saved.direction === "inbound" &&
+              saved.state === "hangup-bot" &&
+              saved.processedEventIds.includes(key)
+            ) {
+              if (saved.metadata?.rejectionReason === "max-concurrent-calls") {
+                return buildTwilioResponse('<Reject reason="busy"/>');
+              }
+              if (saved.metadata?.rejectionReason === "inbound-policy") {
+                return buildTwilioResponse('<Reject reason="rejected" />');
+              }
+            }
+          }
           return buildTwilioResponse();
         }
       }

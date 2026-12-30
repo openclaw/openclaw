@@ -14,6 +14,7 @@ import {
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerVoiceCallLogs } from "../cli-call-log.js";
+import { normalizeVoiceCallConfig } from "../config.js";
 import {
   createTestStorePath,
   createVoiceCallStateRuntimeForTests,
@@ -21,6 +22,7 @@ import {
 } from "../manager.test-harness.js";
 import { setVoiceCallStateRuntime } from "../runtime-state.js";
 import { CallRecordSchema, type CallRecord } from "../types.js";
+import { findRecentOutboundCallback } from "./callbacks.js";
 import { MAX_CALL_REPLAY_KEYS } from "./replay-keys.js";
 import {
   findCallByProviderCallIdInStore as findCallByProviderCallId,
@@ -338,6 +340,70 @@ async function seedCallSnapshots(
   );
   await closeStore();
 }
+
+it("keeps a recent outbound callback eligible beyond the merged display limit", async () => {
+  const env = { OPENCLAW_STATE_DIR: storePath };
+  const to = "+15552222222";
+  const outbound = makeCall({
+    callId: "callback",
+    providerCallId: "carrier",
+    direction: "outbound",
+    to,
+    startedAt: Date.now(),
+  });
+  const filler = makeCall({ callId: "inbound", direction: "inbound" });
+  const rows = Array.from({ length: 1000 }, (_, index) => ({
+    key: "seed:" + index,
+    createdAt: index + 1,
+    bytes: Buffer.from(JSON.stringify(index === 0 ? outbound : filler)),
+  }));
+  importPluginStateEntriesForDoctorForTests(
+    "voice-call",
+    { namespace: EVENTS, maxEntries: 1100, env },
+    rows.map(({ key, createdAt, bytes }) => ({
+      key,
+      createdAt,
+      value: { chunkCount: 1, byteLength: bytes.length },
+    })),
+  );
+  importPluginStateEntriesForDoctorForTests(
+    "voice-call",
+    { namespace: CHUNKS, maxEntries: CHUNK_LIMIT, env },
+    rows.map(({ key, createdAt, bytes }) => ({
+      key: key + ":chunk:0000",
+      createdAt,
+      value: { index: 0, dataBase64: bytes.toString("base64") },
+    })),
+  );
+  await closeStore();
+  await persistInboundRefusal(
+    storePath,
+    makeCall({
+      callId: "busy",
+      providerCallId: "busy",
+      direction: "inbound",
+      state: "hangup-bot",
+      metadata: { rejectionReason: "max-concurrent-calls" },
+    }),
+  );
+  expect((await history(storePath, 1000)).some((call) => call.callId === "callback")).toBe(false);
+  const config = normalizeVoiceCallConfig({
+    inboundPolicy: "allowlist",
+    realtime: { enabled: true },
+    callbacks: { enabled: true, windowMinutes: 30 },
+  });
+  expect(
+    await findRecentOutboundCallback(
+      {
+        config,
+        storePath,
+        activeCalls: new Map(),
+        stateRuntime: createVoiceCallStateRuntimeForTests(),
+      },
+      to,
+    ),
+  ).toEqual(outbound);
+});
 
 it("keeps the last restorable snapshot when capacity refusals fill a separate store", async () => {
   const env = { OPENCLAW_STATE_DIR: storePath };

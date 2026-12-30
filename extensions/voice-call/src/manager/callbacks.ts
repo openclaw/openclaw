@@ -1,7 +1,7 @@
 import type { VoiceCallConfig } from "../config.js";
 import type { CallRecord } from "../types.js";
 import type { CallManagerContext } from "./context.js";
-import { getCallHistoryFromStore, MAX_CALL_RECORD_EVENTS } from "./store.js";
+import { getRetainedCallSnapshots } from "./store.js";
 
 type CallbackContext = Pick<
   CallManagerContext,
@@ -21,11 +21,7 @@ export async function findRecentOutboundCallback(
   if (!callbacksAdmitted(ctx.config) || !from || !/^\+[1-9]\d{1,14}$/.test(from)) {
     return undefined;
   }
-  const history = await getCallHistoryFromStore(
-    ctx.storePath,
-    MAX_CALL_RECORD_EVENTS,
-    ctx.stateRuntime,
-  );
+  const history = await getRetainedCallSnapshots(ctx.storePath, ctx.stateRuntime);
   const latest = new Map(history.map((call) => [call.callId, call]));
   for (const call of ctx.activeCalls.values()) {
     latest.set(call.callId, call);

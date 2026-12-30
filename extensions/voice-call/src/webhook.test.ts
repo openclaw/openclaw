@@ -407,6 +407,47 @@ it("never lets a stale owner release a newer same-key replay reservation", () =>
   expect(reserve().isReplay).toBe(true);
 });
 
+it.each([true, false])(
+  "recovers only the exact saved Twilio capacity refusal on cold replay (%s)",
+  async (matches) => {
+    const sid = "CA-cold";
+    const saved = callRecord({
+      provider: "twilio",
+      providerCallId: sid,
+      direction: "inbound",
+      state: "hangup-bot",
+      processedEventIds: ["saved"],
+      metadata: { rejectionReason: "max-concurrent-calls" },
+    });
+    const getCallFromMemoryOrStore = vi.fn(async () => saved);
+    const twilio = { accountSid: "AC123", authToken: "cold-retry" };
+    const carrier = new TwilioProvider(twilio);
+    vi.spyOn(carrier, "verifyWebhook").mockReturnValue({
+      ok: true,
+      isReplay: true,
+      verifiedRequestKey: matches ? "saved" : "different",
+    });
+    const { post: sendReplay, processEvent } = fixture(
+      { provider: "twilio", twilio },
+      carrier,
+      [],
+      {
+        getCallFromMemoryOrStore,
+      },
+    );
+    const result = await xml(
+      sendReplay("CallSid=" + sid + "&CallStatus=ringing&Direction=inbound", twilioHeaders),
+    );
+    expect(getCallFromMemoryOrStore).toHaveBeenCalledWith(sid);
+    expect(result).toBe(
+      matches
+        ? emptyTwiML.replace("</Response>", '<Reject reason="busy"/></Response>')
+        : emptyTwiML,
+    );
+    notCalled(processEvent);
+  },
+);
+
 it("replays a terminal Twilio busy response without processing the call twice", async () => {
   const { start, processEvent } = signedTwilio("capacity-retry", [], { inboundPolicy: "open" });
   processEvent.mockResolvedValue({ kind: "processed", rejectedCapacity: true });

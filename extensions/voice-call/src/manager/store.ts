@@ -456,6 +456,22 @@ export async function findCallByProviderCallIdInStore(
     : latest;
 }
 
+export async function getRetainedCallSnapshots(
+  storePath: string,
+  stateRuntime?: VoiceCallStateRuntime["state"],
+): Promise<CallRecord[]> {
+  const stores = tryCreateCallRecordStateStores(storePath, stateRuntime);
+  if (!stores) {
+    return [];
+  }
+  try {
+    return await readCallRecordEvents(stores);
+  } catch (err) {
+    console.error("[voice-call] Failed to read SQLite call snapshots:", err);
+    return [];
+  }
+}
+
 export async function getCallHistoryFromStore(
   storePath: string,
   limit = 50,
