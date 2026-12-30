@@ -286,7 +286,6 @@ export function resolveAuthProfileOrderWithMetadata(
       .map((entry) => entry.profileId),
     ...(params.enforceQuotaReserve ? [] : quotaReserveProfileIds),
   ];
-  // A provider set to another auth mode never needed these accounts, so they block nothing.
   const reserveIgnored = quotaReserveProfileIds.length > 0 && usesConfiguredKeyRoute(cfg, provider);
   return prependAuthProfilePin(
     {

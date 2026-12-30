@@ -66,7 +66,6 @@ function reservePercentFor(
     credential &&
     credential.type !== "api_key" &&
     normalizeProviderId(credential.provider) === "openai" &&
-    // Token-sharing sign-ins report no subscription usage, so a reserve would hold them forever.
     (credential.type !== "oauth" ||
       resolveProviderModelAuthPolicy({
         provider: credential.provider,

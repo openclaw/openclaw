@@ -4,10 +4,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveProviderModelRouteAuthRequirement } from "../provider-model-route-auth.js";
 import { resolveProviderModelAuthRoutes } from "../provider-model-route-fence.js";
-import {
-  resolveAuthProfileOrder,
-  resolveAuthProfileOrderWithMetadata,
-} from "./order.js";
+import { resolveAuthProfileOrder, resolveAuthProfileOrderWithMetadata } from "./order.js";
 import {
   createQuotaReserveError,
   hasQuotaReserves,
@@ -84,7 +81,6 @@ type RouteParams = RefreshParams & {
 
 function createCredentialAdmission(cfg: OpenClawConfig | undefined, route: QuotaProbeRoute = {}) {
   return (provider: string, credential: AuthProfileCredential): boolean => {
-    // Usage is only ever read with a subscription credential.
     const configured = resolveMergedModelProviderConfig(cfg, provider)?.auth;
     if (configured === "api-key" || configured === "aws-sdk") {
       return false;

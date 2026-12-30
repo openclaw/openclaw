@@ -24,7 +24,6 @@ let tempDir: string;
 let usedPercent: number;
 let accounts = 0;
 
-/** A fresh identity per test keeps the process-wide usage readings apart. */
 async function attachAccount() {
   accounts += 1;
   const name = `private-${accounts}@example.test`;
