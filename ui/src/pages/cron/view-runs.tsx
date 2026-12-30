@@ -746,7 +746,7 @@ function Run(props: {
             <SanitizedHtml
               tag="div"
               class="cron-run-entry__body cron-run-entry__summary chat-text"
-              html={toSanitizedMarkdownHtml(message())}
+              html={toSanitizedMarkdownHtml(message(), { diagramPanning: true })}
             />
           </Show>
         )}

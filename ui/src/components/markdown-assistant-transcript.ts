@@ -92,7 +92,7 @@ export function installAssistantTranscriptRoleMarkdown(md: MarkdownIt): void {
         ? image
         : `<button class="markdown-inline-image-button${diagram ? " markdown-inline-image-button--diagram" : ""}" type="button" aria-label="${escapeHtml(t("chat.imageLightbox.open", { title: token.content.trim() ? alt : t("chat.imageLightbox.untitled") }))}">${image}</button>`;
     const scrollTarget =
-      interactiveImage === image
+      env?.diagramPanning === true && interactiveImage === image
         ? ` tabindex="0" role="group" aria-label="${escapeHtml(alt)}"`
         : "";
     const presented = diagram

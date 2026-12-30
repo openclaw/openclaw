@@ -404,7 +404,11 @@ function PromptBlock(
                 aria-label={t("cron.form.promptPreview")}
                 tabindex="0"
               >
-                <MarkdownHtml class="chat-text" markdown={props.form.payloadText} />
+                <MarkdownHtml
+                  class="chat-text"
+                  markdown={props.form.payloadText}
+                  options={{ diagramPanning: true }}
+                />
               </div>
             ) : undefined}
           </SettingsDisclosure>

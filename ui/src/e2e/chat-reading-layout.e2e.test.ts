@@ -179,6 +179,56 @@ suite.define(() => {
     },
   );
 
+  it.each([
+    ["direct", "640px"],
+    ["group", "640px"],
+    ["group", "120px"],
+  ] as const)("resizes a %s chat saved at %s in the saved width's units", async (kind, saved) => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1440, height: 900 } },
+      async ({ page }) => {
+        const key = controlUiBundledSettingsStorageKey(suite.server.baseUrl);
+        await page.addInitScript(
+          ([storageKey, width]) =>
+            localStorage.setItem(storageKey!, JSON.stringify({ chatMessageMaxWidth: width })),
+          [key, saved],
+        );
+        await openScrolledUp(page, kind);
+        const stored = () =>
+          page.evaluate(
+            (storageKey) =>
+              Number.parseFloat(
+                JSON.parse(localStorage.getItem(storageKey) ?? "{}").chatMessageMaxWidth,
+              ),
+            key,
+          );
+        const composerWidth = async () =>
+          (await page.locator(".agent-chat__composer-shell").boundingBox())!.width;
+        const edge = page.locator(".agent-chat__composer-width-edge");
+        const start = Number.parseFloat(saved);
+        await page.locator(".agent-chat__composer-shell").hover();
+        await edge.waitFor();
+        expect(await composerWidth()).toBeGreaterThanOrEqual(120);
+
+        await edge.press("ArrowLeft");
+        await expect.poll(stored).toBe(start + 20);
+        await edge.press("ArrowRight");
+        await expect.poll(stored).toBe(start);
+
+        await waitForLayoutSettled(page, ".agent-chat__composer-width-edge");
+        const before = await composerWidth();
+        const box = (await edge.boundingBox())!;
+        const y = box.y + box.height / 2;
+        await page.mouse.move(box.x + box.width / 2, y);
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width / 2 - 100, y, { steps: 5 });
+        await page.mouse.up();
+        await expect.poll(stored).toBe(start + 200);
+        expect(await composerWidth()).toBeGreaterThanOrEqual(before);
+      },
+    );
+  });
+
   it.each([320, 390])("pans an SVG diagram at a legible size at %i px", async (width) => {
     await suite.withPage(
       {

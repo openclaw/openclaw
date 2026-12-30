@@ -180,7 +180,7 @@ describe("toSanitizedMarkdownHtml", () => {
   it("gives a linked SVG diagram its own keyboard scroll target", () => {
     const fragment = render(
       "[![Chart](data:image/svg+xml;base64,PHN2Zy8+)](https://example.com/chart) ![Zoom](data:image/svg+xml;base64,PHN2Zy8+)",
-      { interactiveImages: true },
+      { interactiveImages: true, diagramPanning: true },
     );
     const [linked, standalone] = fragment.querySelectorAll(".markdown-diagram-viewport");
 
@@ -188,6 +188,17 @@ describe("toSanitizedMarkdownHtml", () => {
     expect(linked?.getAttribute("role")).toBe("group");
     expect(linked?.getAttribute("aria-label")).toBe("Chart");
     expect(standalone?.hasAttribute("tabindex")).toBe(false);
+  });
+
+  it("adds no diagram tab stop to Markdown that cannot pan", () => {
+    const source = "![Chart](data:image/svg+xml;base64,PHN2Zy8+)";
+
+    for (const options of [{}, { mode: "document" }] as const) {
+      expect(render(source, options).querySelector("[tabindex]")).toBeNull();
+    }
+    expect(
+      render(source, { diagramPanning: true }).querySelector("[tabindex]")?.getAttribute("role"),
+    ).toBe("group");
   });
 
   it("labels unlabeled inline data image buttons", () => {
