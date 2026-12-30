@@ -11,12 +11,12 @@
   },
   "dependencies": {
     "@openclaw/fs-safe": "0.29.1",
-    "@solidjs/web": "2.0.5",
-    "solid-js": "2.0.5",
+    "@solidjs/web": "2.0.6",
+    "solid-js": "2.0.6",
     "json5": "2.2.3",
-    "kysely": "0.29.9",
-    "markdown-it": "15.0.3",
-    "typebox": "1.4.5"
+    "kysely": "0.29.10",
+    "markdown-it": "15.2.1",
+    "typebox": "1.4.12"
   },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*",

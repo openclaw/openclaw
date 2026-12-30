@@ -4,9 +4,9 @@
   "description": "OpenClaw X mentions and public reply channel plugin",
   "type": "module",
   "dependencies": {
-    "@solidjs/web": "2.0.5",
-    "linkify-it": "6.1.0",
-    "solid-js": "2.0.5",
+    "@solidjs/web": "2.0.6",
+    "linkify-it": "6.1.2",
+    "solid-js": "2.0.6",
     "tlds": "1.261.0",
     "zod": "4.6.7"
   },

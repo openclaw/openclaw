@@ -8,7 +8,7 @@
   },
   "type": "module",
   "dependencies": {
-    "maxmind": "5.1.0"
+    "maxmind": "5.1.1"
   },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"
