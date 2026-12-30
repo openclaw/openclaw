@@ -304,7 +304,10 @@ export async function executeGatewayAction(
         { checkAfter: false },
       );
     } catch (error) {
-      if (actionParams.action !== "send" || !(await isUnsettledGatewayRequestTimeout(error))) {
+      if (
+        (actionParams.action !== "send" && actionParams.action !== "dice") ||
+        !(await isUnsettledGatewayRequestTimeout(error))
+      ) {
         throw error;
       }
       throwIfAborted(abortSignal);

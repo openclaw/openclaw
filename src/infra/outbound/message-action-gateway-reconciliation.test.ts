@@ -27,7 +27,7 @@ function setupGatewayPlugin(
       pluginId: "gatewaychat",
       label: "Gateway Chat",
       blurb,
-      actions: ["send"],
+      actions: ["send", "dice"],
       messaging: { targetResolver: { looksLikeId: () => true } },
       handleAction,
     }),
@@ -193,6 +193,45 @@ describe("runMessageAction plugin dispatch", () => {
         kind: "send",
         payload: { ok: true, messageId: "gw-send-bounded" },
       });
+    });
+
+    it("returns the outcome of a roll that outlives its Gateway timeout", async () => {
+      const handleActionResult = vi.fn(async () => jsonResult({ ok: true, local: true }));
+      setupGatewayPlugin("Gateway Chat late roll test plugin.", handleActionResult);
+      const request = vi.mocked<NonNullable<OutboundMessageGatewayOptionsInput["request"]>>(
+        vi.fn(),
+      );
+      request
+        .mockRejectedValueOnce(
+          new GatewayProtocolRequestTimeoutError({
+            method: "message.action",
+            timeoutMs: 30_000,
+            requestSent: true,
+          }),
+        )
+        .mockResolvedValueOnce({ ok: true, messageId: "gw-dice-late", value: 4 });
+
+      const result = await runMessageAction({
+        cfg: createEnabledMessageActionConfig("gatewaychat"),
+        action: "dice",
+        params: { channel: "gatewaychat", target: "user-123" },
+        gateway: { clientName: "cli", mode: "cli", timeoutMs: 30_000, request },
+        dryRun: false,
+      });
+
+      expect(request).toHaveBeenCalledTimes(2);
+      for (const index of [0, 1]) {
+        expect(readMockCallArg(request, "gateway roll call", index).params).toMatchObject({
+          action: "dice",
+          idempotencyKey: "idem-gateway-action",
+        });
+      }
+      expect(result).toMatchObject({
+        kind: "action",
+        action: "dice",
+        payload: { ok: true, messageId: "gw-dice-late", value: 4 },
+      });
+      expect(handleActionResult).not.toHaveBeenCalled();
     });
 
     it("does not reconnect a timed-out gateway send after cancellation", async () => {
