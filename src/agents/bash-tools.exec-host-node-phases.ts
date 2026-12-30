@@ -149,9 +149,9 @@ function resolveNodeDispatch(
       if (!cwd || !path.posix.isAbsolute(cwd) || cwd !== prepared.plan.cwd) {
         return null;
       }
-      const relative = !absolute && rawExecutable.includes("/");
-      const requested = relative ? path.posix.resolve(cwd, rawExecutable) : rawExecutable;
-      const reported = absolute || relative ? invocation : path.posix.basename(invocation);
+      const explicitPath = rawExecutable.includes("/");
+      const requested = explicitPath ? path.posix.resolve(cwd, rawExecutable) : rawExecutable;
+      const reported = explicitPath ? invocation : path.posix.basename(invocation);
       if (
         reported !== requested ||
         claim.binding !== preparedLauncherBinding(prepared.argv, cwd, index, selected)
@@ -854,6 +854,8 @@ export async function analyzeNodeApprovalRequirement(params: {
     segmentSatisfiedBy: autoReviewBindingEval.segmentSatisfiedBy,
   });
   const inspection = segmentsForInspection(autoReviewBindingEval.segments);
+  const companionShellLauncher =
+    params.prepared.execHost === "app" && isNodeTransport && dispatch.length > 0;
   const coverage = params.prepared.allowAlwaysCoverage;
   const legacyLauncher =
     preparedDispatch === null &&
@@ -880,20 +882,23 @@ export async function analyzeNodeApprovalRequirement(params: {
     ),
     unboundExecutableLookup: inspection.some((segment) => segment.shellBinding === "changed-path"),
     autoReviewEligibility,
-    allowAlwaysPersistence: await resolveAllowAlwaysPersistenceDecision({
-      agentId: params.prepared.agentId,
-      segments: baseAllowlistEval.segments,
-      commandText: approvalCommand,
-      cwd: approvalCwd,
-      env: analysisEnv,
-      platform: params.target.platform,
-      strictInlineEval: params.request.strictInlineEval,
-      authorizationPlan: baseAllowlistEval.authorizationPlan,
-      runtimePayload: inlineEvalHit !== null,
-      uncertainCwd,
-      preparedCoverage: coversDispatch || !coverage ? coverage : { ...coverage, complete: false },
-      unverifiedCompanion: params.prepared.unverifiedCompanion,
-    }),
+    allowAlwaysPersistence: companionShellLauncher
+      ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
+      : await resolveAllowAlwaysPersistenceDecision({
+          agentId: params.prepared.agentId,
+          segments: baseAllowlistEval.segments,
+          commandText: approvalCommand,
+          cwd: approvalCwd,
+          env: analysisEnv,
+          platform: params.target.platform,
+          strictInlineEval: params.request.strictInlineEval,
+          authorizationPlan: baseAllowlistEval.authorizationPlan,
+          runtimePayload: inlineEvalHit !== null,
+          uncertainCwd,
+          preparedCoverage:
+            coversDispatch || !coverage ? coverage : { ...coverage, complete: false },
+          unverifiedCompanion: params.prepared.unverifiedCompanion,
+        }),
     autoReviewArgv,
   };
 }

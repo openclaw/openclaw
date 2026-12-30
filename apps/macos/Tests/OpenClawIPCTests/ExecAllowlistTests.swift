@@ -754,6 +754,23 @@ struct ExecAllowlistTests {
             resolutions: withDisplay) == ["/usr/bin/printf", "ok"])
     }
 
+    @Test func `execute-only env child retains identity without approval content access`() throws {
+        let files = FileManager.default
+        let child = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: child) }
+        try Data().write(to: child)
+        try files.setAttributes([.posixPermissions: 0o100], ofItemAtPath: child.path)
+        let positions = ExecCommandResolution.resolveForAllowlist(
+            command: ["/usr/bin/env", child.path], rawCommand: nil, cwd: nil, env: nil)
+        let snapshots = ExecCommandResolution.captureApprovalExecutables(positions, checkContent: false)
+        #expect(snapshots.map(\.rawExecutable) == ["/usr/bin/env", child.path])
+        #expect(ExecCommandResolution.captureApprovalExecutables(positions).isEmpty)
+        let selected = try #require(snapshots.last)
+        #expect(ExecCommandResolution.revalidateApprovalExecutable(selected, cwd: "/", env: [:]))
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: child.path)
+        #expect(!ExecCommandResolution.revalidateApprovalExecutable(selected, cwd: "/", env: [:]))
+    }
+
     @Test func `private env and sh require both grants and retain the selected launcher`() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

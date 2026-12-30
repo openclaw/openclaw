@@ -1103,6 +1103,46 @@ it.each([
   },
 );
 
+it.skipIf(process.platform === "win32").each([
+  { app: true, prefix: "/usr/bin/nice -n 1" },
+  { app: false, prefix: "/usr/bin/nice -n 1" },
+  { app: true, prefix: "/usr/bin/env" },
+  { app: false, prefix: "/usr/bin/env" },
+])(
+  "offers permanent approval only where the shell payload can be replayed ($prefix, companion=$app)",
+  async ({ app, prefix }) => {
+    nodeHost.app = app;
+    onTestCleanup(() => {
+      nodeHost.app = false;
+    });
+    saveRules([]);
+    using capability = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue(true);
+    using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+      ok: true,
+      payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+    });
+    const command = prefix + " " + request.command;
+    const run = () => executeWithApproval({ command });
+    resolveDecision({ decision: app ? "allow-once" : "allow-always" });
+    expect((await run()).details.status).toBe("completed");
+    expect(capability).toHaveBeenCalledTimes(app ? 1 : 0);
+    const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+    if (app) {
+      expect(companion.mock.calls[0]?.[0].request).toMatchObject({
+        command: ["/bin/sh", "-c", command],
+        approvalDecision: "allow-once",
+      });
+      expect(approval).toMatchObject({ unavailableDecisions: ["allow-always"] });
+    } else {
+      expect(companion).not.toHaveBeenCalled();
+      expect(approval?.unavailableDecisions).toBeUndefined();
+    }
+    rpc.mockClear();
+    expect((await run()).details.status).toBe("completed");
+    expect(calledRpc("exec.approval.request")).toBe(app);
+  },
+);
+
 it("lets a companion finish approval without extending the five-second command", async () => {
   nodeHost.app = true;
   onTestCleanup(() => {
@@ -1268,7 +1308,7 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "honors manual rules for a relative node launcher and a child without reusable grants",
+  "honors manual rules for explicit node launcher paths and a child without reusable grants",
   async () => {
     const local = path.join(request.workdir, "nice");
     await fs.writeFile(local, '#!/bin/sh\nprintf "wrapped "\nshift 2\nexec "$@"\n', {
@@ -1278,6 +1318,11 @@ it.skipIf(process.platform === "win32")(
     const launcher = { pattern: local };
     for (const [payload, pattern, output] of [
       [`./nice -n 1 ${request.command}`, printfRealPath, "wrapped node-policy-proof"],
+      [
+        `${quoteCliArg(request.workdir + "/./nice")} -n 1 ${request.command}`,
+        printfRealPath,
+        "wrapped node-policy-proof",
+      ],
       [
         `${quoteCliArg(local)} -n 1 /usr/bin/find nice`,
         await fs.realpath("/usr/bin/find"),
@@ -1293,7 +1338,7 @@ it.skipIf(process.platform === "win32")(
       saveRules([launcher, { pattern }], policy);
       expect((await run()).details).toMatchObject({ status: "completed", aggregated: output });
     }
-    expect(invokeCount).toBe(2);
+    expect(invokeCount).toBe(3);
     expect(calledRpc("exec.approval.request")).toBe(false);
   },
 );

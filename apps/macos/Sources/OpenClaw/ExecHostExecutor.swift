@@ -34,15 +34,6 @@ enum ExecHostExecutor {
                 message: "SYSTEM_RUN_DENIED: \(reason)",
                 reason: "approval-store-unavailable")
         }
-        let executableSnapshots = ExecCommandResolution.captureApprovalExecutables(
-            context.allowlistResolutions + [ExecCommandResolution.resolve(
-                command: validatedRequest.command, cwd: effectiveCwd, env: context.env)].compactMap(\.self))
-        if executableSnapshots.isEmpty, context.allowlistResolutions.contains(where: \.retainsInvocation) {
-            return self.errorResponse(
-                code: "UNAVAILABLE",
-                message: "SYSTEM_RUN_DENIED: cannot verify the selected executables",
-                reason: "approval-required")
-        }
         let approvalSource = validatedRequest.approvalSource
         let security = ExecHostRequestEvaluator.effectiveSecurity(
             context: context,
@@ -52,16 +43,31 @@ enum ExecHostExecutor {
             request.approvalDecision == .allowAlways
         var persistAllowlist = request.approvalDecision == .allowAlways
 
-        switch ExecHostRequestEvaluator.evaluate(
+        let policy = ExecHostRequestEvaluator.evaluate(
             context: context,
             approvalDecision: request.approvalDecision,
             approvalSource: approvalSource)
-        {
+        let checkContent: Bool
+        switch policy {
         case let .deny(error):
             return self.errorResponse(error)
         case .allow:
-            break
+            checkContent = security != .full || approvalSource != nil || explicitlyApproved
         case .requiresPrompt:
+            checkContent = true
+        }
+        let executableSnapshots = ExecCommandResolution.captureApprovalExecutables(
+            context.allowlistResolutions + [ExecCommandResolution.resolve(
+                command: validatedRequest.command, cwd: effectiveCwd, env: context.env)].compactMap(\.self),
+            checkContent: checkContent)
+        if executableSnapshots.isEmpty, context.allowlistResolutions.contains(where: \.retainsInvocation) {
+            return self.errorResponse(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: cannot verify the selected executables. " +
+                    "Check each program path and execute permission. Approval also requires read access.",
+                reason: "approval-required")
+        }
+        if case .requiresPrompt = policy {
             guard let decision = await ExecApprovalsPromptPresenter.prompt(
                 ExecApprovalPromptRequest(
                     command: context.displayCommand,
@@ -108,17 +114,11 @@ enum ExecHostExecutor {
             !explicitlyApproved &&
             authorizationBasis != nil
 
-        let executionCommand: [String]
-        if reusableAuthorization {
-            guard let boundCommand = context.boundCommand else {
-                return self.errorResponse(
-                    code: "UNAVAILABLE",
-                    message: "SYSTEM_RUN_DENIED: reusable approval could not bind executable",
-                    reason: "allowlist-unbound")
-            }
-            executionCommand = boundCommand
-        } else {
-            executionCommand = validatedRequest.command
+        guard let executionCommand = reusableAuthorization ? context.boundCommand : validatedRequest.command else {
+            return self.errorResponse(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: reusable approval could not bind executable",
+                reason: "allowlist-unbound")
         }
 
         if request.needsScreenRecording == true,

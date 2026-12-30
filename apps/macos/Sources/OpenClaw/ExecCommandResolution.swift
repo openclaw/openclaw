@@ -62,10 +62,16 @@ struct ExecCommandResolution {
         self.captureApprovalCwdSnapshot(snapshot.path) == snapshot
     }
 
-    static func captureApprovalExecutables(_ resolutions: [ExecCommandResolution]) -> [ExecApprovalExecutableSnapshot] {
+    static func captureApprovalExecutables(
+        _ resolutions: [ExecCommandResolution],
+        checkContent: Bool = true) -> [ExecApprovalExecutableSnapshot]
+    {
         var snapshots: [ExecApprovalExecutableSnapshot] = []
         for position in resolutions.flatMap({ $0.transparentLaunchers + [$0] }) {
-            if let snapshot = self.approvalExecutable(position, checkContent: position.retainsInvocation) {
+            if let snapshot = self.approvalExecutable(
+                position,
+                checkContent: checkContent && position.retainsInvocation)
+            {
                 snapshots.append(snapshot)
             } else if position.retainsInvocation {
                 return []

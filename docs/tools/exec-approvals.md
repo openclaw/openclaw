@@ -314,14 +314,14 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 
 Replace unrestricted `python3` entries to allow only `python3 safe.py`.
 
-Update Gateway, nodes and macOS companion together. On macOS/Linux, `openclaw approvals get`
-marks generated `cwd-argv:v1` rules `renew` (`renew on POSIX` for unknown targets). Pause jobs
-relying solely on them. Review interactively on the same host, agent and directory
+Update Gateway, nodes, and macOS companion together. On macOS/Linux, `openclaw approvals get`
+marks generated `cwd-argv:v1` rules `renew` (`renew on POSIX` for unknown targets).
+Pause dependent jobs. Review interactively with the same host, agent, and directory
 (`ask: "on-miss"`, `allowAlways: true`). **Always allow here** runs the command and binds
 arguments and directory. Verify before resuming.
 
-If a wrapped symlink relies solely on a generated target grant, keep it.
-Verify both paths and repeat the review using the link.
+If only generated target grants cover a wrapped symlink, keep them.
+Verify both paths and review via the link.
 
 Before downgrading, [back up each host](/install/backups) with `openclaw backup create --verify`.
 Older versions ignore renewed rules and `openclaw doctor --fix` can delete them.
@@ -346,7 +346,7 @@ In allowlist mode:
 
 - Every chained command (`&&`, `||`, `;`) must match.
 - Redirections and command substitution (`$()`, backticks) fail. Single-quote literals.
-- Assignments (`NAME=value cmd`, `NAME=value; cmd`) require more than allowlisting, even with single-quoted literals.
+- Allowlisting alone can't authorize assignments (`NAME=value cmd`, `NAME=value; cmd`), even single-quoted literals.
 - Arithmetic loops (`for ((…))`) fail analysis. Without an approval binding, OpenClaw denies before prompting.
 - The macOS app requires allowlisted shells for shell syntax.
 - Shell wrappers like `bash -c` keep only these overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
@@ -355,11 +355,14 @@ In allowlist mode:
 Approve wrappers (`flock`, `nice`, `sandbox-exec`) separately, even around safe bins.
 Verified system `env` without modifiers needs only child approval.
 For wrapped Windows shells, approve arguments and use absolute paths.
-For unattended private wrappers and interpreters, approve exact paths, arguments and directories.
-If an older node can't identify `env` or `nice`, use its installed path or update the node.
+For unattended private wrappers and interpreters, approve exact paths, arguments, and directories.
+For unrecognized `env` or `nice`, specify paths or update nodes.
 
-Only the selected script counts after `-` or `--`. `sh - -x report` or blank
-arguments may limit choices to **Allow once** and **Deny**.
+The macOS app needs read access for wrapper approvals.
+In shells, `nice` or `env` may offer only **Allow once** and **Deny**.
+
+Only the selected script counts after `-` or `--`.
+`sh - -x report` or blank arguments can limit approvals.
 
 Linux login shells can change directories, affecting relative launchers,
 `PATH`, scripts after `-` or `--` and `./-x`. With `host=node`, `exec` sends shell
