@@ -1,4 +1,3 @@
-// Shared fixtures for dispatch runtime selection, hooks, and provider handoff.
 import { vi, type Mock } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type {
@@ -160,7 +159,6 @@ export function createDispatchGate<T = void>() {
 }
 
 export function resetDeliverySettlementFixture() {
-  // Keep the delivery cases on their original non-ACP, Discord-only fixture.
   setDiscordTestRegistry();
   mocks.tryFastAbortFromMessage.mockReset();
   setNoAbort();
@@ -381,7 +379,6 @@ export const globalBeforeAll0 = async () => {
   await import("./dispatch-acp.js");
   await import("./dispatch-acp-command-bypass.js");
   ({ resetInboundDedupe } = await import("./inbound-dedupe.js"));
-  // The broad facade imports the real manager outside this fixture's mocked dispatch boundary.
   ({ tryDispatchAcpReplyHook } = await import("../../plugin-sdk/acpx.js"));
   ({ createReplyOperation, getSessionControllerOperation } =
     await import("../../sessions/session-controller.js"));
@@ -396,7 +393,6 @@ export const describe0BeforeEach0 = () => {
   clearAgentHarnesses();
   clearPluginCommands();
   resetPluginTtsAndThreadMocks();
-  // This suite keeps richer channel registry and ACP hook wiring local.
   const discordTestPlugin = {
     ...createChannelTestPluginBase({
       id: "discord",
@@ -508,6 +504,8 @@ export const describe0BeforeEach0 = () => {
   mocks.routeReply.mockResolvedValue({ ok: true, delivered: true, messageId: "mock" });
   mocks.tryFastApproveFromMessage.mockReset();
   mocks.tryFastApproveFromMessage.mockResolvedValue({ handled: false });
+  mocks.tryRedeemChannelLinkCode.mockReset();
+  mocks.tryRedeemChannelLinkCode.mockResolvedValue({ handled: false });
   acpMocks.listAcpSessionEntries.mockReset().mockResolvedValue([]);
   diagnosticMocks.logMessageQueued.mockClear();
   diagnosticMocks.logMessageProcessed.mockClear();
@@ -620,16 +618,12 @@ export const describe1BeforeEach0 = () => {
 
 export const describe2BeforeEach0 = () => {
   controllerTesting.resetSessionControllerForTest();
-  // This suite swaps global registries between cases; keep each request on a live
-  // snapshot so later retirement cannot invalidate the dispatch under test.
   const activeRegistry = getActivePluginRegistry();
   runtimePluginMocks.loadAgentRuntimePluginRegistryHandle.mockReset();
   runtimePluginMocks.loadAgentRuntimePluginRegistryHandle.mockReturnValue(
     activeRegistry ? { ...activeRegistry } : createTestRegistry([]),
   );
   resetInboundDedupe();
-  // Same routeReply reset as the sibling suite setups: queued once-values and
-  // persistent overrides must not leak between tests.
   mocks.routeReply.mockReset();
   mocks.routeReply.mockResolvedValue({ ok: true, delivered: true, messageId: "mock" });
   sessionStoreMocks.currentEntry = undefined;

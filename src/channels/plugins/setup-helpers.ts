@@ -76,7 +76,6 @@ export function applyAccountNameToChannelSection(params: {
   });
 }
 
-/** Moves a root-level channel name into `accounts.default` before adding named accounts. */
 export function migrateBaseNameToDefaultAccount(params: {
   cfg: OpenClawConfig;
   channelKey: string;
@@ -103,7 +102,6 @@ export function migrateBaseNameToDefaultAccount(params: {
   return writeChannelSection(params.cfg, params.channelKey, { ...rest, accounts });
 }
 
-/** Applies setup-time account naming and optional root-name migration in one step. */
 export function prepareScopedSetupConfig(
   params: Parameters<typeof applyAccountNameToChannelSection>[0] & { migrateBaseName?: boolean },
 ): OpenClawConfig {
@@ -117,7 +115,6 @@ export function prepareScopedSetupConfig(
   });
 }
 
-/** Applies a setup patch using account-scoped config semantics. */
 export function applySetupAccountConfigPatch(params: {
   cfg: OpenClawConfig;
   channelKey: string;
@@ -128,7 +125,6 @@ export function applySetupAccountConfigPatch(params: {
   return patchScopedAccountConfig(params);
 }
 
-/** Creates a setup adapter that turns validated setup input into an account config patch. */
 export function createPatchedAccountSetupAdapter<
   Input extends { name?: string } = ChannelSetupInput,
 >(params: {
@@ -211,7 +207,6 @@ export function createSetupInputPresenceValidator<
   };
 }
 
-/** Creates a setup adapter that supports env-backed default account auth and patched credentials. */
 export function createEnvPatchedAccountSetupAdapter(
   params: Parameters<typeof createPatchedAccountSetupAdapter<ChannelSetupInput>>[0] & {
     defaultAccountOnlyEnvError: string;
@@ -233,7 +228,6 @@ export function createEnvPatchedAccountSetupAdapter(
   });
 }
 
-/** Patches channel config at root for default accounts or under `accounts.<id>` for named accounts. */
 export function patchScopedAccountConfig(params: {
   cfg: OpenClawConfig;
   channelKey: string;
@@ -263,7 +257,6 @@ export function patchScopedAccountConfig(params: {
     return cleared;
   };
   if (accountId === DEFAULT_ACCOUNT_ID && !params.scopeDefaultToAccounts) {
-    // Default accounts historically live at channel root unless the channel opts into accounts.default.
     return writeChannelSection(params.cfg, params.channelKey, {
       ...clearFields(base ?? {}),
       ...(ensureChannelEnabled ? { enabled: true } : {}),
@@ -274,7 +267,6 @@ export function patchScopedAccountConfig(params: {
   const accounts = base?.accounts ?? {};
   const accountKey = resolveSetupAccountKey(accounts, accountId, params);
   const existingAccount = clearFields(accounts[accountKey] ?? {});
-  // Preserve an explicit disabled account while enabling newly created accounts by default.
   return writeChannelSection(params.cfg, params.channelKey, {
     ...base,
     ...(ensureChannelEnabled ? { enabled: true } : {}),
@@ -311,7 +303,6 @@ function resolveSingleAccountPromotionTarget(params: {
   const pluginTarget = params.setupSurface?.resolveSingleAccountPromotionTarget?.({
     channel: params.channel,
   });
-  // Explicit plugin targets may create an account; inferred targets must already be eligible.
   if (pluginTarget?.trim()) {
     return resolveTargetKey(pluginTarget) ?? normalizeAccountId(pluginTarget);
   }
@@ -328,9 +319,6 @@ function resolveSingleAccountPromotionTarget(params: {
   );
 }
 
-/**
- * Promotes legacy single-account channel fields into the account map for multi-account setup.
- */
 export function moveSingleAccountChannelSectionToDefaultAccount(params: {
   cfg: OpenClawConfig;
   channelKey: string;
@@ -353,7 +341,6 @@ export function moveSingleAccountChannelSectionToDefaultAccount(params: {
     return params.cfg;
   }
   const { keysToMove } = promotion;
-  // Preserve the default identity for env-only single-account configurations.
   if (hasAccounts && keysToMove.length === 0) {
     return params.cfg;
   }

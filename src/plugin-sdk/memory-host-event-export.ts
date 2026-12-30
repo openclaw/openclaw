@@ -109,9 +109,6 @@ export async function rewriteMemoryHostEventArtifactIfUnchanged(params: {
       return false;
     }
     await using writable = writeTarget;
-    // The matching marker/content snapshot owns this generated artifact inode for
-    // the locked update. A distinct workspace file can take the path only by
-    // replacing that inode; direct writes still target the owned export itself.
     if (!sameFileIdentity(observed.exactIdentity, writable.exactIdentity)) {
       return false;
     }
@@ -175,8 +172,6 @@ export async function publishMemoryHostEventArtifact(params: {
     return undefined;
   }
   await using writable = writeTarget;
-  // `createdForWrite` is the exclusive-create proof. Keep its handle pinned
-  // through publication so a replacement path is never opened for mutation.
   if (!writable.createdForWrite) {
     return undefined;
   }
@@ -207,8 +202,6 @@ export async function publishMemoryHostEventArtifact(params: {
   await syncDirectoryIfSupported(path.dirname(params.absolutePath));
 
   await writePinnedMemoryHostEventArtifact(writable.handle, params.content);
-  // Workspace actors can mutate this inode without replacing the path. Verify
-  // bytes before finalizing the marker so foreign content never gains ownership.
   if (!(await isPublishedArtifactCurrent())) {
     return undefined;
   }

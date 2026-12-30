@@ -1,6 +1,6 @@
 import { normalizeProviderIdForAuth } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { getShellEnvAppliedKeys } from "../infra/shell-env.js";
+import { isShellEnvAppliedKey } from "../infra/shell-env.js";
 import { resolvePluginSetupProviderCore } from "../plugins/setup-registry.js";
 import { resolveLocalProviderAuthEvidence } from "../secrets/provider-auth-evidence.js";
 import type {
@@ -11,8 +11,6 @@ import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js
 import { resolveProviderEnvAuthLookupMaps } from "./model-auth-env-vars.js";
 import { GCP_VERTEX_CREDENTIALS_MARKER } from "./model-auth-markers.js";
 
-// Resolves API keys and local auth evidence from environment state. This keeps
-// env-var lookup, shell-env provenance, and plugin setup fallbacks in one path.
 export type EnvApiKeyResult = {
   apiKey: string;
   source: string;
@@ -23,7 +21,6 @@ type ProviderEnvAuthEvidence = {
   source: string;
 };
 
-/** Secret-free direct-auth fact retained for runtime credential resolution. */
 type ProviderDirectAuthPlanningEvidence =
   | ({ kind: "environment" } & ProviderEnvAuthEvidence)
   | {
@@ -67,7 +64,6 @@ function prepareEnvAuthLookupMaps(
   };
 }
 
-/** Reports env/local auth presence without returning or resolving credential material. */
 export function resolveProviderEnvAuthEvidence(
   provider: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -76,7 +72,6 @@ export function resolveProviderEnvAuthEvidence(
   const providerId = normalizeProviderIdForAuth(provider);
   const { aliasMap, candidateMap, authEvidenceMap } = prepareEnvAuthLookupMaps(env, options);
   const normalized = aliasMap[providerId] ?? providerId;
-  const applied = new Set(getShellEnvAppliedKeys());
 
   for (const envVar of candidateMap[normalized] ?? []) {
     if (!normalizeOptionalSecretInput(env[envVar])) {
@@ -90,7 +85,7 @@ export function resolveProviderEnvAuthEvidence(
           : "api-key";
     return {
       mode,
-      source: applied.has(envVar) ? `shell env: ${envVar}` : `env: ${envVar}`,
+      source: isShellEnvAppliedKey(envVar) ? `shell env: ${envVar}` : `env: ${envVar}`,
     };
   }
 
@@ -104,10 +99,6 @@ export function resolveProviderEnvAuthEvidence(
   return null;
 }
 
-/**
- * Plans direct auth without loading a provider runtime or resolving credential material.
- * Setup-provider refs are deferred evidence only; runtime lookup still decides availability.
- */
 export function resolveProviderDirectAuthPlanningEvidence(
   provider: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -144,13 +135,15 @@ export function resolveEnvApiKey(
   const normalizedProvider = normalizeProviderIdForAuth(provider);
   const { aliasMap, candidateMap, authEvidenceMap } = prepareEnvAuthLookupMaps(env, options);
   const normalized = aliasMap[normalizedProvider] ?? normalizedProvider;
-  const applied = new Set(getShellEnvAppliedKeys());
   const candidates = Object.hasOwn(candidateMap, normalized) ? candidateMap[normalized] : undefined;
   if (candidates !== undefined) {
     for (const envVar of candidates) {
       const apiKey = normalizeOptionalSecretInput(env[envVar]);
       if (apiKey) {
-        return { apiKey, source: applied.has(envVar) ? `shell env: ${envVar}` : `env: ${envVar}` };
+        return {
+          apiKey,
+          source: isShellEnvAppliedKey(envVar) ? `shell env: ${envVar}` : `env: ${envVar}`,
+        };
       }
     }
   }

@@ -39,8 +39,6 @@ export function prepareConfigForDisabledPluginSet(
   }
   const plugins = { ...disabled.plugins };
   if (plannedUninstall) {
-    // Remove proven load-path aliases in the guarded disable write. Once the
-    // package is deleted, a dangling alias can no longer recover its realpath.
     if (plannedUninstall.plugins?.load) {
       plugins.load = plannedUninstall.plugins.load;
     } else {

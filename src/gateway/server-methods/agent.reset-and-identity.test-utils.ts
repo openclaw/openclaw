@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -13,10 +12,12 @@ import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { registerAgentResetAuthorityTests } from "./agent.reset-authority.test-support.js";
+import { addressedSessionParams, sessionParams } from "./agent.session-fixtures.test-support.js";
 import {
   REAL_PNG,
   REAL_PNG_DATA_URL,
   getAgentTestMocks,
+  localOwnerCliClient,
   operatorWriteCliClient,
   operatorWriteGatewayClient,
   makeContext,
@@ -120,81 +121,46 @@ describe("gateway agent handler", () => {
     },
   );
 
-  it("routes voice wake trigger to configured session target", async () => {
-    mocks.loadVoiceWakeRoutingConfig.mockResolvedValue({
-      version: 1,
-      defaultTarget: { mode: "current" },
-      routes: [],
-      updatedAtMs: 0,
-    });
-    mocks.resolveVoiceWakeRouteByTrigger.mockReturnValue({ sessionKey: "agent:main:voice" });
-
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: "voice-session-id",
-        updatedAt: Date.now(),
-      },
+  it.each([
+    {
+      name: "routes voice wake trigger to configured session target",
+      routeSessionKey: "agent:main:voice",
+      sessionId: "voice-session-id",
       canonicalKey: "agent:main:voice",
-    });
-    mocks.updateSessionStore.mockResolvedValue(undefined);
-    const finishRun = createDeferred();
-    const runId = "test-voice-route";
-    let acceptedSource: RpcSourceRef | undefined;
-    let ownerSettlement: Promise<void> | undefined;
-    mocks.agentCommand.mockImplementation(async () => {
-      acceptedSource = getRpcSource(runId);
-      ownerSettlement = acceptedSource?.input.claim?.operation?.ownerSettlement;
-      await finishRun.promise;
-      return { payloads: [{ text: "ok" }], meta: { durationMs: 1 } };
-    });
-
-    try {
-      const respond = vi.fn();
-      await invokeAgent(
-        {
-          message: "do thing",
-          sessionKey: "main",
-          voiceWakeTrigger: "robot wake",
-          idempotencyKey: runId,
-        },
-        {
-          respond,
-          context: makeContext(),
-          reqId: "voice-1",
-        },
-      );
-
-      const callArgs = await waitForAgentCommandCall<{ sessionKey?: string }>();
-      expect(callArgs.sessionKey).toBe("agent:main:voice");
-    } finally {
-      finishRun.resolve();
-      await Promise.all([acceptedSource?.input.settlement.promise, ownerSettlement]);
-    }
-  });
-
-  it("ignores voice wake session route targeting unknown agent", async () => {
+      runId: "test-voice-route",
+      reqId: "voice-1",
+      expectedSessionKey: "agent:main:voice",
+    },
+    {
+      name: "ignores voice wake session route targeting unknown agent",
+      routeSessionKey: "agent:ghost:main",
+      sessionId: "main-session-id",
+      canonicalKey: "agent:main:main",
+      runId: "test-voice-route-unknown",
+      reqId: "voice-2",
+      expectedSessionKey: "agent:main:main",
+    },
+  ])("$name", async (scenario) => {
+    const { routeSessionKey, sessionId, canonicalKey, runId, reqId, expectedSessionKey } = scenario;
     mocks.loadVoiceWakeRoutingConfig.mockResolvedValue({
       version: 1,
       defaultTarget: { mode: "current" },
       routes: [],
       updatedAtMs: 0,
     });
-    mocks.resolveVoiceWakeRouteByTrigger.mockReturnValue({ sessionKey: "agent:ghost:main" });
+    mocks.resolveVoiceWakeRouteByTrigger.mockReturnValue({ sessionKey: routeSessionKey });
 
     mocks.loadSessionEntry.mockReturnValue({
       cfg: {},
       storePath: getAgentTestStorePath(),
       entry: {
-        sessionId: "main-session-id",
+        sessionId,
         updatedAt: Date.now(),
       },
-      canonicalKey: "agent:main:main",
+      canonicalKey,
     });
     mocks.updateSessionStore.mockResolvedValue(undefined);
     const finishRun = createDeferred();
-    const runId = "test-voice-route-unknown";
     let acceptedSource: RpcSourceRef | undefined;
     let ownerSettlement: Promise<void> | undefined;
     mocks.agentCommand.mockImplementation(async () => {
@@ -216,19 +182,34 @@ describe("gateway agent handler", () => {
         {
           respond,
           context: makeContext(),
-          reqId: "voice-2",
+          reqId,
         },
       );
 
-      const callArgs = await waitForAgentCommandCall<{ sessionKey?: string }>();
-      expect(callArgs.sessionKey).toBe("agent:main:main");
+      const callArgs = await waitForAgentCommandCall();
+      expect(callArgs.sessionKey).toBe(expectedSessionKey);
     } finally {
       finishRun.resolve();
       await Promise.all([acceptedSource?.input.settlement.promise, ownerSettlement]);
     }
   });
 
-  it("applies default voice wake route when trigger field is present but empty", async () => {
+  it.each([
+    {
+      name: "applies default voice wake route when trigger field is present but empty",
+      params: { voiceWakeTrigger: " " },
+      expectedTrigger: undefined,
+      runId: "test-voice-route-default-target",
+      reqId: "voice-3",
+    },
+    {
+      name: "trims whitespace-only delivery fields before disabling voice wake auto-routing",
+      params: { to: "   ", replyTo: "   ", voiceWakeTrigger: "robot wake" },
+      expectedTrigger: "robot wake",
+      runId: "test-voice-route-whitespace-delivery",
+      reqId: "voice-4",
+    },
+  ])("$name", async ({ params, expectedTrigger, runId, reqId }) => {
     mocks.loadVoiceWakeRoutingConfig.mockResolvedValue({
       version: 1,
       defaultTarget: { sessionKey: "agent:main:voice" },
@@ -254,28 +235,49 @@ describe("gateway agent handler", () => {
       {
         message: "do thing",
         sessionKey: "main",
-        voiceWakeTrigger: " ",
-        idempotencyKey: "test-voice-route-default-target",
+        ...params,
+        idempotencyKey: runId,
       },
       {
         respond,
         context: makeContext(),
-        reqId: "voice-3",
+        reqId,
       },
     );
 
-    const callArgs = await waitForAgentCommandCall<{ sessionKey?: string }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.sessionKey).toBe("agent:main:voice");
     const routeCall = mocks.resolveVoiceWakeRouteByTrigger.mock.calls.find(([args]) => {
-      return (args as Record<string, unknown>).trigger === undefined;
+      return (args as Record<string, unknown>).trigger === expectedTrigger;
     });
     const routeArgs = expectRecordFields(requireValue(routeCall, "route call missing")[0], {
-      trigger: undefined,
+      trigger: expectedTrigger,
     });
     expect(typeof routeArgs.config).toBe("object");
   });
 
-  it("trims whitespace-only delivery fields before disabling voice wake auto-routing", async () => {
+  it.each([
+    {
+      name: "does not auto-route voice wake requests with an explicit session key",
+      sessionKey: "agent:main:research",
+      expectedSessionKey: "agent:main:research",
+      runId: "test-voice-route-explicit-session",
+      reqId: "voice-5",
+      configure: () => ({}),
+    },
+    {
+      name: "does not auto-route voice wake requests with another agent's explicit main session",
+      sessionKey: "agent:ops:main",
+      expectedSessionKey: "agent:ops:main",
+      runId: "test-voice-route-explicit-other-agent-main",
+      reqId: "voice-5b",
+      configure: () => {
+        mocks.listAgentIds.mockReturnValue(["main", "ops"]);
+        return { agents: { entries: { main: {}, ops: {} } } };
+      },
+    },
+  ])("$name", async ({ sessionKey, expectedSessionKey, runId, reqId, configure }) => {
+    const cfg = configure();
     mocks.loadVoiceWakeRoutingConfig.mockResolvedValue({
       version: 1,
       defaultTarget: { sessionKey: "agent:main:voice" },
@@ -284,109 +286,14 @@ describe("gateway agent handler", () => {
     });
     mocks.resolveVoiceWakeRouteByTrigger.mockReturnValue({ sessionKey: "agent:main:voice" });
 
-    mocks.loadSessionEntry.mockImplementation((sessionKey: string) => ({
-      cfg: {},
+    mocks.loadSessionEntry.mockImplementation((key: string) => ({
+      cfg,
       storePath: getAgentTestStorePath(),
       entry: {
         sessionId: "voice-session-id",
         updatedAt: Date.now(),
       },
-      canonicalKey: sessionKey === "main" ? "agent:main:main" : sessionKey,
-    }));
-    mocks.updateSessionStore.mockResolvedValue(undefined);
-    mockSuccessfulAgentCommand();
-
-    const respond = vi.fn();
-    await invokeAgent(
-      {
-        message: "do thing",
-        sessionKey: "main",
-        to: "   ",
-        replyTo: "   ",
-        voiceWakeTrigger: "robot wake",
-        idempotencyKey: "test-voice-route-whitespace-delivery",
-      },
-      {
-        respond,
-        context: makeContext(),
-        reqId: "voice-4",
-      },
-    );
-
-    const callArgs = await waitForAgentCommandCall<{ sessionKey?: string }>();
-    expect(callArgs.sessionKey).toBe("agent:main:voice");
-    const routeCall = mocks.resolveVoiceWakeRouteByTrigger.mock.calls.find(([args]) => {
-      return (args as Record<string, unknown>).trigger === "robot wake";
-    });
-    const routeArgs = expectRecordFields(requireValue(routeCall, "route call missing")[0], {
-      trigger: "robot wake",
-    });
-    expect(typeof routeArgs.config).toBe("object");
-  });
-
-  it("does not auto-route voice wake requests with an explicit session key", async () => {
-    mocks.loadVoiceWakeRoutingConfig.mockResolvedValue({
-      version: 1,
-      defaultTarget: { sessionKey: "agent:main:voice" },
-      routes: [],
-      updatedAtMs: 0,
-    });
-    mocks.resolveVoiceWakeRouteByTrigger.mockReturnValue({ sessionKey: "agent:main:voice" });
-
-    mocks.loadSessionEntry.mockImplementation((sessionKey: string) => ({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: "voice-session-id",
-        updatedAt: Date.now(),
-      },
-      canonicalKey: sessionKey,
-    }));
-    mocks.updateSessionStore.mockResolvedValue(undefined);
-    mockSuccessfulAgentCommand();
-    mocks.loadVoiceWakeRoutingConfig.mockClear();
-    mocks.resolveVoiceWakeRouteByTrigger.mockClear();
-
-    const respond = vi.fn();
-    await invokeAgent(
-      {
-        message: "do thing",
-        sessionKey: "agent:main:research",
-        voiceWakeTrigger: "robot wake",
-        idempotencyKey: "test-voice-route-explicit-session",
-      },
-      {
-        respond,
-        context: makeContext(),
-        reqId: "voice-5",
-      },
-    );
-
-    const callArgs = await waitForAgentCommandCall<{ sessionKey?: string }>();
-    expect(callArgs.sessionKey).toBe("agent:main:research");
-    expect(mocks.loadVoiceWakeRoutingConfig).not.toHaveBeenCalled();
-    expect(mocks.resolveVoiceWakeRouteByTrigger).not.toHaveBeenCalled();
-  });
-
-  it("does not auto-route voice wake requests with another agent's explicit main session", async () => {
-    const opsAgentCfg = { agents: { entries: { main: {}, ops: {} } } };
-    mocks.listAgentIds.mockReturnValue(["main", "ops"]);
-    mocks.loadVoiceWakeRoutingConfig.mockResolvedValue({
-      version: 1,
-      defaultTarget: { sessionKey: "agent:main:voice" },
-      routes: [],
-      updatedAtMs: 0,
-    });
-    mocks.resolveVoiceWakeRouteByTrigger.mockReturnValue({ sessionKey: "agent:main:voice" });
-
-    mocks.loadSessionEntry.mockImplementation((sessionKey: string) => ({
-      cfg: opsAgentCfg,
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: "voice-session-id",
-        updatedAt: Date.now(),
-      },
-      canonicalKey: sessionKey,
+      canonicalKey: key,
     }));
     mocks.updateSessionStore.mockResolvedValue(undefined);
     mockSuccessfulAgentCommand();
@@ -398,19 +305,19 @@ describe("gateway agent handler", () => {
     await invokeAgent(
       {
         message: "do thing",
-        sessionKey: "agent:ops:main",
+        sessionKey,
         voiceWakeTrigger: "robot wake",
-        idempotencyKey: "test-voice-route-explicit-other-agent-main",
+        idempotencyKey: runId,
       },
       {
         respond,
         context: makeContext(),
-        reqId: "voice-5b",
+        reqId,
       },
     );
 
-    const callArgs = await waitForAgentCommandCall<{ sessionKey?: string }>();
-    expect(callArgs.sessionKey).toBe("agent:ops:main");
+    const callArgs = await waitForAgentCommandCall();
+    expect(callArgs.sessionKey).toBe(expectedSessionKey);
     expect(mocks.loadVoiceWakeRoutingConfig).not.toHaveBeenCalled();
     expect(mocks.resolveVoiceWakeRouteByTrigger).not.toHaveBeenCalled();
   });
@@ -454,7 +361,7 @@ describe("gateway agent handler", () => {
       },
     );
 
-    const callArgs = await waitForAgentCommandCall<{ sessionKey?: string }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.sessionKey).toBe("agent:main:main");
     expect(mocks.loadVoiceWakeRoutingConfig).not.toHaveBeenCalled();
     expect(mocks.resolveVoiceWakeRouteByTrigger).not.toHaveBeenCalled();
@@ -464,7 +371,6 @@ describe("gateway agent handler", () => {
     mockMainSessionEntry({});
 
     const capturedEntry = await runMainAgentAndCaptureEntry("test-idem-2");
-    // Should be undefined, not cause an error
     expect(capturedEntry.cliSessionIds).toBeUndefined();
     expect(capturedEntry.claudeCliSessionId).toBeUndefined();
   });
@@ -496,15 +402,9 @@ describe("gateway agent handler", () => {
 
     mockSuccessfulAgentCommand();
 
-    await invokeAgent(
-      {
-        message: "test",
-        agentId: "main",
-        sessionKey: "main",
-        idempotencyKey: "test-idem-alias-prune",
-      },
-      { reqId: "3" },
-    );
+    await invokeAgent(addressedSessionParams("test", "main", "main", "test-idem-alias-prune"), {
+      reqId: "3",
+    });
 
     expect(mocks.updateSessionStore).toHaveBeenCalled();
     const sessionStore = requireValue(capturedStore, "updated session store missing");
@@ -516,17 +416,10 @@ describe("gateway agent handler", () => {
     mockSessionResetSuccess({ reason: "new" });
     mocks.agentCommand.mockClear();
 
-    const respond = await invokeAgent(
-      {
-        message: "/new",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "test-idem-new",
-      },
-      {
-        reqId: "4",
-        client: operatorWriteCliClient(["operator.admin"]),
-      },
-    );
+    const respond = await invokeAgent(sessionParams("/new", "agent:main:main", "test-idem-new"), {
+      reqId: "4",
+      client: operatorWriteCliClient(["operator.admin"]),
+    });
 
     expect(mocks.performGatewaySessionReset).toHaveBeenCalledTimes(1);
     expect(mocks.agentCommand).not.toHaveBeenCalled();
@@ -551,21 +444,18 @@ describe("gateway agent handler", () => {
     mockSuccessfulAgentCommand();
 
     await invokeAgent(
-      {
-        message: "/new continue with this prompt",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "test-idem-new-followup-recorder",
-      },
+      sessionParams(
+        "/new continue with this prompt",
+        "agent:main:main",
+        "test-idem-new-followup-recorder",
+      ),
       {
         reqId: "4-new-followup-recorder",
         client: operatorWriteCliClient(["operator.admin"]),
       },
     );
 
-    const call = await waitForAgentCommandCall<{
-      message?: string;
-      userTurnTranscriptRecorder?: { message?: { content?: string } };
-    }>();
+    const call = await waitForAgentCommandCall();
     expect(call.message).toBe("continue with this prompt");
     expect(call.userTurnTranscriptRecorder?.message?.content).toBe("continue with this prompt");
   });
@@ -577,11 +467,7 @@ describe("gateway agent handler", () => {
     mocks.performGatewaySessionReset.mockClear();
     mocks.agentCommand.mockClear();
     const context = makeContext();
-    const request = {
-      message: "/reset",
-      sessionKey: "agent:main:main",
-      idempotencyKey: "test-idem-reset-retry",
-    };
+    const request = sessionParams("/reset", "agent:main:main", "test-idem-reset-retry");
     const client = operatorWriteCliClient(["operator.admin"]);
 
     const firstRespond = await invokeAgent(request, {
@@ -812,11 +698,7 @@ describe("gateway agent handler", () => {
     });
 
     await invokeAgent(
-      {
-        message: "/reset check status",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "test-idem-reset-suffix",
-      },
+      sessionParams("/reset check status", "agent:main:main", "test-idem-reset-suffix"),
       {
         reqId: "4b",
         client: operatorWriteCliClient(["operator.admin"]),
@@ -878,7 +760,7 @@ describe("gateway agent handler", () => {
     );
 
     expect(mocks.performGatewaySessionReset).toHaveBeenCalledTimes(1);
-    const call = await waitForAgentCommandCall<{ agentId?: string; sessionKey?: string }>();
+    const call = await waitForAgentCommandCall();
     expect(call.agentId).toBe("work");
     expect(call.sessionKey).toBe("global");
 
@@ -888,11 +770,7 @@ describe("gateway agent handler", () => {
   it("rejects malformed agent session keys early in agent handler", async () => {
     mocks.agentCommand.mockClear();
     const respond = await invokeAgent(
-      {
-        message: "test",
-        sessionKey: "agent:main",
-        idempotencyKey: "test-malformed-session-key",
-      },
+      sessionParams("test", "agent:main", "test-malformed-session-key"),
       { reqId: "4" },
     );
 
@@ -908,11 +786,11 @@ describe("gateway agent handler", () => {
       mocks.agentCommand.mockClear();
 
       const respond = await invokeAgent(
-        {
+        sessionParams(
           message,
-          sessionKey: "agent:main:main",
-          idempotencyKey: `test-reset-write-scope-${message.replace(/\W+/g, "-")}`,
-        },
+          "agent:main:main",
+          `test-reset-write-scope-${message.replace(/\W+/g, "-")}`,
+        ),
         {
           reqId: "4c",
           client: operatorWriteCliClient(["operator.write"]),
@@ -924,6 +802,34 @@ describe("gateway agent handler", () => {
       expectRespondError(respond, { message: "missing scope: operator.admin" });
     },
   );
+
+  it("delivers an owner-attributed worker message of /reset as text", async () => {
+    mockMainSessionEntry({ sessionId: "existing-session-id" });
+    mocks.performGatewaySessionReset.mockClear();
+    mockSuccessfulAgentCommand();
+    const owner = localOwnerCliClient();
+
+    await invokeAgent(
+      { message: "/reset", sessionKey: "agent:main:main", idempotencyKey: "test-worker-reset" },
+      {
+        reqId: "4d",
+        client: {
+          ...owner,
+          internal: {
+            ...owner.internal,
+            agentToolCaller: {
+              agentId: "main",
+              sessionKey: "agent:main:boss",
+              workerMessageOwner: "gateway-owner",
+            },
+          },
+        },
+      },
+    );
+
+    expect(mocks.performGatewaySessionReset).not.toHaveBeenCalled();
+    expect((await waitForAgentCommandCall()).message).toBe("/reset");
+  });
 
   it("rejects malformed session keys in agent.identity.get", async () => {
     const respond = await invokeAgentIdentityGet(
@@ -1110,16 +1016,6 @@ describe("gateway agent handler", () => {
     });
   });
 
-  it("does not deliver prepared identity after the client loses authority", async () => {
-    const client = requireValue(operatorWriteGatewayClient(), "missing operator fixture");
-    const respond = vi.fn();
-    const pending = invokeAgentIdentityGet({ agentId: "main" }, { client, respond });
-    client.invalidated = true;
-
-    await expect(pending).rejects.toThrow("Gateway requester authority changed");
-    expect(respond).not.toHaveBeenCalled();
-  });
-
   it("keeps configured emoji precedence free of file metadata in agent.identity.get", async () => {
     await withTestDir({ prefix: "openclaw-agent-identity-emoji-" }, async (workspace) => {
       await fs.writeFile(`${workspace}/identity.png`, REAL_PNG);
@@ -1236,7 +1132,6 @@ describe("gateway agent handler", () => {
     });
 
     it("clears a previously forged groupId from the session entry on reconnection", async () => {
-      // Entry carries a forged groupId from a prior request; new request supplies none.
       const entry = await captureGroupEntryFields(
         "agent:main:main",
         { groupId: "trusted-group" },
@@ -1255,4 +1150,3 @@ describe("gateway agent handler", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

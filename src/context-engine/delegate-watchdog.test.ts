@@ -19,7 +19,7 @@ vi.mock("../agents/embedded-agent-runner/compact.runtime.js", () => ({
 }));
 
 const timeoutMs = 60;
-const stageMs = 40; // Each native stage fits the window; their total exceeds it.
+const stageMs = 40;
 const session = { sessionId: "s1", sessionKey: "agent:main:s1", force: true };
 let engineSequence = 0;
 

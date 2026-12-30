@@ -1,4 +1,5 @@
 import * as Lark from "@larksuiteoapi/node-sdk";
+import { cleanSchemaForGemini } from "openclaw/plugin-sdk/provider-tools";
 import type { AgentToolResult } from "openclaw/plugin-sdk/tool-results";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { createFeishuTestConfig } from "./bot.test-support.js";
@@ -322,7 +323,7 @@ describe("feishu bitable create app cleanup", () => {
   });
 });
 
-it("emits a non-empty value schema for create_record fields (#94547)", () => {
+it("declares every JSON value for create_record fields and preserves them on native Gemini", () => {
   const { resolveTool } = createHarness();
 
   const schema = resolveTool("feishu_bitable_create_record").parameters as {
@@ -332,4 +333,8 @@ it("emits a non-empty value schema for create_record fields (#94547)", () => {
   expect(patternSchemas).toEqual([
     { type: ["string", "number", "boolean", "object", "array", "null"] },
   ]);
+  expect(cleanSchemaForGemini(schema, undefined, "native")).toHaveProperty(
+    "properties.fields.additionalProperties",
+    true,
+  );
 });

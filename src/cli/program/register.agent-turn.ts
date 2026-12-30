@@ -6,6 +6,7 @@ import { THINKING_LEVELS_HELP } from "../../auto-reply/thinking.shared.js";
 import { inheritOptionFromParent } from "../command-options.js";
 import { measureCliCommandStartup } from "../command-startup-timing.js";
 import { formatHelpExamples } from "../help-format.js";
+import type { JoinCliCommandResources } from "../runtime-cleanup-scope.js";
 import { collectOption } from "./helpers.js";
 
 export function registerAgentTurnCommand(
@@ -43,7 +44,7 @@ export function registerAgentTurnCommand(
     .option("--json", "Output result as JSON", false)
     .option(
       "--timeout <seconds>",
-      "Override agent command timeout (seconds, default 600 or config value)",
+      "Per-attempt deadline in seconds (default agents.defaults.timeoutSeconds, 48 hours; 0 disables it)",
     )
     .addHelpText(
       "after",
@@ -132,7 +133,10 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/agent", "docs.openclaw.ai/cli/age
     )
     .option("--auth-env-only", "Use provider credentials from environment variables only", false)
     .option("--no-auth-env-only", "Allow stored and external CLI credential discovery")
-    .option("--timeout <seconds>", "Agent deadline in seconds", "600")
+    .option(
+      "--timeout <seconds>",
+      "Per-attempt deadline in seconds (default agents.defaults.timeoutSeconds, 48 hours; 0 disables it)",
+    )
     .option("--json", "Emit the stable agent-exec JSON envelope", false)
     .addHelpText(
       "after",
@@ -168,29 +172,35 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/agent", "docs.openclaw.ai/cli/age
         messageFile: opts.messageFile ?? parentOpts?.messageFile,
         model: opts.model ?? parentOpts?.model,
         thinking: opts.thinking ?? parentOpts?.thinking,
-        // Exec --timeout defaults to "600"; inherit a parent flag only when the
-        // leaf source is default. An explicit nested --timeout must win.
         timeout: inheritOptionFromParent<string>(command, "timeout") ?? opts.timeout,
         json: opts.json === true || parentOpts?.json === true,
       };
       const [
         { defaultRuntime },
         { runCommandWithRuntime },
-        { agentExecCommand },
+        { prepareAgentExecCommand },
+        { deferCliCommandCompletion },
         { requestExitAfterOneShotOutput },
       ] = await Promise.all([
         import("../../runtime.js"),
         import("../cli-utils.js"),
         import("../../commands/agent-exec.js"),
+        import("../runtime-cleanup-scope.js"),
         import("../one-shot-exit.js"),
       ]);
       await runCommandWithRuntime(defaultRuntime, async () => {
-        const result = await agentExecCommand(message, execOpts, defaultRuntime);
-        if (result.exitCode !== 0) {
-          defaultRuntime.exit(result.exitCode, { resetStream: process.stderr });
-          return;
+        const complete = await prepareAgentExecCommand(message, execOpts, defaultRuntime);
+        const publish = async (joinCliResources?: JoinCliCommandResources) => {
+          const result = await complete(joinCliResources);
+          if (result.exitCode !== 0) {
+            defaultRuntime.exit(result.exitCode, { resetStream: process.stderr });
+            return;
+          }
+          requestExitAfterOneShotOutput(defaultRuntime, result.exitCode);
+        };
+        if (execOpts.stateDir || !deferCliCommandCompletion(publish)) {
+          await publish();
         }
-        requestExitAfterOneShotOutput(defaultRuntime, result.exitCode);
       });
     });
 }

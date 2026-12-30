@@ -96,32 +96,37 @@ describe("sendMessageSignal receipts", () => {
     }
   });
 
-  it("sends username aliases through the canonical username parameter", async () => {
+  it.each([
+    ["group:GroupAbC123=", { groupId: "GroupAbC123=" }, { chatId: "group:GroupAbC123=" }],
+    ["signal:u:ALICE.42", { username: ["alice.42"] }, { toJid: "username:alice.42" }],
+    [recipient, { recipient: [recipient] }, { toJid: recipient }],
+  ])("reports the full target of a send to %s", async (to, params, reported) => {
     signalRpcRequestMock.mockResolvedValueOnce({ timestamp: 1234567890 });
-    await sendMessageSignal("signal:u:ALICE.42", "hello", { cfg: SIGNAL_TEST_CFG });
-    expectSend({ username: ["alice.42"] });
+    const result = await sendMessageSignal(to, "hello", { cfg: SIGNAL_TEST_CFG });
+    expectSend(params);
+    expect(result.receipt.raw).toMatchObject([reported]);
   });
 
   it("attaches a media receipt for attachment sends", async () => {
     signalRpcRequestMock.mockResolvedValueOnce({ timestamp: 1234567891 });
-    const maxBytes = 12 * 1024 * 1024;
+    const cap = 12 * 1024 * 1024;
     const result = await sendMessageSignal("group:group-1", "", {
       cfg: SIGNAL_TEST_CFG,
       mediaUrl: "/tmp/image.png",
       mediaLocalRoots: ["/tmp"],
-      maxBytes,
+      maxBytes: cap,
     });
     expect(resolveOutboundAttachmentFromUrlMock).toHaveBeenCalledWith(
       "/tmp/image.png",
-      maxBytes,
+      cap,
       expect.objectContaining({ localRoots: ["/tmp"] }),
     );
-    expectSend({ attachments: ["/tmp/image.png"], message: "" }, { maxAttachmentBytes: maxBytes });
+    expectSend({ attachments: ["/tmp/image.png"] }, { maxAttachmentBytes: cap, timeoutMs: 78_000 });
     expect(result).toMatchObject(receiptAt(1234567891));
     expect(result.receipt).toMatchObject({
       platformMessageIds: ["1234567891"],
       parts: [{ kind: "media", platformMessageId: "1234567891" }],
-      raw: [{ chatId: "group-1", meta: { targetType: "group" } }],
+      raw: [{ chatId: "group:group-1", meta: { targetType: "group" } }],
     });
     expect(result.receipt.sentAt).toBeGreaterThan(0);
   });
@@ -151,6 +156,14 @@ describe("sendMessageSignal receipts", () => {
     await expect(send("hello", QUOTE)).rejects.toThrow(message);
     expect(signalRpcRequestMock).toHaveBeenCalledTimes(1);
   });
+});
+
+it("returns the message ID from a container send with an array response", async () => {
+  await using rpc = await realRpc("container", (_payload, _index, response) => {
+    response.writeHead(201, { "content-type": "application/json" });
+    response.end('[{"timestamp":"1700000000200"}]');
+  });
+  await expect(rpc.send()).resolves.toMatchObject(receiptAt(1700000000200));
 });
 
 it.each([

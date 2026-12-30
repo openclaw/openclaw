@@ -29,7 +29,6 @@ const TEXT_SNIFF_MAX_BYTES = 8192;
 
 type FileFetchParams = {
   path?: unknown;
-  /** Optional canonical root: follow parent aliases within it, never the final file. */
   rootPath?: unknown;
   maxBytes?: unknown;
   transport?: unknown;
@@ -58,7 +57,12 @@ function isLikelyPlainText(buffer: Buffer): boolean {
   if (buffer.byteLength === 0) {
     return true;
   }
-  const sample = buffer.subarray(0, TEXT_SNIFF_MAX_BYTES);
+  const prefix = buffer.subarray(0, TEXT_SNIFF_MAX_BYTES);
+  const tail = prefix.subarray(-4);
+  const leadIndex = tail.findLastIndex((byte) => (byte & 0xc0) !== 0x80);
+  const lead = tail[leadIndex] ?? 0;
+  const width = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc2 ? 2 : 1;
+  const sample = buffer.subarray(0, prefix.length + Math.max(0, leadIndex + width - tail.length));
   if (sample.includes(0)) {
     return false;
   }
@@ -191,9 +195,6 @@ export async function handleFileFetch(
         };
       }
       const frames = io.frames;
-      if (!frames) {
-        throw new Error("binary file.fetch requires framed duplex IO");
-      }
       io.signal.throwIfAborted();
       let expected: "start" | "ack" | undefined = "start";
       let receipt = createDeferred<void>();
@@ -211,7 +212,6 @@ export async function handleFileFetch(
           expected = undefined;
           receipt.resolve();
         });
-        // Readiness is sent by onMessage. Do not send bytes until the caller subscribes.
         io.signal.throwIfAborted();
         await receipt.promise;
         const chunk = Buffer.allocUnsafe(FILE_FETCH_CHUNK_BYTES);
@@ -246,7 +246,6 @@ export async function handleFileFetch(
           const bytes = chunk.subarray(0, bytesRead);
           hash.update(bytes);
           receipt = createDeferred<void>();
-          // Observe rejection if abort happens while send is still pending.
           void receipt.promise.catch(() => {});
           expected = "ack";
           await frames.send(bytes);

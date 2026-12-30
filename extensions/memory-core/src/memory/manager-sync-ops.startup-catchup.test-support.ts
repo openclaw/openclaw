@@ -12,6 +12,10 @@ import {
   type MemorySource,
   type MemorySyncParams,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { clearRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import type { OpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { vi } from "vitest";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
 import type { MemoryIndexEntry } from "./manager-index-preparation.js";
 import {
@@ -21,7 +25,22 @@ import {
 import { hasTargetedSessionSyncParams } from "./manager-sync-control.js";
 import { MemorySyncTestHarness } from "./manager-sync-ops.test-support.js";
 
-export const startupHarnessDatabases = new Set<MemoryIndexDatabase>();
+const startupHarnessDatabases = new Set<MemoryIndexDatabase>();
+
+export async function cleanupSessionStartupCatchupFixtures(
+  testState: OpenClawTestState,
+): Promise<void> {
+  vi.clearAllTimers();
+  vi.useRealTimers();
+  for (const database of startupHarnessDatabases) {
+    await database.closeShadow();
+  }
+  startupHarnessDatabases.clear();
+  await testState.restoreEnv();
+  clearRuntimeConfigSnapshot();
+  resetPluginStateStoreForTests();
+  await testState.cleanup();
+}
 
 type SourceStateRow = { path: string; hash: string; mtime: number; size: number };
 type SessionUpdateBatchRunner = { processSessionUpdateBatch(): Promise<void> };
@@ -58,6 +77,7 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
     extraPaths: [],
     multimodal: { enabled: false, modalities: [], maxFileBytes: 0 },
     provider: "none",
+    sources: ["sessions"],
     store: {
       databasePath: path.join(resolveStateDir(), "memory-index.sqlite"),
       fts: { tokenizer: "unicode61" },
@@ -101,7 +121,7 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
     await harness.publishedDatabase.writeMetadata({
       model: "fts-only",
       provider: "none",
-      sources: ["sessions"],
+      sources: harness.settings.sources,
       scopeHash: resolveConfiguredScopeHash({
         workspaceDir: harness.workspaceDir,
         extraPaths: harness.settings.extraPaths,
@@ -164,7 +184,6 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
 
   async waitForSessionSync(): Promise<void> {
     await this.pendingSyncWork;
-    // Retry scheduling belongs to the outer operation, including overridden sync methods.
     if (this.activeManagerOperations > 0) {
       await new Promise<void>((resolve) => {
         this.managerIdleWaiters.add(resolve);
@@ -213,7 +232,16 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
 
   protected async indexFile(entry: MemoryIndexEntry, _source: MemorySource): Promise<void> {
     this.indexedPaths.push(entry.path);
-    this.indexedContents.push(entry.content ?? "");
+    const lines: string[] = [];
+    await entry.streamSessionExport?.({
+      onPage: (page) => {
+        lines.push(...page.lines);
+      },
+      onReset: () => {
+        lines.length = 0;
+      },
+    });
+    this.indexedContents.push(lines.join("\n"));
   }
 
   protected override async deleteIndexedFile(
@@ -221,8 +249,6 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
     source: MemorySource,
     expectedHash?: string | null,
   ): Promise<void> {
-    // This harness tests corpus selection. File-owned publication,
-    // workspace locking and conditional deletion have separate integration tests.
     this.deletedSources.push({ path: pathname, source, expectedHash });
     using writer = new DatabaseSync(this.db.location()!);
     writer

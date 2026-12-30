@@ -24,7 +24,6 @@ vi.mock("./sources/discord/index.js", async (importOriginal) => {
   };
 });
 
-// Explicit native constructors let acquisition-failure cases exercise real collection, not recurse into mocks.
 export const { createGithubSource: createNativeGithubSource } = await vi.importActual<
   typeof import("./sources/github/index.js")
 >("./sources/github/index.js");

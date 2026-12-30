@@ -86,7 +86,7 @@ it("names the overdue startup PID, phase, age, and stop command despite a fresh 
 });
 
 it("refuses a recycled PID before sending any stop signal", async () => {
-  const stalled = captureStalledGatewayStartup(env);
+  const stalled = await captureStalledGatewayStartup(env);
   vi.spyOn(processes, "getFileLockProcessStartTime").mockReturnValue(startTime + 1);
   const signals = vi.spyOn(process, "kill");
   await expect(stopStalledGatewayStartup(stalled!)).rejects.toThrow("changed; process preserved");
@@ -97,7 +97,7 @@ it("refuses a recycled PID before sending any stop signal", async () => {
 });
 
 it("terminates only the exact stuck holder and confirms exit and state lock release", async () => {
-  const stalled = captureStalledGatewayStartup(env);
+  const stalled = await captureStalledGatewayStartup(env);
   await stopStalledGatewayStartup(stalled!);
   expect(processes.isPidAlive(holder.pid!)).toBe(false);
   expect(processes.isPidAlive(unrelated.pid!)).toBe(true);
@@ -105,6 +105,57 @@ it("terminates only the exact stuck holder and confirms exit and state lock rele
   const successor = await acquireGatewayLock({ env, allowInTests: true, timeoutMs: 0 });
   await successor?.release();
 });
+
+// POSIX-only: the win32 branch terminates via taskkill.exe, so the signal-time
+// race below (real ESRCH from process.kill on a reaped pid) does not apply there.
+it.skipIf(process.platform === "win32").each(["SIGTERM", "SIGKILL"] as const)(
+  "confirms exit and lock release when the holder is reaped before %s",
+  async (failSignal) => {
+    const raceEnv = { OPENCLAW_STATE_DIR: directories.make("stalled-gateway-race-") };
+    const raceHolder = await spawnFixture();
+    const raceStartTime = processes.getFileLockProcessStartTime(raceHolder.pid!)!;
+    const raceCustody = acquireGatewayStateOwner({
+      databasePath: resolveOpenClawStateSqlitePath(raceEnv),
+      payload: {
+        pid: raceHolder.pid!,
+        ownerId: "stalled-race-owner",
+        startTime: raceStartTime,
+        processNamespace: readGatewayLockProcessNamespace(),
+        role: "gateway",
+        createdAt: new Date(Date.now() - 300_001).toISOString(),
+        configPath: path.join(raceEnv.OPENCLAW_STATE_DIR!, "openclaw.json"),
+      },
+    });
+    const stalled = await captureStalledGatewayStartup(raceEnv);
+    raceHolder.kill("SIGKILL");
+    await once(raceHolder, "exit");
+    let reaped = false;
+    const stale = (pid: number) => pid === raceHolder.pid && fs.existsSync(raceCustody.path);
+    const { isPidAlive: alive } = processes;
+    const kill = process.kill.bind(process);
+    vi.spyOn(processes, "isPidAlive").mockImplementation((pid) => (stale(pid) ? true : alive(pid)));
+    vi.spyOn(processes, "getFileLockProcessStartTime").mockReturnValue(raceStartTime);
+    vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      if (pid !== raceHolder.pid) {
+        return kill(pid, signal);
+      }
+      if (reaped || signal === failSignal) {
+        reaped = true;
+        raceCustody.release();
+        const error: NodeJS.ErrnoException = new Error(
+          `kill ESRCH: process ${raceHolder.pid} does not exist`,
+        );
+        error.code = "ESRCH";
+        throw error;
+      }
+      return true;
+    });
+    await stopStalledGatewayStartup(stalled!);
+    expect(fs.existsSync(raceCustody.path)).toBe(false);
+    const successor = await acquireGatewayLock({ env: raceEnv, allowInTests: true, timeoutMs: 0 });
+    await successor?.release();
+  },
+);
 
 it("checks an overdue listening Gateway from another process without copying shared state", async ({
   signal,
@@ -161,7 +212,7 @@ it("checks an overdue listening Gateway from another process without copying sha
       };
       syncBuiltinESMExports();
       const { captureStalledGatewayStartup } = await import(${JSON.stringify(new URL("../infra/gateway-startup-owner.ts", import.meta.url).href)});
-      console.log(JSON.stringify({ stalled: Boolean(captureStalledGatewayStartup()), ...observed }));
+      console.log(JSON.stringify({ stalled: Boolean(await captureStalledGatewayStartup()), ...observed }));
     `,
       ],
       {

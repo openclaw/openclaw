@@ -104,7 +104,6 @@ describe("local workspace manifest tree", () => {
     const records = createLocalWorkspaceManifestTree(nodes.toReversed());
     expect(vi.mocked(createHash).mock.calls.length).toBeLessThanOrEqual(4 * (nodes.length + 1));
     for (const [entryPath, record] of records) {
-      // Persisted links and hashes must match incremental construction exactly.
       expect(JSON.stringify(record)).toBe(JSON.stringify(incremental.get(entryPath)));
     }
   });
@@ -145,7 +144,6 @@ describe("local workspace manifest tree", () => {
       localWorkspaceManifestRootReference(createLocalWorkspaceManifestTree(expected), null),
     );
     expect(result.removed.toSorted()).toEqual(["replace/child", "src/deleted", "src/old"]);
-    // Applying only returned rows and tombstones must reconstruct the complete persisted tree.
     const restored = new Map(before);
     for (const entryPath of result.removed) {
       restored.delete(entryPath);

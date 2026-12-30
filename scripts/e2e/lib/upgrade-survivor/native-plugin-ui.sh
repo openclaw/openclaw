@@ -28,9 +28,9 @@ probe_native_plugin_ui_upgrade() {
   node scripts/e2e/lib/upgrade-survivor/native-plugin-ui.mjs probe "$stage" omitted "$version"
 }
 
-# Reuse the survivor's installed-driver, updater, readiness, and cleanup owners.
-# The explicit-false specimen gets its own real published updater invocation;
-# changing the flag only after upgrading would not prove preservation.
+
+
+
 native_plugin_ui_opt_out() (
   trap - EXIT ERR HUP INT TERM
   local mode="$1" source_artifacts="$ARTIFACT_ROOT" source_prefix="$npm_config_prefix"

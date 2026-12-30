@@ -33,6 +33,10 @@ vi.mock("../config/config.js", () => ({
   getRuntimeConfig: mocks.config,
   loadConfig: mocks.config,
 }));
+vi.mock("../config/runtime-snapshot.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/runtime-snapshot.js")>()),
+  readRuntimeConfig: mocks.config,
+}));
 vi.mock("../config/io.plugin-metadata.js", () => ({
   resolveConfigWidePluginMetadataSnapshot: mocks.metadataSnapshot,
 }));
@@ -129,7 +133,7 @@ describe("plugin status reports", () => {
         google: {
           enabled: true,
           hooks: {
-            allowPromptInjection: false,
+            allowPromptModification: false,
             allowConversationAccess: true,
             timeoutMs: 1700,
             timeouts: { gateway_stop: 1300 },
@@ -332,7 +336,7 @@ describe("plugin status reports", () => {
       },
     ]);
     expect(inspect(pluginId, report).compatibility).toEqual(notices);
-    expect(status.buildPluginCompatibilityWarnings({ report })).toEqual([
+    expect(notices.map(status.formatPluginCompatibilityNotice)).toEqual([
       `${pluginId} ${notices[0]?.message}`,
     ]);
   });
@@ -363,7 +367,7 @@ describe("plugin status reports", () => {
       createCompatibilityNotice({ pluginId: "old", code: "removed-session-transcript-file-api" }),
       createCompatibilityNotice({ pluginId: "api", code: "removed-session-transcript-file-api" }),
     ]);
-    expect(status.buildPluginCompatibilityWarnings({ report })).toEqual([
+    expect(notices.map(status.formatPluginCompatibilityNotice)).toEqual([
       `old ${HOOK_ONLY_MESSAGE}`,
       `old ${REMOVED_SESSION_TRANSCRIPT_FILE_API_MESSAGE}`,
       `api ${REMOVED_SESSION_TRANSCRIPT_FILE_API_MESSAGE}`,

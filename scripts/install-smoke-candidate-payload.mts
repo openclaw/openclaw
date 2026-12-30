@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
+import { execFileSync, type ExecFileSyncOptionsWithBufferEncoding } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assembleStandaloneInstaller } from "./lib/standalone-installers.mjs";
@@ -40,6 +41,7 @@ type InstallSmokeCandidatePayloadManifest = PayloadIdentity & {
 
 type SealInstallSmokeCandidatePayloadOptions = PayloadIdentity & {
   archivePath: string;
+  archiveReader?: string;
   outputDir: string;
   packageDir: string;
 };
@@ -126,59 +128,32 @@ async function readJson(filePath: string, label: string): Promise<unknown> {
   }
 }
 
-function runPythonTarReader(args: string[]): Buffer {
-  const script = String.raw`
-import json
-import pathlib
-import sys
-import tarfile
-
-mode, archive_path, member_name = sys.argv[1:]
-with tarfile.open(archive_path, "r:gz") as archive:
-    members = archive.getmembers()
-    if mode == "package-metadata":
-        files = [member for member in members if member.isfile()]
-        print(json.dumps({
-            "entryCount": len(files),
-            "unpackedSize": sum(member.size for member in files),
-        }))
-        sys.exit(0)
-    if mode == "repo-file":
-        requested_name = member_name
-        roots = {
-            member.name.split("/", 1)[0]
-            for member in members
-            if (
-                member.name
-                and not member.name.startswith("/")
-                and not member.name.split("/", 1)[0].startswith("._")
-            )
-        }
-        if len(roots) != 1:
-            raise RuntimeError("candidate archive must contain one repository root")
-        member_name = next(iter(roots)) + "/" + member_name
-    member = archive.getmember(member_name)
-    if not member.isfile():
-        label = requested_name if mode == "repo-file" else member_name
-        raise RuntimeError(label + " must be a regular file in the candidate archive")
-    extracted = archive.extractfile(member)
-    if extracted is None:
-        raise RuntimeError("failed to read " + member_name)
-    sys.stdout.buffer.write(extracted.read())
-`;
-  const result = spawnSync("python3", ["-c", script, ...args], {
-    encoding: "buffer",
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  if (result.status !== 0) {
-    const stderr = result.stderr.toString("utf8").trim();
-    throw new Error(`candidate archive read failed: ${stderr || `exit ${result.status}`}`);
+function runArchiveTool(
+  command: string,
+  args: string[],
+  options: ExecFileSyncOptionsWithBufferEncoding,
+): Buffer {
+  try {
+    return execFileSync(command, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
+  } catch (cause) {
+    if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
+      throw new Error(
+        `Could not start ${command}. Checkout sealing requires Go 1.20 or newer on PATH or --archive-reader <path> to a trusted reader built for this host and harness revision.`,
+        { cause },
+      );
+    }
+    throw cause;
   }
-  return result.stdout;
 }
 
-function readPackageJsonFromTarball(tarballPath: string): Record<string, unknown> {
-  const raw = runPythonTarReader(["member", tarballPath, "package/package.json"]);
+function readArchive(reader: string, mode: string, archive: string, member: string): Buffer {
+  return runArchiveTool(reader, [mode, archive, member], {
+    maxBuffer: 16 * 1024 * 1024,
+  });
+}
+
+function readPackageJsonFromTarball(reader: string, tarballPath: string): Record<string, unknown> {
+  const raw = readArchive(reader, "member", tarballPath, "package/package.json");
   try {
     const value = JSON.parse(raw.toString("utf8")) as unknown;
     if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -190,11 +165,14 @@ function readPackageJsonFromTarball(tarballPath: string): Record<string, unknown
   }
 }
 
-function readPackageTarballMetadata(tarballPath: string): {
+function readPackageTarballMetadata(
+  reader: string,
+  tarballPath: string,
+): {
   entryCount: number;
   unpackedSize: number;
 } {
-  const raw = runPythonTarReader(["package-metadata", tarballPath, ""]);
+  const raw = readArchive(reader, "package-metadata", tarballPath, "");
   try {
     const value = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
     if (
@@ -210,6 +188,60 @@ function readPackageTarballMetadata(tarballPath: string): {
     return { entryCount: value.entryCount, unpackedSize: value.unpackedSize };
   } catch (error) {
     throw new Error("candidate package tarball metadata is invalid", { cause: error });
+  }
+}
+
+function readCandidateArchives(reader: string, archivePath: string, sourceTarballPath: string) {
+  const packageJson = readPackageJsonFromTarball(reader, sourceTarballPath);
+  if (packageJson.name !== "openclaw") {
+    throw new Error("candidate package tarball must contain the openclaw package");
+  }
+  const packageVersion = assertVersion(packageJson.version, "candidate package version");
+  const packageMetadata = readPackageTarballMetadata(reader, sourceTarballPath);
+
+  const readSource = (file: string) =>
+    readArchive(reader, "repo-file", archivePath, file).toString("utf8");
+  const readInstaller = (name: string) =>
+    assembleStandaloneInstaller(readSource(`scripts/${name}`), readSource);
+  const installScript = readInstaller("install.sh");
+  const cliInstallScript = readInstaller("install-cli.sh");
+  return { packageVersion, packageMetadata, installScript, cliInstallScript };
+}
+
+async function readCandidateInputs(
+  options: SealInstallSmokeCandidatePayloadOptions,
+  sourceTarballPath: string,
+) {
+  if (options.archiveReader) {
+    return readCandidateArchives(options.archiveReader, options.archivePath, sourceTarballPath);
+  }
+  const source = fileURLToPath(
+    new URL("./docker/install-sh-smoke/archive-reader.go", import.meta.url),
+  );
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "install-smoke-archive-reader-"));
+  try {
+    const reader = path.join(scratch, process.platform === "win32" ? "reader.exe" : "reader");
+    runArchiveTool("go", ["build", "-trimpath", "-o", reader, source], {
+      cwd: path.dirname(source),
+      env: {
+        PATH: process.env.PATH,
+        HOME: os.homedir(),
+        LOCALAPPDATA: process.env.LOCALAPPDATA,
+        SystemRoot: process.env.SystemRoot,
+        CGO_ENABLED: "0",
+        GO111MODULE: "off",
+        GOENV: "off",
+        // A read-only home can still have a writable compiler cache elsewhere.
+        GOCACHE: process.env.GOCACHE,
+        XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+        GOTMPDIR: scratch,
+        GOTOOLCHAIN: "local",
+        GOPROXY: "off",
+      },
+    });
+    return readCandidateArchives(reader, options.archivePath, sourceTarballPath);
+  } finally {
+    await fs.rm(scratch, { recursive: true, force: true });
   }
 }
 
@@ -230,28 +262,9 @@ export async function sealInstallSmokeCandidatePayload(
 
   const sourceTarballPath = path.join(options.packageDir, "candidate.tgz");
   await assertRegularFile(sourceTarballPath, "candidate package tarball");
-  const packageJson = readPackageJsonFromTarball(sourceTarballPath);
-  if (packageJson.name !== "openclaw") {
-    throw new Error("candidate package tarball must contain the openclaw package");
-  }
-  const packageVersion = assertVersion(packageJson.version, "candidate package version");
-  const packageMetadata = readPackageTarballMetadata(sourceTarballPath);
+  const { packageVersion, packageMetadata, installScript, cliInstallScript } =
+    await readCandidateInputs(options, sourceTarballPath);
   const packageSize = (await fs.stat(sourceTarballPath)).size;
-
-  // Re-read installers from the immutable source archive after candidate execution. Candidate
-  // build hooks never get a writable handle to the sealed scripts consumed by privileged jobs.
-  const readInstaller = (name: string) =>
-    assembleStandaloneInstaller(
-      runPythonTarReader(["repo-file", options.archivePath, `scripts/${name}`]).toString("utf8"),
-      () =>
-        runPythonTarReader([
-          "repo-file",
-          options.archivePath,
-          "scripts/install-policy.sh",
-        ]).toString("utf8"),
-    );
-  const installScript = readInstaller("install.sh");
-  const cliInstallScript = readInstaller("install-cli.sh");
   await fs.copyFile(sourceTarballPath, path.join(options.outputDir, "candidate.tgz"));
   await writeExclusive(
     path.join(options.outputDir, "candidate-pack.json"),
@@ -401,6 +414,9 @@ async function main(): Promise<void> {
     const manifest = await sealInstallSmokeCandidatePayload({
       ...readIdentity(argv),
       archivePath: readOption(argv, "--archive"),
+      archiveReader: argv.includes("--archive-reader")
+        ? readOption(argv, "--archive-reader")
+        : undefined,
       outputDir: readOption(argv, "--output-dir"),
       packageDir: readOption(argv, "--package-dir"),
     });

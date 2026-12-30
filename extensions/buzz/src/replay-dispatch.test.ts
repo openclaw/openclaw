@@ -2,6 +2,7 @@ import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { describe, expect, it, vi } from "vitest";
 import {
   BUZZ_REPLAY_DISPATCH_MAX_PENDING,
+  createBuzzDroppedEventRecovery,
   createBuzzReplayDispatchQueue,
 } from "./replay-dispatch.js";
 
@@ -93,5 +94,46 @@ describe("Buzz replay dispatch capacity reservations", () => {
     expect(reservation?.enqueue(blockTask())).toBe("closed");
     reservation?.release();
     expect(await queue.reserveCapacity(1)).toBeUndefined();
+  });
+});
+
+describe("Buzz dropped event recovery", () => {
+  it("coalesces each room while its recovery is running", async () => {
+    const passes: Array<{ channelId: string; since: number; until: number }> = [];
+    let gate = createDeferred();
+    const abort = new AbortController();
+    const recovery = createBuzzDroppedEventRecovery({
+      recover: async (channelId, range) => {
+        passes.push({ channelId, ...range });
+        await gate.promise;
+      },
+      signal: abort.signal,
+    });
+    recovery.record("room-a", 20);
+    recovery.record("room-a", 10);
+    await flush();
+    expect(passes).toEqual([]);
+
+    recovery.start();
+    recovery.record("room-a", 30);
+    recovery.record("room-a", 40);
+    recovery.record("room-b", 5);
+    await flush();
+    expect(passes).toEqual([
+      { channelId: "room-a", since: 10, until: 20 },
+      { channelId: "room-b", since: 5, until: 5 },
+    ]);
+
+    const firstGate = gate;
+    gate = createDeferred();
+    firstGate.resolve();
+    await flush();
+    expect(passes.slice(2)).toEqual([{ channelId: "room-a", since: 30, until: 40 }]);
+
+    recovery.record("room-a", 50);
+    abort.abort();
+    gate.resolve();
+    await flush();
+    expect(passes).toHaveLength(3);
   });
 });

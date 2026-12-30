@@ -5,23 +5,36 @@ import {
   createSignal,
   For,
   Loading,
-  onSettled,
   Show,
+  useContext,
 } from "solid-js";
-import { resolveCloudProfileIconData } from "../../components/provider-icon-data.ts";
+import { hasOperatorPairingAccess } from "../../app/operator-access.ts";
+import {
+  cloudProfileLabel,
+  resolveCloudProfileIconData,
+} from "../../components/cloud-profile-icon-data.ts";
+import { canOpenGatewayHealthChat } from "../../components/sidebar-gateway-health.ts";
 import { HeaderSearch } from "../../components/solid/header-search.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
-import { CloudProfileIcon } from "../../components/solid/provider-icon.tsx";
+import { MenuHeading } from "../../components/solid/menu-heading.tsx";
 import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
+import { UserFacingError } from "../../lib/format-error.ts";
 import { prettifyPlatform } from "../../lib/platform-label.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import {
+  resolveSessionNavigationAgentId,
+  sessionNavigationTarget,
+} from "../../lib/sessions/route-navigation.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
 import { SessionMenuItem, CloudProfileMenuItems } from "./cloud-target-view.tsx";
+import { cloudMachinesForOs, defaultCloudOs } from "./discovery.ts";
 import type { SuggestedProfileAdoption } from "./draft-suggested-cloud-profile.ts";
 import {
   environmentPlacementRuntime,
   environmentCloudDisabledReason,
 } from "./hosted-environments.ts";
+import { PickerNavigation, pickerOptionRef } from "./picker-navigation.ts";
+import { createPickerScrollRef, PickerSkeleton } from "./picker.tsx";
 import { environmentCapabilityLabels } from "./place-facts.ts";
 import { DevicePoolIcon, EnvironmentDeviceIcon } from "./where-chip-icons.tsx";
 import type { WhereChipProps } from "./where-chip.tsx";
@@ -34,21 +47,6 @@ function ConnectDeviceIcon() {
     </StrokeIcon>
   );
 }
-function renderEnvironmentSkeletons(section: "devices" | "cloud") {
-  return (
-    <div
-      class="new-session-page__environment-skeletons"
-      role="status"
-      aria-label={t("common.loading")}
-      aria-busy="true"
-      data-section={section}
-    >
-      <span class="skeleton new-session-page__environment-skeleton-row" aria-hidden="true" />
-      <span class="skeleton new-session-page__environment-skeleton-row" aria-hidden="true" />
-    </div>
-  );
-}
-
 function EnvironmentHeading(props: {
   label: string;
   action: "connect-machine" | "manage-cloud-workers";
@@ -56,36 +54,35 @@ function EnvironmentHeading(props: {
   onAction: (() => void) | undefined;
 }) {
   return (
-    <div class="new-session-page__environment-heading new-session-page__devices-heading">
-      <span>{props.label}</span>
-      <Show when={props.onAction}>
-        <button
-          type="button"
-          class="new-session-page__connect-device"
-          data-action={props.action}
-          aria-label={t(
-            props.action === "connect-machine"
-              ? "newSession.connectMachine"
-              : "newSession.manageCloudWorkers",
-          )}
-          disabled={props.disabled}
-          ref={nativeListener("click", () => props.onAction?.())}
-        >
-          <ConnectDeviceIcon />
-        </button>
-      </Show>
-    </div>
+    <MenuHeading
+      class="new-session-page__environment-heading"
+      label={props.label}
+      trailing={
+        <Show when={props.onAction}>
+          <button
+            type="button"
+            class="oc-menu-heading__action"
+            data-action={props.action}
+            aria-label={t(
+              props.action === "connect-machine"
+                ? "newSession.connectMachine"
+                : "newSession.manageCloudWorkers",
+            )}
+            disabled={props.disabled}
+            ref={nativeListener("click", () => props.onAction?.())}
+          >
+            <ConnectDeviceIcon />
+          </button>
+        </Show>
+      }
+    />
   );
 }
 
-export function WherePickerContent(
-  props: Omit<WhereChipProps, "ref"> & {
-    onReady: (search: HTMLElement) => void;
-  },
-) {
-  let search!: HTMLElement;
-  onSettled(() => props.onReady(search));
-  const [searching, setSearching] = createSignal(false);
+export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
+  const navigation = useContext(PickerNavigation);
+  const autoRef = pickerOptionRef();
+  const setupRef = pickerOptionRef();
   const [saving, setSaving] = createOptimistic(false);
   const presentAdoption = action(function* (request: SuggestedProfileAdoption) {
     if (request.isCurrent()) {
@@ -93,13 +90,65 @@ export function WherePickerContent(
     }
     yield Promise.race([request.completion, request.retired]);
   });
-  const adoptSuggestedProfile = () => {
-    void props.params.place.suggestedCloudProfile.adopt((request) => {
-      // Publish the owner's admitted operation before its presentation joins the tick.
-      void Promise.resolve()
-        .then(() => presentAdoption(request))
-        .catch(request.reportError);
-    });
+  const [suggestionOs, setSuggestionOs] = createSignal<{ id: string; os: string }>();
+  const findSuggestion = (id: string) =>
+    props.params.gateway.suggestedProfiles.find((entry) => entry.id === id);
+  const suggestionMachines = (id: string, os?: string) => {
+    const suggestion = findSuggestion(id);
+    return suggestion ? cloudMachinesForOs(suggestion, os || defaultCloudOs(suggestion)) : [];
+  };
+  const adoptSuggestedProfile = (id: string, chosenMachine?: string, chosenOs?: string) => {
+    const pendingOs = suggestionOs();
+    const suggestion = findSuggestion(id);
+    const os =
+      chosenOs ??
+      (pendingOs?.id === id ? pendingOs.os : undefined) ??
+      (suggestion ? defaultCloudOs(suggestion) || undefined : undefined);
+    const machines = suggestionMachines(id, os);
+    const machineId = chosenMachine ?? (machines.length === 1 ? machines[0]!.id : undefined);
+    void props.params.place.suggestedCloudProfile.adopt(
+      id,
+      { ...(os ? { os } : {}), ...(machineId ? { machine: machineId } : {}) },
+      (profileId) => {
+        if (machineId || os) {
+          props.params.place.cloudMachines.applyPending(profileId, machineId, os);
+          props.params.onChange();
+        }
+        setSuggestionOs(undefined);
+      },
+      (request) => {
+        void Promise.resolve()
+          .then(() => presentAdoption(request))
+          .catch(request.reportError);
+      },
+    );
+  };
+  const suggestionHasChoices = (id: string) => {
+    const pendingOs = suggestionOs();
+    const selectableOs =
+      findSuggestion(id)?.operatingSystems?.filter((option) => !option.disabledReason) ?? [];
+    return (
+      selectableOs.length > 1 ||
+      suggestionMachines(id, pendingOs?.id === id ? pendingOs.os : undefined).length > 1
+    );
+  };
+  const selectSuggestionOs = (os: string, id: string) => {
+    setSuggestionOs({ id, os });
+    const machines = suggestionMachines(id, os);
+    if (machines.length <= 1) {
+      adoptSuggestedProfile(id, machines[0]?.id, os);
+    }
+  };
+  const suggestionLabel = (profile: {
+    id: string;
+    providerId: string;
+    providerDisplayId?: string;
+  }) => {
+    const label = resolveCloudProfileIconData(profile).label;
+    const shared = props.params.gateway.suggestedProfiles.some(
+      (entry) => entry.id !== profile.id && resolveCloudProfileIconData(entry).label === label,
+    );
+    return shared ? `${label} · ${profile.id}` : label;
   };
   const selectCloudOption = (kind: "os" | "machine", id: string) =>
     props.params.place.cloudMachines[kind === "os" ? "selectOs" : "select"](
@@ -109,13 +158,64 @@ export function WherePickerContent(
       props.params.submitting || props.params.pendingPlacement,
       props.params.onChange,
     );
+  const requestDeviceUpdate = async (nodeId: string) => {
+    const client = props.params.context?.gateway.snapshot.client;
+    if (!client) {
+      throw new UserFacingError(t("common.offline"));
+    }
+    await client.request("node.update", { nodeId });
+    await props.params.gateway.inventory.refresh();
+  };
+  const investigateUpdate = async (
+    device: { deviceId: string; label: string; updateStatus?: { targetVersion?: string } },
+    reason: string,
+  ) => {
+    const context = props.params.context;
+    if (!context) {
+      throw new UserFacingError(t("common.offline"));
+    }
+    const { client } = context.gateway.snapshot;
+    const agentId = resolveSessionNavigationAgentId(context);
+    const created = await context.sessions.createResult(
+      { agentId },
+      { reconciliation: "background" },
+    );
+    const { matches, pendingMatches } = context.router.getState();
+    if (
+      (pendingMatches[0] ?? matches[0])?.routeId !== "new-session" ||
+      client !== context.gateway.snapshot.client
+    ) {
+      return;
+    }
+    if (!created) {
+      throw new UserFacingError(t("common.offline"));
+    }
+    const { options } = sessionNavigationTarget({
+      context,
+      face: "chat",
+      sessionKey: created.key,
+      agentId,
+      exactKey: true,
+      focusComposer: true,
+      draft: t("newSession.updateInvestigatePrompt", {
+        device: device.label,
+        nodeId: device.deviceId,
+        version: device.updateStatus?.targetVersion ?? "",
+        reason,
+      }),
+    });
+    context.navigate("chat", options);
+  };
   const gatewayIcon = <Icon name="home" />;
   const cloudProfilesCompletion = createMemo(
     () => ({ promise: props.params.gateway.cloudProfilesRead }),
     { equals: (previous, next) => previous.promise === next.promise },
   );
-  // The owner keeps retry failures quiet and retains its accepted catalog.
   const cloudProfilesRead = createMemo(() => cloudProfilesCompletion().promise?.then(() => null));
+  const inventoryCompletion = createMemo(() => ({ promise: props.params.gateway.inventory.read }), {
+    equals: (previous, next) => previous.promise === next.promise,
+  });
+  const inventoryRead = createMemo(() => inventoryCompletion().promise?.then(() => null));
   const view = createMemo(() => {
     const localName = props.params.gateway.gatewayName.trim() || t("newSession.local");
     const query = props.params.place.browser.environmentQuery
@@ -139,7 +239,7 @@ export function WherePickerContent(
           ...device.facts,
         ),
       )
-      .toSorted((a, b) => Number(b.selectable) - Number(a.selectable));
+      .toSorted((a, b) => Number(b.listedFirst) - Number(a.listedFirst));
     const hosted = props.params.place.modelControl
       .hostedEnvironments()
       .filter((entry) => matches(entry.label, entry.id, t("newSession.hosted")));
@@ -158,17 +258,21 @@ export function WherePickerContent(
             : undefined,
       ),
     );
-    const suggestion = props.params.gateway.suggestedProfile;
-    const showSuggestion =
-      props.params.place.isAdmin() &&
-      props.state.cloudProfiles.length === 0 &&
-      suggestion !== undefined &&
-      matches(
-        t("newSession.cloud"),
-        suggestion.providerId,
-        suggestion.providerDisplayId,
-        resolveCloudProfileIconData(suggestion).label,
-      );
+    const suggestions = props.params.place.isAdmin()
+      ? props.params.gateway.suggestedProfiles.filter((suggestion) =>
+          matches(
+            t("newSession.cloud"),
+            t("newSession.suggestedBackends"),
+            suggestion.id,
+            suggestion.providerId,
+            suggestion.providerDisplayId,
+            resolveCloudProfileIconData(suggestion).label,
+          ),
+        )
+      : [];
+    const readySuggestions = suggestions.filter((suggestion) => !suggestion.unavailableReason);
+    const unavailableSuggestions = suggestions.filter((suggestion) => suggestion.unavailableReason);
+    const showSuggestion = suggestions.length > 0;
     const showMissingCloud =
       props.params.place.canWrite() &&
       Boolean(props.params.place.cloudProfileId) &&
@@ -206,12 +310,18 @@ export function WherePickerContent(
       showHostedSetup,
       cloudProfiles,
       showSuggestion,
+      readySuggestions,
+      unavailableSuggestions,
       showMissingCloud,
       showAuto,
       autoHelp,
       busy,
     };
   });
+  const scrollRef = createPickerScrollRef(
+    () => props.params.place.browser.popoverOpen("where"),
+    view,
+  );
   const busy = () => saving() || view().busy;
   function CloudHeading(heading: { pending?: boolean }) {
     return (
@@ -220,7 +330,7 @@ export function WherePickerContent(
         action="manage-cloud-workers"
         disabled={busy()}
         onAction={
-          props.params.place.isAdmin() && !heading.pending && !view().showSuggestion
+          props.params.place.isAdmin() && !heading.pending
             ? () => {
                 props.params.place.browser.close();
                 props.params.onNavigate("cloud-workers");
@@ -231,21 +341,24 @@ export function WherePickerContent(
     );
   }
   return (
-    <div class="new-session-page__environment-layout">
+    <div class="new-session-page__environment-layout new-session-page__picker-navigation">
       <div class="new-session-page__picker-root new-session-page__environment-picker">
         <HeaderSearch
-          title={t("newSession.where")}
           label={t("newSession.environmentSearchPlaceholder")}
           query={props.params.place.browser.environmentQuery}
-          open={searching() || Boolean(props.params.place.browser.environmentQuery)}
+          autofocus="popover"
           disabled={busy()}
-          toggleRef={(element) => {
-            search = element;
+          inputRef={(node) => navigation?.inputRef(node)}
+          onInputKeyDown={(event) => navigation?.keydown(event)}
+          onQueryChange={(query) => {
+            navigation?.clear();
+            props.params.place.browser.changeEnvironmentQuery(query);
           }}
-          onOpenChange={setSearching}
-          onQueryChange={(query) => props.params.place.browser.changeEnvironmentQuery(query)}
         />
-        <div class="new-session-page__environment-list">
+        <div
+          class="new-session-page__environment-list new-session-page__picker-scroll"
+          ref={scrollRef}
+        >
           <Show when={view().showLocal || view().devices.length || view().showAuto}>
             <EnvironmentHeading
               label={t("newSession.yourDevices")}
@@ -267,7 +380,10 @@ export function WherePickerContent(
                   busy() ||
                   (!props.params.place.autoDevice && Boolean(props.state.autoDeviceDisabledReason))
                 }
-                ref={nativeListener("click", () => props.params.place.selectDevice("", true))}
+                ref={[
+                  autoRef,
+                  nativeListener("click", () => props.params.place.selectDevice("", true)),
+                ]}
               >
                 <span class="session-menu__icon" aria-hidden="true">
                   <DevicePoolIcon />
@@ -318,6 +434,19 @@ export function WherePickerContent(
                   capabilityLabels: environmentCapabilityLabels(current.capabilities),
                   hideDetails: current.hideDetails,
                   remediation: current.remediation,
+                  updateStatus: current.updateStatus,
+                  onUpdate:
+                    current.updateSupported &&
+                    hasOperatorPairingAccess(
+                      props.params.context?.gateway.snapshot.hello?.auth ?? null,
+                    )
+                      ? () => requestDeviceUpdate(device().deviceId)
+                      : undefined,
+                  onInvestigateUpdate:
+                    props.params.context &&
+                    canOpenGatewayHealthChat(props.params.context.gateway.snapshot)
+                      ? (reason: string) => investigateUpdate(device(), reason)
+                      : undefined,
                   capacityLabel:
                     current.selectable && current.workerSlots
                       ? t("newSession.concurrentSessionsValue", {
@@ -338,24 +467,26 @@ export function WherePickerContent(
             }}
           </For>
           <Loading
-            on={cloudProfilesCompletion()}
+            on={inventoryCompletion()}
             fallback={
-              props.params.place.canWrite() && view().devices.length === 0
-                ? renderEnvironmentSkeletons("devices")
-                : undefined
+              props.params.place.canWrite() && view().devices.length === 0 ? (
+                <PickerSkeleton section="devices" />
+              ) : undefined
             }
           >
-            {cloudProfilesRead()}
+            {inventoryRead()}
           </Loading>
           {view().hosted.length || view().showHostedSetup ? (
-            <div class="new-session-page__environment-heading">
-              <span>{t("newSession.hosted")}</span>
-            </div>
+            <MenuHeading
+              class="new-session-page__environment-heading"
+              label={t("newSession.hosted")}
+            />
           ) : undefined}
           {
             <For each={view().hosted} keyed={(entry) => entry.id}>
               {(entry) => (
                 <SessionMenuItem
+                  hosted
                   item={{
                     value: `runtime:${entry().id}`,
                     label: entry().label,
@@ -374,12 +505,11 @@ export function WherePickerContent(
             </For>
           }
           {view().showHostedSetup && view().hostedLoading ? (
-            <div role="status" class="new-session-page__environment-empty">
-              {t("common.loading")}
-            </div>
+            <PickerSkeleton />
           ) : view().showHostedSetup && !view().hosted.some((entry) => entry.id === "agentsapi") ? (
             <a
               class="session-menu__item new-session-page__environment-option"
+              ref={setupRef}
               href="https://docs.openclaw.ai/plugins/agentsapi"
               target="_blank"
               rel="noreferrer"
@@ -413,24 +543,10 @@ export function WherePickerContent(
           >
             <CloudHeading />
           </Show>
-          {view().showSuggestion ? (
-            <SessionMenuItem
-              item={{
-                value: "suggested-cloud",
-                label: t("newSession.cloud"),
-                icon: <CloudProfileIcon profile={props.params.gateway.suggestedProfile} />,
-                compact: true,
-                checked: false,
-                disabled: Boolean(view().cloudDisabledReason),
-                title: view().cloudDisabledReason,
-                onSelect: adoptSuggestedProfile,
-              }}
-              submitting={busy()}
-            />
-          ) : undefined}
           <CloudProfileMenuItems
             params={{
               profiles: view().cloudProfiles,
+              profileLabel: cloudProfileLabel,
               selectedId: props.params.place.cloudProfileId,
               selectedOs: props.state.selectedOsId,
               selectedMachine: props.state.selectedMachineId,
@@ -449,14 +565,57 @@ export function WherePickerContent(
               },
             }}
           />
+          {view().showSuggestion ? (
+            <>
+              <Show when={view().cloudProfiles.length}>
+                <MenuHeading
+                  class="new-session-page__environment-heading"
+                  label={t("newSession.suggestedBackends")}
+                />
+              </Show>
+              <CloudProfileMenuItems
+                params={{
+                  profiles: view().readySuggestions,
+                  selectedId: suggestionOs()?.id ?? "",
+                  selectedOs: suggestionOs()?.os,
+                  profileLabel: suggestionLabel,
+                  selectOnChoice: false,
+                  valuePrefix: "suggested-cloud",
+                  submitting: busy(),
+                  disabled: Boolean(view().cloudDisabledReason),
+                  disabledReason: view().cloudDisabledReason,
+                  onSelect: (id) => {
+                    if (!suggestionHasChoices(id)) {
+                      adoptSuggestedProfile(id);
+                    }
+                  },
+                  onSelectOs: selectSuggestionOs,
+                  onSelectMachine: (machineId, id) => adoptSuggestedProfile(id, machineId),
+                }}
+              />
+              <CloudProfileMenuItems
+                params={{
+                  profiles: view().unavailableSuggestions,
+                  selectedId: "",
+                  profileLabel: suggestionLabel,
+                  valuePrefix: "suggested-cloud",
+                  submitting: busy(),
+                  profileDisabledReason: (profile) =>
+                    view().unavailableSuggestions.find((entry) => entry.id === profile.id)
+                      ?.unavailableReason,
+                  onSelect: () => undefined,
+                }}
+              />
+            </>
+          ) : undefined}
           <Loading
             on={cloudProfilesCompletion()}
             fallback={
               props.params.place.isAdmin() &&
               props.params.place.canWrite() &&
-              view().cloudProfiles.length === 0
-                ? renderEnvironmentSkeletons("cloud")
-                : undefined
+              view().cloudProfiles.length === 0 ? (
+                <PickerSkeleton section="cloud" />
+              ) : undefined
             }
           >
             {cloudProfilesRead()}

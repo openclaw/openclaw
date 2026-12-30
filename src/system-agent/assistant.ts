@@ -2,12 +2,9 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import { extractAgentRunTerminalError, extractAgentRunText } from "../agents/agent-run-result.js";
-import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
-import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { CommandLane } from "../process/lanes.js";
 import {
   SYSTEM_AGENT_ASSISTANT_SYSTEM_PROMPT,
@@ -27,6 +24,7 @@ import {
   systemAgentTerminalFailureGuidance,
 } from "./inference-run-errors.js";
 import type { SystemAgentOverview } from "./overview.js";
+import { isLocalSystemAgentRoute } from "./route-locality.js";
 import {
   resolveSystemAgentExpectedAgentHarnessRuntimeArtifact,
   type SystemAgentVerifiedInferenceBinding,
@@ -49,7 +47,6 @@ const SYSTEM_AGENT_PLANNER_RESPONSE_SCHEMA = {
   additionalProperties: false,
 } as const;
 
-/** Plan only through the configured default agent's verified route. */
 export async function planSystemAgentCommand(params: {
   input: string;
   overview: SystemAgentOverview;
@@ -74,7 +71,6 @@ export async function planSystemAgentCommand(params: {
   return parsed && result ? { ...parsed, modelLabel: result.modelLabel } : null;
 }
 
-/** One tool-free, verified inference turn for the cached caretaker greeting. */
 export async function planSystemAgentGreetingWithConfiguredModel(params: {
   overview: SystemAgentOverview;
   facts: SystemAgentGreetingFacts;
@@ -110,8 +106,6 @@ async function runConfiguredSystemAgentText(params: {
   } catch (error) {
     throw new SystemAgentInferenceUnavailableError("planner", [error]);
   }
-  // Provider transport options can select a different runtime. Plugin-owned
-  // inference keeps its verified runtime and uses the JSON prompt/parser contract.
   const responseFormat = expectedAgentHarnessRuntimeArtifact ? undefined : params.responseFormat;
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-planner-"));
   let text: string | undefined;
@@ -120,33 +114,9 @@ async function runConfiguredSystemAgentText(params: {
     const runId = `${params.runIdPrefix}-${randomUUID()}`;
     const timeoutMs =
       params.timeoutMs ??
-      (() => {
-        try {
-          const workspaceDir = resolveAgentWorkspaceDir(route.runConfig, route.agentId);
-          const snapshot = resolvePluginMetadataSnapshot({
-            config: route.runConfig,
-            workspaceDir,
-            env: process.env,
-            allowWorkspaceScopedCurrent: true,
-          });
-          const plugins = snapshot.plugins;
-          const providers = new Set([
-            normalizeProviderId(route.provider),
-            normalizeProviderId(route.modelLabel.split("/", 1)[0] ?? ""),
-          ]);
-          const isLocal = plugins.some((plugin) =>
-            Object.entries(plugin.modelPricing?.providers ?? {}).some(
-              ([provider, pricing]) =>
-                providers.has(normalizeProviderId(provider)) && pricing.external === false,
-            ),
-          );
-          return isLocal
-            ? SYSTEM_AGENT_ASSISTANT_LOCAL_TIMEOUT_MS
-            : SYSTEM_AGENT_ASSISTANT_TIMEOUT_MS;
-        } catch {
-          return SYSTEM_AGENT_ASSISTANT_TIMEOUT_MS;
-        }
-      })();
+      (isLocalSystemAgentRoute(route)
+        ? SYSTEM_AGENT_ASSISTANT_LOCAL_TIMEOUT_MS
+        : SYSTEM_AGENT_ASSISTANT_TIMEOUT_MS);
     preparedRunAdmission = prepareSystemAgentRunAdmission(
       route.runConfig,
       runId,
@@ -226,8 +196,6 @@ async function runConfiguredSystemAgentText(params: {
   if (!text) {
     return null;
   }
-  // Cleanup is the final suspension before callers can display model text, so
-  // authority must still match after cleanup completes.
   await requireSystemAgentInferenceRoute(params.verifiedInference, "planner");
   return { text, modelLabel: route.modelLabel };
 }

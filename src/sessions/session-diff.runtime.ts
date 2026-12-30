@@ -8,99 +8,104 @@ import type {
   SessionDiffFile,
   SessionsDiffResult,
 } from "../../packages/gateway-protocol/src/index.js";
-import { runGit, runGitBuffered } from "../agents/worktrees/git.js";
+import { type GitResult, runGit, runGitBuffered } from "../agents/worktrees/git.js";
 import type { SessionDiffBaseline } from "../config/sessions/types.js";
 import { normalizeGitPathForFilesystem } from "../infra/git-exec.js";
-import type { GitCheckoutDiffInput, GitReadOperations } from "../infra/git-read-operations.js";
+import type {
+  GitCheckoutComparison,
+  GitCheckoutDiffInput,
+  GitReadOperations,
+} from "../infra/git-read-operations.js";
 import { hasGitWorkerContext, requestGitWorkerEffect } from "../infra/git-worker-context.js";
-import type { GitWorkerOperations } from "../infra/git-worker-contract.js";
+import type { GitCheckoutDiscovery, GitWorkerOperations } from "../infra/git-worker-contract.js";
 import { isSqliteFilePath } from "../infra/sqlite-file-path.js";
-import { parseDiffInventoryZ, parseNameStatusZ, splitPatchByFile } from "./session-diff-parser.js";
+import { parseDiffInventoryZ, splitPatchByFile } from "./session-diff-parser.js";
 import {
   loadSessionDiffBranchMetadata,
   resolveSessionDiffBase,
   resolveSessionDiffEmptyTree,
 } from "./session-diff-revisions.js";
+import { readSessionGitCheckout } from "./session-git-checkout.js";
 
 const MAX_FILES = 500;
 const MAX_UNTRACKED_FILES = 100;
 const MAX_PATCH_BYTES_PER_FILE = 100_000;
 const MAX_TOTAL_PATCH_BYTES = 1_500_000;
-const MAX_BASELINE_GIT_OUTPUT_BYTES = 512_000;
+const BASELINE_GIT_OPTIONS = {
+  timeoutMs: 30_000,
+  maxOutputBytes: { stdout: 512_000, stderr: 32 * 1024 },
+};
 const MAX_BASELINE_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_BASELINE_TOTAL_BYTES = 16 * 1024 * 1024;
-// Past this the full-patch git call is skipped entirely: runGit buffers stdout
-// in memory, so a pathological diff must degrade to stats-only entries.
 const MAX_TOTAL_CHANGED_LINES = 100_000;
-// Patch consumers require a/b paths. Pin formatting without changing Git's
-// content conversions; read-scoped RPCs must not execute diff/textconv drivers.
-const PATCH_DIFF_ARGS = [
-  "--patch",
-  "--no-color",
-  "--no-ext-diff",
-  "--no-textconv",
-  "--src-prefix=a/",
-  "--dst-prefix=b/",
-];
+const DIFF_ARGS = ["--no-color", "--no-ext-diff", "--no-textconv"];
+const RAW_DIFF_ARGS = ["--raw", "--no-abbrev", ...DIFF_ARGS];
+const PATCH_DIFF_ARGS = ["--patch", ...DIFF_ARGS, "--src-prefix=a/", "--dst-prefix=b/"];
 
-async function gitOut(
-  cwd: string,
-  args: string[],
-  okCodes: readonly number[] = [0],
-): Promise<string | null> {
+function clippedOutput(result: GitResult) {
+  return Boolean(result.stdoutTruncatedBytes || result.outputLimitExceeded);
+}
+
+async function readGitOutput(cwd: string, args: string[]) {
   try {
-    // quotePath=false keeps non-ASCII paths raw instead of octal-escaped, so
-    // -z output tokens match the byte-for-byte paths git reports elsewhere.
     const result = await runGit(cwd, ["-c", "core.quotePath=false", ...args]);
-    return okCodes.includes(result.code ?? -1) ? result.stdout : null;
+    return result.termination === "exit" && result.code === 0 && !result.outputLimitExceeded
+      ? result
+      : null;
   } catch {
     return null;
   }
 }
 
-async function loadCheckoutRevision(
+async function gitOut(cwd: string, args: string[]): Promise<string | null> {
+  const result = await readGitOutput(cwd, args);
+  return result && !result.stdoutTruncatedBytes ? result.stdout : null;
+}
+
+async function readGitInventory(
   cwd: string,
-): Promise<{ root: string; head?: string; branch?: string; objectFormat?: string } | undefined> {
-  try {
-    // Keep format/root options before --verify: old Git echoes unknown options here,
-    // and exit 1 still preserves an unborn checkout's root. Only remove the first
-    // format line and final successful OID so embedded root newlines remain intact.
-    const result = await runGit(cwd, [
-      "rev-parse",
-      "--show-object-format",
-      "--show-toplevel",
-      "--verify",
-      "--quiet",
-      "HEAD",
-    ]);
-    if (result.termination !== "exit" || (result.code !== 0 && result.code !== 1)) {
-      return undefined;
-    }
-    const lines = result.stdout.replace(/\n$/, "").split("\n");
-    const objectFormat = lines.shift();
-    const head = result.code === 0 ? lines.pop() : undefined;
-    const root = lines.join("\n");
-    if (!root) {
-      return undefined;
-    }
-    const branchOut = head
-      ? (await gitOut(root, ["rev-parse", "--abbrev-ref", "HEAD"]))?.trim()
-      : undefined;
-    return {
-      root,
-      head,
-      branch: branchOut && branchOut !== "HEAD" ? branchOut : undefined,
-      objectFormat,
-    };
-  } catch {
+  args: string[],
+  options?: Parameters<typeof runGitBuffered>[2],
+) {
+  const result = await runGitBuffered(cwd, ["-c", "core.quotePath=false", ...args], options);
+  const truncated = result.termination === "output-limit" && result.outputLimitStream === "stdout";
+  if (
+    result.error ||
+    result.errorStream ||
+    (!truncated && (result.termination !== "exit" || result.code !== 0))
+  ) {
     return undefined;
   }
+  const end = truncated ? result.stdout.lastIndexOf(0) + 1 : result.stdout.length;
+  return { text: result.stdout.toString("utf8", 0, end), truncated };
+}
+
+async function loadCheckoutRevision(
+  location: GitCheckoutComparison,
+  discovery?: GitCheckoutDiscovery,
+) {
+  const checkout = await readSessionGitCheckout(location, discovery).catch(() => undefined);
+  if (!checkout) {
+    return undefined;
+  }
+  const branch = checkout.head
+    ? (await gitOut(checkout.root, ["branch", "--show-current"]))?.trim()
+    : undefined;
+  return { ...checkout, branch: branch || undefined };
+}
+
+type CheckoutRevision = NonNullable<Awaited<ReturnType<typeof loadCheckoutRevision>>>;
+
+function resolveCheckoutBase({ baseCommit, head, branch, root, objectFormat }: CheckoutRevision) {
+  if (baseCommit) {
+    return Promise.resolve({ base: baseCommit, baseRef: baseCommit });
+  }
+  return head
+    ? resolveSessionDiffBase({ branch, gitOut, head, root })
+    : resolveSessionDiffEmptyTree(root, objectFormat);
 }
 
 function readPatchHeader(chunk: string): { additions?: number; binary: boolean } {
-  // A null-to-file addition has one hunk spanning the converted postimage.
-  // Stop at the first LF-delimited header so content (including CR) cannot
-  // masquerade as binary metadata or a later hunk.
   const header = /(?:^|\n)(@@ [^\n]*|Binary files [^\n]* differ|GIT binary patch)\n/.exec(
     chunk,
   )?.[1];
@@ -111,20 +116,10 @@ function readPatchHeader(chunk: string): { additions?: number; binary: boolean }
   };
 }
 
-/**
- * A patch-producing `git diff` reads working-tree file contents, so a
- * checkout-planted hardlink to an out-of-tree secret would otherwise leak
- * through this read-scoped RPC (same threat the fs-safe workspace readers
- * reject). Content is only emitted for a real, single-linked regular file
- * whose realpath stays inside the checkout. Deleted files are exempt: git
- * reads their content from the object DB, never the filesystem.
- */
 async function isPatchableWorkingTreePath(realRoot: string, relPath: string): Promise<boolean> {
   const abs = nodePath.resolve(realRoot, relPath);
   try {
     const info = await fs.lstat(abs);
-    // Symlinks never leak file contents (git diff shows the link target text,
-    // not the pointee), but a hardlink is a second name for another inode.
     if (!info.isFile() || info.nlink !== 1) {
       return false;
     }
@@ -152,22 +147,35 @@ function takePatch(
   return { patch: chunk };
 }
 
+async function readUntrackedPaths(root: string, options?: Parameters<typeof runGitBuffered>[2]) {
+  const listing = await readGitInventory(
+    root,
+    ["ls-files", "--others", "--exclude-standard", "-z"],
+    options,
+  );
+  if (!listing) {
+    return undefined;
+  }
+  return {
+    paths: listing.text.split("\0", MAX_UNTRACKED_FILES + 1).filter(Boolean),
+    truncated: listing.truncated,
+  };
+}
+
 async function collectUntrackedFiles(
   root: string,
-  realRoot: string,
   budget: PatchBudget,
   summaryOnly: boolean,
   preparedPaths?: string[],
 ): Promise<{ files: SessionDiffFile[]; truncated: boolean }> {
-  let paths = preparedPaths;
-  if (!paths) {
-    const listing = await gitOut(root, ["ls-files", "--others", "--exclude-standard", "-z"]);
-    if (listing === null) {
-      throw new Error("Unable to read untracked Git changes");
-    }
-    paths = listing.split("\0", MAX_UNTRACKED_FILES + 1).filter(Boolean);
+  const listing = preparedPaths
+    ? { paths: preparedPaths, truncated: false }
+    : await readUntrackedPaths(root);
+  if (!listing) {
+    throw new Error("Unable to read untracked Git changes");
   }
-  const truncated = paths.length > MAX_UNTRACKED_FILES;
+  const { paths } = listing;
+  const truncated = listing.truncated || paths.length > MAX_UNTRACKED_FILES;
   const files: SessionDiffFile[] = [];
   const safePaths: string[] = [];
   for (const filePath of paths.slice(0, MAX_UNTRACKED_FILES)) {
@@ -179,7 +187,7 @@ async function collectUntrackedFiles(
       untracked: true,
     };
     files.push(file);
-    if (await isPatchableWorkingTreePath(realRoot, filePath)) {
+    if (await isPatchableWorkingTreePath(root, filePath)) {
       safePaths.push(filePath);
     } else {
       file.truncated = true;
@@ -199,11 +207,8 @@ async function collectUntrackedFiles(
     const resolveGitPath = (value: string) =>
       nodePath.resolve(root, normalizeGitPathForFilesystem(value.replace(/\r?\n$/, "")));
     const index = nodePath.join(directory, "index");
-    // Like --no-index, start without tracked entries or index-backed attributes.
-    // Intent-to-add writes only to this private index/object store, never the checkout.
     const objects = nodePath.join(directory, "objects");
     await fs.mkdir(nodePath.join(objects, "info"), { recursive: true });
-    // Keep inherited alternate stores while adding the checkout's primary store.
     const alternate = [...Buffer.from(resolveGitPath(objectsPath))]
       .map((byte) => `\\${byte.toString(8).padStart(3, "0")}`)
       .join("");
@@ -243,9 +248,7 @@ async function collectUntrackedFiles(
         [
           ...args,
           "diff",
-          ...(summaryOnly
-            ? ["--numstat", "-z", "--no-color", "--no-ext-diff", "--no-textconv"]
-            : PATCH_DIFF_ARGS),
+          ...(summaryOnly ? ["--numstat", "-z", ...DIFF_ARGS] : PATCH_DIFF_ARGS),
           "--ita-invisible-in-index",
           "--",
           ...selected,
@@ -253,16 +256,17 @@ async function collectUntrackedFiles(
         { env, ...(!summaryOnly ? { maxPatchBytes: MAX_PATCH_BYTES_PER_FILE } : {}) },
       );
     const result = await read(safePaths);
+    if (clippedOutput(result)) {
+      return { files: [], truncated: true };
+    }
     const output: string[] = [];
     const failed = new Set<string>();
     if (result.termination === "exit" && result.code === 0) {
       output.push(result.stdout);
     } else {
-      // A required clean filter can fail one file. Preserve the RPC's partial-result
-      // contract with isolated retries only after a failed batch, never on healthy polls.
       for (const filePath of safePaths) {
         const single = await read([filePath]);
-        if (single.termination === "exit" && single.code === 0) {
+        if (single.termination === "exit" && single.code === 0 && !clippedOutput(single)) {
           output.push(single.stdout);
         } else {
           failed.add(filePath);
@@ -305,38 +309,59 @@ async function collectUntrackedFiles(
   return { files, truncated };
 }
 
+type TrackedFiles = {
+  files: SessionDiffFile[];
+  truncated: boolean;
+  removedObjects?: Map<string, string>;
+};
+
 async function collectTrackedFiles(
   root: string,
-  realRoot: string,
   revisions: readonly [base: string] | readonly [base: string, target: string],
   budget: PatchBudget,
   summaryOnly: boolean,
-): Promise<{ files: SessionDiffFile[]; truncated: boolean }> {
+): Promise<TrackedFiles> {
   const diffArgs = (options: string[]) => ["diff", "-M", ...options, ...revisions, "--"];
-  const inventoryText = await gitOut(
-    root,
-    diffArgs(["--raw", "--numstat", "--no-color", "--no-ext-diff", "--no-textconv", "-z"]),
-  );
-  if (inventoryText === null) {
+  const inventory = await readGitInventory(root, diffArgs([...RAW_DIFF_ARGS, "--numstat", "-z"]));
+  if (!inventory) {
     throw new Error("Unable to read tracked Git changes");
   }
-  const { entries, numstat } = parseDiffInventoryZ(inventoryText);
+  const {
+    entries,
+    numstat: combined,
+    removedObjects,
+  } = parseDiffInventoryZ(inventory.text, inventory.truncated ? MAX_FILES : undefined);
   if (entries.length === 0) {
-    return { files: [], truncated: false };
+    return { files: [], truncated: inventory.truncated };
   }
-  const totalChangedLines = [...numstat.values()].reduce(
-    (sum, entry) => sum + entry.additions + entry.deletions,
-    0,
-  );
-  const patchText =
-    summaryOnly || totalChangedLines > MAX_TOTAL_CHANGED_LINES
-      ? null
-      : await gitOut(root, diffArgs(PATCH_DIFF_ARGS));
-  const chunks = patchText === null ? new Map<string, string>() : splitPatchByFile(patchText);
-  const truncated = entries.length > MAX_FILES;
+  let numstat = combined;
+  if (inventory.truncated && numstat.size < Math.min(MAX_FILES, entries.length)) {
+    const stats = await readGitInventory(root, diffArgs([...DIFF_ARGS, "--numstat", "-z"]));
+    if (!stats) {
+      throw new Error("Unable to read tracked Git changes");
+    }
+    numstat = parseDiffInventoryZ(stats.text, MAX_FILES).numstat;
+  }
+  let patch: GitResult | null = null;
+  if (!summaryOnly && !inventory.truncated) {
+    const totalChangedLines = [...numstat.values()].reduce(
+      (sum, entry) => sum + entry.additions + entry.deletions,
+      0,
+    );
+    if (totalChangedLines <= MAX_TOTAL_CHANGED_LINES) {
+      patch = await readGitOutput(root, diffArgs(PATCH_DIFF_ARGS));
+    }
+  }
+  const clipped = Boolean(patch?.stdoutTruncatedBytes);
+  const chunks = splitPatchByFile(patch?.stdout ?? "", clipped);
+  let truncated = inventory.truncated || entries.length > MAX_FILES || clipped;
   const files: SessionDiffFile[] = [];
   for (const entry of entries.slice(0, MAX_FILES)) {
     const stat = numstat.get(entry.path);
+    if (stat ? stat.oldPath !== entry.oldPath : inventory.truncated) {
+      truncated = true;
+      continue;
+    }
     const chunk = chunks.get(entry.path);
     const binary = stat?.binary === true || (chunk !== undefined && readPatchHeader(chunk).binary);
     const file: SessionDiffFile = {
@@ -355,13 +380,11 @@ async function collectTrackedFiles(
       files.push(file);
       continue;
     }
-    // Like the deleted-file exemption, two-revision commit diffs read every
-    // path from the object DB. Only emitted working-tree content needs the hardlink guard.
     const safe =
       !chunk ||
       revisions.length === 2 ||
       entry.status === "deleted" ||
-      (await isPatchableWorkingTreePath(realRoot, entry.path));
+      (await isPatchableWorkingTreePath(root, entry.path));
     if (!safe) {
       file.truncated = true;
       files.push(file);
@@ -370,13 +393,14 @@ async function collectTrackedFiles(
     Object.assign(file, takePatch(chunk, budget));
     files.push(file);
   }
-  return { files, truncated };
+  return { files, truncated, removedObjects };
 }
 
 type CheckoutDiffResult = GitReadOperations["checkout.diff"]["output"];
 
 export async function collectCheckoutDiff(
   params: GitWorkerOperations["checkout.diff"]["input"],
+  discovery?: GitCheckoutDiscovery,
 ): Promise<CheckoutDiffResult> {
   const empty = (
     unavailableReason?: NonNullable<SessionsDiffResult["unavailableReason"]>,
@@ -386,95 +410,131 @@ export async function collectCheckoutDiff(
     deletions: 0,
     ...(unavailableReason ? { unavailableReason } : {}),
   });
-  const checkout = await loadCheckoutRevision(params.cwd);
+  const checkout = await loadCheckoutRevision(params, discovery);
   if (!checkout) {
     return empty("not_git");
   }
   const { root, head, branch, objectFormat } = checkout;
-  // Canonical root for the hardlink/escape guard: show-toplevel can contain
-  // symlinked path segments, and containment is compared against realpaths.
-  const realRoot = await fs.realpath(root).catch(() => root);
-  const branchBase = params.baseCommit
-    ? { base: params.baseCommit, baseRef: params.baseCommit }
-    : head
-      ? await resolveSessionDiffBase({ branch, gitOut, head, root })
-      : await resolveSessionDiffEmptyTree(root, objectFormat);
-  const metadata =
-    head && branchBase && !params.summaryOnly
-      ? await loadSessionDiffBranchMetadata({ base: branchBase.base, gitOut, head, root })
-      : {};
-  const repositoryFields = {
-    root,
-    ...(branch ? { branch } : {}),
-    ...(branchBase?.baseRef ? { baseRef: branchBase.baseRef } : {}),
-    ...metadata,
-  };
-  const unknownCommit = (): CheckoutDiffResult => ({
-    ...repositoryFields,
-    files: [],
-    additions: 0,
-    deletions: 0,
-    unavailableReason: "unknown_commit",
-  });
   const scope = params.scope ?? "all";
-  // Fresh status already inventoried tracked and untracked changes at this HEAD.
+  const summaryOnly = params.summaryOnly === true;
   const worktreeStatus =
-    params.worktreeStatus?.root === realRoot && params.worktreeStatus.head === head
+    params.worktreeStatus?.root === root && params.worktreeStatus.head === head
       ? params.worktreeStatus
       : undefined;
+  const branchBasePromise = resolveCheckoutBase(checkout);
+  const metadataPromise = summaryOnly
+    ? Promise.resolve({})
+    : branchBasePromise.then((resolved) =>
+        head && resolved
+          ? loadSessionDiffBranchMetadata({ base: resolved.base, gitOut, head, root })
+          : {},
+      );
+  const buildRepositoryFields = (
+    resolvedBase: { base: string; baseRef?: string } | null,
+    resolvedMetadata: Awaited<ReturnType<typeof loadSessionDiffBranchMetadata>>,
+  ) => ({
+    root,
+    ...(branch ? { branch } : {}),
+    ...(resolvedBase?.baseRef ? { baseRef: resolvedBase.baseRef } : {}),
+    ...resolvedMetadata,
+  });
+  const collectFiles = async (
+    revisions: readonly [string] | readonly [string, string] | undefined,
+  ): Promise<{
+    tracked: TrackedFiles;
+    untracked: { files: SessionDiffFile[]; truncated: boolean };
+  }> => {
+    const budget: PatchBudget = { remaining: MAX_TOTAL_PATCH_BYTES };
+    if (summaryOnly && scope !== "commit") {
+      const [tracked, untracked] = await Promise.all([
+        revisions
+          ? collectTrackedFiles(root, revisions, budget, true)
+          : Promise.resolve({ files: [], truncated: false }),
+        collectUntrackedFiles(root, budget, true, worktreeStatus?.untrackedPaths),
+      ]);
+      return { tracked, untracked };
+    }
+    const tracked = revisions
+      ? await collectTrackedFiles(root, revisions, budget, summaryOnly)
+      : { files: [], truncated: false };
+    const untracked =
+      scope === "commit"
+        ? { files: [], truncated: false }
+        : await collectUntrackedFiles(root, budget, summaryOnly, worktreeStatus?.untrackedPaths);
+    return { tracked, untracked };
+  };
+
+  let branchBase: { base: string; baseRef?: string } | null;
+  let metadata: Awaited<ReturnType<typeof loadSessionDiffBranchMetadata>>;
   let revisions: readonly [string] | readonly [string, string] | undefined;
-  if (scope === "commit") {
-    if (!head || !branchBase || branchBase.base === "HEAD" || branchBase.base === head) {
-      return unknownCommit();
+  let collected: Awaited<ReturnType<typeof collectFiles>>;
+
+  if (scope === "uncommitted" && head) {
+    revisions = [head];
+    if (worktreeStatus?.clean) {
+      [branchBase, metadata] = await Promise.all([branchBasePromise, metadataPromise]);
+      return {
+        ...buildRepositoryFields(branchBase, metadata),
+        files: [],
+        additions: 0,
+        deletions: 0,
+      };
     }
-    const commit = (
-      await gitOut(root, [
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        "--end-of-options",
-        `${params.commit}^{commit}`,
-      ])
-    )?.trim();
-    if (!commit) {
-      return unknownCommit();
-    }
-    // Commit scope is fenced to the advertised merge-base..HEAD history so an
-    // operator.read client cannot read arbitrary commits from the object database.
-    const isCommitInHeadHistory =
-      (await gitOut(root, ["merge-base", "--is-ancestor", commit, head], [0])) !== null;
-    const isCommitInBaseHistory =
-      (await gitOut(root, ["merge-base", "--is-ancestor", commit, branchBase.base], [0])) !== null;
-    if (!isCommitInHeadHistory || isCommitInBaseHistory) {
-      return unknownCommit();
-    }
-    const parent = (await gitOut(root, ["rev-parse", "--verify", "--quiet", `${commit}^`]))?.trim();
-    const commitBase = parent
-      ? { base: parent }
-      : await resolveSessionDiffEmptyTree(root, objectFormat);
-    revisions = commitBase ? [commitBase.base, commit] : undefined;
-  } else if (scope === "uncommitted") {
-    revisions = head ? [head] : branchBase ? [branchBase.base] : undefined;
+    [branchBase, metadata, collected] = await Promise.all([
+      branchBasePromise,
+      metadataPromise,
+      collectFiles(revisions),
+    ]);
   } else {
-    revisions = branchBase ? [branchBase.base] : undefined;
+    [branchBase, metadata] = await Promise.all([branchBasePromise, metadataPromise]);
+    const repositoryFields = buildRepositoryFields(branchBase, metadata);
+    const unknownCommit = (): CheckoutDiffResult => ({
+      ...repositoryFields,
+      files: [],
+      additions: 0,
+      deletions: 0,
+      unavailableReason: "unknown_commit",
+    });
+    if (scope === "commit") {
+      if (!head || !branchBase || branchBase.base === "HEAD" || branchBase.base === head) {
+        return unknownCommit();
+      }
+      const commit = (
+        await gitOut(root, [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          "--end-of-options",
+          `${params.commit}^{commit}`,
+        ])
+      )?.trim();
+      if (!commit) {
+        return unknownCommit();
+      }
+      const isCommitInHeadHistory =
+        (await gitOut(root, ["merge-base", "--is-ancestor", commit, head])) !== null;
+      const isCommitInBaseHistory =
+        (await gitOut(root, ["merge-base", "--is-ancestor", commit, branchBase.base])) !== null;
+      if (!isCommitInHeadHistory || isCommitInBaseHistory) {
+        return unknownCommit();
+      }
+      const parent = (
+        await gitOut(root, ["rev-parse", "--verify", "--quiet", `${commit}^`])
+      )?.trim();
+      const commitBase = parent
+        ? { base: parent }
+        : await resolveSessionDiffEmptyTree(root, objectFormat);
+      revisions = commitBase ? [commitBase.base, commit] : undefined;
+    } else {
+      revisions = branchBase ? [branchBase.base] : undefined;
+    }
+    if (worktreeStatus?.clean && revisions?.length === 1 && revisions[0] === head) {
+      return { ...repositoryFields, files: [], additions: 0, deletions: 0 };
+    }
+    collected = await collectFiles(revisions);
   }
-  if (worktreeStatus?.clean && revisions?.length === 1 && revisions[0] === head) {
-    return { ...repositoryFields, files: [], additions: 0, deletions: 0 };
-  }
-  const budget: PatchBudget = { remaining: MAX_TOTAL_PATCH_BYTES };
-  const tracked = revisions
-    ? await collectTrackedFiles(root, realRoot, revisions, budget, params.summaryOnly === true)
-    : { files: [], truncated: false };
-  const untracked =
-    scope === "commit"
-      ? { files: [], truncated: false }
-      : await collectUntrackedFiles(
-          root,
-          realRoot,
-          budget,
-          params.summaryOnly === true,
-          worktreeStatus?.untrackedPaths,
-        );
+  const repositoryFields = buildRepositoryFields(branchBase, metadata);
+  const { tracked, untracked } = collected;
   const files = [...tracked.files, ...untracked.files].toSorted((a, b) =>
     a.path.localeCompare(b.path),
   );
@@ -493,23 +553,26 @@ export async function collectCheckoutDiff(
     ? await applySessionDiffBaseline({
         baseline: params.baseline,
         checkout,
-        // Stored fingerprints use the default base, not an explicit managed review base.
-        defaultBase: params.baseCommit ? undefined : branchBase,
+        branchBase,
         diff,
+        removedObjects: tracked.removedObjects,
         scope,
         sessionId: params.sessionId,
       })
     : diff;
 }
 
-type BaselineCandidate = Pick<SessionDiffFile, "oldPath" | "path" | "status" | "untracked">;
+type BaselineCandidate = Pick<SessionDiffFile, "oldPath" | "path" | "status" | "untracked"> & {
+  removedObject?: string;
+};
 
 type BaselineHashBudget = { remaining: number };
 
+type BaselineContent = { content: string; bytes?: Buffer };
+
 function hashBaselineDescriptor(
   candidate: BaselineCandidate,
-  content: string,
-  bytes?: Buffer,
+  { content, bytes }: BaselineContent,
 ): string {
   return crypto
     .createHash("sha256")
@@ -526,15 +589,62 @@ function hashBaselineDescriptor(
     .digest("hex");
 }
 
-async function fingerprintBaselineCandidate(params: {
+function fingerprintBaselineFile(
+  candidate: BaselineCandidate,
+  data: BaselineContent,
+  branchOnly = false,
+) {
+  if (candidate.status !== "deleted" && candidate.status !== "renamed") {
+    return hashBaselineDescriptor(candidate, data);
+  }
+  if (!candidate.removedObject) {
+    return undefined;
+  }
+  const source = branchOnly ? `base\0${candidate.removedObject}` : candidate.removedObject;
+  return hashBaselineDescriptor(
+    candidate,
+    candidate.status === "deleted"
+      ? { content: source }
+      : { content: `${source}\0${data.content}`, bytes: data.bytes },
+  );
+}
+
+function matchesDescriptor(
+  saved: Set<string>,
+  candidate: BaselineCandidate,
+  data: BaselineContent,
+  includeBranch: boolean,
+) {
+  const fingerprint = fingerprintBaselineFile(candidate, data);
+  if (fingerprint && saved.has(fingerprint)) {
+    return "shared";
+  }
+  const alternate =
+    includeBranch && candidate.removedObject && fingerprintBaselineFile(candidate, data, true);
+  return alternate && saved.has(alternate) ? "branch" : undefined;
+}
+
+const deletedContent = { content: "" };
+
+async function createBaselineReader(root: string) {
+  const directory = await openFsRoot(root, {
+    hardlinks: "reject",
+    symlinks: "follow-parents-within-root",
+  }).catch(() => undefined);
+  const budget: BaselineHashBudget = { remaining: MAX_BASELINE_TOTAL_BYTES };
+  return (candidate: BaselineCandidate) =>
+    readBaselineContent({ root, directory, budget, candidate });
+}
+
+async function readBaselineContent(params: {
   budget: BaselineHashBudget;
   candidate: BaselineCandidate;
   directory: Root | undefined;
   root: string;
-}): Promise<string | undefined> {
+}): Promise<BaselineContent | undefined> {
   const { candidate } = params;
   if (candidate.status === "deleted") {
-    return hashBaselineDescriptor(candidate, "deleted");
+    return deletedContent;
   }
   const absolutePath = nodePath.resolve(params.root, candidate.path);
   const relativePath = nodePath.relative(params.root, absolutePath);
@@ -551,12 +661,8 @@ async function fingerprintBaselineCandidate(params: {
   }
   if (initial.isSymbolicLink()) {
     const target = await fs.readlink(absolutePath).catch(() => undefined);
-    return target === undefined
-      ? undefined
-      : hashBaselineDescriptor(candidate, `symlink:${target}`);
+    return target === undefined ? undefined : { content: `symlink:${target}` };
   }
-  // Even a raw close in a Worker releases the Gateway's SQLite POSIX locks.
-  // Skip before opening: fs-safe's hardlink rejection also closes its descriptor.
   if (initial.nlink !== 1 || isSqliteFilePath(absolutePath)) {
     return undefined;
   }
@@ -576,109 +682,190 @@ async function fingerprintBaselineCandidate(params: {
   if ((await readFileWindowFully(file.handle, buffer, 0)) !== size) {
     return undefined;
   }
-  return hashBaselineDescriptor(candidate, `${mode}\0${size}`, buffer);
+  return { content: `${mode}\0${size}`, bytes: buffer };
 }
 
-async function gitOutForBaseline(cwd: string, args: string[]): Promise<string | null> {
-  const result = await runGitBuffered(cwd, ["-c", "core.quotePath=false", ...args], {
-    timeoutMs: 30_000,
-    maxOutputBytes: {
-      stdout: MAX_BASELINE_GIT_OUTPUT_BYTES,
-      stderr: 32 * 1024,
-    },
-  });
-  if (result.termination !== "exit" || result.code !== 0) {
-    return null;
+function differsFromHead(base: string | undefined, head: string | undefined) {
+  return base !== undefined && head !== undefined && base !== "HEAD" && base !== head;
+}
+
+async function readTrackedBaseline(root: string, base: string | undefined) {
+  if (!base) {
+    return undefined;
   }
-  return result.stdout.toString("utf8");
+  const inventory = await readGitInventory(
+    root,
+    ["diff", "-M", base, ...RAW_DIFF_ARGS, "-z"],
+    BASELINE_GIT_OPTIONS,
+  );
+  if (!inventory) {
+    return undefined;
+  }
+  const { entries, removedObjects } = parseDiffInventoryZ(inventory.text);
+  const files = new Map<string, BaselineCandidate>();
+  for (const file of entries.slice(0, MAX_FILES)) {
+    files.set(file.path, withRemovedObject(file, removedObjects));
+  }
+  const truncated = inventory.truncated || entries.length > MAX_FILES;
+  return { files, removedObjects: truncated ? undefined : removedObjects, truncated };
 }
 
-async function collectBaselineCandidates(
-  checkout: NonNullable<Awaited<ReturnType<typeof loadCheckoutRevision>>>,
-  untrackedPaths?: string[],
-  defaultBase?: { base: string } | null,
-): Promise<{ candidates: BaselineCandidate[]; root: string; truncated: boolean }> {
-  const { root, head, branch, objectFormat } = checkout;
-  const baseInfo =
-    defaultBase !== undefined
-      ? defaultBase
-      : head
-        ? await resolveSessionDiffBase({ branch, gitOut, head, root })
-        : await resolveSessionDiffEmptyTree(root, objectFormat);
-  const [trackedText, untracked] = await Promise.all([
-    baseInfo
-      ? gitOutForBaseline(root, ["diff", "-M", baseInfo.base, "--name-status", "-z"])
-      : Promise.resolve(""),
-    untrackedPaths ??
-      gitOutForBaseline(root, ["ls-files", "--others", "--exclude-standard", "-z"]).then((text) =>
-        text === null ? null : text.split("\0").filter(Boolean),
-      ),
+function withRemovedObject(
+  file: BaselineCandidate,
+  objects?: Map<string, string>,
+): BaselineCandidate {
+  const source =
+    file.status === "deleted" ? file.path : file.status === "renamed" ? file.oldPath : undefined;
+  return source ? { ...file, removedObject: objects?.get(source) } : file;
+}
+
+export async function collectCheckoutDiffBaseline(
+  params: GitCheckoutComparison,
+  discovery?: GitCheckoutDiscovery,
+): Promise<GitReadOperations["checkout.baseline"]["output"]> {
+  const checkout = await loadCheckoutRevision(params, discovery);
+  if (!checkout) {
+    return undefined;
+  }
+  const { root, head } = checkout;
+  const base = (await resolveCheckoutBase(checkout))?.base;
+  const compareHead = differsFromHead(base, head);
+  const [tracked, working, listing] = await Promise.all([
+    readTrackedBaseline(root, base),
+    compareHead ? readTrackedBaseline(root, head) : undefined,
+    readUntrackedPaths(root, BASELINE_GIT_OPTIONS),
   ]);
-  if (trackedText === null || untracked === null) {
-    return { root, candidates: [], truncated: true };
-  }
-  const tracked = parseNameStatusZ(trackedText);
-  const candidates = [
-    ...tracked.slice(0, MAX_FILES),
-    ...untracked.slice(0, MAX_UNTRACKED_FILES).map((path) => ({
+  const untracked = listing?.paths ?? [];
+  let truncated =
+    !listing ||
+    listing.truncated ||
+    !tracked ||
+    tracked.truncated ||
+    (compareHead && (!working || working.truncated)) ||
+    untracked.length > MAX_UNTRACKED_FILES;
+  const sources: BaselineCandidate[][] = [
+    [...(tracked?.files.values() ?? [])],
+    [...(working?.files.values() ?? [])],
+    untracked.slice(0, MAX_UNTRACKED_FILES).map((path) => ({
       path,
       status: "added" as const,
       untracked: true,
     })),
-  ].toSorted((left, right) => left.path.localeCompare(right.path));
-  return {
-    root,
-    candidates,
-    truncated: tracked.length > MAX_FILES || untracked.length > MAX_UNTRACKED_FILES,
-  };
-}
-
-export async function collectCheckoutDiffBaseline(params: {
-  cwd: string;
-}): Promise<GitReadOperations["checkout.baseline"]["output"]> {
-  const checkout = await loadCheckoutRevision(params.cwd);
-  if (!checkout) {
-    return undefined;
-  }
-  const collected = await collectBaselineCandidates(checkout);
-  const fingerprinted = await fingerprintBaselineCandidates(collected);
-  return {
-    version: 1,
-    root: collected.root,
-    files: fingerprinted.files,
-    ...(collected.truncated || fingerprinted.truncated ? { truncated: true } : {}),
-  };
-}
-
-async function fingerprintBaselineCandidates(params: {
-  candidates: BaselineCandidate[];
-  root: string;
-}): Promise<{ files: SessionDiffBaseline["files"]; truncated: boolean }> {
-  const directory = await openFsRoot(params.root, {
-    hardlinks: "reject",
-    symlinks: "follow-parents-within-root",
-  }).catch(() => undefined);
-  const budget: BaselineHashBudget = { remaining: MAX_BASELINE_TOTAL_BYTES };
-  const files: SessionDiffBaseline["files"] = [];
-  for (const candidate of params.candidates) {
-    const fingerprint = await fingerprintBaselineCandidate({
-      budget,
-      candidate,
-      directory,
-      root: params.root,
-    });
-    if (fingerprint) {
-      files.push({ path: candidate.path, fingerprint });
+  ];
+  const candidates = new Set<BaselineCandidate>();
+  const count = Math.max(...sources.map((source) => source.length));
+  for (let i = 0; i < count; i++) {
+    for (const source of sources) {
+      const file = source[i];
+      if (file) {
+        candidates.add(file.untracked ? file : (tracked?.files.get(file.path) ?? file));
+      }
     }
   }
-  return { files, truncated: files.length !== params.candidates.length };
+  const read = await createBaselineReader(root);
+  const files: SessionDiffBaseline["files"] = [];
+  for (const candidate of candidates) {
+    const { path } = candidate;
+    const other = candidate.untracked ? undefined : working?.files.get(path);
+    const data = await read(candidate);
+    if (!data) {
+      truncated = true;
+      continue;
+    }
+    const sameChange =
+      candidate.status === other?.status &&
+      candidate.oldPath === other.oldPath &&
+      candidate.removedObject === other.removedObject;
+    const record = (file: BaselineCandidate, onlyBranch: boolean) => {
+      const fingerprint = fingerprintBaselineFile(file, data, onlyBranch);
+      if (fingerprint) {
+        files.push({ path, fingerprint });
+      } else {
+        truncated = true;
+      }
+    };
+    const sharedSource =
+      candidate.oldPath &&
+      candidate.removedObject === working?.removedObjects?.get(candidate.oldPath);
+    record(candidate, compareHead && !sameChange && !sharedSource);
+    if (other && !sameChange) {
+      record(other, false);
+    }
+  }
+  return {
+    version: 1,
+    root,
+    files: files.toSorted((left, right) => left.path.localeCompare(right.path)),
+    ...(truncated ? { truncated: true } : {}),
+  };
+}
+
+type PendingBaselineFiles = Map<
+  string,
+  { file: SessionDiffFile; data: BaselineContent; saved: Set<string> }
+>;
+
+async function compareBaselineFiles(
+  root: string,
+  base: string | undefined,
+  pending: PendingBaselineFiles,
+) {
+  const tracked = await readTrackedBaseline(root, base);
+  const matches = new Map<string, BaselineCandidate>();
+  const matchedSources = new Map<string, { object: string; branchOnly: boolean }>();
+  for (const candidate of tracked?.files.values() ?? []) {
+    const { path, oldPath, status } = candidate;
+    const current = pending.get(path);
+    if (!current || (status === current.file.status && oldPath === current.file.oldPath)) {
+      continue;
+    }
+    const match = matchesDescriptor(current.saved, candidate, current.data, true);
+    const legacyDestination =
+      !match &&
+      !current.file.oldPath &&
+      status === "renamed" &&
+      current.saved.has(hashBaselineDescriptor(candidate, current.data));
+    if (match || legacyDestination) {
+      matches.set(path, candidate);
+      if (match && status === "renamed" && oldPath && candidate.removedObject) {
+        matchedSources.set(oldPath, {
+          object: candidate.removedObject,
+          branchOnly: match === "branch",
+        });
+      }
+    }
+  }
+  return { matches, matchedSources, complete: tracked !== undefined && !tracked.truncated };
+}
+
+async function compareDefaultBase(
+  checkout: CheckoutRevision,
+  pending: PendingBaselineFiles,
+  branch?: BaselineComparison,
+) {
+  const base = await resolveCheckoutBase({ ...checkout, baseCommit: undefined });
+  if (base?.base === checkout.baseCommit) {
+    return branch ?? compareBaselineFiles(checkout.root, undefined, pending);
+  }
+  return compareBaselineFiles(checkout.root, base?.base, pending);
+}
+
+type BaselineComparison = Awaited<ReturnType<typeof compareBaselineFiles>>;
+
+export function matchesSessionBaselineRoot(
+  stored: string,
+  root: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return stored === root || (platform === "win32" && stored.replaceAll("/", "\\") === root);
 }
 
 async function applySessionDiffBaseline(params: {
   baseline: SessionDiffBaseline | undefined;
-  checkout: NonNullable<Awaited<ReturnType<typeof loadCheckoutRevision>>>;
-  defaultBase: { base: string } | null | undefined;
+  checkout: CheckoutRevision;
+  branchBase: { base: string } | null;
   diff: CheckoutDiffResult;
+  removedObjects: Map<string, string> | undefined;
   scope: NonNullable<GitCheckoutDiffInput["scope"]>;
   sessionId: string;
 }): Promise<CheckoutDiffResult> {
@@ -687,40 +874,145 @@ async function applySessionDiffBaseline(params: {
     baseline?.version !== 1 ||
     baseline.sessionId !== params.sessionId ||
     !diff.root ||
-    baseline.root !== diff.root
+    !matchesSessionBaselineRoot(baseline.root, diff.root)
   ) {
     return diff;
   }
-  const fingerprints = new Map(baseline.files.map((file) => [file.path, file.fingerprint]));
-  // No returned path can be hidden by this baseline; avoid another checkout scan.
+  const fingerprints = new Map<string, Set<string>>();
+  for (const { path, fingerprint } of baseline.files) {
+    const saved = fingerprints.get(path) ?? new Set<string>();
+    saved.add(fingerprint);
+    fingerprints.set(path, saved);
+  }
   if (!diff.files.some((file) => fingerprints.has(file.path))) {
     return diff;
   }
-  const candidates =
-    params.scope === "uncommitted" &&
-    diff.files.some((file) => !file.untracked && fingerprints.has(file.path))
-      ? (
-          await collectBaselineCandidates(
-            params.checkout,
-            diff.files.filter((file) => file.untracked).map((file) => file.path),
-            params.defaultBase,
-          )
-        ).candidates
-      : diff.files;
-  const visiblePaths = new Set(diff.files.map((file) => file.path));
-  // New paths cannot match the baseline; hashing them can exhaust the budget
-  // before an unchanged pre-session file is compared.
-  const current = await fingerprintBaselineCandidates({
-    candidates: candidates.filter(
-      (file) => fingerprints.has(file.path) && visiblePaths.has(file.path),
-    ),
-    root: diff.root,
-  });
-  const currentFingerprints = new Map(current.files.map((file) => [file.path, file.fingerprint]));
-  const files = diff.files.filter((file) => {
-    const baselineFingerprint = fingerprints.get(file.path);
-    return !baselineFingerprint || currentFingerprints.get(file.path) !== baselineFingerprint;
-  });
+  const read = await createBaselineReader(diff.root);
+  const base = params.branchBase?.base;
+  const differentBase = differsFromHead(base, params.checkout.head);
+  const compareBranch = params.scope === "uncommitted" && differentBase;
+  const deletions = new Map(
+    diff.files.filter((file) => file.status === "deleted").map((file) => [file.path, file]),
+  );
+  const allFromBranch = params.scope === "all" && differentBase;
+  const compareHead = allFromBranch && params.checkout.baseCommit && deletions.size > 0;
+  const unchanged = new Set<SessionDiffFile>();
+  const includeBranch = params.scope !== "uncommitted";
+  const savedDeletion = (path: string) => {
+    const saved = fingerprints.get(path);
+    return (
+      saved &&
+      matchesDescriptor(
+        saved,
+        withRemovedObject({ path, status: "deleted" }, params.removedObjects),
+        deletedContent,
+        includeBranch,
+      )
+    );
+  };
+  const pending: PendingBaselineFiles = new Map();
+  let working: ReturnType<typeof readTrackedBaseline> | undefined;
+  const headComparison = () => {
+    working ??= readTrackedBaseline(params.checkout.root, params.checkout.head);
+    return working;
+  };
+  const hideHeadSource = async (path: string, data: BaselineContent, saved: Set<string>) => {
+    const other = (await headComparison())?.files.get(path);
+    const deletion = other?.status === "renamed" && other.oldPath && deletions.get(other.oldPath);
+    if (deletion && matchesDescriptor(saved, other, data, false)) {
+      unchanged.add(deletion);
+      return true;
+    }
+    return false;
+  };
+  for (const file of diff.files) {
+    const saved = fingerprints.get(file.path);
+    if (!saved) {
+      continue;
+    }
+    const data = await read(file);
+    if (!data) {
+      continue;
+    }
+    if (
+      matchesDescriptor(saved, withRemovedObject(file, params.removedObjects), data, includeBranch)
+    ) {
+      unchanged.add(file);
+      if (!compareHead || saved.size === 1 || file.untracked || file.status === "deleted") {
+        continue;
+      }
+      if (await hideHeadSource(file.path, data, saved)) {
+        continue;
+      }
+    }
+    if (
+      !file.untracked &&
+      file.status !== "deleted" &&
+      (compareBranch || params.checkout.baseCommit || (allFromBranch && file.oldPath))
+    ) {
+      pending.set(file.path, { file, data, saved });
+    }
+  }
+  let branch: BaselineComparison | undefined;
+  let previous: BaselineComparison | undefined;
+  const provesEarlierMove = (
+    source: string,
+    objects: Map<string, string> | undefined,
+    allowBranch = includeBranch,
+  ) => {
+    const object = objects?.get(source);
+    if (!object || branch?.complete === false || previous?.complete === false) {
+      return false;
+    }
+    return [branch, previous].some((comparison) => {
+      const earlier = comparison?.matchedSources.get(source);
+      return earlier?.object === object && (allowBranch || !earlier.branchOnly);
+    });
+  };
+  for (const { file, data, saved } of pending.values()) {
+    const exact = unchanged.has(file);
+    const source = exact ? undefined : file.oldPath;
+    const deleted = source && savedDeletion(source);
+    const missingSource = source && !deleted;
+    const keepSource = missingSource && (baseline.truncated || saved.size > 1);
+    if (keepSource && !deletions.size) {
+      continue;
+    }
+    let match: BaselineCandidate | undefined;
+    if (compareBranch) {
+      branch ??= await compareBaselineFiles(diff.root, base, pending);
+      match = branch.matches.get(file.path);
+    }
+    if (params.checkout.baseCommit && (!match || missingSource)) {
+      previous ??= await compareDefaultBase(params.checkout, pending, branch);
+      match ??= previous.matches.get(file.path);
+    }
+    if (!match && allFromBranch && deleted) {
+      const other = (await headComparison())?.files.get(file.path);
+      if (other?.status === "renamed" && matchesDescriptor(saved, other, data, false)) {
+        match = other;
+      }
+    }
+    if (match) {
+      const deletion = match.status === "renamed" && match.oldPath && deletions.get(match.oldPath);
+      if (
+        deletion &&
+        (provesEarlierMove(deletion.path, params.removedObjects) ||
+          (compareHead &&
+            provesEarlierMove(deletion.path, (await headComparison())?.removedObjects, false)))
+      ) {
+        unchanged.add(deletion);
+      }
+      if (keepSource || (missingSource && !provesEarlierMove(source, params.removedObjects))) {
+        continue;
+      }
+      unchanged.add(file);
+      if (!exact && compareHead && (saved.size > 1 || match.status === "renamed")) {
+        await hideHeadSource(file.path, data, saved);
+      }
+    }
+  }
+  const files = diff.files.filter((file) => !unchanged.has(file));
   if (files.length === diff.files.length) {
     return diff;
   }

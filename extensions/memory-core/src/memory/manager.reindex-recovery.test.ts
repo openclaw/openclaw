@@ -5,6 +5,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { EmbeddingInput } from "openclaw/plugin-sdk/embedding-providers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import {
   resolveSessionTranscriptsDirForAgent,
   type OpenClawConfig,
@@ -29,7 +30,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "./test-runtime-mocks.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
-import type { EmbeddingProvider } from "./embeddings.js";
+import { keepPublishedCacheDuplicates } from "./manager-cache-retention.test-support.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
 import { resetMemoryDatabase } from "./manager-db.js";
@@ -63,12 +64,13 @@ type SyncArchiveParams = { needsFullReindex: boolean; targetArchiveFiles?: strin
 
 type ReindexHarness = {
   sync: (params: { reason?: string; force?: boolean }) => Promise<void>;
+  getIndexConcurrency: () => number;
   syncArchiveFiles: (params: SyncArchiveParams) => Promise<unknown>;
   db: DatabaseSync;
   cache: { enabled: boolean; maxEntries?: number };
   database: MemoryIndexDatabase;
   providerKey: string | null;
-  provider: EmbeddingProvider | null;
+  provider: MemoryEmbeddingProvider | null;
   dirty: boolean;
   memoryFullRetryDirty: boolean;
   sessionsDirty: boolean;
@@ -83,9 +85,8 @@ describe("memory manager reindex recovery", () => {
   let manager: MemoryIndexManager | null = null;
   let embeddingCalls: unknown[][] = [];
   let onEmbedBatch: ((inputs: Array<string | EmbeddingInput>) => void) | undefined;
-  let batchEmbeddingCalls: string[][] = [];
 
-  function createProvider(id: string): EmbeddingProvider {
+  function createProvider(id: string): MemoryEmbeddingProvider {
     return {
       id,
       model: "mock-embed",
@@ -101,33 +102,31 @@ describe("memory manager reindex recovery", () => {
     };
   }
 
+  function requireProvider(
+    harness: ReindexHarness,
+    message = "fixture provider missing",
+  ): asserts harness is ReindexHarness & { provider: MemoryEmbeddingProvider } {
+    if (!harness.provider) {
+      throw new Error(message);
+    }
+  }
+
+  function writeMultiBatchFile() {
+    return fs.writeFile(
+      path.join(memoryDir, "large.md"),
+      `${"first ".repeat(3500)}\n${"second ".repeat(3500)}`,
+    );
+  }
+
   beforeEach(async () => {
+    keepPublishedCacheDuplicates();
     embeddingCalls = [];
     onEmbedBatch = undefined;
-    batchEmbeddingCalls = [];
-    // Register the fixture at the same boundary used by config and provider creation.
     registerEmbeddingProvider({
       id: "openai",
       transport: "remote",
       create: async () => ({ provider: createProvider("openai") }),
     });
-    for (const id of ["batch-test", "batch-wide-test"] as const) {
-      registerEmbeddingProvider({
-        id,
-        transport: "remote",
-        create: async () => ({
-          provider: createProvider(id),
-          runtime: {
-            id,
-            ...(id === "batch-wide-test" ? { sourceWideBatchEmbed: true } : {}),
-            batchEmbed: async (batch: { chunks: Array<{ text: string }> }) => {
-              batchEmbeddingCalls.push(batch.chunks.map((chunk) => chunk.text));
-              return batch.chunks.map(() => [0, 1, 0]);
-            },
-          },
-        }),
-      });
-    }
     fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-mem-reindex-recovery-"));
     workspaceDir = path.join(fixtureRoot, "workspace");
     memoryDir = path.join(workspaceDir, "memory");
@@ -144,8 +143,6 @@ describe("memory manager reindex recovery", () => {
     }
     const { closeAllMemorySearchManagers } = await import("./index.js");
     await closeAllMemorySearchManagers();
-    // The agent close releases its leases through shared state and reopens it, so the
-    // shared handle is released second; otherwise Windows fails the removal with EBUSY.
     await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
     await closeOpenClawStateDatabaseAsync();
@@ -176,20 +173,158 @@ describe("memory manager reindex recovery", () => {
     });
   }
 
-  async function openManager(cfg: OpenClawConfig): Promise<MemoryIndexManager> {
+  async function openManager(cfg: OpenClawConfig, signal?: AbortSignal) {
     setRuntimeConfigSnapshot(cfg);
     const { getMemorySearchManager } = await import("./index.js");
     const result = await getMemorySearchManager({
       runInBackgroundContext: runInMemoryTestBackgroundContext,
       cfg,
       agentId: "main",
+      purpose: signal ? "cli" : undefined,
+      signal,
     });
     if (!result.manager) {
       throw new Error(result.error ?? "manager missing");
     }
     manager = result.manager as unknown as MemoryIndexManager;
-    return manager;
+    return { memoryManager: manager, harness: manager as unknown as ReindexHarness };
   }
+
+  it.each(["indexing", "queued publication", "accepted publication"] as const)(
+    "settles CLI cancellation during %s and removes the shadow",
+    async (phase) => {
+      const controller = new AbortController();
+      const cancelled = new Error("Indexing cancelled");
+      const cfg = createCfg({ provider: "none", sources: ["memory"] });
+      const source = path.join(memoryDir, "alpha.md");
+      await fs.writeFile(source, "Published memory");
+      const { memoryManager, harness } = await openManager(cfg, controller.signal);
+      await memoryManager.sync({ reason: "cli", force: true });
+      const indexPath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+      using published = new DatabaseSync(indexPath, { readOnly: true });
+      const snapshot = () => queryRows(published, "SELECT * FROM memory_index_chunks ORDER BY id");
+      const original = snapshot();
+      expect(chunkTexts(published)).toEqual([{ text: "Published memory" }]);
+      const files = harness.getIndexConcurrency() + 1;
+      const replacements = Array.from(
+        { length: files },
+        (_, index) => `Replacement memory ${index}`,
+      );
+      await Promise.all(
+        replacements.map((text, index) =>
+          fs.writeFile(
+            index === 0 ? source : path.join(memoryDir, `replacement-${index}.md`),
+            text,
+          ),
+        ),
+      );
+      const admissions: string[] = [];
+      const queued = createDeferred<void>();
+      let reservation: Awaited<ReturnType<typeof reservePublishedWriter>> | undefined;
+      if (phase !== "indexing") {
+        let publishing = false;
+        const publish = harness.database.publishShadow.bind(harness.database);
+        vi.spyOn(harness.database, "publishShadow").mockImplementationOnce(async (...args) => {
+          if (phase === "queued publication") {
+            reservation = await reservePublishedWriter();
+          }
+          publishing = true;
+          return publish(...args);
+        });
+        const open = sqliteRuntime.openOpenClawAgentSqliteWorkerStoreV2;
+        vi.spyOn(sqliteRuntime, "openOpenClawAgentSqliteWorkerStoreV2").mockImplementation(
+          async (options, authority, worker) => {
+            const store = await open(options, authority, {
+              ...worker,
+              assertAdmission(request) {
+                if (
+                  phase === "accepted publication" &&
+                  publishing &&
+                  request.stage === "transaction"
+                ) {
+                  controller.abort(cancelled);
+                }
+                return worker.assertAdmission?.(request) ?? request;
+              },
+              onAdmitted(request) {
+                worker.onAdmitted?.(request);
+                if (publishing) {
+                  admissions.push(request.stage);
+                }
+              },
+            });
+            if (phase === "queued publication") {
+              const execute = store.execute.bind(store);
+              vi.spyOn(store, "execute").mockImplementation((...args) => {
+                const result = execute(...args);
+                if (publishing && args[0].type === "database.publish") {
+                  queued.resolve();
+                }
+                return result;
+              });
+            }
+            return store;
+          },
+        );
+      }
+      let completed = 0;
+      const sync = memoryManager.sync({
+        reason: "cli",
+        force: true,
+        progress: (progress) => {
+          completed = progress.completed;
+          if (phase === "indexing" && completed > 0) {
+            controller.abort(cancelled);
+          }
+        },
+      });
+      void sync.catch(() => undefined);
+      if (phase === "queued publication") {
+        try {
+          await Promise.race([queued.promise, sync]);
+          expect(reservation).toBeDefined();
+          controller.abort(cancelled);
+        } finally {
+          reservation?.release();
+          await reservation?.done;
+        }
+      }
+      if (phase === "accepted publication") {
+        await expect(sync).resolves.toBeUndefined();
+        expect(admissions).toContain("commit");
+        expect(
+          queryRows(published, "SELECT text FROM memory_index_chunks ORDER BY text").map(
+            (row) => row.text,
+          ),
+        ).toEqual(replacements.toSorted());
+      } else {
+        await expect(sync).rejects.toBe(cancelled);
+        expect(snapshot()).toEqual(original);
+        if (phase === "indexing") {
+          expect(completed).toBeLessThan(files);
+        } else {
+          expect(admissions).not.toContain("transaction");
+        }
+      }
+      expect(controller.signal.aborted).toBe(true);
+      expect(
+        (await fs.readdir(path.dirname(indexPath))).filter((name) =>
+          name.startsWith(`${path.basename(indexPath)}.memory-reindex-`),
+        ),
+      ).toEqual([]);
+      if (phase !== "accepted publication") {
+        vi.restoreAllMocks();
+        await memoryManager.close();
+        const { memoryManager: retry } = await openManager(cfg, new AbortController().signal);
+        await retry.sync({ reason: "cli", force: true });
+        expect(
+          queryRows(published, "SELECT text FROM memory_index_chunks ORDER BY text").map(
+            (row) => row.text,
+          ),
+        ).toEqual(replacements.toSorted());
+      }
+    },
+  );
 
   it("retries both sources without force after a late shadow failure", async () => {
     const sessionsDir = resolveSessionTranscriptsDirForAgent("main");
@@ -203,10 +338,9 @@ describe("memory manager reindex recovery", () => {
       );
     };
     await writeSources("published");
-    const memoryManager = await openManager(
+    const { memoryManager, harness } = await openManager(
       createCfg({ provider: "none", sources: ["memory", "sessions"] }),
     );
-    const harness = memoryManager as unknown as ReindexHarness;
     const rows = harness.db.prepare("SELECT source, text FROM memory_index_chunks ORDER BY source");
     await memoryManager.sync({ force: true });
     expect(rows.all()).toEqual([
@@ -263,7 +397,9 @@ describe("memory manager reindex recovery", () => {
     "rejects $condition with cache enabled=$cacheEnabled",
     async ({ cacheEnabled, invalid, condition }) => {
       await fs.writeFile(path.join(memoryDir, "alpha.md"), "published alpha");
-      const memoryManager = await openManager(createCfg({ sources: ["memory"], cacheEnabled }));
+      const { memoryManager, harness } = await openManager(
+        createCfg({ sources: ["memory"], cacheEnabled }),
+      );
       await memoryManager.sync({ reason: "cli", force: true });
       await fs.writeFile(
         path.join(memoryDir, "alpha.md"),
@@ -272,11 +408,7 @@ describe("memory manager reindex recovery", () => {
           (_, index) => `Fact ${index}: keep independent reusable memory content.`,
         ).join("\n"),
       );
-      // SAFETY: the fixture owns this manager and its registered embedding provider.
-      const harness = memoryManager as unknown as ReindexHarness;
-      if (!harness.provider) {
-        throw new Error("fixture provider missing");
-      }
+      requireProvider(harness);
       const cachedBefore = queryRows(harness.db, "SELECT hash FROM memory_embedding_cache");
       const embed = vi
         .spyOn(harness.provider, "embedBatch")
@@ -302,8 +434,7 @@ describe("memory manager reindex recovery", () => {
 
   it("waits for the published writer before clearing conflicting dimensions and recovers", async () => {
     const cfg = createCfg({ sources: ["memory"], cacheEnabled: true });
-    const memoryManager = await openManager(cfg);
-    const harness = memoryManager as unknown as ReindexHarness;
+    const { memoryManager, harness } = await openManager(cfg);
     const queued = createDeferred<void>();
     let reservation: Awaited<ReturnType<typeof reservePublishedWriter>> | undefined;
     observePublishedReservations(harness.db, () => {
@@ -312,13 +443,8 @@ describe("memory manager reindex recovery", () => {
       }
     });
     await memoryManager.sync({ reason: "cli", force: true });
-    if (!harness.provider) {
-      throw new Error("fixture provider missing");
-    }
-    await fs.writeFile(
-      path.join(memoryDir, "large.md"),
-      `${"first ".repeat(3500)}\n${"second ".repeat(3500)}`,
-    );
+    requireProvider(harness);
+    await writeMultiBatchFile();
     openOpenClawAgentDatabase({ agentId: "main" })
       .db.prepare(`INSERT INTO memory_embedding_cache
       (provider, model, provider_key, hash, embedding, dims, updated_at)
@@ -355,11 +481,11 @@ describe("memory manager reindex recovery", () => {
     ]);
     await memoryManager.close();
     manager = null;
-    const reopened = await openManager(cfg);
+    const { memoryManager: reopened, harness: reopenedHarness } = await openManager(cfg);
     await expect(reopened.sync({ reason: "cli", force: true })).resolves.toBeUndefined();
     expect(
       queryRows(
-        (reopened as unknown as ReindexHarness).db,
+        reopenedHarness.db,
         "SELECT DISTINCT dims FROM memory_embedding_cache WHERE provider = 'openai'",
       ),
     ).toEqual([{ dims: 3 }]);
@@ -368,10 +494,9 @@ describe("memory manager reindex recovery", () => {
   it.each(["committed clear reply", "publication admission"] as const)(
     "does not resurrect an ambiguous cache when its %s fails",
     async (failurePoint) => {
-      const memoryManager = await openManager(
+      const { memoryManager, harness } = await openManager(
         createCfg({ sources: ["memory"], cacheEnabled: true }),
       );
-      const harness = memoryManager as unknown as ReindexHarness;
       const publishedDb = harness.db;
       const cached = createDeferred<void>();
       const allProvidersEntered = createDeferred<void>();
@@ -432,10 +557,8 @@ describe("memory manager reindex recovery", () => {
         },
       );
       await memoryManager.sync({ reason: "baseline", force: true });
+      requireProvider(harness, "fixture provider missing after initialization");
       const provider = harness.provider;
-      if (!provider) {
-        throw new Error("fixture provider missing after initialization");
-      }
       const sources = [
         ["good", "First reusable violet memory."],
         ["conflict", "Conflicting reusable amber memory."],
@@ -486,7 +609,6 @@ describe("memory manager reindex recovery", () => {
           expect(admissionRefused).toBe(true);
           expect(clearError).toBe(admissionError);
         }
-        // Committed reply loss deleted the cache; pre-callback refusal leaves the exact original rows.
         const expectedCache = failurePoint === "committed clear reply" ? [] : retainedCache;
         expect(fullCacheRows()).toEqual(expectedCache);
         releaseLate.resolve();
@@ -510,20 +632,21 @@ describe("memory manager reindex recovery", () => {
   );
 
   it("refuses generated cache writes after database admission is revoked", async () => {
-    const memoryManager = await openManager(createCfg({ sources: ["memory"], cacheEnabled: true }));
-    const harness = memoryManager as unknown as ReindexHarness;
+    const { memoryManager, harness } = await openManager(
+      createCfg({ sources: ["memory"], cacheEnabled: true }),
+    );
     const publishedDb = harness.db;
     const queued = createDeferred<void>();
     let reservation: Awaited<ReturnType<typeof reservePublishedWriter>> | undefined;
-    observePublishedReservations(publishedDb, () => {
+    const terminalSignals = new Set<AbortSignal>();
+    observePublishedReservations(publishedDb, (terminalSignal) => {
       if (reservation) {
+        terminalSignals.add(terminalSignal);
         queued.resolve();
       }
     });
     await memoryManager.sync({ reason: "cli", force: true });
-    if (!harness.provider) {
-      throw new Error("fixture provider missing");
-    }
+    requireProvider(harness);
     await fs.writeFile(path.join(memoryDir, "alpha.md"), "New reusable alpha memory.");
     vi.spyOn(harness.provider, "embedBatch").mockImplementationOnce(async (inputs) => {
       reservation = await reservePublishedWriter(() => {
@@ -537,15 +660,26 @@ describe("memory manager reindex recovery", () => {
       await Promise.race([queued.promise, sync]);
       expect(queryRows(publishedDb, "SELECT hash FROM memory_embedding_cache")).toEqual([]);
       reservation?.release();
-      // Revocation also fences the transcript lock holding the published writer.
       await expect(reservation?.done).rejects.toThrow(
         /^Agent database execution admission is closed$/,
       );
-      await expect(sync).rejects.toThrow(/^Agent database execution admission is closed$/);
-      // Readmission waits until the revoked write and its native owner settle.
+      const failure: unknown = await sync.catch((error: unknown) => error);
       await closeOpenClawAgentDatabasesAsync();
       const reopenedDb = sqliteRuntime.openOpenClawAgentDatabase({ agentId: "main" }).db;
       expect(reopenedDb.prepare("SELECT hash FROM memory_embedding_cache").all()).toEqual([]);
+      expect(terminalSignals.size).toBe(1);
+      const [terminalSignal] = terminalSignals;
+      expect(terminalSignal?.aborted).toBe(true);
+      expect(terminalSignal?.reason).toBeInstanceOf(Error);
+      expect(failure).toBeInstanceOf(Error);
+      if (!(failure instanceof Error)) {
+        throw new Error("Expected the embedding publication failure");
+      }
+      expect(failure).toMatchObject({
+        code: "MEMORY_EMBEDDING_OPERATION_FAILED",
+        operation: "batch",
+      });
+      expect(failure.cause).toBe(terminalSignal?.reason);
     } finally {
       reservation?.release();
       await Promise.allSettled([reservation?.done, sync]);
@@ -553,17 +687,16 @@ describe("memory manager reindex recovery", () => {
   });
 
   it("drains accepted sync through provider and writer waits before closing", async () => {
-    const memoryManager = await openManager(createCfg({ sources: ["memory"], cacheEnabled: true }));
+    const { memoryManager, harness } = await openManager(
+      createCfg({ sources: ["memory"], cacheEnabled: true }),
+    );
     await memoryManager.sync({ reason: "baseline", force: true });
-    const harness = memoryManager as unknown as ReindexHarness; // SAFETY: this fixture owns the manager and provider.
     const db = harness.db;
     const databasePath = db.location();
     if (!databasePath) {
       throw new Error("Expected the fixture's file-backed memory index");
     }
-    if (!harness.provider) {
-      throw new Error("fixture provider missing");
-    }
+    requireProvider(harness);
     await fs.writeFile(path.join(memoryDir, "alpha.md"), "Accepted sync survives close.");
     const entered = createDeferred<void>();
     const releaseProvider = createDeferred<void>();
@@ -603,17 +736,13 @@ describe("memory manager reindex recovery", () => {
 
   it("retains successful batches when a later batch in the same file fails", async () => {
     await fs.writeFile(path.join(memoryDir, "alpha.md"), "published alpha");
-    const memoryManager = await openManager(createCfg({ sources: ["memory"], cacheEnabled: true }));
-    await memoryManager.sync({ reason: "cli", force: true });
-    const harness = memoryManager as unknown as ReindexHarness;
-    const provider = harness.provider;
-    if (!provider) {
-      throw new Error("expected the test embedding provider");
-    }
-    await fs.writeFile(
-      path.join(memoryDir, "large.md"),
-      `${"first ".repeat(3500)}\n${"second ".repeat(3500)}`,
+    const { memoryManager, harness } = await openManager(
+      createCfg({ sources: ["memory"], cacheEnabled: true }),
     );
+    await memoryManager.sync({ reason: "cli", force: true });
+    requireProvider(harness, "expected the test embedding provider");
+    const provider = harness.provider;
+    await writeMultiBatchFile();
     let completed: unknown[] = [];
     const requests = vi.spyOn(provider, "embedBatch").mockImplementation(async (inputs) => {
       if (completed.length > 0) {
@@ -642,6 +771,22 @@ describe("memory manager reindex recovery", () => {
   it.each(["batch-test", "batch-wide-test"] as const)(
     "retains completed %s runtime batches after a late rebuild failure",
     async (provider) => {
+      let batchEmbeddingCalls: string[][] = [];
+      registerEmbeddingProvider({
+        id: provider,
+        transport: "remote",
+        create: async () => ({
+          provider: createProvider(provider),
+          runtime: {
+            id: provider,
+            ...(provider === "batch-wide-test" ? { sourceWideBatchEmbed: true } : {}),
+            batchEmbed: async (batch: { chunks: Array<{ text: string }> }) => {
+              batchEmbeddingCalls.push(batch.chunks.map((chunk) => chunk.text));
+              return batch.chunks.map(() => [0, 1, 0]);
+            },
+          },
+        }),
+      });
       const cfg = createCfg({
         provider,
         sources: ["memory"],
@@ -652,7 +797,7 @@ describe("memory manager reindex recovery", () => {
       const betaPath = path.join(memoryDir, "beta.md");
       await fs.writeFile(alphaPath, "published alpha");
       await fs.writeFile(betaPath, "published beta");
-      const memoryManager = await openManager(cfg);
+      const { memoryManager } = await openManager(cfg);
       await memoryManager.sync({ reason: "cli", force: true });
       await fs.writeFile(alphaPath, "replacement alpha");
       await fs.writeFile(betaPath, "replacement beta");
@@ -672,7 +817,7 @@ describe("memory manager reindex recovery", () => {
       metadata.mockRestore();
       await memoryManager.close();
       manager = null;
-      const reopened = await openManager(cfg);
+      const { memoryManager: reopened } = await openManager(cfg);
       batchEmbeddingCalls = [];
 
       await reopened.sync({ reason: "cli", force: true });
@@ -732,12 +877,11 @@ describe("memory manager reindex recovery", () => {
   });
 
   async function createOversizedPublishedCache() {
-    const memoryManager = await openManager(
+    const { memoryManager, harness } = await openManager(
       createCfg({ sources: ["memory", "sessions"], cacheEnabled: true }),
     );
     await fs.writeFile(path.join(memoryDir, "alpha.md"), "published alpha");
     await memoryManager.sync({ reason: "cli", force: true });
-    const harness = memoryManager as unknown as ReindexHarness;
     const insert = openOpenClawAgentDatabase({ agentId: "main" }).db.prepare(`
       INSERT INTO memory_embedding_cache
         (provider, model, provider_key, hash, embedding, dims, updated_at)
@@ -760,8 +904,6 @@ describe("memory manager reindex recovery", () => {
     { force: true, outcome: "preserves the published cache" },
   ])("$outcome on unavailable-provider preflight (force=$force)", async ({ force }) => {
     const { memoryManager, harness, before, newest } = await createOversizedPublishedCache();
-    // Model runtime provider loss after successful initialization; keep the
-    // real sync admission, provider preflight, and SQLite cache cleanup intact.
     harness.provider = null;
 
     await expect(memoryManager.sync({ reason: "cli", force })).rejects.toThrow(
@@ -790,7 +932,9 @@ describe("memory manager reindex recovery", () => {
   });
 
   it("waits for an active reindex beyond the reset lock budget", async () => {
-    const memoryManager = await openManager(createCfg({ provider: "none", sources: ["memory"] }));
+    const { memoryManager } = await openManager(
+      createCfg({ provider: "none", sources: ["memory"] }),
+    );
     const databasePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
     const lock = await waitForMemoryReindexLock(databasePath);
 
@@ -813,13 +957,12 @@ describe("memory manager reindex recovery", () => {
   it("refuses reset during incremental embeddings, then clears and rebuilds their writes", async () => {
     const memoryPath = path.join(memoryDir, "alpha.md");
     await fs.writeFile(memoryPath, "published alpha");
-    const memoryManager = await openManager(createCfg({ sources: ["memory"], cacheEnabled: true }));
+    const { memoryManager, harness } = await openManager(
+      createCfg({ sources: ["memory"], cacheEnabled: true }),
+    );
     await memoryManager.sync({ reason: "cli", force: true });
-    const harness = memoryManager as unknown as ReindexHarness;
+    requireProvider(harness, "expected the test embedding provider");
     const provider = harness.provider;
-    if (!provider) {
-      throw new Error("expected the test embedding provider");
-    }
     const databasePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
     const reset = () =>
       resetMemoryDatabase({
@@ -861,10 +1004,11 @@ describe("memory manager reindex recovery", () => {
   });
 
   it("forces source-wide session sync when retrying a failed full reindex", async () => {
-    const memoryManager = await openManager(createCfg({ provider: "none", sources: ["sessions"] }));
+    const { memoryManager, harness } = await openManager(
+      createCfg({ provider: "none", sources: ["sessions"] }),
+    );
     await memoryManager.sync({ reason: "test", force: true });
 
-    const harness = memoryManager as unknown as ReindexHarness;
     const sessionSyncCalls: SyncArchiveParams[] = [];
 
     harness.sessionsDirty = true;
@@ -884,16 +1028,16 @@ describe("memory manager reindex recovery", () => {
   });
 
   it("full-reindexes sessions-only retry state when metadata is mismatched", async () => {
-    const memoryManager = await openManager(createCfg({ provider: "none", sources: ["sessions"] }));
+    const { memoryManager, harness } = await openManager(
+      createCfg({ provider: "none", sources: ["sessions"] }),
+    );
     await memoryManager.sync({ reason: "test", force: true });
 
-    const harness = memoryManager as unknown as ReindexHarness;
     const databasePath = harness.db.location();
     if (!databasePath) {
       throw new Error("Expected the fixture's file-backed memory index");
     }
     {
-      // Observe the worker-published schema before injecting an orphan through a fixture writer.
       using writer = new DatabaseSync(databasePath);
       writer
         .prepare(
@@ -920,7 +1064,6 @@ describe("memory manager reindex recovery", () => {
     expect(memoryManager.status().custom?.indexIdentity).toMatchObject({ status: "valid" });
     expect(harness).toMatchObject({ sessionsDirty: false, sessionsFullRetryDirty: false });
   });
-  /** The manager's own handle is read-only; tests write through the agent database. */
   function cacheWriter() {
     return openOpenClawAgentDatabase({ agentId: "main" }).db;
   }
@@ -944,13 +1087,13 @@ describe("memory manager reindex recovery", () => {
     return (hashes as Array<{ hash: string }>).map((row) => row.hash);
   }
 
-  /** Index two files, then age their cache rows so plain oldest-first eviction would pick them. */
   async function indexLiveRows() {
-    const memoryManager = await openManager(createCfg({ sources: ["memory"], cacheEnabled: true }));
+    const { memoryManager, harness } = await openManager(
+      createCfg({ sources: ["memory"], cacheEnabled: true }),
+    );
     await fs.writeFile(path.join(memoryDir, "alpha.md"), "published alpha");
     await fs.writeFile(path.join(memoryDir, "beta.md"), "published beta");
     await memoryManager.sync({ reason: "cli", force: true });
-    const harness = memoryManager as unknown as ReindexHarness;
     cacheWriter().prepare("UPDATE memory_embedding_cache SET updated_at = 1").run();
     const identity = queryRow(
       harness.db,
@@ -967,7 +1110,6 @@ describe("memory manager reindex recovery", () => {
     }
     const foreign = { provider: "other", model: "other-model", provider_key: "other-key" };
     insertCacheRow(foreign, "orphan-foreign", 2);
-    // Six rows against a cap of four: the prune removes exactly two.
     harness.cache.maxEntries = 4;
     embeddingCalls = [];
 
@@ -982,7 +1124,6 @@ describe("memory manager reindex recovery", () => {
     insertCacheRow(identity, "orphan-0", 2);
     harness.cache.maxEntries = 3;
     await fs.writeFile(path.join(memoryDir, "gamma.md"), "published gamma");
-    // The file watcher is off in tests; mark the change it would report.
     harness.dirty = true;
     embeddingCalls = [];
 
@@ -997,12 +1138,9 @@ describe("memory manager reindex recovery", () => {
 
   it("keeps plain oldest-first order for a vector another sync cached during the rebuild", async () => {
     const { memoryManager, harness, identity, live } = await indexLiveRows();
-    // The rebuild start and the sibling's write share one controlled clock.
     const now = 2_000_000_000_000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     vi.spyOn(performance, "now").mockImplementation(() => now);
-    // A sibling caches a vector for a chunk it has not published yet, after this
-    // rebuild started and before it publishes. No published chunk carries its hash.
     const metadata = vi.spyOn(MemoryIndexDatabase.prototype, "writeMetadata");
     metadata.mockImplementationOnce(function (this: MemoryIndexDatabase, meta) {
       insertCacheRow(identity, "pending-sibling", Date.now());
@@ -1013,7 +1151,6 @@ describe("memory manager reindex recovery", () => {
 
     await memoryManager.sync({ reason: "cli", force: true });
 
-    // Three rows against two: the oldest row goes, as without a preference.
     const remaining = cacheHashes(harness.db);
     expect(remaining).toHaveLength(2);
     expect(remaining).toContain("pending-sibling");
@@ -1043,8 +1180,6 @@ describe("memory manager reindex recovery", () => {
 
     await memoryManager.sync({ reason: "cli", force: true });
 
-    // Only the fixed file is embedded; the retry vector is reused and survives
-    // the eviction its write needs, which takes an older row instead.
     expect(embeddingCalls).toEqual([["beta edited"]]);
     expect(cacheHashes(harness.db)).toEqual(expect.arrayContaining(retryVectors));
   });

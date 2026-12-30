@@ -38,15 +38,11 @@ type ConfigAuthoringOverrides = {
   audit?: AuditConfig;
   acp?: AcpConfig;
   env?: {
-    /** Opt-in: import missing secrets from a login shell environment (interactive for Bash). */
     shellEnv?: {
       enabled?: boolean;
-      /** Timeout for the login shell exec (ms). Default: 15000. */
       timeoutMs?: number;
     };
-    /** Inline env vars to apply when not already present in the process env. */
     vars?: Record<string, string>;
-    /** Sugar: allow env vars directly under env (string values only). */
     [key: string]:
       | string
       | Record<string, string>
@@ -60,14 +56,11 @@ type ConfigAuthoringOverrides = {
   nodeHost?: NodeHostConfig;
   agents?: AgentsConfig;
   tools?: ToolsConfig;
-  /** Legacy/direct agent bindings used by runtime resolution. */
   bindings?: AgentBinding[];
   broadcast?: BroadcastConfig;
   messages?: MessagesConfig;
-  /** Shared text-to-speech defaults. Agent and channel overrides layer over this config. */
   tts?: TtsConfig;
   commands?: CommandsConfig;
-  /** Channel defaults, built-in channel sections, and plugin-owned channel config. */
   channels?: ChannelsConfig;
   cron?: CronConfig;
   transcripts?: TranscriptsConfig;
@@ -75,15 +68,12 @@ type ConfigAuthoringOverrides = {
   gateway?: GatewayConfig;
   memory?: MemoryConfig;
   mcp?: McpConfig;
-  /** Network-level SSRF protection via an operator-managed forward proxy. */
   proxy?: ProxyConfig;
 };
 
-/** Top-level OpenClaw config, retaining authoring contracts outside the current schema. */
 export type OpenClawConfig = Omit<SchemaConfig, keyof ConfigAuthoringOverrides> &
   ConfigAuthoringOverrides;
 
-/** Config input shape accepted before model provider defaults are fully materialized. */
 export type OpenClawConfigInput = Omit<OpenClawConfig, "models"> & {
   models?: ModelsConfigInput;
 };
@@ -94,9 +84,7 @@ type BrandedConfigState<TState extends string> = OpenClawConfig & {
   readonly [openClawConfigStateBrand]?: TState;
 };
 
-/** Source config after includes/env substitution, before runtime defaults. */
 export type ResolvedSourceConfig = BrandedConfigState<"resolved-source">;
-/** Runtime-materialized config with defaults/normalization applied. */
 export type RuntimeConfig = BrandedConfigState<"runtime">;
 
 export type ConfigValidationIssue = {
@@ -104,51 +92,32 @@ export type ConfigValidationIssue = {
   fixHint?: string;
   code?: import("../plugins/manifest-types.js").PluginDiagnosticCode;
   source?: string;
-  /** Dot-path to the invalid or legacy config value. */
   path: string;
-  /** Structured validator path used internally for lossless source diagnostics. */
   pathSegments?: Array<string | number>;
+  unknownSettings?: { keys: readonly string[]; pluginId?: string };
   message: string;
-  /** Optional allowed values shown to the operator. */
   allowedValues?: string[];
-  /** Number of allowed values omitted from the display list. */
   allowedValuesHiddenCount?: number;
 };
 
-/** Dot-path and migration or rejection message for a legacy config value. */
-export type LegacyConfigIssue = Pick<ConfigValidationIssue, "path" | "message">;
+export type LegacyConfigIssue = Pick<ConfigValidationIssue, "path" | "message"> & {
+  reviewOnly?: true;
+};
 
 export type ConfigFileSnapshot = {
   path: string;
-  /** Lexical and canonical file paths reached while resolving $include directives. */
   includedPaths?: string[];
-  /** Exact authored ownership for every successfully resolved $include directive. */
   includeProvenance?: readonly ConfigIncludeOwnership[];
-  /** Temporary roster-only projection retained until write preparation uses generic ownership. */
   agentRosterIncludeOwned?: boolean;
   bindingsIncludeOwned?: boolean;
   exists: boolean;
-  /** Raw file contents before parsing; null when missing. */
   raw: string | null;
-  /** Parsed JSON/JSONC/YAML value before schema normalization. */
   parsed: unknown;
-  /** Internal include-expanded authored values paired with sourceConfigBeforeMigrations. */
   authoredConfig?: OpenClawConfig;
-  /** Include/env-resolved source before raw compatibility migrations. */
   sourceConfigBeforeMigrations?: ResolvedSourceConfig;
-  /**
-   * Config authored on disk after $include resolution and ${ENV} substitution,
-   * but BEFORE runtime defaults are applied.
-   */
   sourceConfig: ResolvedSourceConfig;
-  /**
-   * Config after $include resolution and ${ENV} substitution, but BEFORE runtime
-   * defaults are applied. Use this for config set/unset operations to avoid
-   * leaking runtime defaults into the written config file.
-   */
   resolved: ResolvedSourceConfig;
   valid: boolean;
-  /** Runtime-shaped config used by in-process readers. */
   runtimeConfig: RuntimeConfig;
   /** @deprecated Prefer runtimeConfig. */
   config: RuntimeConfig;

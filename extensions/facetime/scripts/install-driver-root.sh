@@ -100,8 +100,6 @@ build_and_install() {
   /usr/libexec/PlistBuddy -c "Add :CFPlugInFactories:$factory_uuid string BlackHole_Create" "$plist"
   /usr/libexec/PlistBuddy -c "Set :CFPlugInTypes:$plugin_type_uuid:0 $factory_uuid" "$plist"
 
-  # The verified, non-writable Xcode bundle is the trust envelope for every
-  # internal build subprocess. Explicit tool settings pin the compiler and link drivers.
   "$trust_verifier" "$xcode_app"
   # shellcheck disable=SC2016
   /usr/bin/env -i \

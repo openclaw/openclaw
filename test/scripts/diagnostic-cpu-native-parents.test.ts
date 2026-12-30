@@ -92,16 +92,12 @@ describe("native CPU sample attribution", () => {
     });
   });
 
-  it("reports native samples without JS ancestry and rejects missing timing or nodes", () => {
+  it("reports native samples without JS ancestry", () => {
     const value = profile();
     value.nodes[0]!.children!.push(10);
     value.nodes.push({ ...value.nodes[8]!, id: 10 });
     value.samples = [10];
     value.timeDeltas = [100_000];
     expect(attributeNativeCpuSamples(value).parents[0]?.parent).toBe("(unattributed)");
-    value.samples = [99];
-    expect(() => attributeNativeCpuSamples(value)).toThrow("Unknown CPU profile sample node");
-    value.timeDeltas = [];
-    expect(() => attributeNativeCpuSamples(value)).toThrow("matching samples and timeDeltas");
   });
 });

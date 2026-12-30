@@ -4,7 +4,6 @@ import { createSlackLookupClient } from "./client.js";
 import { collectSlackCursorPages } from "./cursor-pages.js";
 import { getSlackInstallationKind } from "./installation-identity-state.js";
 
-/** Resolve a workspace for a detached Enterprise DM without opening a conversation. */
 export async function resolveSlackEnterpriseUserTeamId(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
@@ -15,8 +14,6 @@ export async function resolveSlackEnterpriseUserTeamId(params: {
     return undefined;
   }
 
-  // Discover with the sending credential. A separate read-only user token can
-  // see workspaces where the bot itself is not installed.
   const token = resolveSlackOperationToken(account, "write");
   if (!token) {
     throw new Error("unsupported_enterprise_slack_delivery: missing Slack sending token");
@@ -44,8 +41,6 @@ export async function resolveSlackEnterpriseUserTeamId(params: {
       );
     },
   });
-  // One user gets one DM, even when the app and user share several workspaces.
-  // Stable ordering keeps the chosen route independent of Slack page ordering.
   const teamId = installedTeamIds.filter((id) => memberTeamIds.has(id)).toSorted()[0];
   if (!teamId) {
     throw new Error(

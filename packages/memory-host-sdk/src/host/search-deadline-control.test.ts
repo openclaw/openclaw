@@ -5,7 +5,10 @@ import {
   buildPluginLoaderAliasMap,
   buildPluginLoaderJitiOptions,
 } from "../../../../src/plugins/sdk-alias.js";
-import { createMemorySearchDeadlineControl } from "./search-deadline-control.js";
+import {
+  createMemorySearchDeadlineControl,
+  MEMORY_SEARCH_DEADLINE_CONTROL,
+} from "./search-deadline-control.js";
 
 describe("createMemorySearchDeadlineControl", () => {
   it("shares the legacy memory channel with embedding providers through the SDK loader", async () => {
@@ -19,8 +22,9 @@ describe("createMemorySearchDeadlineControl", () => {
       typeof import("../../../../src/plugin-sdk/memory-core-host-engine-storage.js")
     >("openclaw/plugin-sdk/memory-core-host-engine-storage");
     expect(memory.MEMORY_SEARCH_DEADLINE_CONTROL).toBe(embedding.EMBEDDING_DEADLINE_CONTROL);
-    const control = memory.createMemorySearchDeadlineControl();
-    const options = { [memory.MEMORY_SEARCH_DEADLINE_CONTROL]: control };
+    expect(MEMORY_SEARCH_DEADLINE_CONTROL).toBe(embedding.EMBEDDING_DEADLINE_CONTROL);
+    const control = createMemorySearchDeadlineControl();
+    const options = { [MEMORY_SEARCH_DEADLINE_CONTROL]: control };
     const listener = vi.fn();
     control.subscribe(listener);
     options[embedding.EMBEDDING_DEADLINE_CONTROL].report("pause");

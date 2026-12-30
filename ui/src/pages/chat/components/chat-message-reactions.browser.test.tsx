@@ -21,7 +21,7 @@ it("keeps the reaction picker beside its message after a virtualized transcript 
     content.textContent = `Synthetic row ${index + 1}`;
     return { kind: "content" as const, key: `row:${index}`, content };
   });
-  const pickerHost = rows[8]!.content.appendChild(document.createElement("div"));
+  const pickerHost = rows[22]!.content.appendChild(document.createElement("div"));
   const onSelect = vi.fn();
   const picker = mountSolid(
     () => (
@@ -29,7 +29,7 @@ it("keeps the reaction picker beside its message after a virtualized transcript 
     ),
     { container: pickerHost },
   );
-  const session = new ChatSessionVirtualizerHost(() => queueMicrotask(paint), 400);
+  const session = new ChatSessionVirtualizerHost(() => queueMicrotask(paint), 1360);
   session.layout.ready = true;
   function paint() {
     if (!session.connected) {
@@ -67,9 +67,10 @@ it("keeps the reaction picker beside its message after a virtualized transcript 
     await openPicker();
     await userEvent.click(picker.getByRole("button", { name: "👍" }));
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("👍", false);
-    const beforeScroll = firstIndex();
+    const triggerTop = () => trigger.getBoundingClientRect().top;
+    const beforeScroll = triggerTop();
     viewport.scrollTop += 80;
-    await expect.poll(firstIndex).toBeGreaterThan(beforeScroll);
+    await expect.poll(() => beforeScroll - triggerTop()).toBeCloseTo(80, 0);
     await openPicker();
   } finally {
     session.dispose();
@@ -89,15 +90,14 @@ it.each([320, 800])(
     const view = mountSolid(() => (
       <div class="chat-message-reactions" style={{ margin: "24px", width: "272px" }}>
         <MessageReactionPicker
-          class="chat-reaction-chip chat-reaction-chip--add"
           activeEmoji={new Set(["👍"])}
           placement="bottom-start"
-          compact
           onSelect={onSelect}
         />
       </div>
     ));
     const trigger = view.getByRole("button", { name: "Add reaction" });
+    expect(view.container.querySelector(".chat-reaction-picker")).toBeNull();
     await userEvent.hover(view.container.querySelector(".chat-message-reactions")!);
     await userEvent.click(trigger);
     const popup = view.container.querySelector<HTMLElement>(".chat-reaction-picker")!;
@@ -135,3 +135,19 @@ it.each([320, 800])(
     expect(popup.classList.contains("custom")).toBe(false);
   },
 );
+
+it("opens on first keyboard activation and returns focus after Escape", async () => {
+  const view = mountSolid(() => (
+    <MessageReactionPicker activeEmoji={new Set(["👍"])} placement="bottom-start" />
+  ));
+  const trigger = view.getByRole("button", { name: "Add reaction" });
+  expect(view.container.querySelector(".chat-reaction-picker")).toBeNull();
+  trigger.focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => document.activeElement).toBe(view.getByRole("button", { name: "👍" }));
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => document.activeElement).toBe(trigger);
+  await expect
+    .poll(() => view.container.querySelector<HTMLElement>(".chat-reaction-picker")?.dataset.phase)
+    .toBe("hidden");
+});

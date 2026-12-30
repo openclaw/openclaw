@@ -78,7 +78,6 @@ function createSlackDirectoryLister<T>(options: {
     if (!client) {
       return [];
     }
-    // Canonical forms compare equal here; directory entries keep their original spelling.
     const query = normalizeLowercaseStringOrEmpty(params.query).normalize("NFC");
     const rows = (await options.fetchRows(client))
       .filter((row) => {
@@ -102,6 +101,7 @@ export const listSlackDirectoryPeersLive = createSlackDirectoryLister({
       collectPageItems: (res) => (Array.isArray(res.members) ? res.members : []),
     }),
   searchValues: (member) => [
+    member.id,
     member.profile?.display_name || member.profile?.real_name || member.real_name,
     member.name,
     member.profile?.email,

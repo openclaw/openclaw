@@ -20,7 +20,7 @@ type ClaudePreparedExecutionWithSecret = {
 };
 
 const CLAUDE_CLI_DISALLOWED_TOOLS =
-  "ScheduleWakeup,CronCreate,Bash(run_in_background:true),Monitor";
+  "ScheduleWakeup,CronCreate,CronList,Bash(run_in_background:true),Monitor";
 const CLAUDE_CACHE_FLAG = "--exclude-dynamic-system-prompt-sections";
 
 const argv = (...parts: string[]) => parts.flatMap((part) => part.split(" "));
@@ -48,6 +48,7 @@ const token = (value: string): Credential => ({
 function expectSecret(prepared: ClaudePreparedExecutionWithSecret, envName: string, value: string) {
   expect(prepared.env).toEqual({
     CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
+    CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
     [envName]: "3",
   });
   expect(prepared.env).not.toHaveProperty("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB");
@@ -104,14 +105,8 @@ function backendArgs(adapter: Backend) {
 }
 
 describe("Claude CLI adapter equivalence", () => {
-  const commonArgs = argv(
-    "-p --output-format stream-json --include-partial-messages --verbose",
-    "--setting-sources user --allowedTools mcp__openclaw__* --disallowedTools",
-    CLAUDE_CLI_DISALLOWED_TOOLS,
-  );
-
   it("disables native Bash while retaining native denials for managed shell turns", () => {
-    for (const baseArgs of [commonArgs, [...commonArgs, "--resume", "session"]]) {
+    for (const baseArgs of [backend.config.args ?? [], backend.config.resumeArgs ?? []]) {
       const args = executionArgs({
         modelId: "claude-sonnet-4-6",
         useResume: baseArgs.includes("--resume"),
@@ -121,7 +116,7 @@ describe("Claude CLI adapter equivalence", () => {
       expect(args.filter((arg) => arg === "--disallowedTools")).toHaveLength(1);
       const denials = args[args.indexOf("--disallowedTools") + 1]?.split(",");
       expect(denials).toEqual(
-        expect.arrayContaining(["Bash", "CronCreate", "ScheduleWakeup", "Monitor"]),
+        expect.arrayContaining(["Bash", "CronCreate", "CronList", "ScheduleWakeup", "Monitor"]),
       );
       expect(args).not.toContain("--tools");
     }
@@ -135,14 +130,13 @@ describe("Claude CLI adapter equivalence", () => {
     });
 
     expect(prepared).toEqual({
-      env: { CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1" },
+      env: { CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" },
       isolatedCompletionEnforced: true,
     });
   });
 
   it("builds Claude Code's native manual compaction command", () => {
     const manualCompaction = backend.manualCompaction;
-    // Redacted fixtures preserve the control fields observed from Claude Code 2.0.76-2.1.226.
     const compactingStatus = { type: "system", subtype: "status", status: "compacting" };
     const compactResult = { compact_result: "success" };
     const compactBoundary = { type: "system", subtype: "compact_boundary" };
@@ -156,9 +150,26 @@ describe("Claude CLI adapter equivalence", () => {
       "/compact keep operator decisions",
     );
     expect(manualCompaction?.input).toBe("arg");
-    expect(validate([compactingStatus, compactResult, compactBoundary], "")).toEqual({ ok: true });
     expect(validate([compactResult])).toEqual({ ok: true });
-    expect(validate([compactBoundary])).toEqual({ ok: true });
+    expect(validate([compactingStatus, compactResult, compactBoundary], "")).toEqual({
+      ok: true,
+      resumeCheckpointId: null,
+    });
+    expect(
+      validate([
+        compactResult,
+        { ...compactBoundary, uuid: "boundary" },
+        { type: "user", isSynthetic: true, isReplay: false, uuid: "summary" },
+        { type: "user", isReplay: true, uuid: "command-output" },
+      ]),
+    ).toEqual({ ok: true, resumeCheckpointId: "summary" });
+    expect(
+      validate([
+        { type: "system", subtype: "status", compact_result: "failed" },
+        { type: "result", subtype: "success", result: "Not enough messages to compact." },
+      ]),
+    ).toEqual({ ok: true, compacted: false, reason: "Not enough messages to compact." });
+    expect(validate([compactBoundary])).toEqual({ ok: true, resumeCheckpointId: null });
     expect(validate([compactingStatus, { type: "system", subtype: "local_command" }])).toEqual({
       ok: false,
       reason: "Claude CLI did not confirm that native compaction ran.",
@@ -169,7 +180,7 @@ describe("Claude CLI adapter equivalence", () => {
 function expectDefaultDisallowedTools(args: readonly string[] | undefined) {
   const disallowedIndex = args?.indexOf("--disallowedTools") ?? -1;
   expect(disallowedIndex).toBeGreaterThanOrEqual(0);
-  expect(args?.[disallowedIndex + 1]).toBe(CLAUDE_CLI_DISALLOWED_TOOLS);
+  expect.soft(args?.[disallowedIndex + 1]).toBe(CLAUDE_CLI_DISALLOWED_TOOLS);
 }
 
 it.each([
@@ -183,6 +194,15 @@ it.each([
 });
 
 describe("resolveClaudeCliExecutionArgs", () => {
+  it("keeps slash commands enabled for compact while retaining tool restriction", () => {
+    const availability = { native: ["Read"], openClaw: [] as string[] };
+    const compact = executionArgs({ toolAvailability: availability, controlOperation: "compact" });
+    expect(compact).not.toContain("--disable-slash-commands");
+    expect(compact).toContain("--tools");
+    const turn = executionArgs({ toolAvailability: availability });
+    expect(turn).toContain("--disable-slash-commands");
+  });
+
   it.each([false, true])("layers exec policy before selecting bypass (resume=%s)", (useResume) => {
     type Exec = NonNullable<NonNullable<OpenClawConfig["tools"]>["exec"]>;
     const cases: [Exec | undefined, Exec | undefined, boolean][] = [
@@ -318,7 +338,6 @@ describe("resolveClaudeCliExecutionArgs", () => {
 
   it.each([
     ["claude-sonnet-4-6", "off", "--effort xhigh --effort=low", "--effort xhigh --effort=low"],
-    ["claude-fable-5", "off", "--effort high", "--effort low"],
     ["claude-opus-4-7", "minimal", "", "--effort low"],
     ["claude-opus-4-7", "medium", "", "--effort medium"],
   ] as const)("maps %s thinking=%s to %s", (modelId, thinkingLevel, configured, expected) => {
@@ -326,6 +345,17 @@ describe("resolveClaudeCliExecutionArgs", () => {
     expect(executionArgs({ modelId, thinkingLevel, baseArgs })).toEqual(
       argv("-p --setting-sources user", expected),
     );
+  });
+
+  it.each([
+    [true, ["--fast-mode", "on"]],
+    [false, []],
+    [undefined, []],
+  ] as const)("forwards fastMode=%s to Claude Code", (fastMode, expected) => {
+    expect(executionArgs({ fastMode, baseArgs: argv("-p --setting-sources user") })).toEqual([
+      ...argv("-p --setting-sources user"),
+      ...expected,
+    ]);
   });
 
   it("strips configured effort args when thinking is adaptive", () => {
@@ -341,6 +371,34 @@ describe("resolveClaudeCliExecutionArgs", () => {
     ).toEqual(
       argv("-p --output-format stream-json --verbose --resume {sessionId} --setting-sources user"),
     );
+  });
+
+  it.each([false, true])("keeps one-turn side-question restrictions with search=%s", (search) => {
+    const args = executionArgs({
+      executionMode: "side-question",
+      baseArgs: argv(
+        "-p --model chosen-model --fallback-model fallback-a --fallback-model=fallback-b",
+        "--max-turns 9 --max-turns=12 --disallowedTools WebSearch,Bash --allowedTools Read",
+        "--mcp-config unwanted.json --plugin-dir unwanted --append-system-prompt unwanted",
+      ),
+      toolAvailability: { native: search ? ["WebSearch"] : [], openClaw: [] },
+    });
+    const value = (flag: string) =>
+      args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
+    expect(value("--tools")).toBe(search ? "WebSearch" : "");
+    expect(value("--max-turns")).toBe("1");
+    expect(args.filter((arg) => arg === "--max-turns")).toHaveLength(1);
+    expect(args).not.toContain("--max-turns=12");
+    expect(value("--disallowedTools")).toBe("Bash,WebSearch,mcp__*");
+    expect(args).toContain("--strict-mcp-config");
+    expect(args).toContain("--no-session-persistence");
+    expect(args).toContain("--disable-slash-commands");
+    expect(args).toContain("chosen-model");
+    expect(args).not.toContain("unwanted");
+    expect(args).not.toContain("unwanted.json");
+    expect(args.includes("--fallback-model")).toBe(!search);
+    expect(args.includes("--fallback-model=fallback-b")).toBe(!search);
+    expect(value("--allowedTools")).toBe(search ? "WebSearch" : undefined);
   });
 
   it("forces isolated no-tool one-shot args for side-question execution", () => {
@@ -438,6 +496,7 @@ describe("normalizeClaudeBackendConfig", () => {
     expect(prepare(backend, { contextTokenBudget: 100_000 })).toEqual({
       env: {
         CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
+        CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
         CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000",
       },
     });
@@ -473,19 +532,22 @@ describe("normalizeClaudeBackendConfig", () => {
   it("runs native Claude login through the CLI transport without forwarding credentials", () => {
     const prepared = prepare(backend, { executionMode: "agent" });
 
-    expect(prepared).toEqual(expect.objectContaining({ execute: expect.any(Function) }));
+    expect(prepared).toEqual(expect.objectContaining({ executeV2: expect.any(Function) }));
     expect(prepared).not.toHaveProperty("secretInput");
     expect(prepared).not.toHaveProperty("env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR");
     expect(prepared).not.toHaveProperty("env.CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR");
   });
 
-  it("forwards a selected API-key profile through Claude's private descriptor", async () => {
-    const prepared = prepareSecret(
-      { type: "api_key", provider: "claude-cli", key: "selected-api-key" },
-      "claude-cli:api",
-    );
+  it.each([
+    ["selected-api-key", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"],
+    ["sk-ant-oat01-synthetic-subscription-token", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"],
+  ])("forwards api_key profile %s through %s", async (key, envName) => {
+    const prepared = (await prepare(backend, {
+      authCredential: { type: "api_key", provider: "claude-cli", key },
+      authProfileId: "claude-cli:api",
+    })) as ClaudePreparedExecutionWithSecret;
 
-    expectSecret(prepared, "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "selected-api-key");
+    expectSecret(prepared, envName, key);
     expect(prepared.env).not.toHaveProperty("ANTHROPIC_API_KEY");
     await expectSecretDestroyed(prepared);
   });

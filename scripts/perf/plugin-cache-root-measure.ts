@@ -1,19 +1,9 @@
-/**
- * Plugin metadata root allocation/retention, with no filesystem I/O or mock owners.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-cache-root-measure.ts
- *   [--owner .local/plugin-cache-base.ts] [--allocations]
- * Save src/plugins/plugin-cache.ts before editing for --owner; the load hook keeps
- * its original import resolution. Run five AB/BA pairs in each mode, serially.
- * Each side acquires 4,000 roots in ten fresh generations after one warm generation.
- * CPU excludes verification/GC; sampling is a separate diagnostic pass. Retention
- * keeps only the final generation. This does not measure Gateway latency.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { setImmediate } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
 const { values } = parseArgs({
@@ -50,12 +40,7 @@ await collect();
 const heapBefore = process.memoryUsage().heapUsed;
 const inspector = new Session();
 if (values.allocations) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 }
 let cache: ReturnType<typeof acquire> | undefined;
 const hostLoad = loadavg();

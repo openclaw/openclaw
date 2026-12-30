@@ -51,6 +51,9 @@ the matching image-to-video model; omitting it selects the text-to-video
 model. Hailuo 2.3 models always require an image. Seedance uses the same
 model id for both modes.
 
+The table lists examples. OpenClaw passes other Kie model ids through unchanged,
+with a prompt and, in image mode, `image_urls`.
+
 | Family           | Duration (seconds) | Resolution controls                        | Audio toggle |
 | ---------------- | ------------------ | ------------------------------------------ | ------------ |
 | Grok Imagine     | 6–30               | `480P`, `720P`, `1080P`                    | No           |
@@ -65,11 +68,10 @@ Aspect-ratio controls are available for text-only Kling and Grok models,
 and both Seedance modes. Run `video_generate action=list` for the model's
 supported controls. Kling and Seedance default to no generated audio.
 
-Reference images can be remote HTTP(S) URLs or local files. OpenClaw
-uploads local images through Kie's base64 file upload API and passes the
-returned URL to generation. This initial plugin supports one image up to
-10 MB: JPEG or PNG for Kling; JPEG, PNG, or WebP for the other models.
-Video-to-video and audio reference inputs are not supported.
+Reference images can be remote HTTP(S) URLs or local files. OpenClaw uploads
+local images to Kie. Each request accepts one image up to 10 MB: JPEG or PNG for
+Kling; JPEG, PNG, or WebP for the other models. Video and audio reference inputs
+are not supported. Veo is not supported.
 
 Set the default video model:
 
@@ -87,25 +89,19 @@ Set the default video model:
 }
 ```
 
-Kie jobs can take several minutes. OpenClaw polls until completion and
-waits up to ten minutes by default. Override this with
-`agents.defaults.mediaModels.video.timeoutMs` when needed. Provider error
-messages are surfaced even when Kie returns HTTP 200.
+Kie jobs can take several minutes. OpenClaw waits up to ten minutes by default.
+Change this with `agents.defaults.mediaModels.video.timeoutMs`.
 
-Veo is not included yet; its dedicated and market API contracts need to be
-reconciled before support is added.
+## Recovering a finished video
 
-## Live testing
+Errors from the Kie provider’s video download include the completed Kie task ID.
+Use that ID to look up the existing task and download its output instead of starting
+another generation. The failed download does not return a local file. Later downloads
+of a hosted video link are separate and may not include that ID.
 
-The shared video smoke supports Kie. Allow time for the provider queue:
-
-```bash
-OPENCLAW_LIVE_VIDEO_GENERATION_TIMEOUT_MS=600000 \
-  pnpm test:live:media video --video-providers kie
-```
-
-Set `OPENCLAW_LIVE_VIDEO_GENERATION_FULL_MODES=1` to also exercise local
-image upload and image-to-video generation.
+Kie documents `GET /api/v1/jobs/recordInfo?taskId={taskId}` in its
+[Market API quickstart](https://docs.kie.ai/market/quickstart) (checked December 29, 2026).
+Authenticate with the same Kie account used to generate the video.
 
 ## Related
 

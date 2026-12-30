@@ -19,6 +19,11 @@ import {
 } from "@modelcontextprotocol/core";
 import { z } from "zod";
 import {
+  captureMcpRequestTrace,
+  runWithRestoredMcpTrace,
+  withMcpToolResultTrace,
+} from "../infra/diagnostic-trace-propagation.js";
+import {
   captureGuardedFetchRequestAuthority,
   withGuardedFetchRequestAuthority,
 } from "../infra/net/fetch-request-authority.js";
@@ -41,12 +46,12 @@ type View = {
 };
 type ActiveRequest = {
   view: View;
+  restore: <T>(run: () => T) => T;
   signal: AbortSignal;
   assertCurrent: () => void;
   holdForHumanInput: () => () => void;
 };
 
-/** Typed adaptation only. The containing session owns connection, admission and cleanup. */
 export function createNativeMcpClientBridge(params: {
   client: Client;
   transport: Transport;
@@ -63,6 +68,7 @@ export function createNativeMcpClientBridge(params: {
       options: RequestOptions & { signal: AbortSignal },
       holdForHumanInput: () => () => void,
     ) => Promise<T>,
+    method?: "tools/list",
   ) => Promise<T>;
 }) {
   const { client } = params;
@@ -84,7 +90,6 @@ export function createNativeMcpClientBridge(params: {
   };
 
   const callbackOwner = () => {
-    // Legacy callbacks have no portable parent id. Never guess between callers.
     if (active.size !== 1) {
       throw new ProtocolError(
         ProtocolErrorCode.InvalidRequest,
@@ -105,7 +110,7 @@ export function createNativeMcpClientBridge(params: {
     signal.throwIfAborted();
     const release = humanInput ? call.holdForHumanInput() : undefined;
     try {
-      const result = await call.view.restore(run, call.view, signal);
+      const result = await call.restore(() => run(call.view, signal));
       call.assertCurrent();
       signal.throwIfAborted();
       return result;
@@ -116,7 +121,6 @@ export function createNativeMcpClientBridge(params: {
   if (params.context.capabilities.roots) {
     const roots = params.context.roots;
     client.setRequestHandler("roots/list", (_request, extra) => {
-      // Roots belong to this capability context even when no operation is active.
       params.signal.throwIfAborted();
       assertOpen();
       extra.mcpReq.signal.throwIfAborted();
@@ -163,7 +167,6 @@ export function createNativeMcpClientBridge(params: {
     }
     for (const view of targets) {
       try {
-        // Retirement revokes authority first; its terminal fact still reaches borrowers.
         if (event.kind !== "closed") {
           view.assertCurrent();
         }
@@ -184,7 +187,6 @@ export function createNativeMcpClientBridge(params: {
       return;
     }
     if (value.method === "notifications/elicitation/complete") {
-      // URL completion can arrive after the initiating request, or during another view's work.
       const owner = urlElicitations.get(value.params.elicitationId);
       urlElicitations.delete(value.params.elicitationId);
       if (owner) {
@@ -216,14 +218,17 @@ export function createNativeMcpClientBridge(params: {
         assertOpen();
         context.assertCurrent();
       },
-      restore: AsyncLocalStorage.snapshot(),
+      restore: runWithRestoredMcpTrace(undefined, () => AsyncLocalStorage.snapshot()),
       listeners: new Set(),
     };
     views.add(view);
     const run = async <T>(
       options: NativeMcpRequestOptions,
       request: (options: RequestOptions & { signal: AbortSignal }) => Promise<T>,
+      method?: "tools/list",
     ): Promise<T> => {
+      const restoreTrace = captureMcpRequestTrace();
+      const restore = <R>(invoke: () => R) => view.restore(() => restoreTrace(invoke));
       const signal = AbortSignal.any([view.signal, options.signal]);
       const assertCurrent = () => {
         view.assertCurrent();
@@ -245,6 +250,7 @@ export function createNativeMcpClientBridge(params: {
             assertActive();
             const call = {
               view,
+              restore,
               signal: requestOptions.signal,
               assertCurrent: assertActive,
               holdForHumanInput,
@@ -253,21 +259,20 @@ export function createNativeMcpClientBridge(params: {
             let retirement: Promise<void> | undefined;
             const onAbort = () => {
               if (client.getProtocolEra() === "legacy") {
-                // Cancelled legacy work can still emit callbacks with no portable parent id.
                 retirement ??= params.retire();
                 void retirement.catch(() => undefined);
               }
             };
             requestOptions.signal.addEventListener("abort", onAbort, { once: true });
             try {
-              return await view.restore(() =>
+              return await restore(() =>
                 withGuardedFetchRequestAuthority(assertActive, () =>
                   request({
                     ...requestOptions,
                     onprogress: options.onprogress
                       ? (progress) => {
                           assertActive();
-                          view.restore(options.onprogress!, progress);
+                          restore(() => options.onprogress!(progress));
                         }
                       : undefined,
                   }),
@@ -287,6 +292,7 @@ export function createNativeMcpClientBridge(params: {
               }
             }
           },
+          method,
         );
         assertCurrent();
         return result;
@@ -303,16 +309,22 @@ export function createNativeMcpClientBridge(params: {
       options: NativeMcpRequestOptions,
       validateResult?: (result: T) => void,
     ): Promise<NativeMcpResponse<T>> => {
-      const result = await run(options, (requestOptions) =>
-        params.transportType === "stdio"
-          ? client.request({ method, params: input }, withInputRequired(schema), {
-              ...requestOptions,
-              allowInputRequired: true,
-            })
-          : client.request({ method, params: input }, schema, requestOptions),
-      );
+      const result = await withMcpToolResultTrace(async (traceOptions) => {
+        const response = await run(options, (requestOptions) =>
+          params.transportType === "stdio"
+            ? client.request({ method, params: input }, withInputRequired(schema), {
+                ...requestOptions,
+                ...traceOptions,
+                allowInputRequired: true,
+              })
+            : client.request({ method, params: input }, schema, requestOptions),
+        );
+        if (!isInputRequiredResult(response)) {
+          validateResult?.(response);
+        }
+        return response;
+      });
       if (!isInputRequiredResult(result)) {
-        validateResult?.(result);
         return { kind: "complete", result };
       }
       let resumed = false;
@@ -353,7 +365,11 @@ export function createNativeMcpClientBridge(params: {
       getProtocolEra: () => client.getProtocolEra(),
       getProtocolVersion: () => client.getNegotiatedProtocolVersion(),
       listTools: (input, options) =>
-        run(options, (request) => client.request({ method: "tools/list", params: input }, request)),
+        run(
+          options,
+          (request) => client.request({ method: "tools/list", params: input }, request),
+          "tools/list",
+        ),
       listResources: (input, options) =>
         run(options, (request) =>
           client.request({ method: "resources/list", params: input }, request),
@@ -372,14 +388,15 @@ export function createNativeMcpClientBridge(params: {
         ),
       callTool: async (input, options) => {
         if (params.transportType === "stdio") {
-          // Keep dispatch-time catalog validation through every continuation.
           const validateResult = params.validatorForCall(input.name);
           return flow("tools/call", input, CallToolResultSchema, options, validateResult);
         }
-        // The SDK lacks a manual-result callTool overload; HTTP retains its header mirroring.
+        params.validatorForCall(input.name);
         return {
           kind: "complete",
-          result: await run(options, (request) => client.callTool(input, request)),
+          result: await withMcpToolResultTrace((traceOptions) =>
+            run(options, (request) => client.callTool(input, { ...request, ...traceOptions })),
+          ),
         };
       },
       readResource: (input, options) =>
@@ -394,7 +411,6 @@ export function createNativeMcpClientBridge(params: {
     };
     return {
       protocol,
-      // Bind operation callbacks before initialization starts.
       initialize: <T>(runInitialize: () => Promise<T>) =>
         run({ signal: viewSignal, assertCurrent: view.assertCurrent }, runInitialize),
       async detach() {

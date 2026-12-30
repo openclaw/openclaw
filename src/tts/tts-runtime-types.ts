@@ -1,4 +1,47 @@
-/** Buffered speech synthesis result plus file/voice-note compatibility metadata. */
+export type SpeechProviderId = string;
+
+export type SpeechSynthesisTarget = "audio-file" | "voice-note" | "telephony";
+
+export type SpeechProviderConfig = Record<string, unknown>;
+
+export type SpeechProviderOverrides = Record<string, unknown>;
+
+export type TtsDirectiveOverrides = {
+  ttsText?: string;
+  provider?: SpeechProviderId;
+  providerOverrides?: Record<string, SpeechProviderOverrides>;
+};
+
+export type TtsDirectiveParseResult = {
+  cleanedText: string;
+  ttsText?: string;
+  hasDirective: boolean;
+  overrides: TtsDirectiveOverrides;
+  warnings: string[];
+};
+
+export type SpeechProviderPreparedSynthesis = {
+  text?: string;
+  providerConfig?: SpeechProviderConfig;
+  providerOverrides?: SpeechProviderOverrides;
+};
+
+export type SpeechVoiceOption = {
+  id: string;
+  name?: string;
+  category?: string;
+  description?: string;
+  locale?: string;
+  gender?: string;
+  personalities?: string[];
+};
+
+export type SpeechDirectiveTokenParseResult = {
+  handled: boolean;
+  overrides?: SpeechProviderOverrides;
+  warnings?: string[];
+};
+
 export type SpeechSynthesisResult = {
   audioBuffer: Buffer;
   outputFormat: string;
@@ -6,13 +49,11 @@ export type SpeechSynthesisResult = {
   voiceCompatible: boolean;
 };
 
-/** Streaming speech synthesis result; release frees provider transport resources. */
 export type SpeechSynthesisStreamResult = Omit<SpeechSynthesisResult, "audioBuffer"> & {
   audioStream: ReadableStream<Uint8Array>;
   release?: () => Promise<void>;
 };
 
-/** Telephony synthesis result with sample-rate metadata for call transports. */
 export type SpeechTelephonySynthesisResult = {
   audioBuffer: Buffer;
   outputFormat: string;

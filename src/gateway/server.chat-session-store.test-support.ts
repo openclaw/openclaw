@@ -1,9 +1,11 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { waitForSessionTranscriptProjection } from "../config/sessions/session-transcript-reconcile.js";
+import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import {
   releaseSessionTestDirectories,
   removeChatTestDirectory,
@@ -20,6 +22,27 @@ export const writeStoredMainSession = (entry: StoredChatSessionEntry = {}) =>
   });
 
 export const futureFixtureUpdatedAt = (): number => Date.now() + 60_000;
+
+export async function holdSessionMutation(
+  scope: string,
+  release: ReturnType<typeof createDeferred<void>>,
+  options: {
+    kind?: Parameters<typeof runSessionMutation>[0]["kind"];
+    identities: Iterable<string | undefined>;
+  } = { identities: ["sess-main"] },
+) {
+  const started = createDeferred();
+  const mutation = runSessionMutation({
+    scope,
+    ...options,
+    run: async () => {
+      started.resolve();
+      await release.promise;
+    },
+  });
+  await started.promise;
+  return { mutation };
+}
 
 export const writeMainSessionStore = (sessionId = "sess-main") =>
   writeStoredMainSession({ sessionId, updatedAt: futureFixtureUpdatedAt() });
@@ -61,7 +84,6 @@ export function createDirectChatSessionStoreFixture(
     prepare: persistentStore.prepare,
     dispose: persistentStore.dispose,
     open(this: void, options?: ChatSessionDirectoryOptions) {
-      // Filesystem and alternate-owner cases retain their own physical store.
       const sessionDir = options?.fresh
         ? freshDirectories.make("openclaw-gw-")
         : persistentStore.directory();
@@ -104,7 +126,6 @@ export function createMainChatSessionStoreFixture(settleGatewayFixture: () => Pr
         });
         return await run(dir);
       } finally {
-        // Dispatch can outlive its RPC; keep its store selected until retained work settles.
         await settleGatewayFixture();
         if (options?.freshStore) {
           await removeChatTestDirectory(dir);
@@ -135,6 +156,5 @@ export async function writeMainChatSessionTranscript(
     { ...scope, sessionKey: opts?.sessionKey ?? "agent:main:main" },
     transcriptEvents,
   );
-  // Large transcripts rebuild asynchronously; converge before history reads.
   await waitForSessionTranscriptProjection(scope);
 }

@@ -1,5 +1,10 @@
 import { MIMEType } from "node:util";
-import { detectMime, isZipContainerMime, mimeTypeFromFilePath, normalizeMimeType } from "./mime.js";
+import {
+  detectMimeWithSniff,
+  isZipContainerMime,
+  mimeTypeFromFilePath,
+  normalizeMimeType,
+} from "./mime.js";
 
 export type AttachmentClass =
   | "text"
@@ -105,8 +110,6 @@ function isCleanText(buffer: Buffer, charset: AttachmentCharset): boolean {
 
 function sniffTextCharset(buffer: Buffer): "utf-8" | "windows-1252" | undefined {
   const sample = buffer.subarray(0, 4096);
-  // Finish the last sampled UTF-8 sequence without starting a new one outside the window.
-  // Its lead is within the final four bytes; completion needs at most three more.
   const tail = sample.subarray(-4);
   const leadIndex = tail.findLastIndex((byte) => (byte & 0xc0) !== 0x80);
   const lead = tail[leadIndex] ?? 0;
@@ -124,11 +127,10 @@ function sniffTextCharset(buffer: Buffer): "utf-8" | "windows-1252" | undefined 
 export async function classifyAttachmentBytes(params: {
   buffer: Buffer;
   declaredMime?: string | null;
-  /** Ordered fallback hints (e.g. transport Content-Type); bytes arbitrate. */
   additionalMimeHints?: readonly (string | null | undefined)[];
   name?: string | null;
 }): Promise<AttachmentClassification> {
-  const mime = await detectMime({
+  const { mime, sniffed: magicMime } = await detectMimeWithSniff({
     buffer: params.buffer,
     headerMime: params.declaredMime,
     additionalMimeHints: params.additionalMimeHints,
@@ -147,9 +149,7 @@ export async function classifyAttachmentBytes(params: {
         declaredCharset = charset;
         break;
       }
-    } catch {
-      // Invalid metadata still goes through byte classification and MIME allowlists.
-    }
+    } catch {}
   }
   const hasUtf16Bom =
     params.buffer.length >= 2 &&
@@ -169,13 +169,12 @@ export async function classifyAttachmentBytes(params: {
       !mimeHints.some((hint) => /;\s*charset\s*=/i.test(hint ?? "")) &&
       sniffTextCharset(params.buffer) === "windows-1252"
     ) {
-      // A text filename identifies the MIME, not its encoding. Preserve the same
-      // byte-inferred decoder as unnamed text without overriding declared charsets.
       charset = "windows-1252";
     }
-    // Text resolved by extension can still be BOM-less UTF-16; dropping the
-    // detected charset here would decode it downstream as UTF-8 mojibake.
     return charset ? { mime, class: detectedClass, charset } : { mime, class: detectedClass };
+  }
+  if (magicMime && magicMime === mime && attachmentClassFromMime(magicMime) === "binary") {
+    return { mime: magicMime, class: "binary" };
   }
   const signature = params.buffer.length >= 4 ? params.buffer.readUInt32BE(0) : 0;
   if (signature === 0x504b0304 || signature === 0x504b0102 || signature === 0x504b0506) {
@@ -200,7 +199,6 @@ export async function classifyAttachmentBytes(params: {
       : firstLine?.includes("\t")
         ? "text/tab-separated-values"
         : "text/plain");
-  // Carry the decoder that recognized the bytes; default UTF-8 needs no override.
   const textCharset =
     charset === "utf-16le" || charset === "utf-16be" ? charset : (declaredCharset ?? charset);
   return {

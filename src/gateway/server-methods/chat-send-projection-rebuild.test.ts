@@ -46,7 +46,6 @@ async function createRebuildingFixture() {
   const databaseOptions = toDatabaseOptions(resolveSqliteScope(fixture.scope));
   await waitForSessionTranscriptIndexReconcile(databaseOptions);
   const before = loadTranscriptEventsSync(fixture.scope);
-  // Fault injection changes real projection state, not the reader or error classifier.
   const markRebuilding = () =>
     openOpenClawAgentDatabase(databaseOptions)
       .db.prepare(
@@ -89,7 +88,7 @@ async function createRebuildingFixture() {
 function expectRebuildingResponse(respond: ReturnType<typeof vi.fn<RespondFn>>) {
   expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, {
     code: "UNAVAILABLE",
-    message: "session transcript is rebuilding; retry shortly",
+    message: "Chat history is rebuilding. Try again shortly.",
     details: { method: "chat.send" },
     retryable: true,
     retryAfterMs: 250,

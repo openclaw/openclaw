@@ -1,3 +1,4 @@
+import { isNativeAppUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   validateSessionsProviderReviewContinueParams,
@@ -28,7 +29,8 @@ export const sessionProviderReviewHandlers: GatewayRequestHandlers = {
       const { params, client, context, respond } = options;
       if (
         !client ||
-        !isOperatorUiClient(client.connect.client) ||
+        (!isOperatorUiClient(client.connect.client) &&
+          !isNativeAppUiClient(client.connect.client)) ||
         client.internal?.syntheticClient ||
         client.internal?.senderAttribution
       ) {
@@ -80,12 +82,8 @@ export const sessionProviderReviewHandlers: GatewayRequestHandlers = {
           );
           return;
         }
-        // Accepted input retains its original operator authority independently of UI selection.
         const assertCurrent = () => {
           options.signal?.throwIfAborted();
-          if (options.hasCurrentClientAuthority?.() === false) {
-            throw new Error("Provider review caller authority is no longer current");
-          }
           const assertAuthority =
             authorization.authorization?.assertAdmittedInputCurrent ??
             authorization.authorization?.assertCurrent;
@@ -130,7 +128,6 @@ export const sessionProviderReviewHandlers: GatewayRequestHandlers = {
         if (error instanceof SessionMutationAuthorizationChangedError) {
           respond(false, undefined, error.error);
         } else {
-          // Provider findings and continuation text must not become request diagnostics.
           respondError(
             respond,
             ErrorCodes.INVALID_REQUEST,

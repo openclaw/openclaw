@@ -17,7 +17,6 @@ import {
 } from "./session-native-binding.test-support.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 
-// Load the plugin graph during collection; each fixture still owns its storage and runtime.
 const { attachNativeBindingDeletionClient: attachClient } =
   await loadBundledPluginFacade<NativeBindingClientTestApi>({
     pluginId: "codex",
@@ -50,7 +49,6 @@ function createCutFixture(fixture: Fixture) {
   probe.admission(admission, (request, grant, admit) => {
     const facts = native.publication(request);
     if (facts?.kind === "native-binding-ready") {
-      // Ready-grant hooks run after renewal has quiesced, not at admission.
       admit(request, () => {
         observe(request, facts);
         const granted = grant();
@@ -160,6 +158,7 @@ it.each([
   ({ mode, entryId, leafId, loseReply }) =>
     withCutFixture(async (fixture) => {
       const client = await fixture.attachClient();
+      const before = fixture.readEntry();
       const arrived = createDeferred();
       const release = createDeferred();
       const published = vi.fn();
@@ -184,7 +183,9 @@ it.each([
       const cut = fixture.cut(mode, entryId);
       try {
         await awaitGateBeforeSettlement(arrived.promise, cut, "C3 did not reach receipt delivery");
-        expect(fixture.readEntry()?.sessionId).not.toBe(fixture.scope.sessionId);
+        const cutEntry = fixture.readEntry();
+        expect(cutEntry?.sessionId).toBe(fixture.scope.sessionId);
+        expect(cutEntry?.lifecycleRevision).not.toBe(before?.lifecycleRevision);
         expect(fixture.readBinding()).toBeUndefined();
         expect(published).not.toHaveBeenCalled();
         expect(client.release).not.toHaveBeenCalled();
@@ -193,7 +194,8 @@ it.each([
         release.resolve();
         const result = await cut;
         assert(result.status === "created");
-        expect(result.entry.previousSessionId).toBe(fixture.scope.sessionId);
+        expect(result.entry.sessionId).toBe(fixture.scope.sessionId);
+        expect(result.entry.previousSessionId).toBeUndefined();
         expect(
           loadTranscriptEventsSync({ ...fixture.scope, sessionId: result.entry.sessionId }).at(-1),
         ).toMatchObject({ type: "leaf", targetId: leafId });

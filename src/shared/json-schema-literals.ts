@@ -13,7 +13,6 @@ const SCHEMA_ANNOTATION_KEYS = new Set([
   "writeOnly",
 ]);
 
-/** Keeps only the keys that document a property, dropping every constraint. */
 export function schemaAnnotationsOnly(schema: unknown): Record<string, unknown> {
   if (!isRecord(schema)) {
     return {};
@@ -23,7 +22,6 @@ export function schemaAnnotationsOnly(schema: unknown): Record<string, unknown> 
   );
 }
 
-/** Const and enum constrain the same value, so retain their intersection. */
 export function readLiteralSchemaValues(schema: Record<string, unknown>): unknown[] | undefined {
   const enumValues = Array.isArray(schema.enum) ? schema.enum : undefined;
   if (Object.hasOwn(schema, "const")) {
@@ -45,11 +43,39 @@ function readLiteralValidationConstraints(
   );
 }
 
-/** Pools property literals only when every non-annotation constraint agrees. */
+function collapseLiteralUnion(schema: Record<string, unknown>): Record<string, unknown> {
+  const { anyOf, ...annotations } = schema;
+  if (
+    !Array.isArray(anyOf) ||
+    anyOf.length === 0 ||
+    Object.keys(annotations).some((key) => !SCHEMA_ANNOTATION_KEYS.has(key))
+  ) {
+    return schema;
+  }
+  let pooled: Record<string, unknown> | undefined;
+  for (const variant of anyOf) {
+    if (
+      !isRecord(variant) ||
+      readLiteralSchemaValues(variant) === undefined ||
+      Object.hasOwn(variant, "anyOf") ||
+      Object.hasOwn(variant, "oneOf")
+    ) {
+      return schema;
+    }
+    pooled = pooled ? mergeLiteralSchemas(pooled, variant) : variant;
+    if (!pooled) {
+      return schema;
+    }
+  }
+  return pooled ? { ...pooled, ...annotations } : schema;
+}
+
 export function mergeLiteralSchemas(
-  existing: Record<string, unknown>,
-  incoming: Record<string, unknown>,
+  existingSchema: Record<string, unknown>,
+  incomingSchema: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
+  const existing = collapseLiteralUnion(existingSchema);
+  const incoming = collapseLiteralUnion(incomingSchema);
   const existingValues = readLiteralSchemaValues(existing);
   const incomingValues = readLiteralSchemaValues(incoming);
   if (existingValues === undefined || incomingValues === undefined) {

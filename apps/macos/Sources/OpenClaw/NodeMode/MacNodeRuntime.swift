@@ -14,6 +14,7 @@ actor MacNodeRuntime {
     private let nodeHostWorker: (any MacNodeHostWorking)?
     private let makeMainActorServices: @Sendable () async -> any MacNodeRuntimeMainActorServices
     private let desktopAvailability: MacDesktopAvailabilityCoordinator?
+    private let windowObservationDirectory: URL?
     // Injectable so tests pin the gate instead of racing on process-global UserDefaults.
     private let computerControlEnabled: @Sendable () -> Bool
     private let computerControlProvider: @Sendable () -> ComputerControlProvider
@@ -36,6 +37,7 @@ actor MacNodeRuntime {
         nodeHostWorker: (any MacNodeHostWorking)? = nil,
         cameraPTZ: any CameraPTZServicing = CameraPTZService(),
         desktopAvailability: MacDesktopAvailabilityCoordinator? = nil,
+        windowObservationDirectory: URL? = nil,
         makeMainActorServices: @escaping @Sendable () async -> any MacNodeRuntimeMainActorServices = {
             await MainActor.run { LiveMacNodeRuntimeMainActorServices() }
         },
@@ -60,6 +62,7 @@ actor MacNodeRuntime {
         self.cameraPTZ = cameraPTZ
         self.makeMainActorServices = makeMainActorServices
         self.desktopAvailability = desktopAvailability
+        self.windowObservationDirectory = windowObservationDirectory
         self.computerControlEnabled = computerControlEnabled
         self.computerControlProvider = computerControlProvider
         self.canvasHostedSurfaceResolver = MacNodeCanvasHostedSurfaceResolver(
@@ -147,6 +150,26 @@ actor MacNodeRuntime {
         var action: String?
     }
 
+    private static func desktopCapabilities(
+        provider: ComputerControlProvider,
+        action: OpenClawComputerActParams?) -> [Capability]
+    {
+        if provider == .peekaboo, action == nil { return [.screenRecording] }
+        if let action, provider.supportsPerAppControl {
+            let scoped = switch action.action {
+            case .listWindows: true
+            case .getWindowState: action.windowRef != nil
+            case .leftClick, .rightClick:
+                action.deliveryMode != .foreground && action.windowRef != nil &&
+                    action.observationId != nil && (action.elementRef != nil ||
+                        (action.action == .leftClick && action.x != nil && action.y != nil))
+            default: false
+            }
+            if scoped { return [.accessibility, .screenRecording, .computerControl] }
+        }
+        return [.accessibility, .eventPosting, .screenRecording, .computerControl]
+    }
+
     private func handleDesktopInvoke(_ req: BridgeInvokeRequest) async -> BridgeInvokeResponse {
         let envelope: DesktopExecutionEnvelope
         do {
@@ -184,14 +207,20 @@ actor MacNodeRuntime {
                 await desktop.finishClose(permit, succeeded: response.ok)
                 return response
             }
+            let provider = self.computerControlProvider()
+            let action: OpenClawComputerActParams?
+            do {
+                action = provider == .peekaboo && req.command == OpenClawComputerCommand.act.rawValue
+                    ? try Self.decodeParams(OpenClawComputerActParams.self, from: req.paramsJSON) : nil
+            } catch {
+                return Self.invalidDesktopParamsResponse(req)
+            }
             let permit = try await desktop.admit(executionId: envelope.executionId)
             self.activeDesktopInvokes[req.id] = permit
             defer { self.activeDesktopInvokes.removeValue(forKey: req.id) }
             let services = await self.mainActorServices()
-            let controlsComputer = req.command == OpenClawComputerCommand.act.rawValue ||
-                self.computerControlProvider() == .cua
-            let capabilities: [Capability] = controlsComputer
-                ? [.accessibility, .eventPosting, .screenRecording, .computerControl] : [.screenRecording]
+            let capabilities = Self.desktopCapabilities(provider: provider, action: action)
+            let controlsComputer = capabilities.contains(.computerControl)
             if let error = await services.missingPermissions(
                 capabilities,
                 disabled: controlsComputer && !self.computerControlEnabled() ? [.computerControl] : [])
@@ -199,15 +228,13 @@ actor MacNodeRuntime {
                 await desktop.finishInvocation(permit)
                 throw error
             }
-            guard generation == self.computerInputReleaseGeneration else {
+            guard generation == self.computerInputReleaseGeneration, provider == self.computerControlProvider() else {
                 await desktop.invalidate(permit, reason: "admission-retired")
                 await desktop.finishInvocation(permit)
                 return Self.errorResponse(
                     req, code: .unavailable, message: "UNAVAILABLE: computer control lifecycle changed")
             }
-            if req.command == OpenClawComputerCommand.act.rawValue || self.computerControlProvider() == .cua,
-               !self.computerControlEnabled()
-            {
+            if controlsComputer, !self.computerControlEnabled() {
                 await desktop.invalidate(permit, reason: "computer-disabled")
                 await desktop.finishInvocation(permit)
                 return BridgeInvokeResponse(
@@ -223,7 +250,7 @@ actor MacNodeRuntime {
                     throw MacDesktopAvailabilityCoordinator.AvailabilityError.executionClosed
                 }
                 try Task.checkCancellation()
-                if self.computerControlProvider() == .cua {
+                if provider == .cua {
                     guard let nodeHostWorker, await nodeHostWorker.supports(req.command) else {
                         await desktop.finishInvocation(permit)
                         return Self.errorResponse(
@@ -243,9 +270,11 @@ actor MacNodeRuntime {
                         throw MacDesktopAvailabilityCoordinator.AvailabilityError.executionClosed
                     }
                     try Task.checkCancellation()
-                    response = req.command == OpenClawScreenCommand.snapshot.rawValue
-                        ? try await self.handleScreenSnapshotInvoke(req, desktopPermit: permit)
-                        : try await self.handleComputerActInvoke(req, desktopPermit: permit)
+                    if let action {
+                        response = try await self.handleComputerActInvoke(req, params: action, desktopPermit: permit)
+                    } else {
+                        response = try await self.handleScreenSnapshotInvoke(req, desktopPermit: permit)
+                    }
                 }
                 try await desktop.validate(permit)
             } catch {
@@ -371,7 +400,7 @@ actor MacNodeRuntime {
             [
                 "threadId is invalid",
                 "catalog cursor is invalid",
-                "transcript cursor is invalid",
+                "chat history cursor is invalid",
                 "Claude session is unavailable",
             ].contains(message)
         {
@@ -382,7 +411,7 @@ actor MacNodeRuntime {
         if let parameterError {
             return Self.errorResponse(req, code: .invalidRequest, message: "INVALID_REQUEST: \(parameterError)")
         }
-        if message == "Claude transcript page exceeded the safe scan limit" {
+        if message == "Claude chat history page exceeded the safe scan limit" {
             return Self.errorResponse(
                 req, code: .unavailable, message: "UNAVAILABLE: Claude session item exceeded the size limit")
         }
@@ -400,8 +429,7 @@ extension MacNodeRuntime {
             let target: String?
             let placement: CanvasPlacement?
             if req.command == OpenClawCanvasCommand.present.rawValue {
-                let params = (try? Self.decodeParams(OpenClawCanvasPresentParams.self, from: req.paramsJSON)) ??
-                    OpenClawCanvasPresentParams()
+                let params = try Self.decodeOptionalParams(OpenClawCanvasPresentParams.self, from: req)
                 target = params.url
                 placement = params.placement.map {
                     CanvasPlacement(x: $0.x, y: $0.y, width: $0.width, height: $0.height)
@@ -455,23 +483,21 @@ private enum MacNodeCanvasTargetError: LocalizedError {
 // MARK: - Device command handling
 
 extension MacNodeRuntime {
-    private func handleCameraInvoke(_ req: BridgeInvokeRequest) async throws -> BridgeInvokeResponse {
+    /// Enumeration needs only OpenClaw consent; other camera commands also need OS authorization.
+    private func requireCameraAccess(_ osCapabilities: [Capability]) async throws {
         let services = await self.mainActorServices()
-        let includeAudio = req.command == OpenClawCameraCommand.clip.rawValue &&
-            ((try? Self.decodeParams(OpenClawCameraClipParams.self, from: req.paramsJSON).includeAudio) ?? true)
-        let cameraEnabled = Self.cameraEnabled()
-        // Enumeration needs only OpenClaw consent; other camera commands also need OS authorization.
-        let capabilities: [Capability] = req.command == OpenClawCameraCommand.list.rawValue
-            ? [.cameraEnabled] : includeAudio ? [.cameraEnabled, .camera, .microphone] : [.cameraEnabled, .camera]
         if let error = await services.missingPermissions(
-            capabilities, disabled: cameraEnabled ? [] : [.cameraEnabled])
+            [.cameraEnabled] + osCapabilities, disabled: Self.cameraEnabled() ? [] : [.cameraEnabled])
         {
             throw error
         }
+    }
+
+    private func handleCameraInvoke(_ req: BridgeInvokeRequest) async throws -> BridgeInvokeResponse {
         switch req.command {
         case OpenClawCameraCommand.snap.rawValue:
-            let params = (try? Self.decodeParams(OpenClawCameraSnapParams.self, from: req.paramsJSON)) ??
-                OpenClawCameraSnapParams()
+            let params = try Self.decodeOptionalParams(OpenClawCameraSnapParams.self, from: req)
+            try await self.requireCameraAccess([.camera])
             let delayMs = min(10000, max(0, params.delayMs ?? 2000))
             let res = try await cameraCapture.snap(
                 facing: params.facing ?? .front,
@@ -492,12 +518,13 @@ extension MacNodeRuntime {
                 height: Int(res.size.height)))
             return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: payload)
         case OpenClawCameraCommand.clip.rawValue:
-            let params = (try? Self.decodeParams(OpenClawCameraClipParams.self, from: req.paramsJSON)) ??
-                OpenClawCameraClipParams()
+            let params = try Self.decodeOptionalParams(OpenClawCameraClipParams.self, from: req)
+            let includeAudio = params.includeAudio ?? true
+            try await self.requireCameraAccess(includeAudio ? [.camera, .microphone] : [.camera])
             let res = try await cameraCapture.clip(
                 facing: params.facing ?? .front,
                 durationMs: params.durationMs,
-                includeAudio: params.includeAudio ?? true,
+                includeAudio: includeAudio,
                 deviceId: params.deviceId)
             defer { try? FileManager().removeItem(atPath: res.path) }
             guard let data = try Self.readInlineMedia(atPath: res.path) else {
@@ -519,10 +546,12 @@ extension MacNodeRuntime {
             }
             return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: payload)
         case OpenClawCameraCommand.list.rawValue:
+            try await self.requireCameraAccess([])
             let devices = await cameraCapture.listDevices()
             let payload = try Self.encodePayload(["devices": devices])
             return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: payload)
         case OpenClawCameraCommand.ptzStatus.rawValue:
+            try await self.requireCameraAccess([.camera])
             let params: OpenClawCameraPTZStatusParams
             do {
                 params = try Self.decodeParams(OpenClawCameraPTZStatusParams.self, from: req.paramsJSON)
@@ -532,6 +561,7 @@ extension MacNodeRuntime {
             let payload = try await Self.encodePayload(self.cameraPTZ.status(deviceId: params.deviceId))
             return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: payload)
         case OpenClawCameraCommand.ptzControl.rawValue:
+            try await self.requireCameraAccess([.camera])
             let params: OpenClawCameraPTZControlParams
             do {
                 params = try Self.decodeParams(OpenClawCameraPTZControlParams.self, from: req.paramsJSON)
@@ -547,8 +577,7 @@ extension MacNodeRuntime {
 
     private func handleLocationInvoke(_ req: BridgeInvokeRequest) async throws -> BridgeInvokeResponse {
         let mode = Self.locationMode()
-        let params = (try? Self.decodeParams(OpenClawLocationGetParams.self, from: req.paramsJSON)) ??
-            OpenClawLocationGetParams()
+        let params = try Self.decodeOptionalParams(OpenClawLocationGetParams.self, from: req)
         let desired = params.desiredAccuracy ??
             (Self.locationPreciseEnabled() ? .precise : .balanced)
         let services = await mainActorServices()
@@ -597,16 +626,11 @@ extension MacNodeRuntime {
 
     private func handleComputerActInvoke(
         _ req: BridgeInvokeRequest,
+        params: OpenClawComputerActParams,
         desktopPermit: MacDesktopAvailabilityCoordinator.Permit) async throws -> BridgeInvokeResponse
     {
         guard self.computerControlEnabled() else {
             throw PermissionManager.missingPermission([(.computerControl, .disabledInOpenClaw)])!
-        }
-        let params: OpenClawComputerActParams
-        do {
-            params = try Self.decodeParams(OpenClawComputerActParams.self, from: req.paramsJSON)
-        } catch {
-            return Self.invalidDesktopParamsResponse(req)
         }
         let releaseGenerationAtStart = self.computerInputReleaseGeneration
         let services = await mainActorServices()
@@ -653,8 +677,7 @@ extension MacNodeRuntime {
     }
 
     private func handleScreenRecordInvoke(_ req: BridgeInvokeRequest) async throws -> BridgeInvokeResponse {
-        let params = (try? Self.decodeParams(OpenClawScreenRecordParams.self, from: req.paramsJSON)) ??
-            OpenClawScreenRecordParams()
+        let params = try Self.decodeOptionalParams(OpenClawScreenRecordParams.self, from: req)
         if let format = params.format?.lowercased(), !format.isEmpty, format != "mp4" {
             return Self.errorResponse(
                 req,
@@ -795,9 +818,9 @@ extension MacNodeRuntime {
 
     func shutdown() async {
         await self.codexThreadCatalogClient.shutdown()
-        // Terminal stop settles computer actions through releaseHeldComputerInput
-        // first, so no window observation can still write a capture.
-        WindowObservationArtifacts.removeAll(in: WindowObservationArtifacts.processDirectory)
+        if let windowObservationDirectory {
+            WindowObservationArtifacts.removeAll(in: windowObservationDirectory)
+        }
     }
 }
 
@@ -813,18 +836,17 @@ extension MacNodeRuntime {
         }
 
         let delivery = params.delivery ?? .system
-        let manager = NotificationManager()
 
         if delivery != .overlay {
             let services = await self.mainActorServices()
             let missing = await services.missingPermissions([.notifications], disabled: [])
             if let missing, delivery == .system { throw missing }
-            if missing == nil, await manager.send(
+            if missing == nil, await NotificationManager().send(
                 title: title,
                 body: body,
                 sound: params.sound,
                 priority: params.priority,
-                requestPermission: false)
+                requestPermission: false) == .sent
             {
                 return BridgeInvokeResponse(id: req.id, ok: true)
             }
@@ -859,6 +881,15 @@ extension MacNodeRuntime {
             ])
         }
         return try JSONDecoder().decode(type, from: Data(json.utf8))
+    }
+
+    /// Omitted params select command defaults; supplied params that fail to decode never fall back to them.
+    private static func decodeOptionalParams<T: Decodable>(_ type: T.Type, from req: BridgeInvokeRequest) throws -> T {
+        do {
+            return try self.decodeParams(type, from: req.paramsJSON ?? "{}")
+        } catch {
+            throw OpenClawNodeError(code: .invalidRequest, message: "INVALID_REQUEST: invalid \(req.command) params")
+        }
     }
 
     private static func encodePayload(_ obj: some Encodable) throws -> String {

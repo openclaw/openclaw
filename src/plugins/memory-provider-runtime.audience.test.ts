@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
 import { assertMemoryAudienceCurrent, delegateMemoryAudience } from "./memory-audience.js";
+import type { MemoryProviderHandle } from "./memory-provider-runtime-types.js";
 import {
   AUDIENCE_CHILD_KEY,
   AUDIENCE_ROOT_KEY,
@@ -9,11 +10,7 @@ import {
   withChildAudience,
   withNativeMemoryProvider,
 } from "./memory-provider-runtime.audience.test-support.js";
-import type {
-  MemoryAudience,
-  MemoryCallerContext,
-  MemoryProviderHandle,
-} from "./memory-provider-types.js";
+import type { MemoryAudience, MemoryCallerContext } from "./memory-provider-types.js";
 import { getActiveMemoryProviderCore } from "./memory-runtime.js";
 
 const providerOptions = (audience: MemoryAudience) => ({
@@ -22,7 +19,6 @@ const providerOptions = (audience: MemoryAudience) => ({
   context: childMemoryContext(audience),
 });
 
-// Check live authority after async work, immediately before reading.
 function partitionedProvider(
   context: MemoryCallerContext,
   reads: boolean[],
@@ -113,7 +109,6 @@ it("binds delegated child incarnations to committed session rows", () =>
       expect(() => assertMemoryAudienceCurrent(delegated.audience)).toThrow("no longer current");
       assertMemoryAudienceCurrent(audience);
 
-      // Detached grants bind absence; claiming that key revokes the grant.
       write(detachedKey, { sessionId: "claimed", updatedAt: 1 });
       expect(() => assertMemoryAudienceCurrent(detached.audience)).toThrow("no longer current");
     } finally {

@@ -19,7 +19,7 @@ scenario:
     - The Control UI transcript shows both transport-side prompts and both final answers.
   docsRefs:
     - docs/concepts/qa-e2e-automation.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-lab/src/suite-runtime-flow.ts
     - extensions/qa-lab/src/suite.ts

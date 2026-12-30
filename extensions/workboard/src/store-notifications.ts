@@ -109,8 +109,6 @@ export class WorkboardNotificationStore extends WorkboardWorkflowStore {
         if (subscription?.eventKinds?.length && !subscription.eventKinds.includes(event.kind)) {
           continue;
         }
-        // Cursor advancement must use the same mixed-sequence ordering as
-        // event delivery or valid same-millisecond notifications disappear.
         if (
           subscription?.lastEventAt !== undefined &&
           compareNotifications(event, {

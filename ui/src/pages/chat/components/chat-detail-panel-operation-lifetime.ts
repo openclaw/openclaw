@@ -62,7 +62,6 @@ export const detailPanelOperationLifetime = {
   },
 };
 
-/** Present admitted work without retaining a replaced panel's transition. */
 export function createDetailOperationPresentation() {
   const [pending, setPending] = createOptimistic(false);
   let lifetime = Promise.withResolvers<void>();

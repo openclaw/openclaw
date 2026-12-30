@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createSnapshot } from "../../config/mutate.test-support.js";
+import {
+  describeSystemAgentPersistentOperation,
+  redactSensitiveCommandText,
+} from "../../system-agent/operations.js";
 import { hashSystemAgentOperation } from "../../system-agent/operator-approval.js";
 import { withSystemAgentOverviewSources } from "../../system-agent/overview.test-support.js";
 import {
@@ -65,15 +69,56 @@ const proposalTransition = (args: Record<string, unknown>, resultText: string) =
   resolveSystemAgentProposalTransition({ args, resultText });
 
 describe("openclaw tool", () => {
+  it.each(["template_review", "template_install"])(
+    "keeps %s registry-only when the Gateway supports local import",
+    async (action) => {
+      for (const source of [
+        { kind: "local", path: "/tmp/project" },
+        { kind: "upload", archiveBase64: "YQ==" },
+      ]) {
+        await expect(
+          makeTool({ operatorApprovalOnly: true }).execute("local", {
+            action,
+            source,
+            agentId: "research",
+            planIntegrity: "exact-plan",
+          }),
+        ).rejects.toThrow();
+      }
+      expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["template_review", "template_install"])(
+    "mirrors %s through native MCP without transferring host authority",
+    async (action) => {
+      const args = {
+        action,
+        source: { packageName: "@fixture/research", version: "1.0.0" },
+        ...(action === "template_install"
+          ? { agentId: "research", planIntegrity: "exact-plan" }
+          : {}),
+      };
+      const resultText = toolText(
+        await makeTool({ operatorApprovalOnly: true }).execute("native", args),
+      );
+      expect(directiveTransition(args, resultText)).toEqual({
+        kind: "template-operation",
+        operation: {
+          kind: action === "template_review" ? "template-review" : "template-install",
+          source: args.source,
+          ...(action === "template_install"
+            ? { agentId: "research", planIntegrity: "exact-plan" }
+            : {}),
+        },
+      });
+      expect(proposalTransition(args, resultText)).toBeNull();
+      expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
+    },
+  );
+
   it("stays directly callable instead of entering tool catalogs", () => {
     const tool = createSystemAgentTool({ surface: "cli" });
     expect(tool.catalogMode).toBe("direct-only");
-    expect(tool.description).toContain("Direct chat: exact user approval, then approved=true.");
-    expect(tool.description).toContain("host applies session permission policy");
-    expect(tool.description).toMatch(/Gateway-bound.*live runtime application/);
-    expect(tool.description).toMatch(/without.*runtime callback.*restartRequired/);
-    expect(tool.description).toContain("observed browser activation");
-    expect(tool.description).not.toContain("Backend activation requires Gateway restart");
   });
 
   it("runs read actions immediately", async () => {
@@ -93,14 +138,12 @@ describe("openclaw tool", () => {
       expect.objectContaining({ approved: false }),
     );
 
-    // `health` is discoverable in the schema and advertised as a free read.
     const actionEnum = (
       tool.parameters as {
         properties: { action: { enum: string[] } };
       }
     ).properties.action.enum;
     expect(actionEnum).toContain("health");
-    expect(tool.description).toMatch(/Read now:.*health/);
   });
 
   it("routes action:overview through the canonical overview executor", async () => {
@@ -153,6 +196,79 @@ describe("openclaw tool", () => {
     expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
   });
 
+  it("stages a complete existing provider reference without copying the credential", async () => {
+    const { proposalRef, call, tool } = gatewayFixture({ operatorApprovalOnly: true });
+    expect(tool.description).toContain("for provider setup, only the returned path");
+    const ref = { source: "exec", provider: "vault", id: "providers/example/api-key" };
+    const path = "models.providers.example.apiKey";
+    const args = { action: "config_set_ref", path, ref };
+    const text = await call(args);
+    expect(text).toContain("needs-approval");
+    expect(text).not.toContain(ref.id);
+    expect(proposalRef.operation).toEqual({ kind: "config-set-ref", path, ...ref });
+    expect(proposalTransition(args, text)).toEqual({
+      operation: proposalRef.operation,
+      proposal: proposalRef.current,
+    });
+    expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "See --ref-id NAME in the docs",
+    "See --ref-id NAME",
+    "--provider-name=demo",
+    "--dry-run",
+    "release candidate --dry-run",
+    "release candidate --expect-current-json null",
+    "release candidate --ref-source env --ref-id SAVED_KEY",
+  ])("keeps literal option text in a structured config value: %s", async (value) => {
+    const { proposalRef, call } = gatewayFixture();
+    const path = "env.vars.LABEL";
+    const args = { action: "config_set", path, value };
+    const text = await call(args);
+    expect(text).toContain("needs-approval");
+    expect(text).not.toContain(value);
+    expect(proposalRef.operation).toEqual({ kind: "config-set", path, value });
+    expect(proposalTransition(args, text)).toEqual({
+      operation: proposalRef.operation,
+      proposal: proposalRef.current,
+    });
+    expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["--batch-json", "[]"],
+    ["models.providers.fireworks.apiKey", "--ref-source env --ref-id SAVED_KEY"],
+    ["models.providers.fireworks.apiKey", "--dry-run --ref-source env --ref-id SAVED_KEY"],
+    ["models.providers.fireworks.apiKey", "--expect-current-json=null --ref-source store"],
+    ["gateway.auth.token", "--ref-source env --ref-id SAVED_KEY"],
+    ["secrets.providers.local", "--provider-source store"],
+    ["gateway.port", "19001 --dry-run"],
+    ['gateway["port"]', "19001 --dry-run"],
+    ["gateway.port --dry-run", "19001"],
+    ["gateway.port", "19001 --expect-current-json null"],
+    ["gateway.port", "19001 --ref-source env --ref-id SAVED_KEY"],
+  ])("rejects CLI flags before proposing a config change for %s", async (path, value) => {
+    const { call, proposalRef } = gatewayFixture();
+    await expect(call({ action: "config_set", path, value })).rejects.toThrow(
+      "one config change at a time",
+    );
+    expect(proposalRef.operation).toBeUndefined();
+  });
+
+  it("rejects a preview switch in the path before proposing a saved key", async () => {
+    const { call, proposalRef } = gatewayFixture();
+    await expect(
+      call({
+        action: "config_set_ref",
+        path: "models.providers.fireworks.apiKey --dry-run",
+        ref: { source: "store", provider: "default", id: "SAVED_KEY" },
+      }),
+    ).rejects.toThrow("one config change at a time");
+    expect(proposalRef.operation).toBeUndefined();
+    expect(proposalRef.current).toBeUndefined();
+  });
+
   it("proposes storing a key the user gave in chat without repeating it", async () => {
     const { proposalRef, tool } = gatewayFixture();
     const secret = " sk-owner-pasted-9d2e4b7c\n";
@@ -173,19 +289,47 @@ describe("openclaw tool", () => {
     expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
   });
 
-  it("rejects mixed credential sources before staging", async () => {
+  it("tells the model the host description of the operation it staged", async () => {
+    const { proposalRef, call } = gatewayFixture();
+    const text = await call({ action: "setup", workspace: "/tmp/release-notes" });
+    expect(proposalRef.operation).toEqual({ kind: "setup", workspace: "/tmp/release-notes" });
+    expect(text).toContain(
+      describeSystemAgentPersistentOperation({ kind: "setup", workspace: "/tmp/release-notes" }),
+    );
+  });
+
+  it.each([
+    { secret: "fixture-mixed-source-secret", envVar: "EXISTING_API_KEY" },
+    {
+      secret: "fixture-mixed-source-secret",
+      ref: { source: "exec", provider: "vault", id: "value" },
+    },
+    { envVar: "EXISTING_API_KEY", ref: { source: "file", provider: "mounted", id: "value" } },
+    {},
+  ])("requires exactly one credential source before staging %#", async (source) => {
     const { proposalRef, tool } = gatewayFixture();
     await expect(
       tool.execute("mixed-source", {
         action: "config_set_ref",
         path: "models.providers.openai.apiKey",
-        secret: "fixture-mixed-source-secret",
-        envVar: "EXISTING_API_KEY",
+        ...source,
         approved: true,
       }),
-    ).rejects.toThrow("either secret or envVar, not both");
+    ).rejects.toThrow("requires exactly one of ref, envVar or secret");
     expect(proposalRef).toEqual({});
     expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { ref: { source: "exec", provider: "vault", id: "invalid/../id" } },
+    { ref: { source: "store", provider: "default", id: "not a name" } },
+    { envVar: "not a name" },
+  ])("rejects invalid reference identifiers before staging %#", async (source) => {
+    const { call, proposalRef } = gatewayFixture();
+    await expect(
+      call({ action: "config_set_ref", path: "models.providers.fireworks.apiKey", ...source }),
+    ).rejects.toThrow("config_set_ref needs a valid");
+    expect(proposalRef).toEqual({});
   });
 
   it("createSystemAgentTool.execute does not stage a config proposal when cancelled", async () => {
@@ -199,19 +343,35 @@ describe("openclaw tool", () => {
     expect(proposalRef).toEqual({});
   });
 
-  it("rejects arbitrary plugin installs before creating an approval proposal", async () => {
-    const proposalRef: { current?: string } = {};
-    const tool = createSystemAgentTool({ surface: "cli", proposalRef });
-
-    await expect(
-      tool.execute("plugin-install", {
+  it.each(["npm:@example/plugin", "git:github.com/example/plugin@main"])(
+    "proposes source review in chat before installing %s",
+    async (spec) => {
+      const { proposalRef, tool } = gatewayFixture();
+      const result = await tool.execute("plugin-install", {
         action: "plugin_install",
-        spec: "npm:@example/plugin",
+        spec,
         approved: true,
-      }),
-    ).rejects.toThrow(/trusted shell/);
-    expect(proposalRef.current).toBeUndefined();
-    expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
+      });
+      expect(toolText(result)).toContain("outside ClawHub review");
+      expect(toolText(result)).not.toContain("trusted shell");
+      expect(proposalRef.operation).toEqual({ kind: "plugin-install", spec });
+      expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("redacts authenticated Git sources in proposals and command history without changing approval identity", async () => {
+    const spec =
+      "git:https://x-access-token:SYNTHETIC_CREDENTIAL@github.com/example/plugin.git@main";
+    const { proposalRef, tool } = gatewayFixture();
+    const result = toolText(
+      await tool.execute("credentialed-source", { action: "plugin_install", spec }),
+    );
+    const history = redactSensitiveCommandText(`plugin install ${spec}`);
+    for (const display of [result, history]) {
+      expect(display).not.toContain("SYNTHETIC_CREDENTIAL");
+      expect(display).toContain("github.com/example/plugin.git@main");
+    }
+    expect(proposalRef.operation).toEqual({ kind: "plugin-install", spec });
   });
 
   it("finishes the exact artifact review before proposing and hands approved bytes to the host", async () => {
@@ -287,32 +447,77 @@ describe("openclaw tool", () => {
     expect(proposalRef.current).toBeUndefined();
   });
 
-  it("keeps the first staged config_set proposal instead of overwriting it with a second", async () => {
-    const { proposalRef, call } = gatewayFixture();
-    const first = await call({
-      action: "config_set",
-      path: "tts.providers.fish-audio.model",
-      value: "s2.1-pro",
-    });
-    expect(first).toContain("needs-approval");
-    const firstHash = proposalRef.current;
-    expect(firstHash).toBeDefined();
+  const proposalCases = [
+    {
+      label: "tts-new",
+      args: { action: "config_set", path: "tts.providers.fish-audio.model", value: "s2.1-pro" },
+      operation: { kind: "config-set", path: "tts.providers.fish-audio.model", value: "s2.1-pro" },
+    },
+    {
+      label: "talk-new",
+      args: { action: "config_set", path: "talk.providers.fish-audio.model", value: "s2.1-pro" },
+      operation: { kind: "config-set", path: "talk.providers.fish-audio.model", value: "s2.1-pro" },
+    },
+    {
+      label: "tts-old",
+      args: { action: "config_set", path: "tts.providers.fish-audio.model", value: "s2-pro" },
+      operation: { kind: "config-set", path: "tts.providers.fish-audio.model", value: "s2-pro" },
+    },
+    {
+      label: "tts-unset",
+      args: { action: "config_unset", path: "tts.providers.fish-audio.model" },
+      operation: { kind: "config-unset", path: "tts.providers.fish-audio.model" },
+    },
+  ] as const;
+  it.each(
+    proposalCases.flatMap((first, index) =>
+      proposalCases
+        .filter((_, other) => other !== index)
+        .flatMap((second) =>
+          [false, true].flatMap((repeat) =>
+            [false, true].map((approved) => ({ first, second, repeat, approved })),
+          ),
+        ),
+    ),
+  )(
+    "retains $first.label against $second.label (repeat=$repeat, approved=$approved)",
+    async ({ first, second, repeat, approved }) => {
+      const { proposalRef, directiveRef, call } = gatewayFixture();
+      expect(await call({ ...first.args, approved })).toContain("needs-approval");
+      const firstHash = proposalRef.current;
+      expect(firstHash).toBeDefined();
+      expect(proposalRef.operation).toEqual(first.operation);
 
-    const second = await call({
-      action: "config_set",
-      path: "talk.providers.fish-audio.model",
-      value: "s2.1-pro",
-    });
+      for (const next of repeat ? [first, second, first, second] : [second]) {
+        const args = { ...next.args, approved };
+        const text = await call(args);
+        if (next === first) {
+          expect(text).toContain(`needs-approval:${firstHash}`);
+          expect(proposalTransition(args, text)).toEqual({
+            proposal: firstHash,
+            operation: first.operation,
+          });
+        } else {
+          expect(text).toContain(`proposal-conflict:${firstHash}`);
+          expect(proposalTransition(args, text)).toBeNull();
+        }
+        expect(proposalRef.current).toBe(firstHash);
+        expect(proposalRef.operation).toEqual(first.operation);
+        expect(directiveRef.current).toBeUndefined();
+      }
 
-    expect(second).toContain("proposal-conflict");
-    expect(proposalRef.current).toBe(firstHash);
-    expect(proposalRef.operation).toEqual({
-      kind: "config-set",
-      path: "tts.providers.fish-audio.model",
-      value: "s2.1-pro",
-    });
-    expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
-  });
+      const args = { ...first.args, approved: true };
+      const text = await call(args, true);
+      const directive = { kind: "approved-operation", operation: first.operation };
+      expect(text).toContain("directive:approved-operation:");
+      expect(directiveRef.current).toEqual(directive);
+      expect(directiveTransition(args, text)).toEqual(directive);
+      expect(proposalTransition(args, text)).toEqual({ proposal: undefined });
+      expect(proposalRef.current).toBeUndefined();
+      expect(proposalRef.operation).toBeUndefined();
+      expect(mocks.executeSystemAgentOperation).not.toHaveBeenCalled();
+    },
+  );
 
   it("binds setup approval to the exact verified model and workspace", async () => {
     const { proposalRef, tool } = gatewayFixture();
@@ -370,6 +575,24 @@ describe("openclaw tool", () => {
     ).rejects.toThrow(/unknown role/);
   });
 
+  it("returns provider help as a read without setting an interactive directive", async () => {
+    const { call, directiveRef } = gatewayFixture({ operatorApprovalOnly: true });
+    const args = {
+      action: "configure_model_provider",
+      provider: "example",
+      workspace: "/tmp/work",
+    };
+    const text = await call(args);
+    expect(text).toContain("op-output");
+    expect(mocks.executeSystemAgentOperation.mock.calls[0]?.[0]).toEqual({
+      kind: "model-setup",
+      provider: "example",
+      workspace: "/tmp/work",
+    });
+    expect(directiveRef.current).toBeUndefined();
+    expect(directiveTransition(args, text)).toBeNull();
+  });
+
   it("records interactive directives for the host without executing operations", async () => {
     const directiveRef: { current?: SystemAgentToolDirective } = {};
     const tool = createSystemAgentTool({ surface: "cli", directiveRef });
@@ -396,14 +619,14 @@ describe("openclaw tool", () => {
         ["directive:", "copy-only memory import"],
       ],
       [
+        { action: "configure_model_provider" },
+        { kind: "model-setup" },
+        ["directive:", "protected Models sign-in guidance"],
+      ],
+      [
         { action: "manage_model_accounts" },
         { kind: "model-accounts" },
         ["Nothing has changed yet"],
-      ],
-      [
-        { action: "configure_model_provider", workspace: "/tmp/work" },
-        { kind: "model-setup", workspace: "/tmp/work" },
-        ["directive:", "protected Models sign-in guidance", "Nothing has changed"],
       ],
       [
         { action: "open_agent", agentId: "work" },
@@ -470,6 +693,36 @@ describe("openclaw tool", () => {
       directiveTransition({ action: "connect_channel", channel: "telegram" }, "error: boom"),
     ).toBeNull();
   });
+
+  it.each([false, true])(
+    "protects a rejected credential across embedded and CLI turns (armed %s)",
+    async (armed) => {
+      const { proposalRef, directiveRef, call } = gatewayFixture();
+      await call({ action: "config_set", path: "gateway.port", value: "19001" });
+      const first = proposalRef.current;
+      expect(first).toBeDefined();
+      const args = {
+        action: "config_set_ref",
+        path: "models.providers.fireworks.apiKey",
+        ref: { source: "exec", provider: "vault", id: "providers/test/key" },
+        approved: armed,
+      };
+      const resultText = await call(args, armed);
+      const mirror: NonNullable<SystemAgentToolOptions["directiveRef"]> = {};
+      const transition = resolveSystemAgentProposalTransition({
+        args,
+        resultText,
+        directiveRef: mirror,
+      });
+      expect(transition).toEqual(armed ? { proposal: undefined } : null);
+      expect(proposalRef.current).toBe(armed ? undefined : first);
+      expect(directiveRef).toEqual({
+        rejectedConfig: { invalidPath: args.path, credential: "rejected" },
+      });
+      expect(mirror).toEqual(directiveRef);
+      expect(resultText).not.toContain(args.ref.id);
+    },
+  );
 
   it("mirrors proposal transitions for out-of-process (CLI MCP) hosts", () => {
     const args = { action: "set_default_model", model: "openai/gpt-5.5" };

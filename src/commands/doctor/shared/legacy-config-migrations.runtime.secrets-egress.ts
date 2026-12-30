@@ -38,21 +38,16 @@ export const LEGACY_CONFIG_MIGRATION_RUNTIME_SECRETS_EGRESS: LegacyConfigMigrati
       if (validHosts.length === hosts.length) {
         continue;
       }
-      const invalidHosts = hosts.filter(
-        (entry) => typeof entry !== "string" || !isValidExactHostname(entry),
+      const removed = hosts.flatMap((entry, index) =>
+        typeof entry === "string" && isValidExactHostname(entry) ? [] : [`entry ${index + 1}`],
       );
 
-      // Empty allowedHosts restricts traffic; omitting it would allow every host.
       if (validHosts.length > 0 || key === "allowedHosts") {
         egressProxy[key] = validHosts;
       } else {
         delete egressProxy[key];
       }
-      changes.push(
-        `Removed unusable secrets.egressProxy.${key} entries: ${invalidHosts
-          .map((entry) => JSON.stringify(entry))
-          .join(", ")}.`,
-      );
+      changes.push(`Removed unusable secrets.egressProxy.${key} entries: ${removed.join(", ")}.`);
     }
   },
 };

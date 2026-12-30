@@ -7,7 +7,6 @@ import {
 
 const SANDBOX_PROVISIONING_ERROR_CODE = "sandbox_provisioning";
 
-/** A provider has confirmed that this exact runtime can never be resumed. */
 export class SandboxRuntimeRetiredError extends Error {
   constructor(readonly runtimeId: string) {
     super(`Sandbox runtime "${runtimeId}" has been permanently released.`);
@@ -15,7 +14,6 @@ export class SandboxRuntimeRetiredError extends Error {
   }
 }
 
-/** Model-independent sandbox setup failure that must not consume model fallbacks. */
 class SandboxProvisioningError extends Error {
   readonly code = SANDBOX_PROVISIONING_ERROR_CODE;
   readonly backendId: string;
@@ -27,7 +25,6 @@ class SandboxProvisioningError extends Error {
   }
 }
 
-/** Preserve an existing typed failure or attach sandbox ownership to a backend setup error. */
 export function toSandboxProvisioningError(error: unknown, backendId: string) {
   if (error instanceof SandboxProvisioningError) {
     return error;
@@ -39,7 +36,6 @@ export function toSandboxProvisioningError(error: unknown, backendId: string) {
   return new SandboxProvisioningError(message, { backendId, cause: error });
 }
 
-/** Recognize the provisioning marker through the shared error-wrapper graph. */
 export function isSandboxProvisioningError(error: unknown): boolean {
   return collectNestedErrorCandidates(error).some((candidate) => {
     try {
@@ -53,7 +49,6 @@ export function isSandboxProvisioningError(error: unknown): boolean {
           candidate.code === SANDBOX_PROVISIONING_ERROR_CODE)
       );
     } catch {
-      // Opaque marker fields must not hide an accessible sibling error.
       return false;
     }
   });

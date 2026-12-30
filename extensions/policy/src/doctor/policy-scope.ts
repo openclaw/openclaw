@@ -69,7 +69,6 @@ export function policyHasRules(
     return false;
   }
   const hasRules = (document: Record<string, unknown>) => {
-    // Even an empty approvals section requests artifact evidence.
     if (section === "execApprovals") {
       const value = document.execApprovals;
       return (

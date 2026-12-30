@@ -137,7 +137,6 @@ export async function executeKimiWebSearchProviderTool(
           title: title ? wrapWebContent(title, "web_search") : "",
           url,
           description: description ? wrapWebContent(description, "web_search") : "",
-          // Provider metadata is page-controlled text; keep only values that cannot carry prose.
           published: date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : undefined,
           siteName: resolveSiteName(url) || undefined,
         };
@@ -161,7 +160,6 @@ export async function runKimiSearchProviderSetup(
   ctx: WebSearchProviderSetupContext,
 ): Promise<WebSearchProviderSetupContext["config"]> {
   const existingPluginConfig = resolveProviderWebSearchPluginConfig(ctx.config, "moonshot");
-  // Normalize trailing slashes so initialValue matches canonical option values.
   const normalizedBaseUrl = normalizeBaseUrl(
     normalizeOptionalString(existingPluginConfig?.baseUrl),
   );

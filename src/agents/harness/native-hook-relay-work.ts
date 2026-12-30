@@ -2,19 +2,20 @@ import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { loadMcpToolGrants } from "../../infra/exec-approvals-mcp.js";
 import { resolveProjectedMcpCodexToolApprovalMode } from "../mcp-codex-tool-approval.js";
 import { drainNativeHookRelayBridge } from "./native-hook-relay-bridge.js";
-import { nativeHookRelayState } from "./native-hook-relay-state.js";
+import { NATIVE_HOOK_RELAY_BRIDGE_STALE_REGISTRATION_ERROR } from "./native-hook-relay-client.js";
 import type {
   ActiveNativeHookRelayRegistration,
   NativeHookRelayBridgeRegistration,
-  NativeHookRelayEvent,
   NativeHookRelayRegistration,
   RegisterNativeHookRelayParams,
   RelayLifetime,
-} from "./native-hook-relay-types.js";
+} from "./native-hook-relay-contexts.js";
+import { nativeHookRelayState } from "./native-hook-relay-state.js";
+import type { NativeHookRelayEvent } from "./native-hook-relay-types.js";
+import { isJsonObject } from "./native-hook-relay-utils.js";
 
 const { relays } = nativeHookRelayState;
 
-/** Capture synchronous inputs before the relay owner admits its deferred policy read. */
 export function prepareNativeHookRelayMcpPolicy(
   params: Pick<
     RegisterNativeHookRelayParams,
@@ -40,7 +41,6 @@ export function prepareNativeHookRelayMcpPolicy(
     if (!isCurrent()) {
       return undefined;
     }
-    // Native names lose raw identity; Codex applies its prepared per-tool approval config.
     return (
       autoApproveMcpTools ||
       (agentId ? (await loadMcpToolGrants(agentId, { path: stateDbPath })).length > 0 : false) ||
@@ -49,7 +49,6 @@ export function prepareNativeHookRelayMcpPolicy(
   });
 }
 
-/** Preserve the first failure while joining work admitted during a pending drain. */
 export async function drainNativeHookRelayWork(params: {
   policyReady: Promise<void>;
   bridge: NativeHookRelayBridgeRegistration;
@@ -97,13 +96,12 @@ function assertNativeHookRelayRegistrationCurrent(
 
 export function assertNativeHookRelayForegroundCurrent(
   registration: ActiveNativeHookRelayRegistration,
-  lifetime: { foregroundOpen: boolean; foregroundToken: symbol },
-  foregroundToken: symbol,
+  lifetime: Pick<RelayLifetime, "foregroundOpen">,
 ): void {
   assertNativeHookRelayRegistrationCurrent(registration);
   registration.signal?.throwIfAborted();
   registration.assertActive?.();
-  if (!lifetime.foregroundOpen || lifetime.foregroundToken !== foregroundToken) {
+  if (!lifetime.foregroundOpen) {
     throw new Error("native hook relay foreground invocation not allowed");
   }
 }
@@ -121,7 +119,6 @@ export async function resolveNativeHookRelayInvocationBinding(
   if (!lifetime) {
     throw new Error("native hook relay registration is inactive");
   }
-  // Gateway fallback shares policy readiness without depending on HTTP locator publication.
   await racePromiseWithAbortSignal(lifetime.policyReady, signal);
   signal?.throwIfAborted();
   assertNativeHookRelayRegistrationCurrent(registration);
@@ -164,7 +161,6 @@ export async function resolveNativeHookRelayInvocationBinding(
       registration: {
         ...registration,
         assertActive,
-        // Retained child custody replaces the foreground execution policy owner.
         assertActiveAsync: undefined,
         runBeforeToolCall: retained.runBeforeToolCall,
         signal,
@@ -175,9 +171,24 @@ export async function resolveNativeHookRelayInvocationBinding(
   if (!lifetime.foregroundOpen) {
     throw new Error("native hook relay foreground invocation not allowed");
   }
-  const foregroundToken = lifetime.foregroundToken;
-  const assertExecutionAdmissionCurrent = () =>
-    assertNativeHookRelayForegroundCurrent(registration, lifetime, foregroundToken);
+  const foregroundTurn = lifetime.foregroundTurn;
+  const assertExecutionAdmissionCurrent = () => {
+    assertNativeHookRelayForegroundCurrent(registration, lifetime);
+    if (
+      foregroundTurn !== undefined &&
+      !(claim && lifetime.retention?.allowPreToolUse(claim)) &&
+      (!foregroundTurn ||
+        lifetime.foregroundTurn !== foregroundTurn ||
+        !isJsonObject(rawPayload) ||
+        rawPayload.session_id !== foregroundTurn.threadId ||
+        rawPayload.turn_id !== foregroundTurn.turnId)
+    ) {
+      throw new Error(NATIVE_HOOK_RELAY_BRIDGE_STALE_REGISTRATION_ERROR);
+    }
+  };
+  if (foregroundTurn !== undefined) {
+    assertExecutionAdmissionCurrent();
+  }
   const assertActive = () => {
     signal?.throwIfAborted();
     assertExecutionAdmissionCurrent();

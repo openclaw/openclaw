@@ -1,4 +1,3 @@
-// Shared HTML entity tests cover all agent renderers and tool-argument repair callers.
 import { describe, expect, it } from "vitest";
 import { decodeHtmlEntities } from "./html-entities.js";
 

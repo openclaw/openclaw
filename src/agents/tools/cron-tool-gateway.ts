@@ -1,18 +1,22 @@
 import { attachPluginCommandCreation } from "../../cron/plugin-command-creation.js";
 import type { CronStreamExecPolicy } from "../../cron/stream-exec-authority.js";
-import { attachCronStreamExecPolicy } from "../../gateway/cron-creator-authority-grant.js";
+import { GatewayClientRequestError } from "../../gateway/client.js";
+import {
+  attachCronStreamExecPolicy,
+  revokeCronCreatorAuthorityGrant,
+} from "../../gateway/cron-creator-authority-grant.js";
 import type {
   bindCronManagementGrant,
   bindCronRequesterGrant,
 } from "../cron-creator-authority-context.js";
 import { assertCronStreamExecPolicyWithoutApproval } from "./cron-tool-write.js";
+import { hasInProcessGatewayToolCaller } from "./gateway-caller-availability.js";
 import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "./gateway-caller-context.js";
-import { callGatewayTool, shouldUseInProcessGatewayTool } from "./gateway.js";
+import { callGatewayTool } from "./gateway.js";
 
-/** Each cron request carries its current creator or management grants. */
 export function createCronToolGatewayCaller({
   managementAuthority,
   requesterAuthority,
@@ -35,11 +39,19 @@ export function createCronToolGatewayCaller({
       onEffectsStart?.();
     }
     const identity = getGatewayToolCallerIdentity();
+    if (request[0] === "cron.run" && identity?.readOnly) {
+      throw new Error("Running automations is not allowed from a read-only turn.");
+    }
     const grant = managementAuthority?.mint(request[0], operationSignal);
     const requesterGrant =
       !grant &&
       !identity?.cronCreatorAuthorityGrant &&
-      (request[0] === "cron.add" || request[0] === "cron.update")
+      (request[0] === "cron.add" ||
+        request[0] === "cron.update" ||
+        request[0] === "cron.get" ||
+        request[0] === "cron.list" ||
+        request[0] === "cron.run" ||
+        request[0] === "cron.runs")
         ? (requesterAuthority ?? identity?.mintCronRequesterGrant)?.(operationSignal)
         : undefined;
     if ((grant || requesterGrant) && !identity) {
@@ -61,21 +73,40 @@ export function createCronToolGatewayCaller({
     request[2] = attachPluginCommandCreation(
       request[0],
       request[2],
-      shouldUseInProcessGatewayTool(request[1]),
+      hasInProcessGatewayToolCaller(),
     );
-    const result =
-      (grant || requesterGrant) && identity
-        ? await withGatewayToolCallerIdentity(
-            {
-              ...identity,
-              ...(grant ? { cronManagementGrant: grant } : {}),
-              ...(requesterGrant ? { cronCreatorAuthorityGrant: requesterGrant } : {}),
-            },
-            () => callGatewayTool<T>(...request),
-          )
-        : await callGatewayTool<T>(...request);
-    operationSignal?.throwIfAborted();
-    assertCurrent?.();
-    return result;
+    try {
+      const result =
+        (grant || requesterGrant) && identity
+          ? await withGatewayToolCallerIdentity(
+              {
+                ...identity,
+                ...(grant ? { cronManagementGrant: grant } : {}),
+                ...(requesterGrant ? { cronCreatorAuthorityGrant: requesterGrant } : {}),
+              },
+              () => callGatewayTool<T>(...request),
+            )
+          : await callGatewayTool<T>(...request);
+      operationSignal?.throwIfAborted();
+      assertCurrent?.();
+      return result;
+    } finally {
+      if (requesterGrant) {
+        revokeCronCreatorAuthorityGrant(requesterGrant.token);
+      }
+    }
   };
+}
+
+export function isOlderGatewayRejectingParam(
+  error: unknown,
+  method: string,
+  param: string,
+): boolean {
+  return (
+    error instanceof GatewayClientRequestError &&
+    error.gatewayCode === "INVALID_REQUEST" &&
+    error.message.includes(`invalid ${method} params`) &&
+    error.message.includes(`unexpected property '${param}'`)
+  );
 }

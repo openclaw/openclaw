@@ -13,10 +13,8 @@ import { readCodexAppServerConfigOptions } from "./launch-args.js";
 import type { CodexConfigReadResponse } from "./protocol-control-plane.js";
 
 const CODEX_CONFIG_TOML_FILENAME = "config.toml";
-// Rust's CLI trim uses Unicode White_Space, which includes U+0085 unlike String.trim().
 const CODEX_CLI_WHITESPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
 
-/** Cloud/system config can redirect reviews after local home/profile checks have passed. */
 export async function assertCodexModelBackedReviewerEffectiveConfig(params: {
   client: CodexConfigReadClient;
   approvalsReviewer: string;
@@ -207,7 +205,6 @@ function parseNativeCodexReviewerConfigOverride(override: string): Record<string
   try {
     value = parseToml(`_x_ = ${raw}`, { integersAsBigInt: true })["_x_"];
   } catch {
-    // Codex CLI treats non-TOML values as raw strings, including unmatched outer quotes.
     value = raw.replace(/^["']+|["']+$/g, "");
   }
   for (const segment of key.split(".").toReversed()) {
@@ -260,7 +257,6 @@ export function codexConfigEnablesNativeComputerUse(
   if (!plugins) {
     return true;
   }
-  // Codex defaults omitted enablement to true; malformed state stays conservative.
   return Object.entries(plugins).some(
     ([pluginId, pluginConfig]) =>
       params.pluginNames.some(

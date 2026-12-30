@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import {
   conversationIdentityFromSessionEntry,
+  isInheritedGroupAddress,
   type ConversationIdentity,
 } from "./conversation-identity.js";
 import {
@@ -44,7 +45,6 @@ function registerIdentities(
   }
 }
 
-/** The write records canonical addresses once; later authority reads only these stored rows. */
 export function syncSessionActorMemoryConversations(
   state: SessionActorMemoryState,
   shared: SessionActorMemoryConversationOwner,
@@ -61,6 +61,7 @@ export function syncSessionActorMemoryConversations(
     observedContext === undefined &&
     previousEntry?.sessionId === entry.sessionId &&
     previousEntry.lifecycleRevision === entry.lifecycleRevision &&
+    previousEntry.chatType === entry.chatType &&
     isDeepStrictEqual(
       conversationIdentityFromSessionEntry(entry),
       conversationIdentityFromSessionEntry(previousEntry),
@@ -78,8 +79,8 @@ export function syncSessionActorMemoryConversations(
     throw new Error("Invalid conversation route context");
   }
   let identity = conversationIdentityFromSessionEntry(entry, routeContext);
-  state.primaryConversationRef = undefined;
   if (!identity) {
+    state.primaryConversationRef = undefined;
     return;
   }
   const previousWindow =
@@ -114,8 +115,7 @@ export function syncSessionActorMemoryConversations(
   }
   const now = entry.updatedAt;
   registerIdentities(shared, [identity], now);
-  // Incognito dashboard keys are individual contexts, never the shared-main DM root.
-  const role = "primary";
+  const role = isInheritedGroupAddress(entry, identity) ? "related" : "primary";
   const previous = state.conversationLinks.get(identity.conversationRef);
   const inherited = previous ?? previousWindow?.conversationLinks.get(identity.conversationRef);
   const route =
@@ -125,10 +125,15 @@ export function syncSessionActorMemoryConversations(
           routeContextObserved: inherited.routeContextObserved,
         }
       : { routeContext: routeContext ?? undefined, routeContextObserved: true as const };
-  for (const [ref, link] of state.conversationLinks) {
-    if (ref !== identity.conversationRef && link.role === "primary") {
-      state.conversationLinks.set(ref, { ...link, role: "related", lastSeenAt: now });
+  if (role === "primary") {
+    for (const [ref, link] of state.conversationLinks) {
+      if (ref !== identity.conversationRef && link.role === "primary") {
+        state.conversationLinks.set(ref, { ...link, role: "related", lastSeenAt: now });
+      }
     }
+    state.primaryConversationRef = identity.conversationRef;
+  } else if (state.primaryConversationRef === identity.conversationRef) {
+    state.primaryConversationRef = undefined;
   }
   state.conversationLinks.set(identity.conversationRef, {
     role,
@@ -136,7 +141,6 @@ export function syncSessionActorMemoryConversations(
     lastSeenAt: now,
     ...route,
   });
-  state.primaryConversationRef = identity.conversationRef;
 }
 
 function addressRecord(value: SessionActorMemoryConversationAddress): ConversationRecord {
@@ -153,7 +157,6 @@ type ConversationReadContext = Pick<
   "conversations" | "entries" | "get"
 >;
 
-/** Match the durable catalogue's current-binding preference without parsing transcript payloads. */
 export function selectSessionActorMemoryConversations(
   context: ConversationReadContext,
   query: ConversationReadQuery,
@@ -173,7 +176,7 @@ export function selectSessionActorMemoryConversations(
       (channel && address.identity.channel !== channel) ||
       (query.deliveryAddress &&
         (address.identity.accountId !== query.deliveryAddress.accountId ||
-          address.identity.deliveryTarget !== query.deliveryAddress.target ||
+          !query.deliveryAddress.targets.includes(address.identity.deliveryTarget) ||
           address.identity.threadId !== query.deliveryAddress.threadId)) ||
       (ref && conversationRef !== ref) ||
       (refs && !refs.has(conversationRef))
@@ -193,7 +196,7 @@ export function selectSessionActorMemoryConversations(
         const associationIsCurrent = Boolean(
           entry && window.hot.entry?.sessionId === entry.sessionId,
         );
-        if (query.deliveryAddress && !associationIsCurrent) {
+        if (query.deliveryAddress && (!associationIsCurrent || !entry?.chatType)) {
           continue;
         }
         if (

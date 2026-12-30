@@ -30,7 +30,6 @@ export function appendBoardEventNotice(params: {
     throw new BoardEventPayloadError(`board event payload exceeds ${BOARD_EVENT_MAX_BYTES} bytes`);
   }
   const now = Date.now();
-  // Global session keys and widget names can coincide across different owners.
   const key = `${params.agentId ?? ""}\0${params.sessionKey}\0${params.widget}`;
   const recent = recentNotices.get(key);
   if (recent?.summary === summary && now - recent.at < BOARD_EVENT_DEDUPE_MS) {

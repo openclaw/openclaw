@@ -24,7 +24,6 @@ const STRING_FIELDS = [
   ["cliVersion", 500, "truncate"],
 ] as const;
 
-/** Drop unused native fields before catalog-owned asynchronous work can retain them. */
 export function projectCodexCatalogNativeThread(
   thread: unknown,
   sanitize: typeof sanitizeTerminalText,
@@ -64,8 +63,6 @@ export function projectCodexCatalogNativeThread(
     row.path = null;
   }
   if (typeof thread.originator === "string") {
-    // Provenance tests exact native identity, unlike trimmed display metadata;
-    // when truncation splits a surrogate pair, the whole pair is dropped.
     row.originator = detachCodexCatalogString(truncateUtf16Safe(thread.originator, 500));
   }
   for (const field of ["createdAt", "updatedAt", "recencyAt"] as const) {
@@ -125,7 +122,6 @@ export function projectCodexCatalogNativeThread(
   return copyCodexCatalogSource(thread, row);
 }
 
-/** Keep only the admitted prefix before an RPC promise retains its response. */
 export function projectCodexCatalogNativeResponse(
   response: JsonObject,
   sanitize: typeof sanitizeTerminalText,
@@ -157,7 +153,6 @@ export function projectCodexCatalogNativeResponse(
   return page;
 }
 
-/** Reuse resident text without transferring a cache or an unbounded native preview. */
 export function reuseCodexCatalogPreview(
   thread: Pick<CodexThread, "id" | "path" | "updatedAt" | "recencyAt">,
   rawPreviewNonempty: boolean | undefined,

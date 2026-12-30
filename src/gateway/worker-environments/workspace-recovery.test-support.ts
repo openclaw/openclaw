@@ -6,10 +6,12 @@ import type { PlacementStore } from "./placement-dispatch-test-fixtures.js";
 import type { WorkerPlacementReclaimBarriers } from "./placement-reclaim-contract.js";
 import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
 import type { PlacementRecoveryDeps } from "./placement-recovery-contract.js";
+import type { UnsavedWorkerWorkspace } from "./unsaved-device-workspace.js";
 import type {
   WorkerWorkspaceConflictReport,
   WorkspaceResultConflictLookup,
 } from "./workspace-conflicts.js";
+import { prepareWorkspaceReconciliation } from "./workspace-manifest-comparison.js";
 import type {
   WorkerWorkspaceManifest,
   WorkerWorkspaceManifestEntry,
@@ -18,6 +20,7 @@ import type {
 
 export type WorkerWorkspaceRecoveryFailureReport = WorkerSessionPlacementIdentity & {
   error: string;
+  unsaved?: UnsavedWorkerWorkspace;
 };
 
 export const runReclaimPreparation: WorkerPlacementReclaimBarriers["runReclaimPreparation"] =
@@ -59,7 +62,10 @@ export function createWorkerWorkspaceRecoveryFixture(options: {
           ),
         reportConflict: (report) =>
           guarded(() => options.reportConflict?.({ ...identity, ...report })),
-        reportFailure: (error) => guarded(() => options.reportFailure?.({ ...identity, error })),
+        reportFailure: (error, unsaved) =>
+          guarded(() =>
+            options.reportFailure?.({ ...identity, error, ...(unsaved ? { unsaved } : {}) }),
+          ),
         reportNote: (note) => guarded(() => options.reportNote?.({ ...identity, note })),
       });
     },
@@ -151,6 +157,7 @@ export async function applyWorkspace(params: {
   const { applyStagedWorkerWorkspace } = await import("./workspace-reconcile-apply.js");
   return await applyStagedWorkerWorkspace({
     ...params,
+    reconciliation: prepareWorkspaceReconciliation(params.base, params.current),
     baseManifestRef: `sha256:${"a".repeat(64)}`,
     currentManifestRef: `sha256:${"b".repeat(64)}`,
     acceptance: { kind: "reconcile", publish: params.publishAcceptedManifest },

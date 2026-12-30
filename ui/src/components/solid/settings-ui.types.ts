@@ -1,7 +1,7 @@
 export type SettingsToggleControl = {
   checked: boolean;
+  pending?: boolean;
   disabled?: boolean;
-  /** Block activation during a save without removing keyboard focus. Native disabled wins. */
   saving?: boolean;
   onChange: (checked: boolean) => boolean | void;
   onAct?: (checked: boolean) => void;
@@ -20,7 +20,6 @@ export type SettingsSegmentedProps<T extends string, Label> = {
   }>;
   inputRef?: (value: T, element: HTMLInputElement) => void;
   disabled?: boolean;
-  /** Block activation during a save without removing keyboard focus. Native disabled wins. */
   saving?: boolean;
   ariaLabel?: string;
   descriptionId?: string;
@@ -34,7 +33,6 @@ export type SettingsSegmentedProps<T extends string, Label> = {
     }
   | {
       mode: "buttons";
-      variant?: "accent" | "primary" | "compact";
       onClick?: (event: MouseEvent, value: T) => void;
       onChange: (value: T) => void;
       onReselect?: (value: T) => void;

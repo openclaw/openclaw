@@ -160,6 +160,7 @@ function createQaMultipassPlan(params: {
   scenarioIds?: string[];
   concurrency?: number;
   runtimePair?: [RuntimeId, RuntimeId];
+  tokenEfficiency?: boolean;
   channelDriver?: string;
   channelId?: string;
   enabledPluginIds?: string[];
@@ -207,6 +208,7 @@ function createQaMultipassPlan(params: {
     ...(params.failFast ? ["--fail-fast"] : []),
     ...(params.concurrency ? ["--concurrency", String(params.concurrency)] : []),
     ...(params.runtimePair ? ["--runtime-pair", params.runtimePair.join(",")] : []),
+    ...(params.tokenEfficiency ? ["--token-efficiency"] : []),
     ...(params.channelDriver && params.channelId
       ? ["--channel-driver", params.channelDriver, "--channel", params.channelId]
       : []),
@@ -298,8 +300,6 @@ function renderQaMultipassGuestScript(plan: QaMultipassPlan, redactSecrets = fal
     "}",
     "",
     "ensure_node() {",
-    // The mounted launcher contract is dependency-free; Node 24 also supplies
-    // Corepack, which newer supported Node releases may omit.
     `  if command -v corepack >/dev/null && node --input-type=module -e ${shellQuote(nodeVersionCheck)} 2>/dev/null; then`,
     "    return 0",
     "  fi",
@@ -351,7 +351,6 @@ function renderQaMultipassGuestScript(plan: QaMultipassPlan, redactSecrets = fal
     'pnpm install --frozen-lockfile >>"$BOOTSTRAP_LOG" 2>&1',
     'pnpm build >>"$BOOTSTRAP_LOG" 2>&1',
     `mkdir -p ${shellQuote(plan.guestOutputDir)}`,
-    // Bind after building so dependency installation and compilation stay guest-local.
     `sudo mount --bind ${shellQuote(plan.guestMountedOutputDir)} ${shellQuote(plan.guestOutputDir)}`,
     qaCommand,
     "",

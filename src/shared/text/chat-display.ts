@@ -1,4 +1,3 @@
-/** Replaces invisible/control characters without changing surrounding whitespace. */
 export function sanitizeChatDisplayText(value: string): string {
   return value.replace(
     /[\p{Cc}\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]/gu,
@@ -6,7 +5,6 @@ export function sanitizeChatDisplayText(value: string): string {
   );
 }
 
-/** Keeps rendered chat text literal, including mentions and Markdown punctuation. */
 export function escapeChatDisplayText(value: string): string {
   return value
     .replaceAll("&", "&amp;")

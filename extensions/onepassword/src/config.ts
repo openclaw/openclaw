@@ -64,8 +64,6 @@ export function parseOnePasswordConfig(value: unknown) {
   if (!isRecord(value) || Object.keys(value).length === 0) {
     return undefined;
   }
-  // Schema defaults can materialize the broker policy fields when the plugin is enabled
-  // solely for SecretRefs. A broker exists only once its vault/item registry is configured.
   if (!Object.hasOwn(value, "vault") && !Object.hasOwn(value, "items")) {
     return undefined;
   }
@@ -92,7 +90,6 @@ export function parseOnePasswordConfig(value: unknown) {
       throw new Error(`1Password config item ${slug} must be an object`);
     }
     const item = requiredString(rawItem, "item");
-    // Item and vault land in op argv; a leading hyphen would parse as a CLI flag.
     if (item.startsWith("-")) {
       throw new Error(`1Password config item ${slug} item must not start with a hyphen`);
     }
@@ -107,8 +104,6 @@ export function parseOnePasswordConfig(value: unknown) {
       );
     }
     const field = readOptionalOnePasswordString(rawItem, "field") ?? "credential";
-    // op treats commas in --fields as multiple selectors. Reject them so one
-    // registry entry can never load more than its single configured field.
     if (field.includes(",")) {
       throw new Error(`1Password config item ${slug} field must not contain commas`);
     }

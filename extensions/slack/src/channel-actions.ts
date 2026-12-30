@@ -63,7 +63,6 @@ function renderSlackActionPresentation(
   text: string;
   usesPresentationTextFallback: boolean;
 } {
-  // Portable presentation text already uses Slack mrkdwn; render only authored Markdown.
   const renderedContent = normalizeSlackOutboundText(content ?? "", markdownOptions);
   if (!presentation) {
     return { text: renderedContent, usesPresentationTextFallback: false };
@@ -73,7 +72,6 @@ function renderSlackActionPresentation(
     markdownOptions,
   );
   const segment = resolution.segments.length === 1 ? resolution.segments[0] : undefined;
-  // Edits retain their single-message fallback even though normal sends can chunk.
   const usesPresentationTextFallback =
     segment?.kind !== "blocks" ||
     presentation.blocks.some(
@@ -127,8 +125,6 @@ function resolveSlackActionContext(
   }
   return {
     ...(toolContext as SlackActionContext | undefined),
-    // Authority comes only from the host-owned action context. Overwrite any
-    // structurally compatible fields carried by generic tool context.
     mediaAccess: ctx.mediaAccess,
     mediaLocalRoots: ctx.mediaLocalRoots,
     mediaReadFile: ctx.mediaReadFile,
@@ -151,16 +147,22 @@ export function createSlackActions(
       "list-pins",
       "member-info",
       "emoji-list",
+      "channel-list",
       "download-file",
     ],
     describeMessageTool: describeSlackMessageTool,
     extractToolSend: ({ args }) => extractSlackToolSend(args),
     isToolDeliveryAction: ({ args }) =>
       typeof args.action === "string" && SLACK_TOOL_DELIVERY_ACTIONS.has(args.action),
-    prepareSendPayload: ({ ctx, to, payload }) =>
-      ctx.action === "send" && !shouldUseWorkspaceAwareSlackActionSend(to, ctx.toolContext)
-        ? payload
-        : null,
+    prepareSendPayload: ({ ctx, to, payload }) => {
+      if (ctx.action !== "send") {
+        return null;
+      }
+      if (readBooleanParam(ctx.params, "replyBroadcast") === true) {
+        return null;
+      }
+      return shouldUseWorkspaceAwareSlackActionSend(to, ctx.toolContext) ? null : payload;
+    },
     handleAction: async (ctx) => {
       const { action, cfg, params: actionParams } = ctx;
       const accountId = ctx.accountId ?? undefined;
@@ -295,7 +297,9 @@ export function createSlackActions(
           action: messageAction,
           channelId: resolveChannelId(),
           messageId,
-          ...(action === "reactions" ? { limit: actionParams.limit } : {}),
+          ...(action === "reactions" || action === "list-pins"
+            ? { limit: actionParams.limit }
+            : {}),
         });
       }
 
@@ -308,6 +312,7 @@ export function createSlackActions(
           after: readStringParam(actionParams, "after"),
           messageId: readStringParam(actionParams, "messageId"),
           threadId: readStringParam(actionParams, "threadId"),
+          readAs: readStringParam(actionParams, "readAs"),
         });
       }
 
@@ -317,8 +322,6 @@ export function createSlackActions(
         });
         const content = readStringParam(actionParams, "message", { allowEmpty: true });
         const presentation = normalizeMessagePresentation(actionParams.presentation);
-        // Slack hides top-level text when blocks are present on updates. Keep an
-        // unrenderable presentation text-only so its complete fallback stays visible.
         const {
           blocks,
           text: accessibleContent,
@@ -344,7 +347,7 @@ export function createSlackActions(
             action: "editMessage",
             channelId: resolveChannelId(),
             messageId,
-            content: accessibleContent,
+            content: presentation ? accessibleContent : content,
             blocks,
           },
           { ...ctx.toolContext, preparedEditText: accessibleContent },
@@ -367,6 +370,18 @@ export function createSlackActions(
           throw new Error("member-info requires a userId outside a current Slack conversation.");
         }
         return await invokeSlackAction({ action: "memberInfo", userId });
+      }
+
+      if (action === "channel-list") {
+        return await invokeSlackAction({
+          action: "channelList",
+          types: actionParams.types,
+          limit: actionParams.limit,
+          pageToken: readStringParam(actionParams, "pageToken"),
+          includeArchived: readBooleanParam(actionParams, "includeArchived"),
+          teamId: readStringParam(actionParams, "teamId"),
+          readAs: readStringParam(actionParams, "readAs"),
+        });
       }
 
       if (action === "emoji-list") {
@@ -424,9 +439,6 @@ export function createSlackActions(
           initialComment:
             readStringParam(actionParams, "initialComment", { allowEmpty: true }) ??
             readStringParam(actionParams, "message", { allowEmpty: true }) ??
-            // `media` is accepted as an alias for the file, so a send-shaped call
-            // arrives with its text in `caption`; without this alias that text is
-            // silently dropped instead of becoming the upload's first comment.
             readStringParam(actionParams, "caption", { allowEmpty: true }) ??
             "",
           filename: readStringParam(actionParams, "filename"),

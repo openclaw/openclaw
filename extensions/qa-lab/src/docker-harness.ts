@@ -12,8 +12,6 @@ import { buildQaGatewayConfig } from "./qa-gateway-config.js";
 
 const QA_LAB_INTERNAL_PORT = 43123;
 const QA_LAB_UI_OVERLAY_DIR = "/opt/openclaw-qa-lab-ui";
-// The QA config enables ACPX. Bake the external plugin so ephemeral Gateways do
-// not block startup on a network install before their health deadline.
 const QA_DOCKER_PLUGIN_SELECTION = "acpx qa-channel qa-lab";
 
 function renderHealthcheck(port: number, retries: number, startPeriod: number) {

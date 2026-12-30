@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
+import { normalizeAccountId } from "openclaw/plugin-sdk/account-core";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
+import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import { getTelegramRuntime } from "./runtime.js";
 
 const TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES = 2_048;
@@ -10,6 +15,7 @@ const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
 
 type TopicEntry = {
   name: string;
+  nameIsImplicit?: boolean;
   creatorUserId?: number;
   iconColor?: number;
   iconCustomEmojiId?: string;
@@ -36,6 +42,20 @@ function cacheKey(chatId: number | string, threadId: number | string): string {
 
 export function resolveTelegramDirectTopicNameCacheScope(scope: string, accountId: string): string {
   return scope + "\u0000telegram-account:" + accountId;
+}
+
+export function resolveTelegramTopicNameCacheScope(params: {
+  cfg: OpenClawConfig;
+  accountId?: string | null;
+  direct: boolean;
+}): string {
+  const accountId = normalizeAccountId(
+    params.accountId ?? resolveDefaultTelegramAccountId(params.cfg),
+  );
+  const scope = resolveStorePath(params.cfg.session?.store, {
+    agentId: resolveTelegramAccountOwnerAgentId({ cfg: params.cfg, accountId }),
+  });
+  return params.direct ? resolveTelegramDirectTopicNameCacheScope(scope, accountId) : scope;
 }
 
 function resolveTopicNameCacheNamespace(scope: string): string {
@@ -136,8 +156,11 @@ export async function updateTopicName(
   const iconCustomEmojiId = patch.iconCustomEmojiId ?? existing?.iconCustomEmojiId;
   const closed = patch.closed ?? existing?.closed;
   const creatorUserId = patch.creatorUserId ?? existing?.creatorUserId;
+  const nameIsImplicit =
+    patch.name === undefined ? existing?.nameIsImplicit : (patch.nameIsImplicit ?? false);
   const merged: TopicEntry = {
     name: patch.name ?? existing?.name ?? "",
+    ...(nameIsImplicit !== undefined ? { nameIsImplicit } : {}),
     updatedAt: nextUpdatedAt(scope),
     ...(iconColor !== undefined ? { iconColor } : {}),
     ...(iconCustomEmojiId !== undefined ? { iconCustomEmojiId } : {}),
@@ -153,6 +176,16 @@ export async function updateTopicName(
   if (evictedKey) {
     await state.persistentStore.delete(evictedKey);
   }
+}
+
+export async function peekTopicName(
+  chatId: number | string,
+  threadId: number | string,
+  scope?: string,
+): Promise<Readonly<Pick<TopicEntry, "name" | "nameIsImplicit">> | undefined> {
+  const state = getTopicStoreState(scope);
+  await hydrateTopicStoreState(state);
+  return state.store.get(cacheKey(chatId, threadId));
 }
 
 export async function getTopicName(
@@ -174,12 +207,14 @@ export async function getTopicName(
 export async function recordTopicCreation(
   chatId: number | string,
   threadId: number | string,
-  creation: Pick<TopicEntry, "name" | "creatorUserId" | "iconColor" | "iconCustomEmojiId">,
+  creation: Pick<
+    TopicEntry,
+    "name" | "nameIsImplicit" | "creatorUserId" | "iconColor" | "iconCustomEmojiId"
+  >,
   scope?: string,
 ): Promise<void> {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
-  // A late creation service message must not undo a subsequent rename or close.
   const patch = state.store.has(cacheKey(chatId, threadId))
     ? { creatorUserId: creation.creatorUserId }
     : { ...creation, closed: false };

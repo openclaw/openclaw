@@ -3,8 +3,8 @@ import { ResourceLinkSchema } from "@modelcontextprotocol/core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import type { McpCatalogTool } from "../../agents/agent-bundle-mcp-catalog.types.js";
 import { runWithSessionMcpRequestSignal } from "../../agents/agent-bundle-mcp-request-context.js";
-import type { McpCatalogTool } from "../../agents/agent-bundle-mcp-types.js";
 import { readMcpAppSettings } from "../../agents/mcp-app-extension-metadata.js";
 import {
   buildMcpAppCanvasPayload,
@@ -121,7 +121,6 @@ async function launch(
   if (result.isError) {
     return { toolResult: result };
   }
-  // The retained authority is released by the view's existing runtime lease owner.
   const viewTools = appToolsFor(active, tool.serverName);
   const retained = active.retainViewAuthority(viewTools);
   let transferred = false;
@@ -166,7 +165,7 @@ async function launch(
     }
   }
 }
-function handler<T>(
+function handler<T extends { sessionKey: string; serverName?: string }>(
   schema: z.ZodType<T>,
   operation: (active: Prepared, params: T) => unknown,
   disabledResult?: McpAppDiscoverResult,
@@ -182,6 +181,15 @@ function handler<T>(
       }
       await runWithSessionMcpRequestSignal(options.signal, async () => {
         active = await prepareMcpAppExtensionRuntime(options);
+        if (
+          params.serverName &&
+          !active.catalog.servers[params.serverName]?.toolCount &&
+          (await active.canSignInToPlugin(params.serverName))
+        ) {
+          throw new Error(
+            "This app isn’t available in this chat. Plugin sign-in requires a local app server. If needed, select Sign in on the plugin’s page in Settings, then start a new chat and reopen the app.",
+          );
+        }
         const result = await operation(active, params);
         active.assertCurrent();
         options.respond(true, result);

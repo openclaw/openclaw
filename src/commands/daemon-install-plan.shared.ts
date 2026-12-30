@@ -2,6 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { isStandaloneRuntimeExecutable } from "../../cli-invocation.mjs";
 import {
+  isDisposableInstallPath,
+  resolveDurableServiceBinDir,
+  resolveDurableServiceCli,
+  type DurableServiceCliReplacement,
+} from "../daemon/durable-service-entrypoint.js";
+import type { PlannedCliEntrypoint } from "../daemon/program-args.js";
+import {
   resolveBunRuntimeInfo,
   resolvePinnedDaemonRuntimePath,
   resolvePreferredBunPath,
@@ -9,6 +16,7 @@ import {
 } from "../daemon/runtime-paths.js";
 import type { GatewayServiceEnvironmentValueSource } from "../daemon/service-types.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
+import { realpathOrUndefined } from "../infra/realpath-or-undefined.js";
 import type { DaemonInstallWarnFn } from "./daemon-install-runtime-warning.js";
 import type { GatewayDaemonRuntime } from "./daemon-runtime.js";
 
@@ -18,6 +26,7 @@ export type GatewayInstallPlan = {
   workingDirectory?: string;
   environment: Record<string, string | undefined>;
   environmentValueSources?: Record<string, GatewayServiceEnvironmentValueSource | undefined>;
+  durableCliReplacement?: DurableServiceCliReplacement;
 };
 
 function resolveGatewayDevMode(): boolean {
@@ -30,10 +39,8 @@ function resolveGatewayDevMode(): boolean {
   );
 }
 
-/** Use the running Bun only when implicit Node discovery found no supported runtime. */
 export async function resolveRunningBunFallback(params: {
   env: Record<string, string | undefined>;
-  /** Null carries an already completed discovery with no supported Node. */
   nodePath?: string | null;
 }): Promise<string | undefined> {
   if (!process.versions.bun) {
@@ -105,6 +112,41 @@ export async function resolveDaemonInstallRuntimeInputs(params: {
   return { devMode, runtime: params.runtime, runtimePath };
 }
 
+function runsCliEntrypoint(params: { runtime: GatewayDaemonRuntime; wrapperPath?: string }) {
+  return !params.wrapperPath?.trim() && params.runtime !== "standalone";
+}
+
+export async function resolveDaemonInstallPlanInputs(
+  params: Parameters<typeof resolveDaemonInstallRuntimeInputs>[0] & {
+    service: "gateway" | "node";
+    serviceCli?: { entrypoint: string | null };
+    installDurableCli?: boolean;
+  },
+): Promise<
+  Awaited<ReturnType<typeof resolveDaemonInstallRuntimeInputs>> & {
+    cliEntrypoint?: string | PlannedCliEntrypoint;
+    durableCliReplacement?: DurableServiceCliReplacement;
+  }
+> {
+  const inputs = await resolveDaemonInstallRuntimeInputs({
+    ...params,
+    devMode: params.serviceCli ? false : params.devMode,
+  });
+  const retained = params.serviceCli?.entrypoint;
+  const durable =
+    retained || inputs.devMode || !runsCliEntrypoint({ ...inputs, wrapperPath: params.wrapperPath })
+      ? undefined
+      : await resolveDurableServiceCli(params.env, {
+          install: params.installDurableCli === true,
+          service: params.service,
+        });
+  return {
+    ...inputs,
+    cliEntrypoint: retained ?? durable?.entrypoint,
+    ...(durable?.replacement ? { durableCliReplacement: durable.replacement } : {}),
+  };
+}
+
 export function resolveDaemonRuntimeBinDir(runtimePath?: string): string[] | undefined {
   const trimmed = runtimePath?.trim();
   if (!trimmed || !path.isAbsolute(trimmed)) {
@@ -113,26 +155,31 @@ export function resolveDaemonRuntimeBinDir(runtimePath?: string): string[] | und
   return [path.dirname(trimmed)];
 }
 
-function safeRealpathSync(inputPath: string): string | undefined {
-  try {
-    return fs.realpathSync.native(inputPath);
-  } catch {
-    return undefined;
-  }
-}
-
 export function resolveDaemonServicePathDirs(params: {
   runtimePath?: string;
   argv?: string[];
   env?: Record<string, string | undefined>;
   platform?: NodeJS.Platform;
+  durableCliPlanned?: boolean;
 }): string[] | undefined {
   const platform = params.platform ?? process.platform;
   const argv = params.argv ?? process.argv;
   const env = params.env ?? process.env;
   const argv1 = argv[1]?.trim();
   const dirs = new Set(resolveDaemonRuntimeBinDir(params.runtimePath));
+  const addDurable = (dir: string) => {
+    if (!isDisposableInstallPath(realpathOrUndefined(dir) ?? path.resolve(dir))) {
+      dirs.add(dir);
+    }
+  };
   const commandName = path.basename(argv1 ?? "");
+  const durableBinDir =
+    argv1 && isDisposableInstallPath(realpathOrUndefined(argv1) ?? path.resolve(argv1))
+      ? resolveDurableServiceBinDir(env, platform, { planned: params.durableCliPlanned })
+      : undefined;
+  if (durableBinDir) {
+    dirs.add(durableBinDir);
+  }
 
   if (
     argv1 &&
@@ -141,10 +188,10 @@ export function resolveDaemonServicePathDirs(params: {
       (platform === "win32" &&
         ["openclaw.cmd", "openclaw.ps1", "openclaw.exe"].includes(commandName)))
   ) {
-    dirs.add(path.dirname(argv1));
+    addDurable(path.dirname(argv1));
   }
 
-  const argvRealpath = argv1 && path.isAbsolute(argv1) ? safeRealpathSync(argv1) : undefined;
+  const argvRealpath = argv1 && path.isAbsolute(argv1) ? realpathOrUndefined(argv1) : undefined;
   for (const rawSegment of (env.PATH ?? "").split(path.delimiter)) {
     const segment = rawSegment.trim();
     if (!path.isAbsolute(segment)) {
@@ -154,9 +201,8 @@ export function resolveDaemonServicePathDirs(params: {
     if (!fs.existsSync(candidate)) {
       continue;
     }
-    const candidateRealpath = safeRealpathSync(candidate);
+    const candidateRealpath = realpathOrUndefined(candidate);
     if (argvRealpath && candidateRealpath && candidateRealpath !== argvRealpath) {
-      // Update invokes dist/index.js; the same installation's shim targets openclaw.mjs.
       const activeRoot = resolveOpenClawPackageRootSync({ argv1: argvRealpath });
       if (
         !activeRoot ||
@@ -165,7 +211,7 @@ export function resolveDaemonServicePathDirs(params: {
         continue;
       }
     }
-    dirs.add(segment);
+    addDurable(segment);
   }
 
   return dirs.size > 0 ? [...dirs] : undefined;

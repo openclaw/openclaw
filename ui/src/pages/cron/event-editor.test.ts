@@ -65,8 +65,6 @@ it("rejects an old catalog before a preserved editor synchronizes its hydrated a
     scheduleKind: "event",
     eventServer: "reviews",
   };
-  // Resolving the witness queues the test continuation after the controller
-  // resumes from this same request, so the assertion observes publication.
   const staleReadFinished = observeRead(client, () => calls === 1);
   editor.sync();
   context.agentSelection.set("other");
@@ -87,7 +85,7 @@ it("does not read runtime config while the event editor is inactive", () => {
     cron.cronCreateOpen = createOpen;
     editor.sync();
     expect(editor.view.available).toBe(true);
-    expect(editor.view.servers).toEqual([]);
+    expect(editor.view.servers).toBeNull();
   }
   expect(configRead).not.toHaveBeenCalled();
   expect(request).not.toHaveBeenCalled();

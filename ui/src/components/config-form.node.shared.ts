@@ -5,8 +5,14 @@ import { isSensitiveConfigPath } from "../../../src/config/sensitive-paths.js";
 import type { ConfigUiHints } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { isEnvPlaceholder, REDACTED_SENTINEL } from "../lib/config-form-utils.ts";
+import type {
+  ConfigSecretFields,
+  StoredSecretSources,
+} from "../lib/config/config-secret-fields.ts";
 import { formatUnknownText } from "../lib/format.ts";
 import { isSupportedConfigValueValid } from "./config-form.constraints.ts";
+import { configLabelInContext } from "./config-form.label-context.ts";
+import { humanizeConfigEnumValue } from "./config-form.labels.ts";
 import { formatConfigFormNumber } from "./config-form.numeric.ts";
 import { resolveConfigFieldMeta, type ConfigSearchCriteria } from "./config-form.search.ts";
 import {
@@ -40,18 +46,27 @@ export type ConfigNodeRenderParams = {
   controlIdentity?: unknown;
   structuredDraftOwner?: boolean;
   showLabel?: boolean;
-  /** Description rendered by the surrounding field layout. */
+  ariaLabelledBy?: string;
   descriptionId?: string;
-  /** Compact editors show effective defaults and inline collection controls. */
   compact?: boolean;
   commitOnBlur?: boolean;
-  /** Section shells own the title while collection rows still own help/default metadata. */
+  contextLabel?: string;
+  helpContext?: readonly string[];
+  sectionRoot?: boolean;
+  shorthandObject?: boolean;
+  inlineObject?: "lone-setting" | "only-group";
   showHeaderMeta?: boolean;
+  collapseObjects?: boolean;
+  progressive?: boolean;
+  summarizeObject?: (path: Array<string | number>, value: unknown) => JSX.Element;
   searchCriteria?: ConfigSearchCriteria;
   revealSensitive?: boolean;
   maskSensitive?: boolean;
   isSensitivePathRevealed?: (path: Array<string | number>) => boolean;
   onToggleSensitivePath?: (path: Array<string | number>) => void;
+  onOpenRaw?: () => void;
+  secretFields?: ConfigSecretFields;
+  replaceStoredSecrets?: StoredSecretSources;
   onPatch: (path: Array<string | number>, value: unknown) => boolean | void;
   onRemove?: (path: Array<string | number>) => boolean | void;
 };
@@ -67,9 +82,15 @@ export function configChildRenderOptions(params: ConfigNodeRenderParams) {
     disabled: params.disabled,
     compact: params.compact,
     commitOnBlur: params.commitOnBlur,
+    collapseObjects: params.collapseObjects,
+    progressive: params.progressive,
+    summarizeObject: params.summarizeObject,
     revealSensitive: params.revealSensitive,
     isSensitivePathRevealed: params.isSensitivePathRevealed,
     onToggleSensitivePath: params.onToggleSensitivePath,
+    onOpenRaw: params.onOpenRaw,
+    secretFields: params.secretFields,
+    replaceStoredSecrets: params.replaceStoredSecrets,
   };
 }
 
@@ -78,8 +99,16 @@ export function resolveConfigFieldPresentation(params: ConfigNodeRenderParams) {
   const showLabel = params.showLabel ?? true;
   return {
     label,
+    title: configLabelInContext(label, params.contextLabel),
     help,
     showLabel,
+    usingDefault:
+      params.value === undefined &&
+      (params.schema.default !== undefined ||
+        hintForPath(params.path, params.hints)?.inheritedDefault === true),
+    placement: params.compact ? undefined : ("column" as const),
+    path: params.path,
+    helpContext: params.helpContext,
     required: configFieldRequiresInput(params),
     helpId:
       params.descriptionId ??
@@ -141,15 +170,11 @@ export function getSensitiveRenderState(params: {
   isSensitivePathRevealed?: (path: Array<string | number>) => boolean;
 }) {
   const isSensitive = hasSensitiveConfigData(params.value, params.path, params.hints);
-  // The server never sends plaintext secrets: a stored secret arrives as the
-  // redaction sentinel. Revealing it would display the sentinel as an editable
-  // value; any edit then overwrites the real credential with mangled text.
   const sentinel = params.value === REDACTED_SENTINEL;
   const isRevealed =
     isSensitive &&
     !sentinel &&
     (params.revealSensitive || (params.isSensitivePathRevealed?.(params.path) ?? false));
-  // The path or hint is sensitive even when it does not hold a value yet.
   const isSensitiveField =
     hintForPath(params.path, params.hints)?.sensitive ||
     isSensitiveConfigPath(configPathKey(params.path));
@@ -161,7 +186,6 @@ export function getSensitiveRenderState(params: {
       !params.revealSensitive &&
       !isRevealed &&
       (params.value === undefined || typeof params.value === "string") &&
-      // An env placeholder such as ${TOKEN} names a variable; it is not a secret to hide.
       !(typeof params.value === "string" && isEnvPlaceholder(params.value)) &&
       (isSensitiveField || isSensitive),
     isRedacted: isSensitive && !isRevealed,
@@ -173,14 +197,16 @@ export function getSensitiveRenderState(params: {
 
 export function configEnumOptionLabel(option: unknown, options: readonly unknown[]): string {
   const presentsBooleanState = options.includes(true) && options.includes(false);
-  if (!presentsBooleanState) {
-    return formatConfigValueText(option);
-  }
-  if (option === true) {
+  if (presentsBooleanState && option === true) {
     return t("configForm.enumOn");
   }
-  if (option === false) {
+  if (presentsBooleanState && option === false) {
     return t("configForm.enumOff");
   }
-  return option === "auto" ? t("configForm.enumAuto") : formatConfigValueText(option);
+  if (presentsBooleanState && option === "auto") {
+    return t("configForm.enumAuto");
+  }
+  return typeof option === "string"
+    ? humanizeConfigEnumValue(option)
+    : formatConfigValueText(option);
 }

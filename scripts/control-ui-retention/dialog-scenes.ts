@@ -32,8 +32,6 @@ const skills = {
 const [ownSkill, sharedSkill, teamSkill] = buildSkillLibraryMock();
 const banner = readFileSync(new URL("../../docs/assets/openclaw-banner-dark.png", import.meta.url));
 
-// These fixtures and controls come from the corresponding production E2E suites.
-// Keep drafts pristine: the enclosing census dismisses twice, then retires the route.
 const groupScenario: ControlUiMockGatewayScenario = {
   sessionGroups: ["Client work"],
   sessions: baseScenario.sessions?.map((session) => ({ ...session, category: "Client work" })),
@@ -178,7 +176,6 @@ export const dialogScenes: Scene[] = [
       await sidebar.locator(".sidebar-agent-card__main").click();
       await sidebar.locator('[data-value="command:new-agent"]').click();
       await page.locator(".agent-create-dialog").waitFor();
-      // The dismissed picker leaves the pointer over a sidebar hovercard target.
       await page.mouse.move(0, 0);
     },
   },

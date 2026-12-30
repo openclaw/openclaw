@@ -11,7 +11,6 @@ export function minimumSupportedNodeVersion(engineRange: string): string | undef
         if (!minimum) {
           return [];
         }
-        // Node's release contract excludes prereleases, even when engines allow them.
         const release = `${minimum.major}.${minimum.minor}.${minimum.patch}`;
         return satisfiesRange(release, intersection) ? [release] : [];
       }),

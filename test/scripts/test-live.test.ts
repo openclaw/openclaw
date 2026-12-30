@@ -53,8 +53,6 @@ describe("scripts/test-live", () => {
         writeFakeBun(cachedBun);
         const stockRevision = "1.4.3+c6da4a4d3";
         writeFakeBun(join(root, "bun"), cached ? stockRevision : bunPin.revision);
-        // Supply only the pin's external bytes; the real resolver hashes the cached
-        // executable and writes its own verification receipt. No network or providers.
         const fixturePin = JSON.stringify({
           ...bunPin,
           artifacts: {
@@ -63,7 +61,6 @@ describe("scripts/test-live", () => {
             },
           },
         });
-        // Intercept both old and new leaf entrypoints before any provider code loads.
         writeFileSync(
           preload,
           `import fs from "node:fs";
@@ -235,7 +232,6 @@ function withLiveFixture(
     const root = fixtureLifetime.createTempDir("openclaw-test-live-");
     const fakeBunPath = join(root, "bun");
     writeFakeBun(fakeBunPath);
-    // Advance the watchdog only after both real process-group signal handlers are ready.
     const args = watchdog
       ? [
           "--input-type=module",

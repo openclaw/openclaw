@@ -4,6 +4,7 @@ import ai.openclaw.app.AndroidScreenshotFixture
 import ai.openclaw.app.AndroidScreenshotScene
 import ai.openclaw.app.AppearanceThemeFamily
 import ai.openclaw.app.AppearanceThemeMode
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
@@ -21,6 +22,7 @@ import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.parseSessionCatalogs
+import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
 import ai.openclaw.app.ui.chat.ChatScreen
 import ai.openclaw.app.ui.chat.PendingAttachment
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -223,7 +225,7 @@ class SidebarGatewayPickerTest {
     actions.assertCountEquals(1)
     composeRule.runOnIdle {
       scopes.value = listOf("operator.read", "operator.write")
-      ReflectionHelpers.getField<MutableStateFlow<NodeRuntime.GatewayControlPage?>>(runtime, "_gatewayControlPage").value = null
+      ReflectionHelpers.getField<MutableStateFlow<GatewayControlPage?>>(runtime, "_gatewayControlPage").value = null
     }
     actions.onFirst().assertIsEnabled().performClick()
     drainWithMainLooper { withTimeout(5_000) { model.chatSessionKey.first { it == "agent:main:dashboard:catalog-chat" } } }
@@ -380,6 +382,7 @@ class SidebarGatewayPickerTest {
     val owner = model.captureChatShareOwner()
     model.chatComposerState.textDrafts[owner] = "Keep Alpha"
     showSidebarAndComposer(showComposer = false)
+    awaitFocus(alpha)
     model.openGatewayAddition()
     val request = requireNotNull(model.gatewayAdditionRequest.value)
     val config = GatewayConnectConfig(requireNotNull(beta.host), requireNotNull(beta.port), false, "", "fixture-replacement-token", "")
@@ -1145,6 +1148,7 @@ class SidebarGatewayPickerTest {
                     CompositionLocalProvider(LocalLifecycleOwner provides (composerLifecycleOwner ?: LocalLifecycleOwner.current)) {
                       ChatScreen(
                         viewModel = model,
+                        offlineNotice = ChatOfflineNoticeKind.None,
                         talkActive = false,
                         showSidebarButton = false,
                         onOpenSidebar = {},

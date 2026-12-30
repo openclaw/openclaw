@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isConfigMachineOutput } from "../config-output-mode.js";
 import { createCronOutputCommand, isCronMachineOutput } from "../cron-cli/output-mode.js";
 import { isDevicesMachineOutput } from "../devices-output-mode.js";
-import { ExpectedCliError, formatCliJsonFailure } from "../failure-output.js";
+import { ExpectedCliError } from "../expected-cli-error.js";
+import { formatCliJsonFailure } from "../failure-output.js";
 import {
   isJsonOutputModeActive,
   withConsoleLogsRoutedToStderrForJson,
@@ -207,7 +208,7 @@ describe("formatCliParseErrorOutput", () => {
     expect(error).toMatchObject({
       message: 'OpenClaw does not know the command "pairng".',
       humanOutput:
-        'OpenClaw does not know the command "pairng".\nDid you mean this?\n  openclaw pairing\nTry: openclaw --help\nPlugin command? openclaw plugins list\nDocs: https://docs.openclaw.ai/cli\n',
+        'OpenClaw does not know the command "pairng".\nDid you mean this?\n  openclaw pairing\n  openclaw pair\nTry: openclaw --help\nPlugin command? openclaw plugins list\nDocs: https://docs.openclaw.ai/cli\n',
     });
   });
 
@@ -256,6 +257,21 @@ describe("formatCliParseErrorOutput", () => {
     expect(output).toBe(
       'OpenClaw sessions has no command "lst".\nDid you mean this?\n  openclaw sessions list\nTry: openclaw sessions --help\nDocs: https://docs.openclaw.ai/cli\n',
     );
+  });
+
+  it.each([
+    ["-- -nope", "commander.unknownCommand", 'OpenClaw sessions has no command "-nope".'],
+    [
+      "--no-such-option",
+      "commander.unknownOption",
+      'OpenClaw does not recognize option "--no-such-option".',
+    ],
+  ])("reports the correct lazy group error for sessions %s", async (args, code, message) => {
+    const { error, output, stdout } = await parseLazyGroupError(["sessions", ...args.split(" ")]);
+
+    expect(error).toMatchObject({ code, exitCode: 1 });
+    expect(stdout).toBe("");
+    expect(output.split("\n")[0]).toBe(message);
   });
 
   it("keeps excess arguments on a matched lazy subcommand", async () => {

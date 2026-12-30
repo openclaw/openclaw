@@ -1,6 +1,5 @@
 import type { ChannelId } from "../channels/plugins/channel-id.types.js";
 
-/** Direction of the last observed activity for a channel/account pair. */
 export type ChannelDirection = "inbound" | "outbound";
 
 type ActivityEntry = {
@@ -15,7 +14,6 @@ function keyFor(params: { channel: ChannelId; accountId?: string | null }): stri
   return `${params.channel}:${accountId}`;
 }
 
-/** Records the latest inbound or outbound activity timestamp for a channel/account. */
 export function recordChannelActivity(params: {
   channel: ChannelId;
   accountId?: string | null;
@@ -34,7 +32,6 @@ export function recordChannelActivity(params: {
   }
 }
 
-/** Returns the latest known inbound/outbound activity timestamps for a channel/account. */
 export function getChannelActivity(params: {
   channel: ChannelId;
   accountId?: string | null;

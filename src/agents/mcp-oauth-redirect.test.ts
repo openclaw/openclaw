@@ -15,12 +15,18 @@ const homeOptions = {
 };
 
 class TestDispatcher {
-  constructor(readonly options: unknown) {}
+  dispatch = vi.fn();
 }
 
-vi.mock("node:dns/promises", () => ({
-  lookup: lookupMock,
-}));
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:dns/promises") & { default: typeof import("node:dns/promises") }
+  >();
+  const overrides = {
+    lookup: lookupMock,
+  };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
 
 function installRedirectingRuntime(status: number) {
   const runtimeFetchMock = vi
@@ -50,7 +56,7 @@ async function createPreparedProvider(
 ) {
   return await withMcpOAuthProviderForTest(params, async (provider) => {
     const issuer = "https://example.com/";
-    await provider.saveClientInformation?.({ client_id: "fixture-client" });
+    await provider.saveClientInformation?.({ client_id: "fixture-client", issuer });
     await provider.saveDiscoveryState?.({
       authorizationServerUrl: issuer,
       authorizationServerMetadata: {
@@ -116,6 +122,7 @@ describe("MCP OAuth redirects", () => {
           refresh_token: "synthetic-refresh",
           token_type: "Bearer",
           expires_in: -1,
+          issuer: "https://example.com/",
         });
       });
       const runtimeFetchMock = installRedirectingRuntime(307);
@@ -123,7 +130,6 @@ describe("MCP OAuth redirects", () => {
       const error = await resolveMcpOAuthAccessToken({ identity }).catch(
         (failure: unknown) => failure,
       );
-      // A redirected token POST may already have been accepted, so the owner fences the grant.
       expect(error).toMatchObject({
         message: "MCP OAuth refresh outcome is uncertain; sign in again.",
         oauthRefreshOutcome: { phase: "after-token-response", outcome: "unknown" },

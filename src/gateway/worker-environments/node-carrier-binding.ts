@@ -2,6 +2,12 @@ import type { NodeDesktopStreamBroker } from "../desktop/node-stream-broker.js";
 import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
 
+export function getNodeTunnelDeviceId(record: WorkerEnvironmentRecord): string | undefined {
+  return typeof record.nodeDeviceId === "string" && !record.sshEndpoint && record.bootstrapReceipt
+    ? record.nodeDeviceId
+    : undefined;
+}
+
 export type WorkerNodeCarrierBinding = {
   environmentId: string;
   leaseId: string;

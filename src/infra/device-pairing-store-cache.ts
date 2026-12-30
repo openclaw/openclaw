@@ -13,7 +13,6 @@ type DevicePairingStoreCache = {
   deviceId?: string;
 };
 
-// Writer settlement invalidates snapshots across connections and worker isolates.
 const cache = resolveGlobalSingleton<{ value: DevicePairingStoreCache | undefined }>(
   Symbol.for("openclaw.devicePairingStoreCache"),
   () => ({ value: undefined }),
@@ -28,7 +27,6 @@ export function invalidateDevicePairingStoreCache(database: {
   }
 }
 
-/** Borrowed worker facts; projections must not mutate this revision's cached rows. */
 export function readCachedDevicePairingStoreSnapshot(
   db: EngineConnection,
   path: string,
@@ -56,7 +54,6 @@ export function readCachedDevicePairingStoreSnapshot(
         })
       : read();
   if (writeRevision !== undefined) {
-    // A commit during the read retires this captured revision on the next lookup.
     cache.value = { connection: db, path, ...snapshot, writeRevision, deviceId };
   }
   return snapshot;

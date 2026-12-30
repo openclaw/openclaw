@@ -1,6 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import * as telegramTransport from "./fetch.js";
+import * as telegramTransport from "./fetch-transport.js";
 import type {
   TelegramIngressWorkerCommand,
   TelegramIngressWorkerMessage,
@@ -20,11 +20,13 @@ const expectMessage = (messages: TelegramIngressWorkerMessage[], fields: object)
   expect(messages).toContainEqual(expect.objectContaining(fields));
 
 function createRuntime(
-  responses: Response[],
+  responses: Array<Response | Error>,
   options: {
     stopAfterPollSuccesses?: number;
     timeoutSeconds?: number;
     acknowledge?: () => Promise<number>;
+    rejectAdmission?: string;
+    initialUpdateId?: number;
   } = {},
 ) {
   const calls: number[] = [];
@@ -47,7 +49,13 @@ function createRuntime(
             requestId: message.requestId,
             result: { ok: true, updateId },
           });
-        if (options.acknowledge) {
+        if (options.rejectAdmission) {
+          sendCommand({
+            type: "spool-ack",
+            requestId: message.requestId,
+            result: { ok: false, message: options.rejectAdmission },
+          });
+        } else if (options.acknowledge) {
           void options.acknowledge().then(acknowledge);
         } else {
           acknowledge(42);
@@ -71,9 +79,13 @@ function createRuntime(
       JSON.parse((init?.body as string | undefined) ?? "{}") as Record<string, unknown>,
     );
     const responseIndex = Math.min(calls.length - 1, responses.length - 1);
-    return expectDefined(responses[responseIndex], `Telegram response ${responseIndex}`);
+    const response = expectDefined(responses[responseIndex], `Telegram response ${responseIndex}`);
+    if (response instanceof Error) {
+      throw response;
+    }
+    return response;
   };
-  vi.spyOn(telegramTransport, "resolveTelegramTransport").mockReturnValue({
+  vi.spyOn(telegramTransport, "createTelegramTransport").mockReturnValue({
     fetch: fetchImpl,
     sourceFetch: fetchImpl,
     close: async () => {},
@@ -82,7 +94,7 @@ function createRuntime(
     options: {
       token: "test-auth-token",
       accountId: "acct",
-      initialUpdateId: null,
+      initialUpdateId: options.initialUpdateId ?? null,
       apiRoot: "https://api.telegram.test",
       timeoutSeconds: options.timeoutSeconds ?? 1,
     },
@@ -131,6 +143,40 @@ it("keeps short polling until a getUpdates request succeeds", async () => {
   }
 });
 
+function fetchFailure(code: string): TypeError {
+  return new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) });
+}
+
+it("retries a bad TLS record at the same getUpdates offset", async function retryBadRecordMac() {
+  const runtime = createRuntime(
+    [
+      emptyPoll(),
+      fetchFailure("ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC"),
+      jsonResponse(200, { ok: true, result: [{ update_id: 42 }] }),
+      emptyPoll(),
+    ],
+    { initialUpdateId: 41, stopAfterPollSuccesses: 3, timeoutSeconds: 30 },
+  );
+
+  await Promise.all([runtime.done, vi.advanceTimersByTimeAsync(1_000)]);
+
+  expect(runtime.elapsed()).toEqual([0, 0, 1_000, 1_000]);
+  expect(runtime.pollBodies).toMatchObject([
+    { offset: 42, timeout: 0 },
+    { offset: 42, timeout: 30 },
+    { offset: 42, timeout: 30 },
+    { offset: 43, timeout: 30 },
+  ]);
+  expectMessage(runtime.messages, { type: "spooled", updateId: 42 });
+});
+
+it("propagates TLS certificate failures", async function rejectInvalidCertificate() {
+  const failure = fetchFailure("ERR_TLS_CERT_ALTNAME_INVALID");
+  const runtime = createRuntime([failure]);
+
+  await expect(runtime.done).rejects.toBe(failure);
+});
+
 it("backs off idle polls without hot spinning and resets immediately when activity resumes", async () => {
   const runtime = createRuntime(
     [
@@ -162,7 +208,6 @@ it("advances getUpdates offset only after the whole response is acknowledged", a
   );
 
   await flushRuntime();
-  // The response stays intact while its one spool-ack is held.
   expect(messages.filter((message) => message.type === "updates")).toEqual([
     expect.objectContaining({ updates, queued: 3 }),
   ]);
@@ -177,9 +222,41 @@ it("advances getUpdates offset only after the whole response is acknowledged", a
   expect(messages.filter((message) => message.type === "spooled")).toEqual([
     expect.objectContaining({ type: "spooled", updateId: 44 }),
   ]);
-  // Second getUpdates must use offset = lastUpdateId + 1 only after spool-ack.
   expect(pollBodies[1]?.offset).toBe(45);
   expect(pollBodies.map((body) => body.timeout)).toEqual([0, 1]);
+});
+
+it("does not advance the offset when a batch spool has an unknown outcome", async () => {
+  const error = "PostgreSQL connection lost outcome unknown";
+  const runtime = createRuntime(
+    [jsonResponse(200, { ok: true, result: [{ update_id: 42 }, { update_id: 44 }] })],
+    { initialUpdateId: 40, rejectAdmission: error },
+  );
+  const workerExit = expect(runtime.done).rejects.toThrow(error);
+
+  await flushRuntime();
+  await workerExit;
+
+  expect(runtime.pollBodies.map((body) => body.offset)).toEqual([41]);
+  expect(runtime.messages.some((message) => message.type === "spooled")).toBe(false);
+  expect(runtime.messages.some((message) => message.type === "poll-success")).toBe(false);
+  expectMessage(runtime.messages, { type: "poll-error", message: error });
+});
+
+it("confirms a response whose update ids restarted below the previous offset", async () => {
+  const { pollBodies, done } = createRuntime(
+    [jsonResponse(200, { ok: true, result: [{ update_id: 30_739_880 }] }), emptyPoll()],
+    {
+      stopAfterPollSuccesses: 2,
+      initialUpdateId: 879_582_717,
+      acknowledge: async () => 30_739_880,
+    },
+  );
+  await flushRuntime();
+  await vi.advanceTimersByTimeAsync(0);
+  await done;
+
+  expect(pollBodies.map((body) => body.offset)).toEqual([879_582_718, 30_739_881]);
 });
 
 it("honors Telegram retry_after for getUpdates 429 responses", async () => {

@@ -1,4 +1,3 @@
-// Real WebSocket coverage for delivery settlement after an acknowledged abort.
 import path from "node:path";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -11,7 +10,6 @@ import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import type { GetReplyOptions } from "../auto-reply/get-reply-options.types.js";
 import type { InternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
 import { readReplySourceInput } from "../auto-reply/reply/reply-source-binding.js";
-import { clearConfigCache } from "../config/config.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
@@ -63,9 +61,7 @@ function trackChatTerminalStates(socket: GatewaySocket, runId: string): string[]
       ) {
         terminalStates.push(frame.payload.state);
       }
-    } catch {
-      // The owned test socket may also carry unrelated gateway events.
-    }
+    } catch {}
   });
   return terminalStates;
 }
@@ -96,7 +92,6 @@ afterEach(async () => {
     () => {
       dispatchInboundMessageMock.mockReset();
       testState.sessionStorePath = undefined;
-      clearConfigCache();
     },
   );
 });
@@ -157,7 +152,6 @@ describe("gateway WebSocket chat abort settlement", () => {
               waitSettled = true;
             },
           );
-          // The real owner installs its waiter synchronously before returning this promise.
           waitInstalled.resolve();
         }
         return work;
@@ -240,7 +234,6 @@ describe("gateway WebSocket chat abort settlement", () => {
         const started = await rpcReq(socket, "chat.send", sendParameters);
         expect(started.ok).toBe(true);
         expect(started.payload).toMatchObject({ runId, status: "started" });
-        // The ACK owns durable custody; backend admission happens in detached dispatch.
         await withinTest(dispatchStarted.promise, signal);
         if (settlement === "accepted-injection") {
           expect(injectionWork).toHaveLength(1);
@@ -263,7 +256,6 @@ describe("gateway WebSocket chat abort settlement", () => {
           expect(terminalStates).toEqual([]);
         }
 
-        // Hold the wait deadline while real abort and persistence work establishes ordering.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         let waitResponse =
           settlement === "queued-dispatch-settled"
@@ -275,7 +267,6 @@ describe("gateway WebSocket chat abort settlement", () => {
           await withinTest(waitInstalled.promise, signal);
         }
         if (settlement === "accepted-injection") {
-          // Direct native acceptance retains a terminal wait; it is not a queued follow-up.
           expect(waitSettled).toBe(false);
           expect(terminalStates).toEqual([]);
         }
@@ -302,6 +293,7 @@ describe("gateway WebSocket chat abort settlement", () => {
         const abortResponse = rpcReq(socket, "chat.abort", {
           sessionKey: "main",
           runId,
+          userInitiated: true,
         });
         frames.push(abortResponse);
         const aborted = await withinTest(abortResponse, signal);
@@ -354,11 +346,19 @@ describe("gateway WebSocket chat abort settlement", () => {
           payload: terminalResponse.payload,
         });
 
-        // Replay can itself record an aborted receipt, so it must follow the original wait.
-        // It also orders any contradictory terminal frame before this cached response.
         const replay = await rpcReq(socket, "chat.send", sendParameters);
-        expect(replay.ok).toBe(true);
-        expect(replay.payload).toMatchObject({ runId, status: "timeout", summary: "aborted" });
+        if (settlement === "accepted-injection") {
+          expect(replay).toMatchObject({
+            ok: false,
+            error: {
+              code: "INVALID_REQUEST",
+              details: { reason: "chat-input-cancelled", endCause: "user-stop" },
+            },
+          });
+        } else {
+          expect(replay.ok).toBe(true);
+          expect(replay.payload).toMatchObject({ runId, status: "timeout", summary: "aborted" });
+        }
         expect(terminalStates).toEqual(["aborted"]);
       } finally {
         vi.useRealTimers();

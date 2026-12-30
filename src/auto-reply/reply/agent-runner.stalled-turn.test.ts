@@ -1,20 +1,27 @@
-// Tests how an admitted interactive run continues a turn the stale watchdog dropped.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { wrapToolWithBeforeToolCallHook } from "../../agents/agent-tools.before-tool-call.js";
 import {
-  createAdmittedRunOperatorAuthority,
-  type AdmittedRunOperatorAuthority,
-} from "../../agents/admitted-run-context.js";
+  createCatalogCodeModeHarness,
+  pluginToolWithExecute,
+  resetCodeModeTestState,
+} from "../../agents/code-mode.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import {
+  loadTranscriptEvents,
+  replaceSessionEntry,
+} from "../../config/sessions/session-accessor.js";
 import { createChatSendLateFollowupDisposition } from "../../gateway/server-methods/chat-send-late-followup.js";
 import { createChatSendLateReplyFinalizer } from "../../gateway/server-methods/chat-send-source-finalization.js";
 import { createGatewayRequestContext } from "../../gateway/server-request-context.js";
 import { makeContextParams } from "../../gateway/server-request-context.test-support.js";
 import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
+import { SESSION_WATCHDOG_QUIET_TOOL_MS } from "../../sessions/session-controller.watchdog-state.js";
 import { resetSessionControllerStateForTest } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import {
@@ -45,6 +52,7 @@ import { admitReplyTurn } from "./reply-turn-admission.js";
 import {
   isReplyOperationStalledBeforeOutput,
   resolveStalledTurnNoticeText,
+  STALLED_TURN_GUIDANCE,
 } from "./stalled-turn-recovery.js";
 import { createReplyParams } from "./test-helpers.js";
 
@@ -52,7 +60,6 @@ afterEach(() => clearRuntimeConfigSnapshot());
 
 const mocks = vi.hoisted(() => ({
   executeAgentTurn: vi.fn(),
-  preflight: vi.fn(async (_params: { abortSignal: AbortSignal }) => undefined),
   drainedRuns: vi.fn(async (_run: FollowupRun) => {}),
   executeFollowups: false,
   routeReply: vi.fn(async (..._args: unknown[]) => ({ ok: true, delivered: true })),
@@ -62,9 +69,8 @@ const executeAgentTurnMock = mocks.executeAgentTurn;
 const drainedRuns = mocks.drainedRuns;
 let executionStarted = createDeferred();
 
-// mock-isolation: Stalled-turn cases replace the complete compaction and memory-flush boundary.
+// mock-isolation: Stalled-turn cases replace the memory-flush boundary.
 vi.mock("./agent-runner-memory.js", () => ({
-  runSessionCompactionIfNeeded: (params: { abortSignal: AbortSignal }) => mocks.preflight(params),
   runMemoryFlushIfNeeded: async () => ({ sessionEntry: undefined, outcome: "skipped" }),
 }));
 
@@ -107,6 +113,10 @@ type StalledRun = {
 };
 
 const queueKey = "agent:main:telegram:direct:stalled";
+const STALLED_NOTICE =
+  "⚠️ This turn was interrupted because it stopped making progress. Please try again.";
+const TIMED_OUT_NOTICE =
+  "⚠️ The request took too long. Check the conversation for any completed work before trying again.";
 const settings: QueueSettings = { mode: "followup", debounceMs: 0 };
 
 async function createStalledRun(
@@ -238,12 +248,11 @@ function createQueuedRequest(
 describe("runReplyAgent stalled turn continuation", () => {
   beforeEach(() => {
     setRuntimeConfigSnapshot({});
-    clearSessionQueues([queueKey]);
+    clearSessionQueues([queueKey], "reset");
     resetSessionControllerStateForTest();
     drainedRuns.mockReset();
     mocks.executeFollowups = false;
     executionStarted = createDeferred();
-    mocks.preflight.mockReset().mockResolvedValue(undefined);
     mocks.routeReply.mockClear();
     mocks.followupSettled = () => {};
     executeAgentTurnMock
@@ -260,10 +269,77 @@ describe("runReplyAgent stalled turn continuation", () => {
   });
 
   afterEach(async () => {
-    clearSessionQueues([queueKey]);
+    clearSessionQueues([queueKey], "reset");
     resetSessionControllerStateForTest();
     await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
+  });
+
+  it("settles a real Code Mode bridge that never replies at the quiet-tool bound and drains newer input", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const bridgeStarted = createTestCheckpoint();
+    const toolSettled = createDeferred<unknown>();
+    const bridge = pluginToolWithExecute("never_reply", "Never replies", async () => {
+      bridgeStarted.resolve();
+      return await new Promise<never>(() => {});
+    });
+    executeAgentTurnMock.mockImplementationOnce(
+      async ({ replyOperation }: { replyOperation: ReplyOperation }) => {
+        const harness = createCatalogCodeModeHarness([bridge], {
+          codeMode: { executor: "node" },
+          abortSignal: replyOperation.abortSignal,
+        });
+        const watchdogAttempt = replyOperation.watchdog.attachAttempt({
+          assertCurrent: () => replyOperation.abortSignal.throwIfAborted(),
+        });
+        const tool = wrapToolWithBeforeToolCallHook(harness.tools[0]!, {
+          ...harness.ctx,
+          watchdogAttempt,
+        });
+        try {
+          const result = await tool.execute(
+            "never-reply-call",
+            {
+              code: "return await never_reply({});",
+              awaitResults: true,
+            },
+            replyOperation.abortSignal,
+          );
+          toolSettled.resolve(result);
+          return { runId: "stalled-run", outcome: { kind: "aborted", reason: "user" } };
+        } finally {
+          watchdogAttempt.close();
+        }
+      },
+    );
+    try {
+      const stalled = await createStalledRun();
+      await bridgeStarted.waitBefore(stalled.run, "Code Mode settled before the bridge started");
+      const startedAt = Date.now();
+      const queued = createQueuedRequest(stalled, { senderId: "traveler", to: "12345" });
+      expect(enqueueFollowupRun(queueKey, queued, settings, "message-id", drainedRuns, false)).toBe(
+        true,
+      );
+      vi.setSystemTime(startedAt + SESSION_WATCHDOG_QUIET_TOOL_MS - 1);
+      await stalled.operation.watchdog.tick();
+      expect(stalled.operation.result).toBeNull();
+      expect(drainedRuns).not.toHaveBeenCalled();
+
+      vi.setSystemTime(startedAt + SESSION_WATCHDOG_QUIET_TOOL_MS);
+      await stalled.operation.watchdog.tick();
+      expect(stalled.operation.result).toEqual({ kind: "failed", code: "run_stalled" });
+      expect(await toolSettled.promise).toMatchObject({
+        details: { status: "failed", code: "aborted" },
+      });
+      expect(isReplyOperationStalledBeforeOutput(stalled.operation)).toBe(true);
+      expect(stalled.runState.continueStalledTurn?.()).toBe(true);
+      await settleStalledOwner(stalled);
+      await vi.waitFor(() => expect(drainedRuns).toHaveBeenCalledExactlyOnceWith(queued));
+      expect(getFollowupQueueDepth(queueKey)).toBe(0);
+    } finally {
+      await resetCodeModeTestState();
+      vi.useRealTimers();
+    }
   });
 
   it("queues one transcript-only recovery without transferring personal authoring authority", async () => {
@@ -282,13 +358,12 @@ describe("runReplyAgent stalled turn continuation", () => {
 
     expect(stalled.runState.continueStalledTurn?.()).toBe(true);
     expect(getFollowupQueueDepth(queueKey)).toBe(1);
-    // The lane stays dormant until the stalled owner releases the session.
     expect(drainedRuns).not.toHaveBeenCalled();
 
     await settleStalledOwner(stalled);
     await vi.waitFor(() => expect(drainedRuns).toHaveBeenCalledOnce());
     const recovery = drainedRuns.mock.calls[0]?.[0];
-    expect(recovery?.prompt).toContain("previous turn stopped making progress");
+    expect(recovery?.prompt).toContain(STALLED_TURN_GUIDANCE);
     await expectTranscriptOnlyRecovery(stalled, recovery);
     expect(recovery?.disableTools).toBeUndefined();
     const authoring = recovery?.run.skillLibraryAuthoring;
@@ -353,7 +428,7 @@ describe("runReplyAgent stalled turn continuation", () => {
       expect(stalled.runState.continueStalledTurn?.()).toBe(true);
       expect(queued.currentInboundContext?.fragments).toContainEqual({
         kind: "runtime-instruction",
-        text: expect.stringContaining("previous turn stopped making progress"),
+        text: expect.stringContaining(STALLED_TURN_GUIDANCE),
       });
       await settleStalledOwner(stalled);
       await settled.promise;
@@ -373,7 +448,6 @@ describe("runReplyAgent stalled turn continuation", () => {
     },
   );
 
-  // Default DM scope shares one main session across senders.
   it("never hands the stalled request past another sender's earlier queued request", async () => {
     const stalled = await createStalledRun();
     const queued = createQueuedRequest(stalled, { senderId: "bystander", to: "67890" });
@@ -447,110 +521,126 @@ describe("runReplyAgent stalled turn continuation", () => {
     expect(getFollowupQueueDepth(queueKey)).toBe(0);
   });
 
-  it("leaves dispatch responsible for a stall before the request reaches the transcript", async () => {
-    const preflightStarted = createDeferred();
-    mocks.preflight.mockImplementationOnce(async ({ abortSignal }) => {
-      preflightStarted.resolve();
-      await new Promise<void>((resolve) => {
-        abortSignal.addEventListener("abort", () => resolve(), { once: true });
-      });
-      abortSignal.throwIfAborted();
-      return undefined;
-    });
-    const stalled = await createStalledRun();
-    const settled = stalled.run.catch(() => undefined);
-    await awaitGateBeforeSettlement(
-      preflightStarted.promise,
-      stalled.run,
-      "The admitted turn settled before preflight",
-    );
-    stalled.operation.abortForStall();
-
-    const continued = stalled.runState.continueStalledTurn?.();
-    await settled;
-    stalled.operation.complete();
-    await stalled.operation.ownerSettlement;
-    expect(stalled.recorder.hasPersisted()).toBe(false);
-    expect(continued).toBe(false);
-    expect(getFollowupQueueDepth(queueKey)).toBe(0);
-    expect(executeAgentTurnMock).not.toHaveBeenCalled();
-    expect(await readTranscriptMessages(stalled.transcriptTarget)).toEqual([]);
-  });
-
-  it("falls back to the notice once the stalled turn's authority is revoked", async () => {
-    let revoked = false;
-    const operatorAuthority = createAdmittedRunOperatorAuthority({
-      profileId: "operator",
-      scopes: ["operator.write"],
-      assertCurrent: () => {
-        if (revoked) {
-          throw new Error("operator authority revoked");
-        }
+  it.each([
+    {
+      name: "stalls",
+      stop: (operation: ReplyOperation) => operation.abortForStall(),
+      saved: ["Half an answer", STALLED_NOTICE],
+      errorMessage: STALLED_NOTICE,
+    },
+    {
+      name: "stalls with rejected CLI output",
+      stop: (operation: ReplyOperation) => operation.abortForStall(),
+      partialRejected: true,
+      saved: [STALLED_NOTICE],
+      errorMessage: STALLED_NOTICE,
+    },
+    {
+      name: "stalls after the session store changes",
+      stop: (operation: ReplyOperation) => operation.abortForStall(),
+      switchStore: true,
+      saved: [],
+      errorMessage: `${STALLED_NOTICE} Stopped, but a reply could not be saved to history. Copy any visible text before leaving this chat.`,
+    },
+    {
+      name: "runs out of time",
+      stop: async (operation: ReplyOperation) => {
+        operation.watchdog.attachAttempt({ assertCurrent() {} }).setExecutionDeadline(Date.now());
+        await operation.watchdog.tick();
+        expect(operation.recoveryClassification).toBe("execution_deadline");
       },
-    });
-    const stalled = await createStalledRun({ operatorAuthority });
-    await stallBeforeOutput(stalled);
-    revoked = true;
+      saved: ["Half an answer", TIMED_OUT_NOTICE],
+      errorMessage: TIMED_OUT_NOTICE,
+    },
+  ])(
+    "sends one Web UI notice and keeps only what belongs in history when the recovery $name",
+    async (testCase) => {
+      mocks.executeFollowups = true;
+      const settled = createDeferred();
+      mocks.followupSettled = settled.resolve;
+      const context = createGatewayRequestContext(makeContextParams());
+      const chatSendOwner = createChatSendLateFollowupDisposition({
+        runId: "chat-send-run",
+        originatingChannel: "webchat",
+        logGateway: context.logGateway,
+        deliver: createChatSendLateReplyFinalizer({
+          terminalEntry: undefined,
+          accountId: undefined,
+          context,
+          session: {
+            agentId: "main",
+            backingSessionId: "stalled-session",
+            cfg: {},
+            clientRunId: "chat-send-run",
+            sessionKey: queueKey,
+            sessionLoadOptions: { agentId: "main" },
+          },
+        }),
+      });
+      const stalled = await createStalledRun({
+        originatingChannel: "webchat",
+        queuedFollowupReplyDisposition: { kind: "deliver", deliver: chatSendOwner.deliver },
+      });
+      await stallBeforeOutput(stalled);
+      const replacement = {
+        ...stalled.transcriptTarget,
+        storePath: `${stalled.transcriptTarget.cwd}/replacement/sessions.json`,
+      };
+      await replaceSessionEntry(replacement, {
+        sessionId: replacement.sessionId,
+        updatedAt: 1,
+      });
+      executeAgentTurnMock.mockImplementationOnce(async ({ replyOperation, opts }) => {
+        context.chatRunState.updateBuffer(opts.runId, { itemId: "live", text: "Half an answer" });
+        await testCase.stop(replyOperation);
+        if (testCase.switchStore) {
+          setRuntimeConfigSnapshot({ session: { store: replacement.storePath } });
+        }
+        return {
+          runId: opts.runId,
+          outcome: {
+            kind: "aborted",
+            reason: "user",
+            ...(testCase.partialRejected ? { partialRejected: true } : {}),
+          },
+        };
+      });
 
-    expect(stalled.runState.continueStalledTurn?.()).toBe(false);
-    expect(getFollowupQueueDepth(queueKey)).toBe(0);
+      expect(stalled.runState.continueStalledTurn?.()).toBe(true);
+      await settleStalledOwner(stalled);
+      await settled.promise;
 
-    await settleStalledOwner(stalled);
-    expect(drainedRuns).not.toHaveBeenCalled();
-  });
-
-  it("sends the Web UI notice, not a second recovery, when the recovery also stalls", async () => {
-    mocks.executeFollowups = true;
-    const settled = createDeferred();
-    mocks.followupSettled = settled.resolve;
-    const context = createGatewayRequestContext(makeContextParams());
-    const chatSendOwner = createChatSendLateFollowupDisposition({
-      runId: "chat-send-run",
-      originatingChannel: "webchat",
-      logGateway: context.logGateway,
-      deliver: createChatSendLateReplyFinalizer({
-        terminalEntry: undefined,
-        accountId: undefined,
-        context,
-        session: {
-          agentId: "main",
-          backingSessionId: "stalled-session",
-          cfg: {},
-          clientRunId: "chat-send-run",
-          sessionKey: queueKey,
-          sessionLoadOptions: { agentId: "main" },
-        },
-      }),
-    });
-    const stalled = await createStalledRun({
-      originatingChannel: "webchat",
-      queuedFollowupReplyDisposition: { kind: "deliver", deliver: chatSendOwner.deliver },
-    });
-    await stallBeforeOutput(stalled);
-    executeAgentTurnMock.mockImplementationOnce(async ({ replyOperation }) => {
-      replyOperation.abortForStall();
-      return { runId: "recovery-run", outcome: { kind: "aborted", reason: "user" } };
-    });
-
-    expect(stalled.runState.continueStalledTurn?.()).toBe(true);
-    await settleStalledOwner(stalled);
-    await settled.promise;
-
-    expect(drainedRuns).toHaveBeenCalledOnce();
-    expect(executeAgentTurnMock).toHaveBeenCalledTimes(2);
-    expect(getFollowupQueueDepth(queueKey)).toBe(0);
-    const chatEvents = vi
-      .mocked(context.broadcast)
-      .mock.calls.filter(([event]) => event === "chat")
-      .map(([, payload]) => payload);
-    expect(chatEvents).toEqual([
-      expect.objectContaining({
-        state: "error",
-        errorMessage:
-          "⚠️ This turn was interrupted because it stopped making progress. Please try again.",
-      }),
-    ]);
-  });
+      expect(drainedRuns).toHaveBeenCalledOnce();
+      expect(executeAgentTurnMock).toHaveBeenCalledTimes(2);
+      expect(getFollowupQueueDepth(queueKey)).toBe(0);
+      const chatEvents = vi
+        .mocked(context.broadcast)
+        .mock.calls.filter(([event]) => event === "chat")
+        .map(([, payload]) => payload);
+      expect(chatEvents).toEqual([
+        expect.objectContaining({
+          state: "error",
+          errorMessage: testCase.errorMessage,
+        }),
+      ]);
+      const readSaved = async (target: typeof replacement) =>
+        (await loadTranscriptEvents(target)).flatMap((event) => {
+          const row = event as {
+            customType?: string;
+            content?: unknown;
+            message?: { openclawAbort?: unknown; openclawDisplayContent?: { text: string }[] };
+          };
+          if (row.customType === "run-failed-before-reply") {
+            return [row.content];
+          }
+          return row.message?.openclawAbort
+            ? (row.message.openclawDisplayContent ?? []).map(({ text }) => text)
+            : [];
+        });
+      expect(await readSaved(stalled.transcriptTarget)).toEqual(testCase.saved);
+      expect(await readSaved(replacement)).toEqual([]);
+    },
+  );
 
   it("leaves the notice with a group-thread participant whose source declares no reply owner", async () => {
     const stalled = await createStalledRun({

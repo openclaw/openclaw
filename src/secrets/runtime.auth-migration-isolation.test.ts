@@ -11,8 +11,6 @@ let prepareSecretsRuntimeSnapshot: typeof import("./runtime.js").prepareSecretsR
 
 describe("auth profile migration isolation", () => {
   beforeEach(async () => {
-    // This shard is non-isolated, so load the singleton-backed runtime and auth helpers
-    // from one fresh graph after neighboring tests reset the module cache.
     vi.resetModules();
     ({
       activateSecretsRuntimeSnapshot,

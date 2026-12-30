@@ -13,7 +13,6 @@ type StreamSandboxContext = {
 
 const contexts = new WeakMap<SandboxContext, StreamSandboxContext>();
 
-/** Only the sandbox provisioning owner can supply persistent execution's logical target. */
 export function bindStreamSandboxContext(
   sandbox: SandboxContext,
   context: StreamSandboxContext,
@@ -31,7 +30,6 @@ export function readStreamSandboxContext(
     throw new Error("Persistent streams require an admitted Docker sandbox context.");
   }
   context.assertCurrent?.();
-  context.operatorAuthority?.assertCurrent();
   return { ...context, configLabel };
 }
 
@@ -46,23 +44,6 @@ export function captureCronStreamSandboxTarget(params: {
   if (context.agentId !== params.agentId || sandbox.sessionKey !== params.sessionKey) {
     throw new Error("The stream's creator session does not own this sandbox context.");
   }
-  const authority = context.operatorAuthority;
-  const operator = (() => {
-    if (!authority) {
-      return undefined;
-    }
-    if (authority.gatewayAccessGrant === undefined || !authority.readCurrentRoleFacts) {
-      throw new Error("This sandbox's original access cannot be resumed for a persistent stream.");
-    }
-    const roleFacts = authority.readCurrentRoleFacts();
-    return {
-      profileId: authority.profileId,
-      scopes: [...authority.scopes],
-      assignedRole: roleFacts.assignedRole,
-      githubLogin: roleFacts.githubLogin ?? null,
-      gatewayAccessGrant: authority.gatewayAccessGrant,
-    };
-  })();
   return {
     version: 1,
     backendId: "docker",
@@ -77,6 +58,5 @@ export function captureCronStreamSandboxTarget(params: {
     containerWorkdir: sandbox.containerWorkdir,
     ...(sandbox.workspaceSource ? { workspaceSource: sandbox.workspaceSource } : {}),
     configLabel: context.configLabel,
-    ...(operator ? { operator } : {}),
   };
 }

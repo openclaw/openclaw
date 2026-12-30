@@ -3,7 +3,6 @@ import { DerivedProtocolSchemas } from "./protocol-schema-selection.js";
 import type { Registry } from "./protocol-schema-types.js";
 import { SessionPlacementProtocolSchemas } from "./session-placement.js";
 
-/** Public schema registry keyed by stable protocol schema name. */
 export const ProtocolSchemas: Registry = {
   ...DerivedProtocolSchemas,
   ...MigrationProtocolSchemas,

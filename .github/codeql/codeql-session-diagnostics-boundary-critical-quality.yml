@@ -15,7 +15,6 @@ query-filters:
 
 paths:
   - src/auto-reply/reply/queue
-  - src/auto-reply/reply/post-compaction-context.ts
   - src/auto-reply/reply/startup-context.ts
   - src/infra/diagnostic-*.ts
   - src/infra/diagnostics-timeline.ts

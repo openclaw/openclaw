@@ -2,6 +2,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import type { ThemeDefinition } from "../../../packages/gateway-protocol/src/theme.ts";
 import { createThemePaletteFixture } from "../../../test/helpers/theme-fixture.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { createThemedChatOpener, themeConfigResponse } from "./theme-typography.test-support.ts";
 
@@ -12,7 +13,6 @@ const suite = createControlUiE2eSuite({
 const openThemedChat = createThemedChatOpener(suite);
 const id = "ghost-claw-theme/ghost-claw";
 const darkUrl = "/__openclaw__/plugin-theme-art/ghost-claw-theme/ghost-claw/background/dark?v=1";
-// 16 × 10 lossless WebP in a single green.
 const darkImage = Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvD0ACAAfQtXZUp/+BiOh/AAA=", "base64");
 const definition: ThemeDefinition = {
   name: "Ghost Claw",
@@ -46,9 +46,17 @@ suite.define(() => {
       artRequests.push(new URL(route.request().url()).pathname);
       return route.fulfill({ contentType: "image/webp", body: darkImage });
     });
-    await page.goto(suite.server.baseUrl + "new");
+    await page.goto(suite.server.baseUrl + "settings/appearance");
+    await expect
+      .poll(() => page.locator('[data-background-source="none"]').getAttribute("aria-pressed"))
+      .toBe("true");
+    expect(
+      await page.locator(".shell").evaluate((element) => getComputedStyle(element).backgroundImage),
+    ).toBe("none");
+    await page.locator('[data-background-source="theme"]').click();
+    await evaluateControlUiContext(page, (app) => app.navigate("new-session"));
     const paint = () =>
-      page.locator(".shell").evaluate((element) => ({
+      page.locator(".session-background__image--theme").evaluate((element) => ({
         image: getComputedStyle(element).backgroundImage,
         overlay: document.documentElement.style.getPropertyValue("--app-background-image"),
         theme: document.documentElement.dataset.theme,
@@ -58,7 +66,6 @@ suite.define(() => {
       theme: "custom",
     });
     expect(artRequests).toEqual([darkUrl.split("?")[0]]);
-    // Dimmed like a default-strength upload: at least half theme-colored scrim, never opaque.
     const scrim = Number(/(\d+(?:\.\d+)?)%, transparent/u.exec((await paint()).overlay)?.[1]);
     expect(scrim).toBeGreaterThanOrEqual(50);
     expect(scrim).toBeLessThan(100);

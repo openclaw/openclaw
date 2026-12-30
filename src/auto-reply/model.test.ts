@@ -1,7 +1,118 @@
 import { describe, expect, it } from "vitest";
+import { shouldForwardModelCommandToServer } from "./commands-registry.shared.js";
 import { extractModelDirective } from "./model.js";
+import {
+  isModelIndependentDirectiveCommand,
+  parseInlineSessionDirectives,
+} from "./reply/directive-handling.parse.js";
+
+it.each([
+  ["@google:work", true, true],
+  ['@"google:account+work"', true, true],
+  ["@google:work summarize this", true, false],
+  ["google/gemini-4-neon", false, true],
+  ["google/gemini-4-argon@google:work", true, true],
+  ["google/gemini-4-neon@google:work+team", true, true],
+  ["google/gemini-4-neon@google:ops!", true, true],
+  ['google/gemini-4-neon@"google:team/work"', true, true],
+  ["google/gemini-4-neon@", true, true],
+  ["sample/model@20260101", false, true],
+  ["sample/model@q4_K_M", false, true],
+  ["sample/model@20260101@sample:work", true, true],
+  ["google/gemini-4-neon -s", true, true],
+  ["google/gemini-4-neon explain this", true, false],
+] as const)("routes /model %s without consuming inline tasks", (args, forward, independent) => {
+  expect(shouldForwardModelCommandToServer(args)).toBe(forward);
+  expect(isModelIndependentDirectiveCommand("model", args)).toBe(independent);
+});
 
 describe("extractModelDirective", () => {
+  it("preserves sibling directive text inside the selected account ID", () => {
+    expect(
+      parseInlineSessionDirectives('/model @"google:team /think high ops" /verbose on'),
+    ).toMatchObject({
+      rawModelProfile: "google:team /think high ops",
+      hasThinkDirective: false,
+      hasVerboseDirective: true,
+      cleaned: "",
+    });
+  });
+
+  it.each(["    ", "\t"])("keeps same-line spacing out of Markdown indentation: %j", (gap) => {
+    const first = "/model @google:work";
+    const second = "/model @google:key";
+    const body = `${first}${gap}${second} summarize this`;
+    expect(extractModelDirective(body)).toMatchObject({ rawProfile: "", cleaned: body });
+    expect(extractModelDirective(`${first}\n\n    ${second}\n\nExplain`)).toMatchObject({
+      rawProfile: "google:work",
+      cleaned: `\n    ${second}\n\nExplain`,
+    });
+  });
+
+  it("distinguishes a model mention in a task from a competing selection", () => {
+    const options = { isKnownInlineModel: (name: string) => name === "known" };
+    const command = "/model @google:work Explain what /model options are available";
+    expect(extractModelDirective(command, options)).toMatchObject({
+      rawProfile: "google:work",
+      cleaned: "Explain what /model options are available",
+    });
+    expect(extractModelDirective(`${command} /model known`, options).rawProfile).toBe("");
+    expect(extractModelDirective(`${command} /model @google:key`, options).rawProfile).toBe("");
+    const task = "Explain what /model --runtime-config means";
+    expect(extractModelDirective(`/model @google:work ${task}`, options)).toMatchObject({
+      rawProfile: "google:work",
+      cleaned: task,
+    });
+  });
+
+  it("keeps indented examples after removing a sibling directive", () => {
+    const example = "    /model @google:work\n\nExplain the example.";
+    const parsed = parseInlineSessionDirectives(`/think high\n\n${example}`);
+    expect(parsed.hasThinkDirective).toBe(true);
+    expect(parsed.hasModelDirective).toBe(false);
+    expect(parsed.cleaned).toContain(example);
+  });
+
+  it.each([
+    ['"sample/model name@20260101"', "sample/model name@20260101"],
+    ["sample/model@20260101", "sample/model@20260101"],
+  ])("keeps the date in %s when the task mentions /model", (ref, rawModel) => {
+    expect(extractModelDirective(`/model ${ref} Explain /model options`)).toMatchObject({
+      rawModel,
+      rawProfile: undefined,
+      cleaned: "Explain /model options",
+    });
+    const conflict = `/model ${ref} /model @sample:work summarize this`;
+    expect(extractModelDirective(conflict)).toMatchObject({ rawProfile: "", cleaned: conflict });
+    const later = `/model ${ref} /model sample/other /model @sample:work summarize this`;
+    expect(extractModelDirective(later)).toMatchObject({ rawProfile: "", cleaned: later });
+  });
+
+  it("allows whitespace before an explicit account selection", () => {
+    expect(extractModelDirective(" \n\t/model @google:work")).toMatchObject({
+      hasDirective: true,
+      rawProfile: "google:work",
+    });
+  });
+
+  it.each([
+    "Explain ` /model @google:work `",
+    "Explain this example\n```text\n/model @google:work\n```",
+    "Explain ` /current `",
+    "Explain ` /model --runtime codex `",
+  ])("skips code before the first model selection in %s", (example) => {
+    const options = { aliases: ["current"] };
+    expect(extractModelDirective(example, options)).toMatchObject({
+      hasDirective: false,
+      cleaned: example,
+    });
+    expect(extractModelDirective(`${example}\n/model @google:key`, options)).toMatchObject({
+      hasDirective: true,
+      rawProfile: "google:key",
+      cleaned: `${example}\n`,
+    });
+  });
+
   it.each([
     ["-s opus", undefined, undefined, "opus"],
     ['"openrouter/free"', "openrouter/free", undefined, ""],
@@ -18,6 +129,26 @@ describe("extractModelDirective", () => {
   ] as const)("parses model options: %s", (args, rawModel, rawRuntime, cleaned) => {
     const parsed = extractModelDirective(`/model ${args}`);
     expect(parsed).toMatchObject({ hasDirective: true, rawModel, rawRuntime, cleaned });
+  });
+
+  it.each([
+    "vllm/qwen -g",
+    "vllm/qwen --agent",
+    "vllm/qwen --runtime codex",
+    "vllm/qwen@work",
+    'vllm/qwen "quoted"\\name\n-g',
+  ])("preserves JSON-quoted model data: %j", (rawModel) => {
+    expect(
+      extractModelDirective(`/model ${JSON.stringify(rawModel)} --runtime auto`),
+    ).toMatchObject({
+      hasDirective: true,
+      rawModel,
+      rawProfile: undefined,
+      rawRuntime: "auto",
+      scope: undefined,
+      scopeConflict: false,
+      cleaned: "",
+    });
   });
 
   it("allows profile overrides after OpenRouter preset paths", () => {

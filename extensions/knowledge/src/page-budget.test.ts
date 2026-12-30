@@ -30,10 +30,8 @@ const hub = (records: LoadedRecord[], percentile = 90, index = 0) =>
 it("classifies hubs by link-degree percentile with vault-size and degree floors", () => {
   expect(hub(vault(30, 12))).toMatchObject({ hub: true, degree: 12, pages: 30 });
   expect(hub(vault(30, 12), 99).hub).toBe(false);
-  // Too few pages for a meaningful percentile, or too few links to be a hub.
   expect(hub(vault(19, 12))).toMatchObject({ hub: false, degree: 12 });
   expect(hub(vault(60, 9))).toMatchObject({ hub: false, degree: 9 });
-  // A backlink counts toward the target's degree.
   expect(hub(vault(30, 12), 90, 1).degree).toBe(1);
 });
 
@@ -57,7 +55,6 @@ it("reports hub budget, nested sections outside code, and the connected pages a 
     ["Other", 0, []],
   ]);
   expect(report.sections[1]!.candidates[0]).toMatchObject({ linked: false, mentions: 2 });
-  // Same-size rewrites pass even over budget; claims are never budgeted.
   expect(check(records, { ...before, body: "x".repeat(before.body.length) })).toBeUndefined();
   expect(check(records, { ...after, kind: "claim" })).toBeUndefined();
 });

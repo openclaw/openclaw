@@ -40,7 +40,6 @@ describe("automatic candidates during provenance repair", () => {
     }
     await initial.close();
     if (resetVersions) {
-      // Published vectors outlive the cache reset; new input makes the rebuild embed again.
       await fs.writeFile(
         path.join(paths.workspace, "MEMORY.md"),
         `- Keep every release local. <!-- trigger: release local --> <!-- project: ${projectKey} -->\n`,
@@ -74,7 +73,6 @@ describe("automatic candidates during provenance repair", () => {
       const batchEntered = createDeferred<void>();
       provider.providerRuntimeBatchGate = gate.promise;
       provider.providerRuntimeBatchEntered = () => batchEntered.resolve();
-      // Native test cancellation must release both rendezvous before manager teardown.
       const abort = () => {
         batchEntered.resolve();
         gate.resolve();
@@ -88,7 +86,6 @@ describe("automatic candidates during provenance repair", () => {
         }
         const upgraded = await getFreshManager(cfg);
         if (startupCatchup) {
-          // Let real startup discovery finish before advancing its scheduled quiet period.
           await (upgraded as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
           await vi.advanceTimersByTimeAsync(30_000);
           await batchEntered.promise;
@@ -143,7 +140,6 @@ describe("automatic candidates during provenance repair", () => {
         return pendingRetry;
       })
       .mockImplementationOnce(runSync);
-    // Fail startup after fallback so candidate repair must admit a separate retry.
     const startupFailure = new Error("startup progress callback failed");
     const startupOutcome = upgraded
       .sync({
@@ -159,19 +155,16 @@ describe("automatic candidates during provenance repair", () => {
       await vi.waitFor(() => expect(provider.providerCalls.at(-1)?.provider).toBe("local"));
       await expect(upgraded.listCuratedProjectCandidates(projectOpts)).resolves.toEqual([]);
       closing = upgraded.close().then(closed);
-      // Enter close's drain before the running sync fails.
       await Promise.resolve();
       initialization.resolve();
       await retryStarted.promise;
       expect(await startupOutcome).toBe(startupFailure);
       expect(retryGate).toHaveBeenCalledTimes(2);
-      // Give teardown a turn to finish while the admitted retry remains gated.
       await nextTurn();
       expect(closed).not.toHaveBeenCalled();
       retry.resolve();
       await closing;
 
-      // The retry must persist, not merely be cancelled by close.
       const reopened = await getFreshManager(ftsConfig, "cli");
       expect(await reopened.listCuratedProjectCandidates(projectOpts)).toEqual([expectedCandidate]);
     } finally {

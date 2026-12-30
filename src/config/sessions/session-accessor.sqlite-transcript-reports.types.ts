@@ -12,6 +12,7 @@ export type AbortedSessionTranscriptPartial = {
   message: Record<string, unknown>;
   now?: number;
   expectedLifecycleRevision?: string | null;
+  previousWriterRunId?: string;
 };
 
 export type AbortedSessionTranscriptPartialResult =
@@ -36,7 +37,7 @@ export type TranscriptReport =
   | {
       kind: "custom";
       customTypes: readonly string[];
-      /** Pure selection; a definite concurrent transcript change may repeat it. */
+      customRunId?: string;
       selectReport: (
         latest: CustomMessageReport | undefined,
       ) => CustomMessageReportAppend | undefined;
@@ -48,7 +49,7 @@ export type SelectedTranscriptReport =
 
 export type TranscriptReportSelection =
   | { kind: "assistant"; responseId: string }
-  | Pick<Extract<TranscriptReport, { kind: "custom" }>, "kind" | "customTypes">;
+  | Pick<Extract<TranscriptReport, { kind: "custom" }>, "kind" | "customTypes" | "customRunId">;
 
 export type PreparedTranscriptReport = {
   appendParentId: string | null;
@@ -59,7 +60,7 @@ export type PreparedTranscriptReport = {
 export type TranscriptReportCommit = {
   committed: boolean;
   projectionNeedsReconcile: boolean;
-  cliHistoryChanged?: boolean;
+  assistantUpdate?: { messageId: string; messageSeq?: number; lifecycleRevision?: string };
   abortedPartial?: AbortedSessionTranscriptPartialResult;
   sessionEntryChanged?: boolean;
   entry?: InternalSessionEntry;
@@ -75,7 +76,7 @@ export type TranscriptReportWorkerOperations = {
   };
   prepare: {
     input: TranscriptReportSelection;
-    output: Result<PreparedTranscriptReport, TranscriptAppendRefusal>;
+    output: Result<PreparedTranscriptReport | "cold", TranscriptAppendRefusal>;
   };
   append: {
     input: Extract<SelectedTranscriptReport, { kind: "custom" }>;

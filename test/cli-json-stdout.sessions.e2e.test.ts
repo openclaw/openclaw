@@ -8,6 +8,7 @@ import {
 } from "../src/config/runtime-snapshot.js";
 import {
   withCliHome,
+  expectCleanOutput,
   expectFailure,
   runIsolatedCli,
   cliCase,
@@ -55,8 +56,8 @@ it.each([
       exporterFailure: true,
     },
   ),
-  cliCase("sessions compact agent:main:test --max-lines 0 --json", {
-    message: "--max-lines must be a positive integer.",
+  cliCase(["sessions", "compact", "agent:main:test", "--agent", " ", "--json"], {
+    message: "--agent must not be blank",
     tty: true,
   }),
 ])("renders sessions $name through the canonical failure owner", async (testCase) => {
@@ -135,5 +136,30 @@ it.each([
     await fs.access(
       path.join(tempHome, ".openclaw", "trajectory-exports", output, "manifest.json"),
     );
+  });
+});
+
+it("keeps the bare sessions human listing on stdout like the list subcommand", async () => {
+  await withCliHome(async (tempHome) => {
+    const run = (args: string[]) =>
+      runIsolatedCli(tempHome, args, { env: { OPENCLAW_GATEWAY_PORT: "29791" } });
+
+    const bare = run(["sessions", "--limit", "4"]);
+    const list = run(["sessions", "list", "--limit", "4"]);
+
+    expect(bare.status, bare.stderr).toBe(0);
+    expect(list.status, list.stderr).toBe(0);
+    expectCleanOutput(bare.stdout, bare.stderr);
+
+    for (const result of [bare, list]) {
+      expect(result.stdout).toContain("Session store:");
+      expect(result.stdout).toContain("Sessions listed:");
+    }
+    expect(bare.stderr).not.toContain("Sessions listed:");
+    expect(bare.stdout).toBe(list.stdout);
+
+    const json = run(["sessions", "--limit", "4", "--json"]);
+    expect(json.status, json.stderr).toBe(0);
+    expect(JSON.parse(json.stdout)).toMatchObject({ count: 0 });
   });
 });

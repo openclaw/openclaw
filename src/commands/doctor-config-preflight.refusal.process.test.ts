@@ -98,7 +98,6 @@ it("refuses missing deferral metadata with the 2026.9.2 row only in WAL", async 
   const files = [shared, `${shared}-wal`, `${shared}-shm`, configPath];
   const before = files.map((file) => fs.readFileSync(file));
 
-  // 2026.9.2 invokes the installed index directly and keeps its ledger open.
   const result = await tempDirs.track(
     runCliProcessChild({
       nodeExecutable: resolveTestNodeExecPath(),
@@ -130,6 +129,7 @@ it(
     fs.mkdirSync(workspaceDir);
     writeFixtureJsonSync(configPath, {
       agents: { ownership: "explicit", entries: { main: { workspace: workspaceDir } } },
+      gateway: { auth: { mode: "token", token: "synthetic-doctor-token" } },
       plugins: { enabled: false },
     });
     const legacy = JSON.stringify({ version: 1, defaults: { security: "full" }, agents: {} });

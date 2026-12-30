@@ -51,7 +51,6 @@ describe("msteams inbound", () => {
     });
 
     it("returns promptly for many unterminated paragraph tags", () => {
-      // The former paragraph regex re-scanned the tag from every `<p` start.
       const html = `http://schema.skype.com/Reply ${"<P".repeat(4_000)}${'ITEMPROP="COPY"'.repeat(400)}`;
       const started = performance.now();
       expect(extractMSTeamsQuoteInfo([attachment(html)])).toBeUndefined();

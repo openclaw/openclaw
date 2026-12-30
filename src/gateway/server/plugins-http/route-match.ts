@@ -5,7 +5,6 @@ import type {
 } from "../../../plugins/registry-types.js";
 import { resolvePluginRoutePathContext, type PluginRoutePathContext } from "./path-context.js";
 
-/** Finds matching plugin routes with exact matches ordered before prefix matches. */
 export function findMatchingPluginHttpRoutes(
   registry: PluginRegistry,
   context: PluginRoutePathContext,

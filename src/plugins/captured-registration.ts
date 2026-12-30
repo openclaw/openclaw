@@ -1,3 +1,4 @@
+import type { AgentHarnessImplementation } from "../agents/harness/types.js";
 import { normalizePluginCliRegistrationMetadata } from "../cli/program/command-descriptor-utils.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { StorageProvider } from "../storage/types.js";
@@ -30,7 +31,6 @@ import type { SessionCatalogProvider } from "./session-catalog.js";
 import { normalizePluginToolMatcher } from "./tool-hook-matcher.js";
 import type {
   AnyAgentTool,
-  AgentHarness,
   CliBackendPlugin,
   OpenClawPluginApi,
   ImageGenerationProviderPlugin,
@@ -84,7 +84,7 @@ export function createCapturedPluginRegistration(params?: {
 }) {
   const captured = {
     providers: new Array<ProviderPlugin>(),
-    agentHarnesses: new Array<AgentHarness>(),
+    agentHarnesses: new Array<AgentHarnessImplementation>(),
     cliRegistrars: new Array<CapturedPluginCliRegistration>(),
     cliBackends: new Array<CliBackendPlugin>(),
     agentToolResultMiddlewares: new Array<PluginAgentToolResultMiddlewareRegistration>(),

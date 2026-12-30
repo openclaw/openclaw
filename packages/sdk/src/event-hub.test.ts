@@ -1,7 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
-import { resolveRuntimeWorkerUrl } from "../../../src/infra/runtime-worker-url.js";
-import { runNodeScript } from "../../../test/helpers/run-node-script.js";
+import { runRetentionNodeScript } from "../../../test/helpers/run-node-script.js";
 import { EventHub } from "./event-hub.js";
 import { eventHubRetentionEntrypoint } from "./retention-runtime.test-support.js";
 
@@ -12,20 +11,10 @@ function subscriber<T>(filter?: (event: T) => boolean) {
 const done = { done: true, value: undefined };
 
 it("releases retired payloads but lets a closed hub drain", async ({ signal }) => {
-  const result = await runNodeScript(
-    (workerArgv) => [
-      "--expose-gc",
-      ...workerArgv(resolveRuntimeWorkerUrl(eventHubRetentionEntrypoint)),
-    ],
-    { ...process.env, NODE_OPTIONS: "", TSX_DISABLE_CACHE: "1" },
-    15_000,
-    {
-      cwd: fileURLToPath(new URL("../../../", import.meta.url)),
-      signal,
-      maxBuffer: 64 * 1024,
-      requireProcessTreeExit: process.platform !== "win32",
-    },
-  );
+  const result = await runRetentionNodeScript(eventHubRetentionEntrypoint, {
+    cwd: fileURLToPath(new URL("../../../", import.meta.url)),
+    signal,
+  });
   expect(result, result.stderr).toMatchObject({ error: undefined, status: 0 });
   expect(JSON.parse(result.stdout)).toEqual({ verdict: "passed", cleanupErrors: [] });
 }, 30_000);
@@ -96,4 +85,33 @@ it.each(["iterator return", "hub error"])("settles every pending read on %s", as
     await expect(iterator.return?.()).resolves.toEqual(done);
     await expect(Promise.all(pending)).resolves.toEqual([done, done]);
   }
+});
+
+it("keeps a returned iterator done after hub or filter errors", async () => {
+  const { hub, iterator } = subscriber<string>();
+  await expect(iterator.return?.()).resolves.toEqual(done);
+  hub.close(new Error("gateway event stream closed"));
+  await expect(iterator.next()).resolves.toEqual(done);
+  const drained = subscriber<string>();
+  drained.hub.publish("buffered");
+  drained.hub.close(new Error("late failure"));
+  await expect(drained.iterator.next()).resolves.toEqual({ done: false, value: "buffered" });
+  await expect(drained.iterator.return?.()).resolves.toEqual(done);
+  await expect(drained.iterator.next()).resolves.toEqual(done);
+  const errored = subscriber<string>(() => {
+    throw new Error("filter boom");
+  });
+  errored.hub.publish("trigger");
+  await expect(errored.iterator.return?.()).resolves.toEqual(done);
+  await expect(errored.iterator.next()).resolves.toEqual(done);
+  const reentrantHub = new EventHub<string>();
+  let returnedInFilter: Promise<IteratorResult<string>> | undefined;
+  const reentrantStream = reentrantHub.stream(() => {
+    returnedInFilter = reentrant.return?.();
+    throw new Error("reentrant filter boom");
+  });
+  const reentrant = reentrantStream[Symbol.asyncIterator]();
+  reentrantHub.publish("trigger");
+  await expect(returnedInFilter).resolves.toEqual(done);
+  await expect(reentrant.next()).resolves.toEqual(done);
 });

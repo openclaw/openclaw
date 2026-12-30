@@ -1,10 +1,8 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
-import {
-  resetDiagnosticSessionStateForTest,
-  type SessionState,
-} from "../logging/diagnostic-session-state.js";
-import { createAgentToolExecutionBudget } from "./agent-tool-source-execution-guard.js";
+import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
+import { validateToolArguments } from "../../packages/agent-core/src/validation.js";
+import { resetDiagnosticSessionStateForTest } from "../logging/diagnostic-session-state.js";
 import {
   addSession,
   appendOutput,
@@ -19,11 +17,6 @@ import {
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
-import {
-  detectToolCallLoop,
-  recordToolCall,
-  recordToolCallOutcome,
-} from "./tool-loop-detection.js";
 import { isToolResultError } from "./tool-result-error.js";
 
 const { cancel, killTree } = vi.hoisted(() => ({ cancel: vi.fn(), killTree: vi.fn() }));
@@ -102,26 +95,6 @@ function writableSession() {
 const inputCall = (action: string, extra: Record<string, unknown> = {}) =>
   createProcessTool().execute(action, { action, sessionId: "input", ...extra });
 
-test("does not close stdin when requester authority is revoked during a write", async () => {
-  let current = true;
-  const controller = new AbortController();
-  const budget = createAgentToolExecutionBudget({
-    signal: controller.signal,
-    abort: (error) => controller.abort(error),
-    isCurrent: () => current,
-  });
-  const { stdin } = writableSession();
-  stdin.write.mockImplementation((_data, done) => {
-    current = false;
-    done?.(null);
-  });
-  await expect(
-    budget.run(() => inputCall("write", { data: "allowed input", eof: true })),
-  ).rejects.toThrow("execution scope is no longer active");
-  expect(stdin.write).toHaveBeenCalledOnce();
-  expect(stdin.end).not.toHaveBeenCalled();
-});
-
 test("exposes idle input controls only while stdin remains writable", async () => {
   const { session, stdin } = writableSession();
   appendOutput(session, "stdout", "Name? ");
@@ -130,8 +103,6 @@ test("exposes idle input controls only while stdin remains writable", async () =
     sessionId: session.id,
     stdinWritable: true,
     waitingForInput: true,
-    idleMs: 20_000,
-    lastOutputAt: Date.now() - 20_000,
   };
   check(await inputCall("log"), details, ["may be waiting for input"]);
   await inputCall("poll");
@@ -152,39 +123,9 @@ test("exposes idle input controls only while stdin remains writable", async () =
   ]);
 });
 
-test.each(["poll", "log"])(
-  "blocks repeated %s input waits despite elapsed time, then recognizes new output",
-  async (action) => {
-    const { session } = writableSession();
-    const tool = createProcessTool();
-    const params = { action, sessionId: session.id };
-    const state: SessionState = { lastActivity: Date.now(), state: "processing", queueDepth: 0 };
-    let sequence = 0;
-    const observe = async () => {
-      const toolCallId = `process-${sequence++}`;
-      recordToolCall(state, "process", params, toolCallId);
-      const result = await tool.execute(toolCallId, params);
-      recordToolCallOutcome(state, { toolName: "process", toolParams: params, toolCallId, result });
-      acknowledgeInternalToolResult(result);
-      return result;
-    };
-
-    for (let index = 0; index < 20; index++) {
-      vi.setSystemTime(Date.now() + 1_000);
-      await observe();
-    }
-    expect(detectToolCallLoop(state, "process", params)).toMatchObject({
-      stuck: true,
-      level: "critical",
-      detector: "known_poll_no_progress",
-      count: 20,
-    });
-
-    appendOutput(session, "stdout", "New prompt: ");
-    check(await observe(), { idleMs: 40_000, lastOutputAt: session.startedAt }, ["New prompt:"]);
-    expect(detectToolCallLoop(state, "process", params)).toEqual({ stuck: false });
-  },
-);
+test("declares only observation actions repeatable for the tool repeat guard", () => {
+  expect(createProcessTool().repeatable).toEqual({ actions: ["list", "poll", "log"] });
+});
 
 test("sorts by start time then registration order across terminal transitions", async () => {
   const sessions = (
@@ -247,6 +188,22 @@ test("an already-aborted poll leaves buffered output unread", async () => {
   controller.abort();
   await expect(poll(30_000, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
   check(await poll(), { status: "running", sessionId: session.id }, ["interactive prompt"]);
+});
+
+test("a new message stops a poll wait without cancelling its background process", async () => {
+  const { session, poll } = harness();
+  const controller = new AbortController();
+  const pending = poll(30_000, controller.signal);
+  await vi.advanceTimersByTimeAsync(0);
+  controller.abort(new ToolInterruptedByUser());
+  check(await pending, { status: "running", sessionId: session.id }, [
+    "Poll ended early for a new message",
+    "keeps running",
+  ]);
+  expect(getSession(session.id)).toBe(session);
+  expect(session.exited).toBe(false);
+  expect(cancel).not.toHaveBeenCalled();
+  expect(killTree).not.toHaveBeenCalled();
 });
 
 test("a waiting poll cannot adopt a same-id successor after removal", async () => {
@@ -406,26 +363,44 @@ function managedSession(managed = true) {
   return fixture;
 }
 
-test("remove hides a running session without releasing its active-process count", async () => {
+test("clear refuses a running session without stopping or unlisting it", async () => {
   const { session, call } = managedSession();
-  expect((await call("remove")).content[0]).toMatchObject({
-    text: "Removed session session from the process list. Termination was requested but is not yet confirmed.",
-  });
-  expect(cancel).toHaveBeenCalledExactlyOnceWith(session.id, "manual-cancel");
-  expect(getSession(session.id)).toBeUndefined();
-  expect(getFinishedSession(session.id)).toBeUndefined();
+  check(await call("clear"), { status: "failed" }, [
+    "still running",
+    "cannot be cleared",
+    "use kill",
+  ]);
+  check(await call("list"), { sessions: [{ sessionId: session.id, status: "running" }] });
+  expect(cancel).not.toHaveBeenCalled();
+});
+
+test("a retired remove call leaves the running command and its record alone", async () => {
+  const { session, call, poll } = managedSession();
+  check(await call("remove"), { status: "failed" }, ["kill requests", "clear drops"]);
+  expect(() =>
+    validateToolArguments(createProcessTool(), {
+      type: "toolCall",
+      id: "stale",
+      name: "process",
+      arguments: { action: "remove", sessionId: session.id },
+    }),
+  ).toThrow(/kill requests .* clear drops/);
+  expect(cancel).not.toHaveBeenCalled();
+  check(await call("list"), { sessions: [{ sessionId: session.id, status: "running" }] });
   expect(getActiveBackgroundExecSessionCount()).toBe(1);
-  markExited(session, null, "SIGTERM", "failed", "manual-cancel");
+  complete(session, "done");
+  check(await poll(), { status: "completed", exitCode: 0 }, ["done"]);
   expect(getActiveBackgroundExecSessionCount()).toBe(0);
+  check(await call("clear"), { status: "completed" });
   expect(getFinishedSession(session.id)).toBeUndefined();
 });
 
-test("removes a retained completed session and its logs", async () => {
+test("clears a retained completed session and its logs", async () => {
   const { session, call } = managedSession();
   markExited(session, 0, null, "completed");
   expect((await call("kill")).details).toMatchObject({ status: "completed", exitCode: 0 });
   expect(cancel).not.toHaveBeenCalled();
-  expect((await call("remove")).details).toMatchObject({ status: "completed" });
+  expect((await call("clear")).details).toMatchObject({ status: "completed" });
   expect((await call("log")).details).toMatchObject({
     status: "failed",
     error: expect.stringContaining(`Process ${session.id} is no longer tracked`),
@@ -456,20 +431,15 @@ test("keeps terminal observations scoped when a cleared process id is reused", a
   expect(getSession(session.id)).toBe(successor);
 });
 
-test.each([
-  ["kill", false],
-  ["remove", false],
-  ["kill", true],
-  ["remove", true],
-] as const)(
-  "refuses %s without cancellation authority (finalizing=%s)",
-  async (action, finalizing) => {
+test.each([false, true])(
+  "refuses kill without cancellation authority (finalizing=%s)",
+  async (finalizing) => {
     const { session, call } = managedSession(finalizing);
     if (finalizing) {
       session.processActivity = { resultSettled: true, lastOutputAtMs: session.startedAt };
       session.finalizing = true;
     }
-    const result = await call(action);
+    const result = await call("kill");
     expect(cancel).not.toHaveBeenCalled();
     expect(killTree).not.toHaveBeenCalled();
     expect(getSession(session.id)?.exited).toBe(false);

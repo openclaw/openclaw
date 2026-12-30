@@ -1,4 +1,3 @@
-/** Removes host-owned subagent attachment artifacts by generated identity. */
 import { FsSafeError, root } from "../../infra/fs-safe.js";
 import { resolveSubagentChildAgentId } from "./registry/subagent-child-owner-match.js";
 import { resolveSubagentSessionAttachmentRootDir } from "./subagent-attachment-paths.js";

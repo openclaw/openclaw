@@ -50,7 +50,6 @@ function readPaneState<K extends keyof ObservedPaneState>(pane: Locator, key: K)
   );
 }
 async function expectCatalog(pane: Locator, name: string) {
-  // Opening the picker could conceal a missed publication.
   await expect
     .poll(
       async () =>

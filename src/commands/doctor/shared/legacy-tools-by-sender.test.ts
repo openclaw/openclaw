@@ -4,10 +4,15 @@ import { findLegacyConfigIssues } from "../../../config/legacy.js";
 import { resolveToolsBySender } from "../../../config/tools-by-sender.js";
 import type { GroupToolPolicyBySenderConfig } from "../../../config/types.tools.js";
 import { validateConfigObjectRaw } from "../../../config/validation-core.js";
+import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { migrateLegacyConfig } from "./legacy-config-migrate.js";
 
-const migrate = (raw: unknown) => migrateLegacyConfig(raw, { sourceConfigBeforeMigrations: raw });
+const migrate = (raw: unknown) =>
+  migrateLegacyConfig(raw, {
+    sourceConfigBeforeMigrations: raw,
+    pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+  });
 const apply = (raw: unknown) =>
   applyLegacyDoctorMigrations(raw, {
     sourceConfigBeforeMigrations: raw,

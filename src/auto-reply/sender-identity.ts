@@ -1,4 +1,3 @@
-/** Shared sender identity helpers for authorization checks. */
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -40,22 +39,42 @@ export type AllowFromParams = {
 };
 
 export function formatAllowFromList(
-  params: AllowFromParams & { allowFrom: Array<string | number> },
+  params: AllowFromParams & { allowFrom: Array<string | number>; ownerComparison?: boolean },
 ): string[] {
   const { plugin, cfg, accountId, allowFrom } = params;
   if (!allowFrom || allowFrom.length === 0) {
     return [];
   }
-  if (plugin?.config?.formatAllowFrom) {
-    return plugin.config.formatAllowFrom({ cfg, accountId, allowFrom });
+  const formatted = plugin?.config?.formatAllowFrom
+    ? plugin.config.formatAllowFrom({ cfg, accountId, allowFrom })
+    : normalizeStringEntries(allowFrom);
+  const resolveKey = params.ownerComparison
+    ? plugin?.commands?.resolveOwnerComparisonKey
+    : undefined;
+  if (!resolveKey) {
+    return formatted;
   }
-  return normalizeStringEntries(allowFrom);
+  return [
+    ...formatted,
+    ...normalizeStringEntries(allowFrom).flatMap((entry) => {
+      const key = resolveKey(entry);
+      return key ? [key] : [];
+    }),
+  ];
 }
 
 export function normalizeAllowFromEntry(params: AllowFromParams & { value: string }): string[] {
   return formatAllowFromList({ ...params, allowFrom: [params.value] }).filter((entry) =>
     Boolean(entry.trim()),
   );
+}
+
+export function isWildcardAllowFromEntry(entry: string): boolean {
+  return entry.trim() === "*";
+}
+
+export function stripWildcardAllowFrom(list: string[]): string[] {
+  return list.filter((entry) => !isWildcardAllowFromEntry(entry));
 }
 
 export function resolveSenderCandidates(
@@ -65,6 +84,7 @@ export function resolveSenderCandidates(
     commandSenderId?: string;
     from?: string | null;
     chatType?: string | null;
+    ownerComparison?: boolean;
   },
 ): string[] {
   const { plugin, cfg, accountId } = params;
@@ -84,7 +104,13 @@ export function resolveSenderCandidates(
   return [
     ...new Set(
       candidates.flatMap((sender) =>
-        normalizeAllowFromEntry({ plugin, cfg, accountId, value: sender }),
+        formatAllowFromList({
+          plugin,
+          cfg,
+          accountId,
+          allowFrom: [sender],
+          ownerComparison: params.ownerComparison,
+        }).filter((entry) => Boolean(entry.trim())),
       ),
     ),
   ];

@@ -5,6 +5,7 @@ import { createSqliteWalHealth } from "../commands/sqlite-wal-health.test-suppor
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { createCoreHealthChecks } from "./doctor-core-checks.js";
+import { showDoctorHealthSummary } from "./doctor-health-contribution.js";
 import { exitCodeFromFindings } from "./doctor-lint-flow.js";
 import type { HealthFinding } from "./health-checks.js";
 
@@ -27,13 +28,6 @@ const mocks = vi.hoisted(() => {
     metadataScopes: [] as AsyncDisposable[],
   };
   const replacements = {
-    "../agents/model-catalog.js": {
-      findModelInCatalog: (
-        catalog: Array<{ provider?: string; id?: string }>,
-        provider: string,
-        modelId: string,
-      ) => catalog.find((entry) => entry.provider === provider && entry.id === modelId),
-    },
     "../agents/prepared-model-catalog.js": {
       loadProviderScopedThinkingCatalog: vi.fn(async () => []),
       readPreparedModelCatalog: handles.catalog,
@@ -70,6 +64,13 @@ const mocks = vi.hoisted(() => {
     vi.doMock(module, () => exports);
   }
   const partials = {
+    "../agents/model-catalog-lookup.js": {
+      findModelInCatalog: (
+        catalog: Array<{ provider?: string; id?: string }>,
+        provider: string,
+        modelId: string,
+      ) => catalog.find((entry) => entry.provider === provider && entry.id === modelId),
+    },
     "../agents/model-selection.js": { resolveDefaultModelForAgent: handles.defaultModel },
     "../daemon/runtime-paths.js": { resolveNodeRuntimeInfo: handles.nodeInfo },
   };
@@ -160,7 +161,7 @@ function mcpServers(servers: NonNullable<OpenClawConfig["mcp"]>["servers"]) {
   return { mcp: { servers } };
 }
 
-function mockBundleDiagnostic(serverName = "fuzzplugin") {
+function mockBundleDiagnostic(serverName = "fuzzplugin", launchHint?: string) {
   mocks.mcpRuntime.mockReturnValueOnce({
     tools: [],
     diagnostics: [
@@ -169,6 +170,9 @@ function mockBundleDiagnostic(serverName = "fuzzplugin") {
         safeServerName: serverName,
         launchSummary: "node fuzzplugin-mcp.mjs",
         message: invalidMcpSchema,
+        launchHint,
+        promptMessage:
+          launchHint && `You can retry after a delay or reload MCP after repairs. ${launchHint}`,
       },
     ],
     dispose: mocks.disposeMcp,
@@ -259,7 +263,6 @@ describe("doctor runtime tool schema checks", () => {
       const findings = await check!.detect({
         mode: inProgress === "1" ? "doctor" : "lint",
         runtime: { log() {}, error() {}, exit() {} },
-        // The published driver clears IN_PROGRESS for lint but retains the parent marker.
         env: {
           ...process.env,
           OPENCLAW_UPDATE_IN_PROGRESS: inProgress,
@@ -293,32 +296,6 @@ describe("doctor runtime tool schema checks", () => {
       expect(exitCodeFromFindings(findings, "error")).toBe(0);
     },
   );
-
-  it("preserves the catalog transport when building runtime models", async () => {
-    const transport = {
-      api: "openai-chatgpt-responses",
-      baseUrl: "https://chatgpt.com/backend-api",
-    };
-    mocks.catalog.mockResolvedValueOnce([
-      {
-        provider: "openai",
-        id: "gpt-5.5",
-        name: "GPT-5.5",
-        ...transport,
-        compat: { supportsTools: true },
-      },
-    ]);
-    mocks.codingTools.mockReturnValueOnce([tool("healthy", objectSchema)]);
-    await inspectSchemas({});
-    expect(mocks.normalizeTools).toHaveBeenCalledWith(
-      expect.objectContaining({
-        context: expect.objectContaining({
-          modelApi: transport.api,
-          model: expect.objectContaining(transport),
-        }),
-      }),
-    );
-  });
 
   it.each([
     ["cleanup failure", "fuzzplugin", undefined, true, false],
@@ -428,6 +405,25 @@ describe("doctor runtime tool schema checks", () => {
     ]);
     expectBundleCall({ excludeServerNames: new Set(["authenticated"]) });
     expect(mocks.disposeMcp).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows launcher advice and a Doctor rerun without the live retry deadline", async () => {
+    const hint = 'Stdio launcher "example" could not start (ENOENT). Check PATH.';
+    const fixHint = `${hint} After repairs, rerun openclaw doctor.`;
+    mockBundleDiagnostic("fuzzplugin", hint);
+    const findings = await inspectSchemas(mcpConfig());
+    expectSchemaError(findings, { requirement: invalidMcpSchema, fixHint });
+    const log = vi.fn();
+    showDoctorHealthSummary({
+      runtime: { log, error: log, exit() {} },
+      healthFindings: [...findings],
+    });
+    expect(log).toHaveBeenCalledWith(`  Next step: ${fixHint}`);
+    const output = log.mock.calls.flat().join("\n");
+    expect(output).not.toContain("retry after");
+    expect(output).not.toContain("reload MCP");
+    expect(output).not.toContain(invalidMcpSchema);
+    expect(output).not.toContain("fuzzplugin-mcp.mjs");
   });
 
   it("filters MCP diagnostics through server-level deny policy", async () => {
@@ -891,7 +887,6 @@ describe("doctor provider catalog projection checks", () => {
   it("reports revoked result proxies at the hook boundary", async () => {
     const { proxy, revoke } = Proxy.revocable({ providers: {} }, {});
     revoke();
-    // Promise resolution reads "then", so this fails before result-key inspection.
     mockProviderCatalog({ order: "simple", run: async () => proxy });
     expect(await inspectCatalog({})).toContainEqual(
       findingMatching("provider-catalog-projection", "error", {

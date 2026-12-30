@@ -5,7 +5,6 @@ export type OneTimeTicketStore<T> = ReturnType<typeof createOneTimeTicketStore<T
 export function createOneTimeTicketStore<T>(opts: {
   ttlMs: number;
   now?: () => number;
-  /** Called when an unconsumed ticket expires through its timer, consume() or clear(). */
   onExpire?: (payload: T, token: string) => void;
 }) {
   const now = opts.now ?? (() => Date.now());
@@ -52,7 +51,6 @@ export function createOneTimeTicketStore<T>(opts: {
       }
       return { token, expiresAtMs };
     },
-    /** Single use; a rejected owner check leaves an unexpired ticket available to its owner. */
     consume(token: string, nowMs?: number, accept?: (payload: T) => boolean) {
       const currentTimeMs = nowMs ?? now();
       const normalized = token.trim();
@@ -76,7 +74,6 @@ export function createOneTimeTicketStore<T>(opts: {
       }
       return entry?.payload;
     },
-    /** Drops a ticket without redeeming or expiring it (no `onExpire`). */
     delete(token: string) {
       return remove(token) !== undefined;
     },

@@ -1,7 +1,7 @@
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 
-const MAX_OTEL_CONTENT_ATTRIBUTE_CHARS = 128 * 1024;
+export const MAX_OTEL_CONTENT_ATTRIBUTE_CHARS = 128 * 1024;
 export const MAX_OTEL_CONTENT_ARRAY_ITEMS = 200;
 const MAX_OTEL_ERROR_MESSAGE_CHARS = 4 * 1024;
 const PRELOADED_OTEL_SDK_ENV = "OPENCLAW_OTEL_PRELOADED";
@@ -25,7 +25,24 @@ export function hasPreloadedOtelSdk(): boolean {
   return process.env[PRELOADED_OTEL_SDK_ENV] === "1";
 }
 
-export function normalizeOtelContentValue(value: unknown): string | undefined {
+export type OtelContentRedactor = (value: string) => string;
+
+export function createOtelContentRedactor(): OtelContentRedactor {
+  const redacted = new Map<string, string>();
+  return (value) => {
+    let result = redacted.get(value);
+    if (result === undefined) {
+      result = redactSensitiveText(value);
+      redacted.set(value, result);
+    }
+    return result;
+  };
+}
+
+export function normalizeOtelContentValue(
+  value: unknown,
+  redact?: OtelContentRedactor,
+): string | undefined {
   if (typeof value === "string") {
     return normalizeOtelLogString(value, MAX_OTEL_CONTENT_ATTRIBUTE_CHARS);
   }
@@ -37,15 +54,16 @@ export function normalizeOtelContentValue(value: unknown): string | undefined {
       return normalizeOtelLogString(items.join("\n"), MAX_OTEL_CONTENT_ATTRIBUTE_CHARS);
     }
   }
-  return safeJsonString(value);
+  return safeJsonString(value, redact);
 }
 
 export function assignOtelContentAttr(
   attributes: Record<string, string | number | boolean>,
   key: string,
   value: unknown,
+  redact?: OtelContentRedactor,
 ): void {
-  const normalized = normalizeOtelContentValue(value);
+  const normalized = normalizeOtelContentValue(value, redact);
   if (normalized) {
     attributes[key] = normalized;
   }
@@ -64,53 +82,78 @@ const JSON_TRUNCATION_ARRAY_ITEM_BUDGETS = [
 ] as const;
 const JSON_TRUNCATION_MAX_OBJECT_FIELDS = 64;
 const JSON_TRUNCATION_MAX_DEPTH = 8;
+const MAX_OTEL_REDACTED_JSON_CANDIDATE_CHARS = 4 * MAX_OTEL_CONTENT_ATTRIBUTE_CHARS;
 
-export function safeJsonString(value: unknown): string | undefined {
+export function safeJsonString(
+  value: unknown,
+  redact: OtelContentRedactor = createOtelContentRedactor(),
+): string | undefined {
   if (value === undefined || typeof value === "function" || typeof value === "symbol") {
     return undefined;
   }
-  const exact = stringifyJsonForOtelAttribute(value);
-  if (exact && exact.length <= MAX_OTEL_CONTENT_ATTRIBUTE_CHARS) {
+  const json = serializeJsonForOtelAttribute(value);
+  const exact =
+    json && json.length <= MAX_OTEL_REDACTED_JSON_CANDIDATE_CHARS
+      ? redactJsonWithinAttributeBudget(serializeJsonForOtelAttribute(value, redact))
+      : undefined;
+  if (exact) {
     return exact;
   }
   for (const maxArrayItems of JSON_TRUNCATION_ARRAY_ITEM_BUDGETS) {
     for (const maxStringChars of JSON_TRUNCATION_STRING_BUDGETS) {
-      const candidate = truncateJsonValueForOtelAttribute(value, maxArrayItems, maxStringChars);
-      const json = stringifyJsonForOtelAttribute(candidate);
-      if (json && json.length <= MAX_OTEL_CONTENT_ATTRIBUTE_CHARS) {
-        return json;
+      const candidate = truncateJsonValueForOtelAttribute(
+        value,
+        maxArrayItems,
+        maxStringChars,
+        redact,
+      );
+      const truncated = redactJsonWithinAttributeBudget(serializeJsonForOtelAttribute(candidate));
+      if (truncated) {
+        return truncated;
       }
     }
   }
-  const summary = stringifyJsonForOtelAttribute({
-    truncated: true,
-    reason: exact ? "max_attribute_size" : "unserializable_value",
-    type: describeJsonValue(value),
-  });
-  return summary && summary.length <= MAX_OTEL_CONTENT_ATTRIBUTE_CHARS ? summary : undefined;
+  return redactJsonWithinAttributeBudget(
+    serializeJsonForOtelAttribute({
+      truncated: true,
+      reason: json ? "max_attribute_size" : "unserializable_value",
+      type: describeJsonValue(value),
+    }),
+  );
 }
 
-function stringifyJsonForOtelAttribute(value: unknown): string | undefined {
+function serializeJsonForOtelAttribute(
+  value: unknown,
+  redact?: OtelContentRedactor,
+): string | undefined {
   try {
-    const json = JSON.stringify(value);
-    if (!json) {
-      return undefined;
-    }
-    return redactSensitiveText(json);
+    const replacer = redact
+      ? (_key: string, field: unknown) => (typeof field === "string" ? redact(field) : field)
+      : undefined;
+    return JSON.stringify(value, replacer) || undefined;
   } catch {
     return undefined;
   }
+}
+
+function redactJsonWithinAttributeBudget(json: string | undefined): string | undefined {
+  if (!json || json.length > MAX_OTEL_REDACTED_JSON_CANDIDATE_CHARS) {
+    return undefined;
+  }
+  const redacted = redactSensitiveText(json);
+  return redacted.length <= MAX_OTEL_CONTENT_ATTRIBUTE_CHARS ? redacted : undefined;
 }
 
 function truncateJsonValueForOtelAttribute(
   input: unknown,
   maxArrayItems: number,
   maxStringChars: number,
+  redact: OtelContentRedactor,
 ): unknown {
   const seen = new WeakSet<object>();
   function visit(value: unknown, depth: number): unknown {
     if (typeof value === "string" || typeof value === "bigint") {
-      return truncateJsonTextForOtelAttribute(String(value), maxStringChars);
+      return truncateJsonTextForOtelAttribute(redact(String(value)), maxStringChars);
     }
     if (typeof value === "number" || typeof value === "boolean" || value === null) {
       return value;
@@ -154,8 +197,7 @@ function truncateJsonValueForOtelAttribute(
   return visit(input, JSON_TRUNCATION_MAX_DEPTH);
 }
 
-function truncateJsonTextForOtelAttribute(value: string, maxChars: number): string {
-  const redacted = redactSensitiveText(value);
+function truncateJsonTextForOtelAttribute(redacted: string, maxChars: number): string {
   if (redacted.length <= maxChars) {
     return redacted;
   }

@@ -22,7 +22,6 @@ export function formatCodexAvailablePlugins(
   const pageCount = Math.max(1, Math.ceil(filtered.length / AVAILABLE_PAGE_SIZE));
   const start = (page - 1) * AVAILABLE_PAGE_SIZE;
   const visible = filtered.slice(start, start + AVAILABLE_PAGE_SIZE);
-  // The delimiter keeps a quoted query containing --page from becoming an option.
   const pageCommand = (target: number) =>
     `/codex plugins available --page ${target}${query ? ` -- '${query.replaceAll("'", "'\\''")}'` : ""}`;
   const buttons: CodexCommandPickerButton[] = [];

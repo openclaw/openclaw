@@ -1,8 +1,10 @@
-// Applies metadata defaults and plugin-dependent rules to a core-validated config.
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi-strip.js";
 import { listAgentEntriesWithSource } from "../agents/agent-scope.js";
+import { normalizeChatChannelId } from "../channels/ids.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
 import { planManifestModelCatalogSuppressions } from "../model-catalog/index.js";
 import { isExplicitPluginDisableMarker, normalizePluginId } from "../plugins/config-state.js";
@@ -25,19 +27,24 @@ import {
   collectChannelSchemaMetadataWithOwnership,
 } from "./channel-config-metadata.js";
 import { resolveChannelSchemaSelection } from "./channel-schema-selection.js";
+import { listCronDefaultDestinationChannels } from "./cron-default-destinations.js";
 import { resolveConfigWidePluginManifestRegistry } from "./io.plugin-metadata.js";
 import { materializeRuntimeConfig } from "./materialize.js";
 import { collectMcpTransportIssues } from "./mcp-config-normalize.js";
 import { projectSkillWorkshopPluginPolicy } from "./skill-workshop-plugin-migration.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "./types.js";
 import {
+  appendChannelSchemaEnumHint,
   bundledChannelIds,
   collectChannelDmPolicyDependencyWarnings,
   hasChannelDmPolicyDependencyWarningCandidates,
 } from "./validation-channel-rules.js";
-import { collectRedactPatternWarnings } from "./validation-core.js";
 import {
-  formatChannelConfigIssueMessage,
+  collectDeniedWritePatchWarnings,
+  collectRedactPatternWarnings,
+} from "./validation-core.js";
+import { mapJsonSchemaIssueToConfigIssue } from "./validation-issues.js";
+import {
   resolveDeferredChannelConfigWarning,
   validateExplicitPluginConfig,
 } from "./validation-plugin-config.js";
@@ -56,9 +63,7 @@ export type ValidateConfigWithPluginsParams = {
   env?: NodeJS.ProcessEnv;
   homedir?: () => string;
   pluginValidation?: "full" | "skip" | "core-only";
-  /** Runtime preserves inactive-owner startup; strict mode checks all declared targets for explicit validation and writes. */
   semanticValidation?: "runtime" | "strict";
-  /** Captured source, even during legacy repair; the candidate is validated separately. */
   mcpTransportBaseline?: OpenClawConfig;
   pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "manifestRegistry">;
   loadPluginMetadataSnapshot?: (
@@ -69,15 +74,19 @@ export type ValidateConfigWithPluginsParams = {
   deferredPluginMigrations?: readonly DeferredPluginMigration[];
 };
 
+type ChannelSchema = {
+  schema: Record<string, unknown>;
+  pluginId?: string;
+  origin: PluginOrigin;
+  uiHints?: Readonly<Record<string, unknown>>;
+};
+
 type RegistryInfo = {
   registry: PluginManifestRegistry;
   knownIds?: Set<string>;
   overriddenPluginIds?: Set<string>;
   channelSchemaSelection?: ReadonlySet<string>;
-  channelSchemas?: Map<
-    string,
-    { schema?: Record<string, unknown>; pluginId?: string; origin: PluginOrigin }
-  >;
+  channelSchemas?: Map<string, ChannelSchema>;
 };
 
 export function validatePreparedConfigWithPlugins(
@@ -88,6 +97,7 @@ export function validatePreparedConfigWithPlugins(
     installedPluginRecordIds?: ReadonlySet<string>;
   },
 ): ValidateConfigWithPluginsResult {
+  const doctorFix = () => formatRecoveryCommand("openclaw doctor --fix", opts.env);
   const workshopPolicy = projectSkillWorkshopPluginPolicy(authoredRaw);
   const raw = workshopPolicy.config;
   const parsedConfig = projectSkillWorkshopPluginPolicy(authoredParsedConfig).config;
@@ -114,11 +124,11 @@ export function validatePreparedConfigWithPlugins(
   if (opts.semanticValidation === "strict" && warnings.length > 0) {
     return { ok: false, issues: warnings, warnings: [] };
   }
+  warnings.push(...collectDeniedWritePatchWarnings(raw));
   if (workshopPolicy.ignored) {
     warnings.push({
       path: "plugins",
-      message:
-        'skill-workshop plugin policy written while Skill Workshop was built in is ignored. Run "openclaw doctor --fix" to remove it.',
+      message: `skill-workshop plugin policy written while Skill Workshop was built in is ignored. Run "${doctorFix()}" to remove it.`,
     });
   }
   const config = opts.applyDefaults
@@ -128,8 +138,6 @@ export function validatePreparedConfigWithPlugins(
         manifestRegistry:
           registryInfo?.registry ??
           (opts.pluginValidation === "core-only" ? { plugins: [] } : undefined),
-        // Catalog defaults must use the same metadata as later plugin validation;
-        // generic defaults erase omitted fields and create false runtime diffs.
         loadManifestRegistry:
           opts.pluginValidation === "core-only"
             ? undefined
@@ -154,7 +162,7 @@ export function validatePreparedConfigWithPlugins(
     opts.deferredPluginMigrations?.map(({ pluginId }) => normalizePluginId(pluginId)),
   );
   warnings.push(
-    ...collectRedactPatternWarnings(config),
+    ...collectRedactPatternWarnings(config, opts.env),
     ...collectUtilityModelWarnings(config, () => ({
       plugins: ensureLoadedRegistryInfo().registry.plugins,
     })),
@@ -226,35 +234,32 @@ export function validatePreparedConfigWithPlugins(
     return info.channelSchemaSelection;
   };
 
-  const ensureChannelSchemas = (): NonNullable<RegistryInfo["channelSchemas"]> => {
+  const resolveChannelSchema = (channelId: string): ChannelSchema | undefined => {
     const info = ensureRegistry();
     if (!info.channelSchemas) {
-      info.channelSchemas = new Map(
-        GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.map(
-          (entry) => [entry.channelId, { schema: entry.schema, origin: "bundled" }] as const,
-        ),
-      );
+      info.channelSchemas = new Map();
       const selection = ensureChannelSchemaSelection();
       for (const entry of collectChannelSchemaMetadataWithOwnership(info.registry, selection)) {
-        const current = info.channelSchemas.get(entry.id);
         if (entry.configSchema) {
           info.channelSchemas.set(entry.id, {
             schema: entry.configSchema,
             pluginId: entry.schemaPluginOrigin === "bundled" ? undefined : entry.schemaPluginId,
             origin: entry.schemaPluginOrigin,
-          });
-        } else if (!current) {
-          info.channelSchemas.set(entry.id, {
-            origin: entry.schemaPluginOrigin,
+            uiHints: entry.schemaPluginOrigin === "bundled" ? entry.configUiHints : undefined,
           });
         }
       }
     }
-    return info.channelSchemas;
+    const selected = info.channelSchemas.get(channelId);
+    if (selected) {
+      return selected;
+    }
+    const fallback = GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.findLast(
+      (entry) => entry.channelId === channelId,
+    );
+    return fallback && { schema: fallback.schema, origin: "bundled", uiHints: fallback.uiHints };
   };
 
-  // Generic DM-policy/allowFrom dependency check on the raw user config (pre-defaults)
-  // so account inheritance matches the per-channel Zod refinements.
   const dmPolicyMetadata = hasChannelDmPolicyDependencyWarningCandidates(parsedConfig)
     ? collectChannelDmPolicyMetadata(
         ensureLoadedRegistryInfo().registry,
@@ -344,7 +349,6 @@ export function validatePreparedConfigWithPlugins(
       issues.push({ path: issuePath, message: "web_search provider must not be empty" });
       return;
     }
-    // Match the runtime's case-insensitive provider lookup.
     const normalizedProviderId = trimmed.toLowerCase();
     const activeProviderIds = collectActiveWebSearchProviderIds();
     if (activeProviderIds.includes(normalizedProviderId)) {
@@ -359,13 +363,13 @@ export function validatePreparedConfigWithPlugins(
     if (installCatalogEntry) {
       const issue = {
         path: issuePath,
-        message: `web_search provider is not available: ${trimmed} (install or enable plugin "${installCatalogEntry.pluginId}", then run openclaw doctor --fix)`,
+        message: `web_search provider is not available: ${trimmed} (install or enable plugin "${installCatalogEntry.pluginId}", then run ${doctorFix()})`,
         allowedValues: collectKnownWebSearchProviderIds(),
       };
       if (hasPluginEvidence(trimmed, installCatalogEntry.pluginId)) {
         warnings.push({
           ...issue,
-          message: `web_search provider is not available: ${trimmed} (configured plugin "${installCatalogEntry.pluginId}" is unavailable; Gateway will ignore this optional provider until the plugin is installed/enabled or openclaw doctor --fix repairs the config)`,
+          message: `web_search provider is not available: ${trimmed} (configured plugin "${installCatalogEntry.pluginId}" is unavailable; Gateway will ignore this optional provider until the plugin is installed/enabled or ${doctorFix()} repairs the config)`,
         });
       } else {
         issues.push(issue);
@@ -384,7 +388,7 @@ export function validatePreparedConfigWithPlugins(
     if (hasStalePluginEvidence(trimmed)) {
       warnings.push({
         ...issue,
-        message: `${issue.message} (stale web search plugin config ignored; run openclaw doctor --fix to remove stale config, or install the plugin)`,
+        message: `${issue.message} (stale web search plugin config ignored; run ${doctorFix()} to remove stale config, or install the plugin)`,
       });
     } else {
       issues.push(issue);
@@ -398,15 +402,14 @@ export function validatePreparedConfigWithPlugins(
     }
     const { registry } = ensureRegistry();
     if (!findUninspectedPluginDiagnostic(registry.diagnostics)) {
-      // Validate authored per-model overrides without filling defaults into these layers.
       const modelParamsSchemaValidations = ensureSchemaValidations();
       const scopes = [
-        { path: "agents.defaults", models: config.agents?.defaults?.models },
+        { path: ["agents", "defaults"], models: config.agents?.defaults?.models },
         ...listAgentEntriesWithSource(config).map(({ entry, source }) => ({
           path:
             source.kind === "entries"
-              ? `agents.entries.${source.key}`
-              : `agents.list.${source.index}`,
+              ? ["agents", "entries", source.key]
+              : ["agents", "list", source.index],
           models: entry.models,
         })),
       ];
@@ -420,12 +423,12 @@ export function validatePreparedConfigWithPlugins(
             if (!entry.params || parseProviderModelRef(ref)?.provider !== provider) {
               continue;
             }
-            const base = `${scope.path}.models.${ref}.params`;
+            const base = [...scope.path, "models", ref, "params"];
             const result = validatePreparedPluginSchemaValue(
               {
                 origin: plugin.origin,
                 schema: policy.modelParamsSchema,
-                cacheKey: `model-params:${plugin.id}:${base}`,
+                cacheKey: `model-params:${plugin.id}:${base.join(".")}`,
                 value: entry.params,
                 applyDefaults: false,
               },
@@ -433,12 +436,14 @@ export function validatePreparedConfigWithPlugins(
             );
             if (!result.ok) {
               issues.push(
-                ...result.errors.map((error) => ({
-                  path: error.path === "<root>" ? base : `${base}.${error.path}`,
-                  message: `invalid model params: ${error.message}`,
-                  allowedValues: error.allowedValues,
-                  allowedValuesHiddenCount: error.allowedValuesHiddenCount,
-                })),
+                ...result.errors.map((error) =>
+                  mapJsonSchemaIssueToConfigIssue(
+                    error,
+                    base,
+                    entry.params,
+                    `invalid model params: ${error.message}`,
+                  ),
+                ),
               );
             }
           }
@@ -449,12 +454,15 @@ export function validatePreparedConfigWithPlugins(
     const suppressedModels = new Map<string, (typeof suppressions)[number]>();
     for (const suppression of suppressions) {
       const key = `${suppression.provider}/${suppression.model}`;
-      if (!suppression.when && !suppressedModels.has(key)) {
+      if (!suppression.when && !suppression.retirement && !suppressedModels.has(key)) {
         suppressedModels.set(key, suppression);
       }
     }
     const seen = new Set<string>();
     for (const ref of configuredRefs) {
+      if (ref.capability === "media") {
+        continue;
+      }
       const slashIndex = ref.value.indexOf("/");
       if (slashIndex <= 0 || slashIndex >= ref.value.length - 1) {
         continue;
@@ -528,7 +536,7 @@ export function validatePreparedConfigWithPlugins(
           continue;
         }
         const hint = hasStalePluginEvidence(trimmed)
-          ? "stale channel plugin config ignored; run openclaw doctor --fix to remove stale config, or install the plugin"
+          ? `stale channel plugin config ignored; run ${doctorFix()} to remove stale config, or install the plugin`
           : isExplicitPluginDisableMarker(config.channels[key])
             ? "disabled channel marker preserved; install the plugin to validate it"
             : undefined;
@@ -541,8 +549,8 @@ export function validatePreparedConfigWithPlugins(
       if (preserveUnavailableConfig(`channels.${trimmed}`)) {
         continue;
       }
-      const channelSchema = ensureChannelSchemas().get(trimmed);
-      if (!channelSchema?.schema) {
+      const channelSchema = resolveChannelSchema(trimmed);
+      if (!channelSchema) {
         continue;
       }
       const deferredChannelWarning = resolveDeferredChannelConfigWarning({
@@ -555,30 +563,33 @@ export function validatePreparedConfigWithPlugins(
         warnings.push(deferredChannelWarning);
         continue;
       }
-      // channelSchema.schema can come from an external plugin's channelConfigs.*.schema
-      // (channel-config-metadata.ts merges every plugin origin, not just bundled), so it
-      // is untrusted manifest input and must use the isolation path instead of the
-      // throwing validator reserved for repo-owned schemas.
       const result = validatePreparedPluginSchemaValue(
         {
           origin: channelSchema.origin,
           schema: channelSchema.schema,
           cacheKey: `channel:${trimmed}`,
           value: config.channels[trimmed],
-          applyDefaults: true, // Always apply defaults for plugin schema validation;
-          // writeConfigFile persists persistCandidate, not validated.config (#61841)
+          applyDefaults: true,
         },
         ensureSchemaValidations(),
       );
       if (!result.ok) {
+        const pluginId = channelSchema.pluginId && sanitizeForLog(channelSchema.pluginId).trim();
+        const prefix = pluginId ? `invalid config for plugin ${pluginId}` : "invalid config";
         for (const error of result.errors) {
-          issues.push({
-            path:
-              error.path === "<root>" ? `channels.${trimmed}` : `channels.${trimmed}.${error.path}`,
-            message: formatChannelConfigIssueMessage(error.message, channelSchema.pluginId),
-            allowedValues: error.allowedValues,
-            allowedValuesHiddenCount: error.allowedValuesHiddenCount,
-          });
+          issues.push(
+            mapJsonSchemaIssueToConfigIssue(
+              error,
+              ["channels", trimmed],
+              config.channels[trimmed],
+              appendChannelSchemaEnumHint(
+                `${prefix}: ${error.message}`,
+                error,
+                channelSchema.uiHints,
+              ),
+              pluginId,
+            ),
+          );
         }
       } else {
         replaceChannelConfig(trimmed, result.value);
@@ -600,6 +611,20 @@ export function validatePreparedConfigWithPlugins(
         message: `unknown channel id: ${channelId} (install its channel plugin or correct this setting)`,
       });
     }
+  }
+
+  for (const { path, channel, globalFailureAlert } of listCronDefaultDestinationChannels(
+    config.cron,
+  )) {
+    const channelId = normalizeChatChannelId(channel) ?? channel.toLowerCase();
+    if (isKnownChannel(channelId) || preserveUnavailableConfig(path)) {
+      continue;
+    }
+    const issue = {
+      path,
+      message: `unknown channel id: ${channel} (install its channel plugin or correct this setting)`,
+    };
+    (globalFailureAlert || hasStalePluginEvidence(channelId) ? warnings : issues).push(issue);
   }
 
   validateWebSearchProvider();

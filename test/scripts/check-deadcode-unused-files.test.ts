@@ -39,6 +39,8 @@ function knipResult(overrides: Partial<Awaited<ReturnType<typeof runKnip>>>) {
     errorCode: undefined,
     errorMessage: undefined,
     output: "",
+    stdout: overrides.output ?? "",
+    stderr: "",
     signal: null,
     status: 0,
     ...overrides,
@@ -50,7 +52,6 @@ function finishFakeProcess(
   status: number | null,
   signal: NodeJS.Signals | null,
 ): void {
-  // Real child termination cannot reenter process.kill before its caller returns.
   queueMicrotask(() => {
     child.emit("exit", status, signal);
     child.emit("close", status, signal);
@@ -86,7 +87,6 @@ async function withFakeProcessSignals(
   try {
     await run(kills);
   } finally {
-    // Keep fake PIDs away from the OS until every grace callback has run, even on failure.
     restored = true;
     try {
       await waitForProcessTick(FAKE_KNIP_KILL_GRACE_MS);
@@ -97,7 +97,6 @@ async function withFakeProcessSignals(
   }
 }
 
-// Parent signal forwarding kills the group without joining foreign descendants.
 async function waitForDescendantExit(pid: number, signal: AbortSignal): Promise<void> {
   while (isProcessAlive(pid)) {
     await waitForProcessTick(5, undefined, { signal }).catch((cause: unknown) => {
@@ -116,7 +115,6 @@ Unused files (2)
 src/b.ts: src/b.ts
 src/a.ts: src/a.ts
 C:\\tmp\\outside.ts: C:\\tmp\\outside.ts
-C:outside.ts: C:outside.ts
 \\\\server\\share\\outside.ts: \\\\server\\share\\outside.ts
 
 Unused dependencies (1)
@@ -130,6 +128,21 @@ left-pad: package.json
   src/b.ts
 Delete the files or model their real entrypoints in Knip.`,
   });
+});
+
+it("keeps unused-file findings inside their own adjacent compact section", () => {
+  expect(
+    checkUnusedFiles(
+      [
+        "Unused dependencies (1)",
+        "not-a-file: src/dependency.ts",
+        "Unused files (1)",
+        "src/unused.ts",
+        "Unused exports (1)",
+        "src/export.ts: src/not-a-file.ts",
+      ].join("\n"),
+    ).files,
+  ).toEqual(["src/unused.ts"]);
 });
 
 it.each([
@@ -250,7 +263,6 @@ it.skipIf(process.platform === "win32").for(["timeout", "parent SIGTERM"])(
         await expect(withinTest(releaseAndWait(), signal)).resolves.toMatchObject({
           errorCode: "ETIMEDOUT",
         });
-        // Timeout teardown must finish before runKnip resolves.
         expect(isProcessAlive(childPid)).toBe(false);
       } else {
         runner?.kill("SIGTERM");
@@ -307,7 +319,14 @@ it.each([
   const status = errorCode ? null : 0;
   const signal = errorCode ? "SIGTERM" : null;
   finishFakeProcess(child, status, signal);
-  await expect(resultPromise).resolves.toMatchObject({ errorCode, output, signal, status });
+  await expect(resultPromise).resolves.toMatchObject({
+    errorCode,
+    output,
+    signal,
+    status,
+    stdout: errorCode ? "ab" : out,
+    stderr: errorCode ? "" : err,
+  });
 });
 
 it("reports spawn errors", async () => {

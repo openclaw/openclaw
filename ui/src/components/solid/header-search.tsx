@@ -1,6 +1,8 @@
 import type { JSX } from "@solidjs/web";
-import { onSettled } from "solid-js";
+import { createSignal, onSettled, Show } from "solid-js";
+import { keyboardHints } from "../../lib/keyboard-hints.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { keyboardHintsVisible } from "../../lib/reactive/keyboard-hints.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
 import { registryFor } from "../overlay-registry.ts";
@@ -12,7 +14,6 @@ type HeaderSearchFieldProps = {
   placeholder?: string;
   query: string;
   disabled?: boolean;
-  /** Search opened from a closed header takes focus; a restored query does not. */
   focus?: boolean;
   class?: string;
   inputProps?: JSX.InputHTMLAttributes<HTMLInputElement>;
@@ -21,7 +22,6 @@ type HeaderSearchFieldProps = {
   onQueryChange: (query: string) => void;
   onClose: () => void;
   onKeyDown?: (event: KeyboardEvent) => void;
-  /** Lets a host leave Escape to another open overlay. */
   ownsEscape?: () => boolean;
 };
 
@@ -87,18 +87,12 @@ export function HeaderSearchToggle(props: {
   closeLabel?: string;
   disabled?: boolean;
   controlRef?: () => ((element: HTMLElement) => void) | undefined;
-  toggleRef?: (element: HTMLButtonElement) => void;
-  typeToSearch?: boolean;
   onToggle: () => void;
 }) {
   return (
     <button
       ref={[
         props.controlRef?.(),
-        (element: HTMLButtonElement) => {
-          props.toggleRef?.(element);
-        },
-        // Menus stop content clicks natively, before any delegated handler could run.
         nativeListener("click", (event) => {
           event.stopPropagation();
           props.onToggle();
@@ -107,7 +101,6 @@ export function HeaderSearchToggle(props: {
       type="button"
       class="header-search__toggle"
       data-form-control=""
-      data-search-toggle={props.typeToSearch && !props.open ? "" : undefined}
       aria-label={props.open ? (props.closeLabel ?? t("common.close")) : props.label}
       disabled={props.disabled}
     >
@@ -116,45 +109,53 @@ export function HeaderSearchToggle(props: {
   );
 }
 
-export type HeaderSearchProps = {
-  title: JSX.Element;
+type HeaderSearchProps = {
   leading?: JSX.Element;
   label: string;
   placeholder?: string;
-  closeLabel?: string;
   query: string;
-  open: boolean;
   disabled?: boolean;
+  autofocus?: "popover" | "menu";
   class?: string;
   inputClass?: string;
   inputProps?: JSX.InputHTMLAttributes<HTMLInputElement>;
   controlRef?: () => ((element: HTMLElement) => void) | undefined;
   inputRef?: (element: HTMLInputElement) => void;
-  toggleRef?: (element: HTMLButtonElement) => void;
-  onOpenChange: (open: boolean) => void;
   onQueryChange: (query: string) => void;
   onInputKeyDown?: (event: KeyboardEvent) => void;
   ownsEscape?: () => boolean;
 };
 
-/** One header row that swaps its title for the search field while searching. */
 export function HeaderSearch(props: HeaderSearchProps) {
   let root!: HTMLDivElement;
-  let toggle!: HTMLButtonElement;
-  let focusField = false;
-  const openSearch = () => {
-    focusField = true;
-    props.onOpenChange(true);
-  };
-  const close = () => {
-    props.onQueryChange("");
-    props.onOpenChange(false);
-    toggle.focus({ preventScroll: true });
+  let input!: HTMLInputElement;
+  const [focused, setFocused] = createSignal(false);
+  const focusInput = () => {
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(input.value.length, input.value.length);
   };
   onSettled(() => {
-    // Menu entries can be built before insertion, while their nodes belong to a template document.
     const ownerDocument = document;
-    const releaseTyping = listen(
+    const owner = () => {
+      const active = registryFor(ownerDocument).stack.at(-1);
+      return active?.open && active.surface.contains(root) && root.checkVisibility()
+        ? active.surface
+        : undefined;
+    };
+    if (props.autofocus === "popover" && !props.disabled && keyboardHints.visible()) {
+      const surface = owner();
+      const active = ownerDocument.activeElement;
+      if (
+        surface &&
+        (!active ||
+          active === ownerDocument.body ||
+          active === surface ||
+          !surface.contains(active))
+      ) {
+        focusInput();
+      }
+    }
+    return listen(
       ownerDocument,
       "keydown",
       (event) => {
@@ -162,7 +163,6 @@ export function HeaderSearch(props: HeaderSearchProps) {
           event.defaultPrevented ||
           event.isComposing ||
           event.keyCode === 229 ||
-          props.open ||
           props.disabled ||
           event.key.length !== 1 ||
           event.key === " " ||
@@ -175,82 +175,79 @@ export function HeaderSearch(props: HeaderSearchProps) {
               (target) =>
                 target instanceof Element &&
                 target.matches('input, textarea, select, [contenteditable="true"]'),
-            )
+            ) ||
+          !owner()
         ) {
           return;
         }
-        // The overlay owner chooses the active card, including hover-opened submenus.
-        const active = registryFor(ownerDocument).stack.at(-1);
-        if (!active?.open || !active.surface.contains(root) || !root.checkVisibility()) {
-          return;
-        }
-        event.preventDefault();
+        focusInput();
         event.stopImmediatePropagation();
-        focusField = true;
-        props.onOpenChange(true);
-        props.onQueryChange(event.key);
       },
       true,
     );
-    const releaseClose = listen(
-      ownerDocument,
-      "overlay-after-hide",
-      (event) => {
-        if (
-          event.target instanceof HTMLElement &&
-          event.target.contains(root) &&
-          props.open &&
-          !props.query
-        ) {
-          props.onOpenChange(false);
-        }
-      },
-      true,
-    );
-    return () => {
-      releaseTyping();
-      releaseClose();
-    };
   });
   return (
     <div
-      ref={(element) => (root = element)}
+      ref={[
+        (element) => (root = element),
+        nativeListener("click", (event) => {
+          if (!(event.target instanceof Element && event.target.closest("button, input"))) {
+            focusInput();
+          }
+        }),
+      ]}
       class={["header-search", props.class]}
-      data-searching={props.open ? "" : undefined}
+      data-searching={props.query || focused() ? "" : undefined}
+      onFocusIn={() => setFocused(true)}
+      onFocusOut={(event) =>
+        setFocused(event.relatedTarget instanceof Node && root.contains(event.relatedTarget))
+      }
     >
       {props.leading}
-      {props.open ? (
-        <HeaderSearchField
-          label={props.label}
-          placeholder={props.placeholder}
-          query={props.query}
-          disabled={props.disabled}
-          focus={focusField}
-          class={props.inputClass}
-          inputProps={props.inputProps}
-          controlRef={props.controlRef}
-          inputRef={props.inputRef}
-          onQueryChange={props.onQueryChange}
-          onClose={close}
-          onKeyDown={props.onInputKeyDown}
-          ownsEscape={props.ownsEscape}
-        />
-      ) : (
-        <span class="header-search__title">{props.title}</span>
-      )}
-      <HeaderSearchToggle
-        typeToSearch
-        open={props.open}
+      <span class="header-search__icon" aria-hidden="true">
+        <Icon name="search" />
+      </span>
+      <HeaderSearchField
         label={props.label}
-        closeLabel={props.closeLabel}
+        placeholder={props.placeholder}
+        query={props.query}
         disabled={props.disabled}
-        controlRef={props.controlRef}
-        toggleRef={(element) => {
-          toggle = element;
-          props.toggleRef?.(element);
+        focus={false}
+        class={props.inputClass}
+        inputProps={{
+          ...props.inputProps,
+          autofocus: props.autofocus === "popover" && keyboardHintsVisible(),
+          "data-initial-focus":
+            props.autofocus === "menu" && keyboardHintsVisible() ? "" : undefined,
         }}
-        onToggle={() => (props.open ? close() : openSearch())}
+        controlRef={props.controlRef}
+        inputRef={(element) => {
+          input = element;
+          props.inputRef?.(element);
+        }}
+        onQueryChange={props.onQueryChange}
+        onClose={() => props.onQueryChange("")}
+        onKeyDown={props.onInputKeyDown}
+        ownsEscape={() => Boolean(props.query) && props.ownsEscape?.() !== false}
       />
+      <Show when={props.query && !props.disabled}>
+        <button
+          ref={[
+            props.controlRef?.(),
+            nativeListener("click", (event) => {
+              event.stopPropagation();
+              props.onQueryChange("");
+              focusInput();
+            }),
+          ]}
+          type="button"
+          class="header-search__clear"
+          data-form-control=""
+          aria-label={t("common.clearSearch")}
+        >
+          <Icon name="x" />
+        </button>
+      </Show>
     </div>
   );
 }

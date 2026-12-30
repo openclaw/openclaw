@@ -15,7 +15,7 @@ scenario:
     - Models mode authenticates and finds the OpenClaw model exposed by OpenWebUI.
     - Chat mode posts to `/api/chat/completions`, validates the expected nonce, and fails when the reply omits it.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/concepts/qa-e2e-automation.md
   codeRefs:
     - scripts/e2e/openwebui-probe.mjs

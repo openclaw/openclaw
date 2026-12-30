@@ -30,10 +30,9 @@ type DispatchRepositoryOptions = {
   workflowSource?: string;
   targetSource?: Record<string, string>;
   targetAlreadyRemote?: boolean;
-  // Records a PR-branch head that the release branch only received as a squash.
   unreachableContributionRecord?: boolean;
-  // Replaces the candidate-owned release-notes prose line.
   releaseNotes?: string;
+  notesBaseline?: string;
 };
 const repositoryTemplateDirs = useAutoCleanupTempDirTracker(afterAll);
 const dispatchRepositoryTemplates = new Map<string, ReturnType<typeof createDispatchRepository>>();
@@ -47,8 +46,12 @@ function createDispatchRepository(root: string, options: DispatchRepositoryOptio
     mkdirSync(dirname(destination), { recursive: true });
     writeFileSync(destination, content);
   };
-  const writePackage = (path: string, name: string, dependencies: Record<string, string>) =>
-    write(path, JSON.stringify({ name, version: "2026.8.1", dependencies }) + "\n");
+  const writePackage = (
+    path: string,
+    name: string,
+    dependencies: Record<string, string>,
+    scripts?: Record<string, string>,
+  ) => write(path, JSON.stringify({ name, version: "2026.8.1", dependencies, scripts }) + "\n");
   const commit = (message: string) => {
     runGit(checkout, ["add", "."]);
     runGit(checkout, ["commit", "-m", message]);
@@ -59,7 +62,6 @@ function createDispatchRepository(root: string, options: DispatchRepositoryOptio
   execFileSync("git", ["init", "-b", "main"], { cwd: checkout, stdio: "ignore" });
   runGit(checkout, ["config", "user.email", "release-test@openclaw.invalid"]);
   runGit(checkout, ["config", "user.name", "OpenClaw Release Test"]);
-  // Historical diagnostics use root-only sources; candidate qualification includes AI.
   write("package.json", '{"version":"2026.7.9"}\n');
   write("CHANGELOG.md", "## 2026.8.1\n\nRelease notes for the selected candidate.\n");
   write(workflowPath, LEGACY_WORKFLOW_SOURCE);
@@ -70,6 +72,10 @@ function createDispatchRepository(root: string, options: DispatchRepositoryOptio
 const advanced = process.env.MOCK_ADVANCED_P_PATH && existsSync(process.env.MOCK_ADVANCED_P_PATH)
   ? readFileSync(process.env.MOCK_ADVANCED_P_PATH, "utf8").trim().split("\\n").at(-1)
   : "";
+if (advanced) {
+  const { parse } = await import("yaml");
+  if (!parse("jobs: {}").jobs) throw new Error("Verifier cannot read workflow YAML");
+}
 const verifierSha = advanced || process.env.MOCK_VERIFIER_SHA || process.env.MOCK_WORKFLOW_SHA;
 const expected = [
   "--validate-run", "123",
@@ -88,15 +94,37 @@ console.log(JSON.stringify({ valid: true, current: { runId: "123" }, root: { run
 `,
   );
   const oldWorkflowSha = commit("test: legacy workflow");
+  if (options.notesBaseline) {
+    runGit(checkout, ["tag", options.notesBaseline, oldWorkflowSha]);
+  }
   write(workflowPath, options.workflowSource ?? CURRENT_WORKFLOW_SOURCE);
   write("package.json", '{"version":"2026.8.1"}\n');
+  write(
+    "apps/macos/Sources/OpenClaw/Resources/Info.plist",
+    "<key>CFBundleShortVersionString</key><string>2026.8.1</string>\n" +
+      "<key>CFBundleVersion</key><string>2026080100</string>\n",
+  );
   if (options.candidateOwned) {
-    writePackage("package.json", "openclaw", { "@openclaw/ai": "workspace:*" });
+    const { dependencies } = JSON.parse(readFileSync("package.json", "utf8")) as {
+      dependencies: { yaml: string };
+    };
+    writePackage(
+      "package.json",
+      "openclaw",
+      {
+        "@openclaw/ai": "workspace:*",
+        yaml: dependencies.yaml,
+      },
+      { "check:test-mock-exports": "node scripts/check-test-mock-exports.mts" },
+    );
+    write("config/test-mock-exports-baseline.txt", "# No grandfathered factories.\n");
     writePackage("packages/ai/package.json", "@openclaw/ai", {});
     for (const path of [
       ".github/workflows/openclaw-release-prepare.yml",
+      "scripts/lib/full-release-publication-inputs.mjs",
       "scripts/lib/release-qualification-coverage.json",
       "scripts/lib/upgrade-survivor-scenarios.json",
+      "scripts/lib/release-validation-waivers.json",
     ]) {
       write(path, readFileSync(path));
     }
@@ -119,16 +147,23 @@ console.log(JSON.stringify({ valid: true, current: { runId: "123" }, root: { run
   if (options.unreachableContributionRecord) {
     write("squashed.txt", "pre-squash pull request head\n");
   }
+  for (const [relativePath, content] of Object.entries(options.targetSource ?? {})) {
+    write(relativePath, content);
+  }
+  const auditedTarget = commit("test: release source");
   if (options.candidateOwned) {
+    const version = (
+      JSON.parse(readFileSync(join(checkout, "package.json"), "utf8")) as { version: string }
+    ).version;
     write(
       "CHANGELOG.md",
-      `## 2026.8.1
+      `## ${version}
 
 ${options.releaseNotes ?? "Release notes for the selected candidate."}
 
 ### Complete contribution record
 
-This audited record covers the complete ${oldWorkflowSha}..${recordTarget} history: 1 in-range PR + 0 retained seed-only PRs = 1 unique PR.
+This audited record covers the complete ${options.notesBaseline ?? oldWorkflowSha}..${options.unreachableContributionRecord ? recordTarget : auditedTarget} history: 1 in-range PR + 0 retained seed-only PRs = 1 unique PR.
 
 #### Pull requests
 
@@ -136,10 +171,7 @@ This audited record covers the complete ${oldWorkflowSha}..${recordTarget} histo
 `,
     );
   }
-  for (const [relativePath, content] of Object.entries(options.targetSource ?? {})) {
-    write(relativePath, content);
-  }
-  const targetSha = commit("test: release target");
+  const targetSha = options.candidateOwned ? commit("test: release target") : auditedTarget;
   if (options.targetAlreadyRemote !== false) {
     runGit(checkout, ["push", "-u", "origin", releaseRef]);
   }
@@ -156,6 +188,7 @@ export function prepareDispatchRepository(root: string, options: DispatchReposit
     options.candidateOwned === true,
     options.unreachableContributionRecord === true,
     options.releaseNotes ?? null,
+    options.notesBaseline ?? null,
   ]);
   let template = dispatchRepositoryTemplates.get(key);
   if (!template) {
@@ -163,14 +196,12 @@ export function prepareDispatchRepository(root: string, options: DispatchReposit
       repositoryTemplateDirs.make("openclaw-release-dispatch-template-"),
       options,
     );
-    // Copy packed immutable history, while every case retains its own object store.
     runGit(template.origin, ["repack", "-ad"]);
     runGit(template.checkout, ["repack", "-ad"]);
     dispatchRepositoryTemplates.set(key, template);
   }
   const origin = join(root, "origin.git");
   const checkout = join(root, "checkout");
-  // The sibling-relative origin follows the copy; Git state is never shared.
   const copyOptions = { recursive: true, mode: fsConstants.COPYFILE_FICLONE };
   cpSync(template.origin, origin, copyOptions);
   cpSync(template.checkout, checkout, copyOptions);

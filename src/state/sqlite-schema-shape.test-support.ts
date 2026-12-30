@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { readRow, readRows } from "./openclaw-state-db-fixtures.test-support.js";
 
-// Ignore autoindex suffixes, but preserve index terms, order, collation and predicates.
 type ColumnShape = {
   name: string;
   type: string;
@@ -48,14 +47,12 @@ export function hashSqliteSchema(database: DatabaseSync): string {
   return createHash("sha256").update(JSON.stringify(schema)).digest("hex");
 }
 
-/** Execute schema SQL in memory and return its comparable shape. */
 export function createSqliteSchemaShapeFromSql(schemaUrl: URL): SqliteSchemaShape {
   using db = new DatabaseSync(":memory:");
   db.exec(readFileSync(schemaUrl, "utf8"));
   return collectSqliteSchemaShape(db);
 }
 
-/** Collect table columns and indexes from an open SQLite database. */
 export function collectSqliteSchemaShape(db: DatabaseSync): SqliteSchemaShape {
   const tables = readRows(
     db,
@@ -81,7 +78,6 @@ export function collectSqliteSchemaShape(db: DatabaseSync): SqliteSchemaShape {
   );
 }
 
-/** Normalize only DDL whitespace while preserving the full structured shape. */
 export function normalizeSqliteSchemaShapeSql(shape: SqliteSchemaShape): SqliteSchemaShape {
   return Object.fromEntries(
     Object.entries(shape).map(([tableName, table]) => [
@@ -97,7 +93,6 @@ export function normalizeSqliteSchemaShapeSql(shape: SqliteSchemaShape): SqliteS
   );
 }
 
-// Cover the whole repair registry, not a hand-picked index.
 export function replaceNamedIndexesWithNoncanonicalIndexes(db: DatabaseSync): string[] {
   const indexes = readRows(
     db,

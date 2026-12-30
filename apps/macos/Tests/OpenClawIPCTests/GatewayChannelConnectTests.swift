@@ -163,6 +163,28 @@ struct GatewayChannelConnectTests {
             recommendedNextStep: String?)
     }
 
+    private func parameterRecordingSession(_ recorder: ConnectParamsRecorder) -> GatewayTestWebSocketSession {
+        GatewayTestWebSocketSession(
+            taskFactory: {
+                GatewayTestWebSocketTask(
+                    sendHook: { _, message, sendIndex in
+                        guard sendIndex == 0 else { return }
+                        recorder.record(message)
+                    })
+            })
+    }
+
+    private func scopeRecordingSession(_ capture: ScopeCapture) -> GatewayTestWebSocketSession {
+        GatewayTestWebSocketSession(
+            taskFactory: {
+                GatewayTestWebSocketTask(sendHook: { _, message, sendIndex in
+                    if sendIndex == 0 {
+                        capture.set(GatewayWebSocketTestSupport.connectScopes(from: message))
+                    }
+                })
+            })
+    }
+
     private func makeSession(response: FakeResponse) -> GatewayTestWebSocketSession {
         GatewayTestWebSocketSession(
             taskFactory: {
@@ -223,11 +245,7 @@ struct GatewayChannelConnectTests {
 
     @Test func `concurrent connect is single flight on success`() async throws {
         let session = self.makeSession(response: .helloOk(delayMs: 200))
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let channel = try session.identityFreeOperatorChannel()
 
         let t1 = Task { try await channel.connect() }
         let t2 = Task { try await channel.connect() }
@@ -240,19 +258,8 @@ struct GatewayChannelConnectTests {
 
     @Test func `connect advertises compatible protocol range`() async throws {
         let recorder = ConnectParamsRecorder()
-        let session = GatewayTestWebSocketSession(
-            taskFactory: {
-                GatewayTestWebSocketTask(
-                    sendHook: { _, message, sendIndex in
-                        guard sendIndex == 0 else { return }
-                        recorder.record(message)
-                    })
-            })
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let session = self.parameterRecordingSession(recorder)
+        let channel = try session.identityFreeOperatorChannel()
 
         try await channel.connect()
 
@@ -263,14 +270,7 @@ struct GatewayChannelConnectTests {
 
     @Test func `node connect advertises worker path environment`() async throws {
         let recorder = ConnectParamsRecorder()
-        let session = GatewayTestWebSocketSession(
-            taskFactory: {
-                GatewayTestWebSocketTask(
-                    sendHook: { _, message, sendIndex in
-                        guard sendIndex == 0 else { return }
-                        recorder.record(message)
-                    })
-            })
+        let session = self.parameterRecordingSession(recorder)
         let options = GatewayConnectOptions(
             role: "node",
             scopes: [],
@@ -296,14 +296,7 @@ struct GatewayChannelConnectTests {
 
     @Test func `node connect forwards the selected computer-use descriptor`() async throws {
         let recorder = ConnectParamsRecorder()
-        let session = GatewayTestWebSocketSession(
-            taskFactory: {
-                GatewayTestWebSocketTask(
-                    sendHook: { _, message, sendIndex in
-                        guard sendIndex == 0 else { return }
-                        recorder.record(message)
-                    })
-            })
+        let session = self.parameterRecordingSession(recorder)
         let descriptor = OpenClawProtocol.AnyCodable([
             "contractVersion": OpenClawProtocol.AnyCodable(2),
             "provider": OpenClawProtocol.AnyCodable([
@@ -337,11 +330,7 @@ struct GatewayChannelConnectTests {
 
     @Test func `concurrent connect shares failure`() async throws {
         let session = self.makeSession(response: .invalid(delayMs: 200))
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let channel = try session.identityFreeOperatorChannel()
 
         let t1 = Task { try await channel.connect() }
         let t2 = Task { try await channel.connect() }
@@ -371,11 +360,7 @@ struct GatewayChannelConnectTests {
         let nextBackoff = NonCooperativeGate()
         let completion = ConnectAttemptCompletionProbe()
         let session = self.makeSession(response: .invalid(delayMs: 0))
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let channel = try session.identityFreeOperatorChannel()
 
         // Install the gate before the first failure can schedule automatic recovery.
         await channel._test_setConnectFailureBackoffWaitHandler {
@@ -441,11 +426,7 @@ struct GatewayChannelConnectTests {
                 ? GatewayTestWebSocketTask(receiveHook: { _, _ in throw URLError(.cannotConnectToHost) })
                 : GatewayTestWebSocketTask()
         })
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let channel = try session.identityFreeOperatorChannel()
         try await self.withChannel(channel) { channel in
             await channel._test_setConnectFailureBackoffWaitHandler {
                 await gate.wait()
@@ -482,11 +463,7 @@ struct GatewayChannelConnectTests {
         let gate = NonCooperativeGate()
         let completion = ConnectAttemptCompletionProbe()
         let session = self.makeSession(response: .invalid(delayMs: 0))
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let channel = try session.identityFreeOperatorChannel()
 
         await channel._test_setConnectFailureBackoffWaitHandler {
             await gate.wait()
@@ -636,14 +613,7 @@ struct GatewayChannelConnectTests {
     @Test func `default operator connect scopes preserve pairing and admin`() async throws {
         try await self.withTemporaryStateDir {
             let capture = ScopeCapture()
-            let session = GatewayTestWebSocketSession(
-                taskFactory: {
-                    GatewayTestWebSocketTask(sendHook: { _, message, sendIndex in
-                        if sendIndex == 0 {
-                            capture.set(GatewayWebSocketTestSupport.connectScopes(from: message))
-                        }
-                    })
-                })
+            let session = self.scopeRecordingSession(capture)
             let channel = try GatewayChannelActor(
                 url: #require(URL(string: "ws://example.invalid")),
                 token: nil,
@@ -666,14 +636,7 @@ struct GatewayChannelConnectTests {
 
     @Test func `bootstrap token connect scopes are bootstrap-compatible`() async throws {
         let capture = ScopeCapture()
-        let session = GatewayTestWebSocketSession(
-            taskFactory: {
-                GatewayTestWebSocketTask(sendHook: { _, message, sendIndex in
-                    if sendIndex == 0 {
-                        capture.set(GatewayWebSocketTestSupport.connectScopes(from: message))
-                    }
-                })
-            })
+        let session = self.scopeRecordingSession(capture)
         let channel = try GatewayChannelActor(
             url: #require(URL(string: "ws://example.invalid")),
             token: nil,
@@ -701,14 +664,7 @@ struct GatewayChannelConnectTests {
                 token: "bootstrap-device-token",
                 scopes: ["operator.read", "operator.write", "operator.approvals"])
             let capture = ScopeCapture()
-            let session = GatewayTestWebSocketSession(
-                taskFactory: {
-                    GatewayTestWebSocketTask(sendHook: { _, message, sendIndex in
-                        if sendIndex == 0 {
-                            capture.set(GatewayWebSocketTestSupport.connectScopes(from: message))
-                        }
-                    })
-                })
+            let session = self.scopeRecordingSession(capture)
             let channel = try GatewayChannelActor(
                 url: #require(URL(string: "ws://example.invalid")),
                 token: nil,
@@ -732,14 +688,7 @@ struct GatewayChannelConnectTests {
                 scopes: ["operator.read", "operator.write", "operator.approvals"])
             let requestedScopes = ["operator.admin", "operator.pairing"]
             let capture = ScopeCapture()
-            let session = GatewayTestWebSocketSession(
-                taskFactory: {
-                    GatewayTestWebSocketTask(sendHook: { _, message, sendIndex in
-                        if sendIndex == 0 {
-                            capture.set(GatewayWebSocketTestSupport.connectScopes(from: message))
-                        }
-                    })
-                })
+            let session = self.scopeRecordingSession(capture)
             let channel = try GatewayChannelActor(
                 url: #require(URL(string: "ws://example.invalid")),
                 token: nil,
@@ -769,11 +718,7 @@ struct GatewayChannelConnectTests {
             detailCode: GatewayConnectAuthDetailCode.authTokenMissing.rawValue,
             canRetryWithDeviceToken: true,
             recommendedNextStep: GatewayConnectRecoveryNextStep.updateAuthConfiguration.rawValue))
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let channel = try session.identityFreeOperatorChannel()
 
         do {
             try await channel.connect()

@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { MessageGroup } from "../../lib/chat/chat-types.ts";
-import { coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
-import { message as chatMessage } from "./chat-thread-fixtures.test-support.ts";
+import { type AgentRunFrameRenderItem, coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
+import {
+  message as chatMessage,
+  messagesOf,
+  signedText,
+} from "./chat-thread-fixtures.test-support.ts";
 import type {
   ActivityRunRenderItem,
   StreamRunRenderItem,
@@ -36,18 +40,15 @@ function userBoundary(sendId = "send-1"): MessageGroup {
 
 function streamRun(
   runId: string,
-  boundaryId: string,
   partKey: string,
-  text?: string,
-  key = `stream-run:${partKey}`,
   startedAt = 1,
+  text?: string,
 ): StreamRunRenderItem {
-  const common = { key: partKey, startedAt, runId, boundaryId };
+  const common = { key: partKey, startedAt, runId };
   return {
     kind: "stream-run",
-    key,
+    key: `stream-run:${partKey}`,
     runId,
-    boundaryId,
     parts: [
       text === undefined
         ? { kind: "reading-indicator", ...common }
@@ -61,11 +62,6 @@ const assistant = (key: string, overrides: Record<string, unknown>) =>
 const toolGroup = (key: string) => group("tool", key, "run-1");
 const terminalContent = (block: unknown) => ({ stopReason: "stop", content: [block] });
 
-type AgentRunFrameRenderItem = Extract<
-  ReturnType<typeof coalesceAgentRunFrames>[number],
-  { kind: "agent-run-frame" }
->;
-
 function requireFrame(
   value: ReturnType<typeof coalesceAgentRunFrames>[number] | undefined,
 ): AgentRunFrameRenderItem {
@@ -76,7 +72,27 @@ function requireFrame(
 }
 
 describe("coalesceAgentRunFrames", () => {
-  it.each(["interrupted", "silent-terminal"] as const)(
+  it.each([
+    { label: "commentary", fields: { phase: "commentary" } },
+    { label: "provider speech", fields: { __openclaw: { voiceTranscript: "provider-owned" } } },
+    { label: "reasoning mirror", fields: { __openclaw: { mirrorOrigin: "codex-app-server" } } },
+  ])("does not let stopped $label hide a later aborted tool step", ({ fields }) => {
+    const receipt = assistant("nonterminal-message", { ...fields, stopReason: "stop" });
+    const work = assistant("unfinished-work", { stopReason: "toolUse" });
+    const messages = messagesOf([receipt, work]);
+    for (const active of [false, true]) {
+      const frame = requireFrame(
+        coalesceAgentRunFrames([userBoundary(), receipt, work, toolGroup("step")], {
+          messages: messages.map((message) => Object.assign({}, message, { runId: "run-1" })),
+          activeRunIds: active ? ["run-1"] : [],
+          session: { lastRunId: "run-1", abortedLastRun: true },
+        })[1],
+      );
+      expect(frame.outcome.kind).toBe(active ? "active" : "interrupted");
+    }
+  });
+
+  it.each(["interrupted", "yielded", "silent-terminal"] as const)(
     "classifies a persisted tool-use tail as %s without inventing a final answer",
     (state) => {
       const runId = "run-tail";
@@ -90,10 +106,10 @@ describe("coalesceAgentRunFrames", () => {
           [userBoundary(runId), commentary, group("tool", "inspection", runId)],
           {
             messages: [
-              ...commentary.messages.map(({ message }) => message),
+              ...messagesOf([commentary]),
               ...(state === "silent-terminal" ? [terminal] : []),
             ],
-            activeRunId: null,
+            session: { lastRunId: runId, abortedLastRun: state === "interrupted" },
           },
         )[1],
       );
@@ -106,13 +122,7 @@ describe("coalesceAgentRunFrames", () => {
 
   it("keeps one lifecycle-stable frame key while preserving semantic part keys", () => {
     const runId = "run-1";
-    const stream = streamRun(
-      runId,
-      "send:send-1",
-      "stream:run-1",
-      "Working on it.",
-      "stream-run:run-1",
-    );
+    const stream = streamRun(runId, "stream:run-1", 1, "Working on it.");
     const tool = group("tool", "tool:run-1", runId);
     const activity: ActivityRunRenderItem = {
       kind: "activity-run",
@@ -141,13 +151,7 @@ describe("coalesceAgentRunFrames", () => {
 
   it("keeps the live send frame identity when a hidden boundary materializes in history", () => {
     const runId = "run-heartbeat-handoff";
-    const stream = streamRun(
-      runId,
-      `send:${runId}`,
-      "reading:heartbeat-handoff",
-      undefined,
-      "stream-run:heartbeat-handoff",
-    );
+    const stream = streamRun(runId, "reading:heartbeat-handoff");
     const live = requireFrame(coalesceAgentRunFrames([userBoundary(runId), stream])[1]);
     const persistedBoundary = group("assistant", "persisted-after-heartbeat", runId, {
       api: "cli",
@@ -193,30 +197,18 @@ describe("coalesceAgentRunFrames", () => {
 
   it("remounts a large live stream after steer without destabilizing ordinary frames", () => {
     const runId = "run-steered";
-    const boundaryId = "send:steer-run";
-    const working = streamRun(runId, boundaryId, "working");
-    const streamed = streamRun(
-      runId,
-      boundaryId,
-      "working:after:steer-run",
-      "Large terminal response",
-      "stream-run:stream-after-steer",
-      2,
-    );
+    const working = streamRun(runId, "working");
+    const streamed = streamRun(runId, "working:after:steer-run", 2, "Large terminal response");
 
     expect(
       requireFrame(coalesceAgentRunFrames([userBoundary("steer-run"), working])[1]).key,
     ).not.toBe(requireFrame(coalesceAgentRunFrames([userBoundary("steer-run"), streamed])[1]).key);
   });
 
-  it.each([
-    {
-      name: "forwarded sessions_send input",
-      boundary: group("assistant", "forwarded", "run-1", {
-        provenance: { kind: "inter_session", sourceTool: "sessions_send" },
-      }),
-    },
-  ])("does not compose across $name", ({ boundary }) => {
+  it("does not compose across forwarded sessions_send input", () => {
+    const boundary = assistant("forwarded", {
+      provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+    });
     const items = coalesceAgentRunFrames([
       userBoundary(),
       group("assistant", "before", "run-1"),
@@ -244,14 +236,7 @@ describe("coalesceAgentRunFrames", () => {
     { name: "metadata-less peer", boundary: group("user", "peer", undefined) },
   ])("gives a restored run segment a unique key after a $name boundary", ({ boundary }) => {
     const runId = "run-1";
-    const restoredStream = streamRun(
-      runId,
-      "send:send-1",
-      "reading:restored",
-      undefined,
-      "stream-run:restored",
-      3,
-    );
+    const restoredStream = streamRun(runId, "reading:restored", 3);
     const items = coalesceAgentRunFrames([
       userBoundary(),
       group("assistant", "before", runId),
@@ -328,11 +313,10 @@ describe("coalesceAgentRunFrames", () => {
     [
       "mixed-phase answer followed by work",
       {
-        content: ["commentary", "final_answer"].map((phase) => ({
-          type: "text",
-          text: phase === "commentary" ? "Checking" : "Finished.",
-          textSignature: JSON.stringify({ v: 1, id: phase, phase }),
-        })),
+        content: [
+          signedText("Checking", "commentary", "commentary"),
+          signedText("Finished.", "final_answer", "final_answer"),
+        ],
       },
       true,
       "tool",
@@ -358,36 +342,57 @@ describe("coalesceAgentRunFrames", () => {
       });
     },
   );
-  it.each([
-    { name: "placement abort", terminal: { stopReason: "stop", openclawAbort: { aborted: true } } },
-  ])("marks an interrupted partial failed for $name", ({ terminal }) => {
-    const frame = requireFrame(
-      coalesceAgentRunFrames([
-        userBoundary(),
-        group("assistant", "partial", "run-1", { content: "Partial answer", ...terminal }),
-      ])[1],
-    );
+  it("marks an interrupted partial failed for placement abort", () => {
+    const partial = assistant("partial", {
+      content: "Partial answer",
+      stopReason: "stop",
+      openclawAbort: { aborted: true },
+    });
+    const frame = requireFrame(coalesceAgentRunFrames([userBoundary(), partial])[1]);
 
     expect(frame.outcome).toEqual({ kind: "failed" });
   });
 
-  it("does not join promptless tools to a stream with a different explicit boundary", () => {
-    const tool = group("tool", "old-tool", "run-1");
-    const stream = streamRun(
-      "run-1",
-      "send:steer",
-      "reading:steered",
-      undefined,
-      "stream:steered",
-      2,
-    );
-    const items = coalesceAgentRunFrames([tool, stream]);
-    expect(items[0]).toBe(tool);
-    expect(requireFrame(items[1])).toMatchObject({
-      boundaryId: "send:steer",
-      outcome: { kind: "active" },
-      parts: [stream],
-    });
+  it("keeps a promptless run in one stable frame while paused and as history loads", () => {
+    const run = [
+      group("assistant", "first-note", "run-2", { stopReason: "toolUse" }),
+      group("tool", "first-step", "run-2"),
+      group("assistant", "second-note", "run-2", { stopReason: "toolUse" }),
+      group("tool", "second-step", "run-2"),
+    ];
+    const running = coalesceAgentRunFrames(run, { activeRunId: "run-2" });
+    const paused = coalesceAgentRunFrames(run);
+    const older: Parameters<typeof coalesceAgentRunFrames>[0] = [
+      userBoundary(),
+      { kind: "notice", key: "notice:resumed", text: "Resumed", timestamp: 1 },
+      group("assistant", "older-answer", "run-1"),
+    ];
+    const withOlderHistory = coalesceAgentRunFrames([...older, ...run]);
+    const streaming = coalesceAgentRunFrames([
+      ...older,
+      streamRun("run-2", "stream:first-note", 1, "first-note"),
+    ]);
+
+    expect(paused).toHaveLength(1);
+    expect(requireFrame(paused[0]).parts).toEqual(run);
+    expect(requireFrame(paused[0]).key).toBe(requireFrame(running[0]).key);
+    expect(requireFrame(withOlderHistory.at(-1)).key).toBe(requireFrame(paused[0]).key);
+    expect(requireFrame(streaming.at(-1)).key).toBe(requireFrame(paused[0]).key);
+  });
+
+  it("keeps a steered run in one frame after the steer while its next reply streams", () => {
+    const before = [userBoundary("run-1"), toolGroup("before-steer"), userBoundary("steer")];
+    const saved = group("assistant", "after-steer", "run-1");
+    const stream = streamRun("run-1", "stream:next");
+    const streaming = coalesceAgentRunFrames([...before, stream]);
+    const both = coalesceAgentRunFrames([...before, saved, stream]);
+    const settled = coalesceAgentRunFrames([...before, saved]);
+
+    expect(both).toHaveLength(4);
+    expect(requireFrame(both[1]).parts).toEqual([before[1]]);
+    expect(requireFrame(both[3]).parts).toEqual([saved, stream]);
+    expect(requireFrame(streaming[3]).key).toBe(requireFrame(both[3]).key);
+    expect(requireFrame(settled[3]).key).toBe(requireFrame(both[3]).key);
   });
 
   it("leaves active search projections uncomposed", () => {

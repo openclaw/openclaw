@@ -25,7 +25,6 @@ type InventoryInput = Parameters<
 >[0];
 const observed = vi.hoisted(() => ({ inputs: [] as InventoryInput[] }));
 
-// Observe the selected inputs while executing the real inventory and its real filters.
 vi.mock("../../agents/tools-effective-inventory.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../agents/tools-effective-inventory.js")>();
   return {
@@ -43,7 +42,6 @@ let state: OpenClawTestState;
 let getReplyFromConfig: typeof import("./get-reply.js").getReplyFromConfig;
 
 beforeAll(async () => {
-  // Native commands use the production registry to distinguish commands from directives.
   vi.doUnmock("../commands-registry.runtime.js");
   ({ getReplyFromConfig } = await loadGetReplyModuleForTest({ cacheKey: import.meta.url }));
 });

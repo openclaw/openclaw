@@ -11,6 +11,10 @@ import type {
   WorkerOperationContext,
   WorkerOperationHandlers,
 } from "../../state/worker-operation-registry.js";
+import type { LegacyOpenClawIdMemberRoleImport } from "../openclaw-id/member-source-role-import.js";
+import { applyGuestTicketCommand, sweepGuestTickets } from "./guest-ticket-store.worker.js";
+import type { GuestTicketCommand } from "./guest-ticket.js";
+import { importLegacyEnvironmentMemberSources } from "./member-source-role-import.worker.js";
 import { readWorkerPlacementsInDatabase } from "./placement-row-codec.js";
 import { createWorkerEnvironmentCommitAdmission } from "./store-commit-authority.js";
 import { reconcileAttachedSessionOwners } from "./store-mutations.js";
@@ -24,13 +28,20 @@ import type {
 } from "./store.types.js";
 import { pruneTerminalWorkerEnvironments } from "./terminal-environment-retention.js";
 
-type Method = keyof WorkerEnvironmentMutationMethods | "initialize";
+type AdditionalInputs = {
+  importLegacyMemberSources: LegacyOpenClawIdMemberRoleImport;
+  guestTicket: GuestTicketCommand;
+  sweepGuestTickets: { beforeSequence?: number };
+};
+type Method = keyof WorkerEnvironmentMutationMethods | "initialize" | keyof AdditionalInputs;
 type Input<Name extends Method> = {
   nowMs?: number;
   publicationIncarnation: string;
 } & (Name extends keyof WorkerEnvironmentMutationMethods
   ? { input: WorkerEnvironmentMutationInput<Name> }
-  : unknown);
+  : Name extends keyof AdditionalInputs
+    ? { input: AdditionalInputs[Name] }
+    : unknown);
 type MutationContext = {
   db: OpenClawStateDatabase["db"];
   store: ReturnType<typeof createWorkerEnvironmentStoreKernel>;
@@ -44,6 +55,9 @@ function mutation<Name extends Method, Result>(
 ) {
   return (input: Input<Name>, { open }: WorkerOperationContext) => {
     const database = open();
+    if (name === "importLegacyMemberSources") {
+      requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
+    }
     return runOpenClawStateWriteTransaction(
       (transactionDatabase) => {
         const { db } = transactionDatabase;
@@ -105,6 +119,16 @@ function environmentMutation<Name extends EnvironmentMethod, Result>(
 }
 
 export const workerEnvironmentOperations = {
+  "workerEnvironments.sweepGuestTickets": mutation("sweepGuestTickets", ({ input }, { db, now }) =>
+    sweepGuestTickets(db, now(), input.beforeSequence),
+  ),
+  "workerEnvironments.guestTicket": mutation("guestTicket", ({ input }, { db, now }) =>
+    applyGuestTicketCommand(db, now(), input),
+  ),
+  "workerEnvironments.importLegacyMemberSources": mutation(
+    "importLegacyMemberSources",
+    ({ input }, { db, touch }) => importLegacyEnvironmentMemberSources(db, input, touch),
+  ),
   "workerEnvironments.initialize": mutation("initialize", (_input, { db, now, touch }) => {
     for (const id of reconcileAttachedSessionOwners(db, now())) {
       touch(id);
@@ -183,6 +207,14 @@ export const workerEnvironmentOperations = {
   "workerEnvironments.requestPreparedDestroy": environmentMutation(
     "requestPreparedDestroy",
     (input, store) => store.requestPreparedDestroy(input),
+  ),
+  "workerEnvironments.refreshPreparedProject": environmentMutation(
+    "refreshPreparedProject",
+    (input, store) => store.refreshPreparedProject(input),
+  ),
+  "workerEnvironments.refreshIdlePreparedProject": environmentMutation(
+    "refreshIdlePreparedProject",
+    (input, store) => store.refreshIdlePreparedProject(input),
   ),
   "workerEnvironments.createSessionAttachmentIntent": mutation(
     "createSessionAttachmentIntent",

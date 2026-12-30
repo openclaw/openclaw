@@ -18,8 +18,11 @@ export const BEAM_SESSION_SHARE_ROUTE = {
 export const BEAM_MAX_BODY_BYTES = 56 * 1024;
 export const BEAM_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 export const BEAM_MAX_SESSIONS = 500;
+export const BEAM_MAX_GUEST_SESSIONS = 20;
+export const BEAM_MAX_WRITE_RECEIPTS = 10_000;
+export const BEAM_MAX_GUEST_RECEIPTS = 400;
 export const BEAM_MAX_ITEMS = 200;
-export const BEAM_MAX_ITEM_CHARS = 6_000;
+const BEAM_MAX_ITEM_CHARS = 6_000;
 
 export type BeamTranscriptItem = {
   type: "userMessage" | "agentMessage" | "other";
@@ -41,15 +44,32 @@ export type BeamUpload = {
   truncated?: boolean;
   hookEvent?: string;
   sourceModel?: BeamSourceModel;
+  handoffId?: string;
   items: BeamTranscriptItem[];
 };
 
-export type BeamStoredSession = BeamUpload & {
-  /** Verified publisher of this snapshot; never accepted from the upload body. */
+export type BeamStoredSession = Omit<BeamUpload, "items"> & {
+  items: Array<BeamTranscriptItem & { speaker?: string }>;
+  portable?: true;
+  presentationDigest?: string;
+  publicationId?: string;
+  packetText?: string;
+  revision?: string;
+  continuation?: {
+    id: string;
+    sessionKey: string;
+    agentId: string;
+    creating?: string;
+    ready?: true;
+  };
+  releaseReceipt?: { requestId: string; revision: string; digest: string };
+  publisherProfileId?: string;
   uploaderProfileId?: string;
   createdAt: number;
   receivedAt: number;
 };
+
+export type BeamHandoff = Omit<BeamStoredSession, "items" | "packetText" | "presentationDigest">;
 
 const TOP_LEVEL_KEYS = new Set([
   "version",
@@ -61,6 +81,7 @@ const TOP_LEVEL_KEYS = new Set([
   "truncated",
   "hookEvent",
   "sourceModel",
+  "handoffId",
   "items",
 ]);
 const ITEM_KEYS = new Set(["type", "text"]);
@@ -78,8 +99,6 @@ function isIsoTimestamp(value: string): boolean {
   if (!match || !Number.isFinite(Date.parse(value))) {
     return false;
   }
-  // Date.parse normalizes impossible calendar days and 24:00. Check the date
-  // before its timezone offset and reject normalized next-day timestamps.
   const calendar = new Date(`${match[1]}-${match[2]}-${match[3]}T00:00:00Z`);
   return (
     calendar.getUTCDate() === Number(match[3]) &&
@@ -119,6 +138,13 @@ export function parseBeamUpload(
   if (typeof value.completed !== "boolean") {
     return { ok: false, error: "completed must be a boolean" };
   }
+  const handoffId = value.handoffId;
+  if (
+    handoffId !== undefined &&
+    (typeof handoffId !== "string" || !/^[a-f0-9]{32}$/.test(handoffId))
+  ) {
+    return { ok: false, error: "handoffId must be a 32-character lowercase hex generation" };
+  }
   if (value.truncated !== undefined && typeof value.truncated !== "boolean") {
     return { ok: false, error: "truncated must be a boolean" };
   }
@@ -149,20 +175,20 @@ export function parseBeamUpload(
   const items: BeamTranscriptItem[] = [];
   for (const rawItem of value.items) {
     if (!isRecord(rawItem) || !hasOnlyKeys(rawItem, ITEM_KEYS)) {
-      return { ok: false, error: "each transcript item must be a closed object" };
+      return { ok: false, error: "each chat history item must be a closed object" };
     }
     if (
       rawItem.type !== "userMessage" &&
       rawItem.type !== "agentMessage" &&
       rawItem.type !== "other"
     ) {
-      return { ok: false, error: "transcript item type is invalid" };
+      return { ok: false, error: "chat history item type is invalid" };
     }
     const text = readBoundedString(rawItem.text, BEAM_MAX_ITEM_CHARS);
     if (!text) {
       return {
         ok: false,
-        error: `transcript item text must be 1-${BEAM_MAX_ITEM_CHARS} characters`,
+        error: `chat history item text must be 1-${BEAM_MAX_ITEM_CHARS} characters`,
       };
     }
     items.push({ type: rawItem.type, text });
@@ -180,6 +206,7 @@ export function parseBeamUpload(
       ...(value.truncated === true ? { truncated: true } : {}),
       ...(hookEvent ? { hookEvent } : {}),
       ...(sourceModel ? { sourceModel } : {}),
+      ...(handoffId ? { handoffId } : {}),
       items,
     },
   };
