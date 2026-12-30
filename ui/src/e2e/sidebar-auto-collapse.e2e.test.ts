@@ -781,6 +781,51 @@ suite.define(() => {
     );
   });
 
+  it("releases the restored reservation when Panels closes during loading", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 991, height: HEIGHT } },
+      async ({ page }) => {
+        await page.route("**/*chat-sidebar-region.runtime*", () => {});
+        await seedChatSettings(page, suite.server.baseUrl, {
+          sidebarSessionLayouts: { [SESSION_KEY]: conversationMain(430) },
+        });
+        await openChat(page);
+        await expectSidebar(page, "collapsed");
+        await page.locator(".chat-pane__panels-toggle").first().click();
+        await expectSidebar(page, "open");
+      },
+    );
+  });
+
+  it("fits a saved open panel on reload without shifting the layout", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 991, height: HEIGHT } },
+      async ({ page }) => {
+        await page.addInitScript(() => {
+          const store = window as unknown as { layoutShift: number };
+          store.layoutShift = 0;
+          new PerformanceObserver((list) => {
+            for (const entry of list.getEntries()) {
+              store.layoutShift += (entry as unknown as { value: number }).value;
+            }
+          }).observe({ type: "layout-shift", buffered: true });
+        });
+        await seedChatSettings(page, suite.server.baseUrl, {
+          sidebarSessionLayouts: { [SESSION_KEY]: conversationMain(430) },
+        });
+        await openChat(page);
+        await expectSidebar(page, "collapsed");
+        await page.reload();
+        await page.locator(".agent-chat__composer-shell").first().waitFor();
+        await expectSidebar(page, "collapsed");
+        await page.waitForTimeout(2000);
+        expect(
+          await page.evaluate(() => (window as unknown as { layoutShift: number }).layoutShift),
+        ).toBeLessThan(0.001);
+      },
+    );
+  });
+
   it("keeps a sidebar the user collapsed closed when the window widens", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1600, height: HEIGHT } },

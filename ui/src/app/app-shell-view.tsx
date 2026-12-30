@@ -491,6 +491,7 @@ export function ApplicationShell(props: {
           ]}
           ref={(element) => {
             content = element;
+            queueMicrotask(() => props.host.fitNavigationToContent(element.offsetWidth));
             props.host.contentElement = element;
             props.host.shellLayout.contentRef(element);
           }}

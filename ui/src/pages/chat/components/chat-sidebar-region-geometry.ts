@@ -3,12 +3,7 @@ import { PRESENTATION_CHANGED_EVENT } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { reserveChatPanel } from "../../../lib/right-dock-width.ts";
 import {
-  fitSidebarLayout,
-  SIDEBAR_DIVIDER_WIDTH_PX,
-  SIDEBAR_NARROW_BREAKPOINT_PX,
-  sidebarActivePanel,
-  sidebarDock,
-  sidebarMainPanel,
+  sidebarConversationProjection,
 } from "../sidebar-layout-geometry.ts";
 import { SIDEBAR_GEOMETRY_COMMIT_EVENT } from "../sidebar-layout.ts";
 import {
@@ -17,35 +12,6 @@ import {
   SPLIT_DIVIDER_WIDTH_PX,
 } from "../split-layout.ts";
 import type { RegionElement, RegionProps } from "./chat-sidebar-region-types.ts";
-
-export function sidebarConversationProjection(
-  presented: RegionProps["layout"],
-  presentation: RegionProps["presentation"],
-): ((paneWidth: number) => number | null) | null {
-  const layout = presented.stackedFrom ? { ...presented, dock: presented.stackedFrom } : presented;
-  const conversationInMain = (sidebarMainPanel(layout)?.slot ?? "conversation") === "conversation";
-  if (
-    presentation === "mobile" ||
-    layout.open !== true ||
-    layout.expanded === true ||
-    sidebarDock(layout) === "bottom" ||
-    (!conversationInMain && sidebarActivePanel(layout)?.slot !== "conversation")
-  ) {
-    return null;
-  }
-  return (paneWidth) => {
-    if (presentation !== "desktop" && paneWidth < SIDEBAR_NARROW_BREAKPOINT_PX) {
-      return null;
-    }
-    const column = (fitSidebarLayout(layout, paneWidth) ?? layout).columns[0];
-    if (!column) {
-      return paneWidth;
-    }
-    return conversationInMain
-      ? Math.max(0, paneWidth - column.width - SIDEBAR_DIVIDER_WIDTH_PX)
-      : Math.min(paneWidth, column.width);
-  };
-}
 
 function splitColumnWeight(column: HTMLElement): number {
   const style = column.style;
@@ -121,7 +87,6 @@ function readChatPanelReservation(
   };
 }
 
-/** Lets the shell fit a restored panel before the lazy region measures itself. */
 export function reserveRestoredChatPanel(
   elements: NonNullable<RegionProps["elements"]>,
   layout: RegionProps["layout"],

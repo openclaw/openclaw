@@ -1,5 +1,15 @@
 import { Portal } from "@solidjs/web";
-import { Errored, For, Loading, Show, createMemo, lazy, onSettled, type Element } from "solid-js";
+import {
+  Errored,
+  For,
+  Loading,
+  Show,
+  createEffect,
+  createMemo,
+  lazy,
+  onSettled,
+  type Element,
+} from "solid-js";
 import { isNativeMacWebChromeHost } from "../../app/native-web-chrome.ts";
 import {
   isStaleChunkImportError,
@@ -167,17 +177,28 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
       </Portal>
     );
   }
+  let releaseReservation: (() => void) | undefined;
+  createEffect(
+    () => props.layout.open === true && props.visualPresentation?.isPresented() !== false,
+    (shown) => {
+      if (!shown) {
+        releaseReservation?.();
+        releaseReservation = undefined;
+      }
+    },
+  );
   onSettled(() => {
     if (props.visualPresentation?.isPresented() === false) {
       return undefined;
     }
     const width = props.preferredWidth;
     const [first] = props.layout.columns;
-    return reserveRestoredChatPanel(
+    releaseReservation = reserveRestoredChatPanel(
       elements,
       width && first ? { ...props.layout, columns: [{ ...first, width }] } : props.layout,
       props.presentation,
     );
+    return () => releaseReservation?.();
   });
   function RegionRuntime() {
     const regionRefs = [

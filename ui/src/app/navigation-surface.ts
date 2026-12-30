@@ -10,7 +10,6 @@ import {
 import type { RouteElements } from "./route-elements.ts";
 
 export const NAVIGATION_RAIL_WIDTH = 52;
-/** Mirrors the landscape tablet override in layout.mobile.css. */
 export const LANDSCAPE_TOUCH_QUERY =
   "(pointer: coarse) and (max-width: 900px) and (orientation: landscape)";
 export const LANDSCAPE_TOUCH_NAV_WIDTH = 240;
