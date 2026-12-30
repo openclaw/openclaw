@@ -361,7 +361,7 @@
     {"surface":"environment operation","key":"sandbox-browser.cdp-probe","unit":"ms","fallback":500,"locations":["scripts/sandbox-browser-entrypoint.sh:169"]},
     {"surface":"environment operation","key":"sandbox-browser.cdp-ready","unit":"ms","fallback":12000,"locations":["scripts/sandbox-browser-entrypoint.sh:30"]},
     {"surface":"environment operation","key":"sandbox-browser.process-stop","unit":"ms","fallback":2000,"locations":["scripts/sandbox-browser-entrypoint.sh:73"]},
-    {"surface":"environment operation","key":"sandbox-browser.upstream-connect","unit":"ms","fallback":5000,"locations":["scripts/sandbox-browser-entrypoint.sh:192"]},
+    {"surface":"environment operation","key":"sandbox-browser.upstream-connect","unit":"ms","fallback":5000,"locations":["scripts/sandbox-browser-entrypoint.sh:194"]},
     {"surface":"environment operation","key":"skills.template-inventory","unit":"ms","fallback":15000,"locations":["skills/create-template/scripts/inventory.mjs:100"]},
     {"surface":"environment operation","key":"termux.ssh-connect","unit":"ms","fallback":5000,"locations":["scripts/termux-quick-auth.sh:17"]},
     {"surface":"environment operation","key":"tooling.dependencies-install","unit":"ms","fallback":600000,"locations":["scripts/lib/tooling-dependencies.mjs:307"]},
