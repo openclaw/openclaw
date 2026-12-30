@@ -15,9 +15,10 @@ useVisitorFixtures();
 function setup() {
   const fixture = visitorFixture({ githubProfiles: [{ accountId: 42, profileId: "river" }] });
   const methods = new Map<string, Parameters<OpenClawPluginApi["registerGatewayMethod"]>>();
+  const readInviter = vi.fn(async () => ({ profileId: "sender", label: "Taylor" }));
   const runtime = {
     service: fixture.service,
-    readInviter: async () => ({ profileId: "sender", label: "Taylor" }),
+    readInviter,
     readSignInUrl: () => "https://example.test",
     errorText: (error: unknown) => visitorErrorText(error, "secret-token"),
   };
@@ -43,7 +44,7 @@ function setup() {
     expect(respond).toHaveBeenCalledTimes(1);
     return respond.mock.calls[0]!;
   }
-  return { fixture, scopes, call };
+  return { fixture, scopes, call, readInviter };
 }
 
 it("keeps management behind live admin authority and refuses broader selectors", async () => {
@@ -80,6 +81,56 @@ it("keeps management behind live admin authority and refuses broader selectors",
     { code: "UNAVAILABLE" },
   ]);
   expect(fixture.authorize(["a@example.test"])).toBeUndefined();
+});
+
+it("keeps the recorded inviter with an unchanged note for admin renewals", async () => {
+  const { fixture, call, readInviter } = setup();
+  const alex = { profileId: "alex", label: "Alex" };
+  const morgan = { profileId: "morgan", label: "Morgan" };
+  const email = "guest@example.test";
+  readInviter.mockResolvedValue(alex);
+  expect((await call("invite", { email, days: 7, note: "Alex's note" }))[0]).toBe(true);
+  const original = fixture.grants.get(email)!;
+  readInviter.mockResolvedValue(morgan);
+  for (const [action, params] of [
+    ["renew", { grantId: original.grantId, days: 21 }],
+    ["invite", { email, days: 21 }],
+  ] as const) {
+    expect(await call(action, params)).toMatchObject([
+      true,
+      {
+        invitationText: expect.stringContaining("Note from Alex:\nAlex's note"),
+        noteStored: true,
+      },
+    ]);
+    expect(fixture.grants.get(email)).toMatchObject({
+      invitedBy: alex,
+      note: "Alex's note",
+      onboarding: original.onboarding,
+    });
+  }
+  expect(
+    await call("renew", { grantId: original.grantId, days: 21, note: "Morgan's replacement" }),
+  ).toMatchObject([
+    true,
+    { invitationText: expect.stringContaining("Note from Morgan:\nMorgan's replacement") },
+  ]);
+  expect(fixture.grants.get(email)).toMatchObject({
+    invitedBy: morgan,
+    note: "Morgan's replacement",
+  });
+  expect(await call("invite", { email: "new@example.test", days: 7 })).toMatchObject([
+    true,
+    { invitationText: expect.stringContaining("Morgan invited you") },
+  ]);
+  await fixture.service.invite(
+    { email, days: 7 },
+    { assertCurrent: fixture.authority.assertCurrent, invitedBy: alex },
+  );
+  expect(fixture.grants.get(email)).toMatchObject({
+    invitedBy: alex,
+    note: "Morgan's replacement",
+  });
 });
 
 it("certifies rejection only before any invitation effect", async () => {

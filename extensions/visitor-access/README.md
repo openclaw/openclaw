@@ -118,10 +118,15 @@ Check profile linkage, sign-in activity, welcome progress, policy membership,
 and shared account seats separately. Sign-in activity is **unknown** until this
 invitation has a recorded welcome session. A linked profile or pending welcome
 alone does not prove this invitation was used; no first-sign-in time is recorded.
-**Renew** resets expiry from now and keeps the previous note if left blank.
+**Renew** resets expiry from now. Leaving the note blank retains both the note
+and its recorded inviter, including in copied invitations and the pending welcome.
+Entering a replacement note attributes it to the administrator making that change.
 **Revoke** ends just the selected invitation, not other grants or staff access.
-Both actions require confirmation. If an operation is interrupted, its warning
-survives reconnect and refresh. Choose **Review visitor list**, inspect the
+Both actions require confirmation. Pending changes and unresolved outcomes stay
+with the active account while you leave Visitors and reopen it through **Pages**,
+even if the reply arrives while the page is closed. They also survive reconnect
+and refresh, but are not persisted across a full reload or shared with another
+account. Choose **Review visitor list**, inspect the
 current grant, and only then open a new action if needed. If it is on a later
 page, continue with **Show more** until that grant is visible or the inventory
 is complete. Failed reads keep the unresolved recovery state; successful later

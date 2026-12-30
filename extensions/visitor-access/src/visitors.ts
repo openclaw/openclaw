@@ -389,7 +389,7 @@ export class VisitorAccessService {
     raw: unknown,
     { invitedVia, invitedBy, signInUrl, assertCurrent }: VisitorInvitationContext,
     operation: "invite" | "renew" = "invite",
-    { includeSignInStatus = true } = {},
+    { includeSignInStatus = true, preserveInviterOnRenewal = false } = {},
   ): Promise<{ text: string; details: VisitorInviteDetails }> {
     return this.serialize(async () => {
       let mutationStarted = false;
@@ -428,7 +428,17 @@ export class VisitorAccessService {
           ...(typeof target === "string" ? { email: target } : { githubAccountId: target }),
           ...(githubLogin ? { githubLogin } : {}),
           ...(provenance ? { invitedVia: provenance } : {}),
-          ...invitationMetadata(previous, { invitedBy, note: input.note }, now),
+          ...invitationMetadata(
+            previous,
+            {
+              invitedBy:
+                preserveInviterOnRenewal && previous && input.note === undefined
+                  ? undefined
+                  : invitedBy,
+              note: input.note,
+            },
+            now,
+          ),
           createdAt: previous?.createdAt ?? now,
           expiresAt,
         };

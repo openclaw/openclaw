@@ -5,24 +5,18 @@ import {
   type ControlUiHost,
   type ControlUiView,
 } from "openclaw/plugin-sdk/control-ui";
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { VisitorInventory } from "./admin.js";
-import type { VisitorInviteDetails, VisitorRevokeDetails } from "./tool-results.js";
+import {
+  createVisitorOperations,
+  visitorAdminAvailable as available,
+  type VisitorOperations,
+  type VisitorOperationState,
+} from "./control-ui-operations.js";
 import "./control-ui.css";
 
 type Grant = VisitorInventory["grants"][number];
 type Intent = { action: "invite" } | { action: "renew" | "revoke"; grant: Grant };
-type Recovery = {
-  message: string;
-  grantId?: string;
-  phase: "refresh" | "locate" | "ready";
-};
-type Cancellation = {
-  outcome: VisitorRevokeDetails["outcome"];
-  stop: VisitorRevokeDetails["stop"]["status"];
-  recovery?: string;
-};
-
 function target(row: VisitorInventory["unmanaged"][number]) {
   return row.email ?? "GitHub account " + row.githubAccountId;
 }
@@ -37,29 +31,24 @@ function grantLabel(grant: Grant) {
     .join(" · ");
 }
 
-function isRejectedMutation(error: unknown) {
-  if (!(error instanceof Error) || !("details" in error)) {
-    return false;
-  }
-  const details = error.details;
-  return (
-    details !== null &&
-    typeof details === "object" &&
-    "mutationAccepted" in details &&
-    details.mutationAccepted === false
-  );
-}
-
-function available(host: ControlUiHost) {
-  return !host.signal.aborted && host.connection.canAdmin;
-}
-
-function Visitors(props: { host: ControlUiHost; current: () => boolean; connected: boolean }) {
+function Visitors(props: {
+  host: ControlUiHost;
+  current: () => boolean;
+  connected: boolean;
+  operations: VisitorOperations;
+  operation: () => VisitorOperationState;
+}) {
   const [inventory, setInventory] = createSignal<VisitorInventory>();
-  const [busy, setBusy] = createSignal(true);
+  const [loading, setLoading] = createSignal(true);
+  const busy = () => loading() || props.operation().pending;
   const disabled = () => busy() || !props.connected;
-  const [failure, setFailure] = createSignal("");
-  const [recovery, setRecovery] = createSignal<Recovery>();
+  const completion = createMemo(() => props.operation().completion);
+  const recovery = () => props.operation().recovery;
+  const [readFailure, setReadFailure] = createSignal("");
+  const failure = () => {
+    const result = completion();
+    return readFailure() || (result?.kind === "rejected" ? result.message : "");
+  };
   const writeFailure = () => {
     const current = recovery();
     return current
@@ -70,8 +59,15 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
       : "";
   };
   const actionsDisabled = () => disabled() || Boolean(recovery() && recovery()?.phase !== "ready");
-  const [notice, setNotice] = createSignal("");
-  const [invitation, setInvitation] = createSignal<VisitorInviteDetails>();
+  const [copyNotice, setCopyNotice] = createSignal("");
+  const notice = () => {
+    const result = completion();
+    return copyNotice() || (result?.kind === "revocation" ? result.notice : "");
+  };
+  const invitation = () => {
+    const result = completion();
+    return result?.kind === "invitation" ? result.result : undefined;
+  };
   const [intent, setIntent] = createSignal<Intent>();
   const [github, setGithub] = createSignal(false);
   const [forever, setForever] = createSignal(false);
@@ -83,16 +79,13 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
       !props.current() ||
       !props.host.connection.connected ||
       pending ||
-      (cursor && recovery()?.phase === "refresh")
+      !props.operations.beginScan(cursor)
     ) {
       return;
     }
     pending = true;
-    setBusy(true);
-    setFailure("");
-    if (!cursor) {
-      setRecovery((current) => current && { ...current, phase: "refresh" });
-    }
+    setLoading(true);
+    setReadFailure("");
     try {
       const page = await props.host.request<VisitorInventory>(
         "visitor-access.admin.list",
@@ -110,21 +103,15 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
             }
           : page,
       );
-      setRecovery((current) => {
-        if (!current || (cursor && current.phase === "ready")) {
-          return current;
-        }
-        const found = current.grantId && page.grants.some((row) => row.grantId === current.grantId);
-        return { ...current, phase: found || !page.nextCursor ? "ready" : "locate" };
-      });
+      props.operations.observePage(page, cursor);
     } catch (error) {
       if (props.current()) {
-        setFailure("Could not load visitors. Refresh to try again. " + describe(error));
+        setReadFailure("Could not load visitors. Refresh to try again. " + describe(error));
       }
     } finally {
       pending = false;
       if (props.current()) {
-        setBusy(false);
+        setLoading(false);
       }
     }
   }
@@ -134,14 +121,13 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
   }
 
   function open(next: Intent) {
-    if (actionsDisabled()) {
+    if (actionsDisabled() || !props.operations.beginAction()) {
       return;
     }
     setIntent(next);
     setGithub(false);
     setForever(false);
-    setFailure("");
-    setRecovery(undefined);
+    setReadFailure("");
   }
 
   async function submit(form: HTMLFormElement) {
@@ -149,6 +135,7 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
     if (
       !selected ||
       pending ||
+      props.operation().pending ||
       writeFailure() ||
       !props.current() ||
       !props.host.connection.connected
@@ -156,71 +143,33 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
       return;
     }
     const data = new FormData(form);
-    pending = true;
-    setBusy(true);
-    setNotice("");
-    setFailure("");
-    setInvitation(undefined);
-    try {
-      if (selected.action === "revoke") {
-        const result = await props.host.request<Cancellation>("visitor-access.admin.revoke", {
-          grantId: selected.grant.grantId,
-        });
-        if (!props.current()) {
-          return;
-        }
-        setNotice(
-          result.outcome === "not_found"
-            ? "Invitation already absent."
-            : result.stop === "unconfirmed"
-              ? "Invitation revoked. " + result.recovery
-              : "Invitation revoked.",
-        );
-      } else {
-        const note = String(data.get("note") ?? "").trim();
-        const result = await props.host.request<VisitorInviteDetails>(
-          "visitor-access.admin." + selected.action,
-          {
-            ...(selected.action === "invite"
-              ? { [github() ? "github" : "email"]: String(data.get("identity")).trim() }
-              : { grantId: selected.grant.grantId }),
-            ...(forever() ? { forever: true } : { days: Number(data.get("days")) }),
-            ...(note ? { note } : {}),
-          },
-        );
-        if (!props.current()) {
-          return;
-        }
-        setInvitation(result);
-      }
+    const note = String(data.get("note") ?? "").trim();
+    setCopyNotice("");
+    setReadFailure("");
+    const result = await props.operations.run({
+      action: selected.action,
+      label:
+        selected.action === "invite"
+          ? String(data.get("identity")).trim()
+          : grantLabel(selected.grant),
+      ...(selected.action === "invite" ? {} : { grantId: selected.grant.grantId }),
+      params:
+        selected.action === "revoke"
+          ? { grantId: selected.grant.grantId }
+          : {
+              ...(selected.action === "invite"
+                ? { [github() ? "github" : "email"]: String(data.get("identity")).trim() }
+                : { grantId: selected.grant.grantId }),
+              ...(forever() ? { forever: true } : { days: Number(data.get("days")) }),
+              ...(note ? { note } : {}),
+            },
+    });
+    if (
+      props.current() &&
+      intent() === selected &&
+      (result?.kind === "invitation" || result?.kind === "revocation")
+    ) {
       dialog.close();
-      pending = false;
-      await load();
-    } catch (error) {
-      if (props.current()) {
-        if (isRejectedMutation(error)) {
-          setFailure(describe(error));
-        } else {
-          const label =
-            selected.action === "invite"
-              ? String(data.get("identity")).trim()
-              : grantLabel(selected.grant);
-          setRecovery({
-            message:
-              "The operation outcome could not be confirmed for " +
-              label +
-              ". Review the visitor list before trying again. " +
-              describe(error),
-            ...(selected.action === "invite" ? {} : { grantId: selected.grant.grantId }),
-            phase: "refresh",
-          });
-        }
-      }
-    } finally {
-      pending = false;
-      if (props.current()) {
-        setBusy(false);
-      }
     }
   }
 
@@ -228,19 +177,26 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
     try {
       await navigator.clipboard.writeText(text);
       if (props.current() && invitation()?.invitationText === text) {
-        setNotice("Invitation copied.");
+        setCopyNotice("Invitation copied.");
       }
     } catch {
       if (props.current() && invitation()?.invitationText === text) {
-        setNotice("Select the invitation text and copy it manually.");
+        setCopyNotice("Select the invitation text and copy it manually.");
       }
     }
   }
 
   createEffect(
-    () => props.connected,
-    (connected) => {
-      if (connected) {
+    () => ({ connected: props.connected, completion: completion() }),
+    (current, previous) => {
+      if (
+        current.connected &&
+        (!inventory() ||
+          !previous?.connected ||
+          (current.completion &&
+            current.completion.kind !== "rejected" &&
+            current.completion !== previous?.completion))
+      ) {
         void load();
       }
     },
@@ -277,7 +233,11 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
         <p role="alert">{writeFailure()}</p>
       </Show>
       <Show when={busy() && !inventory()}>
-        <p role="status">Loading visitors…</p>
+        <p role="status">
+          {props.operation().pending
+            ? "Waiting for the invitation change to finish…"
+            : "Loading visitors…"}
+        </p>
       </Show>
       <Show when={invitation()}>
         {(result) => (
@@ -539,46 +499,53 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
   );
 }
 
-const mount: ControlUiView = (container, initial) => {
-  let context = initial;
-  const [connected, setConnected] = createSignal(initial.host.connection.connected);
-  let dispose: (() => void) | undefined;
-  function sync() {
-    setConnected(context.host.connection.connected);
-    if (!context.presented || context.signal.aborted || !available(context.host)) {
-      dispose?.();
-      dispose = undefined;
-    } else if (!dispose) {
-      let active = true;
-      const stop = render(
-        () => (
-          <Visitors
-            host={context.host}
-            connected={connected()}
-            current={() => active && available(context.host)}
-          />
-        ),
-        container,
-      );
-      dispose = () => {
-        active = false;
-        stop();
-      };
+function mountVisitors(operations: VisitorOperations): ControlUiView {
+  return (container, initial) => {
+    let context = initial;
+    const [connected, setConnected] = createSignal(initial.host.connection.connected);
+    const [operation, setOperation] = createSignal(operations.state);
+    let dispose: (() => void) | undefined;
+    function sync() {
+      setConnected(context.host.connection.connected);
+      if (!context.presented || context.signal.aborted || !available(context.host)) {
+        dispose?.();
+        dispose = undefined;
+      } else if (!dispose) {
+        let active = true;
+        const stop = render(
+          () => (
+            <Visitors
+              host={context.host}
+              operations={operations}
+              operation={operation}
+              connected={connected()}
+              current={() => active && available(context.host)}
+            />
+          ),
+          container,
+        );
+        dispose = () => {
+          active = false;
+          stop();
+        };
+      }
     }
-  }
-  const unsubscribe = initial.host.subscribe(sync);
-  sync();
-  return {
-    update(next) {
-      context = next;
-      sync();
-    },
-    dispose() {
-      unsubscribe();
-      dispose?.();
-    },
+    const unsubscribe = initial.host.subscribe(sync);
+    const unsubscribeOperations = operations.subscribe(() => setOperation(operations.state));
+    sync();
+    return {
+      update(next) {
+        context = next;
+        sync();
+      },
+      dispose() {
+        unsubscribe();
+        unsubscribeOperations();
+        dispose?.();
+      },
+    };
   };
-};
+}
 
 export default defineControlUiPlugin({
   id: "visitor-access",
@@ -589,8 +556,9 @@ export default defineControlUiPlugin({
         remove?.();
         remove = undefined;
       } else if (!remove) {
+        const operations = createVisitorOperations(host);
         const page = { id: "visitors", label: "Visitors" };
-        const disposePage = host.ui.registerPage({ ...page, mount });
+        const disposePage = host.ui.registerPage({ ...page, mount: mountVisitors(operations) });
         const disposeNavigation = host.ui.registerNavigation({
           ...page,
           page: { id: page.id },
@@ -599,6 +567,7 @@ export default defineControlUiPlugin({
         remove = () => {
           disposeNavigation();
           disposePage();
+          operations.dispose();
         };
       }
     }

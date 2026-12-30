@@ -68,7 +68,7 @@ export function registerVisitorAdmin(
                 assertCurrent,
               },
               operation,
-              { includeSignInStatus: false },
+              { includeSignInStatus: false, preserveInviterOnRenewal: true },
             );
             respond(true, details);
           }

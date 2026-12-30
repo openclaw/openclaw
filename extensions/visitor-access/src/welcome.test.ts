@@ -120,6 +120,43 @@ describe("visitor-access.welcome.ensure", () => {
     expect(respond).toHaveBeenCalledWith(true, { status: "not_applicable" });
   });
 
+  it.each([
+    { note: undefined, author: "Alex", profileId: "alex", text: "Alex's note" },
+    {
+      note: "Morgan's replacement",
+      author: "Morgan",
+      profileId: "morgan",
+      text: "Morgan's replacement",
+    },
+  ])(
+    "keeps the correct note author for a pending welcome ($author)",
+    async ({ note, author, profileId, text }) => {
+      const grant = visitorGrant(EMAIL, {
+        invitedBy: { profileId: "alex", label: "Alex" },
+        note: "Alex's note",
+        onboarding: { state: "pending", updatedAt: NOW },
+      });
+      const h = await welcomeHarness([grant]);
+      const renewal = await h.fixture.service.invite(
+        { grantId: grant.grantId, days: 21, ...(note === undefined ? {} : { note }) },
+        { ...h.fixture.authority, invitedBy: { profileId: "morgan", label: "Morgan" } },
+        "renew",
+        { preserveInviterOnRenewal: true },
+      );
+      expect(renewal.details.invitationText).toContain("Note from " + author + ":\n" + text);
+      expect(h.fixture.grants.get(EMAIL)).toMatchObject({
+        invitedBy: { profileId, label: author },
+        note: text,
+        onboarding: grant.onboarding,
+      });
+      await h.ensure();
+      const message = h.gateway.appendAgentMessage.mock.calls[0]![0];
+      expect(message.text).toContain("@" + author + " invited you.");
+      expect(message.text).toContain("Note from " + author + ":\n" + text);
+      expect(message.mentions).toMatchObject([{ profileId }]);
+    },
+  );
+
   it("creates one guest-owned welcome session with an agent message naming the inviter", async () => {
     const grant = visitorGrant(EMAIL, {
       invitedBy: JOSH,

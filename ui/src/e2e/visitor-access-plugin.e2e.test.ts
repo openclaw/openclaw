@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   defaultControlUiFeatureMethods,
   reconnectMockGateway,
@@ -72,6 +73,114 @@ suite.define(() => {
       expect(await gateway.getRequests(list)).toHaveLength(0);
     });
   });
+  it.each(["before settlement", "after reply loss"] as const)(
+    "keeps recovery with the account when navigating away %s",
+    async (timing) => {
+      await suite.withPage({ viewport }, async ({ page }) => {
+        const firstPage = {
+          ...inventory,
+          counts: { ...inventory.counts, recorded: 2 },
+          grants: [
+            {
+              ...inventory.grants[0],
+              grantId: "20a8296d-4771-4c81-aa92-12245e6038a4",
+              githubAccountId: 41,
+            },
+          ],
+          nextCursor: "v1:" + "a".repeat(64) + ":1",
+          omitted: 1,
+        };
+        const lastPage = {
+          ...firstPage,
+          grants: [{ ...inventory.grants[0], expiresAt: null }],
+          nextCursor: null,
+          omitted: 0,
+        };
+        const gateway = await installNativePluginMockGateway(page, {
+          ...scenario,
+          operatorScopes: ["operator.admin"],
+          methodResponses: {
+            [list]: firstPage,
+            [renew]: { ...invitation, outcome: "renewed" },
+            "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/plugins?tab=advanced");
+        await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
+        const surface = page.locator(".visitor-admin");
+        const button = (name: string) => surface.getByRole("button", { name, exact: true });
+        const openVisitors = async () => {
+          const pages = await openSidebarPages(page);
+          await pages.getByRole("link", { name: "Visitors", exact: true }).click();
+          await surface.getByRole("heading", { name: "Visitors", exact: true }).waitFor();
+        };
+        const leave = async () => {
+          await page.goBack();
+          await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
+          await surface.waitFor({ state: "detached" });
+        };
+        await openVisitors();
+        await gateway.setMethodResponse(list, lastPage);
+        await button("Show more (1 remaining)").click();
+        const row = surface.getByRole("article").filter({ hasText: "GitHub account 42" });
+        await row.getByRole("button", { name: "Renew", exact: true }).click();
+        await surface.getByLabel("Days from now").fill("21");
+        const deferred = await gateway.deferNext(renew);
+        await button("Confirm renewal").click();
+        await gateway.waitForRequest(renew, { after: deferred });
+        await gateway.setMethodResponse(list, firstPage);
+        if (timing === "before settlement") {
+          await leave();
+          await openVisitors();
+          await surface
+            .getByText("Waiting for the invitation change to finish…", { exact: true })
+            .waitFor();
+          expect(await button("Invite visitor").isDisabled()).toBe(true);
+          await leave();
+          await reconnectMockGateway(page, gateway);
+        } else {
+          await reconnectMockGateway(page, gateway);
+          await surface
+            .getByRole("alert")
+            .getByText(/outcome could not be confirmed/)
+            .waitFor();
+          await button("Review visitor list").click();
+          await surface.getByRole("dialog").waitFor({ state: "hidden" });
+          await leave();
+        }
+        await openVisitors();
+        await surface
+          .getByRole("alert")
+          .getByText(/outcome could not be confirmed/)
+          .waitFor();
+        await expect.poll(() => button("Refresh").isEnabled()).toBe(true);
+        expect(await button("Invite visitor").isDisabled()).toBe(true);
+        expect(await row.count()).toBe(0);
+        await gateway.setMethodResponse(list, lastPage);
+        await button("Show more (1 remaining)").click();
+        await expect
+          .poll(() => row.getByRole("button", { name: "Renew", exact: true }).isEnabled())
+          .toBe(true);
+        expect(await gateway.getRequests(renew)).toHaveLength(1);
+        const hello = await evaluateControlUiContext(
+          page,
+          (context) => context.gateway.snapshot.hello,
+        );
+        expect(hello?.auth).toBeTruthy();
+        await gateway.setMethodResponse("connect", {
+          ...hello,
+          auth: { ...hello!.auth, recoveryScope: "e2e-second-admin" },
+          server: { ...hello!.server, connId: "second-admin-connection" },
+        });
+        await gateway.setMethodResponse(list, firstPage);
+        await reconnectMockGateway(page, gateway);
+        await openVisitors();
+        await expect.poll(() => button("Invite visitor").isEnabled()).toBe(true);
+        expect(await surface.getByText(/outcome could not be confirmed/).count()).toBe(0);
+        expect(await gateway.getRequests(renew)).toHaveLength(1);
+      });
+    },
+  );
   it("retains editable invite fields only for a certified pre-write rejection", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
       const gateway = await installNativePluginMockGateway(page, {
