@@ -1,11 +1,15 @@
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
-import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
+import {
+  createMessageReceiptFromOutboundResults,
+  readMessageReceiptTeamId,
+} from "../channels/message/receipt.js";
 import { createChannelReplyTransform } from "../channels/message/reply-transform.js";
 import {
   durableMessageBatchMayHaveReachedRecipient,
   sendDurableMessageBatchCore,
 } from "../channels/message/runtime.js";
+import type { MessageReceiptPart } from "../channels/message/types.js";
 import { getLoadedChannelPluginForRead } from "../channels/plugins/registry-loaded.js";
 import { normalizeAnyChannelId } from "../channels/registry-normalize.js";
 import type { CliDeps } from "../cli/deps.types.js";
@@ -56,6 +60,73 @@ type CronAnnounceTarget = {
 type CronAnnounceResult =
   | { status: "sent"; payloads: ReplyPayload[]; diagnostics?: CronRunDiagnostics }
   | { status: "suppressed"; reason: string; skipReason?: NormalizeReplySkipReason };
+
+function extractSlackQualifiedTeamId(target: string): string | undefined {
+  const match = /^team:([^:]+):(?:user|channel):[^:]+$/i.exec(target.trim());
+  if (!match?.[1]) {
+    return undefined;
+  }
+  try {
+    const decoded = decodeURIComponent(match[1]).trim();
+    return /^T[A-Z0-9]+$/i.test(decoded) ? decoded.toUpperCase() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function qualifySlackReceiptTarget(rawTo: string, teamId: string | undefined): string {
+  const trimmed = rawTo.trim();
+  const normalizedTeamId = teamId?.trim();
+  if (
+    !trimmed ||
+    !normalizedTeamId ||
+    /^team:/i.test(trimmed) ||
+    !/^T[A-Z0-9]+$/i.test(normalizedTeamId)
+  ) {
+    return rawTo;
+  }
+  const lower = trimmed.toLowerCase();
+  let kind: "channel" | "user" | undefined;
+  let id = trimmed;
+  if (lower.startsWith("channel:")) {
+    kind = "channel";
+    id = trimmed.slice("channel:".length).trim();
+  } else if (lower.startsWith("user:")) {
+    kind = "user";
+    id = trimmed.slice("user:".length).trim();
+  } else if (/^[CDG][A-Z0-9]+$/i.test(trimmed)) {
+    kind = "channel";
+  } else if (/^[BUW][A-Z0-9]+$/i.test(trimmed)) {
+    kind = "user";
+  }
+  if (!kind) {
+    return rawTo;
+  }
+  const idPattern = kind === "user" ? /^[BUW][A-Z0-9]+$/i : /^[CDG][A-Z0-9]+$/i;
+  if (!idPattern.test(id)) {
+    return rawTo;
+  }
+  return `team:${encodeURIComponent(normalizedTeamId)}:${kind}:${encodeURIComponent(id)}`;
+}
+
+function projectConfirmedCronReceiptTarget(params: {
+  channel: string;
+  part: MessageReceiptPart;
+  targetId?: string;
+  fallbackTo: string;
+}): string {
+  const rawTo =
+    params.part.raw?.target?.id ??
+    params.targetId ??
+    params.part.raw?.channelId ??
+    params.fallbackTo;
+  if ((normalizeAnyChannelId(params.channel) ?? params.channel) !== "slack") {
+    return rawTo;
+  }
+  const teamId =
+    readMessageReceiptTeamId(params.part) ?? extractSlackQualifiedTeamId(params.fallbackTo);
+  return qualifySlackReceiptTarget(rawTo, teamId);
+}
 
 export async function sendCronAnnouncePayloadStrict(params: {
   deps: CliDeps;
@@ -270,9 +341,15 @@ export async function sendCronAnnouncePayloadStrict(params: {
                 results: [deliveryResult],
               });
               for (const part of receipt.parts) {
+                const channel = part.raw?.channel ?? deliveryResult.channel;
                 params.onDeliveryReceipt({
-                  channel: part.raw?.channel ?? deliveryResult.channel,
-                  to: part.raw?.target?.id ?? deliveryResult.target?.id ?? delivery.to,
+                  channel,
+                  to: projectConfirmedCronReceiptTarget({
+                    channel,
+                    part,
+                    targetId: deliveryResult.target?.id,
+                    fallbackTo: delivery.to,
+                  }),
                   accountId: delivery.accountId,
                   threadId: part.threadId ?? delivery.threadId,
                   messageId: part.platformMessageId,

@@ -4,8 +4,10 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
+  normalizeOptionalString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
+import { normalizeOutboundLocation } from "../channels/location.js";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { consumeRootOptionToken } from "../infra/cli-root-options.js";
 import type {
@@ -19,6 +21,7 @@ import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
 import type { ApplyPatchSummary } from "./apply-patch.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
+import { readDeliveredMessageRichContent } from "./embedded-agent-message-delivery.js";
 import type { ToolHandlerContext } from "./embedded-agent-subscribe.handlers.types.js";
 import {
   extractToolResultMediaArtifact,
@@ -324,12 +327,41 @@ export function readMessagingText(record: Record<string, unknown>): string | und
   return undefined;
 }
 
-export function hasMessagingRichContent(record: Record<string, unknown>): boolean {
+function hasRetainedRawMessagingLocation(record: Record<string, unknown>): boolean {
+  const rawLocation = record.location;
+  if (
+    rawLocation == null ||
+    (typeof rawLocation === "string" && normalizeOptionalString(rawLocation) === undefined)
+  ) {
+    return false;
+  }
+  try {
+    if (!normalizeOutboundLocation(rawLocation)) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  return !(
+    readMessagingText(record) ||
+    readStringValue(record.SendMessage) ||
+    readStringValue(record.caption) ||
+    readStringValue(record.voiceText)
+  );
+}
+
+export function hasMessagingRichContent(
+  record: Record<string, unknown>,
+  result?: unknown,
+): boolean {
+  const settled = readDeliveredMessageRichContent(result);
+  if (settled !== undefined) {
+    return settled;
+  }
   const payload = {
     presentation: record.presentation,
     interactive: record.interactive,
     channelData: record.channelData,
-    location: record.location,
   };
   try {
     parseJsonMessageParam(payload, "presentation");
@@ -337,7 +369,7 @@ export function hasMessagingRichContent(record: Record<string, unknown>): boolea
   } catch {
     return false;
   }
-  return hasReplyPayloadContent(payload);
+  return hasReplyPayloadContent(payload) || hasRetainedRawMessagingLocation(record);
 }
 
 function queuePendingToolMedia(

@@ -7,9 +7,18 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import type {
   MessageReceipt,
+  MessageReceiptPart,
   MessageReceiptPartKind,
   MessageReceiptSourceResult,
 } from "./types.js";
+
+const receiptTeamIdKey = Symbol.for("openclaw.messageAction.teamId");
+
+export function readMessageReceiptTeamId(part?: MessageReceiptPart): string | undefined {
+  return part && receiptTeamIdKey in part && typeof part[receiptTeamIdKey] === "string"
+    ? part[receiptTeamIdKey].toUpperCase()
+    : undefined;
+}
 
 type MessageReceiptInputResult = MessageReceiptSourceResult & {
   receipt?: MessageReceipt;

@@ -805,13 +805,19 @@ describe("CLI prepared live output", () => {
       to: "42",
     };
 
-    const runCliSend = (runId: string, sends: Array<Record<string, unknown>>) => {
+    const { attachDeliveredMessageRichContent } =
+      await import("../embedded-agent-message-delivery.js");
+    const runCliSend = (
+      runId: string,
+      sends: Array<{ args: Record<string, unknown>; settledRichContent?: boolean }>,
+    ) => {
       const context = buildContext(runId);
       const tracking = createCliToolTracking(context);
       tracking.beginGatewayCapture(runId, () => {});
       const { handlers } = eventFixture(context, tracking);
       try {
-        for (const [index, args] of sends.entries()) {
+        for (const [index, entry] of sends.entries()) {
+          const { args, settledRichContent } = entry;
           const callId = `msg-${index + 1}`;
           handlers.emitParsedToolUseStart({
             toolCallId: callId,
@@ -828,17 +834,20 @@ describe("CLI prepared live output", () => {
             toolName: "message",
             args,
             outcome: "completed",
-            result: {
-              content: [{ type: "text", text: '{"ok":true}' }],
-              details: {
-                accountId: "default",
-                messageDelivery: {
-                  status: "settled",
-                  partialDelivery: false,
-                  createdThreadIds: [],
+            result: attachDeliveredMessageRichContent(
+              {
+                content: [{ type: "text", text: '{"ok":true}' }],
+                details: {
+                  accountId: "default",
+                  messageDelivery: {
+                    status: "settled",
+                    partialDelivery: false,
+                    createdThreadIds: [],
+                  },
                 },
               },
-            },
+              settledRichContent,
+            ),
           });
           markMcpLoopbackToolCallFinished(capture);
           handlers.emitParsedToolResult({
@@ -877,8 +886,9 @@ describe("CLI prepared live output", () => {
         ],
       },
     };
+    const portableLocation = { latitude: 48.858844, longitude: 2.294351 };
 
-    const plainOutput = runCliSend("cli-plain-heartbeat", [plainArgs]);
+    const plainOutput = runCliSend("cli-plain-heartbeat", [{ args: plainArgs }]);
     expect(plainOutput.messagingToolSentTargets).toEqual([
       expect.objectContaining({
         provider: "telegram",
@@ -898,7 +908,9 @@ describe("CLI prepared live output", () => {
       }),
     ).toEqual([]);
 
-    const richOutput = runCliSend("cli-rich-heartbeat-button", [richArgs]);
+    const richOutput = runCliSend("cli-rich-heartbeat-button", [
+      { args: richArgs, settledRichContent: true },
+    ]);
     expect(richOutput.messagingToolSentTargets).toEqual([
       expect.objectContaining({
         provider: "telegram",
@@ -918,7 +930,56 @@ describe("CLI prepared live output", () => {
       }),
     ).toEqual([{ channel: "telegram", accountId: "default", to: "42" }]);
 
-    const mixedOutput = runCliSend("cli-plain-then-rich-heartbeat", [plainArgs, richArgs]);
+    const discardedLocationOutput = runCliSend("cli-discarded-location-heartbeat", [
+      {
+        args: { ...plainArgs, location: portableLocation },
+        settledRichContent: false,
+      },
+      {
+        args: { ...plainArgs, location: "   " },
+        settledRichContent: false,
+      },
+    ]);
+    expect(
+      discardedLocationOutput.messagingToolSentTargets?.map((target) => target.hasRichContent),
+    ).toEqual([undefined]);
+    expect(
+      collectFinalCronMessageToolTargets({
+        sourceDeliveryOutcome: resolveSourceDeliveryOutcome(plan, {
+          didSendViaMessageTool: true,
+          messageToolSentTargets: discardedLocationOutput.messagingToolSentTargets,
+        }),
+        resolvedDelivery,
+      }),
+    ).toEqual([]);
+
+    const standaloneLocationOutput = runCliSend("cli-standalone-location", [
+      {
+        args: {
+          action: "send",
+          channel: "telegram",
+          accountId: "default",
+          target: "42",
+          location: portableLocation,
+        },
+        settledRichContent: true,
+      },
+    ]);
+    expect(standaloneLocationOutput.messagingToolSentTargets?.[0]?.hasRichContent).toBe(true);
+    expect(
+      collectFinalCronMessageToolTargets({
+        sourceDeliveryOutcome: resolveSourceDeliveryOutcome(plan, {
+          didSendViaMessageTool: true,
+          messageToolSentTargets: standaloneLocationOutput.messagingToolSentTargets,
+        }),
+        resolvedDelivery,
+      }),
+    ).toEqual([{ channel: "telegram", accountId: "default", to: "42" }]);
+
+    const mixedOutput = runCliSend("cli-plain-then-rich-heartbeat", [
+      { args: plainArgs, settledRichContent: false },
+      { args: richArgs, settledRichContent: true },
+    ]);
     expect(mixedOutput.messagingToolSentTargets).toHaveLength(2);
     expect(
       collectFinalCronMessageToolTargets({

@@ -873,11 +873,16 @@ function* createMessageToolSteps(
           }
           const notice =
             result.kind === "send" && !result.dryRun ? result.normalization?.notice : undefined;
-          return embeddedMessageDelivery.attachEmbeddedMessageDeliveryFact(
-            notice
-              ? { ...response, content: [...response.content, { type: "text", text: notice }] }
-              : response,
-            messageDelivery,
+          const settledRichContent =
+            embeddedMessageDelivery.projectSettledMessageRichContent(result);
+          return embeddedMessageDelivery.attachDeliveredMessageRichContent(
+            embeddedMessageDelivery.attachEmbeddedMessageDeliveryFact(
+              notice
+                ? { ...response, content: [...response.content, { type: "text", text: notice }] }
+                : response,
+              messageDelivery,
+            ),
+            settledRichContent,
           );
         },
         signal,

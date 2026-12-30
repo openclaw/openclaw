@@ -93,7 +93,7 @@ export function extractCliMessagingContent(
     ...collectMessagingMediaUrlsFromRecord(args),
     ...collectMessagingMediaUrlsFromToolResult(result),
   ].filter((url, index, all) => all.indexOf(url) === index);
-  const hasRichContent = hasMessagingRichContent(args);
+  const hasRichContent = hasMessagingRichContent(args, result);
   return {
     ...projectMessagingToolText(text, readDeliveredMessageText(result)),
     ...(mediaUrls.length > 0 ? { mediaUrls } : {}),

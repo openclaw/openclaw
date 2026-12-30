@@ -598,7 +598,7 @@ function recordMessagingResult(
       !isError && !partialDelivery && args.dryRun !== true
         ? collectAgentHarnessMessagingMediaUrls(args)
         : [],
-    ...(classified.isMessagingSend && hasMessagingRichContent(args)
+    ...(classified.isMessagingSend && hasMessagingRichContent(args, result)
       ? { hasRichContent: true as const }
       : {}),
   });

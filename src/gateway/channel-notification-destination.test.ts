@@ -29,7 +29,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 // mock-isolation: records sends instead of reaching a live channel.
-vi.mock("../channels/message/runtime.js", () => ({ sendDurableMessageBatchCore: mocks.send }));
+vi.mock("../channels/message/runtime.js", () => ({
+  sendDurableMessageBatchCore: mocks.send,
+  durableMessageBatchMayHaveReachedRecipient: () => false,
+}));
 // mock-isolation: stands in for a loaded channel plugin's direct-target hook.
 vi.mock("../channels/plugins/index.js", () => ({
   getLoadedChannelPlugin: () => ({
@@ -1249,6 +1252,155 @@ describe("channel notification destination", () => {
         .map(([call]) => call.channel)
         .toSorted((left, right) => left.localeCompare(right)),
     ).toEqual(["slack", "telegram"]);
+  });
+
+  it("deduplicates Slack Enterprise announcements projected from bare DM channel receipts", async () => {
+    const { sendCronAnnouncePayloadStrict } = await import("../cron/delivery.js");
+    const enterpriseSlackT1 = {
+      channelId: "slack",
+      accountId: "enterprise",
+      senderId: "team:T1:user:U1",
+    };
+    const enterpriseSlackT2 = {
+      channelId: "slack",
+      accountId: "enterprise",
+      senderId: "team:T2:user:U1",
+    };
+    link("alice", enterpriseSlackT1, enterpriseSlackT2);
+    enable("alice", [
+      [
+        enterpriseSlackT1,
+        {
+          enabled: true,
+          categories: { scheduledTaskFinished: true },
+          detailLevel: "private",
+        },
+      ],
+      [
+        enterpriseSlackT2,
+        {
+          enabled: true,
+          categories: { scheduledTaskFinished: true },
+          detailLevel: "private",
+        },
+      ],
+    ]);
+    mocks.resolveDirectTarget.mockImplementation(({ senderId }: { senderId: string }) => ({
+      kind: "direct",
+      to: senderId,
+    }));
+    mocks.normalizeTarget.mockImplementation((raw: string) => raw.trim().toLowerCase());
+    mocks.resolveOutboundSessionRoute.mockImplementation(async ({ target }: { target: string }) => {
+      if (!target.startsWith("team:")) {
+        throw new Error("unsupported_enterprise_slack_delivery");
+      }
+      const match = /^team:(T\d+):(channel|user):([DU]\d+)$/i.exec(target.trim());
+      if (!match?.[1] || !match[2] || !match[3]) {
+        return null;
+      }
+      const teamId = match[1].toUpperCase();
+      const kind = match[2].toLowerCase();
+      const id = match[3].toUpperCase();
+      const peerId =
+        kind === "channel" && id === "D123"
+          ? `team:${teamId}:user:U1`
+          : `team:${teamId}:user:${id}`;
+      return {
+        sessionKey: `agent:research:slack:direct:${peerId.toLowerCase()}`,
+        baseSessionKey: `agent:research:slack:direct:${peerId.toLowerCase()}`,
+        chatType: "direct" as const,
+        peer: { kind: "direct" as const, id: peerId },
+        from: `slack:${peerId}`,
+        to: peerId,
+      };
+    });
+
+    const teamIdSymbol = Symbol.for("openclaw.messageAction.teamId");
+    const receipts: Array<{
+      channel: string;
+      accountId?: string;
+      to?: string;
+      threadId?: string | number;
+    }> = [];
+    mocks.send.mockImplementationOnce(
+      async (
+        params: { onDeliveryResult?: (result: unknown) => void },
+        _target?: unknown,
+        _queueContext?: unknown,
+        _sessionGeneration?: unknown,
+        _admittedReasoning?: unknown,
+        onConfirmed?: (confirmed: boolean) => void,
+      ) => {
+        const part = Object.assign(
+          {
+            platformMessageId: "1700.1",
+            kind: "text" as const,
+            index: 0,
+            raw: { channel: "slack", messageId: "1700.1", channelId: "D123" },
+          },
+          { [teamIdSymbol]: "T1" },
+        );
+        params.onDeliveryResult?.({
+          channel: "slack",
+          messageId: "1700.1",
+          target: { kind: "channel", id: "D123" },
+          receipt: {
+            primaryPlatformMessageId: "1700.1",
+            platformMessageIds: ["1700.1"],
+            parts: [part],
+            sentAt: Date.now(),
+          },
+        });
+        onConfirmed?.(true);
+        return { status: "sent", results: [], payloadOutcomes: [] };
+      },
+    );
+    const announced = await sendCronAnnouncePayloadStrict({
+      deps: {},
+      cfg,
+      agentId: "research",
+      jobId: "enterprise-daily",
+      target: { channel: "slack", accountId: "enterprise", to: "team:T1:user:U1" },
+      payload: { text: "Enterprise daily report ready." },
+      abortSignal: new AbortController().signal,
+      onDeliveryReceipt: (receipt) => receipts.push(receipt),
+    });
+    expect(announced.status).toBe("sent");
+    expect(receipts).toEqual([
+      expect.objectContaining({
+        channel: "slack",
+        accountId: "enterprise",
+        to: "team:T1:channel:D123",
+      }),
+    ]);
+
+    mocks.send.mockClear();
+    await deliver({
+      category: "scheduled-task-finished",
+      title: "Automation finished",
+      body: "Check Automations in OpenClaw.",
+      identifiedBody: "Enterprise Daily finished. Check Automations in OpenClaw.",
+      tag: "openclaw-cron-finished-slack-enterprise-1",
+      path: "automations?job=enterprise-daily&run=run-1",
+      agentId: "research",
+      sessionKeys: ["agent:research:main"],
+      requiredScopes: ["operator.read"],
+      urgency: "normal",
+      canReceive: () => true,
+      replyOrigins: receipts.map((receipt) => ({
+        channel: receipt.channel,
+        accountId: receipt.accountId,
+        to: receipt.to,
+      })),
+    });
+
+    expect(mocks.send.mock.calls.map(([call]) => call.to)).toEqual(["team:T2:user:U1"]);
+    expect(mocks.resolveOutboundSessionRoute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        accountId: "enterprise",
+        target: "team:T1:channel:D123",
+      }),
+    );
   });
 
   it("delivers unrelated channels immediately while a Slack DM duplicate lookup is pending", async () => {

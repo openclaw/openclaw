@@ -1,7 +1,11 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
-import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
+import {
+  hasNonEmptyString,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { normalizeOutboundLocation } from "../channels/location.js";
 import {
   listMessageReceiptSourceTargets,
   resolveMessageReceiptPrimaryId,
@@ -12,12 +16,14 @@ import {
   type MessageActionResult,
 } from "../infra/outbound/message-action-contracts.js";
 import type { MessagePollResult, MessageSendResult } from "../infra/outbound/message.js";
+import { hasReplyPayloadContent } from "../interactive/payload.js";
 import { copySentMediaDigests } from "../media/sent-media-digests.js";
 import {
   readSourceReplyProgress,
   type ReplyOperation,
 } from "../sessions/session-controller.contracts.js";
 import {
+  deliveredMessageRichContentKey,
   deliveredMessageTextKey,
   getProgressPost,
   visibleMessageText,
@@ -43,6 +49,99 @@ export function readDeliveredMessageText(result: unknown): string | undefined {
     deliveredMessageTextKey in fact &&
     typeof fact[deliveredMessageTextKey] === "string"
     ? fact[deliveredMessageTextKey]
+    : undefined;
+}
+
+function normalizeSettledPayloadLocation(rawLocation: unknown): boolean {
+  if (
+    rawLocation == null ||
+    (typeof rawLocation === "string" && normalizeOptionalString(rawLocation) === undefined)
+  ) {
+    return false;
+  }
+  try {
+    return normalizeOutboundLocation(rawLocation) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+function hasSettledPayloadRichContent(payload: {
+  presentation?: unknown;
+  interactive?: unknown;
+  channelData?: unknown;
+  location?: unknown;
+}): boolean {
+  return (
+    hasReplyPayloadContent({
+      presentation: payload.presentation,
+      interactive: payload.interactive,
+      channelData: payload.channelData,
+    }) || normalizeSettledPayloadLocation(payload.location)
+  );
+}
+
+export function projectSettledMessageRichContent(result: MessageActionResult): boolean | undefined {
+  if (result.kind !== "send" || result.dryRun) {
+    return undefined;
+  }
+  if (result.deliveredPayloads?.length) {
+    return result.deliveredPayloads.some((payload) => hasSettledPayloadRichContent(payload));
+  }
+  if (result.handledBy === "internal-source") {
+    const sourceReply = asOptionalRecord(asOptionalRecord(result.payload)?.sourceReply);
+    if (sourceReply) {
+      return hasSettledPayloadRichContent({
+        presentation: sourceReply.presentation,
+        interactive: sourceReply.interactive,
+        channelData: sourceReply.channelData,
+        location: sourceReply.location,
+      });
+    }
+  }
+  return undefined;
+}
+
+export function attachDeliveredMessageRichContent(
+  result: AgentToolResult<unknown>,
+  hasRichContent: boolean | undefined,
+): AgentToolResult<unknown> {
+  if (hasRichContent === undefined) {
+    return result;
+  }
+  const details = asOptionalRecord(result.details);
+  const delivery = asOptionalRecord(details?.messageDelivery);
+  const next: AgentToolResult<unknown> = {
+    ...result,
+    ...(details && delivery
+      ? {
+          details: {
+            ...details,
+            messageDelivery: Object.assign(
+              { ...delivery },
+              { [deliveredMessageRichContentKey]: hasRichContent },
+            ),
+          },
+        }
+      : {}),
+  };
+  return Object.assign(next, { [deliveredMessageRichContentKey]: hasRichContent });
+}
+
+export function readDeliveredMessageRichContent(result: unknown): boolean | undefined {
+  const record = asOptionalRecord(result);
+  if (
+    record &&
+    deliveredMessageRichContentKey in record &&
+    typeof record[deliveredMessageRichContentKey] === "boolean"
+  ) {
+    return record[deliveredMessageRichContentKey];
+  }
+  const fact = asOptionalRecord(asOptionalRecord(record?.details)?.messageDelivery);
+  return fact &&
+    deliveredMessageRichContentKey in fact &&
+    typeof fact[deliveredMessageRichContentKey] === "boolean"
+    ? fact[deliveredMessageRichContentKey]
     : undefined;
 }
 

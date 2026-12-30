@@ -808,4 +808,118 @@ describe("automation results after an ambiguous transport failure", () => {
       }
     },
   );
+
+  it("preserves Slack workspace qualification on confirmed Enterprise announcement receipts", async () => {
+    const { createMessageReceiptFromOutboundResults } =
+      await import("../channels/message/receipt.js");
+    const teamIdSymbol = Symbol.for("openclaw.messageAction.teamId");
+    let seq = 0;
+    const outbound: ChannelOutboundAdapter = {
+      deliveryMode: "direct",
+      sendText: async ({ accountId, onPlatformSendDispatch }) => {
+        await onPlatformSendDispatch?.();
+        seq += 1;
+        const messageId = `1700.${seq}`;
+        const receipt = createMessageReceiptFromOutboundResults({
+          results: [{ channel: "slack", messageId, channelId: "D789" }],
+          kind: "text",
+        });
+        if (accountId === "enterprise") {
+          for (const part of receipt.parts) {
+            Object.assign(part, { [teamIdSymbol]: "T123" });
+          }
+        }
+        return {
+          channel: "slack",
+          messageId,
+          target: { kind: "channel", id: "D789" },
+          receipt,
+        };
+      },
+    };
+    const message = createChannelMessageAdapterFromOutbound({ id: "slack", outbound });
+    const plugin = { ...createOutboundTestPlugin({ id: "slack", outbound }), message };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "slack", source: "test", plugin }]));
+
+    const enterpriseDirectReceipts: Array<{
+      channel: string;
+      to?: string;
+      accountId?: string;
+      messageId?: string;
+    }> = [];
+    const enterpriseDirectResult = await sendCronAnnouncePayloadStrict({
+      deps: {},
+      cfg: {},
+      agentId: "main",
+      jobId: job.id,
+      target: { channel: "slack", accountId: "enterprise", to: "D789" },
+      payload: { text: "Enterprise briefing ready." },
+      abortSignal: new AbortController().signal,
+      onDeliveryReceipt: (receipt) => enterpriseDirectReceipts.push(receipt),
+    });
+    expect(enterpriseDirectResult.status).toBe("sent");
+    expect(enterpriseDirectReceipts).toEqual([
+      {
+        channel: "slack",
+        to: "team:T123:channel:D789",
+        accountId: "enterprise",
+        threadId: undefined,
+        messageId: "1700.1",
+      },
+    ]);
+
+    const enterpriseUserReceipts: Array<{
+      channel: string;
+      to?: string;
+      accountId?: string;
+      messageId?: string;
+    }> = [];
+    await sendCronAnnouncePayloadStrict({
+      deps: {},
+      cfg: {},
+      agentId: "main",
+      jobId: job.id,
+      target: { channel: "slack", accountId: "enterprise", to: "team:T123:user:U456" },
+      payload: { text: "Enterprise user DM briefing ready." },
+      bestEffort: true,
+      abortSignal: new AbortController().signal,
+      onDeliveryReceipt: (receipt) => enterpriseUserReceipts.push(receipt),
+    }).catch(() => undefined);
+    expect(enterpriseUserReceipts).toEqual([
+      {
+        channel: "slack",
+        to: "team:T123:channel:D789",
+        accountId: "enterprise",
+        threadId: undefined,
+        messageId: "1700.2",
+      },
+    ]);
+
+    const workspaceReceipts: Array<{
+      channel: string;
+      to?: string;
+      accountId?: string;
+      messageId?: string;
+    }> = [];
+    const workspaceResult = await sendCronAnnouncePayloadStrict({
+      deps: {},
+      cfg: {},
+      agentId: "main",
+      jobId: job.id,
+      target: { channel: "slack", accountId: "work", to: "D789" },
+      payload: { text: "Workspace briefing ready." },
+      abortSignal: new AbortController().signal,
+      onDeliveryReceipt: (receipt) => workspaceReceipts.push(receipt),
+    });
+    expect(workspaceResult.status).toBe("sent");
+    expect(workspaceReceipts).toEqual([
+      {
+        channel: "slack",
+        to: "D789",
+        accountId: "work",
+        threadId: undefined,
+        messageId: "1700.3",
+      },
+    ]);
+  });
 });

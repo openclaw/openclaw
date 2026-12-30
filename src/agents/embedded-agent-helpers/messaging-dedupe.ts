@@ -1,6 +1,7 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 export const deliveredMessageTextKey = Symbol.for("openclaw.messageDelivery.deliveredText");
+export const deliveredMessageRichContentKey = Symbol.for("openclaw.messageDelivery.hasRichContent");
 export const progressPostKey = Symbol.for("openclaw.messageDelivery.progressPost");
 const progressSendKey = Symbol.for("openclaw.messageDelivery.progressSend");
 export type ProgressPost = {
@@ -18,6 +19,7 @@ export function visibleMessageText(text: string) {
 
 export type MessagingToolEvidence = {
   [deliveredMessageTextKey]?: string;
+  [deliveredMessageRichContentKey]?: boolean;
   [progressPostKey]?: ProgressPost;
   [progressSendKey]?: true;
 };
