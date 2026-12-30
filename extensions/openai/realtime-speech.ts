@@ -5,6 +5,7 @@ import {
   openProviderWebSocket,
   resolveProviderRequestHeaders,
 } from "openclaw/plugin-sdk/provider-http";
+import { MAX_AUDIO_BYTES } from "openclaw/plugin-sdk/speech-provider";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveOpenAIRealtimeRequestHeaders } from "./realtime-provider-shared.js";
 import {
@@ -29,9 +30,52 @@ const sampleRate = 24_000;
 const formats = {
   mp3: { codec: "libmp3lame", muxer: "mp3", mime: "audio/mpeg" },
   opus: { codec: "libopus", muxer: "ogg", mime: "audio/ogg" },
-  wav: { codec: "pcm_s16le", muxer: "wav", mime: "audio/wav" },
+  wav: { codec: "pcm_s16le", muxer: "s16le", mime: "audio/wav" },
   pcm: { codec: "pcm_s16le", muxer: "s16le", mime: "audio/pcm" },
 };
+
+function rejectionReason(error: unknown): string {
+  const detail = asOptionalRecord(error);
+  switch (detail?.code ?? detail?.type ?? error) {
+    case 401:
+    case "invalid_api_key":
+    case "authentication_error":
+    case "token_expired":
+      return "authentication failed. Check the OpenAI Platform API key.";
+    case "insufficient_quota":
+    case "billing_hard_limit_reached":
+      return "quota exhausted. Check project billing and usage limits.";
+    case 429:
+    case "rate_limit_exceeded":
+    case "rate_limit_error":
+      return "rate limit reached. Retry later.";
+    case 403:
+    case 404:
+    case "model_not_found":
+    case "model_not_available":
+    case "permission_denied":
+      return "model unavailable. Check the model name and project access.";
+    default:
+      return "request rejected";
+  }
+}
+
+function wrapWav(pcm: Buffer): Buffer {
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write("WAVEfmt ", 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
+}
 
 async function readSpeechPcm(req: SpeechRequest, voice: string): Promise<Buffer> {
   const url = `wss://api.openai.com/v1/realtime?model=${encodeURIComponent(req.model)}`;
@@ -52,6 +96,7 @@ async function readSpeechPcm(req: SpeechRequest, voice: string): Promise<Buffer>
     maxPayloadBytes: OPENAI_VOICE_WS_MAX_PAYLOAD_BYTES,
   });
   return new Promise<Buffer>((resolve, reject) => {
+    const maxPcmBytes = Math.max(MAX_AUDIO_BYTES, req.maxBytes);
     const chunks: Buffer[] = [];
     let bytes = 0;
     let settled = false;
@@ -79,6 +124,9 @@ async function readSpeechPcm(req: SpeechRequest, voice: string): Promise<Buffer>
       );
     }
     req.signal.addEventListener("abort", abort, { once: true });
+    socket.on("unexpected-response", (_request, response) =>
+      fail(rejectionReason(response.statusCode)),
+    );
     socket.on("error", () => fail("connection failed"));
     socket.on("close", () => fail("closed before completion"));
     if (req.signal.aborted) {
@@ -128,7 +176,7 @@ async function readSpeechPcm(req: SpeechRequest, voice: string): Promise<Buffer>
         return fail("received an invalid event");
       }
       if (event.type === "error") {
-        return fail("request rejected");
+        return fail(rejectionReason(event.error));
       }
       if (event.type === "response.output_audio.delta") {
         const audio = typeof event.delta === "string" && canonicalizeBase64(event.delta);
@@ -137,13 +185,17 @@ async function readSpeechPcm(req: SpeechRequest, voice: string): Promise<Buffer>
         }
         const chunk = Buffer.from(audio, "base64");
         bytes += chunk.length;
-        if (bytes > req.maxBytes) {
-          return fail(`exceeds ${req.maxBytes} bytes`);
+        if (bytes > maxPcmBytes) {
+          return fail(`intermediate PCM exceeds ${maxPcmBytes} bytes`);
         }
         chunks.push(chunk);
       }
       if (event.type === "response.done") {
-        if (asOptionalRecord(event.response)?.status !== "completed" || !bytes || bytes % 2 !== 0) {
+        const response = asOptionalRecord(event.response);
+        if (response?.status === "failed") {
+          return fail(rejectionReason(asOptionalRecord(response.status_details)?.error));
+        }
+        if (response?.status !== "completed" || !bytes || bytes % 2 !== 0) {
           return fail("did not return complete PCM audio");
         }
         finish();
@@ -184,6 +236,9 @@ async function encodeSpeech(req: SpeechRequest, pcm: Buffer, ffmpeg: string): Pr
     terminateOnOutputError: true,
   });
   req.signal.throwIfAborted();
+  if (result.termination === "output-limit" && result.outputLimitStream === "stdout") {
+    throw new Error(`OpenAI Realtime speech exceeds ${req.maxBytes} bytes`);
+  }
   if (result.termination !== "exit" || result.code !== 0 || !result.stdout.length) {
     throw new Error(`OpenAI Realtime speech could not encode ${req.format} with FFmpeg`);
   }
@@ -196,10 +251,15 @@ export async function requestRealtimeSpeech(req: SpeechRequest) {
   if (!voice) {
     throw new Error("OpenAI Realtime speech requires a supported Realtime voice");
   }
-  const ffmpeg = req.format !== "pcm" || (req.speed ?? 1) !== 1 ? resolveFfmpegBin() : undefined;
+  const needsEncoder = req.format === "mp3" || req.format === "opus" || (req.speed ?? 1) !== 1;
+  const ffmpeg = needsEncoder ? resolveFfmpegBin() : undefined;
   const pcm = await readSpeechPcm(req, voice);
   req.signal.throwIfAborted();
-  const audio = ffmpeg ? await encodeSpeech(req, pcm, ffmpeg) : pcm;
+  const encoded = ffmpeg ? await encodeSpeech(req, pcm, ffmpeg) : pcm;
+  const audio = req.format === "wav" ? wrapWav(encoded) : encoded;
+  if (audio.length > req.maxBytes) {
+    throw new Error(`OpenAI Realtime speech exceeds ${req.maxBytes} bytes`);
+  }
   return new Response(bufferToBlobPart(audio), {
     headers: { "Content-Type": formats[req.format].mime },
   });

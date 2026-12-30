@@ -299,8 +299,12 @@ Voice notes use Ogg Opus (`libopus`) and audio files use MP3 (`libmp3lame`)
 by default. OpenClaw waits for the complete recording before playback, even
 for streaming callers. If the connection drops, it discards partial audio.
 
-Use `instructions` for reading style. OpenClaw adjusts `speed` locally with
-FFmpeg. Phone calls at normal speed use the original 24 kHz PCM audio.
+Use `instructions` for reading style. Realtime can change or omit words even
+when it finishes successfully. Check numbers, names, and identifiers against
+the text before relying on a recording.
+
+OpenClaw adjusts `speed` locally with FFmpeg. At normal speed, WAV files and
+phone calls use the original 24 kHz mono PCM audio without FFmpeg.
 
 ### Local Speech Swift and speech-core
 
