@@ -435,11 +435,11 @@ fn mime_directories() -> impl Iterator<Item = (PathBuf, Option<&'static str>)> {
 
 #[cfg(target_os = "linux")]
 fn cached_handlers(dir: &Path, mime: &str) -> Option<Vec<String>> {
-    index_handlers(&dir.join("mimeinfo.cache"), mime)
+    file_handlers(&dir.join("mimeinfo.cache"), "MIME Cache", mime)
 }
 
 #[cfg(target_os = "linux")]
-fn index_handlers(file: &Path, mime: &str) -> Option<Vec<String>> {
+fn file_handlers(file: &Path, group: &str, mime: &str) -> Option<Vec<String>> {
     if !file.is_file() {
         return None;
     }
@@ -447,7 +447,7 @@ fn index_handlers(file: &Path, mime: &str) -> Option<Vec<String>> {
     index.load_from_file(file, KeyFileFlags::NONE).ok()?;
     Some(
         index
-            .string_list("MIME Cache", mime)
+            .string_list(group, mime)
             .ok()?
             .iter()
             .map(|id| id.to_string())
@@ -689,7 +689,27 @@ fn literal_default(file: &Path, mime: &str, id: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn menu_conflict(mime: &str, conflicts: impl Fn(&str) -> bool) -> std::io::Result<bool> {
+fn menu_leader(dir: &Path, prefix: &str, mime: &str) -> Option<String> {
+    // Both generic resolvers consult the legacy defaults file before
+    // the corresponding cache, then take only the first desktop ID.
+    [
+        ("defaults.list", DEFAULTS),
+        ("mimeinfo.cache", "MIME Cache"),
+    ]
+    .into_iter()
+    .find_map(|(name, group)| {
+        file_handlers(&dir.join(format!("{prefix}{name}")), group, mime)?
+            .into_iter()
+            .next()
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn menu_conflict(
+    mime: &str,
+    user_cache: &[String],
+    conflicts: impl Fn(&str) -> bool,
+) -> std::io::Result<bool> {
     // A user cache can mask a system default even in a session with a
     // different XDG_MENU_PREFIX. Scan menu files only before changing discovery.
     for (priority, dir) in application_directories()
@@ -699,16 +719,20 @@ fn menu_conflict(mime: &str, conflicts: impl Fn(&str) -> bool) -> std::io::Resul
         for item in std::fs::read_dir(dir)? {
             let item = item?;
             let name = item.file_name();
-            let prefixed = |suffix: &str| {
-                name != suffix && name.as_encoded_bytes().ends_with(suffix.as_bytes())
-            };
-            let group = if prefixed("defaults.list") {
-                DEFAULTS
-            } else if priority != 0 && prefixed("mimeinfo.cache") {
-                "MIME Cache"
-            } else {
+            // An existing user row already masks system indexes. Do not
+            // block repair of its own command on a lower menu entry.
+            if priority != 0 && user_cache.is_empty() {
+                if let Some(prefix) = name.to_str().and_then(|s| s.strip_suffix("mimeinfo.cache")) {
+                    if !prefix.is_empty()
+                        && menu_leader(&dir, prefix, mime).is_some_and(|id| conflicts(&id))
+                    {
+                        return Ok(true);
+                    }
+                }
+            }
+            if name == "defaults.list" || !name.as_encoded_bytes().ends_with(b"defaults.list") {
                 continue;
-            };
+            }
             let menu = KeyFile::new();
             // Follow defaults symlinks like xdg-mime. Defer registration
             // if the target is unreadable or a special file.
@@ -716,13 +740,9 @@ fn menu_conflict(mime: &str, conflicts: impl Fn(&str) -> bool) -> std::io::Resul
                 || menu
                     .load_from_file(item.path(), KeyFileFlags::NONE)
                     .is_err()
-                || menu.string_list(group, mime).is_ok_and(|ids| {
-                    if group == DEFAULTS {
-                        ids.iter().any(|id| conflicts(id.as_str()))
-                    } else {
-                        ids.first().is_some_and(|id| conflicts(id.as_str()))
-                    }
-                })
+                || menu
+                    .string_list(DEFAULTS, mime)
+                    .is_ok_and(|ids| ids.iter().any(|id| conflicts(id.as_str())))
             {
                 return Ok(true);
             }
@@ -923,7 +943,20 @@ fn named_backup(
     }
     // Generic XDG tries the menu index before the plain one in each root.
     // Resolve the same filename as xdg-open, rejecting ambiguous IDs.
-    let menu = (!prefix.is_empty()).then(|| format!("{prefix}mimeinfo.cache"));
+    let roots: Vec<_> = roots.collect();
+    if !prefix.is_empty() {
+        // A shared row also wins in a session without the prefix. Its
+        // previous recipient can work in xdg-open despite a failed TryExec.
+        let plain = roots.iter().find_map(|dir| menu_leader(dir, "", mime));
+        if plain.is_some_and(|other| {
+            other != id
+                && roots
+                    .iter()
+                    .any(|dir| generic_handler(dir, &other).unwrap_or(true))
+        }) {
+            return false;
+        }
+    }
     for dir in roots {
         let Ok(path) = generic_desktop(&dir, id) else {
             return false;
@@ -931,11 +964,9 @@ fn named_backup(
         if has_other_entry(&dir, id, path.as_deref()).unwrap_or(true) {
             return false;
         }
-        let leader = menu
-            .as_deref()
-            .into_iter()
-            .chain(["mimeinfo.cache"])
-            .find_map(|name| index_handlers(&dir.join(name), mime)?.into_iter().next());
+        let leader = std::iter::once(prefix)
+            .chain((!prefix.is_empty()).then_some(""))
+            .find_map(|menu| menu_leader(&dir, menu, mime));
         if let Some(path) = path {
             return leader.as_deref().map_or(!indexed, |first| first == id)
                 && backup_declares(&path, mime);
@@ -1220,6 +1251,11 @@ fn saved_registration(
                     continue;
                 }
                 higher_default = true;
+                // The same backup can also head a lower defaults.list.
+                // Its priority is already protected in the new user row.
+                if matches!(repair, Registration::BehindBackup) && first.as_str() == xdg {
+                    continue;
+                }
                 // Only fall back after checking the entire list for a
                 // working choice. Keep the file intact for returning apps.
                 if !offline_choice
@@ -1330,7 +1366,9 @@ fn saved_registration(
     let other = |id: &str| !id.is_empty() && id != generated;
     if let Some(mut action) = selected {
         match &mut action {
-            Registration::Offer { .. } if !existing_slot && menu_conflict(mime, backup)? => {
+            Registration::Offer { .. }
+                if !existing_slot && menu_conflict(mime, user_cache, backup)? =>
+            {
                 return Ok(Registration::Keep);
             }
             Registration::Selected {
@@ -1339,7 +1377,7 @@ fn saved_registration(
                 ..
             } if user_cache.is_empty()
                 && (*shared_fallback || *promote_quoted)
-                && menu_conflict(mime, other)? =>
+                && menu_conflict(mime, user_cache, other)? =>
             {
                 // Generic XDG can skip a quoted command. Keep its working
                 // menu route even when GIO selects the quoted command.
@@ -1358,7 +1396,7 @@ fn saved_registration(
         generated
     };
     if (user_cache.is_empty() || stale_index)
-        && menu_conflict(mime, |id| !id.is_empty() && id != leader)?
+        && menu_conflict(mime, user_cache, |id| !id.is_empty() && id != leader)?
     {
         return Ok(Registration::Keep);
     }
@@ -2581,6 +2619,14 @@ mod tests {
         assert!(check("xfce-"));
         assert!(!check(""));
         assert!(!check("../"));
+        let defaults = system.join("defaults.list");
+        std::fs::write(&defaults, format!("[{DEFAULTS}]\n{mime}={nested};\n")).unwrap();
+        assert!(check(""));
+        std::fs::remove_file(defaults).unwrap();
+        let router = desktop.replace("Exec=/offline", "TryExec=/offline\nExec=/usr/bin/true");
+        std::fs::write(system.join(backup), router).unwrap();
+        assert!(!check("xfce-"));
+        std::fs::write(system.join(backup), &desktop).unwrap();
         std::fs::write(system.join(nested), &desktop).unwrap();
         assert!(!check("xfce-"));
         let choice = named().then_some(backup);
