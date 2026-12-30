@@ -42,7 +42,6 @@ it.each(["save", "enable"])(
       sessionTarget: "current",
       ...(authorization === "save" ? { enabled: true } : {}),
     });
-    expect(fixture.execution.getJob(fixture.selected.id)?.operatorSource).toBeUndefined();
     expect(
       await fixture.requestFromUi("cron.update", {
         id: fixture.selected.id,
@@ -52,10 +51,13 @@ it.each(["save", "enable"])(
             : { description: "Authorize unattended maintenance" },
       }),
     ).toMatchObject({ ok: true });
-    const captured = fixture.execution.getJob(fixture.selected.id)?.operatorSource;
-    expect(captured?.source.snapshot.scopes).toEqual(["operator.write"]);
+    const saved = fixture.execution.getJob(fixture.selected.id);
+    expect(saved).toMatchObject({ ownerProfileId: fixture.profile?.id });
     await fixture.reload();
-    expect(fixture.execution.getJob(fixture.selected.id)?.operatorSource).toEqual(captured);
+    expect(fixture.execution.getJob(fixture.selected.id)).toMatchObject({
+      ownerProfileId: fixture.profile?.id,
+      ...(saved?.scopeLimit ? { scopeLimit: ["operator.write"] } : {}),
+    });
     fixture.creator.context.githubPublicationService = createGitHubPublicationCoordinator({
       placements: createWorkerSessionPlacementStore(),
       getCommittedRuntimeConfig: fixture.creator.context.getRuntimeConfig,

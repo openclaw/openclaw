@@ -6,6 +6,7 @@ import {
 import { normalizeOptionalTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { projectPluginMessageDeliveryFact } from "../../agents/embedded-agent-message-delivery.js";
 import { isMessageToolSendActionName } from "../../agents/embedded-agent-messaging.js";
+import { isSingleUseReplyToMode } from "../../auto-reply/reply/reply-reference.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { normalizeOutboundLocation } from "../../channels/location.js";
 import { resolveReactionMessageId } from "../../channels/plugins/actions/reaction-message-id.js";
@@ -97,9 +98,13 @@ export function resolveCurrentThreadId(
   { toolContext }: Pick<SourceReplyTranscriptMirrorParams, "toolContext">,
   sentThreadId: unknown,
 ): string | undefined {
-  const { currentThreadTs, replyToMode, sameChannelThreadRequired } = toolContext ?? {};
+  const { currentThreadTs, hasRepliedRef, replyToMode, sameChannelThreadRequired } =
+    toolContext ?? {};
   const currentThreadId = normalizeOptionalString(currentThreadTs);
-  const unthreaded = sameChannelThreadRequired === false && replyToMode === "off";
+  const unthreaded =
+    sameChannelThreadRequired === false &&
+    (replyToMode === "off" ||
+      (isSingleUseReplyToMode(replyToMode ?? "off") && hasRepliedRef?.value === true));
   return unthreaded && sentThreadId !== currentThreadId ? undefined : currentThreadId;
 }
 
@@ -137,7 +142,9 @@ function resolveSourceReplyThreadPlacement(
   return currentThreadId ? "unknown" : "match";
 }
 
-function hasCurrentSourceContext(params: SourceReplyTranscriptMirrorParams): boolean {
+function hasCurrentSourceContext(
+  params: SourceReplyTranscriptMirrorParams,
+): params is MirrorableSourceReplyTranscriptParams {
   const toolContext = params.toolContext;
   if (!params.sessionKey?.trim() || !toolContext) {
     return false;
@@ -161,7 +168,7 @@ function hasCurrentSourceContext(params: SourceReplyTranscriptMirrorParams): boo
 function matchesCurrentSourceTarget(
   params: SourceReplyTranscriptMirrorParams,
   threadPlacement: SourceReplyThreadPlacement,
-  targetMode: "send" | "reply" = "send",
+  targetMode: "send" | "reply" | "direct-quote" = "send",
 ): boolean {
   let toolContext = params.toolContext;
   if (!toolContext) {
@@ -186,7 +193,7 @@ function matchesCurrentSourceTarget(
     normalizeOptionalString(toolContext.currentMessagingTarget),
     normalizeOptionalString(toolContext.currentChannelId),
   ].filter((target): target is string => Boolean(target));
-  if (currentTargets.length === 0 && targetMode === "send") {
+  if (currentTargets.length === 0 && targetMode !== "reply") {
     return false;
   }
   const requestedTarget = resolveSourceReplyTarget(params.actionParams);
@@ -197,7 +204,7 @@ function matchesCurrentSourceTarget(
     return false;
   }
   const threadId =
-    targetMode === "send"
+    targetMode !== "reply"
       ? readTrimmedStringAlias(params.actionParams, ["threadId", "messageThreadId"])
       : undefined;
   const threadedTarget = threadId
@@ -209,6 +216,9 @@ function matchesCurrentSourceTarget(
       ) ?? requestedTarget)
     : requestedTarget;
   const plugin = getChannelPlugin(params.channel as ChannelId);
+  if (targetMode === "direct-quote" && !plugin?.threading?.directReplyToPreservesRecipient) {
+    return false;
+  }
   const matchesToolContextTarget = plugin?.threading?.matchesToolContextTarget;
   if (
     threadPlacement === "match" &&
@@ -423,31 +433,51 @@ function isDeliveredCurrentSourceReplyAction(params: SourceReplyTranscriptMirror
   return Boolean(repliedToMessageId && currentMessageId && repliedToMessageId === currentMessageId);
 }
 
-function isEligibleSourceReplyTranscriptMirror(
+function resolveSourceReplyTranscriptMirror(
   params: SourceReplyTranscriptMirrorParams,
   deliveryFact: ReturnType<typeof projectPluginMessageDeliveryFact>,
-): params is MirrorableSourceReplyTranscriptParams {
-  return (
-    !(deliveryFact && (deliveryFact.status !== "settled" || deliveryFact.partialDelivery)) &&
-    matchesDeliveredSourceTargets(params, deliveryFact) &&
-    isCurrentSourceConversation(params, params.sourceReplyFinal === true)
-  );
+): MirrorableSourceReplyTranscriptParams | undefined {
+  if (
+    (deliveryFact && (deliveryFact.status !== "settled" || deliveryFact.partialDelivery)) ||
+    !matchesDeliveredSourceTargets(params, deliveryFact)
+  ) {
+    return undefined;
+  }
+  if (isCurrentSourceConversation(params, params.sourceReplyFinal === true)) {
+    return params;
+  }
+
+  if (
+    params.action === "send" &&
+    params.toolContext?.currentChatType === "direct" &&
+    deliveryFact?.primaryPlatformMessageId &&
+    deliveryFact.deliveredTargets?.length &&
+    deliveryFact.createdThreadIds.length === 0 &&
+    normalizeOptionalString(resolveDeliveryReceipt(params)?.replyToId) &&
+    !normalizeMessageIdValue(params.actionParams.threadId) &&
+    !normalizeMessageIdValue(params.actionParams.messageThreadId) &&
+    !resolveCurrentThreadId(params, params.actionParams.threadId) &&
+    hasCurrentSourceContext(params) &&
+    matchesCurrentSourceTarget(params, "match", "direct-quote")
+  ) {
+    return { ...params, sourceReplyFinal: false };
+  }
+  return undefined;
 }
 
 export function shouldMirrorDeliveredSourceReplyToTranscript(
   params: SourceReplyTranscriptMirrorParams,
 ): boolean {
-  return isEligibleSourceReplyTranscriptMirror(
-    params,
-    projectPluginMessageDeliveryFact(params.deliveredPayload),
-  );
+  const deliveryFact = projectPluginMessageDeliveryFact(params.deliveredPayload);
+  return resolveSourceReplyTranscriptMirror(params, deliveryFact) !== undefined;
 }
 
 export async function mirrorDeliveredSourceReplyToTranscript(
-  params: SourceReplyTranscriptMirrorParams,
+  source: SourceReplyTranscriptMirrorParams,
 ): Promise<boolean> {
-  const deliveryFact = projectPluginMessageDeliveryFact(params.deliveredPayload);
-  if (!isEligibleSourceReplyTranscriptMirror(params, deliveryFact)) {
+  const deliveryFact = projectPluginMessageDeliveryFact(source.deliveredPayload);
+  const params = resolveSourceReplyTranscriptMirror(source, deliveryFact);
+  if (!params) {
     return false;
   }
 

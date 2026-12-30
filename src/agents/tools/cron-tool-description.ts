@@ -1,5 +1,8 @@
 import { buildCronSelfDescription } from "./cron-tool-presentation.js";
 
+export const AUTOMATION_END_GUIDANCE =
+  'Runs see the message, not the description. If the user says when a repeating job should end, make it an agentTurn (a script cannot end its job) and put that in the message too: "Once <end>, say so and use record_result with stop:true." That turns it off and tells the user; never have a run remove or disable its job.';
+
 export function buildCronToolDescription(params: {
   triggersEnabled: boolean;
   callerScoped: boolean;
@@ -29,7 +32,7 @@ export function buildCronToolDescription(params: {
     ? `When the agent should run on schedule, use an agentTurn and omit job.trigger, even if some runs should stay quiet. Omit sessionTarget to use the current conversation’s context.
 Example for a recurring task:
 {"action":"plan","names":["Team digest"]}
-{"action":"add","job":{"name":"Team digest","schedule":{"kind":"every","everyMs":3600000},"payload":{"kind":"agentTurn","message":"Summarize new team updates."},"sessionTarget":"isolated"}}
+{"action":"add","job":{"name":"Team digest","description":"So the user starts the day knowing what the team did. Ongoing.","schedule":{"kind":"every","everyMs":3600000},"payload":{"kind":"agentTurn","message":"Summarize new team updates."},"sessionTarget":"isolated"}}
 
 Use job.trigger {script, once?} only when a separate read-only check should decide whether to run the payload on an every/cron schedule. On add, include the payload that runs when the check fires. The script runs in headless Code Mode JavaScript (30s, 5 tool calls, 16KB state). Node.js APIs such as require are unavailable. Await the check and return an object with a boolean fire on every path. For example, to detect uncommitted changes:
 const r = await exec({command:"git status --porcelain"}); return {fire: r.status !== "completed" || r.exitCode !== 0 || r.aggregated.trim() !== ""};
@@ -59,7 +62,7 @@ TARGET: "current" = detached run with this conversation's context, workspace and
 
 DELIVERY: omitted = announce the final result to ${resultRoute}. Set channel/to/accountId/threadId only when the user names that destination; the chat or topic you are in is never a reason to set them; mode:"none" stays silent; mode:"webhook" POSTs to \`to\`. Failures of a job created here are reported to this conversation's agent first.
 
-AUTHORING: keep repeatable logic in workspace scripts and long instructions in files; cap toolsAllow to what the run needs.
+AUTHORING: always set description to why the user wants the job and what would make it pointless; every private chat with the user sees it. ${AUTOMATION_END_GUIDANCE} Keep repeatable logic in workspace scripts and long instructions in files; cap toolsAllow to what the run needs, automations included if it should end itself.
 
 Inside a scheduled run of this conversation only the current job is in scope: scratch_get/scratch_set (job checklist), record_result (no_change only for quiet checks; a required status or digest is still the final reply), next_check (pacing).${commandPolicySuffix}`;
 }

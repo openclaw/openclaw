@@ -16,11 +16,17 @@ if [ "${OPENCLAW_QA_ALLOW_UPDATE_FIRST_HOP:-0}" != "1" ]; then
 fi
 
 SOURCE_PACKAGE=/tmp/openclaw-update-first-hop-source.tgz
+SOURCE_BUILD=""
+if [ -d /tmp/openclaw-first-hop-recorded ]; then
+  SOURCE_PACKAGE=/tmp/openclaw-first-hop-recorded/source.tgz
+  SOURCE_BUILD=/tmp/openclaw-first-hop-recorded/package/dist/build-info.json
+fi
 CANDIDATE_PACKAGE=/tmp/openclaw-update-first-hop-candidate.tgz
 ORIGINAL_CANDIDATE_PACKAGE=/tmp/openclaw-update-first-hop-original.tgz
 NEGATIVE_PACKAGE=/tmp/openclaw-update-first-hop-negative.tgz
 FUTURE_PACKAGE=/tmp/openclaw-update-first-hop-future.tgz
 UNSUPPORTED_ADMISSION_PACKAGE=/tmp/openclaw-update-first-hop-unsupported-admission.tgz
+TARGET_BUILDS=/tmp/openclaw-update-first-hop-builds
 ARTIFACT_DIR="${OPENCLAW_UPDATE_FIRST_HOP_ARTIFACT_DIR:-/tmp/openclaw-update-first-hop-artifacts}"
 EXPECTED_MISSING_CHUNK="${OPENCLAW_UPDATE_FIRST_HOP_EXPECTED_MISSING_CHUNK-}"
 ADMISSION_PROTOCOL="${OPENCLAW_UPDATE_FIRST_HOP_ADMISSION_PROTOCOL-}"
@@ -271,8 +277,16 @@ record_service_state() {
 
 assert_installed_build() {
   local expected_package="$1" output="$2"
-  if [ -n "${3:-}" ]; then
-    cp "$3" "$output.expected" 2>"$output.tar.stderr"
+  local expected_build="${3:-}"
+  if [ -z "$expected_build" ]; then
+    if [ "$expected_package" = "$CANDIDATE_PACKAGE" ]; then
+      expected_build="$TARGET_BUILDS/candidate-build-info.json"
+    elif [ "$expected_package" = "$FUTURE_PACKAGE" ] && [ "$ADMISSION_PROTOCOL" = 1 ] && [ "$SCENARIO" != missing-load-path ]; then
+      expected_build="$TARGET_BUILDS/future-archive.json"
+    fi
+  fi
+  if [ -n "$expected_build" ]; then
+    cp "$expected_build" "$output.expected" 2>"$output.tar.stderr"
   else
     tar -xOf "$expected_package" package/dist/build-info.json \
       >"$output.expected" 2>"$output.tar.stderr"
@@ -309,13 +323,19 @@ setup_lane() {
     }
   first_hop_timing "$lane install" "$install_started"
   openclaw --version >"$ARTIFACT_DIR/$lane-source-version.txt"
-  assert_installed_build "$source_package" "$ARTIFACT_DIR/$lane-source-build-info.json"
+  local source_build=""
+  if [ "$source_package" = "$SOURCE_PACKAGE" ]; then
+    source_build="$SOURCE_BUILD"
+  fi
+  assert_installed_build "$source_package" "$ARTIFACT_DIR/$lane-source-build-info.json" "$source_build"
 
 
   install_update_restart_systemctl_shim absent
-  openclaw config set gateway.mode local >"$ARTIFACT_DIR/$lane-config.log" 2>&1
-  openclaw config set gateway.port "$port" >>"$ARTIFACT_DIR/$lane-config.log" 2>&1
-  openclaw config set gateway.reload.mode off >>"$ARTIFACT_DIR/$lane-config.log" 2>&1
+  openclaw config set --batch-json '[
+    {"path":"gateway.mode","value":"local"},
+    {"path":"gateway.port","value":'"$port"'},
+    {"path":"gateway.reload.mode","value":"off"}
+  ]' >"$ARTIFACT_DIR/$lane-config.log" 2>&1
   case "$source_version" in
     2026.9.2 | 2026.9.3)
       node scripts/e2e/lib/release-scenarios/assertions.mjs configure-mock-openai 44212

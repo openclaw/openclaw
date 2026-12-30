@@ -35,12 +35,17 @@ import {
 } from "../../state/user-profile-writes.js";
 import { mentionRoles, SESSION_KEY, withMentionInbox } from "../mention-inbox.test-support.js";
 import { identifiedClient } from "../server-methods/sessions-sharing.test-support.js";
+import { GatewayClientRegistry } from "../server/client-registry.js";
+import type { GatewayWsClient } from "../server/ws-types.js";
 import { projectSessionMemberProfiles } from "../session-member-profile.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { advance, type ClientRecoveryTrustSource } from "./client-recovery-operations.js";
+import { createOpenClawIdConnectionAccess } from "./connection-identity.js";
 import { ownerScopeDigest } from "./live-authority-inventory.js";
 import type { MembershipActor } from "./live-membership.js";
+import { startOpenClawIdPeopleEvents } from "./people-events.js";
+import type { OpenClawIdService } from "./service.js";
 
 const it = stateTest("openclaw-id-reinvite");
 const peer = () => formatIrohEndpointKey(randomBytes(32));
@@ -49,7 +54,10 @@ const accountId = "repeat-member";
 const owner = { kind: "owner" } as const;
 const guard = () => {};
 
-async function setup(config?: ReturnType<typeof mentionRoles>) {
+async function setup(
+  config?: ReturnType<typeof mentionRoles>,
+  ownerPeer?: ReturnType<typeof peer>,
+) {
   const previous = getRuntimeConfigSnapshot();
   onTestFinished(() =>
     previous ? setRuntimeConfigSnapshot(previous) : clearRuntimeConfigSnapshot(),
@@ -107,7 +115,22 @@ async function setup(config?: ReturnType<typeof mentionRoles>) {
   });
   const { clawId, generation, rootPin } = binding;
   const trust = await advance(undefined, { clawId, generation, rootPin, bindingDigest }, [
-    { registration: { ...registration, bindingDigest }, devices: [], pending: null },
+    {
+      registration: { ...registration, bindingDigest },
+      devices: ownerPeer
+        ? [
+            {
+              operationId: "owner-device",
+              peerKey: ownerPeer,
+              keys: (await createBrowserDevice(nativeMlDsa87)).signer.keys,
+              enrolledAtMs: Date.now(),
+              scopeDigest: grant.scopeDigest,
+              approvedBy: "kit" as const,
+            },
+          ]
+        : [],
+      pending: null,
+    },
   ]);
   trust.publicBinding = binding;
   trust.delivery = {
@@ -205,7 +228,7 @@ async function setup(config?: ReturnType<typeof mentionRoles>) {
     };
   };
   const subject = () => authority.current()!.client_trust!.subjects.find((s) => s.member)!;
-  return { api, list, invite, subject, change, open, reduced };
+  return { api, authority, list, invite, subject, change, open, reduced };
 }
 
 for (const existing of [false, true]) {
@@ -334,4 +357,59 @@ it("reuses a device-less membership but not a retired grant or its pending appro
   await expect(stale.approve()).rejects.toThrow();
   expect(subject().devices).toHaveLength(1);
   expect(subject().member?.role).toBe("reader");
+});
+
+it("tells only current owner devices when someone asks to join, is approved or is removed", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const ownerPeer = peer();
+  const { authority, invite, change } = await setup(undefined, ownerPeer);
+  const client = (connId: string, peerKey: string, scopes = ["operator.admin"]) =>
+    ({
+      connId,
+      connect: { role: "operator", scopes, client: { id: "test" } },
+      internal: { openclawIdPeerKey: peerKey },
+    }) as GatewayWsClient;
+  const memberPeer = peer();
+  const clients = new GatewayClientRegistry([
+    client("owner", ownerPeer),
+    client("owner-reader", ownerPeer, ["operator.read"]),
+    client("member", memberPeer),
+    client("stranger", peer()),
+  ]);
+  let enabled = true;
+  const access = createOpenClawIdConnectionAccess({
+    enabled: () => enabled,
+    getAuthority: async () => authority,
+  });
+  const broadcast = vi.fn((_event: string, _payload: unknown, _ids: ReadonlySet<string>) => {});
+  const events = startOpenClawIdPeopleEvents({
+    clients,
+    service: { ...access, onPeopleChanged: authority.onPeopleChanged } as OpenClawIdService,
+    broadcastToConnIds: broadcast,
+    log: { warn: vi.fn() },
+  });
+  onTestFinished(events.stop);
+  const told = async () => {
+    await vi.waitFor(() => expect(broadcast).toHaveBeenCalled());
+    const calls = broadcast.mock.calls.map(([event, payload, ids]) => [event, payload, [...ids]]);
+    broadcast.mockClear();
+    return calls;
+  };
+  const toOwner = ["openclawId.people.changed", {}, ["owner"]];
+  const joining = await invite("writer", { peerKey: memberPeer });
+  await vi.waitFor(() => expect(broadcast).toHaveBeenCalledTimes(2));
+  expect(await told()).toEqual([toOwner, toOwner]);
+  await joining.approve();
+  expect(await told()).toEqual([toOwner]);
+  await change({ action: "removeMember", accountId });
+  expect(await told()).toEqual([toOwner]);
+
+  // The event reveals nothing by itself; owner-only v1 methods must stay closed to v2 devices.
+  expect(await access.isOwnerClient("tunnel", ownerPeer)).toBe(false);
+  const current = await access.preparePeopleWatcherCheck("tunnel", ownerPeer);
+  expect(current()).toBe(true);
+  enabled = false;
+  expect(current()).toBe(false);
 });

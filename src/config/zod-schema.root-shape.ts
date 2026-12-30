@@ -1,4 +1,5 @@
 import path from "node:path";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
 import { UI_PREFERENCE_DEFAULTS } from "../../packages/gateway-protocol/src/schema/ui-appearance-preferences.js";
@@ -158,6 +159,28 @@ const CronScopedDefaultsSchema = z.strictObject({
 
 export const OpenClawSchemaShape = {
   $schema: z.string().optional(),
+  timeouts: z
+    .preprocess(
+      (input: Record<string, number>, ctx) => {
+        if (input && typeof input === "object" && Object.hasOwn(input, "__proto__")) {
+          ctx.addIssue({
+            code: "custom",
+            message: "Invalid timeout operation name",
+            path: ["__proto__"],
+          });
+          return z.NEVER;
+        }
+        return input;
+      },
+      z.record(
+        z
+          .string()
+          .max(180)
+          .regex(/^[a-z][a-z0-9-]*(?:[.][a-z0-9][a-z0-9-]*)*$/u),
+        z.number().int().positive().max(MAX_TIMER_TIMEOUT_MS),
+      ),
+    )
+    .optional(),
   meta: z
     .strictObject({
       lastTouchedVersion: z.string().optional(),
@@ -280,6 +303,7 @@ export const OpenClawSchemaShape = {
   ui: z
     .strictObject({
       seamColor: HexColorSchema.optional(),
+      tui: z.strictObject({ screenReader: z.boolean().optional() }).optional(),
       prefs: z
         .strictObject({
           theme: z

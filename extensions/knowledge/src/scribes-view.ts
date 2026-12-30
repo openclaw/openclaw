@@ -1,4 +1,5 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { adaptiveLearning, conversationProgress } from "./conversation-progress.js";
 import { t } from "./i18n/index.js";
 import type { Page } from "./page-context.js";
 import { button, chip, el, newRequestId } from "./page-dom.js";
@@ -104,7 +105,7 @@ function scheduleText(schedule: ScribeJob["schedule"]) {
   return schedule.kind === "event" ? t("knowledge.scribes.schedule.event") : schedule.kind;
 }
 
-function activeMeta(snapshot: ScribeSnapshot) {
+function activeMeta(snapshot: ScribeSnapshot, redact: (text: string) => string) {
   const { status, job, result } = snapshot;
   const meta = el("span", undefined, "scribe-meta");
   const dot = el("span", undefined, "scribe-dot");
@@ -134,7 +135,7 @@ function activeMeta(snapshot: ScribeSnapshot) {
     parts.push(t("knowledge.scribes.runningNow"));
   }
   if (job && status !== "missing") {
-    parts.push(scheduleText(job.schedule));
+    parts.push(adaptiveLearning(job) ? "Keep caught up" : scheduleText(job.schedule));
     if (job.state.lastRunAtMs) {
       parts.push(t("knowledge.scribes.lastRunAt", { time: when(job.state.lastRunAtMs) }));
     }
@@ -142,7 +143,7 @@ function activeMeta(snapshot: ScribeSnapshot) {
   if (status === "waiting") {
     parts.push(t("knowledge.scribes.slowReply"));
   } else if (status === "failing" && job?.state.lastError) {
-    parts.push(job.state.lastError);
+    parts.push(redact(job.state.lastError));
   } else if (
     result?.summary &&
     status !== "starting" &&
@@ -335,7 +336,7 @@ function activeRow(ui: Page, snapshot: ScribeSnapshot) {
   const row = el("div", undefined, "scribe-row");
   const link = button("", () => openScribe(ui, scribe.id), "scribe-row-link");
   const copy = el("span", undefined, "scribe-copy");
-  copy.append(el("span", scribeTitle(scribe), "scribe-title"), activeMeta(snapshot));
+  copy.append(el("span", scribeTitle(scribe), "scribe-title"), activeMeta(snapshot, ui.errorText));
   link.append(scribeTile(scribe), copy);
   const actions = el("span", undefined, "scribe-actions");
   const chevron = button(
@@ -510,7 +511,18 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
               ? "knowledge.scribes.stopAndDisable"
               : "knowledge.scribes.disable",
         ),
-        () => setScribePaused(host, job, !paused),
+        async () => {
+          await setScribePaused(host, job, !paused);
+          if (paused && adaptiveLearning(job)) {
+            try {
+              await runScribeNow(host, job);
+            } catch (error) {
+              ui.announce(ui.errorText(error));
+              void ui.load();
+              throw error;
+            }
+          }
+        },
         t(paused ? "knowledge.scribes.resumed" : "knowledge.scribes.paused", {
           scribe: scribeTitle(scribe),
         }),
@@ -590,7 +602,13 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
       change.disabled = !canAdmin;
       scheduleValue.append(change);
     }
-    facts.push(["Schedule", scheduleValue]);
+    if (adaptiveLearning(job)) {
+      facts.push([
+        "Keep caught up",
+        conversationProgress(job, runs, snapshot.lastRun, ui.errorText),
+      ]);
+    }
+    facts.push([adaptiveLearning(job) ? "Recovery check" : "Schedule", scheduleValue]);
     if (EDITABLE_SETTINGS.has(scribe.id) && status !== "missing") {
       facts.push(["Settings", settingsValue(ui, snapshot, job, agentId, detection)]);
     }

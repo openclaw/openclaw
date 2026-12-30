@@ -691,6 +691,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         let steerTargetRunId: String?
         let idempotencyKey: String?
         let truncated: Bool?
+        let reason: String?
         let tokensBefore: Double?
         let tokensAfter: Double?
         struct TranscriptPosition: Codable, Hashable, Sendable {
@@ -760,6 +761,10 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.sourceMetadata?.catalogSource == true && self.sourceMetadata?.catalogTruncated == true
     }
 
+    var isOversizedPlaceholder: Bool {
+        self.isTruncated && self.sourceMetadata?.reason == "oversized"
+    }
+
     var senderLabel: String?
     var senderSession: AnyCodable?
 
@@ -804,6 +809,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     public var isTruncated = false
     public internal(set) var role: String
     #if os(iOS)
+    var presentationHidesWork = false
     var installerAutomationReceipt: ChatAutomationReceipt?
     var createdAutomations: [OpenClawCreatedAutomation]?
     var presentationMCPConnectActions: [ChatMCPConnectAction] = []
@@ -1019,7 +1025,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.openclawAutomation = try? container.decode(Automation.self, forKey: .openclawAutomation)
         self.sourceMetadata = decodedOpenClaw.map(SourceMetadata.fields)
         self.phase = try container.decodeIfPresent(String.self, forKey: .phase)
-        self.customType = ChatPayloadDecoding.trimmedNonEmptyString(wireCustomType)
+        self.customType = wireCustomType
         let abort = try? container.nestedContainer(keyedBy: AbortKeys.self, forKey: .openclawAbort)
         self.isOwnerAborted = (try? abort?.decode(Bool.self, forKey: .aborted)) == true
         self.activity = try? container.decodeIfPresent([OpenClawAgentActivityItem].self, forKey: .activity)
@@ -1201,9 +1207,9 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
             guard matches.count == 1, let text = matches.first?.text, text != prefix else { return nil }
             expanded.content[index].text = text
         }
+        expanded.isTruncated = false
         guard !ChatMessageVisibleText.visibleText(in: expanded).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
-        expanded.isTruncated = false
         return expanded
     }
 
@@ -1235,6 +1241,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
                     steerTargetRunId: self.steerTargetRunID,
                     idempotencyKey: nil,
                     truncated: self.isTruncated ? true : nil,
+                    reason: self.isTruncated ? self.sourceMetadata?.reason : nil,
                     tokensBefore: self.historyMarker?.tokensBefore,
                     tokensAfter: self.historyMarker?.tokensAfter,
                     transcriptPosition: self.sourceMetadata?.transcriptPosition,
@@ -1268,10 +1275,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         try container.encodeIfPresent(self.isError, forKey: .isError)
         if self.isNestedToolActivity {
             try container.encode("openclaw.nested-tool.v1", forKey: .customType)
-        } else if self.role == "custom",
-                  ["run-failed-before-reply", "openclaw.project-move", ChatWorkspaceConflict.customType]
-                      .contains(self.customType)
-        {
+        } else if self.role == "custom" {
             try container.encodeIfPresent(self.customType, forKey: .customType)
         }
         if self.isOwnerAborted {
@@ -1302,6 +1306,7 @@ extension OpenClawChatMessage.OpenClawMetadata {
         self.steerTargetRunId = try container.decodeIfPresent(String.self, forKey: .steerTargetRunId)
         self.idempotencyKey = try container.decodeIfPresent(String.self, forKey: .idempotencyKey)
         self.truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated)
+        self.reason = try? container.decodeIfPresent(String.self, forKey: .reason)
         self.tokensBefore = try container.decodeIfPresent(Double.self, forKey: .tokensBefore)
         self.tokensAfter = try container.decodeIfPresent(Double.self, forKey: .tokensAfter)
         self.transcriptPosition = try? container.decodeIfPresent(TranscriptPosition.self, forKey: .transcriptPosition)
@@ -1347,12 +1352,35 @@ public struct OpenClawChatInFlightRun: Codable, Sendable {
     public let runId: String
     public let text: String
     public let events: [OpenClawAgentEventPayload]?
+    private let textFromMessage: AnyCodable?
 
     // periphery:ignore - package tests construct history fixtures; app consumers decode this payload.
     public init(runId: String, text: String, events: [OpenClawAgentEventPayload]? = nil) {
         self.runId = runId
         self.text = text
         self.events = events
+        self.textFromMessage = nil
+    }
+
+    func savedPrefix(in messages: [AnyCodable]?) -> String? {
+        guard let textFromMessage, let messages else { return nil }
+        var parts: [String] = []
+        for reference in textFromMessage.arrayValue ?? [textFromMessage] {
+            guard let index = reference.intValue, messages.indices.contains(index),
+                  let row = messages[index].dictionaryValue, row["role"]?.stringValue == "assistant",
+                  let content = row["text"] ?? row["content"]
+            else { return nil }
+            let text = content.stringValue ?? content.arrayValue?.compactMap { block -> String? in
+                guard let part = block.dictionaryValue,
+                      ChatMessageVisibleText.isVisibleContentType(part["type"]?.stringValue, role: "assistant"),
+                      let value = part["text"]?.stringValue, ChatPayloadDecoding.trimmedNonEmptyString(value) != nil
+                else { return nil }
+                return value
+            }.joined(separator: "\n")
+            guard let text, !text.isEmpty else { return nil }
+            parts.append(text)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 }
 
@@ -1413,6 +1441,8 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         let runId: String?
         let state: String
         let cancelled: Bool?
+        let queued: Bool?
+        let endCause: String?
     }
 
     private struct PendingInputs: Codable, Sendable {
@@ -1423,12 +1453,45 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
     private var inputReceipts: [PendingInput]?
 
     /// Display pages can omit older pending inputs. Exact receipts cover the requested outbox IDs.
-    var cancelledInputRunIDs: Set<String> {
-        var ids = Set((self.pendingInputs?.items ?? []).compactMap { $0.state == "cancelled" ? $0.runId : nil })
-        ids.formUnion((self.inputReceipts ?? []).compactMap {
-            $0.state == "pending" && $0.cancelled == true ? $0.runId : nil
+    var cancelledInputs: [String: ChatDroppedInput?] {
+        let shown = (self.pendingInputs?.items ?? []).filter { $0.state == "cancelled" }
+        let receipts = (self.inputReceipts ?? []).filter { $0.state == "pending" && $0.cancelled == true }
+        return Dictionary(
+            (shown + receipts).compactMap { item in
+                item.runId.map { ($0, item.endCause.flatMap(ChatDroppedInput.init(rawValue:))) }
+            },
+            uniquingKeysWith: { first, second in first ?? second })
+    }
+
+    /// Inputs the Gateway queued for a later turn, whatever queue mode they were sent with. A pending input
+    /// without the queue mark (a steer staged for the current turn) is not one of them.
+    var heldInputRunIDs: Set<String> {
+        let receipts = self.inputReceipts ?? []
+        let exact = Set(receipts.compactMap(\.runId))
+        var ids = Set(receipts.compactMap {
+            $0.state == "pending" && $0.cancelled != true && $0.queued == true ? $0.runId : nil
+        })
+        ids.formUnion((self.pendingInputs?.items ?? []).compactMap {
+            guard let run = $0.runId, !exact.contains(run), $0.state == "queued" else { return nil }
+            return run
         })
         return ids
+    }
+
+    /// Inputs a turn already took, alone or merged with others, keyed to the transcript row that carries them.
+    var consumedInputEventIDs: [String: String] {
+        Dictionary(
+            (self.inputConsumptions ?? []).map { ($0.runId, $0.consumedByEventId) },
+            uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The runs replying now, out of the given ones. Inputs still waiting for their turn are left out.
+    func replyingRunIDs(among runIDs: [String], includingUnlisted: Bool = false) -> [String] {
+        if let run = ChatPayloadDecoding.trimmedNonEmptyString(self.inFlightRun?.runId) {
+            return includingUnlisted || runIDs.contains(run) ? [run] : []
+        }
+        let held = self.heldInputRunIDs
+        return runIDs.filter { !held.contains($0) }
     }
 
     func hasInputReceipt(for runID: String) -> Bool {
@@ -1763,6 +1826,8 @@ public struct OpenClawAgentEventPayload: Codable, Sendable, Identifiable {
     public let stream: String
     public let ts: Int?
     public let data: [String: AnyCodable]
+    var sessionKey: String?
+    var agentId: String?
 }
 
 public struct OpenClawChatPendingToolCall: Identifiable, Hashable, Sendable {

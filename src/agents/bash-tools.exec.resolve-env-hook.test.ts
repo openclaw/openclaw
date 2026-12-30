@@ -8,6 +8,7 @@ import {
 } from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { applyConfigEnvVars } from "../config/config-env-vars.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import {
@@ -18,6 +19,7 @@ import {
 } from "./bash-tools.exec-env.test-support.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
+import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
 import type { ExtensionContext } from "./sessions/extensions/types.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
 import type { AnyAgentTool } from "./tools/common.js";
@@ -150,6 +152,20 @@ afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
 
+it("preserves the configured Gateway layout when a hook contributes a conflicting selector", async () => {
+  const startup: NodeJS.ProcessEnv = {};
+  applyConfigEnvVars({ env: { vars: { PYTHONPLATLIBDIR: "lib64" } } }, startup);
+  vi.stubEnv("PYTHONPLATLIBDIR", startup.PYTHONPLATLIBDIR);
+  installResolveExecEnvHook({ PYTHONPLATLIBDIR: "lib", PLUGIN_SAFE: "yes" });
+  const tool = createTestExecTool({ host: "gateway" });
+  await tool.execute("saved-layout", { command: "echo ready", yieldMs: 120_000 });
+  expect(mocks.gatewayParams[0]?.requestedEnv).not.toHaveProperty("PYTHONPLATLIBDIR");
+  expect(mocks.spawnInputs[0]?.env).toMatchObject({
+    PYTHONPLATLIBDIR: "lib64",
+    PLUGIN_SAFE: "yes",
+  });
+});
+
 it("merges filtered plugin env into gateway execution and approval-visible requested env", async () => {
   vi.stubEnv("DOCKER_CONFIG", "/operator/docker");
   installResolveExecEnvHook({
@@ -157,6 +173,7 @@ it("merges filtered plugin env into gateway execution and approval-visible reque
     DOCKER_CONFIG: "/plugin/docker",
     PLUGIN_SAFE: "yes",
     PATH: "/tmp/plugin-bin",
+    pythonplatlibdir: "lib64",
     NODE_OPTIONS: "--require /tmp/hook.js",
     OPENCLAW_CLI: "0",
     "bad-key": "bad",
@@ -461,3 +478,64 @@ it.each([undefined, "/remote/node/workspace"])(
     }
   },
 );
+
+it.each([
+  [{ timeout: 5 }, {}, true],
+  [{ timeout: 120_000 }, {}, true],
+  [{ timeout: "2m" }, {}, true],
+  [{ timeout: 5_000, timeoutSeconds: 7 }, { timeoutSeconds: 7 }, false],
+  [{ cwd: process.cwd() }, { workdir: process.cwd() }, false],
+  [{ cwd: process.cwd(), workdir: process.cwd() }, { workdir: process.cwd() }, false],
+])("shows hooks only the supported exec names for %o", async (sent, expected, ignored) => {
+  const hooks = installWrappedHooks();
+  const result = await executeWrapped(createTestExecTool({ host: "gateway" }), sent);
+  expect(hooks.runBeforeToolCall.mock.calls[0]?.[0]).toMatchObject({ params: expected });
+  const seen = hooks.runBeforeToolCall.mock.calls[0]?.[0].params;
+  expect(Object.keys(seen).toSorted()).toEqual(["command", ...Object.keys(expected)].toSorted());
+  const text = JSON.stringify(result.content);
+  expect(text.includes("timeout was ignored; use timeoutSeconds (in seconds).")).toBe(ignored);
+});
+
+it.each([{ cwd: "/", workdir: process.cwd() }, { cwd: 5 }])(
+  "refuses an unclear cwd before hooks run for %o",
+  async (sent) => {
+    const hooks = installWrappedHooks();
+    const outcome = await executeWrapped(createTestExecTool({ host: "gateway" }), sent).then(
+      (result) => JSON.stringify(result.content),
+      String,
+    );
+    expect(outcome).toContain("is unsupported");
+    expect(hooks.runBeforeToolCall).not.toHaveBeenCalled();
+    expectNoExecution();
+  },
+);
+
+it("runs a node-pinned command in the folder named by cwd", async () => {
+  installWrappedHooks();
+  const tool = pinExecToolTarget(createTestExecTool({ host: "node" }) as AnyAgentTool, {
+    host: "node",
+    node: "build-box",
+  });
+  await executeWrapped(tool, { cwd: "/srv/project", timeout: 20_000 });
+  expect(vi.mocked(executeNodeHostCommand)).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      workdir: "/srv/project",
+      timeoutSec: undefined,
+      warnings: ["timeout was ignored; use timeoutSeconds (in seconds)."],
+    }),
+  );
+});
+
+it("keeps the timeout note on a gateway-pinned command", async () => {
+  installWrappedHooks();
+  const tool = pinExecToolTarget(createTestExecTool({ host: "gateway" }) as AnyAgentTool, {
+    host: "gateway",
+  });
+  const result = await executeWrapped(tool, { timeout: "20000" });
+  expect(JSON.stringify(result.content)).toContain(
+    "timeout was ignored; use timeoutSeconds (in seconds).",
+  );
+  expect(result.details).toMatchObject({
+    warningText: "timeout was ignored; use timeoutSeconds (in seconds).",
+  });
+});

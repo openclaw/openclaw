@@ -10,6 +10,8 @@ import { ExitError } from "../../runtime.js";
 import { UpdateSchemaRefusalError } from "../../state/openclaw-update-schema-refusal.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { restoreMocksAndGlobals } from "../../test-utils/mock-cleanup.js";
+import { expectedCliError } from "../expected-cli-error.js";
+import * as installation from "../install-completeness.js";
 import { withCliTty } from "../run-main.bare-root.test-support.js";
 import { expectNoCalls } from "./program.test-helpers.js";
 import { registerMaintenanceCommands } from "./register.maintenance.js";
@@ -136,7 +138,7 @@ describe("registered maintenance commands", () => {
   it.each(["", "--lint", "--post-upgrade", "--session-sqlite inspect"])(
     "rejects model choices without repair: %s",
     async (options) => {
-      await runCli("doctor " + options + " --replace-model " + mapping);
+      await withCliTty(true, () => runCli(`doctor ${options} --replace-model ${mapping}`));
       expectNoCalls(doctorCommand);
       expectFailure("--replace-model requires", false);
     },
@@ -201,6 +203,23 @@ describe("registered maintenance commands", () => {
         expectNoCalls(runtime.writeJson);
       }
       expect(runtime.exit).toHaveBeenCalledWith(0);
+    },
+  );
+
+  it.each(["--client-credentials", "--client-credentials macos-identity"])(
+    "refuses incomplete npx credential repair before dispatch (%s)",
+    async (source) => {
+      const hint = "npm cache npx rm 3f9c1a2b4d5e6789\nThen rerun your original npx command.";
+      vi.spyOn(installation, "assertNpxSetupReady").mockRejectedValue(expectedCliError(hint));
+      await runCli(`doctor ${source} --fix --non-interactive --json`);
+      expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith(jsonFailure(hint));
+      expectNoCalls(runtime.error);
+      expect(runtime.exit).toHaveBeenCalledWith(2);
+      expectNoCalls(
+        mocks.prepareStartupClientCredentials,
+        mocks.prepareLegacyMacIdentityCredentials,
+        doctorCommand,
+      );
     },
   );
 
@@ -308,6 +327,11 @@ describe("registered maintenance commands", () => {
 
   it.each([
     ["--state-sqlite compact --lint --json", "shared-state SQLite maintenance", true],
+    ["--lint --state-sqlite compact", "shared-state SQLite maintenance", true],
+    ["--lint --client-credentials invalid", "Unknown --client-credentials source", true],
+    ["--lint --client-credentials", "--client-credentials requires", true],
+    ["--lint --client-credentials --fix --non-interactive", "can only be combined", true],
+    [`--lint --replace-model ${mapping}`, "--replace-model requires", true],
     ["--session-sqlite-agent main", "session SQLite options require --session-sqlite", false],
     ["--lint --post-upgrade --json", "operations are mutually exclusive", true],
     ["--session-sqlite inspect --github-issue --json", "--github-issue requires", true],
@@ -318,7 +342,7 @@ describe("registered maintenance commands", () => {
     ["--lint --session-sqlite recover", "cannot be combined with --session-sqlite recover", true],
     ["--json --repair", "--json runs read-only lint checks", true],
   ] as const)("rejects incompatible Doctor options %s", async (args, message, json) => {
-    await runCli(`doctor ${args}`);
+    await withCliTty(false, () => runCli(`doctor ${args}`));
     expectNoCalls(doctorCommand, runDoctorLintCli);
     expectFailure(message, json);
   });

@@ -28,9 +28,10 @@ openclaw resume bugfix --url wss://gateway.example.com --token <token>
 openclaw resume --handoff <payload>
 ```
 
-Without a query, it lists up to 50 sessions from the last seven days. A query must match exactly one session.
-Otherwise it prints the candidates and exits with `1`. For older sessions, find the key with
-[`openclaw sessions`](/cli/sessions).
+Without a query, it lists up to 50 sessions from the last seven days. A full key opens the saved
+session even if it is older. Find its key with [`openclaw sessions`](/cli/sessions).
+Partial queries search only recent sessions. Use `openclaw resume /` to search for a literal slash in session names, labels, or keys.
+If several match, OpenClaw prints the candidates and exits with `1`.
 
 `global` sessions are not in the list. Use the full key, such as `openclaw resume agent:main:global`.
 

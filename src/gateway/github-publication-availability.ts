@@ -151,6 +151,7 @@ export async function prepareGitHubPublicationSession(
     agentId?: string;
     cfg?: OpenClawConfig;
     assertCurrent?: () => void;
+    signal?: AbortSignal;
     target?: AgentRunSessionTarget;
     fields?: readonly (keyof NonNullable<PublicationSessionRead["entry"]>)[];
     projection?: readonly SessionEntrySnapshotField[];
@@ -267,6 +268,7 @@ export async function prepareGitHubPublicationSession(
         agentId: options.agentId,
         projection,
         assertActive: options.assertCurrent,
+        signal: options.signal,
         pointRead: true,
         onSelected(target) {
           retain(

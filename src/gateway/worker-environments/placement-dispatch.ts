@@ -24,6 +24,7 @@ import { createPlacementRecoveryActions } from "./placement-dispatch-recovery.js
 import {
   createWorkerPlacementDispatchStartup,
   type WorkerDevicePlacementRequirementResolver,
+  type WorkerDeviceReconnectWait,
 } from "./placement-dispatch-startup.js";
 import { createWorkerPlacementMoveAbandonment } from "./placement-move-abandon.js";
 import {
@@ -129,6 +130,7 @@ type WorkerPlacementDispatchOptions = WorkerPlacementReclaimBarriers &
     resolveGitAuthor?: (agentId: string) => { name?: string; email?: string } | undefined;
     resolveDevicePlacementRequirement?: WorkerDevicePlacementRequirementResolver;
     isCurrentNodePlacement?: WorkerNodePlacementAuthority;
+    waitForDevice?: WorkerDeviceReconnectWait;
   };
 
 export function createWorkerPlacementDispatchService(options: WorkerPlacementDispatchOptions) {
@@ -155,6 +157,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     authorize?: WorkerPlacementAuthorization,
     signal?: AbortSignal,
     awaitRequestedHandoff?: (signal?: AbortSignal) => Promise<void>,
+    waitForLostDevice = true,
   ): Promise<WorkerActiveDispatchPlacement> => {
     const request = resolvePairedDeviceDispatch(selection);
     using diagnostics = startSlowRequestDiagnostics<string>(
@@ -404,6 +407,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         onTransition,
         authorize: assertCurrent,
         signal,
+        waitForLostDevice,
         ...(prepared ? { admittedNode: prepared.admittedNode } : {}),
       });
     } catch (error) {
@@ -673,7 +677,8 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     placements,
     environments,
     runMoveBarrier: options.runMoveBarrier,
-    dispatch,
+    dispatch: (request, onTransition, authorize, signal) =>
+      dispatch(request, onTransition, authorize, signal, undefined, false),
     reclaimSource: (request, intent, authorize, onTransition) =>
       reclaimOnce(
         request,

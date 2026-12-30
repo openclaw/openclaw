@@ -11,6 +11,7 @@ import {
   installTelegramDispatchHook as installHook,
 } from "./bot-message-dispatch.telegram-http.test-support.js";
 import { buildTypingThreadParams } from "./bot/helpers.js";
+import { liveTelegramStopButtons } from "./native-command-callback-data.js";
 import { createTelegramSendChatActionHandler } from "./sendchataction-401-backoff.js";
 
 describe("Telegram preview, presentation, and progress delivery through HTTP", () => {
@@ -131,6 +132,140 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     });
     expect(http.texts()).toEqual([first + second, "Session ids resolved."]);
   });
+
+  it("accepts newer reply text while a visible draft edit is in flight", async () => {
+    const first = "This answer has enough text to show an initial preview.";
+    const second = `${first} Another sentence arrives.`;
+    const final = `${second} The answer is complete.`;
+    const editArrived = createDeferred<void>();
+    const releaseEdit = createDeferred<void>();
+    let previewId: number | undefined;
+    await runTurn(
+      async (options) => {
+        const onPartialReply = options?.onPartialReply;
+        if (!onPartialReply) {
+          throw new Error("Expected a partial reply callback");
+        }
+        await onPartialReply({ text: first });
+        await http.waitForMethod("sendMessage");
+        [previewId] = visibleMessages.keys();
+        expect(visibleMarkup.get(previewId!)).toMatchObject({
+          inline_keyboard: [[{ callback_data: "tgstop" }]],
+        });
+        http.holdNextCall = {
+          predicate: (call) => call.method === "editMessageText",
+          arrived: editArrived,
+          release: releaseEdit,
+        };
+        const part = Promise.resolve(onPartialReply({ text: second }));
+        let latestSettled = false;
+        let latest: Promise<unknown> | undefined;
+        try {
+          await editArrived.promise;
+          latest = Promise.resolve(onPartialReply({ text: final })).then(() => {
+            latestSettled = true;
+          });
+          await vi.waitFor(() => expect(latestSettled).toBe(true));
+        } finally {
+          releaseEdit.resolve();
+          await Promise.allSettled([part, latest]);
+        }
+      },
+      { finalReply: { text: final } },
+    );
+    expect(sends()).toHaveLength(1);
+    expect(http.texts()).toEqual([final]);
+    expect([...visibleMessages.keys()]).toEqual([previewId]);
+    expect(JSON.stringify(visibleMarkup.get(previewId!) ?? null)).not.toContain('"tgstop"');
+  });
+
+  it("ends Stop on a moved message when the run fails before replacing it", async () => {
+    let movedMessageId = 0;
+    await dispatchProgressTurn(
+      async (options) => {
+        await options?.onPartialReply?.({ text: "Looking for hotels in Goa with a sea view" });
+        await http.waitForText("Looking for hotels in Goa with a sea view", "sendMessage");
+        await vi.waitFor(() => expect(liveTelegramStopButtons.size).toBe(1));
+        movedMessageId = [...visibleMessages.keys()][0]!;
+        await emitToolStart(options, { toolCallId: "search", name: "exec", phase: "start" });
+        expect(liveTelegramStopButtons.has(`default:123:${movedMessageId}`)).toBe(true);
+        throw new Error("model failed");
+      },
+      {
+        mode: "partial",
+        toolProgress: false,
+        allowErrors: true,
+        suppressFailureFallback: true,
+      },
+    );
+    expect(movedMessageId).toBeGreaterThan(0);
+    expect(liveTelegramStopButtons.size).toBe(0);
+  });
+
+  it.each(["final", "stop"] as const)(
+    "uses a single live partial preview across tools and commentary until %s",
+    async (outcome) => {
+      const abort = new AbortController();
+      const commentary = "I will review the findings before moving on to the next check.";
+      const final = "The review is complete. Both checks passed.";
+      let previewId = 0;
+      const expectSingleLivePreview = (text: string) => {
+        expect([...visibleMessages.keys()]).toEqual([previewId]);
+        expect(visibleMessages.get(previewId)).toContain(text);
+        expect([...visibleMarkup.entries()]).toEqual([
+          [previewId, { inline_keyboard: [[{ text: "⏹ Stop", callback_data: "tgstop" }]] }],
+        ]);
+        expect([...liveTelegramStopButtons]).toEqual([`default:123:${previewId}`]);
+      };
+      await runTurn(
+        async (options) => {
+          await tool(options, "exec", "first-tool", "start", { command: "printf first-check" });
+          await http.waitForContaining("first-check", "sendMessage");
+          previewId = [...visibleMessages.keys()][0]!;
+          await vi.waitFor(() => expectSingleLivePreview("first-check"));
+
+          await options?.onAssistantMessageStart?.();
+          await options?.onPartialReply?.({ text: commentary });
+          await http.waitForText(commentary);
+          await vi.waitFor(() => expectSingleLivePreview(commentary));
+
+          await tool(options, "exec", "second-tool", "start", { command: "printf next-check" });
+          await http.waitForContaining("next-check");
+          await vi.waitFor(() => expectSingleLivePreview("next-check"));
+          expect(sends()).toHaveLength(1);
+
+          if (outcome === "stop") {
+            abort.abort();
+            options?.onAgentRunTerminalOutcome?.("aborted");
+            return;
+          }
+          await options?.onAssistantMessageStart?.();
+          await options?.onPartialReply?.({ text: final });
+          await http.waitForText(final);
+          await vi.waitFor(() => expectSingleLivePreview(final));
+        },
+        {
+          toolProgress: true,
+          finalReply: { text: final },
+          turnAdoptionLifecycle: { abortSignal: abort.signal, onAdopted: () => undefined },
+        },
+      );
+      expect(sends()).toHaveLength(1);
+      expect([...visibleMessages.keys()]).toEqual([previewId]);
+      if (outcome === "final") {
+        expect(http.texts()).toEqual([final]);
+      } else {
+        expect(visibleMessages.get(previewId)).toContain("next-check");
+        expect(http.texts()).not.toContain(final);
+      }
+      expect([...visibleMarkup.values()]).not.toContainEqual(
+        expect.objectContaining({
+          inline_keyboard: [[expect.objectContaining({ callback_data: "tgstop" })]],
+        }),
+      );
+      expect(liveTelegramStopButtons.has(`default:123:${previewId}`)).toBe(false);
+    },
+  );
 
   it("keeps the same preview after one HTTP 502 edit failure", async () => {
     const initial = "The initial answer is visible while the remaining work completes.";
@@ -739,7 +874,9 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
             await http.waitForMethod("sendMessage");
             await options?.onBlockReply?.(controls);
             await waitForBotApiCall(
-              (call) => call.method === "editMessageText" && call.fields.reply_markup !== undefined,
+              (call) =>
+                call.method === "editMessageText" &&
+                JSON.stringify(call.fields.reply_markup)?.includes('"callback_data":"retry"'),
             );
             expect(visibleMarkup.get(1)).toMatchObject({
               inline_keyboard: expect.arrayContaining([

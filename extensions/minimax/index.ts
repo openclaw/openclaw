@@ -7,6 +7,8 @@ import {
   type ProviderAuthResult,
   type ProviderCatalogContext,
   type ProviderCatalogResult,
+  type ProviderFetchUsageSnapshotContext,
+  type ProviderPlugin,
   type ProviderResolveDynamicModelContext,
   type ProviderRuntimeModel,
   type ProviderWrapStreamFnContext,
@@ -47,7 +49,11 @@ import {
   MINIMAX_RECOMMENDED_MAX_TOKENS,
 } from "./model-definitions.js";
 import { buildMinimaxMusicGenerationProvider } from "./music-generation-provider.js";
-import { resolveMiniMaxRefreshRegion } from "./oauth-region.js";
+import {
+  getOAuthEndpoints,
+  resolveMiniMaxRefreshRegion,
+  resolveMiniMaxRegionFromBaseUrl,
+} from "./oauth-region.js";
 import type { MiniMaxRegion } from "./oauth.js";
 import { applyMinimaxApiConfig, applyMinimaxApiConfigCn } from "./onboard.js";
 import {
@@ -70,9 +76,26 @@ import {
 } from "./thinking.js";
 import { buildMinimaxVideoGenerationProvider } from "./video-generation-provider.js";
 
+function resolveMinimaxM31DefaultMaxTokens(model?: ProviderRuntimeModel): number | undefined {
+  if (model?.api !== "anthropic-messages" || model.id.toLowerCase() !== "minimax-m3.1-flash") {
+    return undefined;
+  }
+  // Published output maximum, not the 128K default (checked 2026-12-29):
+  // https://platform.minimax.io/docs/guides/text-models-matrix.md
+  return Math.min(model.maxTokens, 524_288);
+}
+
 function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
   const underlying = ctx.streamFn ?? streamSimple;
-  return (model, context, options) => {
+  return (model, context, rawOptions) => {
+    const defaultMaxTokens = resolveMinimaxM31DefaultMaxTokens({
+      ...model,
+      api: ctx.sourceApi ?? model.api,
+    });
+    const options =
+      defaultMaxTokens !== undefined && rawOptions?.maxTokens === undefined
+        ? { ...rawOptions, maxTokens: defaultMaxTokens }
+        : rawOptions;
     const isM4 = isMinimaxM4ModelId(model.id);
     const rowDefault = asOptionalRecord(model.compat)?.defaultThinkingLevel;
     if ((ctx.sourceApi ?? model.api) !== "anthropic-messages") {
@@ -151,6 +174,7 @@ function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
 }
 
 const API_PROVIDER_ID = "minimax";
+const API_KEY_PROFILE_IDS = { cn: "minimax:cn", global: "minimax:global" } as const;
 const PORTAL_PROVIDER_ID = "minimax-portal";
 const MINIMAX_USAGE_ENV_VAR_KEYS = [
   "MINIMAX_OAUTH_TOKEN",
@@ -160,18 +184,70 @@ const MINIMAX_USAGE_ENV_VAR_KEYS = [
 ] as const;
 const MINIMAX_PROVIDER_HOOKS = {
   ...buildProviderReplayFamilyHooks({ family: "hybrid-anthropic-openai" }),
+  prepareExtraParams: ({ model, extraParams }) => {
+    const maxTokens = resolveMinimaxM31DefaultMaxTokens(model);
+    return maxTokens === undefined || extraParams?.maxTokens !== undefined
+      ? extraParams
+      : { ...extraParams, maxTokens };
+  },
+  resolveRequestOutputTokens: (model, options) => {
+    const maxTokens = resolveMinimaxM31DefaultMaxTokens(model);
+    return maxTokens === undefined
+      ? undefined
+      : Math.min(options.maxTokens ?? maxTokens, model.maxTokens);
+  },
   wrapStreamFn: wrapMinimaxProviderStream,
   wrapSimpleCompletionStreamFn: wrapMinimaxProviderStream,
   resolveReasoningOutputMode: () => "native" as const,
   isModernModelRef: ({ modelId }: { modelId: string }) => isMiniMaxModernModelId(modelId),
-};
+} satisfies Partial<ProviderPlugin>;
 
 function getProviderBaseUrl(cfg: OpenClawConfig, providerId: string): string | undefined {
   return normalizeOptionalString(cfg.models?.providers?.[providerId]?.baseUrl);
 }
 
-function resolveMinimaxUsageBaseUrl(cfg: OpenClawConfig): string | undefined {
-  return getProviderBaseUrl(cfg, PORTAL_PROVIDER_ID) ?? getProviderBaseUrl(cfg, API_PROVIDER_ID);
+function resolveMinimaxUsageOptions(
+  ctx: ProviderFetchUsageSnapshotContext,
+): { baseUrl?: string } | undefined {
+  const owner = ctx.authProfileProvider?.trim().toLowerCase();
+  if (!owner && ctx.requiredAuthProfileId) {
+    return undefined;
+  }
+  const cnOwner =
+    owner === "minimax-cn"
+      ? API_PROVIDER_ID
+      : owner === "minimax-portal-cn"
+        ? PORTAL_PROVIDER_ID
+        : undefined;
+  const shared =
+    getProviderBaseUrl(ctx.config, PORTAL_PROVIDER_ID) ??
+    getProviderBaseUrl(ctx.config, API_PROVIDER_ID);
+  const accountRoute =
+    (owner && getProviderBaseUrl(ctx.config, owner)) ??
+    (cnOwner && getProviderBaseUrl(ctx.config, cnOwner));
+  const proxy = owner
+    ? [accountRoute, shared].find((url) => url && !resolveMiniMaxRegionFromBaseUrl(url))
+    : undefined;
+  const configured = proxy ?? accountRoute;
+  if (configured && !["http:", "https:"].includes(URL.parse(configured)?.protocol ?? "")) {
+    return undefined;
+  }
+  if (ctx.authProfileTokenEndpoint) {
+    const region = resolveMiniMaxRefreshRegion(ctx.authProfileTokenEndpoint, configured);
+    return "error" in region || (cnOwner && region.region !== "cn")
+      ? undefined
+      : { baseUrl: configured ?? getOAuthEndpoints(region.region).baseUrl };
+  }
+  if (cnOwner || owner === API_PROVIDER_ID) {
+    const region = cnOwner
+      ? "cn"
+      : (["cn", "global"] as const).find((key) => API_KEY_PROFILE_IDS[key] === ctx.authProfileId);
+    const configuredRegion = resolveMiniMaxRegionFromBaseUrl(configured);
+    if (region && (!configured || (configuredRegion && configuredRegion !== region))) {
+      return { baseUrl: getOAuthEndpoints(region).baseUrl };
+    }
+  }
+  return { baseUrl: configured ?? shared };
 }
 
 function resolveMinimaxDynamicModel(params: {
@@ -361,7 +437,7 @@ function createMinimaxApiKeyMethod(region: MiniMaxRegion) {
     promptMessage: isCn
       ? "Enter MiniMax CN API key (sk-api- or sk-cp-)\nhttps://platform.minimaxi.com/user-center/basic-information/interface-key"
       : "Enter MiniMax API key (sk-api- or sk-cp-)\nhttps://platform.minimax.io/user-center/basic-information/interface-key",
-    profileId: isCn ? "minimax:cn" : "minimax:global",
+    profileId: API_KEY_PROFILE_IDS[region],
     allowProfile: false,
     defaultModel: `${API_PROVIDER_ID}/${MINIMAX_DEFAULT_MODEL_ID}`,
     expectedProviders: isCn ? ["minimax", "minimax-cn"] : ["minimax"],
@@ -414,10 +490,14 @@ export default definePluginEntry({
       ...MINIMAX_PROVIDER_HOOKS,
       resolveDynamicModel: (ctx) =>
         resolveMinimaxDynamicModel({ providerId: API_PROVIDER_ID, ctx }),
-      fetchUsageSnapshot: async (ctx) =>
-        await fetchMinimaxUsage(ctx.token, ctx.timeoutMs, ctx.fetchFn, {
-          baseUrl: resolveMinimaxUsageBaseUrl(ctx.config),
-        }),
+      fetchUsageSnapshot: async (ctx) => {
+        const options = resolveMinimaxUsageOptions(ctx);
+        if (!options) {
+          return undefined;
+        }
+        const reading = await fetchMinimaxUsage(ctx.token, ctx.timeoutMs, ctx.fetchFn, options);
+        return ctx.authProfileId ? reading : { ...reading, usageSource: "provider" as const };
+      },
     });
     api.registerProvider({
       ...createMinimaxPortalProvider(),

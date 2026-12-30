@@ -75,6 +75,7 @@ import {
   resolveSettledProviderRefusalNotice,
 } from "../../shared/assistant-error-format.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../shared/run-failure-notice.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 import {
@@ -471,6 +472,14 @@ export function buildExternalRunFailureReply(
   const codexAppServerFailure = renderCodexAppServerFailureCopy(normalizedMessage);
   if (codexAppServerFailure) {
     return { text: codexAppServerFailure, isGenericRunnerFailure: false };
+  }
+  const ownError = failoverFacts.requestedAttempt?.error ?? normalizedMessage;
+  if (ownError.includes(HISTORY_SUMMARY_FAILED_MESSAGE)) {
+    return {
+      text: `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`,
+      isGenericRunnerFailure: false,
+      summaryAsTitle: true,
+    };
   }
   const classifiedFailure =
     failoverFacts.requestFailureText ?? renderAssistantRequestFailureCopy(failoverFacts);

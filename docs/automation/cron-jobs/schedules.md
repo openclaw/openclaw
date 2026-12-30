@@ -29,6 +29,7 @@ These flags work with both `openclaw automations add` and `openclaw automations 
 - `--tz America/New_York` applies to an offset-less `--at` datetime or a cron expression. It is not valid with `--every` or `--on-exit`.
 - A daily cron job skips the day if the clocks jump past its scheduled time and runs only at the first occurrence if that time repeats. To run every day, choose a time outside the gap or use `--tz UTC`.
 - The `automations` tool accepts a local time with an IANA zone, for example `{kind:"at", at:"2026-12-06T13:00", tz:"Pacific/Kiritimati"}`. If daylight saving skips that time, choose another; if it occurs twice, say which occurrence.
+- For one-time Gateway reminders, set `schedule.tz` on `cron.add` or `patch.schedule.tz` on `cron.update` to interpret `at` in that zone. The Gateway rejects a skipped time and uses the first occurrence of a repeated time. Include an explicit offset in `at` to choose the other occurrence. An offset or `Z` takes precedence over `tz`.
 - The Control UI's **Run at** field uses your browser's timezone and the first occurrence of a repeated time.
 
 **Staggering:** Recurring top-of-hour expressions (minute `0` with a wildcard hour field) are staggered by up to 5 minutes. For cron schedules, use `--exact` (**Exact timing** in the Control UI) for precise timing, or `--stagger 30s` for an explicit window.
@@ -37,7 +38,9 @@ These flags work with both `openclaw automations add` and `openclaw automations 
 
 **Control UI hours:** **Hourly → Between hours** includes the last hour: 08:00–22:00 runs at 22:00. **Run now** works outside that range unless you enable **Only run during set hours**, which can use its own time zone.
 
-**Missed runs:** After a restart, sleep, or delayed wake, up to five overdue jobs run immediately. The rest wait for that batch, then start 5 seconds apart, so a long run can push them past their shown next-run times. Pacing happens before condition checks. At startup, missed agent turns and main-session events wait about two minutes. `openclaw automations run <job-id> --due` runs only if the job is due; both `--due` and forced runs check the condition first.
+**Missed runs:** After a restart, sleep, or delayed wake, up to five overdue jobs can run immediately. The rest wait for any commands and scripts in that batch to finish, then become eligible 5 seconds apart. They do not wait for agent turns or main-session events to finish, but they still need an available run slot. Pacing happens before condition checks.
+
+Agent turns and main-session events missed while the Gateway was offline wait about two minutes after startup. Those due during startup can run immediately. `openclaw automations run <job-id> --due` runs only if the job is due; both `--due` and forced runs check the condition first.
 
 ### Heartbeat task migration
 

@@ -544,6 +544,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       diagnostics?.response(
         result.kind === "sent" ? (ok ? "ok" : "error") : "unavailable",
         result.kind === "sent" ? result.bytes : undefined,
+        { errorCode: error?.code },
       );
     };
     if (transcriptCommitFailed && parsed.method === WORKER_INFERENCE_METHODS[0]) {

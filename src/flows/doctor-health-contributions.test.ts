@@ -379,9 +379,11 @@ vi.mock("../commands/doctor-memory-recall.js", async (importOriginal) => ({
   maybeRepairMemoryRecallHealth: vi.fn().mockResolvedValue(undefined),
 }));
 
+// mock-isolation: Contribution fixtures own memory health results; isolate memory provider probes proved by their owner suite.
 vi.mock("../commands/doctor-memory-search.js", () => ({
   noteMemorySearchHealth: mocks.noteMemorySearchHealth,
   collectMemorySearchHealthFindings: mocks.collectMemorySearchHealthFindings,
+  usesWorkspaceMemorySystem: () => true,
 }));
 
 vi.mock("../commands/doctor-web-fetch-proxy.js", () => ({
@@ -1488,6 +1490,7 @@ describe("doctor health contributions", () => {
         json: true,
       },
       probe: true,
+      probeForPluginVersionOnly: true,
       requireRpc: false,
       deep: false,
       allowExecSecretRefs: true,
@@ -1577,10 +1580,11 @@ describe("doctor health contributions", () => {
   });
 
   it.each([
+    ["tools", "tools-md-migration", mocks.collectToolsMdMigrationFindings],
     ["cadence", "heartbeat-cadence-migration", mocks.collectHeartbeatCadenceMigrationFindings],
     ["task", "heartbeat-task-cron-migration", mocks.collectHeartbeatTaskMigrationFindings],
   ] as const)(
-    "forwards the health-check environment to heartbeat %s detection",
+    "forwards the health-check environment to %s migration detection",
     async (kind, id, collect) => {
       const check = await requireDoctorHealthCheck(`core/doctor/${id}`);
       const cfg = { agents: { defaults: { heartbeat: { every: "15m" } } } };

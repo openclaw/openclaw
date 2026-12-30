@@ -27,7 +27,7 @@ type CronCreatorCapCaptureOptions = {
 type CronJobUpdatePatchPlan =
   | { kind: "ready"; patch: Record<string, unknown> }
   | { kind: "needs-current-job" }
-  | { kind: "needs-creator-authority" };
+  | { kind: "needs-creator-authority"; toolScope?: "visible" };
 
 const NATIVE_CRON_CREATOR_CAPABILITIES: ReadonlySet<string> = new Set([
   "read",
@@ -236,25 +236,76 @@ function classifyExplicitToolsAllow(
     : "finite";
 }
 
+function unavailableCronToolError(entry: string): Error {
+  return new Error(
+    `Requested automation tool ${JSON.stringify(entry)} cannot be carried from this creator turn. No automation changes were saved. Use a supported tool name and creator runtime, or explicitly remove it from toolsAllow.`,
+  );
+}
+
+function createCronCreatorToolSelector(tools: NormalizedCronCreatorTool[]) {
+  const pluginGroups = buildPluginToolGroups({
+    tools,
+    toolMeta: (tool) =>
+      tool.pluginId
+        ? { pluginId: tool.pluginId, ownerUnverified: tool.ownerUnverified }
+        : undefined,
+  });
+  return (entry: string) => {
+    const matches = createToolPolicyMatcher(
+      expandPolicyWithPluginGroups({ allow: [entry] }, pluginGroups),
+    );
+    return tools.filter(
+      (tool) => matches(tool.name) || (tool.aliasName !== undefined && matches(tool.aliasName)),
+    );
+  };
+}
+
+function assertNoMissingNativeStreamTool(
+  payload: Record<string, unknown> | undefined,
+  creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined,
+): void {
+  if (classifyExplicitToolsAllow(payload) === "finite") {
+    explicitFiniteToolsNeedResolution(payload, creatorToolAllowlist);
+  }
+}
+
 function explicitFiniteToolsNeedResolution(
   payload: Record<string, unknown> | undefined,
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined,
 ): boolean {
-  if (classifyExplicitToolsAllow(payload) !== "finite") {
-    return false;
-  }
   const toolsAllow = payload?.toolsAllow;
   if (!Array.isArray(toolsAllow)) {
     return false;
   }
+  if (creatorToolAllowlist === undefined) {
+    return true;
+  }
+  const creatorTools = normalizeCronCreatorToolsAllow(creatorToolAllowlist);
   const creatorNames = new Set(
-    normalizeCronCreatorToolsAllow(creatorToolAllowlist ?? []).flatMap((tool) =>
-      tool.aliasName ? [tool.name, tool.aliasName] : [tool.name],
-    ),
+    creatorTools.flatMap((tool) => (tool.aliasName ? [tool.name, tool.aliasName] : [tool.name])),
   );
-  return expandToolGroups(
+  const requested = expandToolGroups(
     toolsAllow.filter((entry): entry is string => typeof entry === "string"),
-  ).some((name) => !creatorNames.has(name));
+  );
+  let select: ReturnType<typeof createCronCreatorToolSelector> | undefined;
+  let missingNative: string | undefined;
+  for (const name of requested) {
+    if (creatorNames.has(name)) {
+      continue;
+    }
+    if (!NATIVE_CRON_CREATOR_CAPABILITIES.has(name)) {
+      return true;
+    }
+    select ??= createCronCreatorToolSelector(creatorTools);
+    if (select(name).length > 0) {
+      return true;
+    }
+    missingNative ??= name;
+  }
+  if (missingNative !== undefined) {
+    throw unavailableCronToolError(missingNative);
+  }
+  return false;
 }
 
 export function applyCronToolDefaults(
@@ -283,10 +334,11 @@ export function cronCreateRequiresCreatorAuthority(
   if (!isRecord(value)) {
     return false;
   }
+  const payload = isRecord(value.payload) ? value.payload : undefined;
   if (cronCreateRequiresStreamExecAuthority(value)) {
+    assertNoMissingNativeStreamTool(payload, creatorToolAllowlist);
     return true;
   }
-  const payload = isRecord(value.payload) ? value.payload : undefined;
   const explicitToolsAllow = classifyExplicitToolsAllow(payload);
   if (explicitToolsAllow === "empty") {
     return false;
@@ -338,25 +390,12 @@ function capCronJobToolsAllow(params: {
     }
     return;
   }
-  const pluginGroups = buildPluginToolGroups({
-    tools: creatorToolsAllow,
-    toolMeta: (tool) =>
-      tool.pluginId
-        ? { pluginId: tool.pluginId, ownerUnverified: tool.ownerUnverified }
-        : undefined,
-  });
+  const select = createCronCreatorToolSelector(creatorToolsAllow);
   const selected = new Set(
     requestedToolsAllow.flatMap((entry) => {
-      const matches = createToolPolicyMatcher(
-        expandPolicyWithPluginGroups({ allow: [entry] }, pluginGroups),
-      );
-      const tools = creatorToolsAllow.filter(
-        (tool) => matches(tool.name) || (tool.aliasName !== undefined && matches(tool.aliasName)),
-      );
+      const tools = select(entry);
       if (tools.length === 0) {
-        throw new Error(
-          `Requested automation tool ${JSON.stringify(entry)} cannot be carried from this creator turn. No automation changes were saved. Use a supported tool name and creator runtime, or explicitly remove it from toolsAllow.`,
-        );
+        throw unavailableCronToolError(entry);
       }
       return tools;
     }),
@@ -392,6 +431,7 @@ export function planCronJobUpdatePatch(params: {
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined;
   currentJob?: Record<string, unknown>;
   creatorAuthorityComplete?: boolean;
+  refreshCreatorAuthority?: boolean;
   creatorHoldsRuntimeAuthority?: boolean;
 }): CronJobUpdatePatchPlan {
   const patch = { ...params.patch };
@@ -407,6 +447,7 @@ export function planCronJobUpdatePatch(params: {
     params.currentJob &&
     cronUpdateRequiresStreamExecAuthority(patch, params.currentJob)
   ) {
+    assertNoMissingNativeStreamTool(payload, params.creatorToolAllowlist);
     return { kind: "needs-creator-authority" };
   }
   const explicitPayloadKind = readCronPayloadKind(payload);
@@ -423,11 +464,16 @@ export function planCronJobUpdatePatch(params: {
   ) {
     return { kind: "ready", patch };
   }
-  if (
-    params.creatorAuthorityComplete === false &&
-    explicitFiniteToolsNeedResolution(payload, params.creatorToolAllowlist)
-  ) {
-    return { kind: "needs-creator-authority" };
+  const needsAdditionalTools =
+    explicitToolsAllow === "finite" &&
+    explicitFiniteToolsNeedResolution(payload, params.creatorToolAllowlist);
+  if (params.creatorAuthorityComplete === false && explicitToolsAllow === "finite") {
+    if (needsAdditionalTools) {
+      return { kind: "needs-creator-authority" };
+    }
+    if (params.refreshCreatorAuthority) {
+      return { kind: "needs-creator-authority", toolScope: "visible" };
+    }
   }
   if (
     params.creatorToolAllowlist &&
@@ -471,9 +517,7 @@ export function planCronJobUpdatePatch(params: {
       (existingPayloadRecord.toolsAllow.includes("*") &&
         (payloadKind === "script" || startsToolTrigger)));
   const needsResolvedAuthority =
-    explicitToolsAllow === "resolved" ||
-    reusesDefaultAuthority ||
-    explicitFiniteToolsNeedResolution(payload, params.creatorToolAllowlist);
+    explicitToolsAllow === "resolved" || reusesDefaultAuthority || needsAdditionalTools;
   if (needsResolvedAuthority && params.creatorAuthorityComplete === false) {
     return { kind: "needs-creator-authority" };
   }

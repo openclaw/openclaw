@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createRouter, definePage } from "@openclaw/uirouter";
@@ -21,6 +22,7 @@ import { createActiveSessionPlacement } from "../../test-helpers/session-placeme
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createInitializationContext } from "./chat-application-context.test-support.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
+import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { rewindChatHistory, switchChatHistoryBranch } from "./chat-history-actions.ts";
 import type { ChatHistoryResponse } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
@@ -35,7 +37,12 @@ import {
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
-import { disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
+import {
+  disposeChatView,
+  renderChatInto,
+  renderChatPropsInto,
+  renderChatView,
+} from "./chat-view.test-helpers.ts";
 import { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import {
   installTranscriptDomMocks,
@@ -470,6 +477,50 @@ describe("history descriptor observation order", () => {
   });
 });
 
+it("clears the mounted Retry after a late final and matching history without another event", async () => {
+  installTranscriptDomMocks();
+  onTestFinished(resetTranscriptTestDom);
+  const h = await fixture();
+  const state = h.makeState();
+  state.currentSessionId = initial.sessionId;
+  state.chatRunId = "live-run";
+  state.chatMessages = [{ role: "user", content: "Question" }];
+  const loading = loadChatHistory(state, { deferBranches: true });
+  expectDefined(h.reads[0], "Initial read").pending.reject(
+    new GatewayProtocolRequestTimeoutError({
+      method: "chat.history",
+      timeoutMs: 30_000,
+      requestSent: true,
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(60_000);
+  await loading;
+  const props = { historyState: state, sessionKey: key };
+  const container = renderChatView({ ...props, messages: state.chatMessages });
+  expect(container.querySelector(".chat-history-error button")?.textContent?.trim()).toBe("Retry");
+  const message = { role: "assistant", content: "Finished" };
+  handleChatGatewayEvent(state, {
+    sessionKey: key,
+    runId: "live-run",
+    state: "final",
+    seq: 1,
+    message,
+  });
+  expect(state.chatMessages.at(-1)).toMatchObject(message);
+  renderChatInto(container, { ...props, messages: state.chatMessages });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(container.querySelector(".chat-history-error button")?.textContent?.trim()).toBe("Retry");
+  expect(container.textContent).toContain("Finished");
+  expectDefined(h.reads[1], "Sent retry").pending.resolve({
+    sessionInfo: { ...initial, status: "done", lastRunId: "live-run" },
+    messages: [message],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(container.querySelector(".chat-history-error")).toBeNull();
+  expect(container.textContent).toContain("Finished");
+  expect(h.reads).toHaveLength(2);
+});
+
 it.each([false, true])(
   "publishes Retry history through the page owner (startup: %s)",
   async (startup) => {
@@ -661,6 +712,8 @@ it.each([
         sessionInfo: row,
       };
     });
+    const writerCache: ChatMessageCache = new Map();
+    const { replayInvalidation } = observeSnapshotBroadcasts(writerCache);
     const mounted = createMountedPanes(rows, "main", undefined, {
       "chat.history": readHistory,
       "chat.startup": readHistory,
@@ -677,8 +730,7 @@ it.each([
     await follower.loadOlderMessages();
     expect(follower.state.chatMessages).toHaveLength(6);
     expect(follower.state.chatHistoryPagination.hasMore).toBe(false);
-    writer.state.chatMessagesBySession = new Map();
-    const { replayInvalidation } = observeSnapshotBroadcasts(writer.state.chatMessagesBySession);
+    writer.state.chatMessagesBySession = writerCache;
     const emitChange = async () => {
       await mounted.sessions.refresh({ agentId: "main", force: true });
       mounted.emitGatewayEvent("sessions.changed", {

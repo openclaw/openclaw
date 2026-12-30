@@ -150,14 +150,14 @@ it("overlapping project recalls share one cold parse and stat unchanged files on
       id: item.id,
       expectedRevision: item.revision,
       expectedHash: item.hash,
-      set: { summary: "Use the release procedure.", projects: ["project-a"] },
+      set: { summary: "Use the release procedure.", triggers: ["release"] },
     },
     access,
     "agent",
   );
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.now() + 10_000);
-  const request = { kind: "project" as const, limit: 48 };
+  const request = { limit: 48 };
   const cold = new KnowledgeStorage(
     config,
     new SqliteIdentityStore(config.statePath),

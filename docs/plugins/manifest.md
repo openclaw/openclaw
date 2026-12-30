@@ -222,8 +222,9 @@ Only `id` and `configSchema` are required.
 | `nonSecretAuthMarkers`               | `string[]`                   | Bundled plugins only: placeholder API key values that stand for non-secret local, OAuth, or ambient credentials.                                                                                                    |
 | `commandAliases`                     | `object[]`                   | Command names that should produce plugin-aware config and CLI diagnostics.                                                                                                                                          |
 | `cliCommands`                        | `object[]`                   | Root commands shown in `openclaw --help`. Each needs `name`, `description`, and `hasSubcommands`.                                                                                                                   |
-| `providerUsageAuthEnvVars`           | `Record<string, string[]>`   | Usage or billing credentials. Used for usage discovery and secret scrubbing, never for inference.                                                                                                                   |
-| `providerAuthAliases`                | `Record<string, AuthAlias>`  | Provider ids that reuse another provider for auth lookup. See [Auth aliases](#auth-aliases).                                                                                                                        |
+| `providerUsageAuthEnvVars`           | `Record<string, string[]>`   | Usage and billing credentials for discovery and redaction, never for inference.                                                                                                                                     |
+| `providerUsageProfileTypes`          | `Record<string, string[]>`   | Credentials supporting [account usage](/plugins/manifest/setup-and-auth#setup-reference).                                                                                                                           |
+| `providerAuthAliases`                | `Record<string, AuthAlias>`  | Provider IDs sharing [auth lookup](#auth-aliases).                                                                                                                                                                  |
 | `providerAuthChoices`                | `object[]`                   | Auth choices for onboarding pickers and CLI flags.                                                                                                                                                                  |
 | `setup`                              | `object`                     | Setup and onboarding descriptors.                                                                                                                                                                                   |
 | `activation`                         | `object`                     | Hints for when to load the plugin.                                                                                                                                                                                  |
@@ -408,11 +409,11 @@ Each family you export must be complete, including an empty array. Families you 
 
 ### Cloud worker profile suggestions
 
-`contracts.workerProfileSuggestions` lists worker provider IDs whose plugin ships `worker-profile-api.ts` (or its built JavaScript). It exports `discoverWorkerProfile`, typed as `WorkerProfileSuggestionDiscovery` from `openclaw/plugin-sdk/plugin-entry`, and returns a proposed config entry or `undefined`.
+`contracts.workerProfileSuggestions` lists worker provider IDs whose plugin ships `worker-profile-api.ts` (or built JavaScript). Export `discoverWorkerProfiles`, typed as `WorkerProfileSuggestionsDiscovery` from `openclaw/plugin-sdk/plugin-entry`, and return proposed entries for backends the supplied `profiles` don't cover. Set `unavailableReason` on backends that aren't ready. For selectable `machines` or `operatingSystems`, return `resolveSelection`, which builds the profile to save. The single-entry `discoverWorkerProfile` export still works when no cloud profiles exist.
 
-The Gateway loads it only when no cloud profiles exist, even with `activation.onStartup: false`. Disablement, allowlists, and deny lists still apply. Keep the module lightweight. It may inspect local CLI configuration and machine catalogs, but must not allocate machines or change configuration. When `refresh` is set, an administrator is adopting the suggestion: check again instead of reusing an earlier result.
+The Gateway loads it even with `activation.onStartup: false`. Disablement, allowlists, and deny lists still apply. It may run read-only checks but never allocate machines or change configuration. Cache results, but recheck when `refresh` is set: an administrator is adopting one.
 
-A suggestion becomes usable only after it is saved to config. It does not prove that the provider is healthy or authenticated.
+Suggestions work once saved to config. Allocation can still fail.
 
 ### Configuration validation
 

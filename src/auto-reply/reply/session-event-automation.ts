@@ -8,6 +8,7 @@ import {
   mergeCronRunDiagnostics,
 } from "../../cron/run-diagnostics.js";
 import { projectCronRunUsage } from "../../cron/run-telemetry.js";
+import { cronCreatorChannelRefusal } from "../../cron/scheduled-tool-policy.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
@@ -67,7 +68,6 @@ export function resolveSessionEventReplyOptions(
   | "timeoutOverrideSeconds"
   | "bootstrapContextMode"
 > &
-  Pick<ScheduledSessionAutomation, "operatorAuthority"> &
   Pick<SessionEventOptions, "replyExpectation"> & { modelOverride?: string } {
   const automation = options.scheduledAutomation;
   if (!automation) {
@@ -75,7 +75,6 @@ export function resolveSessionEventReplyOptions(
   }
   const payload = automation.job.payload;
   return {
-    operatorAuthority: automation.operatorAuthority,
     sourceReplyDeliveryMode: "automatic",
     ...(payload.kind === "agentTurn"
       ? {
@@ -187,7 +186,17 @@ export async function settleSessionEventTurn(params: {
           : undefined,
       )
     : undefined;
+  // A scheduled turn can fail tool admission before the model starts. Keep the
+  // typed cause so the scheduler addresses the creator, not the target conversation.
+  const channelRefusal =
+    automation &&
+    params.outcome === "failed" &&
+    turnStartedAtMs === undefined &&
+    !params.signal.aborted
+      ? findErrorProperty(failureCause, (error) => cronCreatorChannelRefusal(error))
+      : undefined;
   const presentedError =
+    channelRefusal?.error ||
     deliveryEvidence?.meta?.error?.message ||
     deliveryEvidence?.payloads?.find((payload) => payload.isError && payload.text?.trim())?.text;
   const ownedCause =
@@ -249,9 +258,14 @@ export async function settleSessionEventTurn(params: {
         : createCronRunDiagnosticsFromAgentResult(deliveryEvidence, {
             finalStatus: failed ? "error" : "ok",
           }),
-      ...(failed && signInReason
-        ? { errorClassification: { kind: "reason" as const, reason: signInReason } }
-        : {}),
+      ...(channelRefusal
+        ? {
+            errorClassification: channelRefusal.errorClassification,
+            failureNotificationDetail: channelRefusal.errorClassification,
+          }
+        : signInReason
+          ? { errorClassification: { kind: "reason" as const, reason: signInReason } }
+          : {}),
       ...(failed ? { rateLimitResetAt: resolveCronRateLimitResetAt(failureCause) } : {}),
     },
   };

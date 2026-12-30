@@ -23,7 +23,7 @@ Each agent has its own:
 - The workspace is the default working directory, not a hard sandbox. Absolute paths can reach other files on the host unless you turn on [sandboxing](/gateway/sandboxing).
 </Warning>
 
-**Accounts.** When an agent's own OAuth credential is missing or fails, it can use the shared one for the same profile. For a fully separate account, sign in from that agent. If you copy credentials by hand, copy only `api_key` or `token` profiles, not OAuth ones.
+**Accounts.** When an agent's own OAuth credential is missing or fails, it can use the shared one for the same profile. For a separate account, sign in from that agent, or [save an API key for it](/cli/models#replace-an-api-key). If saving the key says the agent can still use another account, run the command it prints to put the new key first; the other account stays as a backup and can still be billed when the new key isn't available. If you copy credentials by hand, copy only `api_key` or `token` profiles, not OAuth ones.
 
 **Skills.** Agents load skills from their workspace and from shared folders such as `~/.openclaw/skills`. `agents.defaults.skills` sets the shared list, and `agents.entries.*.skills` replaces it for one agent. See [Skills: per-agent vs shared](/tools/skills#per-agent-vs-shared-skills).
 

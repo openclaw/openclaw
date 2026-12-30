@@ -65,6 +65,9 @@ struct ChatFullMessageReader: View {
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(20)
+                            #if os(iOS)
+                            .modifier(ChatBlockReaderPresenter())
+                            #endif
                     }
                 case let .failed(message):
                     ContentUnavailableView(
@@ -133,15 +136,26 @@ struct ChatFullMessageReader: View {
 struct ChatInlineMessageReader<Content: View>: View {
     let preview: OpenClawChatMessage
     let request: ChatFullMessageReaderRequest
+    var shownReply: OpenClawChatMessage?
     @ViewBuilder let content: (OpenClawChatMessage) -> Content
 
+    @Environment(\.openClawChatGateway) private var gateway
     @State private var expanded: OpenClawChatMessage?
     @State private var failed = false
     @State private var attempt = 0
 
+    private var shownPreview: OpenClawChatMessage? {
+        guard let shownReply, self.preview.inlinePreview().content != self.preview.content,
+              shownReply.inlinePreview().content == shownReply.content else { return nil }
+        var shown = self.preview.expandingPreview(with: shownReply)
+        shown?.isTruncated = true
+        return shown
+    }
+
     var body: some View {
+        let ready = self.gateway?.isResolverReady() == true
         VStack(alignment: .leading, spacing: 4) {
-            self.content(self.expanded ?? self.preview.inlinePreview())
+            self.content(self.expanded ?? self.shownPreview ?? self.preview.inlinePreview())
             if self.failed {
                 Button(String(localized: "Show more")) {
                     self.attempt += 1
@@ -149,13 +163,18 @@ struct ChatInlineMessageReader<Content: View>: View {
                 .font(OpenClawChatTypography.body)
             }
         }
-        .task(id: self.attempt) {
+        .task(id: "\(self.attempt):\(ready)") {
             guard self.expanded == nil else { return }
             self.failed = false
-            let full = try? await self.request.load()
-            guard !Task.isCancelled else { return }
-            self.expanded = full.flatMap { self.preview.expandingPreview(with: $0) }
-            self.failed = self.expanded == nil
+            do {
+                let full = try await self.request.load()
+                guard !Task.isCancelled else { return }
+                self.expanded = full.flatMap { self.preview.expandingPreview(with: $0) }
+                self.failed = self.expanded == nil && !self.preview.isOversizedPlaceholder
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.failed = true
+            }
         }
     }
 }

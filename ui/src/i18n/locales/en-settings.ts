@@ -51,6 +51,11 @@ const enSettings = {
       showSessionSection: "Show",
     },
     modelControls: {
+      decisionLabel: "Decision model",
+      decisionDisabled: "Disabled",
+      decisionInherit: "Use global default · {model}",
+      decisionUnavailable:
+        "This decision model isn’t available. If you can edit this setting, choose another decision model or select Disabled.",
       decisionHelp:
         "Handles structured choices and scores. Select a decision model to enable it; chat models are not used as fallback.",
       decisionAgentHelp:
@@ -202,7 +207,6 @@ const enSettings = {
       empty: "No skills found.",
       missing: "Missing: {items}",
       reason: "Reason: {items}",
-      learnedAlwaysOn: "Learned skill — archive in Workshop to hide",
       updateError: "Couldn’t confirm the reset to default skills.",
     },
     channels: {
@@ -795,6 +799,12 @@ const enSettings = {
   agentTools: {
     sshMachines: "SSH machines",
     sshAccess: "Machine access",
+    sshDefault: "Use default",
+    sshDefaultAll: "The default allows every saved machine, including ones you save later.",
+    sshDefaultSelected:
+      "The default allows the machines turned on below. Changing one gives this agent its own list.",
+    sshDefaultNone:
+      "The default allows no machines. Turn on a machine below to give this agent access.",
     sshAll: "All saved machines",
     sshSelected: "Selected only",
     sshAllHint: "Includes machines you save later. Command rules still apply.",
@@ -1285,6 +1295,21 @@ const enSettings = {
     accessDescription: "Accounts for {agent}. Model defaults apply to all agents.",
     search: "Search providers…",
     searchConnected: "Filter providers…",
+    start: {
+      title: "Do you already pay for an AI subscription?",
+      subscription: "Yes, use my subscription",
+      subscriptionHint: "ChatGPT, Claude, Copilot and others",
+      subscriptionDescription:
+        "Sign in with the account you pay for. For a Claude plan, sign in to Claude Code on the computer running OpenClaw, then reload this page.",
+      free: "No, start free",
+      freeHint:
+        "Sign in to {provider}, no card needed. Free models have a daily limit, and some may use your messages for training, so avoid sending anything private.",
+      apiKey: "I have an API key",
+      apiKeyHint: "Paste a key from any provider",
+      local: "Run a model on this computer",
+      localHint: "Find Ollama, LM Studio and other local models",
+      back: "Back",
+    },
     catalog: {
       firstTitle: "Connect a provider",
       firstDescription:
@@ -2568,11 +2593,10 @@ const enSettings = {
       guide: "How Knowledge works",
       importDetails:
         "Each agent uses its own model to import saved memories. Your original notes stay in place.",
-      privateChats: "Past private chats aren’t searched automatically.",
+      privateChats:
+        "After switching, agents search past chats by words only, skip chats moved to the archive after sitting idle, and don’t recall other private chats automatically.",
       restart:
         "Memory Core is still on. OpenClaw needs a restart to apply changes, so it can’t switch and import in one step.",
-      sessions:
-        "Memory Core is still on. This import doesn’t include conversation history. Keep Memory Core to search past conversations.",
       notes:
         "Memory Core is still on. This import copies text notes, but some memories use other file types. Keep Memory Core to search them.",
       switch: "Switch to Knowledge",
@@ -2626,9 +2650,10 @@ const enSettings = {
 
 export const registerSettingsEnglish = Object.assign(
   () => {
-    const { overview, ...agents } = enSettings.agents;
+    const { overview, skillsPanel, ...agents } = enSettings.agents;
     Object.assign(en.agents, agents);
     Object.assign(en.agents.overview, overview);
+    Object.assign(en.agents.skillsPanel, skillsPanel);
     Object.assign(en.channels, enSettings.channels);
     Object.assign(en.agentTools, enSettings.agentTools);
     Object.assign(en.talkPage, enSettings.talkPage);

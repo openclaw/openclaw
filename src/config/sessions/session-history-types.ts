@@ -35,6 +35,7 @@ import type {
 import type { StoredMessageReactionSummary } from "./session-reaction-store.types.js";
 import type {
   SessionTranscriptAccountingOptions,
+  SessionTranscriptAccountingSeed,
   SessionTranscriptAccountingSnapshot,
 } from "./session-transcript-accounting.types.js";
 import type { SessionTranscriptWorkerReadError } from "./session-transcript-worker-error.types.js";
@@ -320,7 +321,11 @@ export type SessionHistoryWorkerResult =
   | { kind: "recent-usage"; result: SessionTranscriptUsageSnapshot | null }
   | { kind: "history-event-page"; result: SessionTranscriptMessageEventPage }
   | { kind: "recent-text"; result: SessionRecentConversationTurn[] }
-  | { kind: "active-accounting"; result: SessionTranscriptAccountingSnapshot }
+  | {
+      kind: "active-accounting";
+      result: SessionTranscriptAccountingSnapshot;
+      seed?: SessionTranscriptAccountingSeed;
+    }
   | { kind: "bounded-tail"; result: SessionTranscriptBoundedMessageTailPage }
   | { kind: "inline-visibility"; subagentCoordination: SessionHistorySubagentFacts }
   | { kind: "summary"; result: SessionTranscriptSummaryResult }

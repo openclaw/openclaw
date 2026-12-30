@@ -1,14 +1,12 @@
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  readCronOperatorSnapshot,
-  resolveCronCreatorSandbox,
-} from "../../cron/operator-source-snapshot.js";
 import { createCronExecutionId } from "../../cron/run-id.js";
+import { resolveCreatorSandbox } from "../../gateway/operator-role-policy.js";
 import { cronRunAcceptance } from "../../infra/agent-run-registry.automation.js";
 import {
   execRequestAbortSignal,
@@ -33,7 +31,7 @@ import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transc
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
-import { transferRequesterProfile } from "../requester-profile.js";
+import { bindRequesterProfile, transferRequesterProfile } from "../requester-profile.js";
 import type { MsgContext } from "../templating.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { captureSessionEventConfigPolicy } from "./session-event-policy.js";
@@ -49,7 +47,7 @@ import {
 } from "./session-event-target.js";
 import { setChannelSourceTurnId } from "./source-turn-id.js";
 
-export function prepareSessionEventInput(text: string, options: SessionEventOptions) {
+function prepareSessionEventInput(text: string, options: SessionEventOptions) {
   const operatorAuthority = options.expectedTarget
     ? readSessionEventTargetOperatorAuthority(options.expectedTarget)
     : undefined;
@@ -103,7 +101,7 @@ export function prepareSessionEventOccurrence(text: string, options: SessionEven
     agentId: context.agentId,
     route,
     execRequestOwners,
-    cancel: () => controller.abort(),
+    cancel: (abortReason?: Error) => controller.abort(abortReason),
   });
   let releaseOperatorAuthority: (() => void) | undefined;
   try {
@@ -152,7 +150,7 @@ export async function stageSessionEventInput(
   }
 }
 
-export function claimSessionEventOccurrenceInput(params: {
+function claimSessionEventOccurrenceInput(params: {
   text: string;
   options: SessionEventOptions;
   sessionKey: string;
@@ -188,7 +186,7 @@ export function claimSessionEventOccurrenceInput(params: {
         ),
         {
           occurrenceId:
-            options.recoverScriptWake?.row.run_id ??
+            (options.recoverScriptWake?.row ?? options.recoverQueuedInput)?.run_id ??
             (options.source === "plugin" ? options.sourceTurnId : undefined),
           allowDuplicate:
             (options.source === "plugin" && Boolean(options.sourceTurnId)) ||
@@ -248,6 +246,7 @@ export function buildSessionEventContext(params: {
     | "scheduledAutomation"
     | "memoryImport"
     | "recoverScriptWake"
+    | "recoverQueuedInput"
     | "groupSpace"
     | "groupParentId"
     | "groupChannel"
@@ -353,10 +352,8 @@ export function buildSessionEventContext(params: {
   }
   const creatorSandbox =
     automation &&
-    resolveCronCreatorSandbox(params.cfg, {
+    resolveCreatorSandbox(params.cfg, {
       actor: "automationCreator" in params ? params.automationCreator : automation.job.createdActor,
-      snapshot: readCronOperatorSnapshot(automation.job),
-      operatorAuthority: automation.operatorAuthority,
     });
   if (automation && (!target.sessionId || creatorSandbox)) {
     ctx.SessionCreation = {
@@ -368,14 +365,14 @@ export function buildSessionEventContext(params: {
         : {}),
     };
   }
-  const operatorAuthority = automation
-    ? automation.operatorAuthority
-    : options.source === "plugin" ||
-        options.source === "exec" ||
-        options.source === "tool_handoff" ||
-        options.source === "restart" ||
-        options.source === "cron" ||
-        options.source === "cron_failure_repair"
+  const operatorAuthority =
+    !automation &&
+    (options.source === "plugin" ||
+      options.source === "exec" ||
+      options.source === "tool_handoff" ||
+      options.source === "restart" ||
+      options.source === "cron" ||
+      options.source === "cron_failure_repair")
       ? readSessionEventTargetOperatorAuthority(target)
       : undefined;
   const scheduled = readSessionEventTargetScheduledRequester(target);
@@ -400,6 +397,14 @@ export function buildSessionEventContext(params: {
       },
     });
   } else if (scheduled?.grant?.owner) {
+    bindRequesterProfile(ctx, {
+      id:
+        scheduled.principal?.kind === "profile"
+          ? scheduled.principal.profileId
+          : GATEWAY_OWNER_PROFILE_ID,
+      displayName: null,
+      isCurrent: () => true,
+    });
     bindCommandOwnerAuthority(ctx, {
       channelPrincipal: requesterPrincipal,
       isCurrent: () => {
@@ -463,7 +468,8 @@ export function buildSessionEventContext(params: {
   }
   setChannelSourceTurnId(
     ctx,
-    options.recoverScriptWake?.row.idempotency_key ?? options.sourceTurnId,
+    (options.recoverScriptWake?.row ?? options.recoverQueuedInput)?.idempotency_key ??
+      options.sourceTurnId,
   );
   return ctx;
 }

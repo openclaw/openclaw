@@ -38,6 +38,12 @@ The agent reads a steer between steps, not in the middle of one:
 - Tool calls that have not started can be skipped. The first tool call of a response always runs, and a steer never skips tools that were started in parallel before it arrived.
 - The model then sees the tool results and your message together, before it decides what to do next.
 
+A message that another session sends with [`sessions_send`](/concepts/session-tool#sending-cross-session-messages)
+does not cut a step short. All tool calls in the step run, waits run to their end, and the
+agent reads the message afterwards. A person's message that arrives in the meantime still cuts
+the step short, and the agent then reads both in the order they arrived. The exception is a message from the session's own subagent: it
+can still end a wait or skip tool calls, so that the agent can answer.
+
 Skipped tools show as **Skipped** in the Control UI, with the result
 `Skipped to process an incoming message.` That can also happen when an internal
 update arrives, such as a subagent report, so it does not always mean that a
@@ -57,17 +63,20 @@ This happens when:
 - the run is a Codex review or a manual compaction
 - the message has images and the runtime does not accept them, or a `before_agent_run` hook must inspect them
 - the message needs different permissions, a different workspace, or an explicitly selected account
+- in the native apps, an earlier chat message from a person is still waiting for its turn. The Gateway does not count background results or waiting `/followup` messages
 - the turn has finished or handed off
 
 If the model request fails while a steer is waiting, OpenClaw retries the original
 message first. The steer runs afterwards as its own turn.
 
-The fallback is quiet. OpenClaw confirms queueing only when you send `/followup`.
+The fallback is quiet: OpenClaw confirms queueing only when you send `/followup`.
+The exception is Telegram, which shows a
+[temporary notice](/channels/telegram/messaging#ack-reactions) while a message waits.
 
 ### Runtime differences
 
-- **Codex** receives all messages from the debounce window as one `turn/steer` request and applies it at its next model step. See [Codex queue steering](/plugins/codex-harness/queue-and-feedback#queue-steering).
-- **The local Claude CLI backend** accepts text and images. Claude decides whether a steer joins the current answer or starts another answer in the same run. A message from a person ends the wait for an OpenClaw command, background process, or subagent, from every client including the Control UI. The command continues in the background and the agent can collect its output. A command waiting for approval keeps waiting for that decision. Claude's own tools, such as its web search, finish first.
+- **Codex** receives all messages from the debounce window as one `turn/steer` request and applies it at its next model step. Codex decides what that interrupts, also for messages from other sessions. See [Codex queue steering](/plugins/codex-harness/queue-and-feedback#queue-steering).
+- **The local Claude CLI backend** accepts text and images. Claude decides whether a steer joins the current answer or starts another answer in the same run. A message from a person ends the wait for an OpenClaw command, background process, or subagent, from every client including the Control UI. A message from another session does not, unless the session's own subagent sends it with the owner's permissions. When a wait ends, the command continues in the background and the agent can collect its output. A command waiting for approval keeps waiting for that decision. Claude's own tools, such as its web search, finish first.
 - **CLI backends from plugins** accept steering when the plugin supports it. See [CLI backend plugins](/plugins/cli-backend-plugins).
 
 ### In the Control UI
@@ -96,14 +105,14 @@ not. Bob stays the author of his message. Set the option to `false` to keep each
 person's work separate.
 </Warning>
 
-| Situation                                                                    | What happens                                                                           |
-| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Same signed-in person, same conversation                                     | Steers, whatever the option says. Reconnecting does not change this.                   |
-| Another person, option `true`                                                | Steers under the original requester's permissions.                                     |
-| Another person in a Discord server channel or thread                         | Runs as a separate turn, even with the option `true`. `/steer` and `/tell` still work. |
-| Another person, option `false`                                               | Queues quietly as their own turn, with their identity and permissions.                 |
-| Another person, option `false` and `collaborativeSteeringFallback: "reject"` | Refused and not queued. The sender must resend with `/followup`.                       |
-| A message from another bot account                                           | Queues as a separate turn.                                                             |
+| Situation                                                                    | What happens                                                                                 |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Same signed-in person, same conversation                                     | Steers, whatever the option says. Reconnecting does not change this.                         |
+| Another person, option `true`                                                | Steers under the original requester's permissions.                                           |
+| Another person in a Discord server channel or thread                         | Runs as a separate turn, even with the option `true`. `/steer` and `/tell` still work.       |
+| Another person, option `false`                                               | Queues as their own turn, with their identity and permissions. Only Telegram shows a notice. |
+| Another person, option `false` and `collaborativeSteeringFallback: "reject"` | Refused and not queued. The sender must resend with `/followup`.                             |
+| A message from another bot account                                           | Queues as a separate turn.                                                                   |
 
 OpenClaw does not judge whether two messages from the same person are about the
 same topic. Use `/followup <message>` for an unrelated request.

@@ -378,18 +378,44 @@ export async function resolveApprovalAuditTrustPath(
 }
 
 const LEGACY_HASHED_ARG_PATTERN_PREFIX = "sha256:argv:";
-const CWD_BOUND_HASHED_ARG_PATTERN_PREFIX = "sha256:cwd-argv:v1:";
+const CWD_ARG_V1 = "sha256:cwd-argv:v1:";
+export const CWD_ARG_V2 = "sha256:cwd-argv:v2:";
 
 export function isGeneratedHashedArgPattern(value: string | null | undefined): boolean {
   return (
-    typeof value === "string" &&
-    (value.startsWith(CWD_BOUND_HASHED_ARG_PATTERN_PREFIX) ||
-      value.startsWith(LEGACY_HASHED_ARG_PATTERN_PREFIX))
+    isCwdBoundHashedArgPattern(value) ||
+    value?.startsWith(LEGACY_HASHED_ARG_PATTERN_PREFIX) === true
   );
 }
 
 export function isCwdBoundHashedArgPattern(value: string | null | undefined): boolean {
-  return typeof value === "string" && value.startsWith(CWD_BOUND_HASHED_ARG_PATTERN_PREFIX);
+  return (
+    typeof value === "string" && (value.startsWith(CWD_ARG_V1) || value.startsWith(CWD_ARG_V2))
+  );
+}
+
+function usesWindowsGrants(platform?: string | null): boolean {
+  return normalizeLowercaseStringOrEmpty(platform ?? process.platform).startsWith("win");
+}
+
+export function requiresExecApprovalRenewal(
+  entry: ExecAllowlistEntry,
+  platform?: string | null,
+): boolean {
+  return (
+    entry.source === "allow-always" &&
+    entry.argPattern?.startsWith(CWD_ARG_V1) === true &&
+    !usesWindowsGrants(platform)
+  );
+}
+
+export function matchesCwdBoundArgPattern(entry: ExecAllowlistEntry, expected: string): boolean {
+  return (
+    entry.argPattern === expected ||
+    (entry.source !== "allow-always" &&
+      expected.startsWith(CWD_ARG_V2) &&
+      entry.argPattern === CWD_ARG_V1 + expected.slice(CWD_ARG_V2.length))
+  );
 }
 
 export function classifyExecAllowlistScope(
@@ -422,21 +448,18 @@ function renderGeneratedHashedArgPatternSubject(argv: string[]): string {
     .join("")}`;
 }
 
-function normalizeGrantCwd(cwd: string, platform?: string | null): string {
-  const effectivePlatform = normalizeLowercaseStringOrEmpty(platform ?? process.platform);
-  const pathApi = effectivePlatform.startsWith("win") ? path.win32 : path.posix;
-  return pathApi.normalize(cwd).replaceAll("\\", "/");
-}
-
 export function buildCwdBoundHashedArgPattern(
   argv: string[],
   cwd: string,
   platform?: string | null,
 ): string {
-  const normalizedCwd = normalizeGrantCwd(cwd, platform);
+  const windows = usesWindowsGrants(platform);
+  const normalizedCwd = windows
+    ? path.win32.normalize(cwd).replaceAll("\\", "/")
+    : path.posix.normalize(cwd);
   const subject = `${Buffer.byteLength(normalizedCwd, "utf8")}\x00${normalizedCwd}\x00${renderGeneratedHashedArgPatternSubject(argv)}`;
   const digest = crypto.createHash("sha256").update(subject, "utf8").digest("hex");
-  return `${CWD_BOUND_HASHED_ARG_PATTERN_PREFIX}${digest}`;
+  return (windows ? CWD_ARG_V1 : CWD_ARG_V2) + digest;
 }
 
 function matchArgPattern(
@@ -572,7 +595,7 @@ export function matchAllowlist(
         continue;
       }
       cwdBoundHash ??= buildCwdBoundHashedArgPattern(argv, cwd, platform);
-      if (entry.argPattern === cwdBoundHash) {
+      if (matchesCwdBoundArgPattern(entry, cwdBoundHash)) {
         return entry;
       }
     } else if (

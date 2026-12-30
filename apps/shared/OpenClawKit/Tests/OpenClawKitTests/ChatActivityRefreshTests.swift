@@ -1,5 +1,8 @@
 import Foundation
+import Observation
 import OpenClawKit
+import OpenClawProtocol
+import Synchronization
 import Testing
 @testable import OpenClawChatUI
 
@@ -94,6 +97,152 @@ struct ChatActivityRefreshTests {
             hasActiveRun: true,
             startedAt: 260)))
         checkRoster()
+    }
+
+    enum OtherChatWork: CaseIterable { case starts, openedMidRun, openedOutsideList, startsWhileReconnecting }
+
+    @MainActor @Test(arguments: OtherChatWork.allCases)
+    func `work started by another chat shows while it runs`(_ work: OtherChatWork) async throws {
+        let openedMidRun = work == .openedMidRun || work == .openedOutsideList
+        let listed = work != .openedOutsideList
+        let session = "agent:main:main"
+        let row = OpenClawChatSessionEntry(
+            key: session, updatedAt: 100, sessionId: "one", hasActiveRun: openedMidRun)
+        let model = OpenClawChatViewModel(sessionKey: session, transport: TestChatTransport(
+            historyResponses: [],
+            listSessionsHook: { _ in
+                .init(ts: 1, path: nil, count: listed ? 1 : 0, defaults: nil, sessions: listed ? [row] : [])
+            }))
+        defer { model.detachTransport() }
+        await model.fetchSessions(limit: 50)
+        if !listed { model.retainedActiveSession = row }
+        let held: Set<String> = work == .startsWhileReconnecting ? ["run-held"] : []
+        model.pendingRuns = held
+        model.holdRunsAcrossGap()
+
+        func receive(_ seq: Int, _ stream: String, in key: String, _ data: [String: String]) throws {
+            let name = stream == "tool" ? "session.tool" : "agent"
+            let frame = EventFrame(type: "event", event: name, payload: AnyCodable([
+                "runId": AnyCodable("run-\(key)"), "seq": AnyCodable(seq), "stream": AnyCodable(stream),
+                "ts": AnyCodable(1000 + seq), "sessionKey": AnyCodable(key), "agentId": AnyCodable("main"),
+                "data": AnyCodable(data.mapValues { AnyCodable($0) }),
+            ]))
+            try model.handleTransportEvent(#require(OpenClawChatGatewayPayloadCodec.event(from: frame)))
+        }
+        for (offset, key) in ["agent:main:other", session].enumerated() {
+            if !openedMidRun { try receive(1 + offset, "lifecycle", in: key, ["phase": "start"]) }
+            try receive(3 + offset, "item", in: key, [
+                "kind": "preamble", "itemId": "note-\(offset)", "phase": "end", "progressText": "Reading the report",
+            ])
+            try receive(5 + offset, "tool", in: key, ["phase": "start", "name": "exec", "toolCallId": "call-\(offset)"])
+            #expect(model.pendingRuns == (offset == 0 ? held : ["run-\(session)"]))
+        }
+        #expect(model.narration.projecting([]).map(\.rawText) == ["Reading the report"])
+        #expect(Array(model.turnToolCallsById.keys) == ["call-1"])
+    }
+
+    @MainActor @Test(arguments: [nil, "exec"])
+    func `a run's start event says what woke it`(source: String?) throws {
+        let session = "agent:main:main"
+        let model = OpenClawChatViewModel(sessionKey: session, transport: TestChatTransport(historyResponses: []))
+        defer { model.detachTransport() }
+        for key in ["agent:main:other", session] {
+            var data = ["phase": AnyCodable("start")]
+            if let source { data["continuation"] = AnyCodable(["source": AnyCodable(source)]) }
+            let frame = EventFrame(type: "event", event: "agent", payload: AnyCodable([
+                "runId": AnyCodable("run-\(key)"), "seq": AnyCodable(1), "stream": AnyCodable("lifecycle"),
+                "ts": AnyCodable(1000), "sessionKey": AnyCodable(key), "agentId": AnyCodable("main"),
+                "data": AnyCodable(data),
+            ]))
+            try model.handleTransportEvent(#require(OpenClawChatGatewayPayloadCodec.event(from: frame)))
+            #expect(model.liveWake?.runID == (key == session && source != nil ? "run-\(session)" : nil))
+        }
+        #expect(model.liveWake?.source == source)
+        #expect(model.liveWake?.at == source.map { _ in 1000 })
+    }
+
+    @MainActor @Test(arguments: [false, true])
+    func `work that carries the chat's own ID is not followed as a separate run`(openedMidRun: Bool) async {
+        let session = "agent:main:main"
+        let row = OpenClawChatSessionEntry(
+            key: session, updatedAt: 100, sessionId: "one", hasActiveRun: openedMidRun)
+        let model = OpenClawChatViewModel(sessionKey: session, transport: TestChatTransport(
+            historyResponses: [],
+            listSessionsHook: { _ in
+                .init(ts: 1, path: nil, count: 1, defaults: nil, sessions: [row])
+            }))
+        defer { model.detachTransport() }
+        model.sessionId = "one"
+        await model.fetchSessions(limit: 50)
+
+        model.handleTransportEvent(.agent(OpenClawAgentEventPayload(
+            runId: "one",
+            seq: 1,
+            stream: openedMidRun ? "tool" : "lifecycle",
+            ts: 1001,
+            data: ["phase": AnyCodable("start"), "name": AnyCodable("exec"), "toolCallId": AnyCodable("call-1")],
+            sessionKey: session,
+            agentId: "main")))
+        #expect(model.pendingRuns.isEmpty)
+    }
+
+    @MainActor @Test func `events that change nothing do not notify activity readers`() async {
+        let parent = "agent:main:main"
+        let child = OpenClawChatSessionEntry(
+            key: "agent:main:subagent:one",
+            updatedAt: 100,
+            sessionId: "one",
+            parentSessionKey: parent,
+            status: "running",
+            subagentRunState: "active",
+            startedAt: 50)
+        let model = OpenClawChatViewModel(sessionKey: parent, transport: TestChatTransport(
+            historyResponses: [],
+            listSessionsHook: { _ in
+                .init(ts: 1, path: nil, count: 1, defaults: nil, sessions: [child])
+            }))
+        defer { model.detachTransport() }
+        model.sessionId = "run-1"
+        await model.fetchSessions(limit: 50)
+        #expect(model.activityChildren.rows.keys.contains(child.key))
+
+        func send(_ seq: Int, _ stream: String, _ data: [String: AnyCodable]) {
+            model.handleTransportEvent(.agent(OpenClawAgentEventPayload(
+                runId: "run-1", seq: seq, stream: stream, ts: 1000 + seq, data: data)))
+        }
+        func edit(_ phase: String, _ extra: [String: AnyCodable]) -> [String: AnyCodable] {
+            extra.merging([
+                "phase": AnyCodable(phase),
+                "name": AnyCodable("apply_patch"),
+                "toolCallId": AnyCodable("tool-1"),
+            ]) { _, new in new }
+        }
+        func diff(added: Int) -> [String: AnyCodable] {
+            ["diff": AnyCodable(["added": AnyCodable(added), "removed": AnyCodable(4)])]
+        }
+        send(1, "tool", edit("start", ["args": AnyCodable(["patch": "*** Begin Patch"])]))
+        send(2, "tool", edit("input_delta", diff(added: 12)))
+        #expect(model.turnToolCallsById["tool-1"]?.diffStat == ChatToolDiffStat(added: 12, removed: 4))
+
+        let children = Mutex(0)
+        let calls = Mutex(0)
+        withObservationTracking {
+            _ = model.activityChildren
+        } onChange: { children.withLock { $0 += 1 } }
+        withObservationTracking {
+            _ = model.turnToolCallsById
+        } onChange: { calls.withLock { $0 += 1 } }
+        await model.fetchSessions(limit: 50)
+        #expect(children.withLock { $0 } == 0)
+        send(3, "tool", edit("input_delta", diff(added: 12)))
+        #expect(calls.withLock { $0 } == 0)
+        send(4, "item", [
+            "kind": AnyCodable("answer_candidate"), "phase": AnyCodable("update"),
+            "itemId": AnyCodable("answer"), "title": AnyCodable("Answer"),
+        ])
+        #expect(calls.withLock { $0 } == 0)
+        send(5, "tool", edit("input_delta", diff(added: 13)))
+        #expect(calls.withLock { $0 } == 1)
     }
 
     @Test func `a separate turn does not settle a paused delegation`() {

@@ -22,6 +22,20 @@ import {
 import { buildCwdBoundHashedArgPattern, matchAllowlist } from "./exec-command-resolution.js";
 import * as windowsInstallRoots from "./windows-install-roots.js";
 
+it.each(["win32", "linux"])(
+  "uses the node platform for older prepared approval rules on %s",
+  async (platform) => {
+    const pattern = "C:\\Tools\\report.exe";
+    const argPattern = buildCwdBoundHashedArgPattern([pattern], "C:\\Tools", "win32");
+    const decision = await resolveAllowAlwaysPersistenceDecision({
+      segments: [],
+      platform,
+      preparedCoverage: { complete: true, patterns: [{ pattern, argPattern }] },
+    });
+    expect(decision.kind).toBe(platform === "win32" ? "patterns" : "one-shot");
+  },
+);
+
 it("preserves script grants for physical installed Git for Windows shells", async () => {
   const root = makeExecApprovalsTempDir();
   const git = path.join(root, "Git");
@@ -330,6 +344,40 @@ it("keeps Windows strict inline-eval interpreter approvals argv-bound", async ()
   const match = (args: string[]) => matchAllowlist(entries, execution, args, "win32", cwd);
   expect(match(argv)).toEqual(entries[0]);
   expect(match([awk, "-f", "other.awk", "secrets.csv"])).toBeNull();
+});
+
+it.each(["linux", "darwin"])("preserves literal backslashes in %s grant paths", (platform) => {
+  const tool = "/usr/bin/tool";
+  const argv = [tool];
+  const cwd = "/workspace/project\\build";
+  const entry = { pattern: tool, argPattern: buildCwdBoundHashedArgPattern(argv, cwd, platform) };
+  const match = (dir: string) =>
+    matchAllowlist([entry], resolvedExecutable(tool), argv, platform, dir);
+  expect(match(cwd)).toEqual(entry);
+  expect(match("/workspace/project/build")).toBeNull();
+});
+
+it("requires renewal only for generated POSIX v1 rules", () => {
+  const pattern = "/usr/bin/printf";
+  const argv = [pattern, "hello world", ""];
+  const cwd = "/workspace";
+  const digest = "2b4f4aed226aa1fd771c852b8f74e4c162d440aafaf60bfef19746f3b2ee5890";
+  const manual = { pattern, argPattern: `sha256:cwd-argv:v1:${digest}` };
+  const saved = { ...manual, source: "allow-always" as const };
+  const renewed = { ...saved, argPattern: buildCwdBoundHashedArgPattern(argv, cwd, "darwin") };
+  const resolution = resolvedExecutable(pattern);
+  expect(renewed.argPattern).toBe(`sha256:cwd-argv:v2:${digest}`);
+  expect(matchAllowlist([saved], resolution, argv, "linux", cwd)).toBeNull();
+  expect(matchAllowlist([saved, manual], resolution, argv, "linux", cwd)).toBe(manual);
+  expect(matchAllowlist([saved, renewed], resolution, argv, "linux", cwd)).toBe(renewed);
+  expect(matchAllowlist([saved], resolution, argv, "win32", cwd)).toBe(saved);
+});
+
+it("keeps Windows grant paths equivalent across separator styles", () => {
+  const argv = ["C:\\tools\\tool.exe"];
+  expect(buildCwdBoundHashedArgPattern(argv, "C:\\project\\build", "win32")).toBe(
+    buildCwdBoundHashedArgPattern(argv, "C:/project/build", "win32"),
+  );
 });
 
 it("keeps hashed arg patterns injective for empty argv tails", () => {

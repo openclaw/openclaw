@@ -485,7 +485,7 @@ it("session Stop finds routed commands without scanning all queues for each fini
   }
 });
 
-it("session Stop still stops work spawned beneath finished history during a sibling drain", async () => {
+it("session Stop refuses work spawned beneath finished history during a sibling drain", async () => {
   const finishedKey = "agent:main:subagent:finished";
   const drainingKey = "agent:main:subagent:draining";
   await fixture.writeSession(parentKey, parentId);
@@ -508,17 +508,21 @@ it("session Stop still stops work spawned beneath finished history during a sibl
   try {
     const stopping = Promise.resolve(stopSession(parentKey, respond));
     await awaitGateBeforeSettlement(entered.promise, stopping, "Stop skipped the sibling drain");
-    await fixture.seedRun({
-      runId: "late",
-      childSessionKey: "agent:main:subagent:late",
-      requesterSessionKey: finishedKey,
-      requesterTurnRunId: "fresh-turn",
-      queued: true,
-    });
+    await expect(
+      fixture.seedRun({
+        runId: "late",
+        childSessionKey: "agent:main:subagent:late",
+        requesterSessionKey: finishedKey,
+        requesterTurnRunId: "fresh-turn",
+        completionRequesterSessionId: "finished-session",
+        completionRequesterLifecycleRevision: "original",
+        queued: true,
+      }),
+    ).rejects.toThrow("its chat is being stopped");
     draining.release();
     await stopping;
     expectStopResult(respond);
-    expect(subagentRuns.get("late")?.endedReason).toBe("subagent-killed");
+    expect(subagentRuns.has("late")).toBe(false);
     expect(subagentRuns.get("finished")?.endedReason).toBe("subagent-complete");
   } finally {
     draining.release();

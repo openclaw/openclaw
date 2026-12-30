@@ -159,17 +159,23 @@ describe("pw-session refLocator", () => {
   });
 
   it.each([
-    ["aria", { roleRefsMode: "aria" }, "aria-ref=e1"],
-    [
-      "backend-marked DOM",
-      { roleRefs: { e1: { role: "button", name: "OK", domMarker: true } } },
-      `[${BROWSER_REF_MARKER_ATTRIBUTE}="e1"]`,
-    ],
-  ] as const)("uses %s locators for role refs", (_mode, refs, selector) => {
+    ["e1", `[${BROWSER_REF_MARKER_ATTRIBUTE}="e1"]`],
+    ["f0e1", "aria-ref=e1"],
+    ["f3e1", "aria-ref=f3e1"],
+  ])("resolves %s to its own snapshot style", (ref, selector) => {
     const { page, mocks, state } = observedPage();
-    Object.assign(state, refs);
-    refLocator(page, "e1");
+    state.roleRefs = { e1: { role: "button", name: "OK", domMarker: true } };
+    state.roleRefsMode = "aria";
+    refLocator(page, ref);
     expect(mocks.locator).toHaveBeenCalledWith(selector);
+  });
+
+  it.each(["f0e1", "f3e1"])("rejects AI ref %s once a role snapshot replaces it", (ref) => {
+    const { page, mocks, state } = observedPage();
+    state.roleRefs = { e1: { role: "button", name: "OK", domMarker: true } };
+    state.roleRefsMode = "role";
+    expect(() => refLocator(page, ref)).toThrow(`Unknown ref "${ref}"`);
+    expect(mocks.locator).not.toHaveBeenCalled();
   });
 
   it("rejects unknown ax refs instead of timing out on aria-ref locators", () => {

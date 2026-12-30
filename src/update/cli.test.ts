@@ -149,7 +149,9 @@ vi.mock("../daemon/service.js", async (importOriginal) => ({
   }),
 }));
 const runsGet = vi.hoisted(() => [] as Array<() => { run: Partial<UpdateRunRecord> | null }>);
-const restartReply = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
+const restartReply = vi.hoisted(() =>
+  vi.fn(async (): Promise<{ ok: boolean; message?: string }> => ({ ok: true })),
+);
 const useWireGateway = vi.hoisted(() => ({ enabled: false }));
 vi.mock("../gateway/call.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../gateway/call.js")>()),
@@ -560,6 +562,15 @@ it.each(["status", "restart"] as const)(
     expect(process.exitCode).toBe(0);
   },
 );
+
+it("shows the Gateway's refusal when only plugins changed", async () => {
+  prepareReply.mockResolvedValueOnce({ status: "current", version: VERSION, pluginsChanged: true });
+  const message = "Restart the Gateway to finish the update.";
+  restartReply.mockResolvedValueOnce({ ok: false, message });
+  await expect(
+    runReleaseUpdateCli({ json: true, restart: true, runningRoot: root, yes: true, tag: VERSION }),
+  ).rejects.toThrow(message);
+});
 
 it("distinguishes completed plugin maintenance from an unconfirmed restart at expiry", async () => {
   const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
@@ -1324,6 +1335,29 @@ it.each([
   expect(sent).toEqual([]);
   expect(prepared).toEqual([]);
   expect(createRun).not.toHaveBeenCalled();
+});
+
+it("shows why the Gateway refused the restart and keeps the prepared update", async () => {
+  install.kind = "package";
+  localRun.status = "running";
+  localRun.phase = "activating";
+  const trial = await createTrialPending({
+    runId: "run-cli",
+    target: "releases/new/openclaw",
+    previous: "releases/old/openclaw",
+    version: "2026.11.6",
+  });
+  const message = "Restart the Gateway to finish the update.";
+  restartReply.mockResolvedValueOnce({ ok: false, message });
+  await expect(
+    runReleaseUpdateCli({
+      json: false,
+      restart: true,
+      runningRoot: "/tmp/openclaw-package",
+      tag: "2026.11.6",
+    }),
+  ).rejects.toThrow(message);
+  expect(await releaseStore.readTrial()).toEqual(trial);
 });
 
 it("restarts the local Gateway after preparing an explicit package tag and follows its outcome", async () => {

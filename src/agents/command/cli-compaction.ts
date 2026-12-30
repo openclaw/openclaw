@@ -546,7 +546,6 @@ export async function runCliTurnCompactionLifecycle(
                 sessionFile: successor.sessionFile,
                 sessionTarget: successor.sessionTarget,
                 reason: "compaction",
-                ...(successor.previousSessionId ? {} : { sessionManager }),
                 runtimeContext,
                 runtimeSettings,
                 config: params.cfg,

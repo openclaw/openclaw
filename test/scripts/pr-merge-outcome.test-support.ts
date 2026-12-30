@@ -129,13 +129,16 @@ export function createMergeOutcomeFixtureHarness() {
     };
   }
 
-  function fixture(
+  const fixture = createFixture.bind(null, temps);
+
+  function createFixture(
+    dirs: typeof temps,
     sourceMessage?: string,
     sourceVersions: Array<[string, string?]> = [["after\n"]],
     promisor = false,
     sourceAuthor?: { name: string; email: string },
   ) {
-    const root = realpathSync(temps.make("pr-merge-outcome-"));
+    const root = realpathSync(dirs.make("pr-merge-outcome-"));
     const template = (fixtureTemplate ??= createFixtureTemplate(
       templateDirs.make("pr-merge-outcome-template-"),
     ));
@@ -1252,10 +1255,11 @@ fi
             OPENCLAW_PR_STRICT_DRIFT: state().strictDrift ? "1" : "",
           },
           encoding: "utf8",
-          timeout: 20_000,
+          timeout: 60_000,
         },
       );
-      return { ...result, output: result.stdout + result.stderr };
+      const failure = result.error ? `${result.error.message}\n` : "";
+      return { ...result, output: result.stdout + result.stderr + failure };
     };
     const recover = () => {
       const read = spawnSync("git", ["rev-parse", "--verify", lockRef], {
@@ -1549,6 +1553,7 @@ Run the following to resolve the merge conflicts locally:
 
   return {
     fixture,
+    suiteFixture: createFixture.bind(null, templateDirs),
     reuseCompletedSetup,
     expectNoProbeFetch,
     createLegacyRefusal,

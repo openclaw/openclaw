@@ -4,6 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
+import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
   clearRuntimeConfigSnapshot,
@@ -938,9 +939,15 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
         `--remote-debugging-port=${cdpPort}`,
         `--user-data-dir=${path.join(root, "chromium")}`,
       ],
-      { stdio: "ignore" },
+      { stdio: ["ignore", "pipe", "ignore"] },
     );
-    chromiumResources.defer(() => stopChildProcess(child, 5_000, { force: true }));
+    child.stdout.resume();
+    chromiumResources.defer(async () => {
+      await stopChildProcess(child, 5_000, { force: true });
+      // Chromium's network service can write to the profile after the browser
+      // exits. All Chromium processes hold this pipe, so it ends with the last.
+      await finished(child.stdout, { signal: AbortSignal.timeout(5_000) });
+    });
     let browser: Browser | undefined;
     await vi.waitFor(
       async () => {

@@ -253,6 +253,12 @@ describe("setup routing", () => {
     ).toBe(true);
   });
 
+  it("reports offline explanation conflicts as JSON option failures before reading config", async () => {
+    await runSetup("--explain-error example --wizard --json");
+    expectOptionFailure("--explain-error cannot be combined with: --wizard.", true);
+    expect(config).not.toHaveBeenCalled();
+  });
+
   it.skipIf(process.platform === "win32").each(["default", "configured", "missing"])(
     "exposes the verified desktop CLI without reading config or running setup (home=%s)",
     async (homeKind) => {
