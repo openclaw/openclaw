@@ -38,7 +38,6 @@ import { cleanSavedOutput } from "../infra/saved-output-cleanup.js";
 import {
   cleanScratch,
   closeScratchCleanupCursor,
-  recordScratchError,
   type ScratchCleanupCursor,
   ScratchCleanupPressureError,
 } from "../infra/scratch-cleanup.js";
@@ -437,10 +436,11 @@ export function startWorktreeMaintenance(params: {
                 } catch (error) {
                   assertCurrent();
                   if (error === savedOutputDeferred && current.scratch) {
-                    recordScratchError(
-                      current.scratch,
+                    current.scratch.deferred++;
+                    current.scratch.errors = [
                       `saved output: ${savedOutputDeferred.message}`,
-                    );
+                      ...current.scratch.errors.slice(0, 15),
+                    ];
                   } else {
                     params.onError(`Scratch cleanup failed: ${String(error)}`);
                   }

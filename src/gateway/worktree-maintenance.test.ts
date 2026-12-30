@@ -622,6 +622,28 @@ it("keeps later cleanup waiting for pressure that peaked during scratch cleanup"
   );
 });
 
+it("reports deferred saved output when the scratch error sample is full", async () => {
+  vi.mocked(hostIoPressure.createHostIoPressureProbe).mockReturnValue(async () => true);
+  vi.mocked(prepareScratchMaintenanceTargets).mockResolvedValueOnce({
+    targets: Array.from({ length: 17 }, (_, index) => ({
+      root: `/retained-${index}`,
+      kind: "checkout" as const,
+      isLive: () => false,
+      prepare: async () => {
+        throw new Error("retained");
+      },
+    })),
+    release: () => {},
+  });
+  await using fixture = maintenanceFixture();
+  fixture.start().request();
+  await fixture.run();
+  const result = fixture.onComplete.mock.calls[0]![0];
+  expect(result.scratch?.deferred).toBe(18);
+  expect(result.scratch?.errors).toHaveLength(16);
+  expect(formatWorktreeGcResult(result)).toContain("saved output: host IO pressure");
+});
+
 it("remembers a reservation peak that falls during scratch cleanup", async () => {
   let peaked = false;
   const reservations = vi.fn(async () => {
