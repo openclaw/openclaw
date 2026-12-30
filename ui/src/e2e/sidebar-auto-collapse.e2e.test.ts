@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { HOME_PANEL_TOGGLE_EVENT } from "../components/panel-toggle-contract.ts";
 import type { SidebarLayout } from "../pages/chat/sidebar-layout-types.ts";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
+import { controlUiBundledGatewayUrl } from "../test-helpers/control-ui-e2e-session-urls.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
 import { twoFrames } from "./chat-presentation.test-support.ts";
@@ -81,6 +82,19 @@ async function openChat(page: Page, sessionKey = SESSION_KEY) {
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
   await page.locator(".agent-chat__composer-shell").first().waitFor();
 }
+
+async function recordSidebarCollapse(page: Page) {
+  await page.addInitScript(() => {
+    const store = window as unknown as { sidebarCollapsed: boolean };
+    store.sidebarCollapsed = false;
+    new MutationObserver(() => {
+      store.sidebarCollapsed ||= document.querySelector(".shell--nav-collapsed") !== null;
+    }).observe(document, { subtree: true, childList: true, attributeFilter: ["class"] });
+  });
+}
+
+const sidebarEverCollapsed = (page: Page) =>
+  page.evaluate(() => (window as unknown as { sidebarCollapsed: boolean }).sidebarCollapsed);
 
 function sideLayout(
   main: "conversation" | "workspace",
@@ -805,7 +819,7 @@ suite.define(() => {
     );
   });
 
-  it("releases the restored reservation when Panels closes during loading", async () => {
+  it("reserves the panel again when Panels reopens during loading", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 991, height: HEIGHT } },
       async ({ page }) => {
@@ -815,24 +829,89 @@ suite.define(() => {
         });
         await openChat(page);
         await expectSidebar(page, "collapsed");
-        await page.locator(".chat-pane__panels-toggle").first().click();
+        const toggle = page.locator(".chat-pane__panels-toggle").first();
+        await toggle.click();
         await expectSidebar(page, "open");
+        await toggle.click();
+        await expectSidebar(page, "collapsed");
+        expect(await page.locator("openclaw-chat-sidebar-region .side-panel__panel").count()).toBe(
+          0,
+        );
       },
     );
   });
 
-  it("releases the restored reservation when the pane has no side panel", async () => {
+  it.each([960, 991])(
+    "keeps Sessions open at %i px while a saved Dashboard is unavailable",
+    async (width) => {
+      await suite.withPage(
+        { ...createControlUiE2eContextOptions(), viewport: { width, height: HEIGHT } },
+        async ({ page }) => {
+          await recordSidebarCollapse(page);
+          await seedChatSettings(page, suite.server.baseUrl, {
+            sidebarSessionLayouts: { [SESSION_KEY]: sideLayout("conversation", "dashboard", 430) },
+          });
+          await openChat(page);
+          await expectSidebar(page, "open");
+          expect(await sidebarEverCollapsed(page)).toBe(false);
+        },
+      );
+    },
+  );
+
+  it.each([
+    ["the last selected chat", SESSION_KEY, false],
+    ["the linked chat", "agent:main:thread:12345678-aaaa-4000-8000-000000000001", true],
+  ])("fits a short link using the panel saved by %s", async (_name, savedKey, collapses) => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 991, height: HEIGHT } },
       async ({ page }) => {
+        await recordSidebarCollapse(page);
         await seedChatSettings(page, suite.server.baseUrl, {
-          sidebarSessionLayouts: { [SESSION_KEY]: sideLayout("conversation", "dashboard", 430) },
+          sessionsByGateway: {
+            [controlUiBundledGatewayUrl(suite.server.baseUrl)]: {
+              sessionKey: SESSION_KEY,
+              lastActiveSessionKey: SESSION_KEY,
+            },
+          },
+          sidebarSessionLayouts: { [savedKey]: conversationMain(430) },
+        });
+        await installMockGateway(page, {
+          sessionKey: SESSION_KEY,
+          awaitInitialRoster: false,
+          sessions: [
+            { key: SESSION_KEY, label: "Release notes", kind: "direct", updatedAt: Date.now() },
+            {
+              key: "agent:main:thread:12345678-aaaa-4000-8000-000000000001",
+              sessionId: "12345678-aaaa-4000-8000-000000000001",
+              label: "Linked draft",
+              kind: "direct",
+              updatedAt: Date.now(),
+            },
+          ],
+          featureMethods: ["chat.metadata", "chat.startup", "chat.history", "chat.send"],
+        });
+        await page.goto(`${suite.server.baseUrl}chat/main/12345678`);
+        await page.locator(".agent-chat__composer-shell").first().waitFor();
+        await expectSidebar(page, collapses ? "collapsed" : "open");
+        expect(await sidebarEverCollapsed(page)).toBe(collapses);
+      },
+    );
+  });
+
+  it("refits when the Sessions divider commits beside a fixed-width panel", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1100, height: HEIGHT } },
+      async ({ page }) => {
+        await seedChatSettings(page, suite.server.baseUrl, {
+          sidebarSessionLayouts: { [SESSION_KEY]: conversationMain(280) },
         });
         await openChat(page);
+        await page.locator('[data-panel-slot="workspace"]').first().waitFor();
         await expectSidebar(page, "open");
-        expect(await page.locator("openclaw-chat-sidebar-region .side-panel__panel").count()).toBe(
-          0,
-        );
+        await page.locator(".sidebar-resizer").focus();
+        await page.keyboard.press("End");
+        await expectSidebar(page, "collapsed");
       },
     );
   });

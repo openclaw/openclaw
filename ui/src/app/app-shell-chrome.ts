@@ -136,6 +136,7 @@ export class ShellChromeOwner {
   private listeners: (() => void)[] | undefined;
   private readonly navDrawerSwipe: NavDrawerSwipeLoader;
   private contentWidth: number | undefined;
+  private restoredLayoutPending = true;
   private navDrawerFocusFrame: number | undefined;
   constructor(private readonly host: ShellChromeHost) {
     this.palette = new ShellCommandPaletteOwner(host, {
@@ -393,20 +394,41 @@ export class ShellChromeOwner {
     const host = this.host;
     const firstFit = this.contentWidth === undefined;
     this.contentWidth = contentWidth;
-    if (firstFit && isSessionRouteId(host.routeState.routeId) && !hasChatPanel()) {
-      reserveRestoredPanel(restoredPanelReservation(host.context?.basePath ?? ""));
-    } else if (!isSessionRouteId(host.routeState.routeId)) {
-      reserveRestoredPanel(null);
-    }
+    const restored = this.reserveRestoredLayout();
     const previous = host.navigationAutoCollapse;
     host.navigationAutoCollapse = this.nextAutoCollapse(
       previous,
       host.context?.navigation.snapshot.navCollapsed ?? false,
     );
-    if (firstFit && host.navigationAutoCollapse.collapsed !== previous.collapsed) {
+    if ((firstFit || restored) && host.navigationAutoCollapse.collapsed !== previous.collapsed) {
       this.finishNavigationMotion();
     }
   };
+
+  private reserveRestoredLayout(): boolean {
+    const host = this.host;
+    const { routeId, renderedSessionKey } = host.routeState;
+    if (routeId === undefined) {
+      return false;
+    }
+    if (!isSessionRouteId(routeId)) {
+      this.restoredLayoutPending = false;
+      reserveRestoredPanel(null);
+      return false;
+    }
+    if (!this.restoredLayoutPending) {
+      return false;
+    }
+    const reservation = hasChatPanel()
+      ? null
+      : restoredPanelReservation(host.context?.basePath ?? "", renderedSessionKey);
+    if (reservation === undefined) {
+      return false;
+    }
+    this.restoredLayoutPending = false;
+    reserveRestoredPanel(reservation);
+    return reservation !== null;
+  }
 
   private nextAutoCollapse(state: NavigationAutoCollapse, preferenceCollapsed: boolean) {
     const centerWidth = this.centerColumnWidth();

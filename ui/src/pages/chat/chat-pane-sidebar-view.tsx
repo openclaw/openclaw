@@ -178,29 +178,31 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
     );
   }
   let releaseReservation: (() => void) | undefined;
-  const panelShown = createMemo(
-    () => props.layout.open === true && props.visualPresentation?.isPresented() !== false,
-  );
-  createEffect(
-    () => panelShown(),
-    (shown) => {
-      if (!shown) {
-        releaseReservation?.();
-        releaseReservation = undefined;
-      }
-    },
-  );
   const restoredLayout = createMemo(() => {
     const width = props.preferredWidth;
     const [first] = props.layout.columns;
     return width && first ? { ...props.layout, columns: [{ ...first, width }] } : props.layout;
   });
-  onSettled(() => {
-    if (props.visualPresentation?.isPresented() === false) {
-      return undefined;
+  const restoredPanel = createMemo(() =>
+    props.layout.open === true && props.visualPresentation?.isPresented() !== false
+      ? { layout: restoredLayout(), presentation: props.presentation }
+      : null,
+  );
+  const releaseRestoredPanel = () => {
+    releaseReservation?.();
+    releaseReservation = undefined;
+  };
+  const syncRestoredPanel = (panel: ReturnType<typeof restoredPanel>) => {
+    if (!panel) {
+      releaseRestoredPanel();
+    } else if (!regionView) {
+      releaseReservation = reserveRestoredChatPanel(elements, panel.layout, panel.presentation);
     }
-    releaseReservation = reserveRestoredChatPanel(elements, restoredLayout(), props.presentation);
-    return () => releaseReservation?.();
+  };
+  createEffect(restoredPanel, syncRestoredPanel);
+  onSettled(() => {
+    syncRestoredPanel(restoredPanel());
+    return releaseRestoredPanel;
   });
   function RegionRuntime() {
     const regionRefs = [

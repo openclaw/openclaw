@@ -2,9 +2,7 @@ import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import { PRESENTATION_CHANGED_EVENT } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { reserveChatPanel } from "../../../lib/right-dock-width.ts";
-import {
-  sidebarConversationProjection,
-} from "../sidebar-layout-geometry.ts";
+import { sidebarConversationProjection } from "../sidebar-layout-geometry.ts";
 import { SIDEBAR_GEOMETRY_COMMIT_EVENT } from "../sidebar-layout.ts";
 import {
   splitColumnWidths,
@@ -94,7 +92,7 @@ export function reserveRestoredChatPanel(
 ): () => void {
   const primary = elements.primary;
   const reservation = readChatPanelReservation(elements.shell, layout, presentation);
-  if (primary && reservation) {
+  if (primary) {
     reserveChatPanel(primary, reservation);
   }
   return () => primary && reserveChatPanel(primary, null);
