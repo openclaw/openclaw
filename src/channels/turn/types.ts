@@ -159,7 +159,10 @@ export type ChannelDeliveryInfo = ReplyDispatchRuntimeInfo;
 
 type ChannelCoreManagedDeliveryInfo = Omit<
   ChannelDeliveryInfo,
-  "assertPlatformSendAuthorized" | "bindPendingFinalDelivery" | "onPlatformSendDispatch"
+  | "assertPlatformSendAuthorized"
+  | "bindPendingFinalDelivery"
+  | "onPlatformSendDispatch"
+  | "onPlatformSendRejected"
 >;
 
 type ChannelProviderOwnedDeliveryInfo = ChannelDeliveryInfo & {

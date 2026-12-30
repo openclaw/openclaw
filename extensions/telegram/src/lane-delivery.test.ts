@@ -77,6 +77,33 @@ describe("createLaneTextDeliverer", () => {
     expectFinal(harness, result, HELLO_FINAL);
   });
 
+  it.each([
+    { name: "nothing arrived", landed: false, pages: [], released: 1 },
+    { name: "the first send may have landed", landed: true, pages: [], released: 0 },
+    {
+      name: "an earlier page is visible",
+      landed: false,
+      pages: [{ messageId: 7, text: "Page one" }],
+      released: 0,
+    },
+  ])("returns custody of an unsent final only when $name", async ({ landed, pages, released }) => {
+    const answer = createTestDraftStream();
+    const harness = createHarness({ answerStream: answer });
+    answer.sendMayHaveLanded.mockReturnValue(landed);
+    harness.lanes.answer.retainedPromptContextPages = pages;
+    const onPlatformSendRejected = vi.fn(async () => {
+      expect(harness.sendPayload).not.toHaveBeenCalled();
+    });
+
+    await deliver(harness, HELLO_FINAL, {
+      onPlatformSendDispatch: vi.fn(async () => undefined),
+      onPlatformSendRejected,
+    });
+
+    expect(onPlatformSendRejected).toHaveBeenCalledTimes(released);
+    expect(harness.sendPayload).toHaveBeenCalledTimes(landed ? 0 : 1);
+  });
+
   it("keeps throwing late media failures without a concrete preview receipt", async () => {
     const answer = createTestDraftStream();
     const harness = streamedHarness(answer);
