@@ -661,6 +661,56 @@ function normalizeChartBlock(
   };
 }
 
+export function presentationTableBlockError(
+  record: Record<string, unknown>,
+  blockIndex: number,
+): string | undefined {
+  const prefix = `presentation.blocks[${blockIndex}]`;
+  if (!normalizeOptionalString(record.caption)) {
+    return `${prefix}.caption required`;
+  }
+  if (!Array.isArray(record.headers) || record.headers.length === 0) {
+    return `${prefix}.headers must be a non-empty array`;
+  }
+  const headers: string[] = [];
+  for (const [index, header] of record.headers.entries()) {
+    const normalized = normalizeOptionalString(header);
+    if (!normalized) {
+      return `${prefix}.headers[${index}] must not be empty`;
+    }
+    if (headers.includes(normalized)) {
+      return `${prefix}.headers[${index}] duplicates an earlier header`;
+    }
+    headers.push(normalized);
+  }
+  if (!Array.isArray(record.rows) || record.rows.length === 0) {
+    return `${prefix}.rows must be a non-empty array`;
+  }
+  for (const [rowIndex, row] of record.rows.entries()) {
+    if (!Array.isArray(row) || row.length !== headers.length) {
+      return `${prefix}.rows[${rowIndex}] must have ${headers.length} cells`;
+    }
+    for (const [cellIndex, cell] of row.entries()) {
+      const valid =
+        typeof cell === "number" ? Number.isFinite(cell) : Boolean(normalizeOptionalString(cell));
+      if (!valid) {
+        return `${prefix}.rows[${rowIndex}][${cellIndex}] must not be empty`;
+      }
+    }
+  }
+  const rowHeaderColumnIndex = record.rowHeaderColumnIndex;
+  if (
+    rowHeaderColumnIndex !== undefined &&
+    (typeof rowHeaderColumnIndex !== "number" ||
+      !Number.isInteger(rowHeaderColumnIndex) ||
+      rowHeaderColumnIndex < 0 ||
+      rowHeaderColumnIndex >= headers.length)
+  ) {
+    return `${prefix}.rowHeaderColumnIndex must be an integer between 0 and ${headers.length - 1}`;
+  }
+  return undefined;
+}
+
 function normalizeTableBlock(
   record: Record<string, unknown>,
 ): MessagePresentationTableBlock | undefined {

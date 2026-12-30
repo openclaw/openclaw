@@ -16,6 +16,7 @@ import { resolveChannelMessageToolMediaSourceParamKeysAsync } from "../../channe
 import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { root } from "../../infra/fs-safe.js";
+import { presentationTableBlockError } from "../../interactive/payload.js";
 import { createBoundedOutboundMediaReadFile } from "../../media/bounded-read-file.js";
 import { resolveChannelAccountMediaMaxMb } from "../../media/configured-max-bytes.js";
 import {
@@ -613,15 +614,15 @@ export function parseJsonMessageParam(params: Record<string, unknown>, key: stri
   }
 }
 
-export function requirePresentationTableCaptions(params: Record<string, unknown>): void {
+export function validatePresentationTables(params: Record<string, unknown>): void {
   const blocks = asOptionalRecord(params.presentation)?.blocks;
-  for (const block of Array.isArray(blocks) ? blocks : []) {
+  for (const [index, block] of (Array.isArray(blocks) ? blocks : []).entries()) {
     const record = asOptionalRecord(block);
     if (record && normalizeOptionalLowercaseString(record.type) === "table") {
-      readToolStringParam(record, "caption", {
-        required: true,
-        label: "presentation.blocks[].caption",
-      });
+      const error = presentationTableBlockError(record, index);
+      if (error) {
+        throw new Error(error);
+      }
     }
   }
 }
