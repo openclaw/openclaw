@@ -875,6 +875,7 @@ export function createBackgroundCompactionHarness() {
     notesBodies,
     summaryKeys,
     held,
+    pendingEarlySummaries,
     helperReplies,
     refused,
     compactionPhases,
