@@ -784,7 +784,7 @@ export function readScenarioToolCompletion(
     hasCodeModeControlOutput,
     codeModeExecSurface: codeModeSurface,
     codeModeControlJson,
-    pendingWait: wait?.pending,
+    pendingWait: completedCalls.size === 0 ? wait?.pending : undefined,
     toolOutput,
     completedToolName,
     echoedPlan,

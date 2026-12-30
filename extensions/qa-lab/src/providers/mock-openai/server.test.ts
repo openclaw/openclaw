@@ -1561,14 +1561,14 @@ describe("qa mock openai server", () => {
       ).toEqual(wait);
       const resumed = toolResult(callIdOf(wait, "wait"), result.output);
       const coldRoot = options("cold-root-retry");
+      const closedRoot = [...running, wait, resumed, rootAgain];
+      expectNoTool(await respondOpenAi(server, closedRoot, options("waiting")));
       expect(await openAiReply(server, [resumed], withoutWait("waiting"))).toBe(marker);
       expect(
         findToolCall(await respondOpenAi(server, [...running, wait, rootAgain], coldRoot), "wait"),
       ).toEqual(wait);
       expect(await openAiReply(server, [resumed], coldRoot)).toBe(marker);
-      expectNoTool(
-        await respondOpenAi(server, [...running, wait, resumed, rootAgain], options("closed-root")),
-      );
+      expectNoTool(await respondOpenAi(server, closedRoot, options("closed-root")));
       for (const [index, alias] of [
         { tool_call_id: call_id },
         { tool_use_id: `${call_id}|${String(exec.id)}` },
@@ -1728,9 +1728,10 @@ describe("qa mock openai server", () => {
         findToolCall(await respondOpenAi(server, [...chain, second, retry], coldPoll), "wait"),
       ).toEqual(second);
       expect(await openAiReply(server, [done], coldPoll)).toBe(marker);
-      expectNoTool(
-        await respondOpenAi(server, [...chain, second, done, retry], options("closed-poll")),
-      );
+      const closedPoll = [...chain, second, done, retry];
+      expectNoTool(await respondOpenAi(server, closedPoll, options("closed-poll")));
+      expectNoTool(await respondOpenAi(server, closedPoll, polling));
+      expectNoTool(await respondOpenAi(server, [done, rootAgain], polling));
       const plain = { ...functionCall("write", compactionWriteArgs, call_id), id: exec.id };
       const direct = toolResult(
         call_id,
