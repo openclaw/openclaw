@@ -293,6 +293,8 @@ describe("applyMediaUnderstanding", () => {
       });
       await applyAudio(ctx, async (req) => ({ text: `heard ${req.fileName}` }), { cfg });
       expect(ctx.Transcript).toContain("heard quoted.ogg");
+      expect(ctx.MediaUnderstandingTranscriptText).toContain("heard forward.ogg");
+      expect(ctx.MediaUnderstandingTranscriptText).not.toContain("heard quoted.ogg");
       expect(ctx.CommandBody).toBe(direct ? "heard direct.ogg" : "");
       expect(ctx.RawBody).toBe(ctx.CommandBody);
       expect(mockDeliverOutboundPayloads).toHaveBeenCalledOnce();

@@ -184,6 +184,8 @@ export async function applyMediaUnderstanding(params: {
     }
 
     const audioOutputs = outputs.filter((output) => output.kind === "audio.transcription");
+    const includeInTranscript = (index: number) =>
+      media[index]?.source !== "quote" || media[index]?.forwardedAudio;
     const prepared = ctx.MediaUnderstandingTranscriptText;
     const preflight = prepared === undefined ? ctx.Transcript?.trim() : undefined;
     if (audioOutputs.length > 0 || preflight) {
@@ -202,13 +204,13 @@ export async function applyMediaUnderstanding(params: {
           (attachment) =>
             attachment.alreadyTranscribed &&
             resolveAttachmentKind(attachment) === "audio" &&
-            media[attachment.index]?.source === "quote",
+            !includeInTranscript(attachment.index),
         );
       const current = formatAudioTranscripts(
         audioOutputs.filter(
           (output) =>
             audioAttachmentIndexes.has(output.attachmentIndex) &&
-            media[output.attachmentIndex]?.source !== "quote",
+            includeInTranscript(output.attachmentIndex),
         ),
       );
       ctx.MediaUnderstandingTranscriptText = [
@@ -249,11 +251,7 @@ export async function applyMediaUnderstanding(params: {
         const audioCfg = cfg.tools?.media?.audio;
         const echoTranscript = audioCfg?.echoTranscript
           ? formatAudioTranscripts(
-              audioOutputs.filter(
-                ({ attachmentIndex }) =>
-                  media[attachmentIndex]?.source !== "quote" ||
-                  media[attachmentIndex]?.forwardedAudio,
-              ),
+              audioOutputs.filter(({ attachmentIndex }) => includeInTranscript(attachmentIndex)),
             )
           : "";
         if (audioCfg?.echoTranscript && echoTranscript) {
