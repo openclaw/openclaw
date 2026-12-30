@@ -864,7 +864,7 @@ it.each(loopbackOwnerScenarios)(
                       arguments: { id: "automations", args: { action: "status" } },
                     });
                     const text = JSON.stringify(result.content);
-                    outcome = text.includes("I did not run automations")
+                    outcome = text.includes("OpenClaw did not run automations")
                       ? "refused"
                       : text.includes("Tool not available")
                         ? "unavailable"

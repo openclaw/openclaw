@@ -20,6 +20,13 @@ import { captureEnv } from "../test-utils/env.js";
 const requireHost = createRequire(import.meta.url);
 requireHost("../agents/prepared-model-runtime.ts");
 requireHost("./server-start.ts");
+// Load the native host's lazy RPC and reply modules before the first timed recovery run.
+requireHost("./server-methods/chat-send-external-entry.ts");
+requireHost("./server-methods/agent.ts");
+const { prewarmConfigDrivenReplyRuntime } = requireHost(
+  "../auto-reply/reply/get-reply-from-config.runtime.ts",
+) as typeof import("../auto-reply/reply/get-reply-from-config.runtime.js");
+await prewarmConfigDrivenReplyRuntime();
 const { createPluginStateKeyedStore } = requireHost(
   "../plugin-state/plugin-state-store.ts",
 ) as typeof import("../plugin-state/plugin-state-store.js");
@@ -37,7 +44,7 @@ const { startClaimedGateway } = requireHost(
 const { acquireTestPortBlock } = requireHost(
   "../test-utils/port-claims.ts",
 ) as typeof import("../test-utils/port-claims.js");
-const { clearConfigCache, clearRuntimeConfigSnapshot } = requireHost(
+const { clearRuntimeConfigSnapshot } = requireHost(
   "../config/config.ts",
 ) as typeof import("../config/config.js");
 const { clearSessionStoreCacheForTest } = requireHost(
@@ -72,7 +79,6 @@ async function startNativeGatewayWithClient(
     await fs.writeFile(params.configPath, `${JSON.stringify(params.cfg, null, 2)}\n`);
     process.env.OPENCLAW_CONFIG_PATH = params.configPath;
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearSessionStoreCacheForTest();
     const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
     server = await startClaimedGateway(claim, () =>
@@ -213,6 +219,7 @@ module.exports = {
     const wakeCompleted = createDeferred<string>();
     let mainWakeArmed = false;
     const finalRuns = new Set<string>();
+    const firstPrimaryReceived = createDeferred();
     const siblingReceived = createDeferred<ProviderRequest>();
     const releaseSibling = createDeferred();
     const server = http.createServer((req, res) => {
@@ -248,6 +255,7 @@ module.exports = {
           return;
         }
         primaryRequests.push(request);
+        firstPrimaryReceived.resolve();
         if (failFirst && primaryRequests.length === 1) {
           res.writeHead(400, { "content-type": "application/json" }).end(
             JSON.stringify({
@@ -280,6 +288,9 @@ module.exports = {
       OPENCLAW_GATEWAY_TOKEN: "synthetic-recovery-token",
       OPENCLAW_TEST_MINIMAL_GATEWAY: "0",
       OPENCLAW_AGENT_RUNTIME: "codex",
+      // The exit gate intercepts the stdio Worker, not the Linux detached spawn broker.
+      // Use the hosted Gateway transport only for cases that hold physical exit.
+      ...(shutdown ? { OPENCLAW_GATEWAY_HOST_LIFELINE: "stdin" } : {}),
       OPENCLAW_SKIP_CHANNELS: "1",
       OPENCLAW_SKIP_GMAIL_WATCHER: "1",
       OPENCLAW_SKIP_CRON: "1",
@@ -465,6 +476,8 @@ module.exports = {
       idleThread = await ready(idle.runId);
     }
     const first = await start("Remember HISTORY_ALPHA.", "first");
+    // Start the settlement budget after cold native startup reaches the controlled provider.
+    await withinTest(firstPrimaryReceived.promise, signal);
     const settled = await wait(first.runId);
     expect(settled).toMatchObject({ status: failFirst ? "error" : "ok" });
     if (failFirst) {
@@ -735,6 +748,7 @@ module.exports = {
         const thread = await ready(peer.runId);
         expect(thread.clientId).not.toBe(previous.clientId);
         expect(chatFailures.has(continued.runId)).toBe(false);
+        exitGate.allowExitTimeout();
         heldPeer = { runId: peer.runId, thread, startedAt: peerStartedAt };
         expectedProcessesBeforeRelease = nativeProcesses.size;
         expect(expectedProcessesBeforeRelease).toBe(beforeRecoveryProcesses + 1);
@@ -944,6 +958,8 @@ function holdNativeExit(
   const { stdin, pid } = child;
   const waiting = createDeferred();
   const exited = createDeferred();
+  const exitTimeoutAllowed = createDeferred();
+  let restoreTimer = () => {};
   let closing = false;
   child.once("exit", () => exited.resolve());
   const onListener = (event: string) => {
@@ -953,7 +969,18 @@ function holdNativeExit(
   };
   child.on("newListener", onListener);
   const end = vi.spyOn(stdin, "end").mockImplementation(() => {
-    if (!closing && !withholdExitConfirmation && freezeTimers) {
+    if (!closing && withholdExitConfirmation) {
+      // Gate the grace timer installed synchronously between stdin.end() and the exit listener.
+      const schedule = globalThis.setTimeout;
+      const timer = vi
+        .spyOn(globalThis, "setTimeout")
+        .mockImplementationOnce((callback, delay, ...args) =>
+          schedule(() => {
+            void exitTimeoutAllowed.promise.then(() => callback(...args));
+          }, delay),
+        );
+      restoreTimer = () => timer.mockRestore();
+    } else if (!closing && freezeTimers) {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     }
     closing = true;
@@ -978,6 +1005,8 @@ function holdNativeExit(
     const once = child.once.bind(child);
     const receipt = vi.spyOn(child, "once").mockImplementation((event, listener) => {
       if (event === "exit" && closing) {
+        restoreTimer();
+        restoreTimer = () => {};
         waiting.resolve();
         return child;
       }
@@ -1011,11 +1040,14 @@ function holdNativeExit(
     pid,
     waiting: waiting.promise,
     exited: exited.promise,
+    allowExitTimeout: exitTimeoutAllowed.resolve,
     release: () => {
       if (released) {
         return;
       }
       released = true;
+      restoreTimer();
+      exitTimeoutAllowed.resolve();
       vi.useRealTimers();
       child.off("newListener", onListener);
       restoreExitConfirmation();

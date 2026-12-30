@@ -16,12 +16,72 @@ import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { prepareGroupedMessage } from "./chat-message-bubble-presentation.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
-import { resolveMessageActionDetails } from "./chat-message-markdown-view.tsx";
+import {
+  hasMessageActionButtons,
+  resolveMessageActionDetails,
+} from "./chat-message-markdown-view.tsx";
 import { MessageMarkdown } from "./chat-message-text-view.tsx";
 
 const cappedMeta = { id: "msg-1", truncated: true, reason: "display-cap" };
 
 describe("message action projections", () => {
+  it.each(["activity", "details"])(
+    "keeps the reply copyable when only %s was shortened",
+    (truncatedField) => {
+      const details = resolveMessageActionDetails(
+        prepareChatMessageRender({
+          role: "assistant",
+          content: "Complete reply",
+          __openclaw: { ...cappedMeta, truncatedField },
+        }),
+        {
+          messageId: cappedMeta.id,
+          senderLabel: "North",
+          canFetchFullMessage: true,
+          getAssistantMessageExpansion: () => ({ status: "loading", revision: 1 }),
+        },
+      );
+      expect(details?.copyMarkdown).toBe("Complete reply");
+    },
+  );
+
+  it("keeps the oversized notice copyable while full text is loading", () => {
+    const details = resolveMessageActionDetails(
+      prepareChatMessageRender({
+        role: "assistant",
+        content: "[chat.history omitted: message too large]",
+        __openclaw: { ...cappedMeta, reason: "oversized" },
+      }),
+      {
+        messageId: cappedMeta.id,
+        senderLabel: "North",
+        canFetchFullMessage: true,
+        getAssistantMessageExpansion: () => ({ status: "loading", revision: 1 }),
+      },
+    );
+    expect(details?.copyMarkdown).toBe("This message is too large to display here.");
+    expect(hasMessageActionButtons(details, {})).toBe(true);
+  });
+
+  it("keeps Read Aloud on an earlier preview with no reply or reaction picker", () => {
+    const details = resolveMessageActionDetails(
+      prepareChatMessageRender({
+        role: "assistant",
+        content: "Preview",
+        __openclaw: cappedMeta,
+      }),
+      {
+        messageId: cappedMeta.id,
+        senderLabel: "North",
+        canFetchFullMessage: true,
+        getAssistantMessageExpansion: () => ({ status: "loading", revision: 1 }),
+      },
+    );
+    expect(details?.copyMarkdown).toBeUndefined();
+    expect(details?.readAloudText).toBe("Preview");
+    expect(hasMessageActionButtons(details, {})).toBe(true);
+  });
+
   it("reuses prepared assistant text but sanitizes newly loaded action text", () => {
     const strip = vi.spyOn(thinking, "stripThinkingTags");
     onTestFinished(() => strip.mockRestore());
@@ -34,6 +94,7 @@ describe("message action projections", () => {
     const options = {
       messageId: "msg-1",
       canFetchFullMessage: true,
+      getAssistantMessageExpansion: () => ({ status: "loading" as const, revision: 1 }),
       onReply: () => {},
       senderLabel: "Assistant",
     };
@@ -41,7 +102,7 @@ describe("message action projections", () => {
     expect(strip).not.toHaveBeenCalled();
     expect(details).toMatchObject({
       markdown: "Visible reply",
-      copyMarkdown: "Visible reply",
+      copyMarkdown: undefined,
       readAloudText: "Visible reply",
       replyTarget: { text: "Visible reply" },
     });

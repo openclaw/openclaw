@@ -9,6 +9,7 @@ import {
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import { resolveUserPath } from "../../utils.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
@@ -609,8 +610,15 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     const admittedRunContext = await admission.admit("plugin-harness", harness.id);
     assertSourceCurrent();
     const { model: modelId, trigger: _compactionTrigger, ...hostAttempt } = resolvedCompactParams;
+    const grant = projectToolGrant(hostAttempt.toolsAllow);
     const host = createAgentHarnessHostCapabilities({
-      attempt: { ...hostAttempt, modelId, runId, admittedRunContext },
+      attempt: {
+        ...hostAttempt,
+        ...grant,
+        modelId,
+        runId,
+        admittedRunContext,
+      },
       pluginId: resolveAgentHarnessOwnerPluginId(harness),
       nativeModelPolicySupport: harness.nativeModelPolicySupport,
     });
@@ -624,6 +632,7 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     resources.releaseUnqualifiedModelSource = unqualifiedModelSource?.release;
     const dispatchParams: AgentHarnessCompactParamsV2 = {
       ...resolvedCompactParams,
+      toolsAllow: grant.toolsAllow,
       ...(unqualifiedModelSource?.signal
         ? {
             abortSignal: AbortSignal.any([

@@ -7,6 +7,7 @@ export type MessageHookMediaFact = {
   kind?: MediaFact["kind"];
   transcribed?: boolean;
   messageId?: string;
+  source?: MediaFact["source"];
   workspaceDir?: string;
 };
 
@@ -23,6 +24,7 @@ export function projectMessageHookMediaFacts(
       fact.kind !== undefined ? { kind: fact.kind } : {},
       fact.transcribed === true ? { transcribed: true } : {},
       fact.messageId !== undefined ? { messageId: fact.messageId } : {},
+      fact.source !== undefined ? { source: fact.source } : {},
       fact.workspaceDir !== undefined ? { workspaceDir: fact.workspaceDir } : {},
     );
     return projected;

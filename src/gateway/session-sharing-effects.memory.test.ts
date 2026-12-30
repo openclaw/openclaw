@@ -2,10 +2,10 @@ import "../test-utils/prepare-compiled-subprocesses.js";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, vi, type Mock } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { sessionSuggestionHandlers } from "./server-methods/sessions-suggestions.js";
 import { skillsLibraryHandlers } from "./server-methods/skills-library.js";
@@ -16,18 +16,11 @@ import { sessionCompanionHandlers } from "./session-companion-rpc.js";
 import type { SessionCompanionService } from "./session-companion.js";
 import { sharingPolicyClient } from "./session-sharing.test-utils.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory Gateway effects opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory Gateway effects allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory Gateway effects opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory Gateway effects allocated a worker"));
 const projection = vi.hoisted(() => ({
   needsMembershipPreparation() {
     throw new Error("Incognito suggestions used durable membership discovery");
@@ -166,12 +159,10 @@ it("adds and lists current incognito suggestions through Gateway effects without
 
 it("withholds unbound companion disclosure after transport revocation", async () => {
   const { call, client, context } = await fixture("companion");
-  const entered = createDeferredCore();
-  const finish = createDeferredCore();
+  const gate = createEnteredGate();
   const ask = vi.fn<SessionCompanionService["ask"]>(async (request) => {
     request.assertSourceCurrent?.();
-    entered.resolve();
-    await finish.promise;
+    await gate.hold();
     return { answer: "Private answer", ts: 1 };
   });
   context.sessionCompanion = {
@@ -182,13 +173,13 @@ it("withholds unbound companion disclosure after transport revocation", async ()
   };
   const response = call("sessions.companion.ask", { question: "Explain the private session" });
   await Promise.race([
-    entered.promise,
+    gate.entered,
     response.then(() => {
       throw new Error("Companion request ended before reaching its effect");
     }),
   ]);
   client.invalidated = true;
-  finish.resolve();
+  gate.release();
   const reply = await response;
   expect(ask).toHaveBeenCalledOnce();
   expectRefused(reply, "UNAVAILABLE");

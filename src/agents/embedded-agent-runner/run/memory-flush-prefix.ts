@@ -1,9 +1,10 @@
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
+import { MODEL_WITHOUT_TOOLS_SURFACE, supportsModelTools } from "../../model-tool-support.js";
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import { resolveAgentToolSurfacePlan } from "../../tool-surface-model-plan.js";
 import { resolvePromptHistoryId } from "../session-prompt-history-id.js";
-import { parseSystemPromptRouteKey } from "../session-prompt-state.js";
+import { matchesSystemPromptModel, parseSystemPromptRouteKey } from "../session-prompt-state.js";
 import { readToolSurfaceCheckpoint } from "../session-tool-checkpoint.js";
 import { selectSessionToolPolicyDigest } from "./participation-tool-series.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -21,12 +22,11 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
   const codeModeSurface = surface === "code-mode";
   if (
     !pin ||
+    surface === MODEL_WITHOUT_TOOLS_SURFACE ||
+    !supportsModelTools(attempt.model) ||
     typeof pin.prefix !== "string" ||
     !route ||
-    route.provider !== attempt.provider ||
-    route.model !== attempt.modelId ||
-    route.api !== attempt.model.api ||
-    route.baseUrl !== (attempt.model.baseUrl ?? null) ||
+    !matchesSystemPromptModel(route, attempt) ||
     route.harness !==
       (attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw") ||
     route.personalProfile !== (attempt.sessionUserProfileId ?? null) ||

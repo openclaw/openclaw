@@ -47,6 +47,28 @@ it.each<[string, CaptureOptions, boolean, number?, ("proxy" | "transport")?]>([
   }
 });
 
+it.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+  "keeps %s adaptive during tool clearing with stored off",
+  async (id) => {
+    for await (const { payload } of capturePaths({
+      model: { id },
+      reasoning: "off",
+      toolChoice: { type: "tool", name: "lookup" },
+      cacheTtlPruning: {},
+      temperature: 0.2,
+    })) {
+      expect(payload).toMatchObject({
+        thinking: { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } },
+        output_config: { effort: "low" },
+        tool_choice: { type: "auto" },
+        context_management: { edits: [clearingEdit()] },
+      });
+      expect(payload).not.toHaveProperty("temperature");
+      expect(payload.thinking).not.toHaveProperty("budget_tokens");
+    }
+  },
+);
+
 it("omits context management and tool selection when neither was requested", async () => {
   for await (const { payload, headers } of capturePaths()) {
     expect(payload).not.toHaveProperty("context_management");
@@ -95,6 +117,30 @@ it("derives the beta header after the payload hook removes clearing", async () =
     expect(headers.get("anthropic-beta")).not.toContain(contextBeta);
   }
 });
+
+it.each(["none", "long"] as const)(
+  "keeps server tool clearing independent of %s profile retention",
+  async (cacheRetentionDefault) => {
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+    for await (const { payload, headers } of capturePaths({
+      cacheRetentionDefault,
+      cacheTtlPruning: { tools: { deny: ["lookup"] } },
+    })) {
+      expect(payload.context_management).toEqual({
+        edits: [clearingEdit(60_000, 12_500, ["lookup"])],
+      });
+      expect(headers.get("anthropic-beta")).toContain(contextBeta);
+      if (cacheRetentionDefault === "none") {
+        expect(payload).not.toHaveProperty("system.0.cache_control");
+      } else {
+        expect(payload).toHaveProperty("system.0.cache_control", {
+          type: "ephemeral",
+          ttl: "1h",
+        });
+      }
+    }
+  },
+);
 
 it("derives thresholds and tool exclusions", async () => {
   const tools = context.tools.flatMap((tool) =>
@@ -220,6 +266,10 @@ it.each([
 });
 
 it.each([
+  { source: "claude-opus-5-6", target: "claude-opus-5-6", preserve: true },
+  { source: "claude-sonnet-5-6", target: "claude-sonnet-5-6", preserve: true },
+  { source: "claude-opus-5-5", target: "claude-opus-5-6", preserve: false },
+  { source: "claude-sonnet-5-6", target: "claude-opus-5-6", preserve: false },
   { source: "claude-haiku-5-5", target: "claude-haiku-5-5", preserve: true },
   { source: "claude-haiku-5-5", target: "claude-haiku-4-5", preserve: false },
   { source: "claude-haiku-4-5", target: "claude-haiku-5-5", preserve: true },

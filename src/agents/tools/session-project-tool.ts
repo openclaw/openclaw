@@ -18,6 +18,20 @@ import {
 import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
 import type { SessionsYieldCallback } from "./sessions-yield-tool.js";
 
+const BLOCKER_NEXT_STEP = {
+  "background-work": "Wait for its background work to finish",
+  "background-cleanup-unconfirmed": "Check the status of its background work",
+  child: "Wait for its background task to finish",
+  terminal: "Close its open terminal",
+  "other-run": "Wait for the other request in this chat to finish",
+  "capacity-active-runs":
+    "The limit for project checkouts was reached. Wait for active work to finish",
+  "capacity-cleanup":
+    "The limit for project checkouts was reached. Ask whoever manages OpenClaw to free up capacity",
+  "capacity-pending":
+    "A project checkout is still reserved. Wait for a slot to open, or ask whoever manages OpenClaw to check it",
+};
+
 const DESCRIPTION =
   "Use list to see available registered projects. Use move with a listed projectId to resume this conversation in the project's managed checkout on a new turn. " +
   "Pass checkout to copy the current commit and unsaved changes from a project clone in the workspace. Otherwise start from the project's default branch. " +
@@ -117,7 +131,8 @@ export function createSessionProjectTool(
         agentId: caller.agentId,
         sessionKey: caller.sessionKey,
       };
-      const { moveSessionIntoProject } = await import("../../gateway/session-project-move.js");
+      const { moveSessionIntoProject, ProjectMoveDeclinedError } =
+        await import("../../gateway/session-project-move.js");
       const { handoffSessionTool } = await import("./session-tool-handoff.js");
       return handoffSessionTool({
         name: PROJECT_MOVE_HANDOFF_NAME,
@@ -155,7 +170,7 @@ export function createSessionProjectTool(
                     sandbox.containerWorkdir !== carrySandbox.containerWorkdir
                   ) {
                     sandbox?.[Symbol.dispose]?.();
-                    throw new Error(
+                    throw new ProjectMoveDeclinedError(
                       "This conversation's sandbox checkout is unavailable; nothing was moved.",
                     );
                   }
@@ -179,6 +194,27 @@ export function createSessionProjectTool(
           });
         },
         formatResult: JSON.stringify,
+        formatUndeliveredNotice: (result, workError) => {
+          if (result?.status === "moved") {
+            return "OpenClaw couldn’t continue automatically after the move. Send a message here to continue.";
+          }
+          if (workError instanceof ProjectMoveDeclinedError) {
+            if (workError.reason === "project-unavailable") {
+              return "This conversation didn’t move because that project isn’t available. Choose another project, or ask whoever manages this one to make it available.";
+            }
+            if (workError.reason === "carry-destination") {
+              return "This conversation didn’t move. The destination project has no branch to compare your edits against. Ask whoever manages that project to create a branch at its checked-out commit before asking to move again.";
+            }
+            if (workError.reason === "carry-checkout") {
+              return "This conversation didn’t move. Name a valid clone of this project in this chat’s workspace, or ask to move without carrying edits if you don’t want to bring them.";
+            }
+            if (workError.reason) {
+              return `This conversation didn’t move. ${BLOCKER_NEXT_STEP[workError.reason]} before asking to move again.`;
+            }
+            return "This conversation didn’t move. Send a message here to continue where you are.";
+          }
+          return "OpenClaw couldn’t confirm the move. Send a message here to check the current project before asking to move again.";
+        },
         completedToolCall: (result) =>
           result.status === "moved"
             ? { id: toolCallId, result: JSON.stringify(result) }

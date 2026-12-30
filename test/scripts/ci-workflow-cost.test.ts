@@ -35,16 +35,21 @@ describe("Darwin tooling event scope", () => {
     [["test/scripts/pr-ci-sweeper.test.ts"], false],
     [["test/scripts/pr-ci-sweeper.test-support.ts"], false],
     [["test/scripts/pr-future.test.ts"], false],
-    ...["test/helpers", "src/test-utils"].flatMap<[string[], boolean]>((directory) => [
-      [[`${directory}/example.test.ts`], false],
-      [[`${directory}/future/nested.test.ts`], false],
-      [[`${directory}/example.ts`], true],
-      [[`${directory}/future/nested.ts`], true],
-      [[`${directory}/example.test.ts`, `${directory}/other.ts`], true],
-      [[`${directory}/example.test.ts`, "test/scripts/pr-wrappers.test.ts"], true],
-    ]),
+    [["test/scripts/pr-wrappers.test.ts"], false],
+    ...["test/helpers", "test/vitest", "src/test-utils"].flatMap<[string[], boolean]>(
+      (directory) => [
+        [[`${directory}/example.test.ts`], false],
+        [[`${directory}/future/nested.test.ts`], false],
+        [[`${directory}/example.ts`], true],
+        [[`${directory}/future/nested.ts`], true],
+        [[`${directory}/example.test.ts`, `${directory}/other.ts`], true],
+        [[`${directory}/example.test.ts`, "test/scripts/pr-wrapper-workflow.test.ts"], true],
+      ],
+    ),
     [["test/scripts/pr-dependency-cache.test.ts"], true],
-    [["test/scripts/pr-wrappers.test.ts"], true],
+    [["test/scripts/pr-wrapper-workflow.test.ts"], true],
+    [["test/scripts/pr-wrapper-anchor.test.ts"], true],
+    [["test/scripts/pr-wrapper-dependencies.test.ts"], true],
     [["test/scripts/pr-materialized-anchor.test.ts"], true],
     [["test/scripts/pr-operation-lock.test.ts"], true],
     [["test/scripts/pr-git-invocation.test.ts"], true],
@@ -58,7 +63,7 @@ describe("Darwin tooling event scope", () => {
     [["test/scripts/pr-main-refresh.test-support.ts"], true],
     [["test/scripts/pr-darwin-process-identity.test.py"], true],
     [["test/scripts/pr-future-input.json"], true],
-    [["test/scripts/pr-future.test.ts", "test/scripts/pr-wrappers.test.ts"], true],
+    [["test/scripts/pr-future.test.ts", "test/scripts/pr-wrapper-workflow.test.ts"], true],
     [["test/scripts/pr-future.test.ts", "scripts/pr-lib/materialized-anchor.mjs"], true],
     [["test/scripts/pr-future.test.ts", "test/scripts/pr-ci-sweeper.test-support.ts"], false],
     [["scripts/lib/ci-test-timings.mts"], true],
@@ -78,6 +83,15 @@ describe("Darwin tooling event scope", () => {
       step.run?.startsWith("node scripts/run-vitest.mjs "),
     );
     expect(steps).toHaveLength(1);
+    expect(workflow.jobs.darwin.env.OPENCLAW_VITEST_MAX_WORKERS).toBe("2");
+    expect(steps[0].run.split(/\s+/u)).toEqual(
+      expect.arrayContaining([
+        "test/scripts/pr-wrapper-workflow.test.ts",
+        "test/scripts/pr-wrapper-anchor.test.ts",
+        "test/scripts/pr-wrapper-dependencies.test.ts",
+        "--maxWorkers=2",
+      ]),
+    );
     expect(steps[0].run.split(/\s+/u)).toContain("test/scripts/package-mac-dist.test.ts");
     expect(steps[0].if).toBeUndefined();
   });
@@ -802,20 +816,73 @@ describe("node runtime event scope", () => {
 });
 
 describe("workflow cost admission", () => {
-  it("excludes the synthetic iOS gateway without suppressing mixed build inputs", () => {
+  it("checks dispatcher retention only for affected PRs after the dist is verified", () => {
+    const workflowPath = ".github/workflows/ci-build-artifacts-testbox.yml";
+    const workflow = readWorkflow(workflowPath);
+    const steps = workflow.jobs["build-artifacts"].steps;
+    const names = steps.map((step: { name: string }) => step.name);
+    const index = names.indexOf("Check built Gateway dispatcher retention");
+    const verifyIndex = names.indexOf("Verify build artifacts");
+    expect(verifyIndex).toBeGreaterThanOrEqual(0);
+    expect(index).toBeGreaterThan(verifyIndex);
+    expect(index).toBeLessThan(names.indexOf("Hydrate Testbox provider env helper"));
+    const step = steps[index];
+    expect(step.if).toBe("github.event_name == 'pull_request'");
+    expect(step.run).toContain("--prefer-first-parent");
+    expect(step.run).toContain(
+      'git diff --name-only "$base" HEAD -- "$PROBE_WORKFLOW" "${inputs[@]}"',
+    );
+    const runtimeInputs = step.env.PROBE_INPUTS.trim().split("\n");
+    expect(runtimeInputs).not.toContain(workflowPath);
+    const inputs = [step.env.PROBE_WORKFLOW, ...runtimeInputs];
+    const unrelated = "scripts/build-all.mts";
+    expect(acceptsWorkflowPaths(inputs, [unrelated])).toBe(false);
+    for (const file of [
+      workflowPath,
+      "scripts/perf/dispatcher-retention-gateway.mjs",
+      "scripts/perf/dispatcher-retention-measure.mjs",
+      "scripts/e2e/lib/stop-process-group.mjs",
+      "scripts/lib/loopback-listen.ts",
+    ]) {
+      expect(acceptsWorkflowPaths(workflow.on.pull_request.paths, [file])).toBe(true);
+      expect(acceptsWorkflowPaths(inputs, [file])).toBe(true);
+      expect(acceptsWorkflowPaths(inputs, [unrelated, file])).toBe(true);
+    }
+  });
+
+  it.each([
+    {
+      label: "synthetic iOS gateway",
+      files: ["scripts/test-ios-shell-gateway.mjs"],
+    },
+    {
+      label: "CI planner",
+      files: [
+        "scripts/lib/ci-node-test-plan.mts",
+        "test/scripts/ci-changed-node-test-plan.process-owners.test.ts",
+        "docs/ci/adaptive-testing.md",
+      ],
+    },
+  ])("excludes $label without suppressing mixed build inputs", ({ files }) => {
     const workflow = readWorkflow(".github/workflows/ci-build-artifacts-testbox.yml");
     const paths = workflow.on.pull_request.paths;
-    const fixture = "scripts/test-ios-shell-gateway.mjs";
-    expect(acceptsWorkflowPaths(paths, [fixture])).toBe(false);
+    expect(acceptsWorkflowPaths(paths, files)).toBe(false);
     for (const input of [
       "scripts/build-all.mts",
+      "scripts/lib/build-artifact-cache.mts",
+      "scripts/ci-build-manifest.mjs",
+      "scripts/lib/ci-node-test-groups-codec.mts",
+      "tsdown.ai.config.ts",
+      "tsconfig.packages.json",
+      "tsconfig.json",
+      "ui/tsconfig.json",
       "pnpm-lock.yaml",
       ".github/actions/setup-node-env/action.yml",
+      ".github/actions/prepare-testbox-shell/action.yml",
       ".github/workflows/ci-build-artifacts-testbox.yml",
     ]) {
-      expect(acceptsWorkflowPaths(paths, [fixture, input]), input).toBe(true);
+      expect(acceptsWorkflowPaths(paths, [...files, input]), input).toBe(true);
     }
-    expect(workflow.on.workflow_dispatch).toBeDefined();
   });
 
   it.each(["ci-check-testbox", "ci-check-arm-testbox", "ci-build-artifacts-testbox"])(
@@ -831,7 +898,7 @@ describe("workflow cost admission", () => {
       for (const path of [
         `.github/workflows/${name}.yml`,
         ".github/actions/setup-node-env/install-dependencies.sh",
-        ".github/actions/prepare-testbox-shell/preserve-command-cwd.py",
+        ".github/actions/prepare-testbox-shell/preserve-command-cwd.mjs",
         "scripts/postinstall-bundled-plugins.mjs",
         "scripts/lib/fs-safe-prebuild.mjs",
         "scripts/lib/pnpm-lockfile-documents.mjs",
@@ -862,6 +929,11 @@ describe("workflow cost admission", () => {
     for (const { eventName, filename, changed } of [
       { eventName: "pull_request", filename: "docs/intro.md", changed: false },
       { eventName: "pull_request", filename: ".github/actions/example/action.yml", changed: true },
+      {
+        eventName: "pull_request",
+        filename: "scripts/check-composite-action-input-interpolation.mjs",
+        changed: true,
+      },
       { eventName: "pull_request", filename: null, changed: true },
       { eventName: "push", filename: null, changed: true },
     ]) {

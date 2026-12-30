@@ -166,7 +166,7 @@ async function claimFixtureLaunch(
       container: { engine: "docker", engineTarget: fixture.containerEngine.target, containerId },
     });
   }
-  return { input, journal, store };
+  return { store };
 }
 
 describe("node worker supervisor container isolation", () => {

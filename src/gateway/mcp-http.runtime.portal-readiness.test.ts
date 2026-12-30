@@ -1,10 +1,7 @@
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import * as computerAvailability from "../agents/computer-use-node-capabilities.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import "../agents/test-helpers/fast-bash-tools.js";
 import "../agents/test-helpers/fast-coding-tools.js";
 import { prepareSessionPortalToolTarget } from "../agents/tools/session-portal-target.js";
@@ -94,7 +91,7 @@ it.for([
               expect(retained).toBeDefined();
             }
 
-            const availabilityReturned = createDeferred();
+            const availabilityReturned = createTestCheckpoint();
             let published = false;
             const update = (modelSelectionLocked: boolean) =>
               replaceSessionEntrySync(scope, { ...entry, updatedAt: 2, modelSelectionLocked });
@@ -132,12 +129,9 @@ it.for([
             const resolving = resolve(params);
             pending = resolving;
             if (boundary === "availability") {
-              await withinTest(
-                awaitGateBeforeSettlement(
-                  availabilityReturned.promise,
-                  resolving,
-                  "catalog resolved before the availability barrier",
-                ),
+              await availabilityReturned.waitBefore(
+                resolving,
+                "catalog resolved before the availability barrier",
                 signal,
               );
               update(true);

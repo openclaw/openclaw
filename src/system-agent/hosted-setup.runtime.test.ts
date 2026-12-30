@@ -306,11 +306,11 @@ describe("SystemAgentChatEngine runtime", () => {
   });
 
   it.each([
-    ["gateway", "runHostedGatewaySetup", "Gateway token"],
-    ["search", "runHostedSearchSetup", "Provider API key"],
+    ["gateway", "runHostedGatewaySetup", "Gateway token", "gateway"],
+    ["search", "runHostedSearchSetup", "Provider API key", "web"],
   ] as const)(
     "hands CLI %s credentials to the masked terminal wizard",
-    async (target, wizard, message) => {
+    async (target, wizard, message, section) => {
       vi.spyOn(hostedSetup, wizard).mockImplementationOnce(async (prompter) => {
         await prompter.text({ message, sensitive: true });
         return "applied";
@@ -318,11 +318,11 @@ describe("SystemAgentChatEngine runtime", () => {
       const engine = createEngine({ surface: "cli" });
       const stopped = await engine.handle(`configure ${target}`);
       expect(stopped.text).toContain("Sensitive input is not accepted");
-      expect(stopped.text).toContain(`open ${target} wizard`);
-      if (target === "gateway") {
-        expect(stopped.text).toContain("openclaw configure --section gateway");
-      }
+      expect(stopped.text).toContain(
+        `Say \`open ${target} wizard\` to open the masked terminal wizard, or run \`openclaw configure --section ${section}\` later.`,
+      );
       expect(stopped.sensitive).toBeUndefined();
+      expect(stopped.wizardInputPending).toBeUndefined();
       const handoff = await engine.handle(`open ${target} wizard`);
       expect(handoff.action).toBe("open-setup");
       expect(handoff.handoff).toEqual({ kind: "open-setup", target });

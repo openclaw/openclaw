@@ -144,6 +144,7 @@ export function createWebOnMessageHandler(params: {
       ackAlreadySent?: boolean;
       ackReaction?: AckReactionHandle | null;
       statusReactionController?: StatusReactionController | null;
+      isBroadcast?: boolean;
     },
   ) => {
     return processMessage({
@@ -323,7 +324,7 @@ export function createWebOnMessageHandler(params: {
                 participant: msg.platform.senderJid,
               },
         );
-        if (revoked || msg.wasMentioned === false) {
+        if (revoked || msg.wasMentioned === false || matched === "quote") {
           return;
         }
       }
@@ -338,6 +339,7 @@ export function createWebOnMessageHandler(params: {
     using editHistory = edit ? snapshotHistory() : undefined;
 
     let preflightAudioTranscript: string | null | undefined;
+    let deferredEcho: typeof import("./audio-preflight.runtime.js").groupAudio | undefined;
     const hasAudioBody = hasWhatsAppAudioBody(msg);
     const canRunEarlyAudioPreflight =
       conversationKind === "group" || canRunDirectEarlyAudioPreflight;
@@ -369,7 +371,9 @@ export function createWebOnMessageHandler(params: {
         return;
       }
       try {
-        preflightAudioTranscript = (await transcribeWhatsAppAudioMessage(cfg, msg, route)) ?? null;
+        preflightAudioTranscript =
+          (await transcribeWhatsAppAudioMessage(deferredEcho?.suppress(cfg) ?? cfg, msg, route)) ??
+          null;
       } catch {
         preflightAudioTranscript = null;
       }
@@ -459,6 +463,7 @@ export function createWebOnMessageHandler(params: {
           entry: {
             sender,
             ...(msg.group?.batchedMessages ? { batchedMessages: msg.group.batchedMessages } : {}),
+            ...(msg.forwarded ? { forwarded: true as const } : {}),
             ...groupText(msg.payload, body),
             timestamp: msg.event.timestamp,
             id: msg.event.id,
@@ -525,7 +530,7 @@ export function createWebOnMessageHandler(params: {
             commandBody = commandBody.replace(pattern, " ");
           }
         }
-        commandBody = commandBody.replace(/\s+/g, " ").trim();
+        commandBody = msg.forwarded ? "" : commandBody.replace(/\s+/g, " ").trim();
         const activationCommand = parseActivationCommand(commandBody);
         const ownerSender = normalizeWhatsAppIngressPhone(
           getSenderIdentity(msg, account.authDir).e164 ?? "",
@@ -607,6 +612,9 @@ export function createWebOnMessageHandler(params: {
         "needsMentionText" in gating &&
         gating.needsMentionText === true
       ) {
+        if (cfg.tools?.media?.audio?.echoTranscript) {
+          deferredEcho = (await import("./audio-preflight.runtime.js")).groupAudio;
+        }
         await runAudioPreflightOnce();
         gating = await applyGroupGating(
           typeof preflightAudioTranscript === "string" ? preflightAudioTranscript : undefined,
@@ -637,6 +645,14 @@ export function createWebOnMessageHandler(params: {
     }
 
     await runAudioPreflightOnce();
+    if (deferredEcho && preflightAudioTranscript) {
+      await deferredEcho.send({
+        cfg,
+        transcript: preflightAudioTranscript,
+        accountId: route.accountId,
+        originatingTo: conversationId,
+      });
+    }
 
     const broadcastGroup = recoveredBroadcast ?? resolveBroadcast();
     const hasBroadcastTargets = broadcastGroup !== undefined;
@@ -675,6 +691,7 @@ export function createWebOnMessageHandler(params: {
         runTurn: async (turn) => {
           const agentRoute = broadcastRoute(turn.agentId);
           return processForRoute(cfg, msg, agentRoute, groupHistoryKey, {
+            isBroadcast: true,
             groupHistory: turn.round === 1 ? (editHistory ?? snapshot ?? null) : null,
             ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
             ...(broadcastAckAlreadySent || turn.round > 1 ? { ackAlreadySent: true } : {}),

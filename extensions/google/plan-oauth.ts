@@ -36,7 +36,6 @@ import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { waitForGooglePlanChatPaste } from "./plan-chat-paste.js";
 import { readGooglePlanAuthError } from "./plan-errors.js";
-import { GOOGLE_PLAN_DEFAULT_MODEL_ID } from "./plan-models.js";
 import { relayGooglePlanCode } from "./plan-node-relay.js";
 
 const CLIENT_ID = "627614795142-8cahe9iqbo1i08bqtjap2dap8gtd1p2f.apps.googleusercontent.com";
@@ -329,7 +328,7 @@ async function exchangeCode(
   };
   return buildOauthProviderAuthResult({
     providerId: "google",
-    defaultModel: `google/${GOOGLE_PLAN_DEFAULT_MODEL_ID}`,
+    defaultModel: "google/gemini-helium",
     access: refreshed.access,
     refresh: refreshed.refresh ?? token.refresh,
     expires: refreshed.expires,

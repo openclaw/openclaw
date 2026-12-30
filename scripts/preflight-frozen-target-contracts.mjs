@@ -43,6 +43,7 @@ const workflowToolingClosure = [
   "scripts/lib/direct-run.mjs",
   "scripts/lib/plugin-prerelease-test-plan.mts",
   "scripts/plan-targeted-docker-lane-groups.mjs",
+  "scripts/lib/update-compat-contract.mjs",
   "scripts/lib/numeric-options.mjs",
 ];
 const maxRecordBytes = 256 * 1024;
@@ -513,6 +514,9 @@ async function planWorkflowAdmission(input) {
     sourcePaths.add("src/infra/fs-safe-defaults.ts");
   }
   if (possibleLanes.some(isUpdateFirstHopCompatLane)) {
+    if (input.workflow === "reusable") {
+      sourcePaths.add("package.json");
+    }
     sourcePaths.add("scripts/lib/update-compat-inventory.json");
     sourcePaths.add("scripts/runtime-postbuild.mts");
   }
@@ -630,8 +634,73 @@ async function preflightWorkflow(input) {
       { sourceRefs, digest: evaluation.digest },
     );
   });
+  let executionLanes = input.options.dockerLanes ?? "";
+  const unsupportedFirstHop = [];
+  if (
+    input.workflow === "reusable" &&
+    plan.sourcePaths.includes("scripts/lib/update-compat-inventory.json")
+  ) {
+    const selected = verified.createFrozenTargetSource(input.selected.root, input.selected.sha);
+    const { version, openclaw } = JSON.parse(required(selected, "package.json"));
+    const { parseReleaseVersion } = await import("./lib/release-version.mjs");
+    if (
+      typeof version !== "string" ||
+      !parseReleaseVersion(version) ||
+      (input.binding.packageVersion && version !== input.binding.packageVersion)
+    ) {
+      throw new Error("missing or inconsistent first-hop version");
+    }
+    for (const identity of selected.blobIdentities()) {
+      if (!identityIndexes.selected.has(JSON.stringify(identity))) {
+        sources.selected.push(identity);
+      }
+    }
+    const {
+      expandUpdateFirstHopCompatLanes,
+      isUpdateFirstHopCompatLane,
+      updateFirstHopCompatLaneName,
+      UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE,
+    } = await import("./lib/update-first-hop-lanes.mjs");
+    const lanes = expandUpdateFirstHopCompatLanes(executionLanes.split(/[,\s]+/u).filter(Boolean));
+    if (
+      lanes.some(
+        (lane) =>
+          isUpdateFirstHopCompatLane(lane) && lane !== UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE,
+      )
+    ) {
+      const { supportsUpdateSchemas } = await import("./lib/update-compat-contract.mjs");
+      const target = openclaw?.schemaVersions;
+      if (!target || !supportsUpdateSchemas(target, target)) {
+        throw new Error("invalid first-hop target schemas");
+      }
+      const { releases } = JSON.parse(
+        required(verified.source, "scripts/lib/update-compat-inventory.json"),
+      );
+      const seen = new Set();
+      for (const { version: source, schemaVersions: schema } of releases) {
+        if (
+          !parseReleaseVersion(source) ||
+          !schema ||
+          !supportsUpdateSchemas(schema, schema) ||
+          seen.has(source)
+        ) {
+          throw new Error("invalid first-hop inventory");
+        }
+        seen.add(source);
+        const lane = updateFirstHopCompatLaneName(source);
+        if (lanes.includes(lane) && !supportsUpdateSchemas(schema, target)) {
+          unsupportedFirstHop.push(lane);
+        }
+      }
+      if (!seen.size) {
+        throw new Error("empty first-hop inventory");
+      }
+      executionLanes = lanes.filter((lane) => !unsupportedFirstHop.includes(lane)).join(" ");
+    }
+  }
   const content = {
     version: 2,
+    ...(unsupportedFirstHop.length ? { executionLanes, unsupportedFirstHop } : {}),
     repository: input.repository,
     selectedSha: input.selected.sha,
     toolingSha: input.tooling.sha,

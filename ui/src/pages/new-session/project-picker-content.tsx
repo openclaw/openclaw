@@ -8,6 +8,7 @@ import {
   Errored,
   For,
   Loading,
+  onSettled,
   refresh,
   Show,
   useContext,
@@ -33,7 +34,7 @@ import { PickerNavigation, pickerOptionRef } from "./picker-navigation.ts";
 import { createPickerScrollRef, PickerSkeleton } from "./picker.tsx";
 import { PlaceBrowser } from "./place-browser.tsx";
 import { disambiguate } from "./place-labels.ts";
-import { projectCloneInput } from "./project-chip.ts";
+import { projectCloneInput, remoteFolderPath } from "./project-chip.ts";
 import type { ProjectChipProps } from "./project-chip.tsx";
 import { ProjectFolderIcon } from "./project-folder-icon.tsx";
 import { ProjectIcon } from "./project-icon.tsx";
@@ -64,18 +65,35 @@ function ProjectRowIcon(props: Parameters<typeof ProjectIcon>[0]) {
 }
 
 function DevicePathEntry(props: ProjectChipProps) {
-  const [path, setPath] = createSignal(() => props.params.place.deviceFolder?.path ?? "");
+  const terminalFolder = () => props.nativeTerminal && props.params.place.terminalOnNode;
+  const selectedPath = createMemo(
+    () => remoteFolderPath(props.params.place, props.nativeTerminal) ?? "",
+  );
+  // Reset the draft only when the selected folder changes, not on inventory refreshes.
+  const [path, setPath] = createSignal(selectedPath);
   const canUse = () =>
     isAbsolutePath(path().trim()) &&
-    props.params.place.deviceFolderAvailable &&
+    (terminalFolder() || props.params.place.deviceFolderAvailable) &&
     !props.params.submitting &&
     !props.params.pendingPlacement;
+  let input!: HTMLInputElement;
+  onSettled(() => {
+    if (terminalFolder() && props.params.place.browser.popoverOpen("project")) {
+      input.focus({ preventScroll: true });
+    }
+  });
   return (
     <form
       data-chat-autotype-exempt
       onSubmit={(event) => {
         event.preventDefault();
-        if (canUse()) {
+        if (!canUse()) {
+          return;
+        }
+        if (terminalFolder()) {
+          props.params.place.applyFolder(path().trim());
+          props.params.place.browser.close();
+        } else {
           props.params.place.selectDeviceFolder(path().trim());
         }
       }}
@@ -85,9 +103,11 @@ function DevicePathEntry(props: ProjectChipProps) {
         <input
           type="text"
           class="input"
+          autofocus={terminalFolder()}
           value={path()}
           placeholder={t("newSession.deviceFolderPathPlaceholder")}
           ref={(node) => {
+            input = node;
             if (props.focus) {
               props.focus.path = node;
             }
@@ -96,13 +116,15 @@ function DevicePathEntry(props: ProjectChipProps) {
         />
       </label>
       <div class="new-session-page__browser-actions">
-        <button
-          type="button"
-          class="new-session-page__browser-register"
-          onClick={() => props.params.place.browser.showRoot()}
-        >
-          {t("common.back")}
-        </button>
+        <Show when={!terminalFolder()}>
+          <button
+            type="button"
+            class="new-session-page__browser-register"
+            onClick={() => props.params.place.browser.showRoot()}
+          >
+            {t("common.back")}
+          </button>
+        </Show>
         <button type="submit" class="new-session-page__browser-use" disabled={!canUse()}>
           {t("newSession.browserUse")}
         </button>
@@ -351,7 +373,8 @@ export function ProjectPickerContent(props: ProjectChipProps) {
 
   return (
     <>
-      {props.params.place.browser.devicePathEntryOpen ? (
+      {props.params.place.browser.devicePathEntryOpen ||
+      (props.nativeTerminal && props.params.place.terminalOnNode) ? (
         <DevicePathEntry {...props} />
       ) : props.params.place.browser.browserOpen ? (
         <PlaceBrowser

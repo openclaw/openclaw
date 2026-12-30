@@ -6,6 +6,7 @@ import { resolveStateDir } from "../config/paths.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { hasErrnoCode } from "../infra/errors.js";
+import { createExecRequestOwner } from "../infra/exec-request-context.js";
 import type { GatewayRestartResumeWindows } from "../infra/gateway-boot-lifecycle.js";
 import { logWarn } from "../logger.js";
 import { redactToolPayloadText } from "../logging/redact.js";
@@ -29,12 +30,18 @@ import {
   createDurableProcessStore,
   type DurableProcessRecord,
 } from "./bash-durable-process-store.js";
+import {
+  failRestoringServices,
+  finishRestoringServices,
+  resetRestoredServices,
+} from "./bash-process-control.js";
 import { prepareAdoptedDurableProcessNotification } from "./bash-process-durable-notify.js";
 import { launchdDurableSupervisor } from "./bash-process-launchd.js";
 import {
   addSession,
   appendOutput,
   createProcessSession,
+  deleteSession,
   listExecSessionsForCancellation,
   setDurableProcessObserver,
   setExitWakeRecorder,
@@ -93,9 +100,46 @@ async function removeDurableRecord(
     }
   }).catch(warn);
 }
+
+const periodicReads = new WeakMap<
+  ProcessSession,
+  { due: number; reads: number; blocked?: boolean; missingPid?: number }
+>();
+
 async function observe() {
   for (const session of sessions()) {
-    await session.durable!.observe().catch(warn);
+    if (session.exited || session.processActivity?.resultSettled) {
+      continue;
+    }
+    const last = periodicReads.get(session);
+    const pid = session.pid;
+    let missingPid: number | undefined;
+    if (last && performance.now() < last.due) {
+      if (last.blocked || (pid ? pid === last.missingPid : last.reads >= 3)) {
+        continue;
+      }
+      if (pid) {
+        try {
+          process.kill(pid, 0);
+          continue;
+        } catch (error) {
+          if (!hasErrnoCode(error, "ESRCH")) {
+            continue;
+          }
+          missingPid = pid;
+        }
+      }
+    }
+    const poll = { due: Infinity, reads: (last?.reads ?? 0) + 1, blocked: true, missingPid };
+    periodicReads.set(session, poll);
+    try {
+      await session.durable!.observe();
+      poll.blocked = false;
+    } catch {
+      warn();
+    } finally {
+      poll.due = performance.now() + 5_000;
+    }
   }
 }
 
@@ -151,6 +195,7 @@ const ordinaryExitWakeRecorder = {
     const record: DurableProcessRecord = {
       kind: "ordinary",
       ...(session.sandboxContainerName ? { sandboxed: true as const } : {}),
+      ...(session.mcpTask ? { mcpTask: true as const } : {}),
       id: session.id,
       agentId: session.agentId,
       sessionKey: session.sessionKey,
@@ -165,6 +210,7 @@ const ordinaryExitWakeRecorder = {
       maxOutputChars: session.maxOutputChars,
       notifyOnExit: true,
       notifyOnExitEmptySuccess: session.notifyOnExitEmptySuccess,
+      execDelivery: session.execDelivery,
       operatorSource: captureExecRequesterSource(session.notifySessionTarget),
     };
     ordinaryRecords.set(session, record);
@@ -180,13 +226,15 @@ const ordinaryExitWakeRecorder = {
     writeOrdinary(session.id, () => persistence.remove(record.id));
   },
   hasPendingWake(chat: { agentId: string; sessionKey: string }) {
-    if (!store || !isExecNotifyOnExitEnabled(chat.agentId)) {
+    if (!store) {
       return false;
     }
+    const execNotices = isExecNotifyOnExitEnabled(chat.agentId);
     for (const record of pendingRestartWakes) {
       if (
         record.agentId === chat.agentId &&
         record.sessionKey === chat.sessionKey &&
+        (execNotices || record.mcpTask) &&
         canWakeRestoredChat(record)
       ) {
         return true;
@@ -219,9 +267,11 @@ async function settleLostOrdinaryProcess(
   appendOutput(
     session,
     "stderr",
-    stopped
-      ? `This background command (started ${startedAt}) was stopped when the Gateway ${crashed ? "restarted unexpectedly" : "shut down"}, so its result will not arrive. If you still need it, check its output and side effects, then run it again.\n`
-      : `The Gateway ${crashed ? "restarted unexpectedly" : "restarted"} while this background command (started ${startedAt}) was running. It may still be running, but its result will not wake this conversation. Check its output and side effects before running it again.\n`,
+    record.mcpTask
+      ? `The Gateway restarted while OpenClaw was following the MCP job in background session ${record.id} (started ${startedAt}). OpenClaw has lost track of it, which does not mean that it failed, stopped or was interrupted: the MCP server may still be running it or may have finished it. Its result will not arrive in this conversation. It should be started again only if the user asks for that.\n`
+      : stopped
+        ? `This background command (started ${startedAt}) was stopped when the Gateway ${crashed ? "restarted unexpectedly" : "shut down"}, so its result will not arrive. If you still need it, check its output and side effects, then run it again.\n`
+        : `The Gateway ${crashed ? "restarted unexpectedly" : "restarted"} while this background command (started ${startedAt}) was running. It may still be running, but its result will not wake this conversation. Check its output and side effects before running it again.\n`,
   );
   session.finalizing = true;
   session.notifyOnExit = canWakeRestoredChat(record);
@@ -255,6 +305,9 @@ async function settleLostOrdinaryProcess(
         durationMs: Date.now() - record.startedAt,
       }),
   });
+  if (record.mcpTask) {
+    deleteSession(session.id);
+  }
 }
 
 export async function initializeDurableProcesses(
@@ -277,6 +330,18 @@ export async function initializeDurableProcesses(
     { observationSignal: options.observationSignal },
   );
   store = current;
+  try {
+    await restoreDurableProcesses(current, options.crashWindows);
+  } catch (error) {
+    failRestoringServices(error, options.observationSignal?.aborted);
+    throw error;
+  }
+}
+
+async function restoreDurableProcesses(
+  current: DurableProcessStore,
+  crashWindows: GatewayRestartResumeWindows | undefined,
+) {
   setExitWakeRecorder(ordinaryExitWakeRecorder);
   const records = await current.list();
   const taskCleanup = records.some(
@@ -291,7 +356,7 @@ export async function initializeDurableProcesses(
       if (canWakeRestoredChat(record)) {
         pendingRestartWakes.add(record);
       }
-      void settleLostOrdinaryProcess(record, options.crashWindows)
+      void settleLostOrdinaryProcess(record, crashWindows)
         .catch(() => logWarn("exec: could not report a background command the last Gateway lost."))
         .finally(() => {
           pendingRestartWakes.delete(record);
@@ -331,6 +396,8 @@ export async function initializeDurableProcesses(
       truncated: false,
       backgrounded: true,
       independentService: true,
+      ...(record.execDelivery?.reportRoute !== undefined ? { replyOnExit: true as const } : {}),
+      cleanupUncertain: record.cancellationRequested === true && !record.result,
       cursorKeyMode: "normal",
     });
     if (record.notificationSettled && !record.result && record.notifyOnExit) {
@@ -342,6 +409,20 @@ export async function initializeDurableProcesses(
       return prepareAdoptedDurableProcessNotification(session);
     };
     await prepareNotification();
+    const yielded = record.notificationSettled === false;
+    if (session.notifySessionTarget && session.resumesYieldedRun === undefined) {
+      session.wakeOwners = [
+        createExecRequestOwner({
+          agentId: record.agentId,
+          sessionKey: record.sessionKey,
+          sessionId: session.notifySessionTarget.sessionId,
+          storePath: session.notifySessionTarget.storePath,
+        }),
+      ];
+    }
+    if (yielded && session.notifySessionTarget) {
+      session.resumesYieldedRun ??= true;
+    }
     const run = bind(session, record, current);
     if (task && restoreTask) {
       restoredTasks.set(task, restoreTask);
@@ -388,7 +469,11 @@ export async function initializeDurableProcesses(
         restoredResult.resolve();
       });
     }
+    if (!record.operatorSource || record.operatorSource.kind === "unavailable") {
+      session.unitWithoutRequester = record.unitName;
+    }
   }
+  finishRestoringServices();
   await Promise.all(restoredResults);
   setDurableProcessObserver(observe);
   for (const reconcile of restoredTasks.values()) {
@@ -408,10 +493,11 @@ export async function disposeDurableProcesses() {
       .map(waitForExecSession),
   );
   store = undefined;
+  resetRestoredServices();
 }
 
 export async function canStartDurableExecProcess(
-  session: ProcessSession,
+  session: Pick<ProcessSession, "agentId" | "sessionKey">,
   env?: NodeJS.ProcessEnv,
 ): Promise<boolean> {
   if (
@@ -444,7 +530,11 @@ function durableProcessTitle(session: ProcessSession): string {
 export async function startDurableExecProcess(
   session: ProcessSession,
   input: SpawnInput,
-  notification: { notifyOnExit?: boolean; notifyOnExitEmptySuccess?: boolean } = {},
+  notification: {
+    notifyOnExit?: boolean;
+    notifyOnExitEmptySuccess?: boolean;
+    operatorSource?: ProcessSession["operatorSource"];
+  } = {},
   spillOwner?: SpillOwner,
 ): Promise<ManagedRun> {
   if (!store || !session.agentId || !session.sessionKey || input.mode !== "child") {
@@ -474,7 +564,14 @@ export async function startDurableExecProcess(
     notifyOnExit: notification.notifyOnExit ?? session.notifyOnExit,
     notifyOnExitEmptySuccess:
       notification.notifyOnExitEmptySuccess ?? session.notifyOnExitEmptySuccess,
-    operatorSource: captureExecRequesterSource(session.notifySessionTarget),
+    replyOnExit: session.replyOnExit,
+    execDelivery: session.execDelivery,
+    // A record without this field is from a version that didn't always save who asked.
+    operatorSource: notification.operatorSource ??
+      captureExecRequesterSource(session.notifySessionTarget) ?? {
+        kind: "unavailable",
+        reason: "no-source",
+      },
   };
   const assertCurrent = () => {
     persistence.assertCurrent();
@@ -532,6 +629,8 @@ function bind(
     terminal = false,
     stopReason: TerminationReason | undefined;
   let cgroupDirectory: string | undefined;
+  let drainedTo = record.readOffset ?? 0;
+  let savedRead = `${record.readOffset ?? 0}:${record.readFlushed === true}`;
   let survivors: ReleasedProcess[] = [];
   const decoder = new StringDecoder("utf8"),
     sanitize = createStreamingBinaryOutputSanitizer();
@@ -566,7 +665,11 @@ function bind(
         const bytes = Buffer.alloc(Math.max(0, size - start));
         const { bytesRead } = await file.read(bytes, 0, bytes.length, start);
         offset = start + bytesRead;
-        appendOutput(session, "stdout", sanitize(decoder.write(bytes.subarray(0, bytesRead))));
+        const read = Math.max(0, Math.min(record.readOffset ?? 0, offset) - start);
+        if (read > 0) {
+          appendOutput(session, "stdout", sanitize(decoder.write(bytes.subarray(0, read))), true);
+        }
+        appendOutput(session, "stdout", sanitize(decoder.write(bytes.subarray(read, bytesRead))));
       } finally {
         await file.close();
       }
@@ -603,8 +706,14 @@ function bind(
       record.endedAt = endedAt;
     }
     session.endedAt = record.endedAt;
-    appendOutput(session, "stdout", sanitize(decoder.end()));
+    appendOutput(
+      session,
+      "stdout",
+      sanitize(decoder.end()),
+      record.readFlushed === true && record.readOffset === offset,
+    );
     terminal = true;
+    session.cleanupUncertain = false;
     stopMemoryWatch();
     exit.resolve({
       ...record.result,
@@ -708,7 +817,17 @@ function bind(
     },
     cancel: (assertSource) => {
       pendingRestartWakes.delete(record);
-      void cancel("manual-cancel", assertSource).catch(warn);
+      return cancel("manual-cancel", assertSource).catch(() => {
+        warn();
+        if (!terminal) {
+          session.cleanupUncertain = true;
+          appendOutput(
+            session,
+            "stderr",
+            "\nOpenClaw could not confirm that this command stopped. It may still be running.\n",
+          );
+        }
+      });
     },
     remove: () => {
       delete session.logPath;
@@ -729,6 +848,31 @@ function bind(
     drain: () => {
       stopMemoryWatch();
       return pending;
+    },
+    markRead: (covering) => {
+      const from = covering?.from ?? drainedTo,
+        to = offset,
+        flushed = terminal;
+      drainedTo = offset;
+      return {
+        from,
+        commit: () =>
+          void enqueue(async () => {
+            if (removal || evictedBeforeNotification) {
+              return;
+            }
+            const readOffset = record.readOffset ?? 0;
+            if (from <= readOffset && (to > readOffset || (to === readOffset && flushed))) {
+              record.readOffset = to;
+              record.readFlushed = flushed || undefined;
+            }
+            const read = `${record.readOffset ?? 0}:${record.readFlushed === true}`;
+            if (read !== savedRead) {
+              await persistence.upsert(record);
+              savedRead = read;
+            }
+          }).catch(warn),
+      };
     },
   };
   const activity = {

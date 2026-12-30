@@ -64,7 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           source .github/actions/setup-pnpm-store-cache/ensure-node.sh
-          openclaw_ensure_node "24.22.1"
+          openclaw_ensure_node "24.24.0"
 
       - &crabbox_retire_dependency_link_step
         name: Retire legacy Crabbox dependencies
@@ -251,7 +251,8 @@ jobs:
             done
           fi
 
-      - name: Prepare Crabbox shell
+      - &crabbox_prepare_shell_step
+        name: Prepare Crabbox shell
         shell: bash
         run: |
           set -euo pipefail
@@ -489,7 +490,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
 
       - name: Fetch main ref
         shell: powershell
@@ -733,30 +734,7 @@ jobs:
 
       - *crabbox_fetch_main_step
 
-      - name: Prepare Crabbox shell
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          node_bin="$(dirname "$(node -p 'process.execPath')")"
-          link_node_tool() {
-            local tool="$1"
-            local source="$node_bin/$tool"
-            local target="/usr/local/bin/$tool"
-            if [ -e "$target" ] && [ "$(readlink -f "$source")" = "$(readlink -f "$target")" ]; then
-              return
-            fi
-            sudo ln -sf "$source" "$target"
-          }
-          link_node_tool node
-          link_node_tool npm
-          link_node_tool npx
-          link_node_tool corepack
-          sudo tee /usr/local/bin/pnpm >/dev/null <<'PNPM'
-          #!/usr/bin/env bash
-          exec /usr/local/bin/corepack pnpm "$@"
-          PNPM
-          sudo chmod 0755 /usr/local/bin/pnpm
+      - *crabbox_prepare_shell_step
 
       - *crabbox_prepare_control_ui_e2e_step
       - *crabbox_ensure_docker_step
@@ -822,7 +800,6 @@ jobs:
         run: |
           set -euo pipefail
           job="${CRABBOX_JOB}"
-          if [ -z "$job" ]; then job=hydrate-github; fi
           case "$CRABBOX_ID" in
             ''|*[!A-Za-z0-9._-]*)
               echo "Invalid crabbox_id" >&2

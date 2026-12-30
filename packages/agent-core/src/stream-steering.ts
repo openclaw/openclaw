@@ -47,6 +47,10 @@ export function createStreamSteering(
       submitted = true;
       const pending = messages.filter(hasInternalSteeringPreparation);
       let release = pending.length ? undefined : observer.reserve(messages);
+      const isCurrent = () => {
+        const current = observer.peek();
+        return open && !signal.aborted && messages.every((message, i) => current[i] === message);
+      };
       const preparations: Array<(accepted: boolean) => void> = [];
       let dispatched = false;
       forwarding = forwarding
@@ -72,8 +76,7 @@ export function createStreamSteering(
               }
             }
             liveRead = undefined;
-            const current = observer.peek();
-            if (!open || signal.aborted || messages.some((message, i) => current[i] !== message)) {
+            if (!isCurrent()) {
               return;
             }
             release = observer.reserve(messages);
@@ -91,8 +94,16 @@ export function createStreamSteering(
             stop();
             return;
           }
+          const send = control.prepareSteer
+            ? await control.prepareSteer(userMessages)
+            : () => control.steer(userMessages);
+          if (!send || !isCurrent()) {
+            stop();
+            return;
+          }
+          release = observer.reserve(messages, true);
           dispatched = true;
-          if (!(await control.steer(userMessages))) {
+          if (!(await send())) {
             dispatched = false;
             stop();
           }

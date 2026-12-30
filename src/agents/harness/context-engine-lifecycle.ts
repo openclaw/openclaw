@@ -339,6 +339,7 @@ type PreparedHarnessContextEnginePrompt = {
   messages: AgentMessage[];
   systemPrompt: string;
   contextEnginePromptAuthority: NonNullable<AssembleResult["promptAuthority"]>;
+  historyShortened?: true;
   unwindowedContextEngineMessagesForPrecheck?: AgentMessage[];
 };
 
@@ -393,9 +394,21 @@ export async function prepareHarnessContextEnginePrompt(
       );
     };
     let bounded: AssembleResult;
+    let handingOff = false;
+    const beforePrompt = async () => {
+      handingOff = true;
+      await params.beforePrompt?.();
+      handingOff = false;
+    };
     try {
       const assembled = await assembleHarnessContextEngineWithinSourceScope(
-        params,
+        {
+          ...params,
+          beforePrompt:
+            params.beforePrompt && isActiveHarnessContextEngine(contextEngine)
+              ? beforePrompt
+              : undefined,
+        },
         contextEngine,
         tokenBudget,
         pipelineMessages,
@@ -403,10 +416,15 @@ export async function prepareHarnessContextEnginePrompt(
       bounded = prepareAssembly(assembled.result);
       snapshot = assembled.snapshot;
     } catch (error) {
+      if (handingOff) {
+        throw error;
+      }
       params.warn(`context engine assemble failed, using pipeline messages: ${String(error)}`);
       bounded = prepareAssembly({ messages: pipelineMessages, estimatedTokens: 0 });
     }
     const authority = bounded.promptAuthority ?? "assembled";
+    const assembledMessages = new Set(bounded.messages);
+    const historyShortened = pipelineMessages.some((message) => !assembledMessages.has(message));
     const { systemPromptAddition } = bounded;
     const compose = (systemPrompt: string) =>
       prependSystemPromptAdditionAfterCacheBoundary({ systemPrompt, systemPromptAddition });
@@ -418,6 +436,7 @@ export async function prepareHarnessContextEnginePrompt(
       messages: activeTurn ? bounded.messages.concat(activeTurn) : bounded.messages,
       systemPrompt: compose(initial.systemPrompt),
       contextEnginePromptAuthority: authority,
+      ...(historyShortened ? { historyShortened: true as const } : {}),
       ...(authority === "preassembly_may_overflow"
         ? { unwindowedContextEngineMessagesForPrecheck: preassemblyMessages }
         : {}),

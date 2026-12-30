@@ -5,7 +5,9 @@ import { resolveUserTimezone } from "../agents/date-time.js";
 import { resolveCronTimezone } from "./expression.js";
 import type { CronActiveHours } from "./types-shared.js";
 import type { CronSchedule } from "./types.js";
+import type { DeferredHookAction } from "./wake-contract.js";
 
+const SEASONAL_WINDOW_COUNT = 366;
 export const ACTIVE_WINDOW_LOOKAHEAD_MS = 48 * 3_600_000;
 export const OUTSIDE_CRON_ACTIVE_HOURS = "Outside this automation's active hours";
 
@@ -105,6 +107,7 @@ export function canCronScheduleReachActiveHours(
   runAtMs: number,
   staggerOffsetMs: number,
   userTimezone?: string,
+  hookAction?: DeferredHookAction,
 ): boolean | "unknown" {
   if (active.start === active.end) {
     return false;
@@ -116,16 +119,30 @@ export function canCronScheduleReachActiveHours(
   const endMs = clockMs(active.end);
   const windowMs = (endMs > startMs ? endMs : endMs + 86_400_000) - startMs;
   if (schedule.kind === "every") {
-    if (
-      !sameTimeZone(activeHoursTimezone(active, userTimezone), "UTC") ||
-      schedule.anchorMs === undefined
-    ) {
+    const utc = sameTimeZone(activeHoursTimezone(active, userTimezone), "UTC");
+    if (hookAction === "wake" && (!utc || schedule.anchorMs === undefined)) {
       return isCronWithinActiveHours(active, runAtMs, userTimezone) || "unknown";
     }
     const periodMs = intervalPhaseStepMs(schedule.everyMs);
     const cycleReachesWindow = (phaseMs: number) =>
       (((Math.floor(phaseMs) - startMs) % periodMs) + periodMs) % periodMs < windowMs;
-    return cycleReachesWindow(runAtMs) || cycleReachesWindow(schedule.anchorMs);
+    const anchor = schedule.anchorMs ?? runAtMs;
+    if (utc) {
+      return cycleReachesWindow(runAtMs) || cycleReachesWindow(anchor);
+    }
+    const formatter = activeHoursFormatter(active, userTimezone);
+    const minute = Math.floor(runAtMs / 60_000) * 60_000;
+    for (let day = 0; day < SEASONAL_WINDOW_COUNT; day++) {
+      const at = asDateTimestampMs(minute + day * 86_400_000);
+      if (at === undefined) {
+        break;
+      }
+      const offset = clockMs(formatter.format(at)) - (minute % 86_400_000);
+      if (cycleReachesWindow(runAtMs + offset) || cycleReachesWindow(anchor + offset)) {
+        return true;
+      }
+    }
+    return false;
   }
   const timezone = resolveCronTimezone(schedule.tz);
   if (isCronWithinActiveHours(active, runAtMs, userTimezone)) {
@@ -177,7 +194,42 @@ export function firstCronActiveTimeInRange(
   if (active.start === active.end) {
     return undefined;
   }
+  return firstOpening(active, activeHoursFormatter(active, userTimezone), fromMs, throughMs);
+}
+
+export function firstActiveCronRunAtMs(
+  active: CronActiveHours,
+  pending: number,
+  nextRun: (afterMs: number) => number | undefined,
+  userTimezone?: string,
+  hookAction?: DeferredHookAction,
+) {
   const formatter = activeHoursFormatter(active, userTimezone);
+  const webhook = hookAction === "wake";
+  let through = pending + ACTIVE_WINDOW_LOOKAHEAD_MS;
+  let cursor = pending;
+  for (let i = 0; webhook ? cursor <= through : i < SEASONAL_WINDOW_COUNT; i++) {
+    const opening = firstOpening(active, formatter, cursor, through);
+    const later = opening === undefined ? undefined : nextRun(opening - 1);
+    if (later === undefined || containsMinute(active, formatter.format(later))) {
+      return later;
+    }
+    cursor = later + 1;
+    if (!webhook) {
+      through = cursor + ACTIVE_WINDOW_LOOKAHEAD_MS;
+    } else if (i === 0) {
+      through = Math.max(through, later + 86_400_000);
+    }
+  }
+  return undefined;
+}
+
+function firstOpening(
+  active: CronActiveHours,
+  formatter: Intl.DateTimeFormat,
+  fromMs: number,
+  throughMs: number,
+): number | undefined {
   if (fromMs > throughMs) {
     return undefined;
   }

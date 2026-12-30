@@ -595,7 +595,7 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       (opts?.requiresToolAuthority === true || opts?.requiresToolAuthority === "after-prefilter")
         ? { requiresToolAuthority: opts.requiresToolAuthority }
         : {}),
-      ...(hookName === "session_end" && conversationAccessAllowed
+      ...(PLUGIN_HOOK_METADATA[hookName].conversationContent && conversationAccessAllowed
         ? { conversationAccessAllowed: true }
         : {}),
       source: record.source,

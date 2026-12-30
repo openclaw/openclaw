@@ -41,7 +41,7 @@ const cases = [
     served: "drex-max-v1.1",
     url: "https://console.nace.ai/v1/decisions",
     format: "openai",
-    maxScore: 255,
+    maxScore: 10,
     maxQuestions: 400,
   },
   {

@@ -20,13 +20,15 @@ import {
 import { isHandoffBoundaryItem } from "../chat-sessions-yield.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { coalesceSystemEvents } from "../chat-system-event-grouping.ts";
-import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import type { TranscriptPart } from "../chat-thread-incremental.ts";
+import { persistedMessageEntryId, rawMessageTimestamp } from "../chat-thread-items.ts";
 import {
   type buildCachedChatItems,
   findLiveStreamIndex,
   getExpansionStateVersion,
   getExplicitToolExpansion,
   getChatItemsGeneration,
+  getTranscriptParts,
   setExpansionState,
 } from "../chat-thread.ts";
 import { isInterSessionMessage, isSessionActivityGroup } from "../chat-turn-boundary.ts";
@@ -65,6 +67,7 @@ type TranscriptChain = Readonly<{
   transcriptItems: readonly ChatRenderItem[];
   continuations: ReadonlyMap<string, StreamGroupPart[]>;
   live?: LiveOwner;
+  parts?: readonly TranscriptChain[];
 }>;
 
 type TranscriptIndex = Readonly<{
@@ -78,7 +81,7 @@ type TranscriptIndex = Readonly<{
 
 type TranscriptIndexSource = Pick<
   TranscriptChain,
-  "searchActive" | "transcriptItems" | "continuations" | "live"
+  "searchActive" | "transcriptItems" | "continuations" | "live" | "parts"
 >;
 
 type LiveStream = Extract<ReturnType<typeof buildCachedChatItems>[number], { kind: "stream" }>;
@@ -94,6 +97,7 @@ type ChainEntry = {
 };
 
 const chains = new WeakMap<object, ChainEntry>();
+const partChains = createTranscriptMemo<TranscriptChain>();
 const indexes = createTranscriptMemo<TranscriptIndex>();
 const rowRevisions = createTranscriptMemo<string>();
 const presentationRows = createTranscriptMemo<readonly TranscriptRow<ChatRenderItem>[]>();
@@ -155,22 +159,24 @@ function ownsStream(item: ChatRenderItem, stream: LiveStream): item is StreamOwn
         item.parts.some((part) => part.kind === "stream-run" && part.parts.includes(stream));
 }
 
+type ChainOptions = {
+  sessionKey: string;
+  runWorking: boolean;
+  searchActive: boolean;
+  showToolCalls?: boolean;
+  bubbleMode?: boolean;
+  messages?: readonly unknown[];
+  activeRunId?: string | null;
+  activeRunIds?: readonly string[];
+  session?: Pick<
+    GatewaySessionRow,
+    "key" | "lastRunId" | "status" | "runtimeMs" | "abortedLastRun"
+  >;
+};
+
 export function projectTranscriptChain(
   chatItems: ReturnType<typeof buildCachedChatItems>,
-  options: {
-    sessionKey: string;
-    runWorking: boolean;
-    searchActive: boolean;
-    showToolCalls?: boolean;
-    bubbleMode?: boolean;
-    messages?: readonly unknown[];
-    activeRunId?: string | null;
-    activeRunIds?: readonly string[];
-    session?: Pick<
-      GatewaySessionRow,
-      "key" | "lastRunId" | "status" | "runtimeMs" | "abortedLastRun"
-    >;
-  },
+  options: ChainOptions,
 ): TranscriptChain {
   const { session } = options;
   const liveIndex = findLiveStreamIndex(chatItems);
@@ -197,7 +203,80 @@ export function projectTranscriptChain(
   if (cached?.key.every((value, index) => Object.is(value, key[index]))) {
     return cached.value;
   }
-  const streamRuns = coalesceStreamRuns(chatItems);
+  const parts = options.searchActive ? undefined : getTranscriptParts(chatItems);
+  const active = [options.activeRunId, ...(options.activeRunIds ?? [])];
+  const settledRunActive = parts
+    ?.slice(0, -1)
+    .some(({ claims }) => active.some((runId) => runId && claims.has(`run:${runId}`)));
+  const value =
+    parts && parts.length > 1 && !settledRunActive
+      ? joinChains(projectChainParts(parts, chatItems, liveStream, options))
+      : projectChainPart(chatItems, liveStream, options);
+  chains.set(chatItems, { key, value });
+  return value;
+}
+
+function projectChainParts(
+  parts: readonly TranscriptPart[],
+  chatItems: ReturnType<typeof buildCachedChatItems>,
+  liveStream: ReturnType<typeof buildCachedChatItems>[number] | undefined,
+  options: ChainOptions,
+): TranscriptChain[] {
+  const { session } = options;
+  const active = options.runWorking || options.activeRunId || options.activeRunIds?.length;
+  const settled = active || liveStream ? parts.slice(0, -1) : parts;
+  const idle = { ...options, runWorking: false, activeRunId: null, activeRunIds: undefined };
+  const key = [
+    options.showToolCalls,
+    options.bubbleMode,
+    session?.key,
+    session?.lastRunId,
+    session?.status,
+    session?.abortedLastRun,
+    session?.runtimeMs,
+    readLiveTerminalRevision(),
+  ];
+  const chainParts = settled.map((part) =>
+    partChains(part, key, () =>
+      projectChainPart(part.items, undefined, { ...idle, messages: part.messages }),
+    ),
+  );
+  if (settled !== parts) {
+    const { messages } = parts.at(-1)!;
+    const start = settled.reduce((total, { items }) => total + items.length, 0);
+    chainParts.push(projectChainPart(chatItems.slice(start), liveStream, { ...options, messages }));
+  }
+  return chainParts;
+}
+
+function joinChains(parts: readonly TranscriptChain[]): TranscriptChain {
+  const last = parts.at(-1)!;
+  const transcriptItems = parts.flatMap((part) => part.transcriptItems);
+  return {
+    ...last,
+    parts,
+    transcriptItems,
+    collapsedItems: parts.flatMap((part) => part.collapsedItems),
+    workGroups: parts.flatMap((part) => part.workGroups),
+    interruptedRunIds: new Set(parts.flatMap((part) => [...part.interruptedRunIds])),
+    runDurations: joinMaps(parts.map((part) => part.runDurations)),
+    live: last.live && {
+      ...last.live,
+      transcriptIndex:
+        transcriptItems.length - last.transcriptItems.length + last.live.transcriptIndex,
+    },
+  };
+}
+
+const joinMaps = <K, V>(maps: readonly ReadonlyMap<K, V>[]) =>
+  new Map(maps.flatMap((map) => [...map]));
+
+function projectChainPart(
+  chatItems: TranscriptPart["items"],
+  liveStream: ReturnType<typeof buildCachedChatItems>[number] | undefined,
+  options: ChainOptions,
+): TranscriptChain {
+  const streamRuns = coalesceStreamRuns([...chatItems]);
   const runDurations = resolveTurnRunDurations(streamRuns, options);
   const frames = coalesceAgentRunFrames(
     coalesceActivityRuns(
@@ -308,7 +387,7 @@ export function projectTranscriptChain(
       return runId ? [runId] : [];
     }),
   );
-  const value: TranscriptChain = {
+  return {
     interruptedRunIds,
     runDurations,
     collapsedItems,
@@ -326,15 +405,13 @@ export function projectTranscriptChain(
     searchActive: options.searchActive,
     live: liveOwner,
   };
-  chains.set(chatItems, { key, value });
-  return value;
 }
 
-function estimateMessageGroupSize(group: MessageGroup): number | undefined {
+function estimateMessageGroupSize(group: MessageGroup, compact = false): number | undefined {
   if (group.role !== "user" && group.role !== "assistant") {
     return undefined;
   }
-  let size = 72;
+  let size = compact ? 0 : 72;
   for (const source of group.messages) {
     for (const part of normalizeMessage(source.message).content) {
       if (part.type === "image") {
@@ -364,7 +441,7 @@ function estimateMessageGroupSize(group: MessageGroup): number | undefined {
       }
     }
   }
-  return Math.max(CHAT_TRANSCRIPT_ESTIMATED_ROW_PX, size);
+  return Math.max(compact ? 32 * group.messages.length : CHAT_TRANSCRIPT_ESTIMATED_ROW_PX, size);
 }
 
 function messageRevision(message: object): string {
@@ -378,6 +455,19 @@ function messageRevision(message: object): string {
   return revision;
 }
 
+function countSources(items: readonly ChatRenderItem[]): number {
+  let count = 0;
+  for (const item of items) {
+    for (const group of chatItemGroups(item)) {
+      count += group.messages.length;
+    }
+    if (count > 512) {
+      break;
+    }
+  }
+  return count;
+}
+
 export function projectTranscriptIndex(
   chain: TranscriptIndexSource,
   sharedExpansion: Map<string, boolean>,
@@ -386,6 +476,7 @@ export function projectTranscriptIndex(
     "assistantName" | "currentAgentId" | "agents" | "userId" | "userName" | "messageReactions"
   >,
   readerExpandedWork?: ReadonlySet<string>,
+  sourceCount = countSources(chain.transcriptItems),
 ): TranscriptIndex {
   const { currentAgentId, messageReactions, assistantName, agents, userId, userName } = props;
   const cacheKey = [
@@ -398,24 +489,35 @@ export function projectTranscriptIndex(
     userId,
     userName,
     messageReactions,
+    sourceCount > 512,
+    sourceCount > 256,
   ];
   return indexes(chain, cacheKey, (): TranscriptIndex => {
+    if (chain.parts) {
+      const parts = chain.parts.map((part) =>
+        projectTranscriptIndex(part, sharedExpansion, props, readerExpandedWork, sourceCount),
+      );
+      return {
+        messageRowKeysById: joinMaps(parts.map((part) => part.messageRowKeysById)),
+        transcriptMessageKeys: joinMaps(parts.map((part) => part.transcriptMessageKeys)),
+        loadedReplySources: joinMaps(parts.map((part) => part.loadedReplySources)),
+        positionIndex: {
+          markers: parts.flatMap((part) => part.positionIndex.markers),
+          markerIdsByMessageId: joinMaps(
+            parts.map((part) => part.positionIndex.markerIdsByMessageId),
+          ),
+        },
+        rows: parts.flatMap((part) => part.rows),
+        liveItem: parts.at(-1)!.liveItem,
+      };
+    }
     const expandedToolCards = readerExpandedWork?.size ? new Map(sharedExpansion) : sharedExpansion;
     for (const key of readerExpandedWork ?? []) {
       if (getExplicitToolExpansion(sharedExpansion, key) === undefined) {
         expandedToolCards.set(key, true);
       }
     }
-    let sourceCount = 0;
-    const prepareIdleFrameFragments = chain.transcriptItems.some((item) => {
-      for (const group of chatItemGroups(item)) {
-        sourceCount += group.messages.length;
-        if (sourceCount > 512) {
-          return true;
-        }
-      }
-      return false;
-    });
+    const prepareIdleFrameFragments = sourceCount > 512;
     const windowCompletedFrames = sourceCount > 256;
     const loadedReplySources = new Map<string, LoadedReplySource>();
     const messageRowKeysById = new Map<string, string>();
@@ -466,24 +568,15 @@ export function projectTranscriptIndex(
           : [item];
       for (const rowItem of rendered) {
         const fragment = rowItem.kind === "agent-run-frame" && Boolean(rowItem.fragment);
-        const retainDom = fragment;
         const estimatedSize =
-          rowItem.kind === "agent-run-frame" && rowItem.fragment
-            ? rowItem.parts.reduce(
-                (size, part) =>
-                  size +
-                  (part.kind === "group" && part.role === "assistant" ? part.messages.length : 1),
-                0,
-              ) *
-              CHAT_TRANSCRIPT_ESTIMATED_ROW_PX *
-              2
+          rowItem.kind === "agent-run-frame" && rowItem.outcome.kind === "completed"
+            ? rowItem.parts.reduce((height, part) => height + estimatePart(part, fragment), 0)
             : rowItem.kind === "group"
               ? estimateMessageGroupSize(rowItem)
               : undefined;
         rows.push({
           ...row(rowItem),
           estimatedSize,
-          retainDom,
           prewarm: rowItem.kind === "group" || (fragment && !prepareIdleFrameFragments),
         });
       }
@@ -560,6 +653,16 @@ export function projectTranscriptIndex(
   });
 }
 
+function estimatePart(part: AgentRunFrameRenderItem["parts"][number], fragment: boolean): number {
+  if (part.kind !== "group" || part.role === "tool") {
+    return 32;
+  }
+  if (fragment && part.messages.length > 1) {
+    return part.messages.length * CHAT_TRANSCRIPT_ESTIMATED_ROW_PX * 2;
+  }
+  return estimateMessageGroupSize(part, true) ?? 32;
+}
+
 function completedFrameRows(
   frame: AgentRunFrameRenderItem,
   expanded: ReadonlyMap<string, boolean>,
@@ -603,12 +706,14 @@ function completedFrameRows(
   };
   const append = (part: AgentRunFrameRenderItem["parts"][number]): void => {
     if (part.kind === "group" && part.role === "assistant" && part.messages.length > messageLimit) {
-      for (let offset = 0; offset < part.messages.length; offset += messageLimit) {
-        const messages = part.messages.slice(offset, offset + messageLimit);
+      let end = part.messages.length % messageLimit || messageLimit;
+      for (let offset = 0; offset < part.messages.length; offset = end, end += messageLimit) {
+        const messages = part.messages.slice(offset, end);
         append(
           Object.assign({}, part, {
-            key: offset === 0 ? part.key : `group:${part.role}:${messages[0]!.key}`,
+            key: offset === 0 ? part.key : `slice:${messages[0]!.key}`,
             messages,
+            timestamp: rawMessageTimestamp(messages[0]!.message) ?? part.timestamp,
           }),
         );
       }
@@ -665,7 +770,11 @@ function completedFrameRows(
         last: index === chunks.length - 1,
         firstAssistant,
         representative: firstAssistant ?? groups[0],
-        firstBubbleKey,
+        firstBubbleKey: parts
+          .flatMap(chatItemGroups)
+          .some((group) => group.messages.some((message) => message.key === firstBubbleKey))
+          ? firstBubbleKey
+          : null,
         work: work?.kind === "work-group" ? work : undefined,
       },
     }),

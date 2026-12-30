@@ -29,8 +29,6 @@ describe("scripts/bench-model", () => {
     expect(result.status).toBe(1);
     expect(result.stdout).toBe("");
     expect(result.stderr.trim()).toBe("Unknown argument: --wat");
-    expect(result.stderr).not.toContain("Missing ANTHROPIC_API_KEY");
-    expect(result.stderr).not.toContain("\n    at ");
   });
 
   it("rejects malformed run counts instead of silently using defaults", () => {

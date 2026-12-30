@@ -32,6 +32,7 @@ import type {
   MemorySourceIndexRow,
 } from "./manager-source-index-kernel.js";
 import { memoryChunkRowId } from "./manager-source-index-kernel.js";
+import { loadMemorySourceFileState } from "./manager-source-state.js";
 
 const expectOk = (result: unknown) => expect(result).toMatchObject({ ok: true });
 const expectOutcome = (result: unknown, value: boolean) =>
@@ -241,6 +242,98 @@ describe("bounded memory publication transfer", () => {
     expectRows(db, "SELECT hash, embedding FROM memory_embedding_cache", [
       { hash: "current", embedding: encodeMemoryEmbedding([-0, 0.25]) },
     ]);
+  });
+
+  it("restores only proven file provenance and retains embeddings through the publication owner", async () => {
+    const owner = await createOwner();
+    const db = fixtureWriter(owner);
+    const backend = await createBackend(owner, () => undefined);
+    const source = replacement();
+    source.entry.mtimeMs = 100.25;
+    source.chunks[0]!.provenance = {
+      originClass: "untrusted",
+      sessionKind: "unknown",
+      observedAt: 100,
+    };
+    await publish(owner, source);
+    const session = {
+      ...source,
+      source: "sessions" as const,
+      agentId: "main",
+      sessionId: "retained-session",
+    };
+    await publish(owner, session);
+    const mixed = replacement("Mixed lineage");
+    mixed.entry.path = "memory/mixed.md";
+    mixed.chunks[0]!.provenance = source.chunks[0]!.provenance;
+    mixed.chunks.push({
+      ...mixed.chunks[0]!,
+      hash: "mixed-other",
+      startLine: 2,
+      endLine: 2,
+      provenance: { originClass: "agent", sessionKind: "interactive", observedAt: 100 },
+    });
+    mixed.embeddings.push([...mixed.embeddings[0]!]);
+    await publish(owner, mixed);
+    const provenanceBeforeRefresh = db
+      .prepare("SELECT * FROM memory_index_chunk_provenance ORDER BY chunk_id")
+      .all();
+    expectOutcome(
+      backend.execute({
+        type: "source.refresh",
+        input: {
+          path: mixed.entry.path,
+          source: "memory",
+          expectedHash: mixed.entry.hash,
+          hash: mixed.entry.hash,
+          mtime: 200,
+          size: mixed.entry.size,
+        },
+      }),
+      true,
+    );
+    expect(
+      db.prepare("SELECT * FROM memory_index_chunk_provenance ORDER BY chunk_id").all(),
+    ).toEqual(provenanceBeforeRefresh);
+    const before = db.prepare("SELECT id, embedding FROM memory_index_chunks ORDER BY id").all();
+    const revision = readMemoryDatabaseRevision(db);
+    const restore = (expectedHash: string, observedAt = 100) =>
+      backend.execute({
+        type: "source.restoreFileProvenance",
+        input: { path: source.entry.path, expectedHash, observedAt },
+      });
+    expectOutcome(restore("superseded"), false);
+    expectOutcome(restore(source.entry.hash, 99), false);
+    expectOutcome(
+      backend.execute({
+        type: "source.restoreFileProvenance",
+        input: { path: mixed.entry.path, expectedHash: mixed.entry.hash, observedAt: 100 },
+      }),
+      false,
+    );
+    expect(
+      loadMemorySourceFileState({ db, source: "memory", includeFileQuarantine: true }),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: source.entry.path, fileQuarantine: true }),
+      ]),
+    );
+    expectOutcome(restore(source.entry.hash), true);
+    expectOutcome(restore(source.entry.hash), false);
+    expect(db.prepare("SELECT id, embedding FROM memory_index_chunks ORDER BY id").all()).toEqual(
+      before,
+    );
+    expect(
+      db
+        .prepare(`SELECT chunk.source, provenance.origin_class FROM memory_index_chunks AS chunk
+      JOIN memory_index_chunk_provenance AS provenance ON provenance.chunk_id = chunk.id
+      WHERE chunk.path = ? ORDER BY chunk.source`)
+        .all(source.entry.path),
+    ).toEqual([
+      { source: "memory", origin_class: "agent" },
+      { source: "sessions", origin_class: "untrusted" },
+    ]);
+    expect(readMemoryDatabaseRevision(db)).toBe(revision + 1);
   });
 
   it.each(["success", "stale", "write", "transaction", "commit"] as const)(

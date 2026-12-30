@@ -23,7 +23,49 @@ struct OnboardingOpenClawIDMemberJoinTests {
         var joined: [String] = []
         var saved: OpenClawIDDiscoverySession?
         var clipboard: String?
+        var staged: [UUID: OpenClawIDCanonicalJSON] = [:]
         var now = Date(timeIntervalSince1970: 1_800_000_000)
+    }
+
+    @Test func `a v2 join resumes with its original keys and account without another redemption`() async throws {
+        let (defaults, suite) = try Self.defaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let http = MemberDiscovery()
+        let effects = Effects()
+        let digest = OpenClawIDNodeIdentity.base64URL(Data(repeating: 1, count: 32))
+        let secret = OpenClawIDNodeIdentity.base64URL(Data(repeating: 2, count: 32))
+        effects.clipboard = "https://\(Self.claw)/join#v=2&clawId=test&generation=g1&bindingDigest=\(digest)" +
+            "&inviteId=be6d608a-6460-4a87-83f6-7b40a3dbc31e&secret=\(secret)"
+        let service = Self.service(http: http, effects: effects, defaults: defaults)
+        _ = try await service.perform(.signIn)
+        _ = try await service.perform(.joinWithInvite)
+        #expect(try await service.perform(.pasteInvite) == .memberRequest(
+            claw: Self.claw, device: "Fixture Mac", account: "bob@example.test"))
+        #expect(await http.redemptions == 0)
+        let store = MacOpenClawIDDeviceStore(defaults: defaults, databaseURL: Self.database())
+        let step = try await service.perform(.requestJoin)
+        let pending = try #require(store.pendingJoin())
+        let code = try #require(pending.comparisonCode)
+        #expect(step == .memberPending(claw: Self.claw, device: "Fixture Mac", code: code))
+        let before = try OpenClawIDV2Join.resume(
+            record: #require(effects.staged[pending.deviceEnrollmentID]), origin: Self.configuration.discoveryOrigin)
+        #expect(!before.submitted)
+        await #expect(throws: URLError.self) { try await service.perform(.checkApproval) }
+        service.cancel()
+        let after = try OpenClawIDV2Join.resume(
+            record: #require(effects.staged[pending.deviceEnrollmentID]), origin: Self.configuration.discoveryOrigin)
+        #expect(after.submitted)
+        #expect(before.peerKey == after.peerKey)
+        let other = Self.service(http: MemberDiscovery(account: "other"), effects: effects, defaults: defaults)
+        #expect(try await other.perform(.signIn) == .problem(.notInvited(account: "bob@example.test")))
+        let reopened = Self.service(http: http, effects: effects, defaults: defaults)
+        #expect(try await reopened.start(.connect) == step)
+        await #expect(throws: URLError.self) { try await reopened.perform(.checkApproval) }
+        #expect(await http.v2Requests == 1)
+        _ = try await reopened.perform(.cancelJoin)
+        #expect(store.pendingJoin() == nil)
+        #expect(effects.forgotten == [pending.deviceEnrollmentID])
+        #expect(effects.installed.isEmpty)
     }
 
     @Test func `a pasted invite joins with its role and no node once an owner approves`() async throws {
@@ -109,12 +151,14 @@ struct OnboardingOpenClawIDMemberJoinTests {
         #expect(effects.installed.isEmpty)
     }
 
-    @Test func `a saved request resumes for its account and cancelling forgets its keys`() async throws {
+    @Test(arguments: [false, true])
+    func `cancelling a resumed join requires issuer sign in only for v2 claws`(ownsV2: Bool) async throws {
         let (defaults, suite) = try Self.defaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let effects = Effects()
         effects.clipboard = try Self.link()
-        let first = Self.service(http: MemberDiscovery(), effects: effects, defaults: defaults)
+        let account = ownsV2 ? "test-owner" : "acct_bob"
+        let first = Self.service(http: MemberDiscovery(account: account), effects: effects, defaults: defaults)
         _ = try await first.perform(.signIn)
         _ = try await first.perform(.joinWithInvite)
         _ = try await first.perform(.pasteInvite)
@@ -124,10 +168,25 @@ struct OnboardingOpenClawIDMemberJoinTests {
             .pendingJoin())
         #expect(effects.forgotten.isEmpty)
 
-        let reopened = Self.service(http: MemberDiscovery(), effects: effects, defaults: defaults)
+        let owned = try ownsV2 ? [MacOpenClawIDV2SessionTests.listing()] : []
+        let reopened = Self.service(
+            http: MemberDiscovery(account: account, owned: owned),
+            effects: effects,
+            defaults: defaults)
         #expect(try await reopened.start(.connect) == .memberPending(claw: Self.claw, device: "Fixture Mac"))
-        // Not a member yet: cancelling leads back to joining with an invite.
-        #expect(try await reopened.perform(.cancelJoin) == .problem(.notInvited(account: "bob@example.test")))
+        let cancelled = try await reopened.perform(.cancelJoin)
+        if ownsV2 {
+            #expect(cancelled == .signIn)
+            guard case .claws = try await reopened.perform(.signIn) else {
+                Issue.record("Expected the claw picker after issuer sign-in")
+                return
+            }
+            #expect(try await reopened.perform(.selectClaw("test-claw")) == .requestV2(
+                claw: "claw.example.test",
+                member: false))
+        } else {
+            #expect(cancelled == .problem(.notInvited(account: "bob@example.test")))
+        }
         #expect(effects.forgotten == [pending.deviceEnrollmentID])
         #expect(MacOpenClawIDDeviceStore(defaults: defaults, databaseURL: Self.database()).pendingJoin() == nil)
 
@@ -139,6 +198,45 @@ struct OnboardingOpenClawIDMemberJoinTests {
         #expect(store.pendingJoin() == pending)
     }
 
+    /// An owner's own claw, and a member the owner did or did not carry over during the upgrade.
+    @Test(arguments: [true, false], [true, false])
+    func `reconnecting goes straight to the claw that replaced this one`(listed: Bool, member: Bool) async throws {
+        let (defaults, suite) = try Self.defaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let effects = Effects()
+        let store = MacOpenClawIDDeviceStore(defaults: defaults, databaseURL: Self.database())
+        let device = MacOpenClawIDDevice(
+            hostname: "claw.example.test",
+            clawID: Self.clawID,
+            discoveryOrigin: Self.configuration.discoveryOrigin,
+            deviceEnrollmentID: UUID(),
+            nodeEnrollmentID: member ? nil : UUID(),
+            approvedWith: member ? .invite : .device,
+            memberRole: member ? "operator" : nil,
+            memberAccountID: member ? "acct_bob" : nil)
+        store.save(device)
+        store.reconnect.save(.init(
+            enrollmentID: device.deviceEnrollmentID, kind: .upgraded(successorClawID: "test-claw")))
+        var row = try MacOpenClawIDV2SessionTests.listing()
+        if member, case var .object(fields) = row {
+            fields["memberRole"] = .string("operator")
+            row = .object(fields)
+        }
+        let http = MemberDiscovery(account: member ? "acct_bob" : "test-owner", owned: listed ? [row] : [])
+        let service = Self.service(http: http, effects: effects, defaults: defaults)
+        #expect(try await service.start(.reconnect) == .signIn)
+        let step = try await service.perform(.signIn)
+        #expect(step == (listed
+                ? .requestV2(
+                    claw: device.hostname, member: member, reconnecting: member ? .chat : .chatAndTools)
+                : .problem(.notListed(claw: device.hostname, account: "bob@example.test", member: member))))
+        // Neither outcome looks for a v1 claw to fall back to.
+        #expect(await http.claws == 0)
+        #expect(effects.installed.isEmpty)
+        service.cancel()
+        #expect(MacOpenClawIDDeviceStore(defaults: defaults, databaseURL: Self.database()).load() == device)
+    }
+
     @Test func `an unanswered request expires only after admission is checked`() async throws {
         let (defaults, suite) = try Self.defaults()
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -146,8 +244,12 @@ struct OnboardingOpenClawIDMemberJoinTests {
         let store = MacOpenClawIDDeviceStore(defaults: defaults, databaseURL: Self.database())
         let deviceID = UUID()
         store.savePendingJoin(.init(
-            hostname: Self.claw, clawID: Self.clawID, rootFingerprint: "fp:" + String(repeating: "a", count: 64),
-            discoveryOrigin: Self.configuration.discoveryOrigin, deviceEnrollmentID: deviceID, accountID: "acct_bob",
+            hostname: Self.claw,
+            clawID: Self.clawID,
+            rootFingerprint: "fp:" + String(repeating: "a", count: 64),
+            discoveryOrigin: Self.configuration.discoveryOrigin,
+            deviceEnrollmentID: deviceID,
+            accountID: "acct_bob",
             requestedAt: effects.now.addingTimeInterval(-7 * 86400)))
         let http = MemberDiscovery()
         let service = Self.service(http: http, effects: effects, defaults: defaults)
@@ -279,6 +381,10 @@ struct OnboardingOpenClawIDMemberJoinTests {
                 readKitFile: { nil },
                 readInviteLink: { effects.clipboard },
                 store: MacOpenClawIDDeviceStore(defaults: defaults, databaseURL: database),
+                stageJoin: { join, id, origin in effects.staged[id] = join.pendingRecord(origin: origin) },
+                resumeJoin: { id, origin in
+                    try OpenClawIDV2Join.resume(record: #require(effects.staged[id]), origin: origin)
+                },
                 savedSession: { effects.saved },
                 saveSession: { effects.saved = $0 },
                 forgetKeys: { device, _ in effects.forgotten.append(device) },
@@ -325,6 +431,8 @@ struct OnboardingOpenClawIDMemberJoinTests {
     /// it also plays the member's other device approving this Mac over SAS.
     private actor MemberDiscovery: OpenClawIDNodeEnrollmentHTTP {
         private let account: String
+        private let owned: [OpenClawIDCanonicalJSON]
+        private(set) var v2Requests = 0
         private let member: Bool
         private let gateway = Curve25519.Signing.PrivateKey()
         private let ephemeralE = Curve25519.KeyAgreement.PrivateKey()
@@ -344,12 +452,14 @@ struct OnboardingOpenClawIDMemberJoinTests {
 
         init(
             account: String = "acct_bob",
+            owned: [OpenClawIDCanonicalJSON] = [],
             member: Bool = false,
             mailFailure: MailFailure? = nil,
             lookupFailures: Int = 0,
             bindFailures: Int = 0)
         {
             self.account = account
+            self.owned = owned
             self.member = member
             self.mailFailure = mailFailure
             self.lookupFailures = lookupFailures
@@ -371,6 +481,14 @@ struct OnboardingOpenClawIDMemberJoinTests {
                     "session": .string("ds_member"), "account_id": .string(self.account),
                     "email": .string("bob@example.test"), "expires_at": .integer(9_999_999_999),
                 ]))
+            case ("GET", "/v2/account/claws"): return json(.array(self.owned))
+            case ("POST", "/v2/claws/test/join-requests"):
+                self.v2Requests += 1
+                #expect(request.value(forHTTPHeaderField: "authorization") == "Bearer fixture-id-token")
+                return .init(status: 201, body: Data(#"{"requestId":"receipt"}"#.utf8))
+            case ("GET", "/v2/claws/test/join-requests/receipt"):
+                #expect(request.value(forHTTPHeaderField: "authorization") == "Bearer ds_member")
+                throw URLError(.networkConnectionLost)
             case ("GET", "/v1/claws"):
                 self.claws += 1
                 let claws: [OpenClawIDCanonicalJSON] = listed || self.member ? [.object([
@@ -463,7 +581,8 @@ struct OnboardingOpenClawIDMemberJoinTests {
                     "eph_n": .string(OpenClawIDNodeIdentity.hex(ephN)), "device_pub_e": .string(approver.signingKey),
                 ]).encoded))
                 let key = HKDF<SHA256>.deriveKey(
-                    inputKeyMaterial: SymmetricKey(data: shared), salt: Data(),
+                    inputKeyMaterial: SymmetricKey(data: shared),
+                    salt: Data(),
                     info: Data(("openclaw/sas-mac/v1" + OpenClawIDNodeIdentity.hex(transcript)).utf8),
                     outputByteCount: 32)
                 let descriptor = try self.descriptor().fields([
@@ -485,13 +604,22 @@ struct OnboardingOpenClawIDMemberJoinTests {
         private func descriptor() throws -> OpenClawIDCanonicalJSON {
             let root = try OnboardingOpenClawIDMemberJoinTests.root()
             let now = Int64(Date().timeIntervalSince1970)
-            let binding = try OpenClawIDStatement.sign("ServerBinding", body: .object([
-                "claw_id": .string(OnboardingOpenClawIDMemberJoinTests.clawID),
-                "hostname": .string(OnboardingOpenClawIDMemberJoinTests.claw),
-                "k_srv": .string("iroh:" + String(repeating: "5", count: 64)),
-                "k_gw": .string("ed25519:" + OpenClawIDNodeIdentity.hex(self.gateway.publicKey.rawRepresentation)),
-                "binding_seq": .integer(1), "root_epoch": .integer(1), "issued_at": .integer(now),
-            ]), signer: root)
+            let binding = try OpenClawIDStatement.sign(
+                "ServerBinding",
+                body: .object([
+                    "claw_id": .string(OnboardingOpenClawIDMemberJoinTests
+                        .clawID),
+                    "hostname": .string(OnboardingOpenClawIDMemberJoinTests
+                        .claw),
+                    "k_srv": .string("iroh:" + String(
+                        repeating: "5",
+                        count: 64)),
+                    "k_gw": .string("ed25519:" + OpenClawIDNodeIdentity
+                        .hex(self.gateway.publicKey.rawRepresentation)),
+                    "binding_seq": .integer(1), "root_epoch": .integer(1),
+                    "issued_at": .integer(now),
+                ]),
+                signer: root)
             return .object([
                 "v": .integer(1), "claw_id": .string(OnboardingOpenClawIDMemberJoinTests.clawID),
                 "transport": .string("iroh"), "relay_url": .string("https://relay.example.test"),

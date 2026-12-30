@@ -6,13 +6,12 @@ read_when:
 title: "SenseAudio"
 ---
 
-SenseAudio transcribes inbound audio and voice-note attachments through OpenClaw's shared `tools.media.audio` pipeline. OpenClaw posts multipart audio to the OpenAI-compatible transcription endpoint and injects the returned text as `{{Transcript}}` plus an `[Audio]` block.
+SenseAudio transcribes inbound audio and voice-note attachments. The transcript reaches the agent in an `[Audio]` block, and is available as `{{Transcript}}` in templates.
 
 | Property      | Value                                            |
 | ------------- | ------------------------------------------------ |
 | Provider id   | `senseaudio`                                     |
-| Plugin        | bundled, `enabledByDefault: true`                |
-| Contract      | `mediaUnderstandingProviders` (audio)            |
+| Plugin        | Included with OpenClaw, enabled by default       |
 | Auth env var  | `SENSEAUDIO_API_KEY`                             |
 | Default model | `senseaudio-asr-pro-1.5-260319`                  |
 | Default URL   | `https://api.senseaudio.cn/v1`                   |
@@ -64,8 +63,9 @@ SenseAudio transcribes inbound audio and voice-note attachments through OpenClaw
 | `headers`  | `tools.media.models[].headers`  | Extra request headers               |
 
 <Note>
-SenseAudio is batch STT only in OpenClaw. [Voice Call](/plugins/voice-call)
-realtime transcription continues to use providers with streaming STT support.
+SenseAudio transcribes complete recordings only. For
+[Voice Call](/plugins/voice-call) realtime transcription, use a provider with
+streaming speech-to-text.
 </Note>
 
 ## Related

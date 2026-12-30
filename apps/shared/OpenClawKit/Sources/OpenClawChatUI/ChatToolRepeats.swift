@@ -152,7 +152,8 @@ struct ChatTranscriptPresentation {
                 runWorking: model.hasBlockingRunActivity || model.hasStreamingAssistantText,
                 activeRunIDs: Set(advertisedRuns).union(localRuns),
                 narratedRunID: OpenClawChatViewModel.preferredLiveUsageRunID(
-                    localRunIDs: localRuns, sessionActiveRunIDs: advertisedRuns))
+                    localRunIDs: localRuns, sessionActiveRunIDs: advertisedRuns),
+                liveWake: model.liveWake)
         }
     }
 
@@ -265,7 +266,8 @@ struct ChatTranscriptPresentation {
                     streamingTextRunID: nil,
                     runWorking: false,
                     activeRunIDs: [],
-                    narratedRunID: nil)
+                    narratedRunID: nil,
+                    liveWake: nil)
                 let projected = if appended, let last, last.prepared.rows.count == cut, last.inputs.state == settled,
                                    !prior.dropFirst(self.prefix?.sourceCount ?? 0).contains(where: {
                                        $0.workMessage?.isNestedToolActivity == true
@@ -296,6 +298,7 @@ struct ChatTranscriptPresentation {
         let runWorking: Bool
         let activeRunIDs: Set<String>
         let narratedRunID: String?
+        let liveWake: ChatLiveWake?
     }
 
     #if os(iOS)
@@ -510,14 +513,23 @@ extension ChatTranscriptPresentation.Inputs {
         #if os(iOS)
         if !self.history.searchActive { ChatMCPConnectAction.attach(to: &rows) }
         // Before folding: a line that says what picked the turn up bounds the work on each side of it.
-        rows = ChatDelegatedActivity.inserting(in: rows, isVisible: isMessageVisible)
+        rows = ChatDelegatedActivity.inserting(
+            in: rows,
+            liveWake: state.liveWake,
+            isWakeRunning: state.liveWake.map { state.activeRunIDs.contains($0.runID) } ?? false,
+            isVisible: isMessageVisible)
+        rows = ChatTranscriptRow.hidingProgressUpdates(
+            in: rows, options: state.displayOptions, activeRunIDs: state.activeRunIDs)
         #endif
         var narratedStretch: (run: String, messages: Set<UUID>)?
         if state.collapsesWork {
             var liveToolRunIDs = state.activeRunIDs
             if let streamingTextRunID = state.streamingTextRunID {
                 #if os(iOS)
-                if !self.history.calls.contains(where: { $0.runID == streamingTextRunID && !$0.isComplete }) {
+                if !self.history.calls.contains(where: {
+                    $0.runID == streamingTextRunID && !$0.isComplete && !ChatToolActivityItem(live: $0)
+                        .isHiddenFromTranscript
+                }) {
                     liveToolRunIDs.remove(streamingTextRunID)
                 }
                 #else
@@ -567,7 +579,15 @@ extension ChatToolRepeats {
         #if os(iOS)
         let repeats = searchActive ? Self.none : Self.project(merged)
         guard !repeats.absorbed.isEmpty else { return (merged, repeats) }
-        return (merged.filter { !repeats.absorbsAll(of: $0) }, repeats)
+        return (merged.compactMap { message in
+            guard repeats.absorbsAll(of: message) else { return message }
+            // A progress update keeps its row, so reasoning saved beside the attempt still shows.
+            var kept = message
+            kept.content.removeAll { block in
+                (block.isToolCall || block.isToolResult) && block.id.map(repeats.absorbed.contains) == true
+            }
+            return kept.recordsProgressUpdate ? kept : nil
+        }, repeats)
         #else
         return (merged, .none)
         #endif

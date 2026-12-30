@@ -10,6 +10,7 @@ import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import {
   resolveSessionArchiveReadPathPrefix,
+  sessionArchiveCachePrefix,
   SESSION_ARCHIVE_ZSTD_SUFFIX,
 } from "../config/sessions/archive-compression.js";
 import { isUsageCountedSessionTranscriptFileName } from "../config/sessions/artifacts.js";
@@ -326,6 +327,7 @@ async function runPreparedUsageCostWorker(
       capturedOperation.kind === "refresh"
         ? await prepareSessionCostUsageRefreshLock(location.agentId, location.databasePath, {
             env: location.env,
+            storePaths: stores.map((store) => store.database.path),
             assertCurrent,
           })
         : undefined;
@@ -393,12 +395,9 @@ async function runPreparedUsageCostWorker(
           ) {
             continue;
           }
-          const name = path.basename(value.sessionFile);
           if (
             value.sessionFile === sessionFile ||
-            (path.basename(path.dirname(value.sessionFile)) === "session-archive-read-cache" &&
-              name.startsWith(prefix) &&
-              /^\d+--?\d+\.jsonl$/.test(name.slice(prefix.length)))
+            sessionArchiveCachePrefix(value.sessionFile) === prefix
           ) {
             keys.push(key);
           }
@@ -554,6 +553,6 @@ async function runPreparedUsageCostWorker(
         });
       }
     }
-    return result;
+    return result.kind === "refresh" && lock?.claimedMoved ? { ...result, changed: true } : result;
   });
 }

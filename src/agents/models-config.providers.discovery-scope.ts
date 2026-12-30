@@ -9,16 +9,24 @@ import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { normalizeProviderMapKeys } from "./models-config.merge.js";
 
 export type ProviderDiscoveryScope = ReadonlyMap<string, readonly string[]>;
-export type CustomCatalogTarget = { provider: ModelProviderConfig; modelIds: ReadonlySet<string> };
+export type CustomCatalogTarget = {
+  provider: ModelProviderConfig;
+  missingWindowIds: ReadonlySet<string>;
+  missingSizeIds: ReadonlySet<string>;
+};
 
-export function servingContextDiscoveryModels(provider: ModelProviderConfig) {
+function needsModelSize(model: ModelProviderConfig["models"][number]) {
+  return model.parameterCount === undefined && model.inference?.chat !== false;
+}
+
+export function customDiscoveryModels(provider: ModelProviderConfig) {
   if (provider.auth !== "none" || !provider.baseUrl) {
     return [];
   }
   return (provider.models ?? []).filter((model) => {
     const api = model.api ?? provider.api;
     return (
-      model.contextWindow === undefined &&
+      (model.contextWindow === undefined || needsModelSize(model)) &&
       supportsExplicitNoAuthApi(api) &&
       modelTransportRoutesPhysicallyMatch({ api, baseUrl: provider.baseUrl }, model)
     );
@@ -29,7 +37,8 @@ export function resolveImplicitProviderDiscoveryScope(params: {
   config?: OpenClawConfig;
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
-  pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "owners">;
+  pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "owners"> &
+    Partial<Pick<PluginMetadataSnapshot, "manifestRegistry" | "pluginIds">>;
   providerDiscoveryProviderIds?: readonly string[];
   explicitProviders?: Record<string, ModelProviderConfig> | null;
   customTargets?: Map<string, CustomCatalogTarget>;
@@ -63,6 +72,11 @@ export function resolveImplicitProviderDiscoveryScope(params: {
   }
 
   const providerIdsByPluginId = new Map<string, string[]>();
+  // A projected registry may omit the owner. Preserve discovery outside its selection.
+  const manifestRegistry =
+    pluginMetadataSnapshot?.pluginIds === undefined
+      ? pluginMetadataSnapshot?.manifestRegistry
+      : undefined;
   const declared = normalizeProviderMapKeys(params.explicitProviders ?? config?.models?.providers);
   for (const id of new Set(providerIds)) {
     const metadataOwners = new Set<string>();
@@ -88,14 +102,23 @@ export function resolveImplicitProviderDiscoveryScope(params: {
     const owners =
       metadataOwners.size > 0
         ? [...metadataOwners].toSorted((left, right) => left.localeCompare(right))
-        : (resolveOwningPluginIdsForProviderRef({ provider: id, config, workspaceDir, env }) ?? []);
+        : (resolveOwningPluginIdsForProviderRef({
+            provider: id,
+            config,
+            workspaceDir,
+            env,
+            manifestRegistry,
+          }) ?? []);
     const provider = declared[id];
     if (owners.length === 0 && provider) {
-      const models = servingContextDiscoveryModels(provider);
+      const models = customDiscoveryModels(provider);
       if (models.length) {
         params.customTargets?.set(id, {
           provider,
-          modelIds: new Set(models.map((model) => model.id)),
+          missingWindowIds: new Set(
+            models.filter((model) => model.contextWindow === undefined).map((model) => model.id),
+          ),
+          missingSizeIds: new Set(models.filter(needsModelSize).map((model) => model.id)),
         });
         continue;
       }

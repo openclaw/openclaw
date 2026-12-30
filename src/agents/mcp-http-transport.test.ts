@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { Socket } from "node:net";
-import { Client, SdkErrorCode } from "@modelcontextprotocol/client";
+import { Client, SdkErrorCode, SdkHttpError } from "@modelcontextprotocol/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeStallingStream } from "../infra/http-body.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -98,6 +98,56 @@ async function expectSseSessionReplaced(fixture: SseReconnectFixture): Promise<v
 }
 
 describe("OpenClaw MCP HTTP lifecycle adapters", () => {
+  it.each(["sse", "streamable-http"] as const)(
+    "preserves %s catalog retry timing without retaining response content",
+    async (kind) => {
+      let posts = 0;
+      const fetchFixture = async (_input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posts += 1;
+          return new Response("private upstream response", {
+            status: 429,
+            headers: { "retry-after": "30" },
+          });
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("event: endpoint\ndata: /messages\n\n"));
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      };
+      const url = new URL("https://mcp.invalid/mcp");
+      const transport =
+        kind === "sse"
+          ? new OpenClawSSEClientTransport(url, {
+              fetch: fetchFixture,
+              eventSourceInit: { fetch: fetchFixture },
+            })
+          : new OpenClawStreamableHTTPClientTransport(url, { fetch: fetchFixture });
+      try {
+        await transport.start();
+        const before = performance.now();
+        const error: unknown = await transport
+          .send({ jsonrpc: "2.0", id: 1, method: "tools/list" })
+          .catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(SdkHttpError);
+        if (!(error instanceof SdkHttpError)) {
+          throw new Error("Expected a typed catalog rate limit");
+        }
+        expect(error.data).toMatchObject({ status: 429, mcpMethod: "tools/list" });
+        expect(error.data.retryAfterMs).toBeGreaterThanOrEqual(before + 30_000);
+        expect(error.data.retryAfterMs).toBeLessThanOrEqual(performance.now() + 30_000);
+        expect(JSON.stringify(error)).not.toContain("private upstream response");
+        expect(posts).toBe(1);
+      } finally {
+        await transport.close();
+      }
+    },
+  );
+
   describe("Streamable HTTP initialization rate limits", () => {
     beforeEach(() => {
       vi.useFakeTimers();
@@ -184,6 +234,39 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
         expect(await connecting).toMatchObject({ status: 429 });
         await vi.advanceTimersByTimeAsync(60_000);
         expect(initializes).toEqual([0, 1_000, 3_000]);
+      } finally {
+        await disposeMcpClient({ client, transport, transportType: "streamable-http" });
+      }
+    });
+
+    it("preserves the last initialize deadline without replaying the handshake or retaining the response", async () => {
+      let attempts = 0;
+      const transport = new OpenClawStreamableHTTPClientTransport(
+        new URL("http://mcp.invalid/mcp"),
+        {
+          fetch: initializedFetch({
+            onGet: () => new Response(null, { status: 405 }),
+            onInitialize: () =>
+              new Response("private upstream response", {
+                status: 429,
+                headers: { "retry-after": ++attempts === 3 ? "120" : "0" },
+              }),
+          }),
+        },
+      );
+      const client = new Client({ name: "test", version: "1" });
+      try {
+        const before = performance.now();
+        const error: unknown = await client.connect(transport).catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(SdkHttpError);
+        if (!(error instanceof SdkHttpError)) {
+          throw new Error("Expected a typed initialization rate limit");
+        }
+        expect(error.data).toMatchObject({ status: 429, mcpMethod: "initialize" });
+        expect(error.data.retryAfterMs).toBeGreaterThanOrEqual(before + 120_000);
+        expect(error.data.retryAfterMs).toBeLessThanOrEqual(performance.now() + 120_000);
+        expect(JSON.stringify(error)).not.toContain("private upstream response");
+        expect(attempts).toBe(3);
       } finally {
         await disposeMcpClient({ client, transport, transportType: "streamable-http" });
       }
@@ -891,7 +974,15 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
         });
         const client = new Client({ name: "test", version: "1" });
 
-        await expect(client.connect(transport)).rejects.toThrow("initialize failed");
+        const connecting = client.connect(transport);
+        if (initializeStatus === 429) {
+          await expect(connecting).rejects.toMatchObject({
+            message: "MCP initialization rate limited (HTTP 429)",
+            data: { status: 429, mcpMethod: "initialize" },
+          });
+        } else {
+          await expect(connecting).rejects.toThrow("initialize failed");
+        }
         expect(initializeCount).toBe(1);
         expect(transport.sessionId).toBe("hang-cancel-session");
 

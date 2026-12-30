@@ -37,7 +37,6 @@ describe("field-scoped config draft cancellation", () => {
           entries: {
             demo: {
               enabled: true,
-              ...(scenario === "authored-empty" ? { config: { search: {} } } : {}),
             },
           },
         },
@@ -113,8 +112,6 @@ describe("field-scoped config draft cancellation", () => {
         runtimeConfig.patchForm(["count"], 2);
       } else if (change === "sibling") {
         runtimeConfig.patchForm(["other"], "new edit");
-      } else if (change === "raw") {
-        runtimeConfig.setRaw('{"count":3}');
       } else {
         publish(false);
       }
@@ -126,8 +123,6 @@ describe("field-scoped config draft cancellation", () => {
         expect(server.submissions.map((entry) => JSON.parse(entry.raw))).toEqual([
           { count: 1, other: "new edit" },
         ]);
-      } else if (change === "raw") {
-        expect(runtimeConfig.state.configRaw).toBe('{"count":3}');
       } else {
         expect(runtimeConfig.state.configForm).toEqual({ count: 2 });
       }
@@ -139,15 +134,12 @@ describe("field-scoped config draft cancellation", () => {
   it.each(["exact", "redacted"])(
     "reconciles an unknown write only when the saved bytes confirm it (%s)",
     async (outcome) => {
-      const committed = outcome !== "uncommitted";
       const confirmed = outcome === "exact";
       vi.useFakeTimers();
       const server = createConfigServerMock();
       const request = vi.fn(async (method: string, params?: unknown) => {
         if (method === "config.set") {
-          if (committed) {
-            await server.request(method, params);
-          }
+          await server.request(method, params);
           throw new Error("Transport acknowledgement unavailable");
         }
         const result = await server.request(method, params);

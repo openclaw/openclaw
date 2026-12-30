@@ -16,3 +16,4 @@ spec:
     behavior:
       synthesis:
         voice: Sarah
+        outputFormat: mp3

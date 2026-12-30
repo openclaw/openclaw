@@ -165,9 +165,6 @@ async function resolvePreferredMatrixStorageRoot(params: {
       continue;
     }
     const candidateScore = await scoreStorageRoot(candidateRootDir, metadata);
-    if (candidateScore <= 0) {
-      continue;
-    }
     populatedTokenHashes.push(entry.name);
     populatedSiblingTokenHashes.push(entry.name);
     const candidate = {

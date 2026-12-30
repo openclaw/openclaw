@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { ProviderAuthResult } from "../../plugins/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createRemoteControlUiIngressTestContext } from "../remote-control-ui.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import {
   setupModelAccountConnectTest,
   resolveProfileId,
@@ -306,13 +308,11 @@ describe("users model-account connection lifecycle", () => {
     if (phase === "during") {
       exchange.mockReturnValueOnce(deferred.promise);
     }
-    const ready = createDeferredCore();
-    const beforeIo = createDeferredCore();
+    const gate = createEnteredGate();
     if (phase === "before") {
       runAuth.mockImplementationOnce(async (ctx) => {
         const value = await ctx.prompter.text({ message: "Provider credential", sensitive: true });
-        ready.resolve();
-        await beforeIo.promise;
+        await gate.hold();
         ctx.assertCurrent?.();
         return exchange(value, ctx.signal);
       });
@@ -321,7 +321,7 @@ describe("users model-account connection lifecycle", () => {
     const answerer = change === "answerer disconnect" ? createClient() : self;
     await complete(flow, "profile-1", answerer);
     if (phase === "before") {
-      await ready.promise;
+      await gate.entered;
     } else {
       await vi.waitFor(() => expect(exchange).toHaveBeenCalledOnce());
     }
@@ -340,7 +340,7 @@ describe("users model-account connection lifecycle", () => {
     if (change === "answerer disconnect") {
       clients.delete(answerer);
     }
-    beforeIo.resolve();
+    gate.release();
     deferred.resolve(authorized);
     await Promise.allSettled([runAuth.mock.results[0]!.value]);
     if (phase === "before") {
@@ -350,11 +350,9 @@ describe("users model-account connection lifecycle", () => {
     }
     const observer = createClient("profile-admin", ["operator.admin"]);
     if (change === "merge") {
-      expect(await flowRpc("status", flow, {}, "profile-1", observer)).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: "FORBIDDEN" }),
-      );
+      expectRpcError(await flowRpc("status", flow, {}, "profile-1", observer), {
+        code: "FORBIDDEN",
+      });
       expect(writes).toEqual([]);
       return;
     }
@@ -415,13 +413,14 @@ describe("users model-account connection lifecycle", () => {
     for (let index = 0; index < 8; index++) {
       flows.push(await startFlow(`profile-${index}`, admin));
     }
-    expect(
+    expectRpcError(
       await rpc(
         "users.authConnect.start",
         { profileId: "profile-9", provider: "openai", method: "oauth" },
         admin,
       ),
-    ).toHaveBeenCalledWith(false, undefined, expect.objectContaining({ code: "UNAVAILABLE" }));
+      { code: "UNAVAILABLE" },
+    );
     await flowRpc("cancel", flows[0]!, {}, "profile-0", admin);
     expect((await startFlow("profile-9", admin)).connectId).toBeTruthy();
   });
@@ -462,22 +461,24 @@ describe("users model-account connection lifecycle", () => {
   });
 
   it("rejects unavailable methods and unauthorized owners before provider execution", async () => {
-    expect(
+    expectRpcError(
       await rpc("users.authConnect.start", {
         profileId: "profile-other",
         provider: "openai",
         method: "oauth",
       }),
-    ).toHaveBeenCalledWith(false, undefined, expect.objectContaining({ code: "FORBIDDEN" }));
+      { code: "FORBIDDEN" },
+    );
     expect(resolvePersonalAccountAuthMethod).not.toHaveBeenCalled();
     resolvePersonalAccountAuthMethod.mockReturnValueOnce(undefined);
-    expect(
+    expectRpcError(
       await rpc("users.authConnect.start", {
         profileId: "profile-1",
         provider: "other",
         method: "import-native-login",
       }),
-    ).toHaveBeenCalledWith(false, undefined, expect.objectContaining({ code: "INVALID_REQUEST" }));
+      { code: "INVALID_REQUEST" },
+    );
     expect(runAuth).not.toHaveBeenCalled();
   });
 
@@ -489,16 +490,13 @@ describe("users model-account connection lifecycle", () => {
   ] as const)(
     "validates %s before consulting identity, state, or provider code",
     async (method, params) => {
-      expect(
+      expectRpcError(
         await rpc(method, {
           ...params,
           profileId: "profile-1",
           unexpected: true,
         }),
-      ).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: "INVALID_REQUEST" }),
+        { code: "INVALID_REQUEST" },
       );
       expect(prepareUserProfileSelectionAuthority).not.toHaveBeenCalled();
       expect(resolvePersonalAccountAuthMethod).not.toHaveBeenCalled();

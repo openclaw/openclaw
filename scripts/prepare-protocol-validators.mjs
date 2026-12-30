@@ -37,8 +37,13 @@ const targets = {
 
 export const protocolValidatorOutputs = Object.values(targets).flatMap((target) => target.outputs);
 
-function hashFiles(root, paths, filenameFilter) {
-  const hash = createHash("sha256");
+function isInput(entry) {
+  return entry.isDirectory()
+    ? entry.name !== "compiled"
+    : /\.[cm]?[jt]s$/u.test(entry.name) && !/\.(?:test|test-support)\./u.test(entry.name);
+}
+
+function hashFiles(root, paths, filenameFilter, hash = createHash("sha256")) {
   const add = (relativePath) => {
     const file = path.join(root, relativePath);
     const stats = fs.statSync(file, { throwIfNoEntry: false });
@@ -59,10 +64,11 @@ function hashFiles(root, paths, filenameFilter) {
     }
     return true;
   };
-  return paths.every(add) ? hash.digest("hex") : undefined;
+  return paths.every(add) ? hash : undefined;
 }
 
 export function prepareProtocolValidators(selection = "all", root = repoRoot) {
+  let commonHash;
   for (const [name, target] of Object.entries(targets)) {
     if (selection === "available" && !fs.existsSync(path.join(root, target.source))) {
       continue;
@@ -71,15 +77,14 @@ export function prepareProtocolValidators(selection = "all", root = repoRoot) {
       continue;
     }
     const stamp = path.join(root, ".artifacts", "protocol-validators", `${name}.sha256`);
-    const input = hashFiles(root, [...inputs, target.script, target.source], (entry) =>
-      entry.isDirectory()
-        ? entry.name !== "compiled"
-        : /\.[cm]?[jt]s$/u.test(entry.name) && !/\.(?:test|test-support)\./u.test(entry.name),
-    );
+    commonHash ??= hashFiles(root, inputs, isInput);
+    const input =
+      commonHash &&
+      hashFiles(root, [target.script, target.source], isInput, commonHash.copy())?.digest("hex");
     if (!input) {
       throw new Error(`Missing source inputs for ${name} protocol validators`);
     }
-    const hashOutputs = () => hashFiles(root, target.outputs, () => true);
+    const hashOutputs = () => hashFiles(root, target.outputs, () => true)?.digest("hex");
     const output = hashOutputs();
     if (
       output &&
@@ -90,8 +95,9 @@ export function prepareProtocolValidators(selection = "all", root = repoRoot) {
     }
     execFileSync(process.execPath, ["--import", "./scripts/tsx.mjs", target.script], {
       cwd: root,
-      stdio: "inherit",
+      stdio: ["inherit", 2, 2],
     });
+    commonHash = undefined;
     const generated = hashOutputs();
     if (!generated) {
       throw new Error(`Missing generated ${name} protocol validators`);

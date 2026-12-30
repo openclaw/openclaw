@@ -53,6 +53,7 @@ import {
   type CodexServiceTier,
   type JsonObject,
 } from "./protocol.js";
+import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
 import { readScheduledCodexAppManagedRequirementsFingerprint } from "./scheduled-app-authority.js";
 import { resolveCodexUltrafastServiceTier } from "./service-tier.js";
 import {
@@ -101,10 +102,15 @@ function assertCodexThreadInferenceAuthority(
     return;
   }
   const host = params.params.hostCapabilities;
-  const unavailable = () =>
-    new AgentHarnessPreflightError(
-      "This Codex connection cannot enforce your operator role's model policy. Use an OpenClaw-managed connection with an owned inference route; no turn was sent.",
+  const unavailable = (accessOnly = false) => {
+    const message = accessOnly
+      ? "This Codex connection can't enforce your role's Access limits. Ask an admin to change the Access programs allowed for your role or choose a compatible connection. No turn was sent. Learn more: https://docs.openclaw.ai/gateway/operator-scopes#access-program-grants"
+      : "This Codex connection cannot enforce your operator role's model policy. Use an OpenClaw-managed connection with an owned inference route; no turn was sent.";
+    return new AgentHarnessPreflightError(
+      message,
+      accessOnly ? { userMessage: message, summaryAsTitle: true } : undefined,
     );
+  };
   if (!host.retainSourceAuthority) {
     throw unavailable();
   }
@@ -115,7 +121,7 @@ function assertCodexThreadInferenceAuthority(
   try {
     source.assertCurrent();
     if (source.modelPolicyRequired !== false) {
-      throw unavailable();
+      throw unavailable(source.modelPolicyConfigured === false);
     }
   } finally {
     source.release();
@@ -531,7 +537,9 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     resolveCodexWebSearchPlan({
       config: params.params.config,
       disableTools: params.params.disableTools,
-      nativeToolSurfaceEnabled: params.nativeCodeModeEnabled,
+      nativeToolSurfaceEnabled:
+        params.hostedWebSearchSurfaceEnabled ??
+        (isCodexResponsesOAuthRun(params.params) || params.nativeCodeModeEnabled),
       nativeProviderWebSearchSupport: params.nativeProviderWebSearchSupport,
       webSearchAllowed: webSearchDenied ? false : params.webSearchAllowed,
     }),

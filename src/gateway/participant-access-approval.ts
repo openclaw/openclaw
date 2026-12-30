@@ -25,6 +25,11 @@ import { captureApprovalAuditBinding } from "./server-methods/approval-request-a
 import { handlePendingApprovalRequestWithDelivery } from "./server-methods/approval-request-delivery.js";
 import { bindApprovalRequesterMetadata } from "./server-methods/approval-shared.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
+import {
+  canGrantParticipantToolForSession,
+  hasParticipantSessionToolGrant,
+  recordParticipantSessionToolGrant,
+} from "./session-participant-tool-grants.js";
 
 const pendingAccessRequestsByManager = new WeakMap<object, Map<string, string>>();
 
@@ -70,9 +75,30 @@ export async function requestParticipantToolAccess(params: {
     reject("This session's creator is unavailable to review participant access.");
     return true;
   }
+  const sessionId = captured.ceiling.source?.sessionId ?? captured.sessionId;
+  const creatorProfileId = participation.creatorProfileId;
+  let granted: boolean;
+  try {
+    granted = await hasParticipantSessionToolGrant({
+      cfg: context.getRuntimeConfig(),
+      agentId: runtime.agentId,
+      sessionKey: participation.sessionKey,
+      profileId: participation.participantProfileId,
+      tool,
+    });
+  } catch {
+    reject("This session's participant access could not be read, so access was not requested.");
+    return true;
+  }
+  if (granted) {
+    reject(`The session creator already allowed ${tool} for this session.`, {
+      reason: "PARTICIPANT_ACCESS_GRANTED",
+    });
+    return true;
+  }
   const key = JSON.stringify([
     participation.sessionKey,
-    captured.ceiling.source?.sessionId ?? captured.sessionId,
+    sessionId,
     participation.participantProfileId,
     tool,
   ]);
@@ -87,6 +113,7 @@ export async function requestParticipantToolAccess(params: {
     return true;
   }
   const participant = participation.participantLabel || participation.participantProfileId;
+  const sessionGrantable = canGrantParticipantToolForSession(captured.ceiling, tool);
   const request: PluginApprovalRequestPayload = {
     pluginId: null,
     title: truncateUtf16Safe(
@@ -95,7 +122,9 @@ export async function requestParticipantToolAccess(params: {
     ),
     description: truncateUtf16Safe(
       sanitizeExecApprovalWarningText(
-        `${participant} is a participant in this session. Their turn called ${tool}, which is outside their access. Allow this one call with these arguments, or deny it.`,
+        sessionGrantable
+          ? `${participant} is a participant in this session. Their turn called ${tool}, which is outside their access. Allow this one call with these arguments, allow ${tool} for the rest of this session, or deny it.`
+          : `${participant} is a participant in this session. Their turn called ${tool}, which is outside their access. Allow this one call with these arguments, or deny it.`,
       ),
       PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH,
     ),
@@ -107,7 +136,9 @@ export async function requestParticipantToolAccess(params: {
     scope: null,
     toolName: sanitizeExecApprovalDisplayText(tool),
     toolCallId: params.toolCallId ?? null,
-    allowedDecisions: ["allow-once", "deny"],
+    allowedDecisions: sessionGrantable
+      ? ["allow-once", "allow-always", "deny"]
+      : ["allow-once", "deny"],
     agentId: runtime.agentId,
     sessionKey: participation.sessionKey,
     runId: runtime.operationalRunInstance.runId,
@@ -120,6 +151,22 @@ export async function requestParticipantToolAccess(params: {
   record.participation = participation;
   record.pluginReviewEvidence = params.reviewEvidence;
   record.agentRuntimeDelegatedAuthority = runtime.delegatedAuthority;
+  if (sessionGrantable) {
+    record.participantSessionGrant = {
+      participant: truncateUtf16Safe(sanitizeExecApprovalDisplayText(participant), 128),
+      tool: truncateUtf16Safe(sanitizeExecApprovalDisplayText(tool), 128),
+    };
+    record.persistAllowAlways = (guard) =>
+      recordParticipantSessionToolGrant({
+        context,
+        agentId: runtime.agentId,
+        sessionKey: participation.sessionKey,
+        profileId: participation.participantProfileId,
+        tool,
+        grantedBy: creatorProfileId,
+        assertCurrent: () => guard.assertCurrent(),
+      });
+  }
   bindAudit?.(record, {
     kind: "plugin",
     pluginId: null,

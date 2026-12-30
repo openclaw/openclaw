@@ -8,7 +8,6 @@ import { resetExecApprovalsMigrationGateForTest } from "../infra/exec-approvals-
 import { writeExecApprovalsConfigRow } from "../infra/exec-approvals-sqlite.js";
 import { loadExecApprovalsReadOnlyAsync } from "../infra/exec-approvals-store.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
-import { resolveSessionSqliteMigrationRunsDir } from "../infra/session-sqlite-migration-manifest.js";
 import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import * as integrityWorker from "../infra/sqlite-integrity-worker.js";
 import { readStartupMigrationWarning } from "../infra/state-migrations.messages.js";
@@ -94,7 +93,6 @@ it("serves readiness without foreground agent integrity checks for retained lega
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();
   retireSqliteDatabaseAdmissionForPath(agentPath);
-  await fs.rm(`${agentPath}.seal`, { force: true });
   const sourcePath = resolveExecApprovalsPath(state.env);
   const legacy = JSON.stringify(
     {
@@ -183,7 +181,7 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   },
 );
 
-it("imports a legacy session after background integrity verification", async () => {
+it("imports a legacy session at Gateway startup without integrity verification", async () => {
   await using state = await createStartupTestState("gateway-deferred-session-import");
   const claim = await acquireGatewayE2ePortBlock();
   const token = "synthetic-session-import-gateway-token";
@@ -208,7 +206,6 @@ it("imports a legacy session after background integrity verification", async () 
   await closeOpenClawStateDatabaseAsync();
   await upgradeStateOnGatewayStart(state.env, () => true);
   retireSqliteDatabaseAdmissionForPath(agentPath);
-  await fs.rm(`${agentPath}.seal`, { force: true });
   await fs.copyFile(agentPath, `${agentPath}.test-copy`);
   await fs.rename(`${agentPath}.test-copy`, agentPath);
   const store = path.join(state.stateDir, "agents", "main", "sessions", "sessions.json");
@@ -216,25 +213,11 @@ it("imports a legacy session after background integrity verification", async () 
     "agent:main:legacy": { sessionId: "legacy-session", updatedAt: 1, chatType: "direct" },
   });
   await state.writeText(path.relative(state.stateDir, store), source);
-  const verify = integrityWorker.assertSqliteIntegrityInWorker;
-  const release = Promise.withResolvers<void>();
-  using checks = vi
-    .spyOn(integrityWorker, "assertSqliteIntegrityInWorker")
-    .mockImplementation(async (...args) => {
-      if (args[0] === agentPath && args[6]?.priority === "background") {
-        await release.promise;
-      }
-      return verify(...args);
-    });
+  using checks = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
   await withAgentDatabaseStartupAdmission(
     async () => {
       const server = await startGateway(claim, token, state.env);
       try {
-        expect(
-          checks.mock.calls.some(
-            (args) => args[0] === agentPath && args[6]?.priority !== "background",
-          ),
-        ).toBe(false);
         await server.startupSettled;
         await vi.waitFor(
           async () => {
@@ -243,21 +226,6 @@ it("imports a legacy session after background integrity verification", async () 
           },
           { timeout: 10_000 },
         );
-        await vi.waitFor(
-          () => {
-            expect(
-              checks.mock.calls.some(
-                (args) => args[0] === agentPath && args[6]?.priority === "background",
-              ),
-            ).toBe(true);
-          },
-          { timeout: 10_000 },
-        );
-        expect(await fs.readFile(store, "utf8")).toBe(source);
-        await expect(
-          fs.readdir(resolveSessionSqliteMigrationRunsDir(state.env)),
-        ).rejects.toMatchObject({ code: "ENOENT" });
-        release.resolve();
         await vi.waitFor(
           async () => {
             using db = new DatabaseSync(agentPath, { readOnly: true });
@@ -270,13 +238,8 @@ it("imports a legacy session after background integrity verification", async () 
           },
           { timeout: 10_000 },
         );
-        expect(
-          checks.mock.calls
-            .filter(([pathname]) => pathname === agentPath)
-            .map((args) => args[6]?.priority),
-        ).toEqual(["background"]);
+        expect(checks.mock.calls.filter(([pathname]) => pathname === agentPath)).toEqual([]);
       } finally {
-        release.resolve();
         await server.close();
       }
     },

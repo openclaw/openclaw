@@ -309,7 +309,11 @@ export function classifyFailoverClassificationFromHttpStatus(
     return messageClassification;
   }
   if (status === 404) {
-    if (PRESERVED_NOT_FOUND_OR_GONE_REASONS.has(messageReason) || messageReason === "format") {
+    if (
+      PRESERVED_NOT_FOUND_OR_GONE_REASONS.has(messageReason) ||
+      messageReason === "format" ||
+      (opts?.preserveProviderSignalClassification && messageReason === "route_unavailable")
+    ) {
       return messageClassification;
     }
     return toReasonClassification("model_not_found");
@@ -391,8 +395,12 @@ const FAILOVER_ERROR_TYPE_REASONS = new Map<string, FailoverReason>([
 ]);
 export function classifyCoreFailoverReasonFromErrorType(
   raw: string | undefined,
+  requestBodyTooLarge: boolean,
 ): FailoverReason | null {
   const normalized = normalizeOptionalLowercaseString(raw);
+  if (requestBodyTooLarge && normalized === "invalid_request_error") {
+    return null;
+  }
   return normalized ? (FAILOVER_ERROR_TYPE_REASONS.get(normalized) ?? null) : null;
 }
 function hasStructuredBilling429Signal(raw: string): boolean {

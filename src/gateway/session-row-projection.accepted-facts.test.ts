@@ -4,6 +4,8 @@ import { StatementSync } from "node:sqlite";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { seedCanonicalAcpSessionMeta } from "../acp/runtime/session-meta-fixture.test-support.js";
+import { readAcpSessionMetaForEntries } from "../acp/runtime/session-meta-readonly.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   clearSubagentRunsReadCacheForTest,
   getSubagentSessionListReadSnapshotIdentity,
@@ -305,8 +307,7 @@ it.each(["projection retirement", "ACP read failure"] as const)(
         cfg: { agents: { entries: { main: {} } } },
         modelCatalog: [],
       });
-      const captured = createDeferredCore();
-      const release = createDeferredCore();
+      const acpRead = createEnteredGate();
       let reading: Promise<void> | undefined;
       try {
         await projection.ensureMaterialized();
@@ -320,8 +321,7 @@ it.each(["projection retirement", "ACP read failure"] as const)(
               return reply;
             }
             held = true;
-            captured.resolve();
-            await release.promise;
+            await acpRead.hold();
             if (change === "ACP read failure") {
               throw new Error("ACP metadata unavailable");
             }
@@ -331,18 +331,13 @@ it.each(["projection retirement", "ACP read failure"] as const)(
         replaceSessionEntrySync(scope, { sessionId: "late-facts", updatedAt: 1 });
         sessionChanges.emit(scope);
         reading = projection.ensureMaterialized();
-        await Promise.race([
-          captured.promise,
-          reading.then(() => {
-            throw new Error("Drain bypassed the pending ACP read");
-          }),
-        ]);
+        await acpRead.waitForEntry(reading, "Drain bypassed the pending ACP read");
         const row = projection.findBySessionId({ agentId: "main", sessionId: "late-facts" })[0]!;
         expect(row.pendingDatabaseFacts).toBeUndefined();
         if (change === "projection retirement") {
           projection.dispose();
         }
-        release.resolve();
+        acpRead.release();
         if (change === "ACP read failure") {
           await expect(reading).rejects.toThrow("ACP metadata unavailable");
           expect(projection.dirtyRowCount).toBe(1);
@@ -352,7 +347,7 @@ it.each(["projection retirement", "ACP read failure"] as const)(
         expect(row.pendingDatabaseFacts).toBeUndefined();
         expect(projection.materializedCount).toBe(count);
       } finally {
-        release.resolve();
+        acpRead.release();
         await Promise.allSettled(reading ? [reading] : []);
       }
     }, true);
@@ -398,9 +393,8 @@ it.each(["overlapping pinned pages", "transcript-only invalidation"] as const)(
             { sessionId: "awaiting-archive-page", updatedAt: 1, archivedAt: 1 },
           );
         }
-        const firstPageQueries = transcriptOnly
-          ? queries.slice(0, 2)
-          : [...queries.slice(0, 2), pinnedQuery];
+        const archivePair = queries.slice(0, 2);
+        const firstPageQueries = transcriptOnly ? archivePair : [...archivePair, pinnedQuery];
         const suffixScope = {
           agentId: "main",
           sessionKey: queries[1]!.key,
@@ -425,12 +419,9 @@ it.each(["overlapping pinned pages", "transcript-only invalidation"] as const)(
           replaceSessionEntrySync(suffixScope, entries[1]);
         }
         const releaseBulk = createDeferredCore();
-        const registryPending = createDeferredCore();
-        const releaseRegistry = createDeferredCore();
-        const accepted = createDeferredCore();
-        const releaseExact = createDeferredCore();
-        const pinnedReadEntered = createDeferredCore();
-        const releasePinnedRead = createDeferredCore();
+        const registry = createEnteredGate();
+        const exact = createEnteredGate();
+        const pinnedRead = createEnteredGate();
         const suffixReady = createDeferredCore();
         let holdBulk = false;
         const createDrain = projectionWork.createSessionProjectionDrain;
@@ -458,37 +449,35 @@ it.each(["overlapping pinned pages", "transcript-only invalidation"] as const)(
             async (...args) => {
               const result = await executeRead(...args);
               if (args[1].type === "subagents.sessionList") {
-                registryPending.resolve();
-                await releaseRegistry.promise;
+                await registry.hold();
               }
               return result;
             },
           );
           clearSubagentRunsReadCacheForTest();
           recovery = prepareSubagentSessionListReadCache();
-          await registryPending.promise;
+          await registry.entered;
           expect(getSubagentSessionListReadSnapshotIdentity()).toBeUndefined();
-          for (const [index, query] of queries.slice(0, 2).entries()) {
+          for (const [index, query] of archivePair.entries()) {
             replaceSessionEntrySync(
               { agentId: query.agentId, sessionKey: query.key },
               { ...entries[index]!, updatedAt: 2 },
             );
           }
-          releaseRegistry.resolve();
+          registry.release();
           await recovery;
           await projection.prepareSelection({ metadataOnly: true });
           expect(
             projection
               .selectEntries({}, true)
-              .filter((row) => queries.slice(0, 2).some((query) => query.key === row.key))
+              .filter((row) => archivePair.some((query) => query.key === row.key))
               .map((row) => row.entry.updatedAt),
           ).toEqual([2, 2]);
           const reads: SessionRowDatabaseFacts[][] = [];
           watchRowFacts((owner) => async (input) => {
             const result = await owner.readRowFacts(input);
             if (input.sessionKeys.includes(pinnedQuery.key)) {
-              pinnedReadEntered.resolve();
-              await releasePinnedRead.promise;
+              await pinnedRead.hold();
             }
             reads.push(structuredClone(result.rows));
             return result;
@@ -507,8 +496,7 @@ it.each(["overlapping pinned pages", "transcript-only invalidation"] as const)(
           vi.spyOn(databaseFactsRead, "withSessionRowDatabaseFacts").mockImplementationOnce(
             async (...args) => {
               await readFacts(...args);
-              accepted.resolve();
-              await releaseExact.promise;
+              await exact.hold();
             },
           );
           page = withReadySessionRows(
@@ -516,12 +504,7 @@ it.each(["overlapping pinned pages", "transcript-only invalidation"] as const)(
             () => firstPageQueries,
             (read) => firstPageQueries.map((query) => read.describe(query)!.key),
           );
-          await Promise.race([
-            accepted.promise,
-            page.then(() => {
-              throw new Error("Exact page bypassed the accepted suffix");
-            }),
-          ]);
+          await exact.waitForEntry(page, "Exact page bypassed the accepted suffix");
           const suffix = projection.findBySessionId({
             agentId: "main",
             sessionId: "accepted-archive-1",
@@ -552,7 +535,7 @@ it.each(["overlapping pinned pages", "transcript-only invalidation"] as const)(
             expect(ready(suffix)).toBe(false);
             inputs.mockRestore();
             clock.mockRestore();
-            releaseExact.resolve();
+            exact.release();
             expect(await page).toEqual(queries.map((query) => query.key));
             expect(reads).toHaveLength(1);
             expect(projection.describe(queries[1]!)?.retainedDatabaseFacts).toMatchObject({
@@ -577,10 +560,10 @@ it.each(["overlapping pinned pages", "transcript-only invalidation"] as const)(
               suffixReady.resolve();
             }
           });
-          releaseExact.resolve();
-          await Promise.all([suffixReady.promise, pinnedReadEntered.promise]);
+          exact.release();
+          await Promise.all([suffixReady.promise, pinnedRead.entered]);
           expect(reads.map((rows) => rows.map((row) => row.sessionKey))).toEqual([
-            queries.slice(0, 2).map((query) => query.key),
+            archivePair.map((query) => query.key),
           ]);
           expect(ready(suffix)).toBe(true);
           expect(suffix.pendingDatabaseFacts).toBeUndefined();
@@ -601,15 +584,15 @@ it.each(["overlapping pinned pages", "transcript-only invalidation"] as const)(
               .filter(ready)
               .map((row) => row.key),
           );
-          expect(queries.slice(0, 2).every((query) => residentKeys.has(query.key))).toBe(true);
-          releasePinnedRead.resolve();
+          expect(archivePair.every((query) => residentKeys.has(query.key))).toBe(true);
+          pinnedRead.release();
           expect(await page).toEqual(firstPageQueries.map((query) => query.key));
           await bulk;
         } finally {
           holdBulk = false;
-          releaseRegistry.resolve();
-          releaseExact.resolve();
-          releasePinnedRead.resolve();
+          registry.release();
+          exact.release();
+          pinnedRead.release();
           releaseBulk.resolve();
           await Promise.allSettled([recovery, page, bulk, projection.ensureMaterialized()]);
         }
@@ -726,6 +709,44 @@ it("replaces accepted entry, board, and watermark facts through a worker receipt
     { acpMeta: acp },
   );
 });
+
+it.each(["present", "absent"] as const)(
+  "keeps accepted ACP metadata (%s) when removing a label requires a fallback title",
+  async (state) => {
+    const acpMeta =
+      state === "present" ? acpProjectionMeta("accepted-backend", "accepted-1") : null;
+    await withAcceptedSuffix(
+      async ({ projection, scope, query, entry, suffix, resume }) => {
+        await resume();
+        const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
+
+        // Evict the published rows so only the projection knows this session's ACP state.
+        await readAcpSessionMetaForEntries({
+          entries: Array.from({ length: 128 }, (_, index) => ({
+            agentId: scope.agentId,
+            sessionKey: `agent:main:other-${index}`,
+            entry: undefined,
+          })),
+        });
+        replaceSessionEntrySync(scope, { ...entry, label: undefined, titleFallbackReady: true });
+        await projection.ensureMaterialized();
+
+        expect(projection.describe(query)?.retainedDatabaseFacts).toMatchObject({
+          acpMeta,
+          fallbackTitle: null,
+          entry: expect.objectContaining({ sessionId: entry.sessionId, titleFallbackReady: true }),
+        });
+        expect(sharedFactReads(reads)).toHaveLength(0);
+
+        sessionChanges.emit({ ...scope, storePath: suffix.storeTarget.storePath, scope: "acp" });
+        await projection.ensureMaterialized();
+        expect(sharedFactReads(reads)).toHaveLength(1);
+        expect(projection.describe(query)?.retainedDatabaseFacts?.acpMeta).toEqual(acpMeta);
+      },
+      { acpMeta },
+    );
+  },
+);
 
 it("discards invalidated presentation facts after custody release", async () => {
   await withAcceptedSuffix(async ({ projection, scope, query, entry, reads, resume }) => {

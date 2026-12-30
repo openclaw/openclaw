@@ -4,6 +4,7 @@ import type { SandboxBackendManager, SandboxBackendRuntimeInfo } from "./backend
 import {
   stopCachedBrowserBridgesForContainer,
   stopCachedBrowserBridge,
+  type BrowserBridgeKey,
   type CachedBrowserBridge,
 } from "./browser-bridges.js";
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
@@ -122,7 +123,7 @@ export async function removeSandboxRuntimeGeneration(params: {
   database: { path: string; env: NodeJS.ProcessEnv; assertCurrent: () => void };
   engine: SandboxContainerEngine;
   id: string | null;
-  bridges: ReadonlyArray<readonly [string, CachedBrowserBridge]>;
+  bridges: ReadonlyArray<readonly [BrowserBridgeKey, CachedBrowserBridge]>;
   assertCurrent: () => void;
   assertGenerationCurrent?: () => void | Promise<void>;
   signal?: AbortSignal;
@@ -167,9 +168,9 @@ export async function removeSandboxRuntimeGeneration(params: {
     }
   };
   await assertAbsent();
-  for (const [sessionKey, bridge] of params.bridges) {
+  for (const [key, bridge] of params.bridges) {
     assertCurrent();
-    await stopCachedBrowserBridge(sessionKey, bridge, assertCurrent);
+    await stopCachedBrowserBridge(key, bridge, assertCurrent);
     await revalidateGeneration();
     assertCurrent();
   }
@@ -185,7 +186,10 @@ export async function removeSandboxRuntimeGeneration(params: {
   );
 }
 
-export async function removeSandboxContainer(containerName: string): Promise<void> {
+export async function removeSandboxContainer(
+  containerName: string,
+  assertCurrent?: () => void,
+): Promise<void> {
   const config = getRuntimeConfig();
   const registry = await readRegistry();
   const entry = registry.entries.find((item) => item.containerName === containerName);
@@ -197,14 +201,17 @@ export async function removeSandboxContainer(containerName: string): Promise<voi
         `Sandbox backend "${backendId}" is unavailable; enable its plugin before removing this runtime.`,
       );
     }
+    assertCurrent?.();
     await removeSandboxRegistryRuntime(
       entry,
-      (current) =>
-        manager.removeRuntime({
+      (current) => {
+        assertCurrent?.();
+        return manager.removeRuntime({
           entry: current,
           config,
           agentId: resolveSandboxAgentId(current.sessionKey),
-        }),
+        });
+      },
       { reserveRuntime: usesSandboxRuntimeReservations(backendId) },
     );
     return;

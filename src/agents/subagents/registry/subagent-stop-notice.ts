@@ -16,7 +16,21 @@ export function enqueueStoppedSubagentsNotice(params: {
   requesterAgentId: string;
   killed: number;
   labels: readonly string[];
+  unaddedResults?: number;
 }): void {
+  const owner = withSystemEventOwner(
+    { sessionKey: params.requesterSessionKey },
+    params.requesterAgentId,
+  );
+  if (params.unaddedResults) {
+    enqueueSystemEvent(
+      `${STOP_NOTICE_SOURCES[params.source]} left out results of ` +
+        `${params.unaddedResults} finished ${params.unaddedResults === 1 ? "sub-agent" : "sub-agents"}. ` +
+        "Tell the user. Each result is still in that sub-agent's session. " +
+        "Don't continue that work unless the user asks.",
+      owner,
+    );
+  }
   if (params.killed <= 0) {
     return;
   }
@@ -38,6 +52,6 @@ export function enqueueStoppedSubagentsNotice(params: {
           "and don't restart it unless the user asks."
         : "They won't report back. Check their sessions before relying on any partial work, " +
           "and don't restart them unless the user asks."),
-    withSystemEventOwner({ sessionKey: params.requesterSessionKey }, params.requesterAgentId),
+    owner,
   );
 }

@@ -1,8 +1,12 @@
 import { isControlUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
+import { UpdatePreMutationError } from "../../cli/update-cli/shared.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
+import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
 import { resolveGatewayUpdateRefusal } from "../../infra/process-respawn.js";
+import { beginGatewayUpdatePreparation } from "../../infra/restart-pending.js";
 import { normalizeGatewayRestartDelayMs, scheduleGatewayRestart } from "../../infra/restart.js";
 import {
   normalizeUpdateChannel,
@@ -30,20 +34,22 @@ import { formatControlPlaneActor, resolveControlPlaneActor } from "../control-pl
 import { GATEWAY_EVENT_UPDATE_RUN_CHANGED } from "../events.js";
 import { wakeUpdateRunWatcher } from "../update-run-watcher.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
-import { admitGatewayUpdateRequest } from "./update-admission.js";
+import { admitGatewayUpdateRequest, readSavedUpdateChannel } from "./update-admission.js";
 import { updateRecoveryCleanupHandler } from "./update-cleanup.js";
 import { updateReportHandler } from "./update-report.js";
 import { updateStatusHandlers } from "./update-status.js";
 
 export const updateRunHandler: GatewayRequestHandler = async (request) => {
   const { respond, client, context } = request;
+  using _ = beginGatewayUpdatePreparation(currentUpdateCheckLifecycle().signal);
   const installed = await readInstallStatus();
   const params = await admitGatewayUpdateRequest(request, installed.root ?? installed.status.root);
   if (!params) {
     return;
   }
-  const refusal = resolveGatewayUpdateRefusal();
+  const refusal = await resolveGatewayUpdateRefusal();
   if (refusal) {
+    context.logGateway?.warn(`update.run refused: ${refusal.message}`);
     respond(true, {
       runId: null,
       ok: false,
@@ -115,6 +121,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     return;
   }
   const campaign = adoption?.status === "adopted" ? adoption : undefined;
+  const channel = await readSavedUpdateChannel(config);
   const sha =
     params.target?.upstreamSha ??
     (campaign?.target.kind === "git" ? campaign.target.upstreamSha : undefined);
@@ -179,7 +186,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   void runUpdateInBackground(run.runId, {
     root,
     installKind: installed.status.installKind,
-    channel: normalizeUpdateChannel(config.update?.channel),
+    channel,
     git: installed.status.git,
     sha,
     tag,
@@ -187,6 +194,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     acceptCapabilities: params.acceptCapabilities,
     restartDelayMs: params.restartDelayMs,
     sessionKey,
+    refuseOlder: trigger !== "api" || client?.internal?.syntheticClient,
   }).catch((error: unknown) => {
     context.logGateway?.warn(`update.run ${run.runId} failed: ${String(error)}`);
   });
@@ -205,8 +213,11 @@ async function runUpdateInBackground(
     acceptCapabilities?: boolean;
     restartDelayMs?: number;
     sessionKey?: string;
+    refuseOlder?: boolean;
   },
 ) {
+  const { signal } = currentUpdateCheckLifecycle();
+  using _ = beginGatewayUpdatePreparation(signal);
   const channel = resolveEffectiveUpdateChannel({
     configChannel: options.channel,
     currentVersion: VERSION,
@@ -222,6 +233,13 @@ async function runUpdateInBackground(
     tag: options.tag,
     timeoutMs: options.timeoutMs,
     acceptCapabilities: options.acceptCapabilities,
+    admitTarget: async (_current, version) => {
+      if (options.refuseOlder && (compareSemverStrings(VERSION, version ?? null) ?? 0) > 0) {
+        const message = `${version} is older than the running ${VERSION}, so nothing was changed. To go back on purpose, run \`${formatRecoveryCommand(`openclaw update --tag ${version}`)}\` in a terminal on the Gateway host. The next release newer than ${VERSION} installs normally.`;
+        throw new UpdatePreMutationError("downgrade-confirmation-required", message);
+      }
+    },
+    signal,
   });
   const restart = {
     reason: "update.run",

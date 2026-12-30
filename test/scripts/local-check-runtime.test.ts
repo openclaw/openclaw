@@ -10,9 +10,9 @@ import {
   ensureRepoNodeModulesLink,
   resolveLocalCheckEnv,
   resolveRepoToolBinPath,
+  resolveTsxImport,
   resolveTypeCheckTool,
 } from "../../scripts/lib/local-check-runtime.mts";
-import { resolveTsxImport } from "../../scripts/lib/tsx-cli-shim.mjs";
 import { createScriptTestHarness } from "./test-helpers.js";
 import { writeFixtureFiles as writeFiles } from "./z0632-fixtures.test-support.js";
 

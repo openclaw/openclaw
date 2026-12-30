@@ -58,8 +58,18 @@ export function dispatchAgentRunWithMedia(
     const { createAssistantCommentaryMediaCustody } =
       await import("../server-methods/chat-send-commentary-media.js");
     const { createOutboundPayloadPlan } = await import("../../infra/outbound/payloads.js");
+    const worker = params.client?.internal?.agentToolCaller?.workerMessageOwner;
     const mediaParams = {
       options: ingressOpts,
+      // Media is set up before admission. The run owns its ceiling by the time it produces output.
+      get workerPermissions() {
+        return worker
+          ? {
+              permissionMode:
+                admittedRunEntry?.adapter.permissionCeiling ?? params.sessionEntry?.permissionMode,
+            }
+          : undefined;
+      },
       incognito: dispatch.isIncognito === true,
       session: {
         agentId: params.activeSessionAgentId,
@@ -70,6 +80,7 @@ export function dispatchAgentRunWithMedia(
       },
       requesterContext: {
         ...caller,
+        participationCeiling: ingressOpts.operatorAuthority?.participationCeiling,
         SenderId: runContext?.senderId ?? caller?.SenderId,
         SenderName: runContext?.senderName ?? caller?.SenderName,
         SenderUsername: runContext?.senderUsername ?? caller?.SenderUsername,

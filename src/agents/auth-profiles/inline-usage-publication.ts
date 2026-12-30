@@ -175,7 +175,7 @@ export async function publishInlineAuthFailure(
         latest,
         targetOwner,
         refreshed,
-        { candidates },
+        { candidates, renewal: { oauthRenewal: receipt.publication.oauthRenewal } },
       );
     } catch (error) {
       try {

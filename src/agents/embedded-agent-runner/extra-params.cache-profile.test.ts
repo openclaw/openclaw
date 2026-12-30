@@ -22,7 +22,7 @@ import type { PreparedModelProfile } from "../model-profile.types.js";
 import { buildAgentRuntimePlan } from "../runtime-plan/build.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { applyExtraParamsToAgent, resolvePreparedExtraParams } from "./extra-params.js";
-import { parseCacheRetention } from "./prompt-cache-retention.js";
+import { resolvePromptCacheInputs } from "./prompt-cache-retention.js";
 
 const wire = vi.hoisted(() => ({
   outcomes: [] as Array<Error | SdkResponse>,
@@ -111,13 +111,98 @@ function prepare(
     profilePolicy: undefined,
     extraParamsOverride: params.override,
   });
-  return { prepared, handle, model };
+  return { prepared, handle };
 }
 
 beforeEach(() => vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined));
 afterEach(() => vi.unstubAllEnvs());
 
 describe("post-review cache origin", () => {
+  it.each(["anthropic", "anthropic-vertex", "amazon-bedrock-mantle"])(
+    "preserves omitted, supplied and explicit cache inputs for %s",
+    async (provider) => {
+      const model = makeProviderModelFixture({
+        id: "fixture-model",
+        provider,
+        api: "anthropic-messages",
+        baseUrl: "https://cache.example.test",
+      });
+      const legacyDefault = provider === "amazon-bedrock-mantle" ? undefined : "short";
+      const cases: Array<{
+        params?: Record<string, unknown>;
+        retention?: CacheRetention;
+        defaultBlocked?: true;
+        providerParams?: true;
+        ttl?: "30m";
+      }> = [
+        {},
+        { params: {} },
+        { params: { fastMode: false }, retention: legacyDefault },
+        { params: { cacheRetention: undefined } },
+        {
+          params: { cacheRetention: undefined },
+          providerParams: true,
+          retention: legacyDefault,
+        },
+        { params: { cacheRetention: "invalid" }, retention: legacyDefault, defaultBlocked: true },
+        { params: { promptCacheTtl: "invalid" }, retention: legacyDefault, defaultBlocked: true },
+        { params: { promptCacheTtl: "30m" }, retention: legacyDefault, ttl: "30m" },
+        { params: { cacheControlTtl: "1h" }, retention: "long" },
+        { params: { cacheControlTtl: "5m" }, retention: "short" },
+        ...(["none", "short", "long"] as const).map((retention) => ({
+          params: { cacheRetention: retention },
+          retention,
+        })),
+      ];
+      for (const testCase of cases) {
+        const { prepared, handle } = prepare({
+          model,
+          modelProfile: undefined,
+          override: testCase.params,
+          plugin: testCase.providerParams
+            ? { prepareExtraParams: ({ extraParams }) => ({ ...extraParams, ...testCase.params }) }
+            : undefined,
+        });
+        const seen: Array<StreamOptions | undefined> = [];
+        const agent: { streamFn: StreamFn } = {
+          streamFn: (_model, _context, options) => {
+            seen.push(options);
+            return createAssistantMessageEventStream();
+          },
+        };
+        const attached = attachModelProviderRuntimePluginHandle(model, handle);
+        applyExtraParamsToAgent(
+          agent,
+          handle.config,
+          provider,
+          model.id,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          attached,
+          undefined,
+          undefined,
+          { preparedExtraParams: prepared, cachePreference: { retention: "long" } },
+        );
+        await agent.streamFn(attached, { messages: [] });
+        expect(seen[0]?.cacheRetention).toBe(testCase.retention);
+        expect(Object.hasOwn(seen[0] ?? {}, "cacheRetention")).toBe(
+          testCase.retention !== undefined,
+        );
+        expect(seen[0]?.cacheRetentionDefault).toBe(testCase.defaultBlocked ? undefined : "long");
+        expect(Object.hasOwn(seen[0] ?? {}, "cacheRetentionDefault")).toBe(
+          !testCase.defaultBlocked,
+        );
+        expect(seen[0]?.promptCacheTtl).toBe(testCase.ttl);
+        const explicit = { cacheRetention: "none" as const };
+        await agent.streamFn(attached, { messages: [] }, explicit);
+        expect(seen[1]?.cacheRetention).toBe("none");
+        expect(explicit).toEqual({ cacheRetention: "none" });
+      }
+    },
+  );
+
   it.each(["prepared", "call"] as const)(
     "preserves an explicit %s Responses TTL above profile none",
     async (source) => {
@@ -185,9 +270,8 @@ describe("post-review cache origin", () => {
     const context = { messages: [], systemPrompt: "Fixture system prompt" };
     const baseline = buildOpenAICompletionsParams(model, context, {});
     const projected = buildOpenAICompletionsParams(model, context, {
-      cacheRetention: parseCacheRetention(
-        prepare({ model, retention: "long" }).prepared.cacheRetention,
-      ),
+      cacheRetention: resolvePromptCacheInputs(prepare({ model, retention: "long" }).prepared)
+        .retention,
     });
     expect(baseline.messages).toEqual(expect.any(Array));
     expect(JSON.stringify(baseline.messages)).toContain('"type":"ephemeral"');

@@ -7,17 +7,11 @@ read_when:
 title: "Permission modes"
 ---
 
-Permission modes decide how much authority an agent has before it runs host commands, writes files, or asks a backend harness for extra access.
-
-<Note>
-  Permission mode is separate from `tools.exec.host=auto`. `tools.exec.host`
-  chooses where a command runs. `tools.exec.mode` chooses how host exec is
-  approved.
-</Note>
+`tools.exec.mode` decides which host commands an agent can run and when it must ask. It does not choose where commands run. That is [`tools.exec.host`](/tools/exec).
 
 ## Recommended default
 
-Use `auto` for coding agents that need useful host access without making every miss a human prompt:
+Use `auto` for coding agents that need useful host access without a prompt for every new command:
 
 ```bash
 openclaw config set tools.exec.mode auto
@@ -25,43 +19,35 @@ openclaw approvals get
 openclaw gateway restart
 ```
 
-`openclaw approvals get` prints the requested policy, the host policy sources
-behind it, and the effective result. Use it to confirm the `tools.exec.mode`
-write landed in the source you expect before the restart applies it.
-
-Then verify the effective policy:
-
-```bash
-openclaw exec-policy show
-```
+`openclaw approvals get` shows the requested policy, the host policy, and the effective result. To check the effective policy again later, run `openclaw exec-policy show`.
 
 ## OpenClaw host exec modes
 
-`tools.exec.mode` is the normalized policy surface for host `exec`. Each mode resolves to an underlying `security` (allowlist strictness) and `ask` (prompt-on-miss) pair:
+Each mode sets a `security` value (allowlist strictness) and an `ask` value (when to prompt):
 
-| Mode        | security / ask          | Behavior                                                                      | Use when                                               |
-| ----------- | ----------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `deny`      | `deny` / `off`          | Block host exec entirely.                                                     | No host commands are allowed.                          |
-| `allowlist` | `allowlist` / `off`     | Run only allowlisted commands; silently deny misses.                          | You have a known-safe command set.                     |
-| `ask`       | `allowlist` / `on-miss` | Run allowlist matches; ask a human on misses.                                 | A human should review every new command.               |
-| `auto`      | `allowlist` / `on-miss` | Run allowlist matches; review eligible misses with `allow`, `deny`, or `ask`. | Coding sessions need practical guarded access.         |
-| `full`      | `full` / `off`          | Run host exec without ordinary policy prompts.                                | This trusted host should skip ordinary policy prompts. |
+| Mode        | security / ask          | Behavior                                                            | Use when                                               |
+| ----------- | ----------------------- | ------------------------------------------------------------------- | ------------------------------------------------------ |
+| `deny`      | `deny` / `off`          | Block OpenClaw host exec; ACP harnesses are separate (see below).   | The agent must not run host commands itself.           |
+| `allowlist` | `allowlist` / `off`     | Run only allowlisted commands; silently deny misses.                | You have a known-safe command set.                     |
+| `ask`       | `allowlist` / `on-miss` | Run allowlist matches; ask a human on misses.                       | A human should review every new command.               |
+| `auto`      | `allowlist` / `on-miss` | Run allowlist matches; an automatic reviewer checks other commands. | Coding sessions need practical guarded access.         |
+| `full`      | `full` / `off`          | Run host exec without ordinary policy prompts.                      | This trusted host should skip ordinary policy prompts. |
 
-To cap exec for one provider or model only, set `tools.byProvider["provider/model"].exec.mode`; see [per-model exec ceiling](/gateway/config-tools/tool-policy#per-model-exec-ceiling).
+In `auto` mode, the reviewer can allow a low- or medium-risk command once, deny it with a reason, or ask you. If the review fails, OpenClaw asks you. Login and interactive shell wrappers always need your approval. See [Exec modes](/tools/exec#modes).
 
-`ask` and `auto` share the same allowlist/ask settings; `auto` additionally enables the native auto-reviewer. An `allow` verdict permits one low- or medium-risk execution. A `deny` verdict returns a reason to the agent so it can choose a materially safer alternative or ask the user. An `ask` verdict requests human approval, as do review failures. Existing binding checks and explicit human-approval requirements still apply; see [Exec modes](/tools/exec#modes).
+To limit exec for one provider or model, set `tools.byProvider["provider/model"].exec.mode`. See [per-model exec ceiling](/gateway/config-tools/tool-policy#per-model-exec-ceiling).
 
-Gateway approval-backed commands bind every resolved command-segment executable before review and re-check it before launch: protected executables use resolved real-path identity only, while writable executables also use a content hash. Node identity checks cover local policy evaluation through dispatch, with a [remote shell-wrapper approval limitation](/tools/exec-approvals-advanced#interpreter%2Fruntime-commands). In `auto` mode, POSIX login or interactive shell wrappers skip the reviewer and require human approval when binding succeeds; existing binding rejections remain denied. Their implicit startup files are outside operand binding.
+<Warning>
+`tools.exec.mode` does not stop [ACP harnesses](/tools/acp-agents) started with `sessions_spawn`. Each one runs as its own process on the Gateway host, with its own permissions. To block those too, set `tools.deny: ["exec"]` or `acp.enabled: false`.
+</Warning>
 
-[`tools.exec.strictInlineEval`](/tools/exec#inline-eval-strictinlineeval) is a separate opt-in setting and defaults to `false`. When ordinary host approval evaluation runs, recognized inline-eval forms such as `python -c`, `node -e`, and `sed` programs require reviewer or explicit approval when strict mode is enabled, even under `full`/`off` policy. Configured `tools.exec.mode: "full"` alone does not bypass that check.
+[`tools.exec.strictInlineEval`](/tools/exec#inline-eval-strictinlineeval) (default `false`) requires approval for inline code such as `python -c`, `node -e`, and `sed` programs, even when `tools.exec.mode` is `full`. It does not apply in full-permission sessions with effective `full`/`off` policy, or in permitted elevated-full execution. See [Session permission modes](/gateway/permission-modes) and [Elevated mode](/tools/elevated).
 
-Gateway execution from a full-permission session with effective security `full` and ask `off`, or from permitted elevated-full execution with both exec and host approval policies allowing `full`/`off`, skips the host approval path and its strict-inline detector. Ask-only tightening of a full session restores that path. See [Session permission modes](/gateway/permission-modes) and [Elevated mode](/tools/elevated).
-
-For the full host exec policy, local approvals file, allowlist schema, safe bins, and forwarding behavior, see [Exec approvals](/tools/exec-approvals).
+For the approvals file, allowlist format, safe bins, and forwarding, see [Exec approvals](/tools/exec-approvals).
 
 ## Codex Guardian mapping
 
-For native Codex app-server sessions, `tools.exec.mode: "auto"` drives Codex toward Guardian-reviewed approvals when the local Codex requirements allow it. Typical resulting values:
+In native Codex sessions, `tools.exec.mode: "auto"` uses Codex's Guardian review when your local Codex requirements allow it. Typical values:
 
 | Codex field         | Typical value     |
 | ------------------- | ----------------- |
@@ -69,19 +55,13 @@ For native Codex app-server sessions, `tools.exec.mode: "auto"` drives Codex tow
 | `approvalsReviewer` | `auto_review`     |
 | `sandbox`           | `workspace-write` |
 
-`auto` mode forces this policy over any configured Codex sandbox/approval overrides, so it does not preserve legacy unsafe combinations such as `approvalPolicy: "never"` with `sandbox: "danger-full-access"`. `tools.exec.mode: "deny"` and `"allowlist"` block Codex app-server local execution entirely. Use `tools.exec.mode: "full"` only when you intentionally want the no-approval posture.
+`auto` replaces any Codex sandbox and approval settings you configured. `deny` and `allowlist` block Codex local execution entirely. Use `full` only when you want no approvals.
 
-For app-server setup, auth order, and native Codex runtime details, see [Codex harness](/plugins/codex-harness).
+For setup, see [Codex harness](/plugins/codex-harness).
 
 ## ACPX harness permissions
 
-ACPX sessions have no interactive TTY for permission prompts. Under
-`approve-reads`, a write or shell permission request goes to OpenClaw's
-approval prompt when a reviewer route exists (allow once, allow for this chat,
-or deny). `nonInteractivePermissions` applies only when no reviewer can be
-reached. Supported ACP form and URL requests can also reach the operator as
-Gateway questions during a channel-delivered turn. ACPX uses separate
-harness-level settings under `plugins.entries.acpx.config`:
+ACPX sessions cannot prompt in a terminal. With `approve-reads`, OpenClaw asks you about write and shell requests in chat. `nonInteractivePermissions` applies only when nobody can answer. Set these keys under `plugins.entries.acpx.config`:
 
 | Setting                     | Values          | Meaning                                     |
 | --------------------------- | --------------- | ------------------------------------------- |
@@ -91,29 +71,25 @@ harness-level settings under `plugins.entries.acpx.config`:
 | `nonInteractivePermissions` | `fail`          | Abort when no reviewer can answer a prompt. |
 | `nonInteractivePermissions` | `deny`          | Deny when no reviewer can answer a prompt.  |
 
-Set ACPX permissions separately from OpenClaw exec approvals:
+For example, to skip all ACPX prompts:
 
 ```bash
 openclaw config set plugins.entries.acpx.config.permissionMode approve-all
 openclaw config set plugins.entries.acpx.config.nonInteractivePermissions fail
 ```
 
-With the default hybrid reload mode, these changes automatically reload the ACPX
-plugin. See [Config hot reload](/gateway/configuration/hot-reload) for other modes.
+With the default reload mode, the ACPX plugin picks up these changes automatically.
 
-Native `acp-…` chat runtimes follow the chat's access instead: in a **Full access**
-chat their tool permission requests run without an OpenClaw approval prompt.
-Without Full access, or with a turn-level exec tightening, each request still
-asks for approval. See
-[Permissions for native chat runtimes](/tools/acp-agents-setup#permissions-for-native-chat-runtimes).
+Native `acp-…` chat runtimes follow the chat's access instead. In a **Full access** chat, their tool requests run without an approval prompt. See [Permissions for native chat runtimes](/tools/acp-agents-setup#permissions-for-native-chat-runtimes).
 
-Use `approve-all` as the ACPX break-glass equivalent of a no-prompt harness session. You don't need it just to let a reviewer approve writes; that works under `approve-reads`. For setup details and failure modes, see [ACP agents setup](/tools/acp-agents-setup#permission-configuration).
+For setup and failure modes, see [ACP agents setup](/tools/acp-agents-setup#permission-configuration).
 
 ## Choosing a mode
 
 | Goal                                          | Configure                                                                              |
 | --------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Block host commands completely                | `tools.exec.mode: "deny"`                                                              |
+| Block the agent's own host commands           | `tools.exec.mode: "deny"`                                                              |
+| Also block ACP harness spawns                 | `tools.deny: ["exec"]`, or `acp.enabled: false`                                        |
 | Let known-safe commands run only              | `tools.exec.mode: "allowlist"`                                                         |
 | Ask a human for every new command shape       | `tools.exec.mode: "ask"`                                                               |
 | Use Codex/OpenClaw auto-review before humans  | `tools.exec.mode: "auto"`                                                              |
@@ -127,11 +103,10 @@ openclaw approvals get
 openclaw exec-policy show
 ```
 
-Outside the full-permission Gateway session exception described above, host exec uses the stricter result of OpenClaw config and the host-local approvals file. ACPX harness permissions do not loosen host exec approvals, and host exec approvals do not loosen ACPX harness prompts.
+Host exec normally uses the stricter of OpenClaw config and the host's approvals file. ACPX permissions and host exec approvals are independent, so changing one does not loosen the other.
 
 ## Related
 
 - [Exec approvals](/tools/exec-approvals)
-- [Exec approvals - advanced](/tools/exec-approvals-advanced)
 - [Codex harness](/plugins/codex-harness)
 - [ACP agents setup](/tools/acp-agents-setup#permission-configuration)

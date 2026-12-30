@@ -335,31 +335,28 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
                 return null;
               }
               const defaults = usesManifestDefaults ? ctx.manifestModelDefaults : undefined;
-              let result: ProviderCatalogResult;
               if (liveModelDiscovery) {
-                result = await buildOpenAICompatibleProviderCatalog({
+                return buildOpenAICompatibleProviderCatalog({
                   ctx,
                   providerId,
                   providerAliases: [...(provider.aliases ?? []), ...(provider.hookAliases ?? [])],
                   buildProvider,
                   discoveryMode: provider.catalog.discoveryMode,
+                  ...(defaults ? { manifestModelDefaults: defaults } : {}),
                   ...(provider.catalog.allowExplicitBaseUrl ? { allowExplicitBaseUrl: true } : {}),
                   ...(modelDiscovery ? { modelDiscovery } : {}),
                 });
-              } else {
-                const run = () =>
-                  buildSingleProviderApiKeyCatalog({
-                    ctx,
-                    providerId,
-                    buildProvider,
-                    ...(provider.catalog.allowExplicitBaseUrl
-                      ? { allowExplicitBaseUrl: true }
-                      : {}),
-                  });
-                result = await (provider.catalog.discoveryMode === "strict"
-                  ? runLiveProviderCatalog({ providerId, run })
-                  : run());
               }
+              const run = () =>
+                buildSingleProviderApiKeyCatalog({
+                  ctx,
+                  providerId,
+                  buildProvider,
+                  ...(provider.catalog.allowExplicitBaseUrl ? { allowExplicitBaseUrl: true } : {}),
+                });
+              const result = await (provider.catalog.discoveryMode === "strict"
+                ? runLiveProviderCatalog({ providerId, run })
+                : run());
               return defaults && result && "provider" in result
                 ? {
                     ...result,

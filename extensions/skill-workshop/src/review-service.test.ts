@@ -12,6 +12,7 @@ import { setWorkshopRuntime } from "./runtime.js";
 
 const mocks = vi.hoisted(() => ({
   archive: vi.fn(),
+  note: vi.fn(async () => undefined),
   diet: vi.fn(async () => undefined),
 }));
 // mock-isolation: maintenance internals stay out; the test proves its scheduling and stop.
@@ -20,6 +21,8 @@ vi.mock("./tool-policy-diagnostic.js", () => ({
 }));
 // mock-isolation: the archive is held open to prove a stopping service waits for it.
 vi.mock("./unused-archive.js", () => ({ archiveUnusedWorkshopSkills: mocks.archive }));
+// mock-isolation: turn observation writes plugin state the runtime mock does not provide.
+vi.mock("./cleanup-baseline.js", () => ({ noteUnusedArchiveTurn: mocks.note }));
 // mock-isolation: the diet's model call must not run after the stop signal.
 vi.mock("./skill-diet.js", () => ({ runWorkshopSkillDiet: mocks.diet }));
 
@@ -49,6 +52,12 @@ it("runs daily maintenance once per agent as a service job that a stop waits for
   agentEnd?.({}, { agentId: "main" });
   agentEnd?.({}, { agentId: "main" });
   await vi.waitFor(() => expect(mocks.archive).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() =>
+    expect(mocks.note.mock.calls).toEqual([
+      ["main", { agentId: "main" }],
+      ["main", { agentId: "main" }],
+    ]),
+  );
 
   await service?.stop?.(ctx);
   let stopped = false;

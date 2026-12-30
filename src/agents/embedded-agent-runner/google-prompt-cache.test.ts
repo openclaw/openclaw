@@ -619,6 +619,51 @@ describe("google prompt cache", () => {
     expect(innerStreamFn).toHaveBeenCalledTimes(1);
   });
 
+  it.each([{ cacheRetention: "short" }, { cacheControlTtl: "5m" }])(
+    "does not inherit a prior short cache when retention is omitted or disabled (%j)",
+    async (extraParams) => {
+      const model = makeGoogleModel();
+      const now = 1_000_000;
+      vi.spyOn(Date, "now").mockReturnValue(now);
+      const fetchMock = createCacheFetchMock({
+        name: "cachedContents/short",
+        expireTime: new Date(now + 300_000).toISOString(),
+      });
+      vi.spyOn(providerFetch, "buildGuardedModelFetch").mockReturnValue(fetchMock);
+      const sessionManager = makeSessionManager();
+      const { streamFn, getCapturedPayload } = createCapturingStreamFn();
+      const params = {
+        apiKey: "gemini-api-key",
+        model,
+        modelId: model.id,
+        provider: "google",
+        sessionManager,
+        streamFn,
+      };
+      const wrapped = await prepareGooglePromptCacheStreamFn({ ...params, extraParams });
+      await invoke(expectDefined(wrapped, "short cache wrapper"));
+      const body = fetchInit(fetchMock).body;
+      if (typeof body !== "string") {
+        throw new Error("Expected a JSON cache request body");
+      }
+      expect(JSON.parse(body)).toMatchObject({ ttl: "300s" });
+      expect(getCapturedPayload()?.cachedContent).toBe("cachedContents/short");
+      expect(sessionManager.getEntries()).toMatchObject([
+        { data: { status: "ready", cacheRetention: "short" } },
+      ]);
+
+      expect(await prepareGooglePromptCacheStreamFn(params)).toBeUndefined();
+      expect(
+        await prepareGooglePromptCacheStreamFn({
+          ...params,
+          extraParams: { cacheRetention: "none", cacheControlTtl: "5m" },
+        }),
+      ).toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(sessionManager.getEntries()).toHaveLength(1);
+    },
+  );
+
   it("bypasses automatic validation for explicit cachedContent", async () => {
     const fetchMock = vi.fn();
     vi.spyOn(providerFetch, "buildGuardedModelFetch").mockReturnValue(fetchMock);

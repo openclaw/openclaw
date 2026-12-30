@@ -18,12 +18,14 @@ import {
   createSessionEntryWithTranscript,
   type SessionEntryCreateWithTranscriptOptions,
 } from "../config/sessions/session-accessor.js";
+import { readSessionEntryCreationDatabaseIdentity } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
 import type { SessionEntryCreationOperation } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import { SessionEntryCreationNotCommittedError } from "../config/sessions/session-creation-operation.js";
 import { createSessionDiffBaselineCaptureClaim } from "../config/sessions/session-diff-baseline-capture.js";
 import { buildSessionParentLink } from "../config/sessions/session-entry-lineage.js";
 import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { buildSessionCreationStamp } from "../config/sessions/session-entry-provenance.js";
+import { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
 import {
   createInternalHookEvent,
   hasInternalHookListeners,
@@ -31,8 +33,10 @@ import {
 } from "../hooks/internal-hooks.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   isIncognitoSessionKey,
+  isSubagentSessionKey,
   normalizeAgentId,
   parseAgentSessionKey,
   resolveAgentIdFromSessionKey,
@@ -101,6 +105,7 @@ import {
   validateSessionCreateIncognitoTarget,
 } from "./session-create-target.js";
 import { resolveSessionCreateVisibility } from "./session-create-visibility.js";
+import { createsIndependentSession } from "./session-creation-provenance.js";
 import {
   prepareGatewaySessionLifecycleTargets,
   projectPreparedSessionWorkspace,
@@ -110,6 +115,7 @@ import {
   rollbackGatewaySessionPreparation,
 } from "./session-lifecycle-preparation.js";
 import { loadSessionLifecycleRuntime } from "./session-lifecycle-runtime-loader.js";
+import { recordSessionOperatorSource } from "./session-operator-sources.js";
 import { resolvePluginSessionOwnershipError } from "./session-plugin-ownership.js";
 import { prepareSessionPublicShareGrant } from "./session-publication-grant.js";
 import * as sessionAgent from "./session-request-agent.js";
@@ -130,6 +136,8 @@ export class SessionCreationNotCommittedError extends Error {
     super("session creation failed before write admission", { cause });
   }
 }
+
+const log = createSubsystemLogger("gateway/session-create");
 
 export async function createGatewaySession(
   params: CreateGatewaySessionParams,
@@ -250,6 +258,11 @@ async function createGatewaySessionInScope(
   if (initialTargetError) {
     return initialTargetError;
   }
+  if (params.sidebarRoot && isSubagentSessionKey(explicitTargetKey)) {
+    return invalidSessionRequest(
+      "cannot place a hidden subagent run at the top level; use a persistent session instead",
+    );
+  }
 
   const childIntentError = resolveSessionCreateChildIntentError(params, parentSessionKey);
   if (childIntentError) {
@@ -343,8 +356,9 @@ async function createGatewaySessionInScope(
       return initializingSessionFailure();
     }
   }
+  const independent = createsIndependentSession(params.creation);
   const standaloneRoot = isStandaloneSessionCreate(params, {
-    parentSessionKey,
+    parentSessionKey: independent ? undefined : parentSessionKey,
     incognito,
     targetSessionKey,
     mainSessionKey: resolveAgentMainSessionKey({ cfg: params.cfg, agentId }),
@@ -420,6 +434,16 @@ async function createGatewaySessionInScope(
     params.emitCommandHooks === true ||
     params.fork === true ||
     params.authorizedPluginId !== undefined;
+  const creatorSessionId = independent ? parentSessionEntry?.sessionId : undefined;
+  const creatorSession =
+    canonicalParentSessionKey && creatorSessionId
+      ? {
+          sessionKey: canonicalParentSessionKey,
+          sessionId: creatorSessionId,
+          requesterSenderIsOwner: params.creation?.requesterSenderIsOwner === true,
+          spawnDepth: params.spawnDepth ?? 1,
+        }
+      : undefined;
   const spawnToolPolicy = resolveSpawnPolicy(params, canonicalParentSessionKey, parentSessionEntry);
   const createChildSession = async (): Promise<GatewaySessionCommitResult> => {
     commitGuard?.();
@@ -485,6 +509,7 @@ async function createGatewaySessionInScope(
       );
       const workspaceDir = resolveAgentWorkspaceDir(params.cfg, parentAgentId);
       if (hasInternalHookListeners("command", "new")) {
+        params.markEffects?.();
         await triggerInternalHook(
           createInternalHookEvent("command", "new", canonicalParentSessionKey, {
             agentId: parentAgentId,
@@ -505,6 +530,7 @@ async function createGatewaySessionInScope(
         storePath: parentSessionTarget.storePath,
         entry: parentEntry,
         reason: "new",
+        beforeRun: params.markEffects,
       });
     }
 
@@ -634,6 +660,9 @@ async function createGatewaySessionInScope(
     const loadModelCatalog = params.loadGatewayModelCatalogSnapshot;
     let preparedModelCatalog: ModelCatalogSnapshot | undefined;
     onPhase?.("snapshot");
+    if (incognito) {
+      params.markEffects?.();
+    }
     startStorage?.();
     const created = await createSessionEntryWithTranscript<ErrorShape>(
       {
@@ -710,6 +739,13 @@ async function createGatewaySessionInScope(
         const patched = await projectSessionsPatchEntry({
           cfg: params.cfg,
           existingEntry: targetEntry,
+          validationSelection:
+            currentParentSessionEntry &&
+            !requestedModel &&
+            !params.catalogTarget &&
+            (requestedContextWindow || requestedThinkingLevel)
+              ? inheritSessionSelection(currentParentSessionEntry)
+              : undefined,
           isLabelInUse: () => labelInUse,
           storeKey: target.canonicalKey,
           agentId: target.agentId,
@@ -768,6 +804,27 @@ async function createGatewaySessionInScope(
         const catalogResolvedModel = params.catalogTarget
           ? resolveSessionModelRef(params.cfg, patched.entry, target.agentId)
           : undefined;
+        const projectWorkspace = (entry: InternalSessionEntry) =>
+          projectPreparedSessionWorkspace(existingEntry, {
+            entry,
+            setupDatabaseIdentity:
+              preparedLifecycle?.worktreeSetupSource && creationOperation
+                ? readSessionEntryCreationDatabaseIdentity(creationOperation, {
+                    agentId: target.agentId,
+                    sessionKey: target.canonicalKey,
+                  })
+                : undefined,
+            projectId,
+            pendingProjectGitUrl,
+            pendingWorktree,
+            spawnedCwd,
+            preparedLifecycle,
+          });
+        const pendingForkSetup =
+          params.fork &&
+          createdNewEntry &&
+          pendingWorktree &&
+          preparedLifecycle?.worktreeSetupSource;
         const initializedEntry: InternalSessionEntry = {
           ...patched.entry,
           ...inheritedWorkspace,
@@ -785,17 +842,16 @@ async function createGatewaySessionInScope(
             ? { delivery: normalizeSessionDeliveryState() }
             : {}),
           ...(creation && createdNewEntry
-            ? buildSessionCreationStamp({ ...creation, sandbox: creationSandbox, incognito })
+            ? buildSessionCreationStamp({
+                ...creation,
+                creatorSession,
+                sandbox: creationSandbox,
+                incognito,
+              })
             : {}),
           ...(createdNewEntry && inheritedSpawnOwner ? { owner: inheritedSpawnOwner } : {}),
           ...(visibility.value && createdNewEntry ? { visibility: visibility.value } : {}),
-          ...projectPreparedSessionWorkspace(existingEntry, {
-            projectId,
-            pendingProjectGitUrl,
-            pendingWorktree,
-            spawnedCwd,
-            preparedLifecycle,
-          }),
+          ...(pendingForkSetup ? {} : projectWorkspace(patched.entry)),
           ...(catalogResolvedModel && catalogAgentRuntime
             ? {
                 providerOverride: catalogResolvedModel.provider,
@@ -851,12 +907,15 @@ async function createGatewaySessionInScope(
                 },
               }
             : {}),
-          ...(existingEntry === undefined ? { spawnDepth: params.spawnDepth ?? 0 } : {}),
+          ...(existingEntry === undefined
+            ? { spawnDepth: creatorSession ? 0 : (params.spawnDepth ?? 0) }
+            : {}),
           ...(existingEntry === undefined ? spawnToolPolicy : {}),
           ...(existingEntry === undefined && incognito ? { incognito: true as const } : {}),
         };
         const explicitParentSessionKey =
-          canonicalParentSessionKey ?? normalizeOptionalString(initializedEntry.parentSessionKey);
+          (creatorSession ? undefined : canonicalParentSessionKey) ??
+          normalizeOptionalString(initializedEntry.parentSessionKey);
         const newStandaloneRoot = createdNewEntry && standaloneRoot && !explicitParentSessionKey;
         const entry: InternalSessionEntry = {
           ...initializedEntry,
@@ -865,16 +924,18 @@ async function createGatewaySessionInScope(
             overrides: params,
             newExplicitChild: createdNewEntry && Boolean(canonicalParentSessionKey),
             newStandaloneRoot,
-            newOperatorRoot: newStandaloneRoot && creation?.via === "operator",
+            newChatRoot:
+              newStandaloneRoot && (creation?.via === "operator" || Boolean(creatorSession)),
             selectedModel: initializedEntry.modelOverride,
           }),
           ...buildSessionParentLink({
             parentSessionKey: explicitParentSessionKey,
-            parent: canonicalParentSessionKey ? currentParentSessionEntry : undefined,
+            parent: explicitParentSessionKey ? currentParentSessionEntry : undefined,
             captureSpawnAuthority:
               createdNewEntry && params.creation?.via === "spawn" && Boolean(spawnToolPolicy),
             requesterSenderIsOwner: params.creation?.requesterSenderIsOwner,
           }),
+          ...(createdNewEntry && params.sidebarRoot ? { sidebarRoot: true } : {}),
         };
         let validateAccountModel: (() => ErrorShape | undefined) | undefined;
         if (params.fork !== true) {
@@ -958,7 +1019,13 @@ async function createGatewaySessionInScope(
           withCommit: preparedLifecycle?.withCommit,
           creationOperation,
         });
-        return forkResult.ok ? { ...patched, ...forkResult } : forkResult;
+        if (!forkResult.ok) {
+          return forkResult;
+        }
+        if (pendingForkSetup) {
+          Object.assign(forkResult.entry, projectWorkspace(forkResult.entry));
+        }
+        return { ...patched, ...forkResult };
       },
       {
         onPhase,
@@ -1045,7 +1112,7 @@ async function createGatewaySessionInScope(
         cfg: params.cfg,
         entry: created.entry,
         patch: { key: target.canonicalKey, agentRuntime: params.agentRuntime, model: params.model },
-        sessionKey: target.canonicalKey,
+        target: lifecycle.child,
         agentId: target.agentId,
         catalog: preparedModelCatalog?.entries,
       });
@@ -1106,7 +1173,7 @@ async function createGatewaySessionInScope(
     ...(requestedKey ? [requestedKey] : []),
     ...(initialTargetEntry?.sessionId ? [initialTargetEntry.sessionId] : []),
   ];
-  const lifecycleTargets = buildSessionCreateLifecycleTargets({
+  const lifecycle = buildSessionCreateLifecycleTargets({
     target,
     targetSessionId: initialTargetEntry?.sessionId,
     targetLifecycleIdentities,
@@ -1120,7 +1187,7 @@ async function createGatewaySessionInScope(
     const result = await runSessionMutation({
       diagnosticLabel: "create",
       policy: "allow-live",
-      targets: lifecycleTargets,
+      targets: lifecycle.targets,
       run: createChildSession,
       finalize: async () => {
         if (!lifecyclePreparationCommitted) {
@@ -1133,6 +1200,15 @@ async function createGatewaySessionInScope(
     });
     if (!result.ok) {
       return result;
+    }
+    if (createdContext && !atomicTarget) {
+      await recordSessionOperatorSource({
+        agentId: createdContext.agentId,
+        sessionKey: createdContext.key,
+        storePath: createdContext.storePath,
+        authority: operatorAuthority,
+        log,
+      });
     }
     onPhase?.("initialTurn");
     return await completeGatewaySessionCreation(

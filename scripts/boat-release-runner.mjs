@@ -35,7 +35,7 @@ for (const name of [
     throw new Error(`Missing ${name}`);
   }
 }
-const org = env.GITHUB_REPOSITORY.split("/")[0];
+const [org, repo] = env.GITHUB_REPOSITORY.split("/");
 const attempt =
   command === "cleanup" && env.BOAT_RUNNER_ATTEMPT
     ? env.BOAT_RUNNER_ATTEMPT
@@ -56,6 +56,7 @@ function allocationIdentity(runAttempt) {
 }
 const { leaseID, label } = allocationIdentity(attempt);
 const receiptPath = join(env.RUNNER_TEMP, `boat-${role}-runner.json`);
+const receiptLogPrefix = "OPENCLAW_BOAT_RECEIPT_V1";
 const crabbox = env.CRABBOX_BIN || "crabbox";
 const providerArgs = [
   "--provider",
@@ -72,6 +73,7 @@ const providerArgs = [
 const childEnv = {
   ...env,
   BOAT_WORKFLOW_TOKEN: undefined,
+  JOB_CONTEXT: undefined,
   GITHUB_TOKEN: undefined,
   BOX_ORG: env.BOAT_ORG,
   CRABBOX_ASCII_BOX_API_KEY: env.BOAT_API_KEY,
@@ -153,7 +155,10 @@ function receiptSignature(receipt) {
 }
 
 function authenticateReceipt(text, kind, previous) {
-  const envelope = JSON.parse(text);
+  let envelope;
+  try {
+    envelope = JSON.parse(text);
+  } catch {}
   if (
     !envelope ||
     Object.keys(envelope).toSorted().join(",") !== "receipt,signature" ||
@@ -171,14 +176,14 @@ function authenticateReceipt(text, kind, previous) {
   return JSON.stringify(envelope.receipt);
 }
 
-function githubCollection(endpoint, field, token) {
+function githubCollection(endpoint, field, token, subject = `prior Boat ${field}`) {
   const result = run("gh", ["api", "--paginate", "--slurp", endpoint], 60_000, undefined, {
     ...githubEnv,
     GH_TOKEN: token,
   });
   if (result.error || result.status !== 0) {
     throw new Error(
-      `Could not read prior Boat ${field} (${result.error?.code || result.signal || result.status}); check token access before retrying.`,
+      `Could not read ${subject} (${result.error?.code || result.signal || result.status}); check token access before retrying.`,
     );
   }
   let pages;
@@ -190,11 +195,11 @@ function githubCollection(endpoint, field, token) {
     pages.length === 0 ||
     pages.some((page) => !Array.isArray(page?.[field]))
   ) {
-    throw new Error(`Invalid prior Boat ${field} response; recovery is unconfirmed.`);
+    throw new Error(`Invalid ${subject} response. Check GitHub access before retrying.`);
   }
   const entries = pages.flatMap((page) => page[field]);
   if (entries.some((entry) => typeof entry?.name !== "string")) {
-    throw new Error(`Invalid prior Boat ${field} identity; recovery is unconfirmed.`);
+    throw new Error(`Invalid ${subject} identity. Check the GitHub response before retrying.`);
   }
   return entries;
 }
@@ -240,6 +245,48 @@ function downloadReceipt(artifact, kind, previous) {
     maxExpandedBytes: 4096,
   });
   return authenticateReceipt(files.get(file).toString("utf8"), kind, previous);
+}
+
+function readLoggedReceipts(job, previous) {
+  if (!Number.isSafeInteger(job.id) || job.id <= 0) {
+    throw new Error(`Original Boat job identity is invalid for attempt ${previous}.`);
+  }
+  const result = spawnSync(
+    "gh",
+    [
+      "api",
+      "--allow-escape-sequences",
+      `repos/${env.GITHUB_REPOSITORY}/actions/jobs/${job.id}/logs`,
+    ],
+    {
+      env: { ...githubEnv, GH_TOKEN: env.BOAT_WORKFLOW_TOKEN },
+      encoding: "utf8",
+      timeout: 60_000,
+      maxBuffer: 4 * 1024 * 1024,
+    },
+  );
+  if (result.error || result.status !== 0) {
+    return null;
+  }
+  const receipts = new Map();
+  for (const line of result.stdout.split("\n")) {
+    const start = line.indexOf(`${receiptLogPrefix} `);
+    if (start < 0) {
+      continue;
+    }
+    const entry = line.slice(start).trim();
+    const match = /^OPENCLAW_BOAT_RECEIPT_V1 (vm|runner) ([A-Za-z0-9+/]+={0,2})$/.exec(entry);
+    if (!match || match[2].length > 5464) {
+      throw new Error(`Original Boat receipt log is invalid for attempt ${previous}.`);
+    }
+    const [, kind, encoded] = match;
+    const bytes = Buffer.from(encoded, "base64");
+    if (bytes.length > 4096 || bytes.toString("base64") !== encoded || receipts.has(kind)) {
+      throw new Error(`Original Boat receipt log is inconsistent for attempt ${previous}.`);
+    }
+    receipts.set(kind, authenticateReceipt(bytes.toString("utf8"), kind, previous));
+  }
+  return receipts;
 }
 
 function recover() {
@@ -300,17 +347,31 @@ function recover() {
       if (neverStarted && !vmArtifact && !runnerArtifact) {
         continue;
       }
-      if (!step || neverStarted || !vmArtifact) {
+      if (!step || neverStarted) {
         throw new Error(
           `Original Boat VM receipt is missing or inconsistent for attempt ${previous}; reconcile that allocation and start a new workflow run.`,
         );
       }
+      let logged;
+      const readReceipt = (kind, artifact) => {
+        if (artifact) {
+          return downloadReceipt(artifact, kind, previous);
+        }
+        if (logged === undefined) {
+          logged = readLoggedReceipts(job, previous);
+        }
+        return logged?.get(kind);
+      };
       const expected = allocationIdentity(String(previous));
-      const vm = downloadReceipt(vmArtifact, "vm", previous);
+      const vm = readReceipt("vm", vmArtifact);
+      if (!vm) {
+        throw new Error(
+          `Original Boat VM receipt is missing for attempt ${previous}; reconcile that allocation and start a new workflow run.`,
+        );
+      }
       vmReceipt(vm, expected.leaseID);
-      let runner = "";
-      if (runnerArtifact) {
-        runner = downloadReceipt(runnerArtifact, "runner", previous);
+      const runner = readReceipt("runner", runnerArtifact) || "";
+      if (runner) {
         runnerReceipt(runner, expected);
       } else {
         const runners = githubCollection(
@@ -352,6 +413,40 @@ function recover() {
   }
 }
 
+function checkRunnerGroup() {
+  if (!env.GH_TOKEN) {
+    throw new Error("Checking Boat runner group access requires the runner App token.");
+  }
+  const groups = githubCollection(
+    `orgs/${org}/actions/runner-groups?visible_to_repository=${encodeURIComponent(repo)}&per_page=100`,
+    "runner_groups",
+    env.GH_TOKEN,
+    "Boat runner groups",
+  ).filter((group) => group.name === env.BOAT_RUNNER_GROUP);
+  const [group] = groups;
+  if (groups.length !== 1 || group?.allows_public_repositories !== true) {
+    throw new Error("Select one Boat runner group that allows this public repository.");
+  }
+  if (group.restricted_to_workflows === false) {
+    return;
+  }
+  let workflowRef;
+  try {
+    workflowRef = JSON.parse(env.JOB_CONTEXT).workflow_ref;
+  } catch {}
+  if (
+    group.restricted_to_workflows !== true ||
+    typeof workflowRef !== "string" ||
+    !workflowRef.startsWith(`${env.GITHUB_REPOSITORY}/.github/workflows/`) ||
+    !Array.isArray(group.selected_workflows) ||
+    !group.selected_workflows.includes(workflowRef)
+  ) {
+    throw new Error(
+      "Boat runner group access is unconfirmed. Check the exact job workflow ref against the group's allowed workflows before retrying.",
+    );
+  }
+}
+
 function preflight() {
   if (!env.BOAT_API_KEY || !env.BOAT_ORG) {
     throw new Error("Set BOAT_API_KEY and BOAT_ORG before provisioning.");
@@ -378,13 +473,16 @@ if (command === "seal-vm" || command === "seal-runner") {
       ? vmReceipt(env.BOAT_VM_RECEIPT || "null")
       : runnerReceipt(env.BOAT_RUNNER_RECEIPT || "null");
   const path = join(env.RUNNER_TEMP, `boat-${role}-${kind}.json`);
-  writeFileSync(path, JSON.stringify({ receipt, signature: receiptSignature(receipt) }), {
+  const sealed = JSON.stringify({ receipt, signature: receiptSignature(receipt) });
+  writeFileSync(path, sealed, {
     mode: 0o600,
   });
   chmodSync(path, 0o600);
+  console.log(`${receiptLogPrefix} ${kind} ${Buffer.from(sealed).toString("base64")}`);
 } else if (command === "recover") {
   preflight();
   recover();
+  checkRunnerGroup();
 } else if (command === "provision") {
   const smallNightly = role === "nightly";
   preflight();
@@ -435,7 +533,9 @@ if (command === "seal-vm" || command === "seal-runner") {
       throw new Error("Boat granted less than thirteen hours; runner was not registered.");
     }
   } else {
-    throw new Error("Boat VM identity is unconfirmed; inspect the task lease before retrying.");
+    throw new Error(
+      `Boat VM identity is unconfirmed (warmup=${acquired.error?.code || acquired.signal || acquired.status}, inspect=${inspected.error?.code || inspected.signal || inspected.status}); inspect the task lease before retrying.`,
+    );
   }
   if (acquired.error || acquired.status !== 0) {
     throw new Error("Boat warmup failed after acquiring its VM; cleanup is required.");
@@ -471,8 +571,14 @@ if (command === "seal-vm" || command === "seal-runner") {
     output("runner", runnerReceipt(readFileSync(receiptPath, "utf8")));
   }
   if (result.error || result.status !== 0) {
+    let stage;
+    for (const match of result.stderr?.matchAll(
+      /^actions runner setup stage=(bootstrap|registration-token|release-metadata|archive-download|checksum|extraction|configure|service-start)\r?$/gm,
+    ) ?? []) {
+      stage = match[1];
+    }
     throw new Error(
-      `Boat runner registration failed (${result.error?.code || result.signal || result.status}); cleanup is required.`,
+      `Boat runner registration failed (${result.error?.code || result.signal || result.status})${stage ? ` during ${stage}` : ""}; cleanup is required.`,
     );
   }
   if (!existsSync(receiptPath)) {

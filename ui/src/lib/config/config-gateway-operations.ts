@@ -162,6 +162,7 @@ export type ConfigWriteCoordinatorContext = {
       "background" | "beforeApplySnapshot" | "preservePendingChanges"
     >,
   ) => Promise<boolean>;
+  scheduleBackground?: (task: () => Promise<void>) => Promise<void>;
   canCallConfigMethod: (method: ConfigMethod) => boolean;
   appliedRefresh: AppliedConfigRefresh;
   isDisposed: () => boolean;

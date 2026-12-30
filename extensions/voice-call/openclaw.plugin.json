@@ -2,6 +2,7 @@
   "id": "voice-call",
   "categories": ["voice"],
   "doctorContract": {
+    "configRepair": true,
     "resolveSessionStoreAgentIds": true,
     "stateMigrations": [{ "id": "voice-call-calls-jsonl-to-plugin-state" }, { "id": "voice-call-sqlite-schema" }]
   },
@@ -191,6 +192,11 @@
     "realtime.consultFastMode": {
       "label": "Consult Fast Mode",
       "help": "Optional fast mode override for the regular agent run behind realtime openclaw_agent_consult calls.",
+      "advanced": true
+    },
+    "realtime.inboundConsultSessionKey": {
+      "label": "Inbound Consult Session Key",
+      "help": "Use an existing session of the routed agent for inbound realtime consults. Does not apply to callbacks or outbound calls.",
       "advanced": true
     },
     "realtime.fastContext.enabled": {
@@ -846,6 +852,10 @@
           },
           "consultFastMode": {
             "type": "boolean"
+          },
+          "inboundConsultSessionKey": {
+            "type": "string",
+            "minLength": 1
           },
           "tools": {
             "type": "array",

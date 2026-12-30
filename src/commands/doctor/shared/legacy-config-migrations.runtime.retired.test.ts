@@ -418,6 +418,12 @@ it.each<[string, Record<string, unknown>, Record<string, unknown>, string?]>([
     "agents",
   ],
   [
+    "agents.entries.ops.params",
+    { responsesCompactEndpoint: false, temperature: 0.2 },
+    { temperature: 0.2 },
+    "agents",
+  ],
+  [
     "agents.entries.ops.models",
     { "anthropic/claude-opus-5-5": { params: { anthropicServerCompaction: false } } },
     { "anthropic/claude-opus-5-5": {} },

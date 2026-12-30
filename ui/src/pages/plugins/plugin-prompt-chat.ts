@@ -10,6 +10,7 @@ export async function openPluginPromptChat(
   pluginId: string,
   prompt: string,
   isCurrent: () => boolean,
+  replaceLaunch = false,
 ): Promise<void> {
   if (!isCurrent()) {
     return;
@@ -38,5 +39,10 @@ export async function openPluginPromptChat(
   });
   const search = new URLSearchParams(target.options.search);
   search.set("draft", `@${pluginId} ${prompt}`);
-  context.navigate("chat", { ...target.options, search: `?${search.toString()}` });
+  const options = { ...target.options, search: `?${search.toString()}` };
+  if (replaceLaunch) {
+    context.replace("chat", options);
+  } else {
+    context.navigate("chat", options);
+  }
 }

@@ -10,10 +10,17 @@ import type { ParticipationToolRefusal } from "./participation-ceiling.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
-export type ParticipationAccessOutcome =
-  | { status: "allowed" }
+type ParticipationAccessOutcome =
+  | { status: "allowed"; forSession: boolean }
   | {
-      status: "denied" | "no_response" | "no_reviewer" | "pending" | "cancelled" | "unavailable";
+      status:
+        | "denied"
+        | "no_response"
+        | "no_reviewer"
+        | "pending"
+        | "granted"
+        | "cancelled"
+        | "unavailable";
       approvalId?: string;
       message: string;
     };
@@ -88,9 +95,9 @@ export async function requestParticipationToolAccess(params: {
         message: `The run stopped while ${tool} was waiting for the session creator; it did not run.`,
       };
     }
-    if (result?.decision === "allow-once") {
+    if (result?.decision === "allow-once" || result?.decision === "allow-always") {
       answered = true;
-      return { status: "allowed" };
+      return { status: "allowed", forSession: result.decision === "allow-always" };
     }
     if (result?.decision === "deny") {
       answered = true;
@@ -120,6 +127,12 @@ export async function requestParticipationToolAccess(params: {
       };
     }
     const details = isRecord(error) && isRecord(error.details) ? error.details : undefined;
+    if (details?.reason === "PARTICIPANT_ACCESS_GRANTED") {
+      return {
+        status: "granted",
+        message: `The session creator allowed ${tool} for this session. It applies from the participant's next message, so this call did not run. Do not retry ${tool} in this turn; tell the participant to send their request again.`,
+      };
+    }
     if (details?.reason === "PARTICIPANT_ACCESS_PENDING") {
       const approvalId = typeof details.approvalId === "string" ? details.approvalId : undefined;
       return {

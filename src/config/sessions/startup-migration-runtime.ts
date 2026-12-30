@@ -20,6 +20,7 @@ import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { gatewayDiscoveryReadOptions } from "./combined-store-paths.js";
+import { explainMovedFolder } from "./foreign-agent-folder.js";
 import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { isCanonicalSqliteSessionMainKeyCurrent } from "./session-canonical-key-read.js";
 import { setCanonicalSqliteSessionMainKey } from "./session-canonical-key.js";
@@ -27,6 +28,7 @@ import { assertSessionStoreMigrationComplete } from "./startup-migration.js";
 import {
   isConfiguredAgentDatabaseTarget,
   resolveAllAgentSessionStoreTargetsSync,
+  type SessionStoreTarget,
   resolveConfiguredAgentDatabaseCandidatePaths,
 } from "./targets.js";
 
@@ -49,8 +51,10 @@ export async function runSessionStartupMigration(params: {
   params.assertCurrent?.();
   const discovery = gatewayDiscoveryReadOptions(params.cfg, { env, snapshot });
   const registeredDatabaseRows = discovery.registeredDatabases ?? [];
+  const legacyOnly: SessionStoreTarget[] = [];
   const targets = resolveAllAgentSessionStoreTargetsSync(params.cfg, {
     ...discovery,
+    onLegacyOnlyTarget: (target) => legacyOnly.push(target),
     agentIds: params.agentIds,
     excludeTarget: (target) => {
       if (discovery.excludeTarget(target)) {
@@ -66,7 +70,7 @@ export async function runSessionStartupMigration(params: {
     assertSessionStoreMigrationComplete({
       cfg: params.cfg,
       env,
-      targets,
+      targets: [...targets, ...legacyOnly],
       registeredDatabases: registeredDatabaseRows,
     }),
   );
@@ -149,11 +153,14 @@ export async function runSessionStartupMigration(params: {
           `session: SQLite startup maintenance failed for ${target.agentId}; continuing: ${String(error)}`,
         );
       }
+      const scope = { agentId: options.agentId, env, storePath: databasePath };
       const repaired = await repairLegacyStartupSessionEntries(
-        { agentId: options.agentId, env, storePath: databasePath },
+        scope,
         () => params.assertCurrent?.(),
         params.log.warn,
-      );
+      ).catch(async (error: unknown) => {
+        throw (await explainMovedFolder(params.cfg, scope)) ?? error;
+      });
       repairedSessions += repaired.repaired;
       if (repaired.terminalUnmatched > 0) {
         terminalUnmatched.set(

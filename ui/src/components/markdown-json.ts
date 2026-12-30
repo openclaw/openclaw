@@ -1,4 +1,3 @@
-import { createScanner, parseTree, type Node, type ParseError } from "jsonc-parser";
 import { escapeHtml } from "../../../src/shared/html-escape.js";
 import { t } from "../i18n/index.ts";
 import { registerCodeBlocksEnglish } from "../i18n/locales/en-code-blocks.ts";
@@ -9,8 +8,11 @@ registerCodeBlocksEnglish();
 const MAX_JSON_CHARS = 20_000;
 const MAX_JSON_DEPTH = 64;
 const MAX_JSON_TOKENS = 4_000;
+const JSON_TOKEN = /"(?:\\.|[^"\\])*"|[{}[\]:,]|[^\s{}[\]:,"]+/g;
 
-export type MarkdownJson = { text: string; root?: Node };
+type JsonNode = { offset: number; source: string; key?: string; children?: JsonNode[] };
+
+export type MarkdownJson = { text: string; root?: JsonNode };
 
 export function parseMarkdownJson(text: string, language = ""): MarkdownJson | null {
   if (text.length > MARKDOWN_PARSE_LIMIT || (language && language.toLowerCase() !== "json")) {
@@ -23,29 +25,41 @@ export function parseMarkdownJson(text: string, language = ""): MarkdownJson | n
   if (text.length > MAX_JSON_CHARS) {
     return { text };
   }
-  const scanner = createScanner(text, true);
-  let depth = 0;
+  try {
+    JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const top: JsonNode[] = [];
+  const open: JsonNode[] = [];
+  let siblings = top;
+  let key: string | undefined;
   let tokens = 0;
-  for (scanner.scan(); scanner.getTokenLength() > 0; scanner.scan()) {
-    const delimiter = text[scanner.getTokenOffset()];
-    if (delimiter === "{" || delimiter === "[") {
-      depth += 1;
+  for (const { 0: token, index } of text.matchAll(JSON_TOKEN)) {
+    if (++tokens > MAX_JSON_TOKENS) {
+      return { text };
     }
-    if (delimiter === "}" || delimiter === "]") {
-      depth -= 1;
-    }
-    if (depth > MAX_JSON_DEPTH || ++tokens > MAX_JSON_TOKENS) {
-      try {
-        JSON.parse(text);
-        return { text };
-      } catch {
-        return null;
+    if (token === ":") {
+      key = siblings.pop()?.source;
+    } else if (token === "}" || token === "]") {
+      const closed = open.pop();
+      if (closed) {
+        closed.source = text.slice(closed.offset, index + 1);
+      }
+      siblings = open.at(-1)?.children ?? top;
+    } else if (token !== ",") {
+      const node: JsonNode = { offset: index, source: token, key };
+      key = undefined;
+      siblings.push(node);
+      if (token === "{" || token === "[") {
+        if (open.push(node) > MAX_JSON_DEPTH) {
+          return { text };
+        }
+        siblings = node.children = [];
       }
     }
   }
-  const errors: ParseError[] = [];
-  const root = parseTree(text, errors, { disallowComments: true, allowTrailingComma: false });
-  return root && errors.length === 0 ? { text, root } : null;
+  return { text, root: top[0] };
 }
 
 export function renderMarkdownJsonTree(
@@ -55,30 +69,21 @@ export function renderMarkdownJsonTree(
   if (!root) {
     return format === "text" ? text : "";
   }
-  const literal = (node: Node, className: string) => {
-    const source = text.slice(node.offset, node.offset + node.length);
-    return format === "text" ? source : `<span class="${className}">${escapeHtml(source)}</span>`;
-  };
-  const renderNode = (node: Node, depth: number, prefix = "", suffix = ""): string => {
-    const children = node.children ?? [];
-    const type = node.type;
-    const array = type === "array";
-    if ((type !== "object" && !array) || children.length === 0) {
-      const tone = type === "string" || type === "null" ? type : "literal";
-      return prefix + literal(node, `code-block-json-value--${tone}`) + suffix;
+  const literal = (source: string, className: string) =>
+    format === "text" ? source : `<span class="${className}">${escapeHtml(source)}</span>`;
+  const renderNode = (node: JsonNode, depth: number, prefix = "", suffix = ""): string => {
+    const { source, children } = node;
+    if (!children?.length) {
+      const tone = source === "null" ? source : source.startsWith('"') ? "string" : "literal";
+      return prefix + literal(source, `code-block-json-value--${tone}`) + suffix;
     }
+    const array = source.startsWith("[");
     const opening = array ? "[" : "{";
     const closing = array ? "]" : "}";
     const rows = children
       .map((child, index) => {
-        const property = child.type === "property";
-        const key = property ? child.children?.[0] : undefined;
-        const value = property ? child.children?.[1] : child;
-        if (!value) {
-          return "";
-        }
-        const label = key ? `${literal(key, "code-block-json-key")}: ` : "";
-        const row = renderNode(value, depth + 1, label, index + 1 < children.length ? "," : "");
+        const label = child.key ? `${literal(child.key, "code-block-json-key")}: ` : "";
+        const row = renderNode(child, depth + 1, label, index + 1 < children.length ? "," : "");
         return format === "text" ? row : `<div class="code-block-json-row">${row}</div>`;
       })
       .join(format === "text" ? "\n" : "");

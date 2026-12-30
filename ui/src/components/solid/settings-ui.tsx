@@ -9,7 +9,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import type { PluginSettingId } from "../../plugins/plugin-setting-id.ts";
 import { Icon } from "./icon.tsx";
 import type { SettingsSegmentedProps, SettingsToggleControl } from "./settings-ui.types.ts";
-import { Switch, SwitchIndicator } from "./switch.tsx";
+import { Switch } from "./switch.tsx";
 import "../tooltip.ts";
 
 export type { SettingsSegmentedProps, SettingsToggleControl } from "./settings-ui.types.ts";
@@ -203,21 +203,6 @@ export function SettingsSection(
   );
 }
 
-export function SettingsSummary(props: { items: ReadonlyArray<{ label: string; value: number }> }) {
-  return (
-    <dl class="settings-summary">
-      <For each={props.items}>
-        {(item) => (
-          <div class="settings-group settings-summary__tile">
-            <dt>{item.label}</dt>
-            <dd>{item.value}</dd>
-          </div>
-        )}
-      </For>
-    </dl>
-  );
-}
-
 export function SettingsGroup(props: { children?: JSX.Element; carapace?: boolean }) {
   return (
     <div class={["settings-group", { "oc-settings-group": props.carapace }]}>{props.children}</div>
@@ -291,6 +276,7 @@ export function SettingsRow(props: SettingsRowProps & { role?: "alert" | "status
 export function SettingsNavRow(
   props: Omit<SettingsRowProps, "stacked" | "stackedOnNarrow"> & {
     href?: string;
+    disabled?: boolean;
     onClick: () => void;
   },
 ) {
@@ -299,6 +285,7 @@ export function SettingsNavRow(
     <Row
       type={props.href ? undefined : "button"}
       href={props.href}
+      disabled={props.href ? undefined : props.disabled}
       class="settings-row settings-row--nav"
       id={props.setting}
       data-settings-info={props.info ? "" : undefined}
@@ -326,7 +313,6 @@ export function SettingsToggleRow(
     Pick<JSX.HTMLAttributes<HTMLDivElement>, "onFocus" | "onFocusOut"> &
     SettingsRowIdentity & {
       inputRef?: (element: HTMLInputElement) => void;
-      hideSwitch?: boolean;
       icon?: JSX.Element;
       title: JSX.Element;
       ariaLabel?: JSX.Element;
@@ -352,13 +338,7 @@ export function SettingsToggleRow(
         ) {
           return;
         }
-        if (
-          props.hideSwitch ||
-          !input ||
-          input.matches(":disabled") ||
-          props.disabled ||
-          props.saving
-        ) {
+        if (!input || input.matches(":disabled") || props.disabled || props.saving) {
           return;
         }
         input.click();
@@ -368,25 +348,16 @@ export function SettingsToggleRow(
       <SettingsRowText id={titleId()} title={props.title} description={props.description} />
       <div class={["settings-row__control", props.controlClass]}>
         {props.actions}
-        <Show
-          when={!props.hideSwitch}
-          fallback={
-            <span style={{ display: "flex", visibility: "hidden" }}>
-              <SwitchIndicator size="md" checked={false} />
-            </span>
-          }
-        >
-          <Switch
-            {...props}
-            ariaLabel={undefined}
-            inputRef={(element) => {
-              input = element;
-              props.inputRef?.(element);
-            }}
-            label={props.ariaLabel}
-            ariaLabelledBy={props.ariaLabel == null ? titleId() : undefined}
-          />
-        </Show>
+        <Switch
+          {...props}
+          ariaLabel={undefined}
+          inputRef={(element) => {
+            input = element;
+            props.inputRef?.(element);
+          }}
+          label={props.ariaLabel}
+          ariaLabelledBy={props.ariaLabel == null ? titleId() : undefined}
+        />
       </div>
     </div>
   );

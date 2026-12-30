@@ -8,6 +8,8 @@ import type {
 } from "../../../src/plugin-sdk/control-ui-components.js";
 import type { ApplicationContext } from "../app/context.ts";
 import { readGatewayOperatorAccess } from "../app/operator-access.ts";
+import "../components/image-lightbox.tsx";
+import type { ImageLightboxItem } from "../components/image-lightbox.types.ts";
 import { listen as listenTo } from "../lib/reactive/listener.ts";
 import { projectSource } from "../lib/reactive/projection.ts";
 import {
@@ -122,6 +124,42 @@ export function createControlUiComponents(options: {
   }
 
   return {
+    mountFilePreview(container, { files, index = 0, returnFocusTarget, onClose }) {
+      const load = (file: (typeof files)[number]): ImageLightboxItem => {
+        if ("contents" in file) {
+          return { title: file.name, src: "", document: { contents: file.contents } };
+        }
+        const src = URL.createObjectURL(file.image);
+        return {
+          title: file.name,
+          src,
+          mimeType: file.image.type,
+          release: () => URL.revokeObjectURL(src),
+        };
+      };
+      const selected = files[index];
+      if (!selected) {
+        throw new RangeError("Choose a file in the preview list.");
+      }
+      return component(
+        "openclaw-image-lightbox",
+        () => customElements.whenDefined("openclaw-image-lightbox"),
+        () => ({}),
+        (element) => {
+          const initial = load(selected);
+          element.gallery = {
+            index,
+            filePreview: { initial, returnFocusTarget },
+            items: files.map((file) => async () => load(file)),
+          };
+          const stop = listenTo(element, "image-lightbox-close", onClose);
+          return () => {
+            stop();
+            initial.release?.();
+          };
+        },
+      )(container, files).dispose;
+    },
     resolveAppearanceColor(value) {
       options.current();
       options.signal.throwIfAborted();
@@ -193,7 +231,7 @@ export function createControlUiComponents(options: {
               ? content
               : (content?.querySelector<HTMLElement>("[autofocus]") ?? null);
           return listenTo(element, "modal-cancel", (event) => {
-            if (getProps().onCancel() === false) {
+            if (event.target === element && getProps().onCancel() === false) {
               event.preventDefault();
             }
           });

@@ -32,9 +32,13 @@ import { LoginQRCallbackEventType } from "./zca-constants.js";
 
 const createZaloMock = vi.hoisted(() => vi.fn());
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
-  afterEach(() => {
-    resetPluginStateStoreForTests();
-    vi.unstubAllEnvs();
+  afterEach(async () => {
+    try {
+      await closeOpenClawStateDatabaseAsync();
+      resetPluginStateStoreForTests();
+    } finally {
+      vi.unstubAllEnvs();
+    }
     cleanup();
   }),
 );

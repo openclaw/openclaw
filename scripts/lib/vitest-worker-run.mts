@@ -2,8 +2,10 @@ import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isObservationDependencyPath, isObservationPath } from "./ci-test-observation-paths.mts";
 import { runManagedCommand } from "./managed-child-process.mts";
 import { acquireManagedCleanup } from "./managed-cleanup-handoff.mts";
+import { createVitestChildEnv } from "./vitest-child-env.mts";
 import { createVitestResourceOwner } from "./vitest-resource-ownership.mts";
 import { batchVitestWork, observeVitestWork } from "./vitest-work-progress.mts";
 import {
@@ -116,7 +118,10 @@ export function createVitestWorkerRun(
           ...(preset === "full" ? [] : [`--preset=${preset}`]),
         ],
         cwd: root,
-        env,
+        env:
+          compilerExecPath === process.execPath && !process.versions.bun
+            ? createVitestChildEnv(env)
+            : env,
         shell: false,
         stdio: ["inherit", "inherit", "inherit", "ipc"],
         onReady: (compiler) => compiler.on("message", observeVitestWork(preparationAdvanced)),
@@ -166,11 +171,20 @@ export function createVitestWorkerRun(
     const transformed = onProgress && observeVitestWork(onProgress);
     const onMessage = (message: unknown) => {
       transformed?.(message);
-      if (message !== VITEST_WORKER_PREPARE_REQUEST || request) {
+      const sourceDependencies =
+        message !== null &&
+        typeof message === "object" &&
+        "type" in message &&
+        message.type === VITEST_WORKER_PREPARE_REQUEST &&
+        "sourceDependencies" in message &&
+        message.sourceDependencies === true;
+      if ((message !== VITEST_WORKER_PREPARE_REQUEST && !sourceDependencies) || request) {
         return;
       }
       request = (async () => {
-        let reply: { type: string; error?: string } = { type: VITEST_WORKER_PREPARE_REPLY };
+        let reply: { type: string; error?: string; sourceDependencies?: unknown } = {
+          type: VITEST_WORKER_PREPARE_REPLY,
+        };
         let completed = 0;
         const advance = () => {
           onProgress?.();
@@ -185,6 +199,23 @@ export function createVitestWorkerRun(
           await verifyVitestWorkerArtifacts(directory, manifest, { onVerified: verified.record });
           if (disposal) {
             throw new Error("Compiled subprocess owner is closing");
+          }
+          if (sourceDependencies) {
+            const relative = (filename: string) =>
+              path.relative(root, filename).split(path.sep).join("/");
+            reply.sourceDependencies = {
+              inputs: Object.keys(manifest.inputs)
+                .map(relative)
+                .filter(
+                  (filename) =>
+                    isObservationDependencyPath(filename) &&
+                    !filename.startsWith(".artifacts/") &&
+                    !/(^|\/)node_modules\//u.test(filename),
+                ),
+              outputs: Object.keys(manifest.outputs)
+                .map((filename) => relative(path.resolve(directory, "dist", filename)))
+                .filter(isObservationPath),
+            };
           }
           onProgress?.();
         } catch (error) {

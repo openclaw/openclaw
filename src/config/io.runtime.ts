@@ -61,6 +61,7 @@ export function registerConfigWriteListener(
     preCommitRuntimePreflight?: (
       sourceConfig: OpenClawConfig,
       refreshOptions?: RuntimeConfigSnapshotRefreshOptions,
+      baseSnapshot?: ConfigFileSnapshot,
     ) => Promise<RuntimeConfigWritePreparedCandidate>;
   } = {},
 ): () => void {
@@ -503,6 +504,7 @@ export async function writeConfigFile(
               io.configPath,
               sourceConfig,
               options.runtimeRefresh,
+              baseSnapshot,
             );
           } else {
             runtimePreflightResult = await preflightRuntimeSnapshotWrite({

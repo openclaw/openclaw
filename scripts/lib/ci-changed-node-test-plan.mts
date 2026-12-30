@@ -8,7 +8,8 @@ import {
   isPluginControlUiPath,
   isUiBrowserTestFile,
   isUiTestTarget,
-  uiE2eRealGatewayTestFiles,
+  getUiE2eRealGatewayTestFiles,
+  isUiE2eRealGatewayTestFile,
 } from "../../test/vitest/vitest.ui-paths.mjs";
 import { isBoundaryTestFile } from "../../test/vitest/vitest.unit-paths.mjs";
 import {
@@ -62,7 +63,7 @@ import {
 } from "./ci-node-test-plan.mts";
 import { NODE_WORKER_E2E_TEST_FILES } from "./ci-node-worker-e2e-inventory.mts";
 import { resolvePolicyTestTargets } from "./ci-policy-test-watch.mts";
-import { PR_PROTECTED_RUNTIME_TEST_FILES } from "./ci-proof-test-inventory.mts";
+import { getPrProtectedRuntimeTestFiles } from "./ci-proof-test-inventory.mts";
 import {
   isRuntimeTestFileIncluded,
   type RuntimeTestSelection,
@@ -238,7 +239,7 @@ export function hasUiE2eAffectingChange(
       ) ||
       hasImportGraphImpactOnTargets(
         relevantPaths,
-        [...uiE2eRealGatewayTestFiles, UI_REAL_GATEWAY_TEST_CONFIG],
+        [...getUiE2eRealGatewayTestFiles(cwd), UI_REAL_GATEWAY_TEST_CONFIG],
         cwd,
         { tooling: true, resolveAliases: true },
       )
@@ -280,7 +281,7 @@ export function hasUiE2eAffectingChange(
     relevantPaths,
     (file) =>
       isUiBrowserTestFile(file) ||
-      uiE2eRealGatewayTestFiles.includes(file) ||
+      isUiE2eRealGatewayTestFile(file, cwd) ||
       controlUiE2eTestGlobs.some((pattern) => path.matchesGlob(file, pattern)),
     cwd,
     { tooling: true, resolveAliases: true },
@@ -314,25 +315,37 @@ export function hasBuildArtifactAffectingChange(changedPaths: string[]) {
 }
 
 const CONTROL_UI_PERFORMANCE_SURFACE_RE =
-  /^ui\/|^extensions\/[^/]+\/browser(?:\/|$)|^tsconfig\.ui\.json$|^scripts\/(?:check-control-ui-(?:performance(?:-base)?|precompressed-assets)\.mts|ui\.(?:mts|js)|lib\/ci-changed-node-test-plan\.mts)$|^config\/control-ui-startup-budget-baseline\.json$|^\.github\/workflows\/ci\.yml$/u;
+  /^ui\/|^extensions\/[^/]+\/browser(?:\/|$)|^tsconfig\.ui\.json$|^scripts\/(?:check-control-ui-(?:interaction-budgets|performance(?:-base)?|precompressed-assets)\.mts|ui\.(?:mts|js)|lib\/ci-changed-node-test-plan\.mts)$|^config\/control-ui-(?:interaction-budgets|startup-budget-baseline)\.json$|^\.github\/workflows\/ci\.yml$/u;
 
 export function hasControlUiPerformanceAffectingChange(
   changedPaths: string[],
   options: CwdOptions = {},
 ) {
-  const sources = changedPaths.filter(
-    (file) => !isTestOnlyPath(file) && !isDocumentationPath(file),
-  );
+  const nonDocPaths = changedPaths.filter((file) => !isDocumentationPath(file));
+  const sources = nonDocPaths.filter((file) => !isTestOnlyPath(file));
   if (sources.some((file) => CONTROL_UI_PERFORMANCE_SURFACE_RE.test(file))) {
     return true;
   }
+  const cwd = options.cwd ?? process.cwd();
+  if (
+    hasImportGraphImpactOnTargets(
+      sources,
+      (file) =>
+        (!isTestOnlyPath(file) &&
+          (getChangedPathFacts(file).surface === "ui" || isPluginControlUiPath(file))) ||
+        /^scripts\/check-control-ui-(?:performance(?:-base)?|precompressed-assets)\.mts$/u.test(
+          file,
+        ),
+      cwd,
+      { tooling: true, resolveAliases: true, runtimeOnly: true },
+    )
+  ) {
+    return true;
+  }
   return hasImportGraphImpactOnTargets(
-    sources,
-    (file) =>
-      (!isTestOnlyPath(file) &&
-        (getChangedPathFacts(file).surface === "ui" || isPluginControlUiPath(file))) ||
-      /^scripts\/check-control-ui-(?:performance(?:-base)?|precompressed-assets)\.mts$/u.test(file),
-    options.cwd ?? process.cwd(),
+    nonDocPaths,
+    (file) => file === "scripts/check-control-ui-interaction-budgets.mts",
+    cwd,
     { tooling: true, resolveAliases: true, runtimeOnly: true },
   );
 }
@@ -417,7 +430,6 @@ const AGGRESSIVE_PR_SMOKE_TEST_FILES = [
   "src/config/io.load-async.test.ts",
   "src/plugins/loader.runtime-registry.test.ts",
 ];
-const protectedRuntimeTestFiles = new Set(PR_PROTECTED_RUNTIME_TEST_FILES);
 const CHANGED_TEST_ROOTS = ["src", "test", "extensions", "packages", "ui"];
 
 function isIndependentMarkdownCompanion(file: string, cwd: string): boolean {
@@ -448,6 +460,19 @@ const BEHAVIOR_DEPENDENCIES = [
       /^packages\/ai\/src\/(?:openai-completions-messages|transports\/(?:anthropic|openai-completions)-[^/.]+)\.ts$/u,
     ],
     tests: ["src/agents/embedded-agent-runner.prompt-cache.test.ts"],
+  },
+  {
+    owners: [
+      /^src\/agents\/(?!.*\.test)(?:apply-patch|bash-tools\.(?:descriptions|exec-output|process-actions|schemas)|code-mode|openclaw-tools(?:\.[^/.]+)?|schema\/typebox|sessions\/tools\/(?:edit|ls|read|tool-schemas|write)|tool-(?:catalog|description-presets|search(?:-catalog)?)|tools\/[^/]+)\.ts$/u,
+      /^src\/infra\/outbound\/channel-target\.ts$/u,
+    ],
+    tests: ["src/agents/embedded-agent-runner/run/attempt-prompt-budget.test.ts"],
+  },
+  {
+    owners: [
+      /^src\/agents\/(?:(?:bootstrap|credential-safety|promised-work|ui-presentation)-prompt|delegation-guidance|system-prompt(?:-[^/.]+)?|tool-search-directory)\.ts$/u,
+    ],
+    tests: ["src/agents/embedded-agent-runner/run/attempt-prompt-budget.test.ts"],
   },
   {
     owners: [
@@ -491,6 +516,8 @@ export function resolveChangedNodeTestTargets(
   const paths = changedPaths.filter((file) => !isIndependentlyCheckedDocumentation(file, cwd));
   const policyTargets = resolvePolicyTestTargets(changedPaths, { cwd, baseRef: options.baseRef });
   const aggressive = options.selectionMode === "aggressive";
+  const protectedFiles = aggressive ? [] : getPrProtectedRuntimeTestFiles(cwd);
+  const protectedRuntimeTestFiles = new Set(protectedFiles);
   const smoke = aggressive ? AGGRESSIVE_PR_SMOKE_TEST_FILES : PR_SMOKE_TEST_FILES;
   const selections: { rule: string; input: string; targets: string[] }[] = [];
   const recordSelection = (selection: (typeof selections)[number]) => selections.push(selection);
@@ -534,7 +561,7 @@ export function resolveChangedNodeTestTargets(
   const ownerOptIns = aggressive
     ? []
     : [
-        ...PR_PROTECTED_RUNTIME_TEST_FILES.filter((file) => globalProtection || ownsFile(file)),
+        ...protectedFiles.filter((file) => globalProtection || ownsFile(file)),
         ...affectedProtectedTests,
         ...listPrExemptRuntimeTestFiles(cwd).filter(ownsFile),
       ];
@@ -1437,11 +1464,21 @@ export function createChangedNodeTestShards(
   const cap = options.compactNodeJobCap;
   const withVolumes = (result: ChangedNodeTestShard[]) => {
     if (describeVolume) {
-      const describe = describeVolume;
+      let privateQaVolume: ReturnType<typeof prepareNodeTestVolumes> | undefined;
       for (const job of result) {
+        const describe =
+          job.pretestBuildMode === "private-qa" && options.volumeContext
+            ? (privateQaVolume ??= prepareNodeTestVolumes({
+                ...options.volumeContext,
+                environment: {
+                  ...options.volumeContext.environment,
+                  OPENCLAW_E2E_USE_PREBUILT_DIST: "1",
+                },
+              }))
+            : describeVolume;
         for (const group of job.groups ?? []) {
           try {
-            group.volume = describeVolume({ ...group, env: { ...job.env, ...group.env } });
+            group.volume = describe({ ...group, env: { ...job.env, ...group.env } });
           } catch {
             delete group.volume;
           }

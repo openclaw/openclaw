@@ -2,12 +2,18 @@ import { createComponent } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { ControlUiHost, ControlUiNavigationItem } from "../../../src/plugin-sdk/control-ui.js";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
+import { resolveSessionNavigation } from "../lib/sessions/navigation.ts";
 import type { ControlUiRegistration } from "../plugins/control-ui-capability.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { createActiveSessionPlacement } from "../test-helpers/session-placement.ts";
 import { collectKnownSessionRows, fetchSessionLineage } from "./app-sidebar-child-session-data.ts";
+import {
+  markSidebarRoute,
+  resolveSidebarRouteSelection,
+  sidebarRouteOpensDraft,
+} from "./app-sidebar-route-selection.ts";
 import {
   buildReconciledSidebarZone,
   collectSidebarSessionRowsByKey,
@@ -48,14 +54,14 @@ function attentionRequest(
 }
 
 it("clears the range anchor so the next Shift-click starts at the active session", () => {
-  const rows = ["active", "middle", "last"].map((key) =>
-    projectSidebarSession({ key }, undefined, {
-      routeSessionKey: "active",
-      highlightCurrentSession: true,
-    }),
-  );
+  const rows = ["active", "middle", "last"].map((key) => projectSidebarSession({ key }));
   const publish = vi.fn();
-  const selection = createSidebarSessionSelection(() => rows, publish);
+  const route = markSidebarRoute("active", "active");
+  const selection = createSidebarSessionSelection(
+    () => rows,
+    publish,
+    () => route,
+  );
   selection.toggle("middle");
   selection.extend("last");
   expect([...selection.selectedKeys]).toEqual(["middle", "last"]);
@@ -157,7 +163,7 @@ it("does not manufacture personal pins from plugin defaults", () => {
       sidebarEntries,
       pluginNavigation,
       pluginTabs: undefined,
-      rows: [],
+      sessionRows: new Map(),
     });
   const initial = reconcile(["route:usage"]);
   expect(initial.sidebarEntries).toEqual(["route:usage"]);
@@ -610,7 +616,6 @@ describe("sidebar navigation lineage ownership", () => {
         key === "missing" ? attention.missing! : SIDEBAR_SESSION_NO_ATTENTION,
       toSidebarSession: (row, isChild) => ({
         ...projectChild(row, isChild),
-        visuallyActive: row.key === "grandchild",
         attention: attention[row.key] ?? SIDEBAR_SESSION_NO_ATTENTION,
         workspaceConflictCount: conflicts[row.key],
       }),
@@ -618,7 +623,6 @@ describe("sidebar navigation lineage ownership", () => {
     expect(trees[0]).toMatchObject({
       attention: { kind: "approval" },
       runningChildCount: 1,
-      containsActiveDescendant: true,
       workspaceConflictCount: 4_503_599_627_370_497,
     });
     expect(trees[0]?.childSessionKeys).toStrictEqual(["first", "second", "missing"]);
@@ -745,17 +749,76 @@ describe("sidebar navigation lineage ownership", () => {
   });
 });
 
-it("keeps a prepared worktree session in Coding before canonical metadata arrives", () => {
+it("keeps prepared worktree metadata before canonical metadata arrives", () => {
   expect(projectSidebarSession({}, undefined, { preparedWorkSession: true }).workSession).toBe(
     true,
   );
 });
 
 it("hides a main-session alias draft only while viewing that conversation", () => {
-  const options = { highlightCurrentSession: true, hasComposerDraft: true };
-  const project = (extra: Partial<typeof options> & { routeSessionKey?: string } = {}) =>
-    projectSidebarSession({ key: "main" }, undefined, { ...options, ...extra }).hasComposerDraft;
-  expect(project()).toBe(false);
-  expect(project({ routeSessionKey: "agent:main:other" })).toBe(true);
-  expect(project({ highlightCurrentSession: false })).toBe(true);
+  const defaults = { agentsList: { mainKey: "main" }, assistantAgentId: "main" };
+  const draftOpen = (rows: GatewaySessionRow[], currentSessionKey: string, highlight = true) =>
+    sidebarRouteOpensDraft(
+      resolveSidebarRouteSelection({
+        currentSessionKey,
+        highlight,
+        visibleSessionRows: rows,
+        defaults,
+        sessionsAgentId: null,
+      }),
+      { key: "main" },
+      defaults,
+      null,
+    );
+  const alias: GatewaySessionRow = { key: "main", kind: "direct" };
+  expect(
+    projectSidebarSession({ key: "main" }, undefined, { hasComposerDraft: true }),
+  ).toMatchObject({ hasComposerDraft: true });
+  expect(draftOpen([alias], "agent:main:main")).toBe(true);
+  expect(draftOpen([alias], "agent:main:other")).toBe(false);
+  expect(draftOpen([alias], "agent:main:main", false)).toBe(false);
+  // Both forms listed: the alias still hides its draft while the full key is open.
+  expect(draftOpen([alias, { key: "agent:main:main", kind: "direct" }], "agent:main:main")).toBe(
+    true,
+  );
+});
+
+it("marks the row navigation selects when an alias precedes the exact key", () => {
+  const defaults = { agentsList: { mainKey: "main" }, assistantAgentId: "main" };
+  const rows: GatewaySessionRow[] = [
+    { key: "main", kind: "direct" },
+    { key: "agent:main:main", kind: "direct" },
+  ];
+  const selection = (currentSessionKey: string) =>
+    resolveSidebarRouteSelection({
+      currentSessionKey,
+      highlight: true,
+      visibleSessionRows: rows,
+      defaults,
+      sessionsAgentId: null,
+    }).activeKey;
+  const navigation = (sessionKey: string) =>
+    resolveSessionNavigation({
+      ...defaults,
+      result: { sessions: rows } as SessionsListResult,
+      sessionKey,
+      resultAgentId: null,
+    });
+  for (const key of ["agent:main:main", "main"]) {
+    expect(selection(key)).toBe(key);
+    expect(navigation(key).activeRowKey).toBe(key);
+    expect(navigation(key).selectedSession?.key).toBe(key);
+  }
+});
+
+it("does not mark another agent's global row for a global route", () => {
+  const selection = (sessionsAgentId: string) =>
+    resolveSidebarRouteSelection({
+      currentSessionKey: "global",
+      highlight: true,
+      visibleSessionRows: [{ key: "global", kind: "global", agentId: "work" }],
+      defaults: { assistantAgentId: "main" },
+      sessionsAgentId,
+    }).activeKey;
+  expect(selection("work")).toBeNull();
 });

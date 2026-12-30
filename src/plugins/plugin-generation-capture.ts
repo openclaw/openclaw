@@ -81,6 +81,7 @@ export function capturePluginSourceSnapshot(
     dependencyLookupBoundary,
     undefined,
     undefined,
+    undefined,
     false,
     true,
   );
@@ -100,6 +101,7 @@ export function* createPluginGenerationArtifactSteps(
   nativeRecovery?: PluginNativeRecovery,
   dependencyLookupBoundary?: Parameters<typeof createPluginDependencyResolver>[0],
   bundledReloadSource?: BundledPluginReloadSource,
+  host?: { root: string; prepared?: true },
   retained?: PluginSourceCustodyFork,
   captureForCustody = false,
   sourceOnly = false,
@@ -537,7 +539,11 @@ export function* createPluginGenerationArtifactSteps(
         capture: captureModule,
       };
       moduleCaptures.set(target, moduleCapture);
-      if (inspected || (entry && !executableEntry && !directoryAncestors) || process.versions.bun) {
+      if (
+        inspected ||
+        (entry && !executableEntry && (!directoryAncestors || bundledReloadSource)) ||
+        process.versions.bun
+      ) {
         const inspection = yield* referenceCapture.inspect(
           () => readPluginCapturedCode(target, capturedDirectories.has(target)),
           captureFileSteps,
@@ -617,6 +623,14 @@ export function* createPluginGenerationArtifactSteps(
     }
     const initialReceipt = yield* receipt.finishSteps();
     nativeAdmission.finish(initialReceipt);
+    const linkHost: PluginGenerationArtifact["linkHost"] = (hostRoot, verifyOnly) => {
+      const resolved = fs.realpathSync(hostRoot);
+      sourceCapture.linkHost(resolved, verifyOnly);
+      nativeAdmission.linkHost(resolved, verifyOnly);
+    };
+    if (host) {
+      linkHost(host.root, host.prepared);
+    }
     additions.clear();
     const captures = [
       moduleCaptures,
@@ -657,10 +671,7 @@ export function* createPluginGenerationArtifactSteps(
         const relative = executionAliases.get(path.relative(directory, filename));
         return relative === undefined ? undefined : path.join(directory, relative);
       },
-      linkHost: (hostRoot: string) => {
-        sourceCapture.linkHost(hostRoot);
-        nativeAdmission.linkHost(hostRoot);
-      },
+      linkHost,
       sourceDigest: initialReceipt.sourceDigest,
       ...(sourceOnly || captureForCustody
         ? {

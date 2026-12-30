@@ -114,13 +114,9 @@ export function AsyncQuestionSummary(props: {
         )}
       </Show>
       <Show when={state().archived || state().dismissed}>
-        <div>
-          {t(
-            state().dismissed
-              ? "chat.asyncQuestions.dismissedReason"
-              : "chat.asyncQuestions.archivedReason",
-          )}
-        </div>
+        <Show when={!state().dismissed}>
+          <div>{t("chat.asyncQuestions.archivedReason")}</div>
+        </Show>
         <Show when={state().dismissed && props.presentation.storageError}>
           {(error) => <div role="alert">{error()}</div>}
         </Show>

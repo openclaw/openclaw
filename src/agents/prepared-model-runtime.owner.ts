@@ -28,6 +28,7 @@ import {
   assertPreparedModelRuntimeInputCurrent,
   capturePreparedModelRuntimeRefreshError,
   isPreparedModelRuntimePluginLifecycleFailure,
+  PreparedModelRuntimeCatalogSupersededError,
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
 } from "./prepared-model-runtime.errors.js";
@@ -424,7 +425,7 @@ function createPreparedModelRuntimePublicationCandidate(
   owners: Map<string, PreparedModelRuntimeOwner>,
   isPublicationCurrent: (() => boolean) | undefined,
   isOwnerRegistered: ((key: string, owner: PreparedModelRuntimeOwner) => boolean) | undefined,
-  isBuildCurrent: (() => boolean) | undefined,
+  isBuildCurrent: ((isCurrent: () => boolean) => boolean) | undefined,
   registerEntriesAfterBuildStart: boolean | undefined,
   retainNativeInventory: boolean | undefined,
 ) {
@@ -455,7 +456,7 @@ function createPreparedModelRuntimePublicationCandidate(
       owner.provenance === "run" || (owner.provenance === "ephemeral" && input.readOnly === true),
     isGenerationCurrent,
     retirementSignal: capturePreparedModelRuntimeGeneration(owner),
-    isBuildCurrent: isBuildCurrent ?? isCurrent,
+    isBuildCurrent: isBuildCurrent ? () => isBuildCurrent(isCurrent) : isCurrent,
     onBeforeAuthCapture: () => {
       if (owner.generation === generation) {
         owner.authCaptureStarted = true;
@@ -485,7 +486,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     providerDiscoveryTimeoutMs?: number;
     isPublicationCurrent?: () => boolean;
     isOwnerRegistered?: (key: string, owner: PreparedModelRuntimeOwner) => boolean;
-    isBuildCurrent?: () => boolean;
+    isBuildCurrent?: (isCurrent: () => boolean) => boolean;
     onBuildStats?: (stats: PreparedModelRuntimeBuildStats) => void;
     registerEntriesAfterBuildStart?: boolean;
     retainNativeInventory?: boolean;
@@ -538,7 +539,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
       return;
     }
     if (captureRemoteModelCatalogStartupSnapshot() !== catalogGeneration) {
-      throw new PreparedModelRuntimePublicationSupersededError(
+      throw new PreparedModelRuntimeCatalogSupersededError(
         "Accepted model catalog changed during runtime preparation",
       );
     }

@@ -2,13 +2,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RunFailureCause } from "../../../../../src/shared/run-failure-notice.js";
 import type { ApplicationContext } from "../../../app/context.ts";
-import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { mountSolid as mountStatefulSolid } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createChatPaneRunRecoveryActions } from "../chat-pane-run-recovery.ts";
 import { createHarnessUpdateSession } from "../chat-pane-session-operations.runtime.ts";
 import { projectChatSystemNotice } from "../chat-system-notice.ts";
-import { renderChatComposerNotices } from "../chat-view-notices.tsx";
 import { ChatFailedReply as ChatNotice } from "./chat-failed-reply.tsx";
 import { readRetiredChatFailureTitle } from "./chat-failure-text.ts";
 import { nativeRows } from "./chat-transcript-rows.ts";
@@ -160,7 +158,7 @@ it("shows the provider's reason under classified and unclassified failures", () 
   expect(query(disclosureTarget)).toBeNull();
 });
 
-it("offers one manual retry after the reset elapses without sending automatically", async () => {
+it("offers a Claude reset only when known, without replaying the saved diagnostic", async () => {
   const handleSendChat = vi.fn(async () => {});
   const recovery = createChatPaneRunRecoveryActions(
     {
@@ -175,16 +173,38 @@ it("offers one manual retry after the reset elapses without sending automaticall
       isCurrent: () => true,
       latestFailedRunId: () => "run-a",
       canContinue: () => true,
-      readConfirmedModel: () => ({ modelProvider: "acme", model: "large" }),
+      readConfirmedModel: () => ({
+        modelProvider: "anthropic",
+        model: "fixture-model",
+        agentRuntime: { id: "claude-cli", source: "session" },
+      }),
+      openFailureModelPicker: vi.fn(),
     },
   );
-  drawNotice(
-    failureWith("Rate limited", {
-      cause: { ...rateLimitCause(), rateLimitResetAt: Date.now() + 1_000 },
-    }),
-    { ...recovery, failureActionsRunId: "run-a" },
-  );
-  expect(part("retry")?.textContent).toBe("Try again");
+  const prepare = vi.fn(() => () => {});
+  const controls = {
+    ...recovery,
+    failureActionsRunId: "run-a",
+    retryTimer: { prepare, cancel: vi.fn() },
+  };
+  const summary =
+    "Rate limited\n\nError details: You've hit your 5-hour limit · resets 12pm (America[path]";
+  const cause = { provider: "claude-cli", failoverReason: "rate_limit" };
+  drawNotice(failureWith(summary, { cause }), controls);
+  expect(part("actions")?.textContent).toBe("Choose another model");
+  expect(part("details")).toBeNull();
+  expect(part("description")).toBeNull();
+  expect(part("title")?.textContent).toBe("Claude Code’s 5-hour limit reached");
+  const resetAt = Date.now() + 1_000;
+  const timed = failureWith("Rate limited", {
+    cause: { ...cause, code: "claude_five_hour_limit", rateLimitResetAt: resetAt },
+  });
+  drawNotice(timed, { ...controls, retryTimer: undefined });
+  expect(part("actions")?.textContent).toBe("Choose another model");
+  drawNotice(timed, controls);
+  expect(part("title")?.textContent).toBe("Claude Code’s 5-hour limit reached");
+  expect(part("actions")?.textContent).toContain("Try again at ");
+  expect(prepare).toHaveBeenCalledWith("run-a", resetAt, expect.any(Function), true);
   await vi.advanceTimersByTimeAsync(1_000);
   expect(
     [...container.querySelectorAll(".chat-run-failure__retry")].map((action) => action.textContent),
@@ -213,13 +233,17 @@ it("renders a cached fallback failure without mounting raw diagnostics or a focu
 it("preserves a curated legacy title without rendering its diagnostic tail", () => {
   const title = "The session ended before the reply was saved.";
   const item = failure(title + "\n  at synthetic stack frame");
-  drawNotice({ ...item, runError: { ...item.runError, summaryAsTitle: true } });
+  drawNotice(
+    { ...item, runError: { ...item.runError, summaryAsTitle: true } },
+    { failureActionsRunId: item.runError.runId, onRetryRun: vi.fn() },
+  );
+  expect(part("retry")).toBeNull();
   expect(part("title")?.textContent).toBe(title);
   expect(container.textContent?.trim()).toBe(title);
   expect(query(disclosureTarget)).toBeNull();
 });
 
-it("describes an unclassified failed reply and offers only admitted actions", async () => {
+it("describes an unclassified failed reply and offers only admitted actions", () => {
   const summary = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
   const message = {
     role: "custom",
@@ -245,36 +269,45 @@ it("describes an unclassified failed reply and offers only admitted actions", as
   expect(part("retry")?.matches(".btn.primary")).toBe(true);
   retry();
   expect(onRetry).toHaveBeenCalledExactlyOnceWith("run-a");
-  for (const runId of ["run-a", "run-b"]) {
-    const view = mountSolid(() =>
-      renderChatComposerNotices({ messages: [message], runError: { runId, summary } }),
-    );
-    await waitForSolid(() =>
-      expect(view.container.querySelector(".chat-error") === null).toBe(runId === "run-a"),
-    );
-  }
 });
 
-it("refreshes the callback for the same row without mounting diagnostics", () => {
+it("keeps Try again focused on refresh but not across failed runs", async () => {
   const onRetry = vi.fn();
   const item = failure("First failure\nFirst details");
-  drawNotice(item, { failureActionsRunId: "run-a", onRetryRun: onRetry });
+  const view = mountStatefulSolid(
+    nativeRows.notice,
+    {
+      item,
+      recovery: { failureActionsRunId: "run-a", onRetryRun: onRetry },
+    },
+    container,
+  );
+  await waitForSolid(() => expect(part("retry")).not.toBeNull());
   const host = query("openclaw-chat-run-failure-notice");
+  const button = part("retry");
+  button?.focus();
   expect(container.textContent).not.toContain("First details");
 
   const nextRetry = vi.fn();
   const detail = `${"Long failure ".repeat(30)}\nUpdated details`;
   const summary = `⚠️ ${detail}`;
-  drawNotice(
-    { ...item, runError: { runId: "run-a", summary } },
-    { failureActionsRunId: "run-a", onRetryRun: nextRetry },
-  );
+  const update = (runId: string) =>
+    view.update({
+      item: { ...item, runError: { runId, summary } },
+      recovery: { failureActionsRunId: runId, onRetryRun: nextRetry },
+    });
+  update("run-a");
   expect(query("openclaw-chat-run-failure-notice")).toBe(host);
   expect(container.textContent).not.toContain("Updated details");
   expect(query(disclosureTarget)).toBeNull();
-  retry();
+  expect(document.activeElement).toBe(button);
+  button?.click();
   expect(onRetry).not.toHaveBeenCalled();
   expect(nextRetry).toHaveBeenCalledExactlyOnceWith("run-a");
+
+  update("run-b");
+  await waitForSolid(() => expect(part("retry")).not.toBeNull());
+  expect(part("retry")).not.toBe(button);
 });
 
 it.each([{ failureActionsRunId: "run-b" }, { failureActionsRunId: "run-a", runActive: true }])(

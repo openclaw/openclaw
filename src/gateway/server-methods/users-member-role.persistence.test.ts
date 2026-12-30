@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -15,6 +15,7 @@ import * as profileWrites from "../../state/user-profile-writes.js";
 import { readStoredClaw, writeStoredClaw } from "../openclaw-id/claw-store.js";
 import { linkedClaw, serviceFor, TEST_K_SRV } from "../openclaw-id/openclaw-id.test-support.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "../openclaw-id/tunnel-principal.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { startExactAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import {
@@ -47,14 +48,11 @@ async function memberFixture() {
   const other = await profileWrites.ensureCanonicalUserProfileForEmail("other@example.test");
   const { service } = serviceFor(claw.authority);
   const context = createContext([], () => ({
-    gateway: {
-      roles: {
-        default: "reader",
-        definitions: {
-          reader: { agents: "*", scopes: ["operator.read"], sessions: { others: "none" } },
-        },
-      },
-    },
+    gateway: gatewayWithRole("reader", {
+      agents: "*",
+      scopes: ["operator.read"],
+      sessions: { others: "none" },
+    }),
   }));
   context.openclawIdService = service;
   context.disconnectClientsForUserProfile = vi.fn();
@@ -82,23 +80,21 @@ it("does not redirect a role assignment through a profile merge during its write
 }) => {
   state.applyEnv();
   const { authority, member, other, service, context } = await memberFixture();
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const write = profileWrites.setCanonicalUserProfileRole;
   using pausedWrite = vi.spyOn(profileWrites, "setCanonicalUserProfileRole");
   pausedWrite.mockImplementation(async (...args) => {
-    entered.resolve();
-    await release.promise;
+    await gate.hold();
     return write(...args);
   });
   const [source, target] = [other, member];
   const pending = setRole(context, source.id, "reader");
   try {
     try {
-      await awaitGateBeforeSettlement(entered.promise, pending.request, "role request settled");
+      await gate.waitForEntry(pending.request, "role request settled");
       await profileWrites.mergeCanonicalUserProfiles(source.id, target.id);
     } finally {
-      release.resolve();
+      gate.release();
       await pending.request;
     }
     expect(pending.respond).toHaveBeenCalledExactlyOnceWith(

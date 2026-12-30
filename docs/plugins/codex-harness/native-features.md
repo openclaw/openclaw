@@ -9,14 +9,11 @@ title: "Native Codex state and features"
 sidebarTitle: "Native state and features"
 ---
 
-Opt-in features that connect an OpenClaw agent to native Codex state and Codex-owned capabilities. Part of the [Codex harness](/plugins/codex-harness) guide; [Where each section moved](/plugins/codex-harness#where-each-section-moved) lists every section.
+Options that connect an OpenClaw agent to your own Codex login, threads, and plugins. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Share threads with Codex Desktop and CLI
 
-The default `appServer.homeScope: "agent"` isolates each OpenClaw agent from
-the operator's native Codex state. To let an owner inspect and manage the
-same native threads shown by Codex Desktop and the Codex CLI, opt into the
-user Codex home:
+By default each agent has its own Codex home. To let an owner manage the threads you see in Codex Desktop and the Codex CLI, share your home:
 
 ```json5
 {
@@ -24,84 +21,41 @@ user Codex home:
     entries: {
       codex: {
         enabled: true,
-        config: {
-          appServer: {
-            homeScope: "user",
-          },
-        },
+        config: { appServer: { homeScope: "user" } },
       },
     },
   },
 }
 ```
 
-User-home mode supports a local managed stdio process or the shared Unix-socket
-transport. It uses `$CODEX_HOME` when set and `~/.codex` otherwise, including
-that home's native Codex auth, config, plugins, and thread store. OpenClaw does
-not inject an OpenClaw auth profile into this app-server, even when the agent's
-model route has a stored OpenAI profile. The native account is verified against
-the route instead, in both directions:
+This uses `$CODEX_HOME`, or `~/.codex` when unset, with its login, config, plugins, and threads. It needs the stdio or Unix transport. OpenClaw doesn't pass its own auth profile to Codex. The native login must match the model route:
 
-- A subscription route requires the native home to be signed in to ChatGPT. Run
-  `codex login` in that home if a turn reports missing subscription credentials.
-- A Platform (API-key) route refuses a native home signed in with a ChatGPT
-  subscription, so an API-billed route never silently spends the plan. Sign that
-  home in with `codex login --with-api-key`, or switch to `homeScope: "agent"`
-  and let OpenClaw inject the key it already holds.
+| Route                | Native login needed                                                                                         |
+| -------------------- | ----------------------------------------------------------------------------------------------------------- |
+| ChatGPT subscription | ChatGPT. Run `codex login` in that home.                                                                    |
+| API key              | API key. Run `codex login --with-api-key` in that home, or use `homeScope: "agent"` with your OpenClaw key. |
 
-A stored OpenAI profile is fine alongside `homeScope: "user"`; OpenClaw keeps it
-for agent-scoped connections and simply does not hand it to the native home. Use
-`openclaw models auth list --provider openai` to inspect stored profiles and
-`openclaw models auth logout <profileId> --yes` to remove one you no longer want.
+Stored OpenAI profiles can stay. List them with `openclaw models auth list --provider openai`, and remove one with `openclaw models auth logout <profileId> --yes`.
 
-The session retains the `codex_threads` declaration across owner and completion
-turns; only owner-authorized calls can list, search, read, fork, rename, archive,
-or restore native threads. Native plugin discovery and supervision tools keep
-the same declaration and execution boundary. Fork a thread to continue it in
-OpenClaw; the fork attaches to the current OpenClaw session and remains readable
-by ID from other native Codex clients. It appears in native thread lists after
-its first user turn. Archiving requires explicit
-confirmation that the thread is closed elsewhere. When supervision is also
-enabled, transcript fields and mutations require the matching
-`supervision.allowRawTranscripts` or `supervision.allowWriteControls` opt-in.
+Owners can manage native threads with [`codex_threads`](/plugins/codex-harness/auth#manage-native-threads). A fork attaches to the current session and appears in native lists after its first message. To archive, confirm that the thread is closed everywhere else.
 
-Do not resume or write the same thread concurrently through independent managed
-stdio App Servers. Codex coordinates live writers inside one App Server, not
-across separate processes. Forking is the safe coexistence path for ordinary
-user-home stdio sessions.
+<Warning>
+Don't use the same thread at the same time from two separate Codex processes. They don't coordinate writes. Fork it instead.
+</Warning>
 
-`appServer.homeScope: "user"` alone does not control the fleet catalog. Native
-session discovery is enabled while the plugin is active; set
-`sessionCatalog.enabled: false` to remove it from the OpenClaw sidebar without
-disabling Codex. The catalog uses a separate supervision connection; without
-explicit `appServer` connection settings, that connection defaults to managed
-user-home stdio while the ordinary harness stays agent-scoped. Explicit
-`appServer` settings are honored by both paths. Set `homeScope: "user"`
-explicitly, as above, when the ordinary harness should also share native state.
+The sidebar's session list is separate from this setting. See [Session catalog](/plugins/codex-harness/supervision).
 
 <a id="use-an-existing-local-configtoml" />
 
 ## Use an existing local config.toml
 
-Connect to the same local Codex App Server to reuse your existing
-`$CODEX_HOME/config.toml` (`~/.codex/config.toml` by default), login, and native
-threads. Codex owns loading that file, trusted project configuration, and its
-normal configuration precedence. You do not need to copy the TOML into
-OpenClaw or sign in again through OpenClaw.
-
-On macOS or Linux, keep the existing Codex daemon running. If you use Codex's
-standalone managed installation and its daemon is not running, start it with:
+To reuse your `config.toml`, login, and threads without copying anything, connect to the Codex daemon that already runs on the same macOS or Linux host. If you use Codex's standalone installation and the daemon isn't running, start it. The command is safe to repeat and prints the socket path:
 
 ```bash
 codex app-server daemon start
 ```
 
-That command is safe to repeat and reports the control socket in its JSON response.
-For other installations, use the existing local App Server's Unix socket;
-do not start another App Server against a thread already owned by a different
-process.
-
-Merge these plugin settings into your OpenClaw configuration:
+For other installations, use the socket of the app-server you already run. Then add:
 
 ```json5
 {
@@ -110,13 +64,8 @@ Merge these plugin settings into your OpenClaw configuration:
       codex: {
         enabled: true,
         config: {
-          appServer: {
-            transport: "unix",
-            homeScope: "user",
-          },
-          supervision: {
-            enabled: true,
-          },
+          appServer: { transport: "unix", homeScope: "user" },
+          supervision: { enabled: true },
         },
       },
     },
@@ -124,107 +73,35 @@ Merge these plugin settings into your OpenClaw configuration:
 }
 ```
 
-Without `url`, OpenClaw connects to
-`$CODEX_HOME/app-server-control/app-server-control.sock`. The Gateway and native
-daemon must resolve the same Codex home. For a custom socket, set
-`appServer.url` to `"unix:///absolute/path/to/codex.sock"`. OpenClaw connects to
-the running server; it does not start or stop that daemon.
+The default socket is `$CODEX_HOME/app-server-control/app-server-control.sock`, so the Gateway and the daemon must use the same Codex home. For another socket, set `appServer.url` to `"unix:///absolute/path/to/codex.sock"`. OpenClaw never starts or stops the daemon.
 
-To let native Codex select the model and provider, open a stored or idle session
-from the **Codex** sidebar and send a message from its session viewer. The resulting
-model-locked Chat uses native configuration for its initial selection and
-preserves native ownership on later turns. Check `/codex binding` in that Chat
-to inspect the actual selection. Ordinary OpenClaw chats still use their
-OpenClaw model route; `homeScope: "user"` by itself does not make every chat
-inherit the TOML model. See [branching behavior](/plugins/codex-supervision#branch-from-a-local-session).
+To use the model from your `config.toml`, open a stored or idle session from the **Codex** sidebar and send a message. The new chat keeps Codex's own model choice; check it with `/codex binding`. Ordinary OpenClaw chats still use their OpenClaw model. See [branching behavior](/plugins/codex-supervision#branch-from-a-local-session).
 
-OpenClaw still applies its session tools, instructions, and execution policy
-without rewriting your TOML. Once that policy is established, ordinary
-follow-ups reuse it. Initial attachment or a changed policy can require Codex
-to unload an idle thread first. If a turn reports a session policy handoff
-failure, finish native work and close other views of that specific thread,
-then reconnect and retry. Other threads and the daemon can stay running.
+If a turn reports a session policy handoff failure, finish native work in that thread, close its other views, then reconnect and retry. Other threads can keep running.
 
-Existing supervised conversations keep their recorded native search policy
-after an update. If native search was disabled when the conversation was
-created, newly advertised provider support does not enable it in that thread.
-Open another stored or idle native session from the **Codex** sidebar and send
-a message to create a new branch with the current native search capability and
-OpenClaw tool policy.
+An existing supervised chat keeps the web search setting it was created with. To get newer search support, create a new branch from the **Codex** sidebar.
 
 ### Credentials and account ownership
 
-Connecting to the shared daemon reuses its native login; it does not import that
-login into an OpenClaw auth profile. For a ChatGPT login, both paths below use
-OAuth and Codex App Server. The difference is who owns the credentials.
+| Aspect                | Shared Codex daemon (Unix, user home)        | OpenClaw-managed login (stdio, agent home)                                                 |
+| --------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Login source          | The Codex account in that `CODEX_HOME`       | The selected OpenClaw OAuth profile                                                        |
+| Credential storage    | Codex's own store, such as a file or keyring | OpenClaw's store. Codex gets a short-lived access token in memory, never the refresh token |
+| Token refresh         | Codex                                        | OpenClaw                                                                                   |
+| Gateway environment   | Doesn't change the running daemon            | Clears `CODEX_API_KEY`, `OPENAI_API_KEY`, and `CODEX_ACCESS_TOKEN` for the Codex process   |
+| CLI and Desktop login | Shared                                       | Untouched; the agent uses `<agentDir>/codex-home`                                          |
 
-| Aspect                | Shared native daemon: Unix transport and user home                                                                                   | OpenClaw-managed OAuth: managed stdio and agent home                                                                                                                               |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Login source          | The native Codex account in the selected `CODEX_HOME`. No second OpenClaw sign-in is required.                                       | The selected OpenClaw OAuth profile.                                                                                                                                               |
-| Handoff to Codex      | OpenClaw attaches without sending an OpenClaw profile to `account/login/start` or replacing the daemon's login.                      | OpenClaw sends an access token, ChatGPT account ID, and plan type through `account/login/start`. It does not send the refresh token.                                               |
-| Credential storage    | Codex keeps its configured native credential store, such as a file or keyring.                                                       | OpenClaw keeps durable credentials in its credential store. Codex holds the handed-off tokens in memory, not in `auth.json`. The agent's Codex config and threads still persist.   |
-| Token refresh         | Codex refreshes its native ChatGPT login. Attaching does not create another refresh owner in OpenClaw.                               | Codex requests fresh access tokens from OpenClaw. OpenClaw refreshes the original profile; the refresh token stays with that owner.                                                |
-| Later turns           | Turns keep using native authentication. Retaining a thread subscription does not copy or pin an OpenClaw credential.                 | A reused client keeps its original profile and refresh owner. Changing the account under a profile selects a new client rather than redirecting the old client's refresh requests. |
-| Gateway environment   | Attaching does not change the already-running daemon's environment. Its own launch environment and native configuration still apply. | Prepared managed launches clear `CODEX_API_KEY`, `OPENAI_API_KEY`, and `CODEX_ACCESS_TOKEN` so inherited values do not replace the selected handoff.                               |
-| CLI and Desktop login | The connection uses native authentication without logging that home into an OpenClaw-selected account.                               | The default `<agentDir>/codex-home` is separate from the native home; the handoff does not overwrite the CLI or Desktop login.                                                     |
-
-A stored OpenClaw profile can coexist with a native login, but it is not a
-fallback credential for a supervised native Chat. Native authentication failures
-must be resolved in the native connection; OpenClaw does not borrow its ordinary
-profile or API-key fallback to change that Chat's account.
-
-**A model-locked Chat is not an account-locked Chat.** Consumers of the same
-native daemon share its authentication boundary. Changing its login can affect
-other threads and native clients using that daemon; OpenClaw does not create a
-separate OpenAI account for each supervised Chat. Verify the intended native
-account before sending more work after an account change. Do not assume that
-signing out of an OpenClaw profile signs out native Codex, or vice versa.
-
-Use ordinary agent-scoped sessions with explicit OpenClaw account selection when
-you need separate account ownership. Agent scope alone does not mean one login
-per person: shared profiles remain shared, and OAuth refresh credentials are not
-copied between agents by default. See [Auth credential semantics](/auth-credential-semantics#agent-copy-portability)
-and [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
-
-These rules describe the Codex connection's authentication, not credentials used
-by shell subprocesses or separately configured OpenClaw tools. For those
-boundaries, refresh failure handling, and explicit credential imports, see
-[Codex auth and environment isolation](/plugins/codex-harness-reference/auth).
+- A stored OpenClaw profile is never a fallback for a chat that uses the native login. Fix native sign-in problems in Codex.
+- **A model-locked chat isn't locked to an account.** If you change the daemon's login, every chat and client on that daemon can change account. Check the account before you send more work.
+- For separate accounts, use ordinary agent-scoped sessions with explicit account selection. Shared profiles are still shared. See [Auth credential semantics](/auth-credential-semantics#agent-copy-portability) and [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
 
 ## Supervise Codex sessions
 
-The same `codex` plugin can list non-archived Codex sessions from the Gateway
-computer and opted-in paired nodes. A stored or idle Gateway-local session can
-create a model-locked Chat that mirrors its bounded persisted user and assistant
-history. Its private binding uses the supervision connection for the native
-snapshot, primary branch, and later turns while ordinary Codex sessions remain
-agent-scoped. The first primary-thread start uses exactly the model and provider that
-Codex returns for the snapshot fork. Later resumes leave selection to Codex's
-native configuration; the outer OpenClaw model and fallback chain never replace
-it. Stored and idle local rows can be archived after explicit no-other-runner
-confirmation. Active sources cannot create a branch or be archived; an existing
-supervised Chat can still be opened. Paired-node sessions expose bounded,
-paginated transcripts. Eligible stored or idle paired-node rows also support
-continuation for `operator.admin` when the node advertises and permits the
-required catalog and CLI-resume commands. That flow resumes the exact native
-thread on the node rather than creating a Gateway-local branch; paired-node
-archive remains unavailable.
-
-See [Supervise Codex sessions](/plugins/codex-supervision) for setup, branching
-rules, paired-node limits, metadata exposure, and troubleshooting.
+The plugin can list Codex sessions from the Gateway computer and paired nodes, and continue a stored or idle one in OpenClaw. See [Supervise Codex sessions](/plugins/codex-supervision) for setup and [Codex thread bindings](/plugins/codex-harness/threads) for the rules.
 
 ## Native Codex plugins
 
-Native Codex plugin support uses Codex app-server's own app and plugin
-capabilities in the same Codex thread as the OpenClaw harness turn. OpenClaw
-does not translate Codex plugins into synthetic `codex_plugin_*` OpenClaw
-dynamic tools.
-
-`codexPlugins` affects only sessions that select the native Codex harness.
-It has no effect on built-in harness runs, normal OpenAI provider runs, ACP
-conversation bindings, or other harnesses.
-
-Minimal migrated config:
+`codexPlugins` makes Codex's own plugins and apps available in Codex harness sessions. It has no effect on other harnesses, normal OpenAI runs, or ACP conversations.
 
 ```json5
 {
@@ -251,76 +128,22 @@ Minimal migrated config:
 }
 ```
 
-Thread app config is computed when OpenClaw establishes a Codex harness
-session or replaces a stale Codex thread binding; it is not recomputed on
-every turn. After changing `codexPlugins`, use `/new`, `/reset`, or restart
-the gateway so future Codex harness sessions start with the updated app
-set.
+After you change `codexPlugins`, use `/new` or `/reset`, or restart the Gateway. Existing threads keep their apps.
 
-For migration eligibility, app inventory, destructive action policy,
-elicitations, and native plugin diagnostics, see
-[Native Codex plugins](/plugins/codex-native-plugins).
-
-OpenAI-side app and plugin access is controlled by the signed-in Codex
-account and, for Business and Enterprise/Edu workspaces, workspace app
-controls. See
-[Using Codex with your ChatGPT plan](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan)
-for OpenAI's account and workspace-control overview.
+OpenClaw installs a new plugin only when an owner or `operator.admin` authorizes it; the model can't. Your Codex account and, for Business and Enterprise/Edu, workspace app controls still apply. See [Using Codex with your ChatGPT plan](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan). For setup, destructive actions, and diagnostics, see [Native Codex plugins](/plugins/codex-native-plugins).
 
 ## Computer Use
 
-Computer Use has its own setup guide:
-[Codex Computer Use](/plugins/codex-computer-use).
+Codex controls the desktop through its own `computer-use` MCP server; OpenClaw prepares it and checks that it is available. See [Codex Computer Use](/plugins/codex-computer-use).
 
-Short version: OpenClaw does not vendor the desktop-control app or execute
-desktop actions itself. It prepares Codex app-server, verifies that the
-`computer-use` MCP server is available, and then lets Codex own the native
-MCP tool calls during Codex-mode turns.
-
-To turn Computer Use off for an agent or conversation, deny `computer` in the
-OpenClaw tool policy (`tools.deny: ["computer"]`). From the next turn, OpenClaw
-skips Computer Use setup and disables the installed Computer Use plugins for the
-thread. Shell, `view_image`, and browser tools stay, and the turn is not
-restricted. A legacy managed config that pins a Computer Use plugin on makes the
-turn fail before inference. An MCP server you added under your own name is not
-affected. See [Restricted turns](/plugins/codex-harness-reference/restricted-turns).
+To turn it off for an agent or conversation, set `tools.deny: ["computer"]`. It applies from the next turn, and other tools stay. See [Computer Use and restricted turns](/plugins/codex-harness/restricted-turns#deny-computer-use).
 
 ## Rich MCP forms
 
-OpenClaw accepts Codex's `openaiForm` elicitation variant for the
-`openai/elicitation/create` extension and retains the legacy
-`openai/form` variant. Ordinary MCP form and URL requests keep their own
-protocol semantics; opening a URL is not confirmation that the step is complete.
+Codex tools can ask for input with a form. OpenClaw accepts the `openaiForm` variant for `openai/elicitation/create` and the older `openai/form` variant.
 
-Codex applies its native approval policy before forwarding a form. For manual
-Apps in OpenClaw-created threads, use a prompting permission mode such as Guarded
-or Workspace when a tool requires interactive input. Full access maps to the
-native `never` approval policy, which can decline these forms before OpenClaw
-receives them. OpenClaw does not open a second MCP connection to bypass that policy.
-
-The Control UI displays option descriptions and base64 image thumbnails,
-including a fallback tile when only some choices have an image. HTTPS thumbnails
-use an explicit external-image link, not an automatic private-network browser fetch. String suggestions
-allow custom answers. String arrays accept suggested choices and one custom entry
-per line, with the same string, pattern, length, uniqueness, and cardinality
-constraints applied to every submitted value. Unsafe or unsupported patterns are
-refused instead of evaluated without a bound.
-
-Explicit resource selection returns the supplied URI, not its display title.
-Both single-resource and multi-resource fields accept the deprecated
-`type: "file"` alias. Defaults must refer to supplied resources and appear as
-initial selections; clearing an optional default does not silently restore it.
-Resource previews and uploads require a capability bound to the pending form and
-its originating MCP runtime. With that capability, explicit selection chooses
-supplied resources, implicit selection removes resources from the submitted set,
-and file/directory upload controls return only host-admitted URIs. Preview actions
-read the linked MCP resource or open the originating server's MCP App tool.
-Web MCP App surfaces that do not support uploads must not advertise that capability.
-A form requiring an unavailable operation is refused in full, with an explanation;
-it is never partially displayed or replaced with an unscoped URI text box.
-
-Rich forms are bounded to 12 fields, 64 choices per field, and 16 custom array
-entries. Ordinary questions retain their four-option limit. Choices and semantic inputs are not truncated. Invalid, unsupported, or
-over-limit fields refuse the entire form before any question is published.
-Answers retain the originating request's turn correlation, cancellation, and
-live execution authority.
+- **Permission mode:** use a mode that prompts, such as Guarded or Workspace. With Full access, Codex can decline a form before OpenClaw receives it.
+- **Limits:** 12 fields, 64 choices for each field, and 16 custom array entries. A form that is over a limit, invalid, or needs an unavailable operation is refused in full, with an explanation. See [form and URL limits](/plugins/codex-harness/permissions#mcp-forms-and-urls) for ordinary MCP forms.
+- **Images:** base64 thumbnails appear in the Control UI. HTTPS images appear as a link and aren't loaded automatically.
+- **Suggestions:** text fields accept your own answer. Lists accept one custom entry for each line.
+- **Resources:** selecting a resource returns its URI, not its title. Fields accept the deprecated `type: "file"` alias. Uploads and previews work only when the form's MCP server supports them.

@@ -37,6 +37,7 @@ import {
   randomIdempotencyKey,
   type GatewayRequestFunction,
 } from "../gateway/call.js";
+import { cliGatewayTraceOptions } from "../gateway/cli-trace.js";
 import { isGatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { READ_SCOPE } from "../gateway/operator-scopes.js";
 import { createProcessSignalBridge, type ProcessSignal } from "../infra/process-signal-bridge.js";
@@ -47,7 +48,7 @@ import {
   classifySessionKeyShape,
   isUnscopedSessionKeySentinel,
   normalizeAgentId,
-  normalizeAgentIdStrict,
+  normalizeAgentIdSelectorStrict,
   resolveAgentIdFromSessionKey,
   scopeLegacySessionKeyToAgent,
 } from "../routing/session-key.js";
@@ -58,6 +59,7 @@ import { resolveAgentGatewayIdentity } from "./agent-gateway-identity.js";
 import {
   createYieldFollower,
   formatGatewayAgentJsonEnvelope,
+  printAgentReplyPayloads,
   printGatewayAgentReply,
   readAcceptedRunContext,
   type GatewayAgentResponse,
@@ -66,7 +68,8 @@ import { markAgentRunExitCode, runLocalAgentCliTurn } from "./agent-local-turn.j
 import { readAgentMessageFile } from "./agent-message-input.js";
 
 const GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 15_000] as const;
-const GATEWAY_UNAVAILABLE_CONNECT_RETRIES = 3;
+// Retries after 1, 2, 5 and 10 s cover a Gateway that is down for about 18 s, such as an update restart.
+const GATEWAY_UNAVAILABLE_CONNECT_RETRIES = 4;
 
 type AgentCliOpts = {
   message?: string;
@@ -524,7 +527,10 @@ async function agentViaGatewayCommand(
   const idempotencyKey = normalizeOptionalString(opts.runId) || randomIdempotencyKey();
   const modelOverride = normalizeOptionalString(opts.model);
   const needsAdminGatewayIdentity = Boolean(modelOverride) || isSessionResetCommand(body);
-  const gatewayIdentity = resolveAgentGatewayIdentity(needsAdminGatewayIdentity, remoteGateway);
+  const gatewayOptions = {
+    ...resolveAgentGatewayIdentity(needsAdminGatewayIdentity, remoteGateway),
+    ...cliGatewayTraceOptions(),
+  };
 
   let activeConnectionAbortAttempted = false;
   let activeConnectionAbortSucceeded = false;
@@ -643,7 +649,7 @@ async function agentViaGatewayCommand(
               progress,
             });
           },
-          ...gatewayIdentity,
+          ...gatewayOptions,
         }),
     );
 
@@ -679,7 +685,7 @@ async function agentViaGatewayCommand(
             timeoutMs: requestOpts?.timeoutMs,
             expectFinal: requestOpts?.expectFinal,
             config: cfg,
-            ...gatewayIdentity,
+            ...gatewayOptions,
           }),
         );
       }
@@ -706,7 +712,10 @@ async function agentViaGatewayCommand(
   }
   markAgentRunExitCode(response.status);
   if (follower.following) {
-    follower.finish(runContext.accepted?.sessionKey);
+    const payloads = follower.finish(runContext.accepted?.sessionKey);
+    if (payloads?.length) {
+      await printAgentReplyPayloads(payloads, runtime);
+    }
   } else {
     await printGatewayAgentReply(response, { json: opts.json }, runtime);
   }
@@ -774,7 +783,7 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
       throwExpectedCliError(`${flag} must not be blank`);
     }
   }
-  if (opts.agent !== undefined && !normalizeAgentIdStrict(opts.agent).ok) {
+  if (opts.agent !== undefined && !normalizeAgentIdSelectorStrict(opts.agent).ok) {
     throwExpectedCliError(
       `Invalid --agent id. Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
     );
@@ -809,6 +818,7 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
   const signalBridge = createProcessSignalBridge();
   try {
     if (dispatchOpts.local === true) {
+      parseTimeoutSeconds(dispatchOpts.timeout);
       const { runWithLocalStateOwner } = await import("../cli/local-state-owner.js");
       const result = await runWithLocalStateOwner({
         method: "agent --local",

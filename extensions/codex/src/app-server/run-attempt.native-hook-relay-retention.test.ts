@@ -31,6 +31,7 @@ import {
   notifyChildStarted,
   threadRead,
 } from "./native-subagent-monitor.test-support.js";
+import * as approvals from "./plugin-approval-roundtrip.js";
 import type { CodexServerNotification, JsonObject } from "./protocol.js";
 import { itemNotification, turnCompleted } from "./protocol.test-helpers.js";
 import {
@@ -652,6 +653,11 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
         );
         await expect(terminalPending).rejects.toThrow("Codex child turn completed");
         await harness.notify(childStarted(childThreadId));
+        const childTurnId = `${childThreadId}-turn`;
+        await harness.notify({
+          method: "turn/started",
+          params: { threadId: childThreadId, turn: { id: childTurnId } },
+        });
         await harness.notify(parentItemNotification(childClaim, "wrong-turn", "thread-1"));
         if (version === "v1") {
           await harness.notify(
@@ -770,6 +776,50 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
           },
         });
         expect(beforeToolCall).toHaveBeenCalledTimes(5);
+        const request = vi
+          .spyOn(approvals, "requestPluginApproval")
+          .mockResolvedValue({ id: "child" });
+        const wait = vi.spyOn(approvals, "waitForPluginApprovalDecision").mockResolvedValue({
+          decision: "allow-always",
+          terminalReason: undefined,
+        });
+        const approve = (turnId: string, itemId = "print", availableDecisions?: string[]) =>
+          harness.handleServerRequest({
+            id: itemId,
+            method: "item/commandExecution/requestApproval",
+            params: {
+              threadId: childThreadId,
+              turnId,
+              itemId,
+              command: "printf hello",
+              cwd: params.workspaceDir,
+              ...(availableDecisions ? { availableDecisions } : {}),
+            },
+          });
+        await expect(approve("wrong-turn")).resolves.toBeUndefined();
+        await expect(approve(childTurnId)).resolves.toEqual({ decision: "accept" });
+        expect(request.mock.calls[0]?.[0].allowedDecisions).toEqual(["allow-once", "deny"]);
+        await expect(approve(childTurnId, "repeat", ["acceptForSession"])).resolves.toEqual({
+          decision: "decline",
+        });
+        for (const kind of ["fileChange", "permissions"]) {
+          await expect(
+            harness.handleServerRequest({
+              id: kind,
+              method: `item/${kind}/requestApproval`,
+              params: {
+                threadId: childThreadId,
+                turnId: childTurnId,
+                itemId: kind,
+                startedAtMs: 1,
+                ...(kind === "permissions"
+                  ? { cwd: params.workspaceDir, permissions: { network: { enabled: true } } }
+                  : { grantRoot: params.workspaceDir }),
+              },
+            }),
+          ).resolves.toBeUndefined();
+        }
+        expect(request).toHaveBeenCalledOnce();
         expect(registration(relayId)).toBeDefined();
         for (const agentId of ["unknown-child", `${childThreadId}/nested`]) {
           await expect(invokeRelay(relayId, childTool(agentId))).rejects.toThrow(
@@ -777,12 +827,18 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
           );
         }
 
-        const childTerminal = childTurnCompletedNotification({
-          threadId: childThreadId,
-          turnId: `${childThreadId}-turn`,
-          status: "completed",
+        wait.mockImplementationOnce(async () => {
+          await harness.notify(
+            childTurnCompletedNotification({
+              threadId: childThreadId,
+              turnId: childTurnId,
+              status: "completed",
+            }),
+          );
+          return { decision: "allow-once", terminalReason: undefined };
         });
-        await harness.notify(childTerminal);
+        await expect(approve(childTurnId, "late")).resolves.toBeUndefined();
+        await expect(approve(childTurnId)).resolves.toBeUndefined();
         await nativeHookRelayUnregisterQueue.flush();
         if (remote) {
           expect(credentialRemovalsAfterDelivery(harness.requests)).toBe(1);

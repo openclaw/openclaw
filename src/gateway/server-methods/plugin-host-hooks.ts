@@ -19,6 +19,7 @@ import { getPluginRegistryVersion } from "../../plugins/runtime-state.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { withSessionActionModelScope } from "../../plugins/runtime/session-action-model-scope.js";
 import { validateJsonSchemaValue, type JsonSchemaValue } from "../../plugins/schema-validator.js";
+import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../state/user-profile-list.js";
 import {
   listControlUiPluginDescriptors,
@@ -55,13 +56,17 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
         return;
       }
       const scopes = client?.connect.scopes ?? [];
+      const gateway = context.getRuntimeConfig().gateway;
+      const advertised = methods.listAdvertisedMethods();
       const result: PluginsUiDescriptorsResult = {
         ok: true,
         generation: getPluginRegistryVersion(getPluginRegistryForContext()),
         descriptors: listControlUiPluginDescriptors(scopes),
-        methods: methods.listAdvertisedMethods(),
+        methods: isOpenClawIdEnabled(gateway?.openclawId)
+          ? advertised
+          : advertised.filter((method) => !method.startsWith("openclawId.")),
         controlUiTabs: listControlUiPluginTabs(scopes, {
-          requireGatewayAuthGrant: context.getRuntimeConfig().gateway?.auth?.mode !== "none",
+          requireGatewayAuthGrant: gateway?.auth?.mode !== "none",
         }),
         controlUiWidgetKinds: listControlUiPluginWidgetKinds(scopes),
         controlUiLinkReaders: listControlUiLinkReaders(scopes, methods),

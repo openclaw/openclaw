@@ -132,12 +132,16 @@ if (values.prepare) {
   const window = db.prepare(
     "INSERT INTO session_windows(session_id,session_key,created_at,updated_at,transcript_updated_at,transcript_observed_at) VALUES(?,?,?,?,?,?)",
   );
+  const rewrite = db.prepare(
+    "INSERT INTO transcript_rewrite_watermarks(session_id,generation,updated_at) VALUES(?,?,?)",
+  );
   db.exec("BEGIN IMMEDIATE");
   for (let index = 0; index < sessions; index++) {
     const id = sessionId(index);
     const key = `agent:main:${id}`;
     node.run(key, id, JSON.stringify({ sessionId: id, updatedAt: now }), now);
     window.run(id, key, now, now, now, now);
+    rewrite.run(id, id, now - 1);
   }
   db.exec("COMMIT");
   const insert = db.prepare(`INSERT INTO transcript_events(
@@ -352,7 +356,8 @@ if (values.prepare) {
         checkpoint: {
           ...entry.checkpoint,
           kind: "sqlite",
-          generation: null,
+          generation: sessionId(index),
+          rewriteUpdatedAtMs: fixture.now - 1,
           maxSeq: shape.maxSeq,
           eventCount: shape.events,
           size: shape.bytes + shape.events - 1,
@@ -452,7 +457,8 @@ if (values.prepare) {
         const append = Number(values.scenario === "append");
         const checkpoint: UsageCostSqliteCheckpoint = {
           kind: "sqlite",
-          generation: null,
+          generation: id,
+          rewriteUpdatedAtMs: fixture.now - 1,
           maxSeq: shape.maxSeq - append,
           eventCount: shape.events - append,
           size: shape.bytes + shape.events - 1 - append * (shape.lastBytes + 1),
@@ -480,7 +486,10 @@ if (values.prepare) {
       target: () => database,
       readStore: async (_agentId, _storePath, read) => scope.run(database, read),
       yieldRead: async () => {},
-      readCheckpoint: async (marker) => checkpoints.get(marker.sessionId),
+      ...(values.revision && {
+        readCheckpoint: async (marker: { sessionId: string }) => checkpoints.get(marker.sessionId),
+      }),
+      readCheckpoints: async (batch) => batch.map((marker) => checkpoints.get(marker.sessionId)),
     });
     const markers = ids.map((id) => ({
       agentId: "main",

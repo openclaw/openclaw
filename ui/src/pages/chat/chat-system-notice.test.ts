@@ -1,14 +1,20 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { operatorRefusalGuidance } from "../../../../src/gateway/operator-refusal.ts";
+import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import { t } from "../../i18n/index.ts";
-import { coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
+import { chatItemGroups, coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
+import {
+  buildPendingInputItems,
+  buildPendingInputQueueItems,
+} from "./chat-pending-input-presentation.ts";
+import { subagentCompletionText } from "./chat-spawned-subagent.ts";
 import { projectChatSystemNotice } from "./chat-system-notice.ts";
 // @vitest-environment node
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { createProps } from "./chat-thread.test-support.ts";
 import { buildCachedChatItems, resetChatThreadState } from "./chat-thread.ts";
 import { chatItemStartsDisplayTurn, chatItemStartsUserTurn } from "./chat-turn-boundary.ts";
-import { projectSystemNoticeSummary } from "./system-notice-kinds.ts";
 
 const clients = [{ id: "cli", mode: "cli", displayName: "Release helper" }];
 const baseMessage = nativeMessage("user", "[System] Continue the interrupted turn.", 1000, {
@@ -94,31 +100,33 @@ afterEach(() => resetChatThreadState());
 
 describe("system notices through pending-to-history promotion", () => {
   it.each([
-    ["cron_failure_repair", "System · automation recovery: Automation failed.", "", false],
-    [
-      "restart-sentinel",
-      "System · Gateway restarted",
-      "Gateway restarted during update 2026.8.2 -> 2026.8.3.",
-      false,
-    ],
-    [
-      "claude_cli_task_notification",
-      "System · background task",
-      "<task-notification>\n<status>completed</status>\n</task-notification>",
-      true,
-    ],
-    ...[undefined, " restart-sentinel "].map(
-      (sourceTool) => [sourceTool, "System", "Keep the raw fallback copy.", false] as const,
-    ),
-  ] as const)(
+    "Browser sign-in returned tab",
+    "Browser sign-in completed. The user handed back tab",
+    "Browser sign-in cancelled for",
+  ])("keeps %s as a silent handoff in pending and saved chats", (prefix) => {
+    const content = prefix + ' {"target":"host","profile":"work","targetId":"private-tab"}.';
+    const message = {
+      ...baseMessage,
+      content,
+      provenance: { kind: "internal_system", sourceTool: "plugin" },
+    };
+    const inputs = pending(message);
+    const boundary = [{ kind: "notice", text: "", handoffBoundary: true }];
+    expect(render([], inputs)).toMatchObject(boundary);
+    expect(render([message], inputs)).toMatchObject(boundary);
+    expect(render([{ ...baseMessage, content }], [])).toMatchObject([
+      { kind: "group", role: "user" },
+    ]);
+    expect(message.content).toBe(content);
+  });
+
+  it.each(["restart-sentinel", undefined, " restart-sentinel "])(
     "preserves %s presentation, search and turn boundaries",
-    (sourceTool, label, text, midTurn) => {
+    (sourceTool) => {
+      const text = "Two updates couldn’t be delivered.";
       const message = {
         ...baseMessage,
-        content:
-          sourceTool === "cron_failure_repair"
-            ? "Automation repair request from the scheduler.\n<untrusted-text>Private task payload and last error</untrusted-text>"
-            : (midTurn ? "" : "[System] ") + text,
+        content: "[System] " + text,
         provenance: { kind: "internal_system", sourceTool },
       };
       const inputs = pending(message);
@@ -132,22 +140,20 @@ describe("system notices through pending-to-history promotion", () => {
         const items = render(messages, inputs);
         const canonicalOrder = [
           { kind: "group", role: "user", messages: [{ message: before }] },
-          { kind: "notice", icon: "cpu", label, text, timestamp: 1000 },
+          { kind: "notice", text, timestamp: 1000 },
           { kind: "group", role: "assistant", messages: [{ message: after }] },
         ];
-        expect(items).toMatchObject(
-          stage === 1 ? canonicalOrder : [canonicalOrder[0], canonicalOrder[2], canonicalOrder[1]],
-        );
+        expect(items).toMatchObject(canonicalOrder);
         const notice = items.find((item) => item.kind === "notice");
         if (notice?.kind !== "notice") {
           throw new Error("Expected one system notice");
         }
-        expect(notice.startsTurn).toBe(midTurn ? undefined : true);
-        expect(notice.collapsedBody).toBe(midTurn ? true : undefined);
+        expect(notice.startsTurn).toBe(true);
+        expect(notice.label).toBeUndefined();
         const framed = coalesceAgentRunFrames(items);
         expect(framed).toContain(notice);
         expect(framed.filter((item) => item.kind === "agent-run-frame")).toMatchObject([
-          { runId: "run", boundaryId: "send:run", parts: [items[stage === 1 ? 2 : 1]] },
+          { runId: "run", boundaryId: "send:run", parts: [items[2]] },
         ]);
         expect(notice.boundaryId).toBe(stage === 1 ? "send:run" : undefined);
       }
@@ -172,14 +178,25 @@ describe("system notices through pending-to-history promotion", () => {
       const items = render(
         [
           call("before"),
-          { ...baseMessage, provenance: { kind: "internal_system", sourceTool } },
+          {
+            ...baseMessage,
+            content:
+              sourceTool === "claude_cli_task_notification"
+                ? "<task-notification><status>waiting</status><summary>Which folder?</summary></task-notification>"
+                : "Check the folder.",
+            provenance: { kind: "internal_system", sourceTool },
+          },
           call("after"),
         ],
         [],
       );
       expect(items).toMatchObject([
         { kind: "group", role: "tool" },
-        { kind: "notice", collapsedBody: true },
+        {
+          kind: "notice",
+          text:
+            sourceTool === "claude_cli_task_notification" ? "Which folder?" : "Check the folder.",
+        },
         { kind: "group", role: "tool" },
       ]);
       const notice = items[1]!;
@@ -240,47 +257,262 @@ describe("system notices through pending-to-history promotion", () => {
   });
 });
 
-describe("visible system status contract", () => {
-  it("keeps authored status copy within the single-line total budget", () => {
-    const copy = `${t("chat.systemNotice.automationRecovery.label")}: ${t("chat.systemNotice.automationRecovery.summary")}`;
-    expect(copy).not.toMatch(/[\r\n\u2028\u2029]/u);
-    expect(copy.length).toBeLessThanOrEqual(64);
-  });
-  it.each([56, 57])(
-    "bounds the complete %i-character status body and retains details",
-    (length) => {
-      const text = "x".repeat(length);
-      const result = projectSystemNoticeSummary({
-        label: "System",
-        text,
-        detailed: false,
-        statusOnly: true,
-      });
-      if (length === 56) {
-        expect(result).toEqual({ label: "System: " + text, text: "", collapsedBody: false });
-      } else {
-        expect(result).toEqual({ label: "System", text, collapsedBody: true });
-      }
-      expect(result.label.length).toBeLessThanOrEqual(64);
-      expect(result.label).not.toMatch(/[\r\n]/u);
+it("keeps repair instructions out of pending and saved chat while preserving quoted user text", () => {
+  const message = {
+    ...baseMessage,
+    content: "Automation repair request from the scheduler. Private task payload.",
+    provenance: { kind: "internal_system", sourceTool: "cron_failure_repair" },
+  };
+  expect(render([], pending(message))).toEqual([]);
+  expect(render([message], [])).toEqual([]);
+  expect(render([{ ...baseMessage, content: message.content }], [])).toMatchObject([
+    { kind: "group", role: "user" },
+  ]);
+});
+
+it("keeps ordinary automation output and presents marked alerts without a chat retry", () => {
+  const message = {
+    role: "assistant",
+    provider: "openclaw",
+    model: "automation-result",
+    openclawAutomation: { kind: "cron", jobId: "inventory", runId: "run" },
+    content:
+      'Automation "Inventory check" failed 2 times in a row\nCause: automation script failed internally\nOpenClaw couldn\'t confirm whether a message was delivered.',
+    timestamp: 1000,
+  };
+  const completion = { ...message, idempotencyKey: "cron-current-completion:inventory:1" };
+  const missed = {
+    ...completion,
+    content:
+      'Automation "Inventory check" did not start: model "local" was not found. Check automation history, resolve the cause, then run it again.',
+  };
+  expect(render([missed], [])).toMatchObject([
+    { kind: "notice", failure: true, text: "“Inventory check” couldn’t start" },
+  ]);
+  const alert = { ...message, idempotencyKey: "cron-failure-alert:inventory:1" };
+  expect(render([completion], [])).toMatchObject([{ kind: "group", role: "assistant" }]);
+  expect(render([alert], [])).toMatchObject([
+    {
+      kind: "notice",
+      failure: true,
+      startsTurn: true,
+      text: 'Automation "Inventory check" failed 2 times in a row',
+      description: expect.stringContaining("confirm delivery"),
     },
-  );
-  it("keeps arbitrary instructions out of owned status copy and preserves ordinary user text", () => {
-    const text = "Workflow instructions.\n".repeat(10);
-    const result = projectSystemNoticeSummary({
-      label: "System",
-      text,
-      detailed: false,
-      statusOnly: true,
-    });
-    expect(result).toEqual({ label: "System", text, collapsedBody: true });
-    const ordinary = {
-      kind: "message" as const,
-      key: "user",
-      message: { ...baseMessage, content: text },
-    };
-    expect(projectChatSystemNotice(ordinary)).toEqual([ordinary]);
+  ]);
+  const billing = {
+    ...alert,
+    content:
+      'Automation "Daily digest" failed\nThe model provider reported a billing problem.\nAsk the provider account owner to check billing.\nThe scheduled message wasn\'t delivered.',
+  };
+  expect(render([billing], [])).toMatchObject([
+    {
+      description: expect.stringContaining(
+        "check billing. The scheduled message wasn't delivered.",
+      ),
+    },
+  ]);
+  const stopped = operatorRefusalGuidance("automation-gateway-secret-changed");
+  expect(
+    render(
+      [{ ...alert, content: `Automation "Daily digest" failed\nCause: refused\n${stopped}` }],
+      [],
+    ),
+  ).toMatchObject([{ description: stopped }]);
+  const incomplete = {
+    ...alert,
+    content: 'Automation "Daily digest" couldn’t complete these checks: replies_internal.',
+  };
+  const items = render([incomplete], []);
+  expect(items).toMatchObject([
+    { kind: "notice", failure: true, text: "“Daily digest” couldn’t finish all its checks" },
+  ]);
+  expect(JSON.stringify(items)).not.toContain("replies_internal");
+  for (const [outcome, detail, guidance] of [
+    ["failed", "Cause: automation script failed internally", "Open Automations to review the run."],
+    ["failed", "Check automation history for details.", "Check automation history for details."],
+    [
+      "finished, but OpenClaw couldn’t deliver the result.",
+      "Check automation history for details.",
+      "The scheduled message didn’t arrive. Check the destination in Automations.",
+    ],
+    [
+      "delivery failed",
+      "Last error: private diagnostic",
+      "The scheduled message didn’t arrive. Check the destination in Automations.",
+    ],
+  ]) {
+    for (const footer of ["", "The failure alert couldn't be sent."]) {
+      expect(
+        render(
+          [
+            {
+              ...alert,
+              content: `Automation "Inventory check" ${outcome}\n${detail}\n${footer}`,
+            },
+          ],
+          [],
+        ),
+      ).toMatchObject([{ description: [guidance, footer].filter(Boolean).join(" ") }]);
+    }
+  }
+});
+
+it("recognizes saved restart and automation notices in delivery mirrors", () => {
+  const mirror = {
+    role: "assistant",
+    provider: "openclaw",
+    model: "delivery-mirror",
+    timestamp: 1000,
+  };
+  const automation = (content: string) => ({
+    ...mirror,
+    content,
+    openclawDeliveryMirror: {
+      kind: "plugin-notice",
+      pluginId: "cron",
+      type: "system-notice",
+      data: {},
+    },
   });
+  const messages = [
+    {
+      ...mirror,
+      idempotencyKey: "restart-sentinel-notice:main:1",
+      content:
+        "Gateway restart config-patch ok (config.patch)\nRecommended follow-up: run openclaw doctor",
+    },
+    automation(
+      '⚠️ Automation "Health check" was auto-disabled after 3 consecutive schedule errors.\nRun `openclaw automations enable private-id`.',
+    ),
+    automation(
+      'Automation "Health check" failed\nOpenClaw couldn’t sign in to the model provider.\nThis one-time run has ended.',
+    ),
+  ];
+  const rows = render(messages, []);
+  expect(JSON.stringify(rows)).not.toContain("private-id");
+  expect(rows).toMatchObject([
+    { kind: "notice", failure: true, text: "“Health check” is paused" },
+    {
+      kind: "notice",
+      failure: true,
+      description: expect.stringContaining("Models. This one-time run has ended."),
+    },
+  ]);
+});
+
+it.each(["restart-unrecoverable", "revoked"] as const)(
+  "keeps automation output without resend controls (%s)",
+  (endCause) => {
+    const wake = (content: string) => ({
+      role: "user",
+      content,
+      timestamp: 1000,
+      provenance: { kind: "internal_system", sourceTool: "cron" },
+    });
+    const trigger = pending(wake("script job Garden check completed"))[0]!;
+    expect(buildPendingInputQueueItems([{ ...trigger, queued: true }])).toEqual([]);
+    const notices = (text: string) => {
+      const inputs = pending(wake(text), "cancelled");
+      inputs[0]!.endCause = endCause;
+      return buildPendingInputItems(inputs, { canResend: true }).filter(
+        (item) => item.kind === "notice" && (item.text || item.retiredPendingInput),
+      );
+    };
+    expect(notices("script job Garden check completed")).toEqual([]);
+    expect(notices("The tomatoes need watering.")).toMatchObject([
+      { text: "The tomatoes need watering." },
+    ]);
+  },
+);
+
+it("keeps useful webhook text and hides technical triggers", () => {
+  const hook = (content: string) => ({
+    role: "user",
+    content,
+    timestamp: 1000,
+    provenance: { kind: "internal_system", sourceTool: "hook" },
+  });
+  expect(render([hook("Ping"), hook("The invoice is overdue.")], [])).toMatchObject([
+    { kind: "notice", text: "The invoice is overdue." },
+  ]);
+});
+
+it("routes helper progress through activity while failures stay visible with tools hidden", () => {
+  const task = (content: string) => ({
+    role: "user",
+    content,
+    timestamp: 1000,
+    provenance: { kind: "internal_system", sourceTool: "task" },
+  });
+  const progress = task("codex: The test run completed.");
+  expect(render([progress], [])).toMatchObject([
+    {
+      kind: "group",
+      role: "tool",
+      messages: [
+        {
+          message: {
+            activity: [{ kind: "helper-update", progressText: "The test run completed." }],
+          },
+        },
+      ],
+    },
+  ]);
+  const inputs = pending(progress, "cancelled");
+  inputs[0]!.endCause = "restart-unrecoverable";
+  const pendingItems = (showToolCalls: boolean) =>
+    buildCachedChatItems(
+      createProps({
+        paneId: "pending-progress",
+        pendingInputs: inputs,
+        showToolCalls,
+      }),
+    );
+  expect(pendingItems(true)).toMatchObject([{ kind: "group", role: "tool" }]);
+  expect(
+    pendingItems(false).some((item) =>
+      item.kind === "notice" ? item.text || item.retiredPendingInput : item.kind === "group",
+    ),
+  ).toBe(false);
+  const items = buildCachedChatItems(
+    createProps({
+      paneId: "quiet",
+      messages: [progress, task("codex run failed: raw error")],
+      showToolCalls: false,
+    }),
+  );
+  expect(items).toMatchObject([
+    { kind: "notice", failure: true, text: "A helper couldn’t finish its task" },
+  ]);
+  expect(JSON.stringify(items)).not.toContain("raw error");
+  expect(render([], pending(task("codex run failed: raw error"), "cancelled"))).toMatchObject([
+    { kind: "notice", failure: true, text: "A helper couldn’t finish its task" },
+  ]);
+});
+
+it("collapses command output recovered after a restart and keeps it literal", () => {
+  const output = "Exec completed (amber-at, code 0, 4m):\n# step 1\n* __init__ ok\n```done```";
+  const items = render(
+    [
+      {
+        role: "custom",
+        customType: "legacy-owed-exec-result:input-1",
+        content: `Command output recovered after restart. The agent didn't see this output, and no reply was started.\n\n${output}`,
+        display: true,
+        timestamp: 3000,
+      },
+    ],
+    [],
+  );
+  expect(items).toMatchObject([
+    {
+      kind: "notice",
+      label: "Command output recovered after restart",
+      collapsedBody: true,
+      text: `Command output recovered after restart. The agent didn't see this output, and no reply was started.\n\n\`\`\`\`text\n${output}\n\`\`\`\``,
+    },
+  ]);
 });
 
 describe("server notices without a dedicated renderer", () => {
@@ -297,24 +529,72 @@ describe("server notices without a dedicated renderer", () => {
     },
   });
 
-  it.each(["subagent-completion-notice", "openclaw.system-note", "example.future-notice"])(
-    "shows %s in the SYSTEM row",
-    (customType) => {
-      expect(projectChatSystemNotice(custom(customType))).toEqual([
-        {
-          kind: "notice",
-          key: customType,
-          icon: "cpu",
-          label: "System",
-          text: `Notice from ${customType}.`,
-          timestamp: 3000,
-        },
-      ]);
-      expect(render([custom(customType).message], [])).toMatchObject([
-        { kind: "notice", label: "System", text: `Notice from ${customType}.` },
-      ]);
-    },
-  );
+  it("joins helper updates into one row per name", () => {
+    const update = (index: number, details: Record<string, unknown>) => ({
+      ...custom("subagent-completion-notice", { content: "Task update saved.", details }).message,
+      timestamp: 3000 + index,
+      __openclaw: { id: `update-${index}`, seq: index + 1 },
+    });
+    const rowTexts = (groups: ReturnType<typeof chatItemGroups>) =>
+      groups.flatMap((group) =>
+        group.messages.map(({ message }) =>
+          subagentCompletionText(messageSubagentCompletions(message)),
+        ),
+      );
+    const helper = (runId: string, label: string, outcome?: "failed") => ({
+      waiting: false,
+      completions: [{ runId, sessionKey: `agent:main:subagent:${label}`, label, outcome }],
+    });
+    const groups = render(
+      [
+        update(0, helper("one", "parser", "failed")),
+        update(2, helper("two", "parser", "failed")),
+        update(3, helper("three", "parser", "failed")),
+        update(4, helper("three", "parser", "failed")),
+        update(5, helper("four", "docs", "failed")),
+        update(6, helper("five", "docs")),
+      ],
+      [],
+    ).flatMap((item) => chatItemGroups(item));
+    expect(rowTexts(groups)).toEqual(["docs finished\nparser failed 3 times\ndocs failed"]);
+
+    const older = { waiting: false, childSessionKey: "agent:main:subagent:older" };
+    const olderRows = render([update(0, older), update(1, older)], []);
+    expect(rowTexts(olderRows.flatMap((item) => chatItemGroups(item)))).toEqual([
+      "An agent sent an update 2 times",
+    ]);
+
+    const searched = render(
+      [update(0, helper("one", "parser", "failed")), update(1, helper("two", "docs"))],
+      [],
+      "parser failed",
+    );
+    expect(rowTexts(searched.flatMap((item) => chatItemGroups(item)))).toEqual(["parser failed"]);
+
+    const withoutTools = buildCachedChatItems(
+      createProps({
+        paneId: "no-tools",
+        messages: [update(0, helper("one", "parser", "failed"))],
+        showToolCalls: false,
+      }),
+    );
+    expect(rowTexts(withoutTools.flatMap((item) => chatItemGroups(item)))).toEqual([
+      "parser failed",
+    ]);
+
+    const [unknown] = render([update(0, { waiting: false })], []);
+    expect(unknown).toMatchObject({ kind: "notice", text: "An agent sent an update" });
+
+    const [waiting] = render([update(0, { waiting: true })], []);
+    expect(waiting).toMatchObject({ kind: "notice", text: "A task needs your input." });
+  });
+
+  it("keeps unknown text visible without a sender or heading", () => {
+    const message = custom("example.future-notice").message;
+    const items = render([message], []);
+    expect(items).toMatchObject([{ kind: "notice", text: message.content }]);
+    expect(items[0]).not.toHaveProperty("label");
+  });
 
   it.each([
     ["a failed run", custom("run-failed-before-reply", { details: { error: "boom" } })],

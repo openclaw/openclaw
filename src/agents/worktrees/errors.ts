@@ -84,6 +84,21 @@ export class SessionWorktreeLifecycleError extends Error {
   }
 }
 
+export type WorktreeCapacityRefusal =
+  | "capacity-active-runs"
+  | "capacity-cleanup"
+  | "capacity-pending";
+
+export class WorktreeSlotLimitError extends Error {
+  constructor(
+    message: string,
+    readonly reason: WorktreeCapacityRefusal,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+  }
+}
+
 export class WorktreePendingContentionError extends Error {
   constructor(
     readonly worktreeId: string,

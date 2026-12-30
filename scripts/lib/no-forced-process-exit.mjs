@@ -1,5 +1,6 @@
 import { getChangedPathFacts, isTestSupportFileTarget } from "./changed-path-facts.mjs";
 import { classifyBundledExtensionSourcePath } from "./extension-source-classifier.mts";
+import { indexReferences, unwrap } from "./oxlint-expressions.mjs";
 import {
   BOUNDARY_GUARD_FIXTURE_ROOT,
   TYPE_ASSERTION_PRODUCTION_ROOTS,
@@ -13,22 +14,6 @@ const RUNTIME_SCRIPT_ENTRYPOINTS = new Set([
 
 const PROCESS_MODULES = new Set(["process", "node:process"]);
 const FORCED_EXITS = new Set(["exit", "reallyExit"]);
-const WRAPPERS = new Set([
-  "ChainExpression",
-  "ParenthesizedExpression",
-  "TSAsExpression",
-  "TSNonNullExpression",
-  "TSSatisfiesExpression",
-  "TSTypeAssertion",
-]);
-
-function unwrap(node) {
-  let current = node;
-  while (WRAPPERS.has(current.type)) {
-    current = current.expression;
-  }
-  return current;
-}
 
 function propertyName(node, computed) {
   if (!computed && node.type === "Identifier") {
@@ -133,11 +118,7 @@ export default {
       }
       if (references === undefined) {
         references = new Map();
-        for (const scope of context.sourceCode.scopeManager.scopes) {
-          for (const reference of scope.references) {
-            references.set(reference.identifier.start, reference.resolved);
-          }
-        }
+        indexReferences(context, references);
       }
       const variable = references.get(node.start);
       if (!variable || variable.defs.length === 0) {

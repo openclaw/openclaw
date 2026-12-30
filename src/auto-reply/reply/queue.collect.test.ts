@@ -17,6 +17,7 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { captureGatewayRootWorkReleaseObserver } from "../../process/gateway-work-admission.js";
+import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
@@ -487,6 +488,37 @@ describe("followup queue collect routing", () => {
     }
   });
 
+  it("collects a person's message with the results queued around it, in order", async () => {
+    const q = createQueueCase();
+    q.enqueueMany({ prompt: "result one" }, { prompt: "from a person" }, { prompt: "result two" });
+    getExistingFollowupQueue(q.key)!.entries[1]!.fromPerson = true;
+
+    await q.drain();
+    expect(q.calls).toHaveLength(1);
+    expect(q.calls[0]?.prompt).toMatch(/result one[^]*from a person[^]*result two/);
+  });
+
+  it.each([
+    ["need their own turn", () => ({ disableCollectBatching: true })],
+    ["go somewhere else", (n: number) => ({ originatingTo: `channel:${n}` })],
+  ] as const)("runs a person's message before results that %s", async (_name, overrides) => {
+    const q = createQueueCase({}, 4);
+    for (const n of [1, 2, 3]) {
+      q.add({
+        ...createRun({ prompt: `result ${n}`, originatingChannel: "slack" }),
+        ...overrides(n),
+      });
+    }
+    q.enqueue({ prompt: "from a person", originatingChannel: "slack", originatingTo: "channel:A" });
+    getExistingFollowupQueue(q.key)!.entries[3]!.fromPerson = true;
+
+    await q.drain();
+    expect(q.calls).toHaveLength(4);
+    for (const [index, text] of ["from a person", "result 1", "result 2", "result 3"].entries()) {
+      expect(q.calls[index]?.prompt).toContain(text);
+    }
+  });
+
   it("collects when channel+destination match", async () => {
     const q = createQueueCase();
     const { calls } = q;
@@ -733,7 +765,10 @@ describe("followup queue collect routing", () => {
       enqueueFollowupRun(q.key, source, q.settings, "none", runFollowup, false);
     }
     controller.abort();
-    refreshQueuedFollowupSession({ key: q.key, nextModel: "current-model" });
+    refreshQueuedFollowupSession({
+      target: resolveFollowupSessionTarget(q.key, liveBase.run),
+      nextModel: "current-model",
+    });
     await q.drain(runFollowup);
     expect(canceled).toEqual(["private direct content"]);
     expect(q.calls).toHaveLength(1);
@@ -1837,7 +1872,7 @@ describe("followup queue collect routing", () => {
       await admitFollowupRunLifecycle(run);
       queuedSourcesAfterAdmission = getExistingFollowupQueue(q.key)?.items.length;
       refreshQueuedFollowupSession({
-        key: q.key,
+        target: resolveFollowupSessionTarget(q.key, run.run),
         previousSessionId: run.run.sessionId,
         nextSessionId: "after-preflight-compaction",
       });

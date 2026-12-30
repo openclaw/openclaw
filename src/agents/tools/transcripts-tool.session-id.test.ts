@@ -7,7 +7,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
-import { summarizeTranscripts } from "../../transcripts/summary.js";
+import { summarizeTranscripts } from "../../transcripts/summary.test-helpers.js";
 import { createTranscriptsTool } from "./transcripts-tool.js";
 import {
   registerTranscriptTestProvider,

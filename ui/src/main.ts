@@ -28,5 +28,14 @@ if (
       : Promise.resolve()
   )
     .then(() => import("./main.runtime.ts"))
-    .then(({ startControlUi }) => startControlUi(initial, early));
+    .then(
+      ({ startControlUi }) => startControlUi(initial, early),
+      (error: unknown) => {
+        // The import map names this file in a build; the dev server has none.
+        const file = "./main.runtime.ts";
+        const detail = import.meta.env.DEV ? new URL(file, import.meta.url).href : null;
+        window.dispatchEvent(new CustomEvent("openclaw-control-ui-import-failed", { detail }));
+        throw error;
+      },
+    );
 }

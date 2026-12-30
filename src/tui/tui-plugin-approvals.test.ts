@@ -347,6 +347,32 @@ describe("TUI plugin approvals", () => {
     expect(harness.closeOverlay).toHaveBeenCalledTimes(1);
   });
 
+  it("labels a participant session grant as Allow for this session", async () => {
+    const harness = createHarness();
+    harness.request({
+      title: "Allow Carol to use write?",
+      scope: { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+      allowedDecisions: ["allow-once", "allow-always", "deny"],
+    });
+    expect(harness.selectors[0]?.items.map((item) => item.label)).toEqual([
+      "Allow once",
+      "Allow for this session",
+      "Deny",
+    ]);
+    const choice = { value: "allow-always", label: "Allow for this session" };
+    harness.selectors[0]?.onSelectionChange?.(choice);
+    harness.selectors[0]?.onSelect?.(choice);
+    harness.selectors[0]?.onSelect?.(choice);
+    await vi.waitFor(() =>
+      expect(harness.resolvePluginApproval).toHaveBeenCalledWith("plugin:skill-1", "allow-always"),
+    );
+    await vi.waitFor(() =>
+      expect(harness.addSystem).toHaveBeenLastCalledWith(
+        "plugin approval: allowed for this session",
+      ),
+    );
+  });
+
   it.each(["success", "stale", "failure"])(
     "ignores an in-flight resolution's %s after disposal",
     async (outcome) => {

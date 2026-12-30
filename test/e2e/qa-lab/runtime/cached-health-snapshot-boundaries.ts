@@ -258,7 +258,13 @@ async function runPluginToolProof(repoRoot: string) {
       transportBaseUrl: "http://127.0.0.1",
       providerMode: "mock-openai",
       controlUiEnabled: false,
-      mutateConfig: (config) => withFixturePlugin(config, fixture.pluginDir, FIXTURE_PLUGIN_ID),
+      mutateConfig: (config) => ({
+        ...withFixturePlugin(config, fixture.pluginDir, FIXTURE_PLUGIN_ID),
+        tools: {
+          ...config.tools,
+          alsoAllow: [...new Set([...(config.tools?.alsoAllow ?? []), FIXTURE_TOOL_NAME])],
+        },
+      }),
     });
     const before = (await gateway.call("health", { probe: true })) as HealthSummary;
     const catalog = await gateway.call("tools.catalog", { includePlugins: true });

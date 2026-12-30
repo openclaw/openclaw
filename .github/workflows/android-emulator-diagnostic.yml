@@ -1,28 +1,38 @@
 name: Android Emulator Diagnostic
 
-run-name: Android ${{ inputs.operation == 'screenshots' && 'screenshots' || 'emulator' }} diagnostic (${{ inputs.target_sha }})
+run-name: Android ${{ inputs.operation == 'boot' && 'emulator' || inputs.operation }} diagnostic (${{ inputs.target_sha }})
 
 on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Diagnose emulator boot or capture phone and Wear screenshots without publishing
+        description: Diagnose boot, capture store screenshots, or replay both session snooze phases
         required: false
         type: choice
         default: boot
         options:
           - boot
           - screenshots
+          - snooze
       target_sha:
-        description: Exact lowercase 40-character commit SHA to diagnose
+        description: Exact commit to diagnose (for snooze, the CI checkout in the APK artifact name)
         required: true
         type: string
+      snooze_apk_artifact:
+        description: ID of a matching 4 KiB Android access CI artifact for snooze captures
+        required: false
+        type: string
+      snooze_after_only:
+        description: Replay only the after phase against the selected prebuilt snooze APK
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   validate-target:
+    if: inputs.operation != 'snooze'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -69,7 +79,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for action_file in action.yml install-packages.sh; do
+          for action_file in action.yml adoptium.asc install-packages.sh setup-java.sh; do
             action_path=".github/actions/setup-android-toolchain/$action_file"
             expected_mode=100644
             if [[ "$action_file" == install-packages.sh ]]; then
@@ -100,6 +110,7 @@ jobs:
           done
 
   diagnose:
+    if: inputs.operation != 'snooze'
     needs: validate-target
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.operation == 'screenshots' && 40 || 25 }}
@@ -170,12 +181,13 @@ jobs:
         with:
           cache-mode: off
           install-bun: "true"
-          node-version: "24.22.1"
+          node-version: "24.24.0"
 
       - name: Setup Android toolchain
         uses: ./.mobile-release-tooling/.github/actions/setup-android-toolchain
         with:
           cache-mode: "off"
+          gradle-java-version: "21"
           install-screenshot-emulators: "true"
 
       - name: Prepare trusted Linux Android tooling
@@ -711,4 +723,98 @@ jobs:
         with:
           name: android-emulator-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/android-emulator-diagnostic
+          retention-days: 7
+
+  snooze:
+    if: inputs.operation == 'snooze'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: read
+    env:
+      BEFORE_BASE: 7e43f459ced39aed2030eb455aa4fcb977d3427a
+      FIXTURE_SOURCE: 2fd8e321baea18b32c64d61da04cf690a11c6f45
+      CAPTURE_SOURCE: ${{ github.workflow_sha }}
+      AFTER_SOURCE: ${{ inputs.target_sha }}
+    steps:
+      - name: Verify snooze replay inputs
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ inputs.snooze_apk_artifact }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ || ! "$AFTER_SOURCE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::For snooze, enter the numeric 4 KiB Android access artifact ID and its checkout SHA from the artifact name."
+            exit 2
+          fi
+
+      - name: Checkout pre-feature Android source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BEFORE_BASE }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout exact snooze capture tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: snooze-driver
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/setup-android-toolchain
+            apps/android/scripts
+            scripts/android-screenshots.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Verify prebuilt Android access APK
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ inputs.snooze_apk_artifact }}
+        run: bash snooze-driver/apps/android/scripts/diagnose-session-snooze.sh after-apk
+
+      - name: Set up Node for snooze capture and native resources
+        uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.24.0"
+          cache-mode: "off"
+          install-bun: "false"
+          install-deps: "false"
+
+      - name: Stage and verify the offline capture sources
+        shell: bash
+        run: bash snooze-driver/apps/android/scripts/diagnose-session-snooze.sh stage-driver
+
+      - name: Set up trusted screenshot SDK and KVM
+        uses: ./snooze-driver/.github/actions/setup-android-toolchain
+        with:
+          cache-mode: "off"
+          gradle-java-version: "21"
+          install-screenshot-emulators: "true"
+
+      - name: Verify the headless screenshot emulator
+        shell: bash
+        run: bash snooze-driver/apps/android/scripts/diagnose-session-snooze.sh prepare-avd
+
+      - name: Build the pre-feature APK with the snooze fixture
+        if: ${{ !inputs.snooze_after_only }}
+        shell: bash
+        run: bash snooze-driver/apps/android/scripts/diagnose-session-snooze.sh before-apk
+
+      - name: Capture selected snooze phases offline
+        shell: bash
+        env:
+          AFTER_ONLY: ${{ inputs.snooze_after_only }}
+        run: bash snooze-driver/apps/android/scripts/diagnose-session-snooze.sh capture
+
+      - name: Upload snooze UI evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-snooze-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/android-snooze-evidence
+          if-no-files-found: error
           retention-days: 7
