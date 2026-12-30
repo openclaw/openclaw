@@ -47,12 +47,15 @@ async function openPicker(scopes: readonly string[] = ["operator.write", "operat
   });
   const [updating, setUpdating] = createSignal(device("alpha", "Alpha laptop"));
   const request = vi.fn(async () => ({}));
-  const createResult = vi.fn(async () => undefined);
+  const createResult = vi.fn(async (): Promise<{ key: string } | undefined> => undefined);
+  const navigate = vi.fn();
   const { params } = pickerParams(true);
   const context = {
     agents: { state: {} },
     agentSelection: { state: { selectedId: "main" } },
-    sessions: { createResult },
+    basePath: "",
+    sessions: { state: {}, createResult },
+    navigate,
     gateway: {
       snapshot: {
         phase: "connected",
@@ -101,7 +104,18 @@ async function openPicker(scopes: readonly string[] = ["operator.write", "operat
     expect(card.checkVisibility()).toBe(true);
     expect(card.contains(document.activeElement)).toBe(true);
   };
-  return { row, tooltip, card, button, report, expectOpen, request, setUpdating, createResult };
+  return {
+    row,
+    tooltip,
+    card,
+    button,
+    report,
+    expectOpen,
+    request,
+    setUpdating,
+    createResult,
+    navigate,
+  };
 }
 
 const restarting = {
@@ -178,6 +192,28 @@ it("keeps the device's error when the chat about it cannot start", async () => {
   await expect.poll(() => card.querySelector('[role="alert"]')?.textContent).toBeTruthy();
   expect(createResult).toHaveBeenCalledOnce();
   expect(card.querySelector('[role="status"]')?.textContent).toContain("npm error EACCES");
+});
+
+it.each([
+  ["opens the chat about a failed update", false, 1],
+  ["stays where the person went while the chat was being created", true, 0],
+] as const)("%s", async (_, leave, navigations) => {
+  const { row, tooltip, card, report, createResult, navigate } = await openPicker([
+    "operator.admin",
+  ]);
+  const created = Promise.withResolvers<{ key: string }>();
+  createResult.mockReturnValueOnce(created.promise);
+  report("failed", {}, "npm error EACCES");
+  await page.elementLocator(row).hover();
+  await expect.poll(() => tooltip.hasAttribute("open")).toBe(true);
+  await page.elementLocator(card).getByRole("button", { name: "Investigate in a chat" }).click();
+  expect(createResult).toHaveBeenCalledOnce();
+  if (leave) {
+    cleanupSolid();
+  }
+  created.resolve({ key: "agent:main:dashboard:investigation" });
+  await settle();
+  expect(navigate).toHaveBeenCalledTimes(navigations);
 });
 
 it("limits a long error to four lines and keeps its full text scrollable", async () => {
