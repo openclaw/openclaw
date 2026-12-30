@@ -974,6 +974,44 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
+  it("holds a queued forward for typed text that already waits with a forward", async () => {
+    const { monitor } = await createMonitor({
+      config: {
+        messages: { inbound: { debounceMs: 1_000 } },
+        channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+      },
+    });
+    const timers = holdTelegramMediaTimeouts(1_000);
+    const dispatched = captureNextDownstreamTurn();
+    const queue = openTelegramIngressQueue({ stateDir });
+    try {
+      monitor.start();
+      await monitor.admit(textUpdate({ updateId: 1_561, messageId: 1, text: "Typed question" }));
+      await monitor.waitForIdle();
+      await spoolBehindPausedPump({
+        monitor,
+        queue,
+        stateDir,
+        first: forwardedTextUpdate({ updateId: 1_562, messageId: 2, text: "First note" }),
+        second: forwardedTextUpdate({ updateId: 1_563, messageId: 3, text: "Second note" }),
+      });
+      flushHeldQuietWindow(timers, 1_000);
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 300);
+      });
+      expect(downstreamTurns).not.toHaveBeenCalled();
+      monitor.start();
+      await monitor.waitForIdle();
+      flushHeldQuietWindow(timers, 1_000);
+      const turn = await dispatched;
+      await monitor.waitForDeferredClaims();
+      expect(downstreamTurns).toHaveBeenCalledOnce();
+      expect(turn.Body).toContain("Second note");
+    } finally {
+      timers.mockRestore();
+    }
+  });
+
   it.each([
     {
       buffer: "album",
@@ -1098,44 +1136,6 @@ describe("Telegram durable ingress coalescing", () => {
       releaseRead.resolve();
       albumTimers.mockRestore();
       openQueue.mockRestore();
-    }
-  });
-
-  it("holds a queued forward for typed text that already waits with a forward", async () => {
-    const { monitor } = await createMonitor({
-      config: {
-        messages: { inbound: { debounceMs: 1_000 } },
-        channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
-      },
-    });
-    const timers = holdTelegramMediaTimeouts(1_000);
-    const dispatched = captureNextDownstreamTurn();
-    const queue = openTelegramIngressQueue({ stateDir });
-    try {
-      monitor.start();
-      await monitor.admit(textUpdate({ updateId: 1_561, messageId: 1, text: "Typed question" }));
-      await monitor.waitForIdle();
-      await spoolBehindPausedPump({
-        monitor,
-        queue,
-        stateDir,
-        first: forwardedTextUpdate({ updateId: 1_562, messageId: 2, text: "First note" }),
-        second: forwardedTextUpdate({ updateId: 1_563, messageId: 3, text: "Second note" }),
-      });
-      flushHeldQuietWindow(timers, 1_000);
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 300);
-      });
-      expect(downstreamTurns).not.toHaveBeenCalled();
-      monitor.start();
-      await monitor.waitForIdle();
-      flushHeldQuietWindow(timers, 1_000);
-      const turn = await dispatched;
-      await monitor.waitForDeferredClaims();
-      expect(downstreamTurns).toHaveBeenCalledOnce();
-      expect(turn.Body).toContain("Second note");
-    } finally {
-      timers.mockRestore();
     }
   });
 
