@@ -149,13 +149,10 @@ export async function runTelegramDispatchTurn(
           }),
           dispatchReplyFromConfig: turn.opts.dispatchReplyFromConfig,
           delivery: {
-            preparePayload: async (payload, info) => {
-              if (info.adoptProgressDraft && Object.keys(payload).length === 0) {
-                await enqueueDraftEvent(turn, () => adoptProgressDraft(turn, undefined, info));
-                return null;
-              }
-              return payload;
-            },
+            adoptSilentProgressDraft: async (adopt) =>
+              (await enqueueDraftEvent(turn, () =>
+                adoptProgressDraft(turn, undefined, { kind: "final", adoptProgressDraft: adopt }),
+              )) === true,
             deliverWithProviderMessageSending: (payload, info) =>
               enqueueDraftEvent(turn, () => deliverReply(turn, payload, info), "delivery"),
             deliverPreparedWithProviderMessageSending: (plan, info) =>

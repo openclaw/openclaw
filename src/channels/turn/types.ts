@@ -191,6 +191,9 @@ export type ChannelTurnDurableDeliveryOptions = Pick<
 };
 
 type ChannelDeliveryAdapterBase = {
+  adoptSilentProgressDraft?: (
+    adopt: NonNullable<ChannelDeliveryInfo["adoptProgressDraft"]>,
+  ) => MaybePromise<boolean>;
   preparePayload?: (
     payload: ReplyPayload,
     info: ChannelDeliveryInfo,
