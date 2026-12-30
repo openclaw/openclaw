@@ -332,7 +332,9 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
       } finally {
         clock.mockRestore();
       }
+      const rescanned = (text: string) => text.startsWith("\t") && (!observed || text.length > 1);
       const scan = vi.spyOn(RegExp.prototype, "test");
+      const trim = vi.spyOn(String.prototype, "trim");
       let events;
       let scans;
       try {
@@ -340,17 +342,19 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
           ...streamOptions,
           ...captureStreamToolTiming({}, observed),
         });
-        scans = scan.mock.calls.filter(([text], i) => {
-          const pattern = scan.mock.contexts[i];
-          return (
-            pattern instanceof RegExp &&
-            pattern.source === "\\S" &&
-            typeof text === "string" &&
-            text.startsWith("\t") &&
-            (!observed || text.length > 1)
-          );
-        }).length;
+        scans =
+          trim.mock.contexts.filter((value) => rescanned(String(value))).length +
+          scan.mock.calls.filter(([text], i) => {
+            const pattern = scan.mock.contexts[i];
+            return (
+              pattern instanceof RegExp &&
+              pattern.source === "\\S" &&
+              typeof text === "string" &&
+              rescanned(text)
+            );
+          }).length;
       } finally {
+        trim.mockRestore();
         scan.mockRestore();
       }
       const deltas = events.filter((event) => event.type === type);

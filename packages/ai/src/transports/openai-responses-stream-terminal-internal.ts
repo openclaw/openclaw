@@ -156,13 +156,17 @@ export function createResponsesTerminalController(params: {
   const blocks = output.content;
   const pendingReasoning = new Set<number>();
   const completedText = new Map<number, ResponsesMessageText>();
-  const textOutput = {
-    last: null as TextBlockReference | null,
+  const textOutput: {
+    last: TextBlockReference | null;
     extension(
       previous: TextBlockReference | null,
       next: ResponsesMessageText,
       phase: TextBlockReference["phase"],
-    ) {
+    ): ResponsesMessageText | undefined;
+    finish(ref: TextBlockReference): void;
+  } = {
+    last: null,
+    extension(previous, next, phase) {
       if (!previous) {
         return undefined;
       }
@@ -175,7 +179,7 @@ export function createResponsesTerminalController(params: {
         ? extendResponsesMessageText(next, previous.rendered)
         : undefined;
     },
-    finish(ref: TextBlockReference) {
+    finish(ref) {
       textOutput.last = ref;
       completedText.set(ref.index, ref.rendered);
       stream.push({
