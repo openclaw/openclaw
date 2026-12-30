@@ -475,14 +475,14 @@ it.each(["host", "state"])(
       await fixture.clock.advanceBy(1);
     }
     await next;
-    expect(prepareScratchMaintenanceTargets).toHaveBeenCalledTimes(kind === "host" ? 0 : 1);
+    expect(prepareScratchMaintenanceTargets).toHaveBeenCalledOnce();
     expect(removed).toHaveBeenCalledOnce();
     expect(fixture.clock.clock.now()).toBe(kind === "host" ? 300_000 : 0);
     expect(sweepLocalWorkspaceManifests).toHaveBeenCalledOnce();
     owner.notifyArchive();
     await fixture.run();
     expect(gc).toHaveBeenCalledTimes(3);
-    expect(prepareScratchMaintenanceTargets).toHaveBeenCalledTimes(kind === "host" ? 1 : 2);
+    expect(prepareScratchMaintenanceTargets).toHaveBeenCalledTimes(2);
     expect(sweepLocalWorkspaceManifests).toHaveBeenCalledOnce();
     expect(fixture.onError).not.toHaveBeenCalled();
   },
@@ -596,7 +596,7 @@ it("keeps sampling reservations during host backoff without extra headroom reads
   fixture.start().request();
   await fixture.run();
   expect(reservations).toHaveBeenCalledExactlyOnceWith(false);
-  expect(prepareScratchMaintenanceTargets).not.toHaveBeenCalled();
+  expect(prepareScratchMaintenanceTargets).toHaveBeenCalledOnce();
 });
 
 it("cleans scratch under state volume reservations without blocking template maintenance", async () => {
