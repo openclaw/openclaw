@@ -103,6 +103,18 @@ describe("realtime relay provider failure record", () => {
     },
   );
 
+  it("does not blame the provider for a failure it did not report", async () => {
+    const { warn } = await failRelay({
+      phase: "stream",
+      opaque: true,
+      error: new Error(`${PRIVATE_MODEL} There is no active OpenClaw run to steer.`),
+    });
+
+    expect(warn.mock.calls).toEqual([
+      ["talk relay: realtime bridge failed (provider=openai, phase=stream, category=unclassified)"],
+    ]);
+  });
+
   it.each(["connect", "create-throw"] as const)(
     "records one %s failure once when the provider also reports the same Error",
     async (phase) => {

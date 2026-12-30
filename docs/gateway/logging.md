@@ -133,12 +133,18 @@ Each line is one JSON object. It can have these fields:
 
 Logs for Talk and realtime voice contain only events, sizes, and timing, never transcripts or audio.
 
-When a realtime provider fails a Gateway relay Talk session, the Gateway logs
-one warning with the provider ID, the phase (`connect` or `stream`), the failure
-category, and the provider's own error `type` and `code` when it supplies them.
-For OpenAI, a `type` or `code` that OpenClaw does not know is logged as
-`unrecognized`. The provider's message text is never logged; the client still
-receives the bounded `realtime_unavailable` error.
+When a Gateway relay Talk session fails, the Gateway logs one warning with the
+provider ID, the phase (`connect` or `stream`), and the failure category:
+
+- `realtime provider failed`: the provider reported the error. The line adds its
+  error `type` and `code`. For OpenAI, a value that OpenClaw does not know is
+  logged as `unrecognized`.
+- `realtime bridge failed`: the provider did not name a cause. The connection
+  failed, or OpenClaw itself did, for example when it could not steer its agent
+  run.
+
+The error's message text is never logged; the client still receives the bounded
+`realtime_unavailable` error.
 
 ### Console output
 

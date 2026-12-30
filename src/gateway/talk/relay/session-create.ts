@@ -126,7 +126,6 @@ export function createTalkRealtimeRelaySession(
     emit({ type: "error", ...issue }, { type: "session.error", payload: issue, final: true });
   const loggedProviderFailures = new WeakSet<Error>();
   const logProviderFailure = (error: unknown, phase: "connect" | "stream") => {
-    // A transport can hand one Error to both onError and its connect rejection.
     if (error instanceof Error) {
       if (loggedProviderFailures.has(error)) {
         return;

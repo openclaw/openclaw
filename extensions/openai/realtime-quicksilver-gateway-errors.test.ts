@@ -143,6 +143,28 @@ describe("OpenAI Quicksilver gateway bridge lifecycle", () => {
     },
   );
 
+  it("ends the session without provider identifiers when OpenClaw cannot steer its run", async () => {
+    const steer = vi.fn(async () => {
+      throw Object.assign(new Error("There is no active OpenClaw run to steer."), {
+        code: "no_active_run",
+      });
+    });
+    const pending = createDeferred<{ text: string }>();
+    onTestFinished(() => pending.resolve({ text: "" }));
+    const harness = createDirectBridge({
+      runAgentConsult: Object.assign(async () => await pending.promise, { steer }),
+    });
+    await harness.bridge.connect();
+
+    emitSideband(harness.getSocket(), delegation("delegation-first", "first task"));
+    emitSideband(harness.getSocket(), delegation("delegation-second", "second task"));
+
+    await vi.waitFor(() => expect(harness.onError).toHaveBeenCalledOnce());
+    expect(steer).toHaveBeenCalledOnce();
+    expect(harness.onError.mock.calls[0]?.[0]).toMatchObject(relayError);
+    expect(harness.onError.mock.calls[0]?.[0]).not.toHaveProperty("providerFailure");
+  });
+
   it.each([
     ["keeps the session", "usage_check_failed", "usage_check_failed"],
     ["ends the session", "invalid_api_key", "invalid_api_key"],

@@ -65,7 +65,8 @@ function describeTalkRealtimeRelayProviderFailure(
       fields.push(`${key}=${value}`);
     }
   }
-  return `talk relay: realtime provider failed (${fields.join(", ")})`;
+  const source = failure ? "provider" : "bridge";
+  return `talk relay: realtime ${source} failed (${fields.join(", ")})`;
 }
 
 function projectTalkRealtimeRelayProviderError(
