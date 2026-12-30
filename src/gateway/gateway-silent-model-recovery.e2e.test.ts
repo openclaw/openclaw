@@ -935,18 +935,32 @@ it(
 );
 
 it.each([
-  { name: "a masked reset with a rejected sign-in", message: BRACKETED_RESET, status: 401 },
   { name: "a malformed error with no known cause", message: '{"unexpected": [1, 2' },
   {
     name: "a masked rate limit",
     message: "[2001:db8::10] Rate limit reached. Try again in 4 seconds",
   },
-])("does not retry $name", { timeout: TURN_TIMEOUT_MS + 30_000 }, async ({ message, status }) => {
+])("does not retry $name", { timeout: TURN_TIMEOUT_MS + 30_000 }, async ({ message }) => {
   const outcome = await runSilentTurn({
     route: "chat",
     backup: "answers",
-    droppedConnections: { message, status, count: 100 },
+    droppedConnections: { message, count: 100 },
   });
   expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY]);
   expect(outcome.effects).toEqual(["ran"]);
 });
+
+// Keep these last. A rejected sign-in puts the shared primary on cooldown.
+it.each(["none", "answers"] as const)(
+  "does not retry a masked reset with a rejected sign-in (backup: %s)",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (backup) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup,
+      droppedConnections: { message: BRACKETED_RESET, status: 401, count: 100 },
+    });
+    expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY]);
+    expect(outcome.effects).toEqual(["ran"]);
+  },
+);
