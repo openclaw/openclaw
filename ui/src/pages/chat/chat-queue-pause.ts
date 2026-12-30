@@ -11,7 +11,7 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 
 type Host = ChatComposerScope & { sessionKey: string; chatQueue?: readonly ChatQueueItem[] };
 
-const parkedRows = new Map<string, Map<string, boolean>>();
+const parkedRows = new Map<string, Set<string>>();
 const IN_FLIGHT = new Set<ChatQueueItem["sendState"]>([
   "submitting",
   "sending",
@@ -37,7 +37,10 @@ export function setChatQueuePaused(
     ...chatOutboxOwner(host).retainedQueueIds(host, scope),
     ...(host.chatQueue ?? []).map((item) => item.id),
   ]);
-  const rows = new Map([...(parkedRows.get(key) ?? [])].filter(([id]) => retained.has(id)));
+  const pending = new Set(
+    [...(parkedChatQueueRows(host, scope) ?? [])].filter((id) => retained.has(id)),
+  );
+  const rows = new Set(pending);
   const changed = new Set<string>();
   // One folded bucket can contain several live destinations. Pause/resume changes only this pane's rows.
   for (const item of host.chatQueue ?? []) {
@@ -45,22 +48,28 @@ export function setChatQueuePaused(
       continue;
     }
     changed.add(item.id);
-    rows.set(item.id, paused && !item.sendAttempts && !IN_FLIGHT.has(item.sendState));
+    if (paused && !item.sendAttempts && !IN_FLIGHT.has(item.sendState)) {
+      rows.add(item.id);
+      pending.add(item.id);
+    } else {
+      rows.delete(item.id);
+    }
   }
-  if (rows.size) {
-    parkedRows.set(key, rows);
+  if (pending.size) {
+    parkedRows.set(key, pending);
   } else {
     parkedRows.delete(key);
   }
   try {
     beforePersist?.();
   } finally {
-    chatOutboxOwner(host).setPaused(
-      host,
-      scope,
-      changed,
-      parkedChatQueueRows(host, scope) ?? new Set(),
-    );
+    chatOutboxOwner(host).setPaused(host, scope, changed, rows, () => {
+      if (rows.size) {
+        parkedRows.set(key, rows);
+      } else {
+        parkedRows.delete(key);
+      }
+    });
   }
 }
 
@@ -68,19 +77,9 @@ export function parkedChatQueueRows(
   host: Host,
   scope = paneScope(host),
 ): ReadonlySet<string> | undefined {
-  const local = parkedRows.get(pauseKey(host, scope));
-  const rows = new Set<string>();
-  for (const [id, paused] of local ?? []) {
-    if (paused) {
-      rows.add(id);
-    }
-  }
+  const rows = new Set(parkedRows.get(pauseKey(host, scope)));
   for (const item of host.chatQueue ?? []) {
-    if (
-      item.sendPaused &&
-      local?.get(item.id) !== false &&
-      chatOutboxItemMatchesPane(host, scope, item)
-    ) {
+    if (item.sendPaused && chatOutboxItemMatchesPane(host, scope, item)) {
       rows.add(item.id);
     }
   }
@@ -102,7 +101,7 @@ export function chatOutboxHead(
   return queue.find(
     (entry) =>
       (fresh?.has(entry.id) ||
-        (!(parked?.get(entry.id) ?? entry.sendPaused) &&
+        (!(parked?.has(entry.id) || entry.sendPaused) &&
           (entry.sendState !== "failed" || entry.localCommandName || entry.offlineTarget))) &&
       eligible(entry),
   );
@@ -114,12 +113,17 @@ export function resumeParkedChatQueueItem(
   id: string,
 ): void {
   const key = pauseKey(host, scope);
-  const rows = new Set(parkedChatQueueRows(host, scope));
+  const pending = new Set(parkedChatQueueRows(host, scope));
+  const rows = new Set(pending);
   if (!rows.delete(id)) {
     return;
   }
-  const local = parkedRows.get(key) ?? new Map<string, boolean>();
-  local.set(id, false);
-  parkedRows.set(key, local);
-  chatOutboxOwner(host).setPaused(host, scope, new Set([id]), rows);
+  parkedRows.set(key, pending);
+  chatOutboxOwner(host).setPaused(host, scope, new Set([id]), rows, () => {
+    if (rows.size) {
+      parkedRows.set(key, rows);
+    } else {
+      parkedRows.delete(key);
+    }
+  });
 }

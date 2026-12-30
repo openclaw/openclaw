@@ -1819,7 +1819,7 @@ it.each(["idle", "active"] as const)(
   },
 );
 
-it.each(["reload", "failed save", "failed Resume"] as const)(
+it.each(["reload", "failed save", "failed Resume", "unverified Resume"] as const)(
   "preserves Stop and explicit Resume through %s",
   async (scenario) => {
     const attachment = createStagedAttachment("paused-attachment");
@@ -1887,12 +1887,34 @@ it.each(["reload", "failed save", "failed Resume"] as const)(
       "waiting-idle",
       "held",
     ]);
-    const resumeSave =
-      scenario === "failed Resume"
-        ? vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+    const failedResume = scenario === "failed Resume" || scenario === "unverified Resume";
+    const storageKey = storageTargetForComposer(host).key;
+    const originalGet = sessionStorage.getItem.bind(sessionStorage);
+    const originalSet = sessionStorage.setItem.bind(sessionStorage);
+    let unavailableReadback = false;
+    const resumeRead = failedResume
+      ? vi.spyOn(sessionStorage, "getItem").mockImplementation((key) => {
+          if (key === storageKey && unavailableReadback) {
+            throw new Error("Storage unavailable");
+          }
+          return originalGet(key);
+        })
+      : undefined;
+    const resumeSave = failedResume
+      ? vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
+          if (key === storageKey && scenario === "failed Resume") {
             throw new DOMException("Storage full", "QuotaExceededError");
-          })
-        : undefined;
+          }
+          originalSet(key, value);
+          if (key === storageKey) {
+            unavailableReadback = true;
+          }
+        })
+      : undefined;
+    onTestFinished(() => {
+      resumeRead?.mockRestore();
+      resumeSave?.mockRestore();
+    });
     if (resumeSave) {
       expect(listStoredChatOutboxes(host)[0]?.queue.map((item) => item.sendPaused)).toEqual([
         true,
@@ -1900,18 +1922,42 @@ it.each(["reload", "failed save", "failed Resume"] as const)(
         true,
       ]);
     }
+    if (failedResume) {
+      host.connected = false;
+    }
     resumeChatQueue(host);
     if (resumeSave) {
-      expect(parkedChatQueueRows(host)).toBeUndefined();
+      expect(parkedChatQueueRows(host)).toEqual(new Set(["first", "second", "review"]));
+      expect(host.chatQueue.map((item) => item.id)).toEqual(["first", "second", "review"]);
       await flushChatQueueForEvent(host);
       expect(requestCalls(host.request, "chat.send")).toEqual([]);
-      expect(listStoredChatOutboxes(host)[0]?.queue.map((item) => item.sendPaused)).toEqual([
-        true,
-        true,
-        true,
-      ]);
+      if (scenario === "unverified Resume") {
+        resumeChatQueue(host);
+        expect(parkedChatQueueRows(host)).toEqual(new Set(["first", "second", "review"]));
+        expect(host.chatQueue.map((item) => item.id)).toEqual(["first", "second", "review"]);
+      }
+      if (scenario === "failed Resume") {
+        expect(listStoredChatOutboxes(host)[0]?.queue.map((item) => item.sendPaused)).toEqual([
+          true,
+          true,
+          true,
+        ]);
+      }
+      resumeRead?.mockRestore();
       resumeSave.mockRestore();
-      await flushChatQueueForEvent(host);
+      if (scenario === "failed Resume") {
+        detach();
+        reloadChatDocumentStorage([attachment]);
+        host = makeChatHost({ requestHandlers });
+        onTestFinished(chatOutboxOwner(host).subscribe(host));
+        advertiseIdle(host);
+        await resumeStoredChatOutboxes(host);
+        expect(parkedChatQueueRows(host)).toEqual(new Set(["first", "second", "review"]));
+        expect(requestCalls(host.request, "chat.send")).toEqual([]);
+      } else {
+        host.connected = true;
+      }
+      resumeChatQueue(host);
     }
     await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(2));
     const sends = requestCalls(host.request, "chat.send").map(([, params]) =>

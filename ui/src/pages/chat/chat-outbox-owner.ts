@@ -11,6 +11,7 @@ import {
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import {
   readStoredChatOutbox as read,
+  readStoredChatOutboxResult,
   listStoredChatOutboxes as listOutboxes,
   type StoredChatOutbox,
   listStoredChatOutboxesResult,
@@ -324,9 +325,15 @@ class ChatOutboxGatewayOwner {
     this.syncSending(host);
     const previousQueue = host.chatQueue;
     const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
-    const queue = this.snapshot(host, scope).filter((item) =>
-      chatOutboxItemMatchesPane(host, scope, item),
-    );
+    const stored = readStoredChatOutboxResult(host, scope);
+    if (stored.status === "unavailable" && previousQueue.some((item) => item.sendPaused)) {
+      return;
+    }
+    const queue = this.snapshot(
+      host,
+      scope,
+      stored.status === "ready" ? (stored.outbox?.queue ?? []) : [],
+    ).filter((item) => chatOutboxItemMatchesPane(host, scope, item));
     if (queue.length || previousQueue.length) {
       replaceChatOutboxQueue(host, queue, options.notify);
     }
@@ -455,7 +462,11 @@ class ChatOutboxGatewayOwner {
     }
   }
   private reconcile(host: Host, state: HostProjection): void {
-    const outboxes = listOutboxes(host);
+    const stored = listStoredChatOutboxesResult(host);
+    if (stored.status === "unavailable") {
+      return;
+    }
+    const outboxes = stored.outboxes;
     const durableIds = new Set(outboxes.flatMap((outbox) => outbox.queue.map((item) => item.id)));
     for (const { queue } of state.byScope.values()) {
       for (const item of queue) {
@@ -659,15 +670,21 @@ class ChatOutboxGatewayOwner {
     scope: Scope,
     changed: ReadonlySet<string>,
     parked: ReadonlySet<string>,
+    onVerified: () => void,
   ): void {
     if (!changed.size) {
+      onVerified();
       this.publish();
       return;
     }
     const key = storedChatOutboxScopeKey(scope);
-    const durable = read(host, scope)?.queue ?? [];
+    const stored = readStoredChatOutboxResult(host, scope);
+    const durable = stored.status === "ready" ? (stored.outbox?.queue ?? []) : [];
     const durableIds = new Set(durable.map((item) => item.id));
     const rebase = (committed: boolean) => {
+      if (committed) {
+        onVerified();
+      }
       const apply = (item: ChatQueueItem, local = false) => {
         const paused = parked.has(item.id);
         if (changed.has(item.id) && (paused || local || (committed && durableIds.has(item.id)))) {
@@ -712,7 +729,7 @@ class ChatOutboxGatewayOwner {
     ) {
       return;
     }
-    rebase(updates.length === 0);
+    rebase(updates.length === 0 && stored.status === "ready");
     this.publish();
   }
 
