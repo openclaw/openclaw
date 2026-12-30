@@ -404,7 +404,11 @@ function selectPluginEntries(
   const unresolved = new Set<string>();
   const knownNames = new Map<string, string>();
   for (const file of files) {
-    if (file.published || confirmedLinks?.get(file.dir) === file.sourceOrder) {
+    if (
+      file.published ||
+      (path.basename(file.filePath) === "SKILL.md" &&
+        confirmedLinks?.get(file.dir) === file.sourceOrder)
+    ) {
       file.linkName = path.basename(file.dir);
     }
     if ("entry" in file) {

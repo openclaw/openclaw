@@ -356,6 +356,15 @@ describe("resolvePluginSkillRoots", () => {
       ).toEqual([selectedName]);
       await write(agents, flat, "flat.md");
       await write(
+        agents,
+        `---\nname: ${selectedName}\ndescription: Flat collision\n---\nShadow instructions.\n`,
+        "z-shadow.md",
+      );
+      await write(
+        path.join(f.o, "skills", "flat"),
+        "---\nname: flat\ndescription: Lower-priority flat\n---\nLower instructions.\n",
+      );
+      await write(
         path.join(f.p, "commands", "review_pr"),
         "---\nname: review_pr\ndescription: Command control\n---\nCommand instructions.\n",
       );
@@ -365,22 +374,31 @@ describe("resolvePluginSkillRoots", () => {
           bundleFormat: "claude",
           skills: ["agents", "commands"],
         }),
+        makePlugin(f.o, { id: "other" }),
       );
-      const entries = loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m }).filter(
-        ({ skill }) => skill.filePath.startsWith(f.p) || skill.filePath.startsWith(f.m),
-      );
-      expect
-        .soft(entries.map(({ skill }) => skill.name).toSorted())
-        .toEqual([selectedName, "flat", "review_pr"].toSorted());
-      const selected = entries.find(({ skill }) => skill.name === selectedName)?.skill;
-      expect
-        .soft(selected ? await fs.readFile(selected.filePath, "utf8") : undefined)
-        .toBe(rootState === "valid" ? configured : nested);
-      const flatSkill = entries.find(({ skill }) => skill.name === "flat")?.skill;
-      expect.soft(flatSkill ? await fs.readFile(flatSkill.filePath, "utf8") : undefined).toBe(flat);
-      expect(entries.find(({ skill }) => skill.name === "review_pr")?.skill.description).toBe(
-        "Command control",
-      );
+      for (const maxSkillsLoadedPerSource of [1, 2]) {
+        const entries = loadWorkspaceSkills(f.w, {
+          pluginSkillsDir: f.m,
+          config: {
+            ...enabled("helper", "other"),
+            skills: { load: { watch: false }, limits: { maxSkillsLoadedPerSource } },
+          },
+        }).filter(({ skill }) => skill.filePath.startsWith(f.p) || skill.filePath.startsWith(f.m));
+        expect
+          .soft(entries.map(({ skill }) => skill.name).toSorted())
+          .toEqual([selectedName, "flat", "review_pr"].toSorted());
+        const selected = entries.find(({ skill }) => skill.name === selectedName)?.skill;
+        expect
+          .soft(selected ? await fs.readFile(selected.filePath, "utf8") : undefined)
+          .toBe(rootState === "valid" ? configured : nested);
+        const flatSkill = entries.find(({ skill }) => skill.name === "flat")?.skill;
+        expect
+          .soft(flatSkill ? await fs.readFile(flatSkill.filePath, "utf8") : undefined)
+          .toBe(flat);
+        expect(entries.find(({ skill }) => skill.name === "review_pr")?.skill.description).toBe(
+          "Command control",
+        );
+      }
     },
   );
   it("loads flat Claude agents alongside directory skills and opens the selected instruction", async () => {

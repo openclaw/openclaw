@@ -555,8 +555,9 @@ export async function materializeSkillResources(
     }
     scope?.onPhase?.("files-ready");
     assertCurrent();
+    const rewriteMappings = pathMappings.toSorted(([left], [right]) => right.length - left.length);
     const rewritePaths = (text: string) =>
-      pathMappings.reduce(
+      rewriteMappings.reduce(
         (rewritten, [source, target]) => rewritten.replaceAll(source, target),
         text,
       );
