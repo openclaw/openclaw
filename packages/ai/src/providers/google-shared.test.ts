@@ -118,6 +118,23 @@ it("serializes XHIGH only for Gemini rows that map xhigh to xhigh", () => {
   expect(thinkingFor(argon)).toEqual({ includeThoughts: true, thinkingLevel: "HIGH" });
 });
 
+it("uses thinkingLevel (preserving MINIMAL) for unmapped gemini-helium models without thinkingLevelMap", () => {
+  for (const id of ["gemini-helium", "google-vertex/gemini-helium"]) {
+    const helium = { ...makeModel(id), reasoning: true };
+    expect(
+      buildParams(helium, { messages: [] }, { thinking: { enabled: false } }).config
+        ?.thinkingConfig,
+    ).toEqual({ thinkingLevel: "MINIMAL" });
+    expect(
+      buildParams(
+        helium,
+        { messages: [] },
+        { thinking: buildGoogleSimpleThinking(helium, { reasoning: "medium" }) },
+      ).config?.thinkingConfig,
+    ).toEqual({ includeThoughts: true, thinkingLevel: "MEDIUM" });
+  }
+});
+
 const response = (fields: Partial<GenerateContentResponse>) =>
   Object.assign(new GenerateContentResponse(), fields);
 function candidate(parts?: Part[], finishReason?: FinishReason, finishMessage?: string) {
