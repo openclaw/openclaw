@@ -2646,6 +2646,160 @@ describe("drainFormattedSystemEvents", () => {
   });
 });
 
+describe("initSessionState webchat reset routing", () => {
+  const forum = {
+    key: "telegram:group:-100123:topic:3",
+    context: {
+      channel: "telegram",
+      to: "telegram:-100123:topic:3",
+      accountId: "default",
+      threadId: 3,
+    },
+    metadata: {
+      chatType: "group",
+      groupId: "-100123:topic:3",
+      subject: "Forum",
+      topicName: "Plans",
+    },
+  };
+
+  it.each([
+    { ...forum, name: "forum", body: "/reset", target: "key" },
+    {
+      name: "group",
+      body: "  /NEW task  ",
+      target: "key",
+      key: "telegram:group:-100123",
+      context: { channel: "telegram", to: "telegram:-100123", accountId: "work" },
+      metadata: { chatType: "group", groupId: "-100123", subject: "Forum" },
+    },
+    {
+      name: "channel",
+      body: "/fresh",
+      target: undefined,
+      key: "discord:channel:123",
+      context: { channel: "discord", to: "channel:123" },
+      metadata: { chatType: "channel", groupId: "123", groupChannel: "#plans", space: "team" },
+    },
+    {
+      name: "direct",
+      body: "/reset",
+      target: " ",
+      key: "telegram:work:direct:123:topic:3",
+      context: {
+        channel: "telegram",
+        to: "telegram:123:topic:3",
+        accountId: "work",
+        threadId: "3",
+      },
+      metadata: { chatType: "direct" },
+    },
+    {
+      name: "main",
+      body: "/reset",
+      target: "",
+      key: "main",
+      context: { channel: "telegram", to: "telegram:123" },
+      metadata: { chatType: "direct" },
+    },
+    ...[undefined, "", " ", "hello"].map((body) => ({
+      key: forum.key,
+      context: forum.context,
+      metadata: forum.metadata,
+      name: "non-command",
+      body,
+      target: "key",
+    })),
+  ])(
+    "keeps external delivery for $name with $body",
+    async ({ name, key, body, context, metadata, target }) => {
+      const sessionKey = `agent:main:${key}`;
+      const storePath = await makeStorePath("webchat-reset-");
+      await seedSession(storePath, sessionKey, {
+        sessionId: "routed",
+        updatedAt: Date.now(),
+        deliveryContext: context,
+        origin: { provider: context.channel, chatType: metadata.chatType, label: "Original" },
+        ...metadata,
+      });
+      const before = expectDefined(loadSessionEntry({ storePath, sessionKey }), "seeded session");
+      const result = await initSessionState({
+        ctx: {
+          Body: body,
+          SessionKey: sessionKey,
+          Provider: "webchat",
+          Surface: "webchat",
+          ChatType: "direct",
+          OriginatingChannel: "webchat",
+          OriginatingTo: target === "key" ? sessionKey : target,
+        },
+        cfg: {
+          session: { store: storePath, resetTriggers: body === "/fresh" ? [body] : undefined },
+        },
+      });
+      const reset = name !== "non-command";
+      expect(result.resetTriggered).toBe(reset);
+      const stored = loadSessionEntry({ storePath, sessionKey });
+      expect(stored?.lifecycleRevision !== before.lifecycleRevision).toBe(reset);
+      expect(stored).toMatchObject({ ...metadata, delivery: before.delivery });
+    },
+  );
+
+  it.each([
+    { name: "main", route: "no route", deliveryContext: undefined },
+    { name: "build", route: "channel only", deliveryContext: { channel: "telegram" } },
+    {
+      name: "build",
+      route: "own key",
+      deliveryContext: { channel: "telegram", to: "agent:main:build" },
+    },
+  ])("keeps $name internal on reset with $route", async ({ name, deliveryContext }) => {
+    const sessionKey = `agent:main:${name}`;
+    const storePath = await makeStorePath("webchat-reset-");
+    await seedSession(storePath, sessionKey, {
+      sessionId: "local",
+      updatedAt: Date.now(),
+      deliveryContext,
+    });
+    const result = await initSessionState({
+      ctx: {
+        Body: "/reset",
+        SessionKey: sessionKey,
+        OriginatingChannel: "webchat",
+        OriginatingTo: sessionKey,
+      },
+      cfg: { session: { store: storePath } },
+    });
+    expect(result.resetTriggered).toBe(true);
+    expect(loadSessionEntry({ storePath, sessionKey })?.delivery).toEqual({ kind: "internal" });
+    expect(result.sessionEntry.delivery).toEqual({ kind: "internal" });
+  });
+
+  it("uses fresh Telegram routing on an external reset", async () => {
+    const sessionKey = `agent:main:${forum.key}`;
+    const storePath = await makeStorePath("telegram-reset-");
+    await seedSession(storePath, sessionKey, {
+      sessionId: "routed",
+      updatedAt: Date.now(),
+      deliveryContext: { ...forum.context, accountId: "old" },
+    });
+    const result = await initSessionState({
+      ctx: {
+        Body: "/reset",
+        SessionKey: sessionKey,
+        Provider: "telegram",
+        OriginatingChannel: "telegram",
+        OriginatingTo: forum.context.to,
+        AccountId: "default",
+        MessageThreadId: 3,
+      },
+      cfg: { session: { store: storePath } },
+    });
+    expect(result.resetTriggered).toBe(true);
+    expect(result.sessionEntry.deliveryContext).toEqual(forum.context);
+  });
+});
+
 describe("initSessionState stale threadId fallback", () => {
   it("preserves explicit transport thread routing in non-thread sessions", async () => {
     const storePath = await makeStorePath("transport-thread-");

@@ -576,8 +576,14 @@ async function initSessionStateAttemptLocked(
   const originatingChannelRaw = ctx.OriginatingChannel as string | undefined;
   const isInterSession = isInterSessionInputProvenance(ctx.InputProvenance);
   const pinnedMainDmRoute = params.pinnedMainDmRouteSessionKey === sessionKey;
-  const keepDeliveryRoute = isSystemEvent || pinnedMainDmRoute;
-  const deliverySource = pinnedMainDmRoute ? (baseEntry ?? entry) : baseEntry;
+  const resetTarget =
+    resetTriggered && isInternalMessageChannel(originatingChannelRaw)
+      ? normalizeOptionalString(deliveryContextFromSession(entry)?.to)
+      : undefined;
+  const resetRoute = resetTarget && resetTarget !== sessionKey ? entry : undefined;
+  const preserveRoute = pinnedMainDmRoute || Boolean(resetRoute);
+  const keepDeliveryRoute = isSystemEvent || preserveRoute;
+  const deliverySource = preserveRoute ? (baseEntry ?? entry) : baseEntry;
   let deliveryContext = deliveryContextFromSession(deliverySource);
   const baseDeliveryOrigin = sessionDeliveryOrigin(deliverySource);
   if (!keepDeliveryRoute) {
@@ -626,6 +632,13 @@ async function initSessionStateAttemptLocked(
   let sessionEntry: SessionEntry = {
     ...baseEntry,
     ...preservedState,
+    ...(resetRoute && {
+      chatType: resetRoute.chatType,
+      groupId: resetRoute.groupId,
+      subject: resetRoute.subject,
+      groupChannel: resetRoute.groupChannel,
+      space: resetRoute.space,
+    }),
     ...creationStamp,
     ...(creationSandbox ? { sandbox: creationSandbox } : {}),
     sessionId,
@@ -663,7 +676,7 @@ async function initSessionStateAttemptLocked(
     existing: sessionEntry,
     groupResolution,
     skipSystemEventOrigin: isSystemEvent,
-    keepDeliveryRoute: pinnedMainDmRoute,
+    keepDeliveryRoute: preserveRoute,
   });
   if (metaPatch) {
     sessionEntry = { ...sessionEntry, ...metaPatch };
