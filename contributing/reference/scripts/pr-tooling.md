@@ -221,7 +221,13 @@ non-executable file, no case collision, and no explicit read of that path.
 Selected symlinks keep the full directory in scope. An absent or stale digest
 keeps the full directory in the recovery comparison too.
 
-For renewal, record any nonstandard patch path outside `patches/` in `files`.
+When renewing the audit, check for implicit native builds and alternate
+manifests. pnpm can run `node-gyp` when `binding.gyp` exists and can read
+`package.json5` or `package.yaml`. The selector matches these names at any
+depth, ignoring case, and includes their descendants so a directory cannot
+change an existence check without changing the audit.
+
+Record any nonstandard patch path outside `patches/` in `files`.
 After tracing the install on the recorded runtime, start with the original Git
 rows. Remove only the eligible rows above that the trace proves unused. Pass
 the remaining rows to `projectDependencyInputs` and hash its `inputs` in Git

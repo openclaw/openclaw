@@ -94,6 +94,67 @@ it("omits Ergo effort on a bare request, including an opaque deployment", async 
   expect(payload.additionalModelRequestFields).toBeUndefined();
 });
 
+it.each([
+  ["off", "low"],
+  ["minimal", "low"],
+  ["low", "low"],
+  ["medium", "medium"],
+  ["high", "high"],
+  ["xhigh", "xhigh"],
+  ["max", "max"],
+] as const)("sends GPT %s to Converse as %s", async (reasoning, effort) => {
+  const model = bedrockModel({ id: "us.openai.gpt-6.2-sol" });
+  const payload = await capturePayload(model, userContext(), { reasoning });
+  expect(payload.additionalModelRequestFields).toEqual({ reasoning: { effort } });
+});
+
+it.each([
+  ["us.openai.gpt-6.2-sol", "high", "low", "low"],
+  ["us.openai.gpt-6.2-sol", "max", "medium", "medium"],
+  ["global.openai.gpt-5.6-sol", "high", "none", "none"],
+  ["us.openai.gpt-6.2-sol", "high", "none", "low"],
+] as const)("maps %s effort %s → %s to %s", async (id, reasoning, mapped, effort) => {
+  const model = bedrockModel({ id, thinkingLevelMap: { [reasoning]: mapped } });
+  const payload = await capturePayload(model, userContext(), { reasoning });
+  expect(payload.additionalModelRequestFields).toEqual({ reasoning: { effort } });
+});
+
+it("uses the declared GPT backing model for an opaque inference profile", async () => {
+  const model = bedrockModel({
+    id: opaqueProfile,
+    params: { canonicalModelId: "openai.gpt-6.1-sol" },
+  });
+  const payload = await capturePayload(model, userContext(), { reasoning: "high" });
+  expect(payload.additionalModelRequestFields).toEqual({ reasoning: { effort: "high" } });
+});
+
+it("leaves a bare GPT request unchanged", async () => {
+  const model = bedrockModel({ id: "us.openai.gpt-6.2-sol" });
+  const payload = await capturePayload(model, userContext());
+  expect(payload.additionalModelRequestFields).toBeUndefined();
+});
+
+it.each(["global.openai.gpt-5.6-sol", "us.openai.gpt-6-sol", "openai.gpt-6-luna"])(
+  "disables native reasoning for %s when thinking is off",
+  async (id) => {
+    const payload = await capturePayload(bedrockModel({ id }), userContext(), { reasoning: "off" });
+    expect(payload.additionalModelRequestFields).toEqual({ reasoning: { effort: "none" } });
+  },
+);
+
+it.each([
+  { id: "openai.gpt-oss-120b-1:0" },
+  { id: "us.openai.gpt-5.4" },
+  { id: "us-gov.openai.gpt-5.6-terra" },
+  { id: "us.openai.gpt-6.2-sol", reasoning: false },
+  { id: "us.openai.gpt-6.2-sol", params: { canonicalModelId: "amazon.nova-micro-v1:0" } },
+])("does not set GPT effort for %j", async (overrides) => {
+  const payload = await capturePayload(bedrockModel(overrides), userContext(), {
+    reasoning: "high",
+  });
+  expect(payload.additionalModelRequestFields).toBeUndefined();
+});
+
 it("destroys the client after an aborted Bedrock request", async () => {
   const controller = new AbortController();
   const send = vi.spyOn(BedrockRuntimeClient.prototype, "send").mockImplementation(() => {
@@ -510,6 +571,54 @@ describe("Bedrock reasoning replay", () => {
       { reasoningContent: { redactedContent: opaqueReasoning } },
     ]);
   });
+
+  const gpt = "us.openai.gpt-6.2-sol";
+  const opaque = { reasoningContent: { redactedContent: Uint8Array.of(1, 2, 3) } };
+  const use = { toolUse: { toolUseId: "lookup", name: "read", input: {} } };
+  it.each([
+    { id: gpt, signature: "AQID", expected: [opaque, use] },
+    { id: "eu.openai.gpt-6.1-sol-v1:0", signature: "AQID", expected: [opaque, use] },
+    { id: opaqueProfile, signature: "AQID", expected: [opaque, use] },
+    { id: gpt, signature: "", expected: [use] },
+    { id: gpt, signature: "bad!", expected: [use] },
+    { id: "openai.gpt-oss-120b-1:0", signature: "AQID", expected: [use] },
+    { id: "amazon.nova-micro-v1:0", signature: "AQID", expected: [use] },
+  ])(
+    "replays stored reasoning before tools for $id ($signature)",
+    async ({ id, signature, expected }) => {
+      const model = bedrockModel({
+        id,
+        params: id === opaqueProfile ? { canonicalModelId: gpt } : undefined,
+      });
+      const messages: Context["messages"] = [
+        ...userContext().messages,
+        {
+          ...replayAssistant<AssistantMessage["content"][number]>(id, [
+            { type: "thinking", thinking: "", redacted: true, thinkingSignature: signature },
+            { type: "toolCall", id: "lookup", name: "read", arguments: {} },
+          ]),
+          usage: createZeroUsageFixture(),
+          stopReason: "toolUse",
+          timestamp: 1,
+        },
+        toolResult("lookup", [textBlock("done")], "read", false, 2),
+      ];
+      const replay = await captureMessages(model, { messages, tools: [readTool] });
+      expect(replay[1]?.content).toEqual(expected);
+      if (id === gpt && signature === "AQID") {
+        const textReplay = await capturePayload(model, { messages });
+        expect(textReplay.toolConfig).toBeUndefined();
+        expect(textReplay.messages?.[1]?.content).toEqual([
+          opaque,
+          wireText("[Assistant tool call]: read({})"),
+        ]);
+        expect(textReplay.messages?.[2]?.content).toEqual([
+          wireText("[Tool result: read]:"),
+          wireText("done"),
+        ]);
+      }
+    },
+  );
 
   const nova = "amazon.nova-micro-v1:0";
   const fable = "anthropic.claude-fable-5";
@@ -1089,8 +1198,13 @@ describe("Bedrock stream client lifecycle", () => {
     const result = await resultPromise.finally(unsubscribe);
 
     expect(result.stopReason).toBe("stop");
-    const events = await Array.fromAsync(stream);
-    expect(events.find((event) => event.type === "text_delta")).toMatchObject({ buffered: true });
+    let firstText: AssistantMessageEvent | undefined;
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        firstText ??= event;
+      }
+    }
+    expect(firstText).toMatchObject({ buffered: true });
     expect(activityCount).toBe(5);
     const response = { status: 200, headers: { "x-amzn-requestid": "bedrock-request-1" } };
     expect(acceptanceObserver).toHaveBeenCalledWith({ kind: "http_response", ...response });

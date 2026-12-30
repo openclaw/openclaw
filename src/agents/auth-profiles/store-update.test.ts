@@ -52,6 +52,10 @@ import {
   updateAuthProfileStoreWithLock as updateStore,
 } from "./store-runtime.js";
 import * as publication from "./store-update-publication.js";
+import {
+  createAuthProfileStoreUpdatePublisher,
+  runAuthProfileStoreUpdate,
+} from "./store-update.js";
 import { withEnvOnlyAuthProfileStore } from "./store.js";
 import type { AuthProfileStore } from "./types.js";
 import { reserveAuthProfileUsagePreparation } from "./usage-lifecycle.js";
@@ -401,6 +405,105 @@ it.each([false, true])(
     });
   },
 );
+
+it("leaves a shared renewal to recovery when an agent's rows cannot be read", async () => {
+  await withState(async (state) => {
+    const oauth = (account: string, access: string) => ({
+      type: "oauth" as const,
+      provider: "fixture",
+      accountId: account,
+      access,
+      refresh: `${access}-refresh`,
+      expires: Date.now() + 3_600_000,
+    });
+    const agentDir = state.agentDir("mixed-login");
+    const renewed = oauth("shared-account", "renewed");
+    save({ version: 1, profiles: { "fixture:shared": oauth("shared-account", "shared") } });
+    save({ version: 1, profiles: { "fixture:own": oauth("own-account", "own") } }, agentDir);
+    setSnapshot(loadStore());
+    setSnapshot(loadStore(agentDir), agentDir);
+    vi.spyOn(sqliteRead, "prepareAgentAuthProfileRowsRead").mockRejectedValue(
+      new Error("synthetic unreadable rows"),
+    );
+    const events: Array<{ oauthRenewal?: string }> = [];
+    const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
+      if (!event.availabilityOnly) {
+        events.push({ oauthRenewal: event.oauthRenewal });
+      }
+    });
+    try {
+      await updateStore({
+        sharedStoreWrite: true,
+        saveOptions,
+        updater(current) {
+          current.profiles["fixture:shared"] = continueAuthProfileAuthorization(
+            current.profiles["fixture:shared"],
+            renewed,
+          );
+          return true;
+        },
+      });
+    } finally {
+      unregister();
+    }
+    expect(events.length).toBeGreaterThan(0);
+    expect(events.filter((event) => event.oauthRenewal)).toEqual([]);
+
+    clearRuntimeAuthProfileStoreSnapshots();
+    setSnapshot(loadStore(agentDir), agentDir);
+    const agentOnly: unknown[] = [];
+    const unregisterAgentOnly = registerRuntimeAuthProfileStoreMutationListener((event) => {
+      agentOnly.push(event.oauthRenewal);
+    });
+    await updateStore({
+      sharedStoreWrite: true,
+      saveOptions,
+      updater(current) {
+        current.profiles["fixture:shared"] = continueAuthProfileAuthorization(
+          current.profiles["fixture:shared"],
+          oauth("shared-account", "renewed-for-agent"),
+        );
+        return true;
+      },
+    }).finally(unregisterAgentOnly);
+    expect(agentOnly).toContain("settled");
+
+    setSnapshot(loadStore());
+    setSnapshot(loadStore(agentDir), agentDir);
+    const renewals: unknown[] = [];
+    const unregisterRenewals = registerRuntimeAuthProfileStoreMutationListener((event) => {
+      renewals.push(event.oauthRenewal);
+    });
+    await expect(
+      runAuthProfileStoreUpdate({
+        envOnly: false,
+        options: { sharedStoreWrite: true },
+        update: ({ store }) => ({
+          save: true,
+          store: {
+            ...store,
+            profiles: {
+              ...store.profiles,
+              "fixture:shared": continueAuthProfileAuthorization(
+                store.profiles["fixture:shared"],
+                oauth("shared-account", "renewed-again"),
+              ),
+            },
+          },
+          externalProfiles: [],
+          options: saveOptions,
+        }),
+        publish: createAuthProfileStoreUpdatePublisher(),
+      }),
+    )
+      .rejects.toThrow("synthetic unreadable rows")
+      .finally(unregisterRenewals);
+    expect(renewals).toContain("settled");
+    expect(readPersistedStore()?.profiles["fixture:shared"]).toMatchObject({
+      access: "renewed-again",
+    });
+  });
+});
 
 it("announces an agent's own renewal once, after its runtime store is current", async () => {
   await withState(async (state) => {

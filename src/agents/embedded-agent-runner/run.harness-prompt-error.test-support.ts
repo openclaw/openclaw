@@ -32,31 +32,35 @@ describe("harness prompt failure presentation", () => {
   });
 
   it.each([
-    { known: true, preflight: false, hadPotentialSideEffects: false },
-    { known: false, preflight: false, hadPotentialSideEffects: true },
-    { known: false, preflight: true, hadPotentialSideEffects: true },
+    { known: true, preflight: false, hadPotentialSideEffects: false, thrown: false },
+    { known: false, preflight: false, hadPotentialSideEffects: true, thrown: false },
+    { known: false, preflight: true, hadPotentialSideEffects: true, thrown: false },
+    { known: false, preflight: true, hadPotentialSideEffects: false, thrown: true },
   ])(
-    "surfaces a non-replayable harness prompt failure (known: $known, preflight: $preflight, effects: $hadPotentialSideEffects)",
-    async ({ known, preflight, hadPotentialSideEffects }) => {
+    "surfaces a non-replayable harness prompt failure (known: $known, preflight: $preflight, effects: $hadPotentialSideEffects, thrown: $thrown)",
+    async ({ known, preflight, hadPotentialSideEffects, thrown }) => {
       const userMessage =
         "Agents API currently requires the original API key to send input to this hosted session. Restore that key, then retry to continue the same session.";
       const error = preflight
         ? new AgentHarnessPreflightError(
             "403 hosted session input requires the API key that created its CCA thread",
-            { userMessage },
+            { userMessage, ...(thrown ? { summaryAsTitle: true } : {}) },
           )
         : new Error(
             known
               ? "The model `missing-model` does not exist or you do not have access to it."
               : "Opaque provider diagnostic: synthetic-private-detail",
           );
-      const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () =>
-        session.makeAttemptResult({
+      const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () => {
+        if (thrown) {
+          throw error;
+        }
+        return session.makeAttemptResult({
           terminal: { kind: "failed", source: "prompt", error },
           assistantTexts: [],
           replayMetadata: { replaySafe: false, hadPotentialSideEffects },
-        }),
-      );
+        });
+      });
       registerAgentHarness({
         id: "terminal-error-fixture",
         label: "Terminal error fixture",
@@ -64,7 +68,7 @@ describe("harness prompt failure presentation", () => {
         runAttempt,
       });
 
-      const result = await runEmbeddedAgent({
+      const execution = runEmbeddedAgent({
         ...session.runParams,
         provider: "openai",
         model: "missing-model",
@@ -72,6 +76,12 @@ describe("harness prompt failure presentation", () => {
         terminalReplyExpectation: "result-required",
       });
 
+      if (thrown) {
+        await expect(execution).rejects.toBe(error);
+        expect(runAttempt).toHaveBeenCalledOnce();
+        return;
+      }
+      const result = await execution;
       expect(runAttempt).toHaveBeenCalledOnce();
       expect(result.meta.error).toMatchObject({ message: error.message, fallbackSafe: false });
       expect(result.meta.error?.notice).toBe(preflight ? userMessage : undefined);

@@ -10,7 +10,10 @@ import { BUNDLED_RUNTIME_SIDECAR_PATHS } from "../plugins/runtime-sidecar-paths.
 import * as exec from "../process/exec.js";
 import { captureEnv } from "../test-utils/env.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
-import { PACKAGE_DIST_INVENTORY_RELATIVE_PATH } from "./package-dist-inventory.js";
+import {
+  collectPackageDistContentInventoryErrors,
+  PACKAGE_DIST_INVENTORY_RELATIVE_PATH,
+} from "./package-dist-inventory.js";
 import { pkgQueryResult } from "./update-freebsd-pkg-ownership.test-support.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
 import {
@@ -566,7 +569,10 @@ console.log(process.argv.includes("--version") ? "12.1.0" : process.argv.include
     }
     await writePackageDistInventory(packageRoot);
 
+    await writeFixture(packageRoot, "dist/.DS_Store");
+    await writeFixture(packageRoot, "dist/extensions/telegram/.DS_Store");
     await expect(collectInstalledGlobalPackageErrors({ packageRoot })).resolves.toStrictEqual([]);
+    await expect(collectPackageDistContentInventoryErrors(packageRoot)).resolves.toStrictEqual([]);
 
     await fs.rm(path.join(packageRoot, TELEGRAM_RUNTIME_API));
     await expectPackageError(packageRoot, `missing packaged dist file ${TELEGRAM_RUNTIME_API}`);

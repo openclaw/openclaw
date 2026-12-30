@@ -17,12 +17,15 @@ export const MAX_WARM_TTL_MS = 60 * 60_000;
 /** The shortest lifetime the scheduler's first wake after a settled turn can still warm. */
 export const MIN_WARM_TTL_MS = 5 * 60_000;
 
+export type ServedRoute = { provider: string; model: string; authProfileId?: string };
+
 export type PromptCacheKeepWarmCandidate = {
   agentId: string;
   sessionKey: string;
   storePath: string;
   dueAtMs: number;
   forgetAtMs?: number;
+  waitsWith?: string;
 };
 
 type SummarizedPrefix = {
@@ -315,13 +318,31 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     /** Chats whose last early summary was unusable, by the time of the next attempt. */
     earlyPausedUntil: new Map<string, number>(),
     notedSkips: new Map<string, string>(),
+    served: new Map<string, { route: ServedRoute; at: number }>(),
     recoverAtMs: 0,
     recoverUntilMs: 0,
     unreadStores: new Set<{ agentId: string; storePath: string }>(),
   }),
 );
 
+export function cancelSummaries(): void {
+  for (const summary of promptCacheKeepWarmState.summaries.values()) {
+    summary.cancel();
+  }
+}
+
+export function noteServedRoute(key: string, route: ServedRoute, now: number): void {
+  const { served } = promptCacheKeepWarmState;
+  for (const [other, { at }] of served) {
+    if (now - at > MAX_WARM_TTL_MS) {
+      served.delete(other);
+    }
+  }
+  served.set(key, { route, at: now });
+}
+
 export function clearPromptCacheKeepWarmState(): void {
+  cancelSummaries();
   for (const [key, candidate] of promptCacheKeepWarmState.candidates) {
     if (candidate.dueAtMs !== Infinity) {
       promptCacheKeepWarmState.candidates.delete(key);
@@ -329,6 +350,7 @@ export function clearPromptCacheKeepWarmState(): void {
   }
   promptCacheKeepWarmState.held.clear();
   promptCacheKeepWarmState.notedSkips.clear();
+  promptCacheKeepWarmState.served.clear();
   promptCacheKeepWarmState.recoverAtMs = 0;
 }
 

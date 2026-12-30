@@ -226,7 +226,8 @@ export async function handleAgentExecutionError(params: {
     if (reason === "restart") {
       turn.replyOperation?.abortForRestart();
     }
-    if (isCliPartialOutputRejected(abortError)) {
+    const partialRejected = isCliPartialOutputRejected(abortError);
+    if (partialRejected) {
       turn.replyOperation?.fail("run_failed", abortError);
     }
     const terminalMetadata = {
@@ -240,7 +241,7 @@ export async function handleAgentExecutionError(params: {
       abortError,
       terminalMetadata,
     );
-    return { kind: "aborted", reason };
+    return { kind: "aborted", reason, ...(partialRejected ? { partialRejected } : {}) };
   };
   const finalFailure = (text: string) => ({
     kind: "final" as const,
