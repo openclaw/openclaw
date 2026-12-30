@@ -188,10 +188,10 @@ it("sends terminal setup in remote mode to the Gateway's own environment", async
 
 it.each([
   {
-    name: "this profile's own local address",
-    env: { OPENCLAW_GATEWAY_URL: "ws://localhost:19555" },
+    name: "this profile's own local port, which can be an SSH tunnel",
+    env: { OPENCLAW_GATEWAY_URL: "ws://127.0.0.1:19555" },
     check:
-      "To check that the channel connects, run:\nopenclaw --profile work channels status --probe",
+      "This CLI checks the Gateway set by OPENCLAW_GATEWAY_URL. If that Gateway reads these settings, run:\nopenclaw --profile work channels status --probe\nIf it has its own settings, set up the channel and run the check in that Gateway's own environment.",
   },
   {
     name: "another address",
@@ -219,6 +219,38 @@ it.each([
     vi.unstubAllEnvs();
   }
 });
+
+it.each([
+  {
+    source: "gateway.remote.url",
+    config: { gateway: { mode: "remote", remote: { url: "ws://gateway.example.test:18789" } } },
+    env: {},
+  },
+  {
+    source: "OPENCLAW_GATEWAY_URL",
+    config: { gateway: { mode: "local", port: 19555 } },
+    env: { OPENCLAW_GATEWAY_URL: "ws://gateway.example.test:18789" },
+  },
+] as const)(
+  "says why the Gateway address in $source was rejected",
+  async ({ source, config, env }) => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", "");
+    for (const [key, value] of Object.entries(env)) {
+      vi.stubEnv(key, value);
+    }
+    try {
+      const prompter = await runTerminalSetup(config);
+
+      expect(prompter.plain).toHaveBeenCalledWith(
+        `The Gateway address in ${source} was rejected, so the connection can't be checked yet: SECURITY ERROR: Gateway URL "ws://gateway.example.test:18789" uses plaintext ws:// to a non-loopback address. Use a secure wss:// address or an SSH tunnel, then run:\nopenclaw --profile work channels status --probe`,
+      );
+      expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved.");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("says the remote Gateway address is missing before suggesting a live check", async () => {
   vi.stubEnv("OPENCLAW_PROFILE", "work");

@@ -24,7 +24,6 @@ import {
   createRuntimeConfigWriteApplication,
 } from "../../config/runtime-write-application.js";
 import { buildGatewayConnectionDetailsWithResolvers } from "../../gateway/connection-details.js";
-import { isLoopbackGatewayUrl } from "../../gateway/net.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../../routing/session-key.js";
@@ -151,45 +150,34 @@ async function linkOperatorAccount(
   }
 }
 
-type SetupGatewayTarget = "local" | "remote" | "explicit" | "missing-remote";
-
-function sameLoopbackEndpoint(left: string, right: string): boolean {
-  if (!isLoopbackGatewayUrl(left) || !isLoopbackGatewayUrl(right)) {
-    return false;
-  }
-  const port = (url: URL) => url.port || (url.protocol === "wss:" ? "443" : "80");
-  const a = new URL(left);
-  const b = new URL(right);
-  return a.protocol === b.protocol && port(a) === port(b);
-}
+type SetupGatewayTarget =
+  | { kind: "local" | "remote" | "explicit" | "missing-remote" }
+  | { kind: "rejected"; source: string; reason: string };
 
 function resolveSetupGatewayTarget(cfg: OpenClawConfig): SetupGatewayTarget {
   try {
     const details = buildGatewayConnectionDetailsWithResolvers({ config: cfg });
     if (details.remoteFallbackNote) {
-      return "missing-remote";
+      return { kind: "missing-remote" };
     }
     if (details.urlSource === "config gateway.remote.url") {
-      return "remote";
+      return { kind: "remote" };
     }
-    if (details.urlSource !== "env OPENCLAW_GATEWAY_URL") {
-      return "local";
-    }
-    const own = buildGatewayConnectionDetailsWithResolvers({
-      config: cfg,
-      ignoreEnvUrlOverride: true,
-    });
-    return own.urlSource === "local loopback" && sameLoopbackEndpoint(details.url, own.url)
-      ? "local"
-      : "explicit";
-  } catch {
-    return "explicit";
+    return { kind: details.urlSource === "env OPENCLAW_GATEWAY_URL" ? "explicit" : "local" };
+  } catch (error) {
+    return {
+      kind: "rejected",
+      source: process.env.OPENCLAW_GATEWAY_URL?.trim()
+        ? "OPENCLAW_GATEWAY_URL"
+        : "gateway.remote.url",
+      reason: formatErrorMessage(error).split("\n")[0] ?? "",
+    };
   }
 }
 
 function formatSetupGatewayCheck(target: SetupGatewayTarget): string {
   const probe = formatRecoveryCommand("openclaw channels status --probe");
-  switch (target) {
+  switch (target.kind) {
     case "remote":
       return [
         "This CLI uses a remote Gateway, which reads its own settings. In the Gateway's own environment, set up the channel and check it:",
@@ -200,6 +188,8 @@ function formatSetupGatewayCheck(target: SetupGatewayTarget): string {
       return `This CLI checks the Gateway set by OPENCLAW_GATEWAY_URL. If that Gateway reads these settings, run:\n${probe}\nIf it has its own settings, set up the channel and run the check in that Gateway's own environment.`;
     case "missing-remote":
       return `gateway.mode is remote, but gateway.remote.url is missing, so the connection can't be checked yet. Set gateway.remote.url or switch gateway.mode to local, then run:\n${probe}`;
+    case "rejected":
+      return `The Gateway address in ${target.source} was rejected, so the connection can't be checked yet: ${target.reason} Use a secure wss:// address or an SSH tunnel, then run:\n${probe}`;
     case "local":
       return `To check that the channel connects, run:\n${probe}`;
   }
@@ -445,7 +435,7 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
       runtime.log(check);
     }
     await prompter.outro(
-      target === "remote"
+      target.kind === "remote"
         ? "Channel settings saved on this computer only."
         : "Channel settings saved.",
     );
