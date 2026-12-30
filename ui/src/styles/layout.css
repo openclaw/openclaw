@@ -3956,7 +3956,8 @@ html.openclaw-native-web-chrome
   flex: 1 1 0;
 }
 
-.sidebar-recent-session__details {
+.sidebar-recent-session__details,
+.sidebar-recent-session__preview {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -3998,16 +3999,28 @@ html.openclaw-native-web-chrome
   letter-spacing: 0;
 }
 
-.sidebar-recent-session__text:has(> .sidebar-recent-session__details-endcap) {
+.sidebar-recent-session__preview {
+  display: contents;
+}
+
+.sidebar-recent-session:not(.sidebar-recent-session--single-line)
+  .sidebar-recent-session__text:has(.session-row-badge--pull-request) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   column-gap: 6px;
-}
 
-.sidebar-recent-session__text > .sidebar-recent-session__details-endcap {
-  grid-column: 2;
-  grid-row: 1 / 3;
-  align-self: center;
+  .sidebar-recent-session__details {
+    display: contents;
+  }
+
+  .sidebar-recent-session__preview {
+    display: flex;
+  }
+
+  .sidebar-recent-session__details-endcap {
+    grid-area: 1 / 2 / 3;
+    align-self: center;
+  }
 }
 
 .sidebar-recent-session__details-endcap {
@@ -4023,11 +4036,14 @@ html.openclaw-native-web-chrome
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .shell:not(.shell--mobile-nav)
-    .sidebar-recent-session:is(:hover, :focus-within)
-    .sidebar-recent-session__text
-    > .sidebar-recent-session__details-endcap {
-    align-self: end;
+  .shell:not(.shell--mobile-nav) .sidebar-recent-session:is(:hover, :focus-within) {
+    .sidebar-recent-session__title-row {
+      grid-area: 1 / 1 / 2 / -1;
+    }
+
+    .sidebar-recent-session__details-endcap {
+      grid-row: 2;
+    }
   }
 
   .shell:not(.shell--mobile-nav)

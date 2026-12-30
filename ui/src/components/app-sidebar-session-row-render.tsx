@@ -137,8 +137,6 @@ function renderRecentSessionRow(params: RecentSessionParams) {
     narration = createMemo(() => subtitleState().narration),
     toolName = createMemo(() => subtitleState().toolName);
   const indicators = renderSidebarSessionIndicators(host, session, display, icon);
-  const singleLine = () => team() || (!subtitle() && !session().channelPresentation);
-  const centerBadges = () => !singleLine() && indicators.pullRequest();
   const { running, stateId, metaId, pullRequest, childrenExpanded } = indicators;
   const controls: CatalogRowControls = {};
   const openMenuFromEvent: JSX.EventHandler<HTMLDivElement, MouseEvent | KeyboardEvent> = (
@@ -241,7 +239,8 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           "sidebar-recent-session--child": session().isChild,
           "sidebar-recent-session--nest":
             host().sessionOrganizer.parentDropTarget === session().key,
-          "sidebar-recent-session--single-line": singleLine(),
+          "sidebar-recent-session--single-line":
+            team() || (!subtitle() && !session().channelPresentation),
           "sidebar-session--archived": session().archived,
           "sidebar-recent-session--active": highlighted(),
           "sidebar-recent-session--selected": host().selectedSessionKeys.has(session().key),
@@ -343,28 +342,29 @@ function renderRecentSessionRow(params: RecentSessionParams) {
             </Show>
           </span>
           <span class="sidebar-recent-session__details">
-            <Show when={session().channelPresentation}>
-              {(channel) => (
-                <span class="sidebar-recent-session__channel">
-                  <span class="sr-only">
-                    {t("sessionHovercard.linkedChannel", {
-                      channel: channel().channelLabel,
-                    })}
+            <span class="sidebar-recent-session__preview">
+              <Show when={session().channelPresentation}>
+                {(channel) => (
+                  <span class="sidebar-recent-session__channel">
+                    <span class="sr-only">
+                      {t("sessionHovercard.linkedChannel", {
+                        channel: channel().channelLabel,
+                      })}
+                    </span>
+                    <span aria-hidden="true">{channel().channelLabel}</span>
                   </span>
-                  <span aria-hidden="true">{channel().channelLabel}</span>
-                </span>
+                )}
+              </Show>
+              {team() ? undefined : (
+                <SidebarSessionSubtitle
+                  subtitle={subtitle()}
+                  narration={narration()}
+                  toolName={toolName()}
+                />
               )}
-            </Show>
-            {team() ? undefined : (
-              <SidebarSessionSubtitle
-                subtitle={subtitle()}
-                narration={narration()}
-                toolName={toolName()}
-              />
-            )}
-            {centerBadges() ? undefined : indicators.content}
+            </span>
+            {indicators.content}
           </span>
-          {centerBadges() ? indicators.content : undefined}
         </span>
       </Link>
       <Show when={childCount() > 0}>

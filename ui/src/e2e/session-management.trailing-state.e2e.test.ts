@@ -1,6 +1,9 @@
 import type { Page } from "playwright";
 import { it, expect } from "vitest";
-import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../../src/gateway/control-ui-contract.js";
+import {
+  CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
+  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+} from "../../../src/gateway/control-ui-contract.js";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
@@ -30,12 +33,16 @@ async function showPullRequests(
   await page.addInitScript((show) => {
     localStorage.setItem("openclaw:sidebar:sessions:show-preview", String(show));
   }, preview);
-  await ui.installSessionRows(page, rows, { ...pullRequests, sessionKey: "agent:main:main" });
+  const gateway = await ui.installSessionRows(page, rows, {
+    ...pullRequests,
+    sessionKey: "agent:main:main",
+  });
   await page.goto(`${suite.server.baseUrl}chat`);
   await ui.visible(
     page.locator(`[data-session-section="ungrouped"] [data-session-key="${key}"]`).first(),
   );
   await seedPullRequestSummary(page, key, state);
+  return gateway;
 }
 
 async function seedPullRequestSummary(page: Page, key: string, state: "open" | "merged") {
@@ -350,10 +357,14 @@ suite.define(() => {
 
   it("does not widen desktop session text when hover actions appear beside trailing state", () =>
     ui.withSessionPage(suite, async (page) => {
-      await showPullRequests(
+      const receiptKey = "agent:main:receipts";
+      const gateway = await showPullRequests(
         page,
         [
           sessionRow("agent:main:main", "Main", Date.now()),
+          sessionRow(receiptKey, "Task receipts", Date.now() - 2, {
+            lastMessagePreview: "Published changes",
+          }),
           sessionRow(
             "agent:main:combined-state",
             "Combined state with a deliberately long resting sidebar title",
@@ -451,6 +462,23 @@ suite.define(() => {
       const restingNameBounds = await ui.bounds(row.locator(".sidebar-recent-session__name"));
       expect(ui.right(restingNameBounds)).toBeLessThanOrEqual(restingStateBounds.x);
       expect(ui.centerY(restingStateBounds)).toBeCloseTo(ui.centerY(await ui.bounds(row)), 1);
+      await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
+        sessions: {
+          [receiptKey]: {
+            status: "ready",
+            rateLimited: false,
+            pullRequests: [],
+            taskPullRequestCount: 3,
+          },
+        },
+      });
+      const receipts = page.locator(`[data-session-key="${receiptKey}"]`);
+      const receiptBadge = receipts.locator(".session-row-badge--pull-request");
+      await ui.visible(receiptBadge);
+      expect(ui.centerY(await ui.bounds(receiptBadge))).toBeCloseTo(
+        ui.centerY(await ui.bounds(receipts)),
+        1,
+      );
       await ui.forEachActionMode(page, row, [state, pin, menu], async () => {
         await ui.expectRightPadding(titleRow, "52px");
         const [textBounds, nameBounds, pinBounds, menuBounds] = await Promise.all([
@@ -460,6 +488,7 @@ suite.define(() => {
           ui.bounds(menu),
         ]);
         expect(textBounds.width).toBeCloseTo(restingTextBounds.width, 1);
+        expect((await ui.bounds(titleRow)).width).toBeCloseTo(textBounds.width, 1);
         expect(ui.centerY(nameBounds)).toBeCloseTo(ui.centerY(pinBounds), 1);
         expect(ui.right(nameBounds)).toBeLessThanOrEqual(pinBounds.x + 1);
         expect(ui.right(pinBounds)).toBeLessThanOrEqual(menuBounds.x);
