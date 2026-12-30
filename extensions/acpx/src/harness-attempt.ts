@@ -849,6 +849,7 @@ export async function runAcpHarnessAttempt(params: {
         throw new Error(`${params.label} is not accepting input for this turn`);
       }
       let submitting = false;
+      replaySafe = false;
       const submission = runtime.steerTurn({
         handle: steerTurn.handle,
         requestId: steerTurn.requestId,
@@ -958,6 +959,7 @@ export async function runAcpHarnessAttempt(params: {
     } catch (error) {
       if (
         staleRetried ||
+        started ||
         !replaySafe ||
         !(error instanceof AcpRuntimeError) ||
         error.detailCode !== ACPX_STALE_HANDLE
@@ -1885,6 +1887,9 @@ export async function runAcpHarnessAttempt(params: {
           if (event.tag === "usage_update" && params.agent === "antigravity") {
             fallbackBoundary = true;
           }
+          if (params.agent === "opencode" && event.compaction) {
+            replaySafe = false;
+          }
           const status = event.compaction?.status;
           if (status && (status === "in_progress") !== compacting) {
             compacting = status === "in_progress";
@@ -1902,7 +1907,6 @@ export async function runAcpHarnessAttempt(params: {
         }
       },
       onPromptStarted: () => {
-        replaySafe = false;
         decideSteerGate(steerTurn !== undefined && !signal.aborted ? "ready" : "closed");
         lastActivityAtMs = Date.now();
         if (started) {
@@ -2407,14 +2411,24 @@ export async function runAcpHarnessAttempt(params: {
 
   const { toolCallCount = 0, ...deliveredFacts } = toolFacts ?? {};
   const toolMetas = [...toolUpdates.values()];
+  const terminal: EmbeddedRunAttemptResult["terminal"] = timedOut
+    ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
+    : signal.aborted || cancelled
+      ? { kind: "aborted", source: "external" }
+      : failure
+        ? { kind: "failed", source: "prompt", error: failure }
+        : { kind: "ok" };
+  const hadPotentialSideEffects = toolMetas.length > 0 || toolCallCount > 0;
+  const openCodeFreeLimit =
+    params.agent === "opencode" &&
+    terminal.kind === "failed" &&
+    !hadPotentialSideEffects &&
+    terminal.error instanceof AcpRuntimeError &&
+    terminal.error.code === "ACP_TURN_FAILED" &&
+    !terminal.error.detailCode &&
+    terminal.error.message.startsWith("Internal error: Free usage limit reached.");
   const result: EmbeddedRunAttemptResult = {
-    terminal: timedOut
-      ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
-      : signal.aborted || cancelled
-        ? { kind: "aborted", source: "external" }
-        : failure
-          ? { kind: "failed", source: "prompt", error: failure }
-          : { kind: "ok" },
+    terminal,
     sessionIdUsed: input.sessionId,
     sessionFileUsed: input.sessionFile,
     agentHarnessId: params.harnessId,
@@ -2447,8 +2461,10 @@ export async function runAcpHarnessAttempt(params: {
     ...deliveredFacts,
     cloudCodeAssistFormatError: false,
     replayMetadata: {
-      hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
-      replaySafe: replaySafe || (backendFailed && toolUpdates.size === 0),
+      hadPotentialSideEffects,
+      replaySafe:
+        (replaySafe && (!started || openCodeFreeLimit)) ||
+        (backendFailed && toolUpdates.size === 0),
     },
     itemLifecycle: {
       startedCount: toolMetas.length,
@@ -2456,7 +2472,6 @@ export async function runAcpHarnessAttempt(params: {
       activeCount: 0,
     },
   };
-  const terminal = result.terminal;
   const agentEnd = {
     event: {
       runId: input.runId,

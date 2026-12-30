@@ -643,6 +643,155 @@ it.each([
   },
 );
 
+const openCodeFreeLimit =
+  "Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.";
+
+it.each([
+  ["quota", openCodeFreeLimit],
+  ["empty", ""],
+  ["whitespace", "  "],
+  ["missing", "ACP turn failed before completion."],
+  ["generic", "HTTP 429"],
+  ["opaque", "Internal error"],
+  ["embedded", `tool failed: ${openCodeFreeLimit}`],
+  ["other agent", openCodeFreeLimit],
+  ["stale", openCodeFreeLimit],
+] as const)("OpenCode free limit: %s", async (kind, message) => {
+  streamMock.consume.mockImplementationOnce(actualStream.consumeAcpTurnStream);
+  const runtime = makeRuntime();
+  const terminal = Promise.withResolvers<AcpRuntimeTurnResult>();
+  runtime.startTurn = ({ requestId }) => ({
+    requestId,
+    promptStarted: Promise.resolve(),
+    events: (async function* (): AsyncGenerator<AcpRuntimeEvent> {
+      yield { type: "status", tag: "available_commands_update", text: "" };
+      terminal.resolve({
+        status: "failed",
+        error: {
+          code: "RUNTIME",
+          message,
+          detailCode: kind === "stale" ? ACPX_STALE_HANDLE : undefined,
+        },
+      });
+    })(),
+    result: terminal.promise,
+    cancel: async () => {},
+    closeStream: async () => {},
+  });
+  const agent = kind === "other agent" ? "fixture" : "opencode";
+  const result = await runAttempt(makeInput(), runtime, ["fixture"], agent);
+  expect(result.terminal).toMatchObject({ kind: "failed", error: { code: "ACP_TURN_FAILED" } });
+  expect(result.replayMetadata?.replaySafe).toBe(kind === "quota");
+  expect(runtime.ensureSession).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  "output",
+  "thought",
+  "empty delta",
+  "tool",
+  "cumulative",
+  "loopback",
+  "compaction",
+  "permission",
+  "elicitation",
+  "steer",
+  "abort",
+  "empty final",
+])("OpenCode free limit after %s", async (activity) => {
+  const abort = new AbortController();
+  const runtime = Object.assign(toolsRuntime(), {
+    getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
+    steerTurn: vi.fn(async () => {}),
+  });
+  let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
+  await captureActiveRun((registered) => {
+    handle = registered;
+  });
+  if (activity === "elicitation") {
+    streamMock.createElicitationHandler.mockReturnValueOnce(async () => ({ action: "decline" }));
+  }
+  if (activity === "loopback") {
+    toolsMock.close.mockResolvedValue({ toolCallCount: 1 });
+  }
+  const failure = new AcpRuntimeError("ACP_TURN_FAILED", openCodeFreeLimit);
+  streamMock.consume.mockImplementationOnce(
+    async (
+      params: Parameters<typeof consumeAcpTurnStream>[0] & {
+        turn: {
+          onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown>;
+          onElicitation: (request: unknown, context: unknown) => Promise<unknown>;
+        };
+      },
+    ) => {
+      params.onPromptStarted?.({ authoritative: true });
+      const { onOutputEvent, turn } = params;
+      if (activity === "empty final") {
+        return { sawOutput: false, terminalStatus: "completed" };
+      }
+      if (activity === "abort") {
+        abort.abort();
+      } else if (activity === "permission") {
+        await turn.onPermissionRequest(
+          { raw: { toolCall: { title: "openclaw_message" } } },
+          { signal: abort.signal },
+        );
+      } else if (activity === "elicitation") {
+        await turn.onElicitation(
+          { mode: "form", message: "Which file?" },
+          { signal: abort.signal },
+        );
+      } else if (activity === "steer") {
+        await handle?.messageInjectionV2?.queueMessageAsync?.(
+          "More",
+          {},
+          { assertCurrent() {}, prepareCurrent: async () => {}, compatAssertCurrent() {} },
+          "source-bound",
+        );
+      } else if (activity === "compaction") {
+        await params.onEvent?.({
+          type: "status",
+          text: "",
+          tag: "compaction_update",
+          compaction: { compactionId: "1", status: "in_progress" },
+        });
+      } else if (activity !== "loopback") {
+        if (activity !== "tool") {
+          await onOutputEvent?.({
+            type: "text_delta",
+            stream: activity === "thought" ? "thought" : "output",
+            text: activity === "empty delta" ? "" : "Partial",
+          });
+        }
+        if (activity === "tool" || activity === "cumulative") {
+          await onOutputEvent?.({ type: "tool_call", text: "effect" });
+        }
+        if (activity === "cumulative") {
+          await onOutputEvent?.({ type: "text_delta", text: "Partial answer" });
+        }
+      }
+      throw failure;
+    },
+  );
+  const result = await runAttempt(
+    withTools(makeInput({ abortSignal: abort.signal })),
+    runtime,
+    ["fixture"],
+    "opencode",
+  );
+  if (activity === "steer") {
+    expect(runtime.steerTurn).toHaveBeenCalledOnce();
+  }
+  if (activity === "abort") {
+    expect(result.terminal.kind).toBe("aborted");
+  } else if (activity === "empty final") {
+    expect(result.terminal.kind).toBe("ok");
+  } else {
+    expect(result.terminal).toMatchObject({ kind: "failed", error: failure });
+  }
+  expect(result.replayMetadata?.replaySafe).toBe(false);
+});
+
 function installAgentEndHook() {
   const agentEnd = vi.fn();
   initializeGlobalHookRunner(
