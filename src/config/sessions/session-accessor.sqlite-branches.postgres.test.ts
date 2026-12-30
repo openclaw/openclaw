@@ -41,7 +41,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL branch list", () => {
 
     const settled: boolean[] = [];
     const runDatabaseRead = sessionStoreLane.pool.runDatabaseRead.bind(sessionStoreLane.pool);
-    using _reads = vi
+    const reads = vi
       .spyOn(sessionStoreLane.pool, "runDatabaseRead")
       .mockImplementation((prepare, options) =>
         runDatabaseRead(prepare, {
@@ -72,6 +72,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL branch list", () => {
     } finally {
       await blocker.query("ROLLBACK");
       await blocker.end();
+      reads.mockRestore();
     }
     await expect(
       listSessionBranches({ ...scope, signal: new AbortController().signal }),
