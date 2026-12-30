@@ -2724,6 +2724,12 @@ importers:
 
   extensions/visitor-access:
     dependencies:
+      '@solidjs/web':
+        specifier: 2.0.5
+        version: 2.0.5(solid-js@2.0.5)
+      solid-js:
+        specifier: 2.0.5
+        version: 2.0.5
       typebox:
         specifier: 1.4.5
         version: 1.4.5
@@ -2734,6 +2740,12 @@ importers:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
+      '@solidjs/compiler':
+        specifier: 2.0.4
+        version: 2.0.4
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
 
   extensions/vllm:
     devDependencies:

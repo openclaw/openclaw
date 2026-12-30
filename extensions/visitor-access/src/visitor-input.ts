@@ -22,13 +22,14 @@ export const revokeSchema = z.strictObject({
   profileId: z.string().trim().min(1).max(128).optional(),
   grantId: z.uuid().optional(),
 });
+const invitationOptions = {
+  days: z.number().int().min(1).max(3650).optional(),
+  forever: z.boolean().optional(),
+  note: visitorNoteSchema.optional(),
+};
+export const renewalSchema = z.strictObject({ grantId: z.uuid(), ...invitationOptions });
 export const inviteSchema = z
-  .strictObject({
-    ...identityFields,
-    days: z.number().int().min(1).max(3650).optional(),
-    forever: z.boolean().optional(),
-    note: visitorNoteSchema.optional(),
-  })
+  .strictObject({ ...identityFields, ...invitationOptions })
   .refine((input) => (input.email !== undefined) !== (input.github !== undefined));
 export const listSchema = z.strictObject({
   cursor: z

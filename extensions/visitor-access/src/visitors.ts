@@ -27,7 +27,13 @@ import type {
   VisitorListDetails,
   VisitorRevokeDetails,
 } from "./tool-results.js";
-import { grantIdSchema, inviteSchema, parseVisitorInput, revokeSchema } from "./visitor-input.js";
+import {
+  grantIdSchema,
+  inviteSchema,
+  parseVisitorInput,
+  renewalSchema,
+  revokeSchema,
+} from "./visitor-input.js";
 import { listVisitors } from "./visitor-list.js";
 
 const DAY_MS = 86_400_000;
@@ -374,10 +380,14 @@ export class VisitorAccessService {
   invite(
     raw: unknown,
     { invitedVia, invitedBy, signInUrl, assertCurrent }: VisitorInvitationContext,
+    operation: "invite" | "renew" = "invite",
   ): Promise<{ text: string; details: VisitorInviteDetails }> {
     return this.serialize(async () => {
       const store = this.actionStore(assertCurrent);
-      const input = parseVisitorInput(inviteSchema, raw);
+      const input =
+        operation === "renew"
+          ? parseVisitorInput(renewalSchema, raw)
+          : parseVisitorInput(inviteSchema, raw);
       if (input.forever && input.days !== undefined) {
         throw new VisitorAccessError("Choose days or forever: true, not both.");
       }
@@ -391,7 +401,10 @@ export class VisitorAccessService {
         }
         expiresAt = Date.now() + days * DAY_MS;
       }
-      const { target, githubLogin: resolvedLogin } = await this.resolveTarget(input);
+      const { target, githubLogin: resolvedLogin } =
+        "grantId" in input
+          ? await this.renewalTarget(store, input.grantId)
+          : await this.resolveTarget(input);
       if (typeof target === "number") {
         this.policy.assertGithubConfigured();
       }
@@ -462,6 +475,17 @@ export class VisitorAccessService {
         noteSupplied: input.note !== undefined,
       });
     }, assertCurrent);
+  }
+
+  private async renewalTarget(
+    store: Pick<PluginStateKeyedStore<VisitorGrant>, "entries">,
+    grantId: string,
+  ) {
+    const grant = (await store.entries()).find(({ value }) => value.grantId === grantId)?.value;
+    if (!grant) {
+      throw new VisitorAccessError("This invitation no longer exists. Refresh the visitor list.");
+    }
+    return { target: visitorGrantTarget(grant), githubLogin: grant.githubLogin };
   }
 
   revoke(

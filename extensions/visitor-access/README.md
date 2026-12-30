@@ -107,6 +107,20 @@ grant lifetime. Keep the binding and restricted Guest role intact when recoverin
 access. Restoring older code or a stopped database backup does not establish safe
 Guest admission or restore authority for unfinished work.
 
+## Manage visitors in the Control UI
+
+When Visitor Access is configured and enabled, Gateway administrators can open
+**Pages → Visitors**. Choose **Invite visitor**, enter the verified sign-in
+email or GitHub login, and choose a duration or **Never**. Add an optional note,
+then copy the invitation and send it yourself. No email is sent automatically.
+
+Check first sign-in, welcome progress, policy membership, and shared account
+seats separately. A linked profile does not prove this invitation was used.
+**Renew** resets expiry from now and keeps the previous note if left blank.
+**Revoke** ends just the selected invitation, not other grants or staff access.
+Both actions require confirmation. Refresh after an interrupted operation
+before retrying. The administrator page does not change designated-owner tool access.
+
 ## Invite, inspect, and revoke visitors
 
 | Tool             | Input                                                                        | Result                                                                                                                |

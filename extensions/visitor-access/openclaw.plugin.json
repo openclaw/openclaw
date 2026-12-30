@@ -9,6 +9,13 @@
   "activation": {
     "onStartup": true
   },
+  "uiCapabilities": ["page", "navigation"],
+  "controlUi": {
+    "entry": "dist/control-ui/00faa43419fe383a86b1a2b05f77f5bfdcbdd48b402e7c29812fe16909071bcf/index.js",
+    "styles": [
+      "dist/control-ui/00faa43419fe383a86b1a2b05f77f5bfdcbdd48b402e7c29812fe16909071bcf/index.css"
+    ]
+  },
   "contracts": {
     "tools": ["visitor_invite", "visitor_revoke", "visitor_list"]
   },

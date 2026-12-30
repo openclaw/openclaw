@@ -1,0 +1,126 @@
+.visitor-admin {
+  width: min(100%, 980px);
+  margin: 0 auto;
+  padding: clamp(12px, 3vw, 32px);
+  display: grid;
+  gap: var(--space-4);
+  color: var(--text);
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.visitor-admin :is(header, article),
+.visitor-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.visitor-admin :is(h1, h2, p) {
+  margin: 0;
+}
+.visitor-admin h1 {
+  font-size: 24px;
+}
+.visitor-admin h2 {
+  font-size: 16px;
+}
+.visitor-admin :is(h1, h2, strong, b) {
+  color: var(--text-strong);
+}
+.visitor-admin p {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.visitor-admin :is(button, input, select, textarea) {
+  font: inherit;
+  color: var(--text-strong);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+}
+.visitor-admin button {
+  font-weight: 500;
+}
+.visitor-admin button:hover:enabled {
+  border-color: var(--accent);
+}
+.visitor-admin button:disabled {
+  opacity: 0.6;
+}
+.visitor-admin button.primary {
+  background: var(--accent);
+  color: var(--accent-foreground);
+  border-color: var(--accent);
+}
+.visitor-admin :is(.danger, [role="alert"]) {
+  color: var(--danger);
+}
+.visitor-admin .visitor-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  gap: var(--space-4);
+}
+.visitor-admin .visitor-card,
+.visitor-admin dialog {
+  border: 1px solid var(--border);
+  background: var(--card);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+  min-width: 0;
+}
+.visitor-admin strong {
+  display: block;
+  font-size: 24px;
+  margin-top: 12px;
+}
+.visitor-admin article {
+  padding: 16px 0;
+  border-top: 1px solid var(--border);
+}
+.visitor-admin article:first-of-type {
+  margin-top: 16px;
+}
+.visitor-admin article:last-child {
+  padding-bottom: 0;
+}
+.visitor-admin article > div:first-child {
+  flex: 1 1 310px;
+  min-width: 0;
+}
+.visitor-admin .visitor-text {
+  white-space: pre-wrap;
+  color: var(--text);
+  margin: 12px 0;
+  user-select: text;
+}
+.visitor-admin dialog {
+  width: min(440px, 92vw);
+  max-height: 90dvh;
+  overflow: auto;
+  color: var(--text);
+  background: var(--bg-elevated);
+}
+.visitor-admin dialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+.visitor-admin form,
+.visitor-admin label {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.visitor-admin label {
+  gap: var(--space-1);
+}
+.visitor-admin :is(input, textarea, select) {
+  width: 100%;
+  min-width: 0;
+  background: var(--bg);
+}
+.visitor-admin form .visitor-actions {
+  justify-content: flex-end;
+}
