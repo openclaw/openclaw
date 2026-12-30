@@ -17,7 +17,6 @@ import {
 } from "../infra/exec-auto-review.js";
 import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
 import { isWindowsNodePlatform } from "../infra/node-shell.js";
-import { hasPosixLoginStartup } from "../infra/shell-wrapper-resolution.js";
 import {
   APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
   LOGIN_APPROVAL_RECOVERY,
@@ -130,6 +129,7 @@ async function reviewNodeHostCommand(
   });
   params.signal?.throwIfAborted();
   const {
+    login,
     analysisOk,
     allowlistSatisfied,
     remoteAllowlistSatisfied,
@@ -149,7 +149,6 @@ async function reviewNodeHostCommand(
     : reasons.includes("node-upgrade-required")
       ? "Update the node and Gateway before saving a permanent approval. Then review the command in an interactive session."
       : undefined;
-  const login = !placed && !target.machine && hasPosixLoginStartup(prepared.argv);
   const renewalHint = upgradeHint
     ? `\n${upgradeHint}`
     : login

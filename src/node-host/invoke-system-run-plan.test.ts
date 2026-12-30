@@ -589,6 +589,60 @@ describe("hardenApprovedExecutionPaths", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "offers login renewal only for direct calls covered by the named executable rule",
+    async () => {
+      const { tmp } = makeScriptFixture("login-rule-");
+      const allowlist = ["/bin/echo", "/bin/sh"].map((name) => ({
+        id: path.basename(name),
+        pattern: fs.realpathSync(name),
+      }));
+      const prepare = async (text: string) => {
+        const prepared = await buildSystemRunApprovalPlan(
+          { command: ["/bin/sh", "-lc", text], rawCommand: text, cwd: tmp, agentId: "main" },
+          true,
+          allowlist,
+          "node-1",
+          { version: 1, agents: { main: { allowlist } } },
+        );
+        requireSuccess(prepared);
+        expect(prepared.plan.loginOperation).toBeDefined();
+        return prepared.loginRule?.id;
+      };
+      expect(await prepare("/bin/echo ok")).toBe("echo");
+      expect.soft(await prepare("/usr/bin/env /bin/echo ok")).toBeUndefined();
+      expect.soft(await prepare("/bin/sh ./run.sh")).toBeUndefined();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "distinguishes login startup inside the non-login Node transport",
+    async () => {
+      const { tmp } = makeScriptFixture("login-inner-");
+      const prepare = async (text: string) => {
+        const prepared = await buildSystemRunApprovalPlan({
+          command: ["/bin/sh", "-c", text],
+          rawCommand: text,
+          cwd: tmp,
+          agentId: "main",
+        });
+        requireSuccess(prepared);
+        return prepared.plan.loginOperation;
+      };
+      expect(await prepare("/bin/sh -c 'echo ok'")).toBeUndefined();
+      const operation = await prepare("/bin/sh -lc 'echo ok'");
+      expect(operation).toBeDefined();
+      expect(await prepare("/bin/sh -lc 'echo next'")).not.toBe(operation);
+      const shell = path.join(tmp, "sh");
+      fs.copyFileSync("/bin/sh", shell);
+      const wrapped = `/usr/bin/env ${shell} -lc 'echo ok'`;
+      const before = await prepare(wrapped);
+      expect(before).toBeDefined();
+      fs.appendFileSync(shell, "changed");
+      expect(await prepare(wrapped)).not.toBe(before);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "binds the login operation without claiming the script selected after startup",
     async () => {
       const { tmp } = makeScriptFixture("login-script-");

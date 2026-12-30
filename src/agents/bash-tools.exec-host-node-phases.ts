@@ -101,6 +101,7 @@ type PreparedNodeRun = {
 };
 
 type NodeApprovalAnalysis = {
+  login: boolean;
   analysisOk: boolean;
   allowlistSatisfied: boolean;
   remoteAllowlistSatisfied: boolean;
@@ -497,8 +498,6 @@ export async function analyzeNodeApprovalRequirement(params: {
   hostAsk: ExecAsk;
 }): Promise<NodeApprovalAnalysis> {
   const approvalCommand = params.prepared.rawCommand;
-  const login = !params.request.placementDispatch && hasPosixLoginStartup(params.prepared.argv);
-  const loginOperation = login ? params.prepared.plan.loginOperation : undefined;
   const approvalCwd = params.prepared.cwd ?? params.request.workdir;
   const analysisEnv = { ...params.target.env, PATH: "", Path: "" };
   const evaluateCommand = (
@@ -558,6 +557,13 @@ export async function analyzeNodeApprovalRequirement(params: {
       (entry) =>
         entry.command.trim() === autoReviewBindingCommand.trim() && entry.cwd === approvalCwd,
     )?.allowlistEval ?? baseAllowlistEval;
+  const inspection = segmentsForInspection(autoReviewBindingEval.segments);
+  const login =
+    !params.request.placementDispatch &&
+    (params.prepared.plan.loginOperation !== undefined ||
+      hasPosixLoginStartup(params.prepared.argv) ||
+      inspection.some((segment) => hasPosixLoginStartup(segment.argv)));
+  const loginOperation = login ? params.prepared.plan.loginOperation : undefined;
   // The prepared shell is transport. Its analyzed payload determines whether
   // the starting directory is trustworthy, including any nested wrappers.
   const transport = buildNodeShellCommand(params.request.command, params.target.platform);
@@ -593,6 +599,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   }
   if (params.target.machine) {
     return {
+      login: false,
       analysisOk,
       allowlistSatisfied: false,
       remoteAllowlistSatisfied: false,
@@ -787,8 +794,8 @@ export async function analyzeNodeApprovalRequirement(params: {
     authorizationPlan: autoReviewBindingEval.authorizationPlan,
     segmentSatisfiedBy: autoReviewBindingEval.segmentSatisfiedBy,
   });
-  const inspection = segmentsForInspection(autoReviewBindingEval.segments);
   return {
+    login,
     analysisOk,
     allowlistSatisfied,
     remoteAllowlistSatisfied,

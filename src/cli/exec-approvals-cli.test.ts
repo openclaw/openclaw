@@ -964,8 +964,14 @@ describe("exec approvals login rule management", () => {
     };
     try {
       await callGatewayFromCli.withImplementation(mock, async () => {
+        await expect(
+          runApprovalsCommand([...review, "--env", "REPORT_MODE=summary"]),
+        ).rejects.toThrow("__exit__:1");
+        expect(runtimeErrors.join(" ")).toContain("REPORT_MODE");
+        expect(prompt).not.toHaveBeenCalled();
         prompt.mockResolvedValueOnce("n");
-        await runApprovalsCommand(review);
+        await runApprovalsCommand([...review, "--env", "LANG=C"]);
+        expect(loggedOutput()).toContain("LANG");
         expect(loggedOutput()).toContain("agent can edit");
         expect(loggedOutput()).toContain("--revoke");
         expect(writes).toHaveLength(0);

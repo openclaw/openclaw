@@ -49,6 +49,7 @@ import {
   requiresExecApprovalRenewal,
 } from "../infra/exec-command-resolution.js";
 import { formatTimeAgo } from "../infra/format-time/format-relative.ts";
+import { sanitizeSystemRunEnvOverrides } from "../infra/host-env-security.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { parsePreparedSystemRunPayload } from "../infra/system-run-approval-context.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
@@ -1310,6 +1311,14 @@ export function registerExecApprovalsCli(program: Command) {
               return [pair.slice(0, split), pair.slice(split + 1)];
             }),
           );
+          const effective = sanitizeSystemRunEnvOverrides({ overrides: env, shellWrapper: true });
+          for (const [key, value] of Object.entries(env)) {
+            if (effective?.[key] !== value) {
+              throw new Error(
+                `The login shell filters ${JSON.stringify(key)}. Remove that --env override before reviewing this rule.`,
+              );
+            }
+          }
           const command = buildNodeShellCommand(example, "linux");
           const response = await callGatewayFromCli("node.invoke", opts, {
             nodeId,

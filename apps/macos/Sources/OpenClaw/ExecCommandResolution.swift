@@ -113,16 +113,10 @@ struct ExecCommandResolution {
         self.argv = argv
     }
 
-    static func resolveForAllowlist(
-        command: [String],
-        rawCommand: String?,
-        cwd: String?,
-        env: [String: String]?) -> [ExecCommandResolution]
-    {
+    static func allowlistCommands(command: [String], rawCommand: String?) -> [[String]] {
         // Allowlist resolution must follow actual argv execution for wrappers.
         // `rawCommand` is caller-supplied display text and may be canonicalized.
         let shell = ExecShellWrapperParser.extractForAllowlist(command: command, rawCommand: rawCommand)
-        let commands: [[String]]
         if shell.isWrapper {
             // Fail closed when env modifiers precede a shell wrapper. This mirrors
             // system-run binding behavior where such invocations must stay bound to
@@ -137,11 +131,18 @@ struct ExecCommandResolution {
                 // treat this as an allowlist miss and require approval.
                 return []
             }
-            commands = segments.map(self.tokenizeShellWords)
-        } else {
-            commands = [command]
+            return segments.map(self.tokenizeShellWords)
         }
+        return [command]
+    }
 
+    static func resolveForAllowlist(
+        command: [String],
+        rawCommand: String?,
+        cwd: String?,
+        env: [String: String]?) -> [ExecCommandResolution]
+    {
+        let commands = self.allowlistCommands(command: command, rawCommand: rawCommand)
         var resolutions: [ExecCommandResolution] = []
         resolutions.reserveCapacity(commands.count)
         for command in commands {

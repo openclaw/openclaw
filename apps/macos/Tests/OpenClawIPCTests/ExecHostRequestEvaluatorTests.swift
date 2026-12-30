@@ -25,13 +25,18 @@ struct ExecHostRequestEvaluatorTests {
         func operation(_ argv: [String], node: String = "node-1") -> String? {
             ExecLoginApproval.operation(
                 command: argv,
-                launchers: ExecLoginApproval.launchers(command: argv, cwd: "/private/tmp", env: [:]),
+                launchers: ExecLoginApproval.launchers(command: argv, cwd: "/private/tmp", env: [:]) ?? [],
                 cwd: "/private/tmp",
                 env: ["Z": "2", "A": "1"],
                 agentId: "main",
                 nodeId: node)
         }
         #expect(operation(command) == "b6529905df3e4a968df79a23efc28b29880c87c00c051326889fc0078c4d4d15")
+        #expect(operation(["/bin/sh", "-c", "/bin/bash -lc 'echo ok'"]) ==
+            "5a940df569b324d926e2dbb8bef19a1eb12473994ded2f3214ea14923aa9aba5")
+        #expect(operation(["/bin/sh", "-c", "/usr/bin/env /bin/bash -lc 'echo ok'"]) ==
+            "579ca9626c05b8c60d490468d85d8894eb9b2566f601a2229791ec11099c5e87")
+        #expect(operation(["/bin/sh", "-c", "/bin/echo ok"]) == nil)
         let wrapped = ["/usr/bin/env"] + command
         #expect(operation(wrapped) == "ee21dd74fc86bd20ad09036e3acb3687dca1c0e806ed21f239352708fa1931bc")
         #expect(operation(["/usr/bin/env"] + wrapped) ==

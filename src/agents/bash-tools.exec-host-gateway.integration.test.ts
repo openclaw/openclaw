@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
+import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
@@ -124,6 +125,49 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       }
     },
   );
+
+  it("requires review when a neighboring command needs enforced rendering beside login", async () => {
+    const cwd = fs.realpathSync(root);
+    const login = ["/bin/sh", "-lc", "echo sample"];
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
+      agents: {
+        main: {
+          allowlist: [
+            { pattern: fs.realpathSync("/bin/echo") },
+            {
+              pattern: fs.realpathSync("/bin/sh"),
+              argPattern: buildCwdBoundHashedArgPattern(login, cwd),
+            },
+          ],
+        },
+      },
+    });
+    vi.mocked(callGatewayTool).mockImplementation(async (method) =>
+      method === "exec.approval.request"
+        ? { status: "accepted", id: "chain" }
+        : { decision: "deny" },
+    );
+    const command = "/usr/bin/env /bin/echo first && /bin/sh -lc 'echo sample'";
+    const result = await createExecTool({
+      agentId: "main",
+      host: "gateway",
+      security: "allowlist",
+      ask: "on-miss",
+      cwd,
+      safeBins: [],
+      messageProvider: "webchat",
+    }).execute("chain", { command });
+    expect(callGatewayTool).toHaveBeenCalledWith(
+      "exec.approval.request",
+      expect.anything(),
+      expect.objectContaining({ command, warningText: expect.stringContaining("agent can edit") }),
+      { expectFinal: false },
+    );
+    expect(spawn).not.toHaveBeenCalled();
+    expect(result.details.status).toBe("failed");
+  });
 
   it("runs only the enforced script after a full-policy timeout falls back to the allowlist", async () => {
     const cwd = fs.realpathSync(root);

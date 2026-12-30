@@ -20,6 +20,7 @@ struct ExecApprovalEvaluation {
     let policySnapshot: ExecApprovalPolicySnapshot
     var unavailableReason: String?
     var loginOperation: String?
+    var requiresLoginReview = false
 
     var skillAllow: Bool {
         self.boundCommand != nil && ExecApprovalEvaluator.isSkillAutoAllowed(
@@ -224,7 +225,23 @@ enum ExecLoginApproval {
             argv, flags: ExecShellWrapperParser.posixInlineFlags)
     }
 
-    static func launchers(command: [String], cwd: String, env: [String: String]) -> [ExecCommandResolution] {
+    static func launchers(command: [String], cwd: String, env: [String: String]) -> [ExecCommandResolution]? {
+        if !self.applies(to: command) {
+            let nested = ExecCommandResolution.allowlistCommands(command: command, rawCommand: nil)
+            guard nested.contains(where: self.applies) else { return nil }
+            guard nested.count == 1, let inner = nested.first else { return [] }
+            let outer = self.resolveLaunchers(command: command, cwd: cwd, env: env)
+            let target = self.resolveLaunchers(command: inner, cwd: cwd, env: env)
+            return outer.isEmpty || target.isEmpty ? [] : outer + target
+        }
+        return self.resolveLaunchers(command: command, cwd: cwd, env: env)
+    }
+
+    private static func resolveLaunchers(
+        command: [String],
+        cwd: String,
+        env: [String: String]) -> [ExecCommandResolution]
+    {
         let shell = ExecEnvInvocationUnwrapper.unwrapDispatchWrappersForResolution(command)
         var resolutions: [ExecCommandResolution] = []
         let wrappers = command.dropLast(shell.count).filter { $0 != "--" }
@@ -308,8 +325,7 @@ enum ExecApprovalEvaluator {
             shellWrapper: shellWrapper)
         let effectiveDisplayCommand = displayCommand ??
             ExecCommandFormatter.displayString(for: command, rawCommand: rawCommand)
-        if ExecLoginApproval.applies(to: command) {
-            let launchers = ExecLoginApproval.launchers(command: command, cwd: effectiveCwd, env: env)
+        if let launchers = ExecLoginApproval.launchers(command: command, cwd: effectiveCwd, env: env) {
             let operation = ExecLoginApproval.operation(
                 command: command,
                 launchers: launchers,
@@ -340,7 +356,8 @@ enum ExecApprovalEvaluator {
                 skillTrust: nil,
                 policySnapshot: ExecApprovalPolicySnapshot(resolved: approvals),
                 unavailableReason: approvals.unavailableReason,
-                loginOperation: operation)
+                loginOperation: operation,
+                requiresLoginReview: true)
         }
         let allowlistRawCommand = ExecSystemRunCommandValidator.allowlistEvaluationRawCommand(
             command: command,

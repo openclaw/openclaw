@@ -3,6 +3,7 @@ import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { sha256Hex } from "./crypto-digest.js";
+import { evaluateShellAllowlistWithAuthorization } from "./exec-approvals-allowlist.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
   SystemRunApprovalBinding,
@@ -16,7 +17,6 @@ import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
   isPosixScriptShell,
   isGeneratedHashedArgPattern,
-  matchAllowlist,
   realpathForExec,
   resolveExternalLauncher,
   resolveExternalLaunchers,
@@ -131,8 +131,23 @@ async function prepareLoginRule(params: {
   if (argv.length !== 3 || argv[0] !== "/bin/sh" || argv[1] !== "-lc" || !command) {
     return;
   }
-  const plan = await planShellAuthorization({ command, cwd, env, platform: process.platform });
-  if (!plan.ok || plan.groups.length !== 1 || plan.groups[0]?.candidates.length !== 1) {
+  const evaluated = await evaluateShellAllowlistWithAuthorization({
+    command,
+    cwd,
+    env,
+    platform: process.platform,
+    safeBins: new Set(),
+    allowlist: params.allowlist.filter(
+      (rule) => !rule.source && !isGeneratedHashedArgPattern(rule.argPattern),
+    ),
+  });
+  const plan = evaluated.authorizationPlan;
+  if (
+    !evaluated.allowlistSatisfied ||
+    !plan?.ok ||
+    plan.groups.length !== 1 ||
+    plan.groups[0]?.candidates.length !== 1
+  ) {
     return;
   }
   const candidate = plan.groups[0].candidates[0];
@@ -142,28 +157,21 @@ async function prepareLoginRule(params: {
   const { argv: words, resolution } = candidate.sourceSegment;
   const execution = resolution?.execution;
   const executable = words[0];
+  const entry = evaluated.segmentAllowlistEntries[0];
   if (
     !execution?.resolvedRealPath ||
+    !entry?.id ||
+    entry.pattern !== execution.resolvedRealPath ||
+    execution.rawExecutable !== executable ||
+    resolution?.wrapperChain?.length ||
+    (resolution?.effectiveArgv &&
+      (resolution.effectiveArgv.length !== words.length ||
+        resolution.effectiveArgv.some((arg, i) => arg !== words[i]))) ||
     !executable ||
     !path.isAbsolute(executable) ||
     words.join(" ") !== command ||
     !words.every((word) => /^[a-zA-Z0-9_./@%:,+=-]+$/u.test(word))
   ) {
-    return;
-  }
-  const entry = matchAllowlist(
-    params.allowlist.filter(
-      (rule) =>
-        !rule.source &&
-        rule.pattern === execution.resolvedRealPath &&
-        !isGeneratedHashedArgPattern(rule.argPattern),
-    ),
-    execution,
-    words,
-    process.platform,
-    cwd,
-  );
-  if (!entry?.id) {
     return;
   }
   const binding = sha256Hex(
@@ -186,9 +194,22 @@ async function prepareLoginRule(params: {
   };
 }
 
+async function inspectShellPayload(
+  command: string,
+  argv: string[],
+  cwd?: string,
+  env?: NodeJS.ProcessEnv,
+) {
+  const plan = await planShellAuthorization({ command, shellArgv: argv, cwd, env });
+  const segments = plan.ok
+    ? plan.groups.flatMap((group) => group.candidates.map((candidate) => candidate.sourceSegment))
+    : plan.inspection;
+  return Array.isArray(segments) ? segments : [];
+}
+
 export async function prepareLoginOperation(params: {
   host: "gateway" | "node";
-  gatewayCommand?: SystemRunMutableFileBindingCommand;
+  payload?: SystemRunMutableFileBindingCommand;
   nodeId?: string;
   approvalsFile?: ExecApprovalsFile;
   argv: string[];
@@ -198,10 +219,19 @@ export async function prepareLoginOperation(params: {
   overrides?: Record<string, string>;
 }) {
   const { argv, env } = params;
-  if (params.host === "node" && !hasPosixLoginStartup(argv)) {
-    return undefined;
-  }
   const cwd = params.cwd ?? process.cwd();
+  let payload = params.payload;
+  if (params.host === "node" && !hasPosixLoginStartup(argv)) {
+    const command = extractShellCommandFromArgv(argv);
+    if (!command || !isPosixScriptShell(unwrapArgvForMutableOperand(argv).argv[0] ?? "")) {
+      return undefined;
+    }
+    const segments = await inspectShellPayload(command, argv, cwd, env);
+    if (!segmentsForInspection(segments).some((segment) => hasPosixLoginStartup(segment.argv))) {
+      return undefined;
+    }
+    payload = { kind: "segments", segments };
+  }
   const resolution = await resolveCommandResolutionFromArgv(argv, cwd, env, process.platform, {
     useCache: false,
     literalArgv: true,
@@ -219,9 +249,9 @@ export async function prepareLoginOperation(params: {
   if (!prepared.ok) {
     return prepared;
   }
-  if (params.gatewayCommand) {
+  if (payload) {
     const command = await prepareSystemRunMutableFileBinding({
-      command: params.gatewayCommand,
+      command: payload,
       cwd,
       env,
       liveLogin: true,
@@ -405,18 +435,9 @@ export async function resolveMutableFileOperandSnapshot(params: {
       params.shellCommand?.includes("\n") &&
       (target.ok || target.reason === "unsupported-command-shape")
     ) {
-      const plan = await planShellAuthorization({
-        command: params.shellCommand,
-        shellArgv: params.argv,
-        cwd: params.cwd,
-        env: params.env,
-      });
-      const commands = plan.ok
-        ? plan.groups.flatMap((group) =>
-            group.candidates.map((candidate) => candidate.sourceSegment),
-          )
-        : plan.inspection;
-      const segments = Array.isArray(commands) ? segmentsForInspection(commands) : [];
+      const segments = segmentsForInspection(
+        await inspectShellPayload(params.shellCommand, params.argv, params.cwd, params.env),
+      );
       if (segments.some((segment) => segment.shellBinding === "changed-path")) {
         return UNBOUND_LOOKUP;
       }

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
-import { matchLoginApproval } from "./exec-approvals-allow-always.js";
+import { hasWholeLoginRule, matchLoginApproval } from "./exec-approvals-allow-always.js";
 import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
 import { applyExecAuthorizationCommit } from "./exec-approvals-authorization.kernel.js";
 import { currentPolicyExec } from "./exec-approvals-current-policy.test-support.js";
@@ -30,6 +30,24 @@ import {
   LOGIN_APPROVAL_PREFIX,
 } from "./exec-command-resolution.js";
 import * as windowsInstallRoots from "./windows-install-roots.js";
+
+it("keeps inline program boundaries when checking independent login permission", () => {
+  const pattern = "/bin/sh";
+  const execution = makeMockExecutableResolution({
+    rawExecutable: pattern,
+    resolvedPath: pattern,
+    resolvedRealPath: pattern,
+    executableName: "sh",
+  });
+  const original = [pattern, "-lc", "echo sample", "more"];
+  const changed = [pattern, "-lc", "echo sample more"];
+  const bound = { pattern, argPattern: buildCwdBoundHashedArgPattern(original, "/work") };
+  expect(hasWholeLoginRule([bound], original, execution, "/work")).toBe(true);
+  expect(hasWholeLoginRule([bound], changed, execution, "/work")).toBe(false);
+  expect(hasWholeLoginRule([{ pattern: "*" }], changed, execution, "/work")).toBe(true);
+  const joined = { pattern, argPattern: "^-lc echo sample more$" };
+  expect(hasWholeLoginRule([joined], changed, execution, "/work")).toBe(false);
+});
 
 it("commits only current login permissions and accounts for the exact grant used", () => {
   const usage = currentPolicyExec("/bin/echo hello");

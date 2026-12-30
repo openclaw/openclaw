@@ -149,7 +149,7 @@ export async function processGatewayAllowlist(
     shell && startup.length && cwdAuthorizationBound && hostSecurity !== "deny"
       ? await prepareLoginOperation({
           host: "gateway",
-          gatewayCommand: allowlistEval.analysisOk
+          payload: allowlistEval.analysisOk
             ? { kind: "segments", segments: allowlistEval.segments }
             : { kind: "shell", text: params.command },
           argv: buildShellCommandInvocation(params.command, shell).argv,
@@ -164,18 +164,36 @@ export async function processGatewayAllowlist(
   }
   const savedLogin = login && matchLoginApproval(approvals.allowlist, login.operation);
   const analysisOk = allowlistEval.analysisOk;
+  const gatewayEnforcedCommand =
+    shouldPrepareAllowlistExecution && analysisOk
+      ? process.platform === "win32"
+        ? buildEnforcedShellCommand({
+            command: params.command,
+            segments: allowlistEval.segments,
+            platform: process.platform,
+          })
+        : allowlistEval.authorizationPlan
+          ? buildAuthorizedShellCommandFromPlan({
+              plan: allowlistEval.authorizationPlan,
+              mode: "enforced",
+              segmentSatisfiedBy: allowlistEval.segmentSatisfiedBy,
+            })
+          : null
+      : null;
   const allowlistAuthorizationSatisfied =
     analysisOk &&
     allowlistEval.allowlistSatisfied &&
     (!login ||
-      startup.every((segment) =>
-        hasWholeLoginRule(
-          allowlistEval.allowlistMatches,
-          segment.argv,
-          segment.resolution?.execution,
-          params.workdir,
-        ),
-      ));
+      (gatewayEnforcedCommand?.ok === true &&
+        gatewayEnforcedCommand.command === params.command &&
+        startup.every((segment) =>
+          hasWholeLoginRule(
+            allowlistEval.allowlistMatches,
+            segment.argv,
+            segment.resolution?.execution,
+            params.workdir,
+          ),
+        )));
   const allowlistMatches = savedLogin
     ? [savedLogin]
     : login && !allowlistAuthorizationSatisfied
@@ -269,27 +287,7 @@ export async function processGatewayAllowlist(
         allowlist: approvals.allowlist,
         commandText: allowlistEval.uncertainCwd ? undefined : params.command,
       });
-  const gatewayEnforcedCommand =
-    !login && shouldPrepareAllowlistExecution && analysisOk
-      ? process.platform === "win32"
-        ? buildEnforcedShellCommand({
-            command: params.command,
-            segments: allowlistEval.segments,
-            platform: process.platform,
-          })
-        : allowlistEval.authorizationPlan
-          ? buildAuthorizedShellCommandFromPlan({
-              plan: allowlistEval.authorizationPlan,
-              mode: "enforced",
-              segmentSatisfiedBy: allowlistEval.segmentSatisfiedBy,
-            })
-          : null
-      : null;
-  const plannedCommand = login
-    ? params.command
-    : gatewayEnforcedCommand?.ok
-      ? gatewayEnforcedCommand.command
-      : undefined;
+  const plannedCommand = gatewayEnforcedCommand?.ok ? gatewayEnforcedCommand.command : undefined;
   const enforcedCommand = allowlistSatisfied ? plannedCommand : undefined;
   const allowlistPlanUnavailable = allowlistSatisfied && !enforcedCommand;
   const fallbackEnforcedCommand =

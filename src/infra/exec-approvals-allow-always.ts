@@ -82,6 +82,7 @@ export function hasWholeLoginRule(
     }
     return Boolean(
       execution &&
+      (isCwdBoundHashedArgPattern(entry.argPattern) || entry.argPattern.includes("\x00")) &&
       entry.pattern === execution.resolvedRealPath &&
       matchAllowlist([entry], execution, argv, process.platform, cwd),
     );

@@ -1265,17 +1265,20 @@ describe("executeNodeHostCommand", () => {
     );
   });
 
-  it("stops before requesting login consent from a node without a scoped operation", async () => {
-    usePlan(
-      nodePlan(["/bin/sh", "-lc", "/bin/echo ok"], '/bin/sh -lc "/bin/echo ok"', "/bin/echo ok"),
-    );
-    requireUnmatchedApproval();
-    setHostPolicy("allowlist", "on-miss");
-    await expect(reviewNode(allowReviewer(), { command: "/bin/echo ok" })).rejects.toThrow(
-      "Update the node",
-    );
-    expect(registerApprovalMock).not.toHaveBeenCalled();
-  });
+  it.each([
+    { flag: "-lc", command: "/bin/echo ok", payload: ["/bin/echo", "ok"] },
+    { flag: "-c", command: "/bin/bash -lc 'echo ok'", payload: ["/bin/bash", "-lc", "echo ok"] },
+  ])(
+    "stops before requesting login consent from an older node for $command",
+    async ({ flag, command, payload }) => {
+      usePlan(nodePlan(["/bin/sh", flag, command], `/bin/sh ${flag} "${command}"`, command));
+      allowlistMock.mockReturnValue(matchAnalysis(false, segment(payload, command)));
+      requireUnmatchedApproval();
+      setHostPolicy("allowlist", "on-miss");
+      await expect(reviewNode(allowReviewer(), { command })).rejects.toThrow("Update the node");
+      expect(registerApprovalMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not let transport wrapper allowlist matches approve shell payloads", async () => {
     const wrapperPlan = nodePlan(

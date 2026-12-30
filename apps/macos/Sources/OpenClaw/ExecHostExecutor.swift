@@ -45,7 +45,7 @@ enum ExecHostExecutor {
             context.allowlistResolutions + [ExecCommandResolution.resolve(
                 command: validatedRequest.command, cwd: effectiveCwd, env: context.env)].compactMap(\.self))
         let approvalSource = validatedRequest.approvalSource
-        let login = ExecLoginApproval.applies(to: validatedRequest.command)
+        let login = context.requiresLoginReview
         let forwarded = request.approvalDecision == .allowOnce || request.approvalDecision == .allowAlways
         if (request.loginOperation != nil && request.loginOperation != context.loginOperation) ||
             (login && (approvalSource == .autoReview || (forwarded && request.loginOperation == nil) ||
