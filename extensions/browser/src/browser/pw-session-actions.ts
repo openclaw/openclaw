@@ -510,6 +510,8 @@ export async function createPageViaPlaywright(
     headless?: true;
     muted?: boolean;
     timeoutMs?: number;
+    onTargetAllocating?: () => void;
+    onTargetCreated?: (targetId: string) => void;
   } & BrowserNavigationPolicyOptions,
 ): Promise<PlaywrightOwnedPage> {
   const assertCurrent = () => {
@@ -573,6 +575,7 @@ export async function createPageViaPlaywright(
       await guardHeadlessContexts([context]);
       assertCurrent();
     }
+    opts.onTargetAllocating?.();
     page = await context.newPage();
     opts.signal?.addEventListener("abort", onAbort, { once: true });
     assertCurrent();
@@ -580,6 +583,9 @@ export async function createPageViaPlaywright(
     clearBlockedPageRef(opts.cdpUrl, page);
     const createdTargetId = (await pageTargetInfo(page).catch(() => null))?.targetId ?? null;
     assertCurrent();
+    if (createdTargetId) {
+      opts.onTargetCreated?.(createdTargetId);
+    }
     clearBlockedTarget(opts.cdpUrl, createdTargetId ?? undefined);
 
     if (opts.muted !== undefined && createdTargetId) {
@@ -624,6 +630,9 @@ export async function createPageViaPlaywright(
     assertCurrent();
     if (!tid) {
       throw new Error("Failed to get targetId for new page");
+    }
+    if (!createdTargetId) {
+      opts.onTargetCreated?.(tid);
     }
     const title = await page.title().catch(() => "");
     assertCurrent();

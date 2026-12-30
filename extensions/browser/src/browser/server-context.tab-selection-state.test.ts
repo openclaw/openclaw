@@ -1,4 +1,5 @@
 import { lookup as dnsLookup } from "node:dns";
+import { setImmediate } from "node:timers/promises";
 import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -350,6 +351,39 @@ describe("browser tab selection and ownership", () => {
     expect(closed).toEqual(["http://127.0.0.1:18800/json/close/OLD2"]);
   });
 
+  it("enforces the cap after a sibling allocation fails before returning a target ID", async () => {
+    const origin = "http://127.0.0.1:3009";
+    const allocating = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const cancel = new AbortController();
+    const { openclaw, closed } = setupManagedTabEviction();
+    vi.mocked(cdp.createTargetViaCdp).mockImplementation(async (options) => {
+      options.onTargetAllocating?.();
+      if (options.url.endsWith("/held")) {
+        allocating.resolve();
+        await release.promise;
+        options.signal?.throwIfAborted();
+      }
+      options.onTargetCreated?.("NEW");
+      return { targetId: "NEW", finalUrl: origin };
+    });
+    const failed = expect(
+      openclaw.openTab(`${origin}/held`, { signal: cancel.signal }),
+    ).rejects.toThrow();
+    try {
+      await allocating.promise;
+      await expect(openclaw.openTab(origin)).resolves.toMatchObject({ targetId: "NEW" });
+      await setImmediate();
+      expect(closed).toEqual([]);
+    } finally {
+      cancel.abort();
+      release.resolve();
+      await failed;
+    }
+    await setImmediate();
+    expect(closed).toEqual(["http://127.0.0.1:18800/json/close/OLD8"]);
+  });
+
   it("evicts untracked managed tabs ahead of recently tracked ones", async () => {
     const { openclaw, closed, cleanup } = setupManagedTabEviction(() =>
       seedVolatileTabActivity(
@@ -362,6 +396,138 @@ describe("browser tab selection and ownership", () => {
     await openclaw.openTab("http://127.0.0.1:3009");
     await cleanup.promise;
     expect(closed).toEqual(["http://127.0.0.1:18800/json/close/OLD3"]);
+  });
+
+  it.each([
+    {
+      scenario: "keeps a live sweep when the latest of 2 sibling opens aborts",
+      siblingCount: 2,
+      abortLater: true,
+    },
+    {
+      scenario: "keeps a live sweep when the latest of 9 sibling opens aborts",
+      siblingCount: 9,
+      abortLater: true,
+    },
+    {
+      scenario: "keeps the newest open through queued cleanup at a retained cap",
+      siblingCount: 2,
+      abortLater: false,
+    },
+    {
+      scenario: "keeps the next-newest live open at a retained cap when the newest aborts",
+      siblingCount: 2,
+      abortLater: false,
+      abortNewest: "before" as const,
+    },
+    {
+      scenario: "keeps the next-newest live open when the newest aborts between sweeps",
+      siblingCount: 2,
+      abortLater: false,
+      abortNewest: "between" as const,
+    },
+  ])("queued managed eviction: $scenario", async ({ siblingCount, abortLater, abortNewest }) => {
+    const origin = "http://127.0.0.1:3009";
+    const sweepStarted = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+    const releaseSweep = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    let sweepIndex = 0;
+    vi.spyOn(sessionTabTracking, "readDurableTabs").mockImplementation(async () => {
+      const index = sweepIndex++;
+      sweepStarted[index]?.resolve();
+      await releaseSweep[index]?.promise;
+      return [];
+    });
+    const pages = Array.from({ length: 8 }, (_, i) => page(`OLD${i + 1}`));
+    vi.spyOn(sessionTabStore, "readBrowserDashboardTabs").mockResolvedValue(
+      (abortLater ? pages.slice(0, 1) : pages).map((tab) => retainedDashboardRecord(tab.id)),
+    );
+    mockCreatedTarget("TRIGGER", origin).mockImplementation(async ({ url }) => {
+      const targetId = new URL(url).pathname.slice(1);
+      pages.unshift(page(targetId, url));
+      return { targetId, finalUrl: url };
+    });
+    const closed: string[] = [];
+    const newest = new AbortController();
+    let abortNewestOnNextList = false;
+    const { openclaw, runtime } = setup(async (url) => {
+      if (url.endsWith("/json/list")) {
+        if (abortNewestOnNextList) {
+          abortNewestOnNextList = false;
+          newest.abort();
+        }
+        return Response.json(pages);
+      }
+      if (url.endsWith("/json/version")) {
+        return Response.json({
+          webSocketDebuggerUrl: "ws://127.0.0.1:18800/devtools/browser/test",
+        });
+      }
+      if (url.includes("/json/close/")) {
+        const id = url.split("/").at(-1)!;
+        const index = pages.findIndex((tab) => tab.id === id);
+        if (index !== -1) {
+          pages.splice(index, 1);
+          closed.push(id);
+        }
+        return new Response();
+      }
+      throw new Error("unexpected fetch: " + url);
+    });
+    runtime.running = mockLaunchedChrome(vi.fn(), 1234);
+    const trigger = new AbortController();
+    const later = new AbortController();
+    try {
+      await openclaw.openTab(`${origin}/TRIGGER`, { signal: trigger.signal });
+      await sweepStarted[0]!.promise;
+      await openclaw.openTab(`${origin}/LIVE`);
+      await Promise.all(
+        Array.from({ length: siblingCount - 1 }, (_, i) =>
+          openclaw.openTab(`${origin}/LATER${i}`, { signal: later.signal }),
+        ),
+      );
+      if (abortNewest) {
+        await openclaw.openTab(`${origin}/ABORTED`, { signal: newest.signal });
+        if (abortNewest === "before") {
+          newest.abort();
+        }
+      }
+      trigger.abort();
+      releaseSweep[0]!.resolve();
+      await sweepStarted[1]!.promise;
+      expect(closed).toEqual([]);
+      if (abortLater) {
+        later.abort();
+      }
+      abortNewestOnNextList = abortNewest === "between";
+    } finally {
+      releaseSweep.forEach((gate) => gate.resolve());
+    }
+    if (!abortLater) {
+      await sweepStarted[2]!.promise;
+      await setImmediate();
+      expect(pages.map((tab) => tab.id)).toEqual([
+        "LATER0",
+        "OLD1",
+        "OLD2",
+        "OLD3",
+        "OLD4",
+        "OLD5",
+        "OLD6",
+        "OLD7",
+        "OLD8",
+      ]);
+      expect(closed.toSorted()).toEqual(
+        abortNewest ? ["ABORTED", "LIVE", "TRIGGER"] : ["LIVE", "TRIGGER"],
+      );
+      return;
+    }
+    await expect.poll(() => pages.length, { timeout: 1_000 }).toBe(8);
+    expect(closed).toHaveLength(siblingCount + 1);
+    expect(closed).not.toContain("LIVE");
+    expect(closed).not.toContain("OLD1");
+    if (siblingCount === 2) {
+      expect(closed).toEqual(["OLD8", "OLD7", "OLD6"]);
+    }
   });
 
   it.each([
