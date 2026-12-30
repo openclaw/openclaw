@@ -618,10 +618,16 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("The desktop cache did not retain the offline handler")
             expect_handler((fallback or launcher).name)
 
-        # GIO can use a working fallback even without a saved choice.
+        # A working GIO fallback does not imply the user selected it.
+        # The preferred package may even have been uninstalled.
         preferences.unlink(missing_ok=True)
         write_launcher(f"{binary.name} %u")
-        for fallback in (None, applications / "link-router.desktop"):
+        fallback_router = applications / "link-router.desktop"
+        packaged = f"[Default Applications]\n{mime}={launcher.name};\n".encode()
+        for fallback, saved in ((None, None), (fallback_router, None), (fallback_router, packaged)):
+            if saved:
+                launcher.unlink()
+                preferences.write_bytes(saved)
             if fallback:
                 fallback.write_text(
                     f"[Desktop Entry]\nType=Application\nName=Router\nExec={receiver.name} %u\nMimeType={mime};\n"
@@ -632,7 +638,8 @@ class GatewaySwitchFixture(GatewayFixture):
             wait("Studio Gateway", "heading")
             wait("Selected: Studio Gateway")
             expect_current_handler()
-            if preferences.exists() or cache.read_bytes() != original_cache:
+            current_prefs = preferences.read_bytes() if preferences.exists() else None
+            if current_prefs != saved or cache.read_bytes() != original_cache:
                 raise RuntimeError("Repair with an implicit fallback changed the handler order")
             if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
                 raise RuntimeError("The repaired handler lost its place in XDG")
@@ -789,7 +796,6 @@ class GatewaySwitchFixture(GatewayFixture):
 
         # Only GNOME knows about this router. In XFCE the sole user default
         # points at the missing package and only its system cache remains.
-        packaged = f"[Default Applications]\n{mime}={launcher.name};\n".encode()
         preferences.write_bytes(packaged)
         generated.unlink()
         cache.unlink()

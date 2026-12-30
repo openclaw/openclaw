@@ -641,16 +641,15 @@ fn saved_registration(
                     return Ok(Registration::Keep);
                 }
                 // An uninstalled package leaves its ID in the user's file.
-                // Allow an indexed fallback, checking lower preferences first.
-                // Reinstalling the package must restore its priority.
+                // Keep other results for the remaining preference checks.
+                // A router found only by GIO need not be a saved choice.
                 if !offline_choice
                     && rest.is_empty()
                     && first.as_str() == package
                     && !matches!(launcher, PackageLauncher::Other)
-                    && others.iter().all(|id| *id == package)
                 {
                     assign = false;
-                    others.clear();
+                    others.retain(|id| *id != package);
                     continue;
                 }
                 offline_choice = true;
