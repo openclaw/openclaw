@@ -135,10 +135,8 @@ export function resolveGatewayOwnerOnlyToolDenylist(
   );
 }
 
-export function resolveScheduledChildOwnerToolDenylist(turnTainted = false): string[] {
-  return GATEWAY_OWNER_ONLY_CORE_TOOLS.filter(
-    (name) => turnTainted || !retainedOperatorToolNames.has(name),
-  );
+export function resolveScheduledChildOwnerToolDenylist(): string[] {
+  return GATEWAY_OWNER_ONLY_CORE_TOOLS.filter((name) => !retainedOperatorToolNames.has(name));
 }
 
 export function resolveOperatorScopedToolDenylist(

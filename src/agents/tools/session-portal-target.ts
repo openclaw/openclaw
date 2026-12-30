@@ -35,7 +35,6 @@ export function prepareSessionPortalToolAccess(input: {
   senderIsOwner?: boolean;
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
   operationalRunInstance?: OperationalRunInstanceRef;
-  isTurnTainted?: () => boolean;
   sandboxed: boolean;
   runId?: string;
   cronSelfRemoveOnlyJobId?: string;
@@ -74,7 +73,7 @@ export function prepareSessionPortalToolAccess(input: {
     sessionPortalTarget,
     ownerOnlyCoreToolDenylist,
     childOwnerOnlyToolDenylist: scheduledOwner
-      ? withoutIndependentAuthority(resolveScheduledChildOwnerToolDenylist(input.isTurnTainted?.()))
+      ? withoutIndependentAuthority(resolveScheduledChildOwnerToolDenylist())
       : ownerOnlyCoreToolDenylist,
     ownerToolCurrentAssertion: operatorAuthority
       ? (toolName: string) =>
