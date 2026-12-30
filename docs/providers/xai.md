@@ -161,8 +161,9 @@ Set `enabled: true` for a tool to use it with another provider, or `enabled: fal
     - For reference images, set `imageRoles` to `reference_image` on every image, up to 7.
     - Video edit and extend need remote `http(s)` URLs; local video files are not accepted.
       Local images are.
-    - The default timeout is 600 seconds. Change it with `video_generate.timeoutMs` or
-      `agents.defaults.mediaModels.video.timeoutMs`.
+    - Submission, polling, and download share one timeout. `video_generate.timeoutMs`
+      takes precedence over `agents.defaults.mediaModels.video.timeoutMs`, then
+      `timeouts["plugin.xai.video-generation"]`. The default is 600000 ms.
     - Other accepted 1.5 ids: `grok-imagine-video-1.5-preview`,
       `grok-imagine-video-1.5-2026-05-30`, and `grok-imagine-video-1.5-lite` (its
       `1080P` is upscaled from 720p).

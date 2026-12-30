@@ -41,7 +41,7 @@ beforeEach(() => submit());
 function poll(payload: Record<string, unknown>) {
   fetchMock.mockResolvedValueOnce(Response.json(payload));
 }
-const video = { url: "https://cdn.x.ai/video.mp4" };
+const video = { url: "https://video.example.test/video.mp4" };
 const videoHeaders = { "content-type": "video/mp4" };
 function complete() {
   submit();
@@ -64,36 +64,93 @@ function generate(overrides: Partial<VideoGenerationRequest> = {}) {
 const model15 = "grok-imagine-video-1.5";
 const models15 = [model15, `${model15}-preview`, `${model15}-2026-05-30`, `${model15}-lite`];
 
-it("releases submission before polling, waits on pending, then downloads", async () => {
+it.each([
+  ["provider default", undefined, undefined, 600_000, 10_000],
+  ["shorter map", 30_000, undefined, 30_000, 10_000],
+  ["longer map, past the old poll limit", 700_000, undefined, 700_000, 605_000],
+  ["shorter explicit", 30_000, 15_000, 15_000, 10_000],
+  ["longer explicit", 30_000, 120_000, 120_000, 45_000],
+  ["invalid explicit falls back to map", 30_000, 0, 30_000, 10_000],
+] as const)(
+  "finishes one submission within the %s budget",
+  async (_name, configured, timeoutMs, budget, readyAt) => {
+    vi.useFakeTimers({ now: 0 });
+    try {
+      let released = false;
+      post.mockResolvedValue({
+        response: Response.json({ request_id: "req" }),
+        release: async () => {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 5_000);
+          });
+          released = true;
+        },
+      });
+      fetchMock.mockImplementation(async (url) => {
+        if (url === video.url) {
+          return new Response("video-bytes", { headers: videoHeaders });
+        }
+        expect(released).toBe(true);
+        return Response.json(
+          Date.now() >= readyAt ? { status: "done", video } : { status: "pending" },
+        );
+      });
+      const result = generate({
+        cfg:
+          configured === undefined
+            ? {}
+            : { timeouts: { "plugin.xai.video-generation": configured } },
+        timeoutMs,
+      }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(readyAt - 9_999);
+      expect(await result).toMatchObject({
+        videos: [{ buffer: Buffer.from("video-bytes"), mimeType: "video/mp4" }],
+        metadata: { requestId: "req" },
+      });
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(request()).toMatchObject({ timeoutMs: budget });
+      const calls = fetchMock.mock.calls;
+      expect(calls).toHaveLength(readyAt / 5_000 + 1);
+      expect(calls.slice(0, -1).map((call) => call[2])).toEqual(
+        Array.from({ length: readyAt / 5_000 }, (_, index) => budget - (index + 1) * 5_000),
+      );
+      expect(calls.at(-1)?.slice(0, 3)).toEqual([video.url, { method: "GET" }, budget - readyAt]);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("stops polling an unfinished task at the deadline without resubmitting", async () => {
   vi.useFakeTimers();
   try {
-    const events: string[] = [];
-    post.mockResolvedValue({
-      response: Response.json({ request_id: "req" }),
-      release: async () => {
-        events.push("release");
-      },
+    fetchMock.mockImplementation(async () => Response.json({ status: "pending" }));
+    const failure = generate({ timeoutMs: 7_500 }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(7_500);
+    expect(await failure).toMatchObject({
+      message: "xAI video generation request req timed out after 7500ms",
     });
-    for (const status of ["pending", "done"]) {
-      fetchMock.mockImplementationOnce(async () => {
-        events.push(status);
-        return Response.json({ status, video });
-      });
-    }
+    expect(fetchMock.mock.calls.map((call) => call[2])).toEqual([7_500, 2_500]);
+    expect(post).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the completed task ID when no time remains for the download", async () => {
+  vi.useFakeTimers();
+  try {
     fetchMock.mockImplementationOnce(async () => {
-      events.push("download");
-      return new Response("video-bytes", { headers: videoHeaders });
+      vi.advanceTimersByTime(1_000);
+      return Response.json({ status: "done", video });
     });
-    const pending = generate({ durationSeconds: 6, aspectRatio: "9:16", resolution: "720P" });
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(4_999);
-    expect(events).toEqual(["release", "pending"]);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(await pending).toMatchObject({
-      videos: [{ mimeType: "video/mp4" }],
-      metadata: { requestId: "req" },
-    });
-    expect(events).toEqual(["release", "pending", "done", "download"]);
+    await expect(generate({ timeoutMs: 1_000 })).rejects.toThrow(
+      /timed out.*xai video task req completed/i,
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledTimes(1);
   } finally {
     vi.useRealTimers();
   }

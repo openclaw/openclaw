@@ -3,19 +3,17 @@ import {
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
-import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   assertOkOrThrowHttpError,
   executeProviderOperationWithRetry,
   fetchWithTimeoutGuarded,
-  type ProviderOperationTimeoutMs,
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   pollProviderOperation,
   postJsonResponse,
   readProviderJsonObjectResponse,
-  resolveProviderOperationTimeoutMs,
   resolveProviderApiKeyHttpRequestConfig,
   sanitizeConfiguredModelProviderRequest,
   waitProviderOperationPollInterval,
@@ -194,11 +192,17 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
     createXaiVideoGenerationProviderMetadata({ isProviderApiKeyConfiguredAsync }),
     {
       async generateVideo(req) {
-        const requestTimeoutMs = resolveTimeoutMs(
-          "plugin.xai.video-generation",
-          XAI_VIDEO_DEFAULT_TIMEOUT_MS,
-          req.cfg,
-        );
+        const operationTimeoutMs =
+          clampPositiveTimerTimeoutMs(req.timeoutMs) ??
+          resolveTimeoutMs("plugin.xai.video-generation", XAI_VIDEO_DEFAULT_TIMEOUT_MS, req.cfg);
+        const deadline = createProviderOperationDeadline({
+          timeoutMs: operationTimeoutMs,
+          label: "xAI video generation",
+        });
+        const remainingTimeoutMs = createProviderOperationTimeoutResolver({
+          deadline,
+          defaultTimeoutMs: operationTimeoutMs,
+        });
         const { body, endpoint, mode } = prepareCreateRequest(req);
         const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
           await resolveProviderApiKeyHttpRequestConfig({
@@ -218,7 +222,7 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
           stage: "poll" | "download";
           requestFailedMessage: string;
           auditContext: string;
-          timeoutMs?: ProviderOperationTimeoutMs;
+          timeoutMs: () => number;
         }) => {
           return await executeProviderOperationWithRetry({
             provider: "xai",
@@ -227,10 +231,7 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
               const result = await fetchWithTimeoutGuarded(
                 params.url,
                 params.init,
-                resolvePositiveTimerTimeoutMs(
-                  typeof params.timeoutMs === "function" ? params.timeoutMs() : params.timeoutMs,
-                  requestTimeoutMs,
-                ),
+                params.timeoutMs(),
                 fetch,
                 {
                   ...(allowPrivateNetwork ? { ssrfPolicy: { allowPrivateNetwork: true } } : {}),
@@ -248,10 +249,6 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
             },
           });
         };
-        const deadline = createProviderOperationDeadline({
-          timeoutMs: req.timeoutMs,
-          label: "xAI video generation",
-        });
         const submitHeaders = new Headers(headers);
         submitHeaders.set("x-idempotency-key", crypto.randomUUID());
         const submitted = await postJsonResponse({
@@ -262,10 +259,7 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
           readOptions: { malformedResponseError: XAI_VIDEO_MALFORMED_RESPONSE },
           headers: submitHeaders,
           body,
-          timeoutMs: resolveProviderOperationTimeoutMs({
-            deadline,
-            defaultTimeoutMs: requestTimeoutMs,
-          }),
+          timeoutMs: remainingTimeoutMs(),
           fetchFn: fetch,
           allowPrivateNetwork,
           dispatcherPolicy,
@@ -276,20 +270,14 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
         if (!requestId) {
           throw new Error(submitError ?? "xAI video generation response missing request_id");
         }
-        const pollDeadline = createProviderOperationDeadline({
-          timeoutMs: resolveProviderOperationTimeoutMs({
-            deadline,
-            defaultTimeoutMs: requestTimeoutMs,
-          }),
-          label: `xAI video generation request ${requestId}`,
-        });
+        deadline.label = `xAI video generation request ${requestId}`;
         const completed = await pollProviderOperation<XaiVideoStatusResponse>({
-          deadline: pollDeadline,
+          deadline,
           maxAttempts: MAX_POLL_ATTEMPTS,
           timeoutMessage: `xAI video generation task ${requestId} did not finish in time`,
           wait: () =>
             waitProviderOperationPollInterval({
-              deadline: pollDeadline,
+              deadline,
               pollIntervalMs: POLL_INTERVAL_MS,
             }),
           read: async () => {
@@ -302,10 +290,7 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
                 method: "GET",
                 headers,
               },
-              timeoutMs: createProviderOperationTimeoutResolver({
-                deadline: pollDeadline,
-                defaultTimeoutMs: requestTimeoutMs,
-              }),
+              timeoutMs: remainingTimeoutMs,
             });
             try {
               const payload = await readProviderJsonObjectResponse(
@@ -343,11 +328,8 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
         const video = await downloadGeneratedVideoAsset({
           url: videoUrl,
           overflowUrl: videoUrl,
-          timeoutMs: createProviderOperationTimeoutResolver({
-            deadline,
-            defaultTimeoutMs: requestTimeoutMs,
-          }),
-          defaultTimeoutMs: requestTimeoutMs,
+          timeoutMs: remainingTimeoutMs,
+          defaultTimeoutMs: operationTimeoutMs,
           fetchFn: fetch,
           provider: "xai",
           taskId: requestId,

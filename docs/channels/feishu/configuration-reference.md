@@ -76,6 +76,12 @@ Full configuration: [Gateway configuration](/gateway/configuration)
 | `channels.feishu.tools.bitable`                               | Enable Bitable/Base tools                                                                                                               | `true`                               |
 | `channels.feishu.accounts.<id>.tools.bitable`                 | Per-account Bitable/Base tool gate                                                                                                      | inherited                            |
 
+For reaction notifications, each message or chat lookup uses the shorter of the
+account’s HTTP timeout and the time left in its verification window
+(`timeouts["plugin.feishu.reaction-verify"]`, 1500 ms by default). A saved
+`httpTimeoutMs` of 500 still limits the request to 500 ms. WebSocket discovery
+has a separate timeout.
+
 `webhookPath`, at the top level or per account, must be a normalized path beginning
 with `/`, such as `/feishu/events`. A query string is allowed and must match exactly.
 Full URLs, fragments, dot segments, and unencoded spaces or Unicode are rejected.

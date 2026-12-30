@@ -94,6 +94,41 @@ it("submits async Wan generation, polls task status, and downloads the resulting
   }
 });
 
+it.each([
+  { map: 30_000, env: 30_000, caller: 120_000, expected: 120_000 },
+  { map: 120_000, env: 120_000, caller: 30_000, expected: 30_000 },
+  { map: undefined, env: 30_000, caller: undefined, expected: 30_000 },
+  { map: 45_000, env: 30_000, caller: undefined, expected: 45_000 },
+  { map: 30_000, env: 30_000, caller: 0, expected: 30_000 },
+  { map: undefined, env: undefined, caller: 180_000, expected: 180_000 },
+])(
+  "shares a Wan deadline across stages (caller $caller, map $map, env $env)",
+  async ({ map, env, caller, expected }) => {
+    vi.useFakeTimers();
+    try {
+      const timeouts: Record<string, number> = map ? { "media.video.generation": map } : {};
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "media.video.generation": env }));
+      mockSuccessfulDashscopeVideoTask({ postJsonRequestMock, fetchWithTimeoutMock });
+      postJsonRequestMock.mockImplementationOnce(async () => ({
+        response: Response.json({ request_id: "req-1", output: { task_id: "task-1" } }),
+        release: async () => {
+          vi.advanceTimersByTime(1_000);
+        },
+      }));
+      const result = await generateVideo({ timeoutMs: caller, cfg: { timeouts } });
+      expectSuccessfulDashscopeVideoResult(result);
+      expect(postJsonRequestMock).toHaveBeenCalledTimes(1);
+      expect(postJsonRequestMock.mock.calls[0]?.[0]).toMatchObject({ timeoutMs: expected });
+      expect(fetchWithTimeoutMock.mock.calls.map((call) => call[2])).toEqual([
+        expected - 1_000,
+        expected - 1_000,
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it("routes a custom Standard endpoint to its own AIGC host", async () => {
   const aigcBaseUrl = "https://proxy.example.test/vendor-prefix";
   mockSuccessfulDashscopeVideoTask({ postJsonRequestMock, fetchWithTimeoutMock });

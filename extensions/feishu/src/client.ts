@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Agent } from "node:https";
 import { createRequire } from "node:module";
 import * as Lark from "@larksuiteoapi/node-sdk";
@@ -213,6 +214,15 @@ function resolveSdkDomain(domain: FeishuDomain | undefined): Lark.Domain {
   return domain === "lark" ? Lark.Domain.Lark : Lark.Domain.Feishu;
 }
 
+const httpDeadline = new AsyncLocalStorage<number>();
+
+export function withFeishuHttpDeadline<T>(
+  timeoutMs: number,
+  request: () => Promise<T>,
+): Promise<T> {
+  return httpDeadline.run(performance.now() + timeoutMs, request);
+}
+
 function createFeishuHttpInstance(
   resolveRequestTimeoutMs: (options?: Lark.HttpRequestOptions<unknown>) => number,
   configuredDomain?: FeishuDomain,
@@ -370,6 +380,14 @@ function createFeishuHttpInstance(
     const prepared = await injectRequestOptions(options, authority);
     return effect.initiate(() => {
       authority?.assertCurrent();
+      const deadline = httpDeadline.getStore();
+      if (deadline !== undefined) {
+        const remaining = Math.ceil(deadline - performance.now());
+        if (remaining <= 0) {
+          throw new Error("Feishu HTTP deadline exceeded");
+        }
+        prepared.timeout = Math.min(prepared.timeout || Infinity, remaining);
+      }
       return send(prepared);
     });
   }

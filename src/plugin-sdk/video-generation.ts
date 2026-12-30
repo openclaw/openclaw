@@ -1,3 +1,4 @@
+import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL,
@@ -141,14 +142,12 @@ export function buildDashscopeVideoGenerationProvider(
         url: `${aigcBaseUrl}/api/v1/services/aigc/video-generation/video-synthesis`,
         headers,
         baseUrl: aigcBaseUrl,
-        timeoutMs: req.timeoutMs,
         fetchFn: fetch,
         allowPrivateNetwork,
         dispatcherPolicy,
-        defaultTimeoutMs: resolveTimeoutMs(
-          "media.video.generation",
-          DEFAULT_VIDEO_GENERATION_TIMEOUT_MS,
-        ),
+        defaultTimeoutMs:
+          clampPositiveTimerTimeoutMs(req.timeoutMs) ??
+          resolveTimeoutMs("media.video.generation", DEFAULT_VIDEO_GENERATION_TIMEOUT_MS, req.cfg),
       });
     },
   };

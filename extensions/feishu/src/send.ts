@@ -215,10 +215,9 @@ export async function getMessageFeishu(params: {
   cfg: ClawdbotConfig;
   messageId: string;
   accountId?: string;
-  timeoutMs?: number;
 }): Promise<FeishuMessageInfo | null> {
   const { cfg, messageId, accountId } = params;
-  const client = createConfiguredFeishuClient({ cfg, accountId, timeoutMs: params.timeoutMs });
+  const client = createConfiguredFeishuClient({ cfg, accountId });
 
   try {
     const response = (await client.im.message.get({

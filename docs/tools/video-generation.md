@@ -181,7 +181,9 @@ looping clip.
 <ParamField path="filename" type="string">Output filename hint.</ParamField>
 <ParamField path="timeoutMs" type="number">
   Provider operation timeout in milliseconds. Defaults to
-  `agents.defaults.mediaModels.video.timeoutMs`, then the provider default. For Runway and
+  `agents.defaults.mediaModels.video.timeoutMs`, then the provider default.
+  For Alibaba and Qwen Wan, `timeouts["media.video.generation"]` sets the default
+  (120000 ms), not a cap on a longer request. For Runway and
   Together, an explicit timeout covers submission, polling, and download together; by default,
   polling allows 120 seconds for Runway and 20 minutes for Together.
 </ParamField>
