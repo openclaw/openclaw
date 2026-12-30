@@ -462,6 +462,7 @@ export async function maybeSpawnVisibleSession(
       ? params.task
       : buildSubagentTaskMessage({
           task: params.task,
+          runTimeoutSeconds,
           spawnMode: "session",
           childDepth: callerDepth + 1,
           maxSpawnDepth:

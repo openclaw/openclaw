@@ -707,6 +707,7 @@ describe("spawnAcpDirect", () => {
     expectInitializeSessionFields({ agent: "codex", runtimeOptions: { timeoutSeconds: 86_400 } });
     const agentCall = gatewayRequest("agent");
     expect(agentCall?.params?.timeout).toBe(172_800);
+    expect(agentCall.params?.message).toContain("Run budget: at most 86400 seconds");
   });
 
   it("rejects OpenClaw config agent ids when runtime=acp targets a native agent", async () => {

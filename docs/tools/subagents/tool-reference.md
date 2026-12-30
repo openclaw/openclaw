@@ -169,7 +169,7 @@ uses `suggest`.
   Override the sub-agent model. Invalid values are skipped and the sub-agent runs on the default model with a warning in the tool result.
 </ParamField>
 <ParamField path="runTimeoutSeconds" type="integer">
-  Run timeout for this child (native, ACP, or visible). Non-negative; `0` disables the timeout.
+  Workers see their initial time limit and can return partial work. `0` disables the timeout.
 </ParamField>
 <ParamField path="thinking" type="string">
   Override the thinking level, from the first turn.

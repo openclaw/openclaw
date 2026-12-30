@@ -105,6 +105,7 @@ import { captureSubagentSpawnGatewayContext, readGatewayRunId } from "./subagent
 import { resolveSubagentSpawnOwnership } from "./subagent-spawn-ownership.js";
 import { resolveParticipationSpawnError } from "./subagent-spawn-participation.js";
 import { resolveConfiguredSubagentRunTimeoutSeconds } from "./subagent-spawn-plan.js";
+import { withSubagentRunBudget } from "./subagent-system-prompt.js";
 
 type SpawnAcpSandboxMode = "inherit" | "require";
 
@@ -600,7 +601,10 @@ export async function spawnAcpDirect(
       const response = await runWithAgentToolSourceExecutionScope(ctx.assertActive, () =>
         launchAcpChildThroughGateway({
           assertDispatchCurrent: ctx.assertActive,
-          task: params.task,
+          task: withSubagentRunBudget(
+            params.task,
+            runtimeOptionsResult.runtimeOptions?.timeoutSeconds,
+          ),
           sessionKey,
           deliveryPlan,
           childIdem,

@@ -236,6 +236,7 @@ describe("recursive spawn production boundary", () => {
       const request = {
         context: "isolated" as const,
         thinking: "low",
+        runTimeoutSeconds: 90,
         senderIsOwner: false,
         spawnedBySenderIsOwner: false,
       };
@@ -259,6 +260,7 @@ describe("recursive spawn production boundary", () => {
         sessionKey: details.childSessionKey,
         provider: "custom",
         model: "child-model",
+        prompt: expect.stringContaining("Run budget: at most 90 seconds"),
       });
       const source = expectDefined(getRpcSource(details.runId), "accepted child source");
       expect(getRpcSourceIdentity(source)).toMatchObject({
