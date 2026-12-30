@@ -250,7 +250,37 @@ describe("reads lists back no worse than before native lists", () => {
       blocks: typed(list("ordered", 0, ["a", "a longer second item"])),
       main: "a\na longer second item",
     },
-  ])("reads typed lists as main does: $name", ({ message, blocks, main }) => {
+    {
+      name: "another app's labelled link",
+      message: "See build 42\nFix login",
+      blocks: [
+        section("See <https://ci.example.com/42|build 42>"),
+        ...typed(list("bullet", 0, ["Fix login"])),
+      ],
+      main: "See <https://ci.example.com/42|build 42>\nFix login",
+    },
+    {
+      name: "another app's formatting",
+      message: "Status prod\nFix login",
+      blocks: [section("*Status* `prod`"), ...typed(list("bullet", 0, ["Fix login"]))],
+      main: "*Status* `prod`\nFix login",
+    },
+    {
+      name: "another app's flattened text",
+      message: "Plan <https://example.com/a> Fix login",
+      blocks: [
+        section("Plan\n<https://example.com/a|https://example.com/a>"),
+        ...typed(list("bullet", 0, ["Fix login"])),
+      ],
+      main: "Plan\n<https://example.com/a|https://example.com/a>\nFix login",
+    },
+    {
+      name: "a mention label only the blocks have",
+      message: "Ask <@U1>\nFix login",
+      blocks: [section("Ask <@U1|bob>"), ...typed(list("bullet", 0, ["Fix login"]))],
+      main: "Ask <@U1|bob>\nFix login",
+    },
+  ])("reads other lists as main does: $name", ({ message, blocks, main }) => {
     expect(resolveSlackMessageText({ text: message, blocks })).toBe(main);
   });
 });

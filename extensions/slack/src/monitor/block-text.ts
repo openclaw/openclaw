@@ -160,6 +160,18 @@ function containsWordsInOrder(text: string, expected: string): boolean {
   });
 }
 
+function keepsSlackBlocksDetail(messageText: string, blocksText: string): boolean {
+  const expected = blocksText.replace(/<(?:mailto:|http:\/\/)?([^|>\n]+)\|\1>/gu, "$1");
+  const count = (text: string, pattern: RegExp) => text.match(pattern)?.length ?? 0;
+  return (
+    containsWordsInOrder(messageText, expected) &&
+    [...expected.matchAll(/<[^>\n]+/gu)].every(([token]) => messageText.includes(token)) &&
+    [/[*_~`]/gu, /\n/gu, /\s/gu].every(
+      (pattern) => count(messageText, pattern) >= count(expected, pattern),
+    )
+  );
+}
+
 function chooseSlackPrimaryText(params: {
   messageText: string | undefined;
   blocksText: SlackBlocksText | undefined;
@@ -182,7 +194,7 @@ function chooseSlackPrimaryText(params: {
       ? blocksText.text
       : `${messageText}\n${blocksText.text}`;
   }
-  if (params.hasList && containsWordsInOrder(messageText, blocksText.text)) {
+  if (params.hasList && keepsSlackBlocksDetail(messageText, blocksText.text)) {
     return messageText;
   }
   const preview = messageText.trim();
