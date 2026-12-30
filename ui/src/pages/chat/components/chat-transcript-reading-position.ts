@@ -308,6 +308,7 @@ export class TranscriptReadingPosition {
       resolveScrollBehavior() !== "smooth" ||
       !document.getSelection()?.isCollapsed
     ) {
+      this.cancelGrowth();
       return;
     }
     const remaining =
