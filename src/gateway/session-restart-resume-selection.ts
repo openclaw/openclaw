@@ -11,12 +11,14 @@ import { isSubagentCompletionSourceId } from "../agents/subagents/registry/subag
 import { subagentRegistryLog } from "../agents/subagents/registry/subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import {
+  getLatestLiveSubagentRunByChildSessionKey,
   isSubagentRunLive,
   listLiveSubagentSessions,
   listYieldWaitingSessions,
   resolveRootSubagentRequester,
   restartSessionOwnerKey,
 } from "../agents/subagents/registry/subagent-registry-read.js";
+import { isRequesterSettleMemberReady } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { matchesRestartResumeWriter } from "../config/sessions/session-restart-resume-scope.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
@@ -286,15 +288,18 @@ export async function selectLiveRestartResumeSessions(
       claim?.inputs.length === 1 && claim.sources.length <= 1 && !claim.releaseRequested
         ? chatInputRunId
         : undefined;
-    const directChat =
-      parseAgentSessionKey(operation.key)?.rest.startsWith("dashboard:") &&
-      (chatInputRunId ||
-        (source?.internalEventExecution &&
-          provenance?.kind === "internal_system" &&
-          provenance.sourceTool === "restart"));
     const scheduledAutomation =
       claim?.sources.some((item) => item.run.scheduledAutomation) &&
       !readReplyOperationAcceptedUserReply(operation);
+    const needsResume =
+      !scheduledAutomation &&
+      !reset &&
+      (!operation.result || restartAborted) &&
+      !hasCommittedReplyOperationOutcome(operation);
+    const childRun = getLatestLiveSubagentRunByChildSessionKey(operation.key);
+    const directChat =
+      parseAgentSessionKey(operation.key)?.rest.startsWith("dashboard:") &&
+      (chatInputRunId || (needsResume && (!childRun || isRequesterSettleMemberReady(childRun))));
     add({
       sessionKey: operation.key,
       agentId: operation.agentId,
@@ -311,11 +316,7 @@ export async function selectLiveRestartResumeSessions(
         : {}),
       directChat: Boolean(directChat),
       scheduledAutomation,
-      needsResume:
-        !scheduledAutomation &&
-        !reset &&
-        (!operation.result || restartAborted) &&
-        !hasCommittedReplyOperationOutcome(operation),
+      needsResume,
     });
   }
   const liveSources = new Map<string, string | null>();
