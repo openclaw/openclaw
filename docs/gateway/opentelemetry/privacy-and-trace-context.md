@@ -41,6 +41,8 @@ Send a `traceparent` with every request; it does not carry over to the next one.
 
 `traceparent` does not affect authentication or permissions.
 
+When tracing is enabled, the Gateway sends the caller's `traceparent` with each invocation to a paired node. The OpenClaw Node.js host returns it on progress and result requests for that invocation only. Older node hosts can still reply without it.
+
 With tracing on, OpenClaw also sends its own `traceparent` header on outbound model requests. It replaces any `traceparent` that a plugin or provider option sets.
 
 ## MCP tool calls

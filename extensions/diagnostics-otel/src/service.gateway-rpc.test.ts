@@ -64,7 +64,7 @@ function expectRpcPoints(
   );
 }
 
-const healthRpc = { type: "gateway.rpc", method: "health" } as const;
+const chatRpc = { type: "gateway.rpc", method: "chat.send" } as const;
 const completed = { durationMs: 100, outcome: "completed" } as const;
 
 function emitCompletedExec(scope: DiagnosticTraceContext | undefined) {
@@ -486,7 +486,7 @@ test.each([
       { onAuditHealth: (event) => auditSamples.push(event.rows.accepted) },
     );
     emitInternalDiagnosticEventForTest(auditHealthSample(6));
-    emit({ ...healthRpc, phase: "response", outcome: "ok", durationMs: 10 });
+    emit({ ...chatRpc, phase: "response", outcome: "ok", durationMs: 10 });
     emit({ type: "gateway.ws.event", event: "chat", count: 1, bytes: 128 });
     emit({ type: "gateway.ws.connections", operators: 1 });
     emit({ type: "sessions.list.retention", views: 3, refs: 17, estimatedBytes: 3_504 });
@@ -549,16 +549,16 @@ test("keeps parentless Gateway RPC spans out of unrelated ambient OpenTelemetry 
     await waitForDiagnosticEventsDrained();
     const diagnosticRoot = createDiagnosticTraceContext();
     await context.with(trace.setSpan(context.active(), unrelated), async () => {
-      emit({ ...healthRpc, phase: "response", outcome: "ok", durationMs: 10 });
+      emit({ ...chatRpc, phase: "response", outcome: "ok", durationMs: 10 });
       emit({
-        ...healthRpc,
+        ...chatRpc,
         phase: "handler",
         outcome: "returned",
         durationMs: 20,
         admissionMs: 5,
         trace: diagnosticRoot,
       });
-      emit({ ...healthRpc, ...dispatched(25), trace: diagnosticRoot });
+      emit({ ...chatRpc, ...dispatched(25), trace: diagnosticRoot });
       await waitForDiagnosticEventsDrained();
     });
 
@@ -574,6 +574,94 @@ test("keeps parentless Gateway RPC spans out of unrelated ambient OpenTelemetry 
     }
   } finally {
     unrelated.end();
+  }
+});
+
+test("keeps callerless node and client traffic in metrics without exporting RPC roots", async () => {
+  const { reader } = installTestMeter();
+  const { service, ctx } = await startOtelService({ traces: true, metrics: true });
+  const methods = ["node.event", "health", "connect", "system-event"];
+  const caller = { traceId: "4bf92f3577b34da6a3ce929d0e0e4736", spanId: "00f067aa0ba902b7" };
+  for (const method of methods) {
+    for (const scope of [
+      createDiagnosticTraceContext(),
+      createChildDiagnosticTraceContext(caller),
+    ]) {
+      const rpc = { type: "gateway.rpc", method, trace: scope } as const;
+      emit({ ...rpc, phase: "received" });
+      emit({ ...rpc, phase: "response", outcome: "ok", durationMs: 10 });
+      emit({ ...rpc, phase: "handler", outcome: "returned", durationMs: 20, admissionMs: 2 });
+      emit({ ...rpc, ...dispatched(25), queueWaitMs: 1 });
+    }
+  }
+  await waitForDiagnosticEventsDrained();
+  const metrics = await collectTestMetrics(reader, "openclaw.gateway.rpc.");
+  await service.stop?.(ctx);
+  for (const method of methods) {
+    const attrs = { "openclaw.gateway.rpc.method": method };
+    expectRpcPoints(metrics, "requests", [[attrs, 2]]);
+    for (const metric of ["first_response_ms", "handler_ms", "admission_ms", "queue_wait_ms"]) {
+      expectRpcPoints(metrics, metric, [[attrs, expect.objectContaining({ count: 2 })]]);
+    }
+    const spans = finishedSpans().filter(
+      (span) => span.attributes["openclaw.gateway.rpc.method"] === method,
+    );
+    expect(spans.map((span) => span.name).toSorted()).toEqual([
+      "openclaw.gateway.rpc.dispatch",
+      "openclaw.gateway.rpc.handler",
+      "openclaw.gateway.rpc.response",
+    ]);
+    for (const span of spans) {
+      expect(span.parentSpanContext).toMatchObject(caller);
+    }
+  }
+});
+
+test("uses the exported node.invoke dispatch as parent for progress and result phases", async () => {
+  let resolve: ((scope: DiagnosticTraceContext) => DiagnosticTraceContext | undefined) | undefined;
+  await startOtelService({
+    traces: true,
+    configure(ctx) {
+      const diagnostics = ctx.internalDiagnostics!;
+      ctx.internalDiagnostics = {
+        ...diagnostics,
+        registerTracePropagationBridge(bridge) {
+          resolve = (scope) => bridge.resolveTraceContext(scope, "node");
+          return diagnostics.registerTracePropagationBridge!(bridge);
+        },
+      };
+    },
+  });
+  const caller = { traceId: "4bf92f3577b34da6a3ce929d0e0e4736", spanId: "00f067aa0ba902b7" };
+  const invoke = {
+    type: "gateway.rpc",
+    method: "node.invoke",
+    trace: createChildDiagnosticTraceContext(caller),
+  } as const;
+  emit({ ...invoke, phase: "received" });
+  const exported = resolve?.(invoke.trace);
+  expect(exported?.traceId).toBe(caller.traceId);
+  for (const method of ["node.invoke.progress", "node.invoke.result"]) {
+    const reply = { ...invoke, method, trace: createChildDiagnosticTraceContext(exported!) };
+    emit({ ...reply, phase: "received" });
+    emit({ ...reply, phase: "response", outcome: "ok", durationMs: 1 });
+    emit({ ...reply, phase: "handler", outcome: "returned", durationMs: 2, admissionMs: 1 });
+    emit({ ...reply, ...dispatched(3) });
+  }
+  emit({ ...invoke, ...dispatched(10) });
+  await waitForDiagnosticEventsDrained();
+  const spans = finishedSpans();
+  const parent = spans.find(
+    (span) => span.attributes["openclaw.gateway.rpc.method"] === "node.invoke",
+  )!;
+  expect(parent.parentSpanContext).toMatchObject(caller);
+  const replies = spans.filter(
+    (span) => span !== parent && span.name.startsWith("openclaw.gateway.rpc."),
+  );
+  expect(replies).toHaveLength(6);
+  for (const reply of replies) {
+    expect(reply.spanContext().traceId).toBe(caller.traceId);
+    expect(reply.parentSpanContext?.spanId).toBe(parent.spanContext().spanId);
   }
 });
 
@@ -1041,8 +1129,7 @@ test.each([false, true])(
   },
 );
 
-const chatSend = (scope: DiagnosticTraceContext) =>
-  ({ ...healthRpc, method: "chat.send", trace: scope }) as const;
+const chatSend = (scope: DiagnosticTraceContext) => ({ ...chatRpc, trace: scope }) as const;
 const processedMessage = {
   type: "message.processed",
   channel: "webchat",
@@ -1544,7 +1631,7 @@ test("ends the oldest live dispatch span at its start when its completion never 
   await waitForDiagnosticEventsDrained();
   const requests = Array.from({ length: 4097 }, () => createDiagnosticTraceContext());
   for (const request of requests) {
-    emit({ ...healthRpc, phase: "received", trace: request });
+    emit({ ...chatRpc, phase: "received", trace: request });
   }
   await waitForDiagnosticEventsDrained();
   const ended = finishedSpansNamed("openclaw.gateway.rpc.dispatch");
@@ -1586,7 +1673,7 @@ test("ends a live RPC dispatch span when the exporter stops", async () => {
   const { service, ctx } = await startOtelService({ traces: true });
   await waitForDiagnosticEventsDrained();
   const request = createDiagnosticTraceContext();
-  emit({ ...healthRpc, method: "chat.send", trace: request, phase: "received" });
+  emit({ ...chatRpc, trace: request, phase: "received" });
   await waitForDiagnosticEventsDrained();
   expect(finishedSpansNamed("openclaw.gateway.rpc.dispatch")).toHaveLength(0);
 

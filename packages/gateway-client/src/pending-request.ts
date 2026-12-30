@@ -307,10 +307,12 @@ export class GatewayPendingRequests {
       };
       try {
         // Tracing is best effort: a failing tracer must not fail the request.
-        this.#invoke("trace", () => {
-          pending.trace = this.opts.traceRequest?.(method);
-        });
-        const traceparent = pending.trace?.traceparent;
+        if (!options?.traceparent) {
+          this.#invoke("trace", () => {
+            pending.trace = this.opts.traceRequest?.(method);
+          });
+        }
+        const traceparent = options?.traceparent ?? pending.trace?.traceparent;
         // Accepted edge case: a request within ~70 bytes of the payload limit can exceed it
         // only because traceparent was added; it fails visibly with GatewayPayloadLimitError.
         const frame = JSON.stringify({ type: "req", id, method, params, traceparent });

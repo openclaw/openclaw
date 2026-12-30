@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { captureNodeInvokeTraceparent } from "../infra/diagnostic-trace-propagation.js";
 import {
   NODE_MCP_TOOL_CALL_TIMEOUT_MS,
   NODE_MCP_TOOLS_CALL_COMMAND,
@@ -14,6 +15,7 @@ export function buildNodeInvokeRequest(params: {
   idempotencyKey?: string;
   sessionKey?: string;
 }) {
+  const traceparent = captureNodeInvokeTraceparent();
   return {
     id: params.id,
     nodeId: params.nodeId,
@@ -22,6 +24,7 @@ export function buildNodeInvokeRequest(params: {
     timeoutMs: params.timeoutMs,
     idempotencyKey: params.idempotencyKey,
     sessionKey: normalizeOptionalString(params.sessionKey),
+    ...(traceparent ? { traceparent } : {}),
   };
 }
 

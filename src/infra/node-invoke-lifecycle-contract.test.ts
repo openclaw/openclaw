@@ -1,16 +1,25 @@
 import fs from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { GatewayPendingRequests } from "../../packages/gateway-client/src/pending-request.js";
 import {
+  type RequestFrame,
   validateNodeInvokeProgressParams,
   validateNodeInvokeResultParams,
 } from "../../packages/gateway-protocol/src/index.js";
 import type fixtureData from "../../test/fixtures/node-invoke-lifecycle-contract.json";
 import { buildNodeInvokeRequest } from "../gateway/node-invoke-request.js";
+import { createNodeInvokeResponder, type NodeHostClient } from "../node-host/client.js";
 import {
   coerceNodeInvokeCancelPayload,
   coerceNodeInvokeInputPayload,
   coerceNodeInvokePayload,
 } from "../node-host/invoke-payload.js";
+import { createNodeInvokeProgressWriter } from "../node-host/node-invoke-progress.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "./diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "./diagnostic-trace-propagation.js";
 
 const fixture: typeof fixtureData = JSON.parse(
   fs.readFileSync(
@@ -20,6 +29,58 @@ const fixture: typeof fixtureData = JSON.parse(
 );
 
 describe("node invocation lifecycle contract", () => {
+  it("returns the exported caller on progress and result frames, not in command parameters", async () => {
+    const caller = createDiagnosticTraceContext();
+    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: (scope, purpose) =>
+          scope.spanId === caller.spanId && purpose === "node"
+            ? createDiagnosticTraceContext({ traceparent })
+            : undefined,
+      }),
+    );
+    const request = runWithDiagnosticTraceContext(caller, () =>
+      buildNodeInvokeRequest(fixture.request.canonical),
+    );
+    const frame = coerceNodeInvokePayload(request)!;
+    const frames: RequestFrame[] = [];
+    const pending = new GatewayPendingRequests({ createRequestId: () => "reply" });
+    const sender = {
+      send(raw: string) {
+        const sent: RequestFrame = JSON.parse(raw);
+        frames.push(sent);
+        pending.handleResponse({ type: "res", id: sent.id, ok: true });
+      },
+    };
+    const client: NodeHostClient = {
+      request: (method, params, opts) => pending.request(sender, method, params, opts),
+    };
+    const writer = createNodeInvokeProgressWriter({
+      client,
+      frame,
+      idleTimeoutMs: 1000,
+      onError: (error) => {
+        throw error;
+      },
+    });
+    await writer.write("chunk");
+    const untraced = coerceNodeInvokePayload({
+      ...request,
+      id: "second",
+      traceparent: "malformed",
+    })!;
+    await createNodeInvokeResponder(client, untraced).error("INVALID_REQUEST", "bad request");
+    await createNodeInvokeResponder(client, frame).json({});
+    expect(frames.map((sent) => [sent.method, sent.traceparent])).toEqual([
+      ["node.invoke.progress", traceparent],
+      ["node.invoke.result", undefined],
+      ["node.invoke.result", traceparent],
+    ]);
+    expect(validateNodeInvokeProgressParams(frames[0]?.params)).toBe(true);
+    expect(validateNodeInvokeResultParams(frames[2]?.params)).toBe(true);
+  });
+
   it("matches the Gateway request producer and node-host consumer", () => {
     expect(fixture.version).toBe(3);
     const request = fixture.request.canonical;
