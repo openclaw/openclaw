@@ -199,8 +199,8 @@ export async function processGatewayAllowlist(
       ? { ...shell, invocationPath: receiver.invocationPath, beforeSnapshot: revalidateShell }
       : undefined;
   const analysisOk = allowlistEval.analysisOk;
-  const commandAllowed = analysisOk && allowlistEval.allowlistSatisfied;
-  const allowlistAuthorizationSatisfied = receiverAllowed && commandAllowed;
+  const commandAllowlisted = analysisOk && allowlistEval.allowlistSatisfied;
+  const allowlistAuthorizationSatisfied = receiverAllowed && commandAllowlisted;
   const allowlistSatisfied = hostSecurity === "allowlist" && allowlistAuthorizationSatisfied;
   const obsoleteGeneratedApprovalCount = countObsoleteGeneratedExecApprovals(approvals.file);
   if (hostSecurity === "allowlist" && !allowlistSatisfied && obsoleteGeneratedApprovalCount > 0) {
@@ -215,16 +215,13 @@ export async function processGatewayAllowlist(
     commandText: allowlistEval.uncertainCwd ? undefined : params.command,
   });
   const durableApprovalSatisfied = receiverAllowed && durableCommandAllowed;
+  const commandAllowed = commandAllowlisted || durableCommandAllowed;
   const hasAllowlistMiss =
     hostSecurity === "allowlist" &&
     (!analysisOk || !allowlistSatisfied) &&
     !durableApprovalSatisfied;
   if (params.participationDenyMisses && hasAllowlistMiss) {
-    return deny(
-      commandAllowed || durableCommandAllowed
-        ? "participant-shell-allowlist-miss"
-        : "participant-allowlist-miss",
-    );
+    return deny(commandAllowed ? "participant-shell-allowlist-miss" : "participant-allowlist-miss");
   }
   function emitApprovalEvent(event: {
     action: "exec.approval.requested" | "exec.approval.approved" | "exec.approval.denied";
@@ -1258,7 +1255,7 @@ export async function processGatewayAllowlist(
   }
 
   if (hasAllowlistMiss) {
-    if (allowlistMissHint) {
+    if (commandAllowed && allowlistMissHint) {
       throw execDeniedError(
         `exec denied: allowlist miss for the configured shell. ${allowlistMissHint}`,
       );

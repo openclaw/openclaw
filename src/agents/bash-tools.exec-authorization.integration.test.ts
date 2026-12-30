@@ -979,6 +979,27 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     return bash;
   }
 
+  it("distinguishes executable lookup from a missing shell rule with prompts off", async () => {
+    selectPrivateBash();
+    const command = "/bin/ls";
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+      agents: { main: { allowlist: [{ pattern: fs.realpathSync(command) }] } },
+    });
+    const review = reviewer();
+    const exec = tool(review, "allowlist");
+    await expect(exec.execute("missing", { command: "missing-exec-fixture" })).rejects.toThrow(
+      "check command spelling and Gateway PATH or use an absolute executable path",
+    );
+    await expect(exec.execute("allowed", { command })).rejects.toThrow(
+      "No rule matches the selected shell",
+    );
+    expect(boundary.spawn).not.toHaveBeenCalled();
+    expect(review).not.toHaveBeenCalled();
+    expect(callGatewayTool).not.toHaveBeenCalled();
+  });
+
   it("settles a deferred approval when the shell changes before startup capture", async () => {
     const shell = selectPrivateBash();
     const followup = Promise.withResolvers<unknown>();
