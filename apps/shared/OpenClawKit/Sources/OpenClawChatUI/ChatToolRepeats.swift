@@ -516,7 +516,9 @@ extension ChatTranscriptPresentation.Inputs {
         rows = ChatDelegatedActivity.inserting(
             in: rows,
             liveWake: state.liveWake,
-            isWakeRunning: state.liveWake.map { state.activeRunIDs.contains($0.runID) } ?? false,
+            isWakeRunning: state.liveWake.map {
+                state.activeRunIDs.contains($0.runID) || state.streamingTextRunID == $0.runID
+            } ?? false,
             isVisible: isMessageVisible)
         rows = ChatTranscriptRow.hidingProgressUpdates(
             in: rows, options: state.displayOptions, activeRunIDs: state.activeRunIDs)

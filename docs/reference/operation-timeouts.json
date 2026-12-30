@@ -253,7 +253,7 @@
     {"surface":"flag","key":"status --timeout","unit":"s","fallback":"set by caller or enclosing policy","locations":["src/cli/update-cli.ts:585"]},
     {"surface":"flag","key":"test-listen --timeout-ms","unit":"ms","fallback":"set by caller or enclosing policy","locations":["extensions/google-meet/src/cli.ts:375"]},
     {"surface":"flag","key":"upload --timeout-ms","unit":"ms","fallback":"runtime-dependent","locations":["extensions/browser/src/cli/browser-cli-actions-input/register.ts:295"]},
-    {"surface":"flag","key":"validate --timeout-ms","unit":"ms","fallback":"runtime-dependent","locations":["src/cli/proxy-cli.ts:66"]},
+    {"surface":"flag","key":"validate --timeout-ms","unit":"ms","fallback":"runtime-dependent","locations":["src/cli/proxy-cli.ts:68"]},
     {"surface":"flag","key":"visual-driver --vision-timeout-ms","unit":"ms","fallback":"set by caller or enclosing policy","locations":["extensions/qa-lab/src/mantis/cli.ts:254"]},
     {"surface":"flag","key":"visual-task --idle-timeout","unit":"duration","fallback":"set by caller or enclosing policy","locations":["extensions/qa-lab/src/mantis/cli.ts:216"]},
     {"surface":"flag","key":"visual-task --vision-timeout-ms","unit":"ms","fallback":"set by caller or enclosing policy","locations":["extensions/qa-lab/src/mantis/cli.ts:216"]},
