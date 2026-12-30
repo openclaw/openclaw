@@ -45,7 +45,7 @@ type RuntimeSlot = {
   idle?: Deferred;
 };
 type EngineId = SandboxContainerEngine["id"];
-type WorkspaceEngineCheck = EngineId | `published:${EngineId}`;
+type WorkspaceEngineCheck = EngineId | `additional:${EngineId}`;
 export type SandboxWorkspaceFileRoot = { root: Root; identity: DirectoryIdentity };
 export type SandboxWorkspaceOwnership = {
   workspace: Pick<Stats, "uid" | "gid">;
@@ -85,7 +85,8 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   let workspaceChecks = new Set<WorkspaceEngineCheck>();
   let workspaceDirectories: LruCache<PreparedDirectory> | undefined;
   let workspaceInventoryComplete = false;
-  let workspaceSelection: { key: string; pending: number } | undefined;
+  let workspaceSelection: { key: string; publishedKey: string; pending: number } | undefined;
+  let workspaceAdditionalSelection: string | undefined;
   let workspaceCheck:
     | {
         checks: readonly WorkspaceEngineCheck[];
@@ -98,12 +99,15 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
     | undefined;
   let workspaceController = new AbortController();
   let updateCanary = false;
-  const resetWorkspaceChecks = () => {
+  const resetWorkspaceSelection = (preserveCompleted = false) => {
     workspaceController.abort();
     workspaceController = new AbortController();
-    workspaceChecks = new Set();
-    workspaceDirectories = undefined;
-    workspaceInventoryComplete = false;
+    if (!preserveCompleted) {
+      workspaceChecks = new Set();
+      workspaceDirectories = undefined;
+      workspaceInventoryComplete = false;
+      workspaceAdditionalSelection = undefined;
+    }
     workspaceSelection = undefined;
   };
   let housekeeping: Promise<void> | undefined;
@@ -154,14 +158,14 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const owner = {
     retainGateway(validation: boolean) {
       if (!work.hasGateways) {
-        resetWorkspaceChecks();
+        resetWorkspaceSelection();
       }
       updateCanary ||= validation;
       const gateway = work.retainGateway();
       const beginClose = () => {
         gateway.beginClose();
         if (work.isClosing) {
-          resetWorkspaceChecks();
+          resetWorkspaceSelection();
           updateCanary = false;
           stopHousekeepingTimer();
           recurringHousekeeping = undefined;
@@ -204,27 +208,41 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         : config.engines;
       const checks: readonly WorkspaceEngineCheck[] = config.published
         ? [
-            ...config.engines,
-            ...config.published.engines.map(
-              (engine): WorkspaceEngineCheck => `published:${engine}`,
-            ),
+            ...config.published.engines,
+            ...config.engines.map((engine): WorkspaceEngineCheck => `additional:${engine}`),
           ]
         : config.engines;
       const selection = workspaceSelectionKey(config);
+      const verified = () =>
+        workspaceInventoryComplete && checks.every((check) => workspaceChecks.has(check));
       if (workspaceSelection?.key !== selection) {
+        const publishedKey = config.published ? workspaceSelectionKey(config.published) : selection;
         if (
           config.published &&
-          workspaceSelection?.key === workspaceSelectionKey(config.published) &&
+          workspaceSelection?.key === publishedKey &&
           (workspaceSelection.pending > 0 ||
             workspaceCheck?.selectionSignal === workspaceController.signal)
         ) {
           throw new DOMException("This operation was aborted", "AbortError");
         }
-        resetWorkspaceChecks();
-        workspaceSelection = { key: selection, pending: 0 };
+        const samePublished = workspaceSelection?.publishedKey === publishedKey;
+        if (
+          samePublished &&
+          (!config.published || workspaceAdditionalSelection === selection) &&
+          verified()
+        ) {
+          return true;
+        }
+        resetWorkspaceSelection(samePublished && !workspaceCheck);
+        if (config.published && workspaceAdditionalSelection !== selection) {
+          workspaceChecks.delete("additional:docker");
+          workspaceChecks.delete("additional:podman");
+          workspaceAdditionalSelection = selection;
+        }
+        workspaceSelection = { key: selection, publishedKey, pending: 0 };
       }
       const selectionSignal = workspaceController.signal;
-      if (workspaceInventoryComplete && checks.every((check) => workspaceChecks.has(check))) {
+      if (verified()) {
         return true;
       }
       const selected = workspaceSelection;
@@ -237,7 +255,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       void pending;
       for (;;) {
         selectionSignal.throwIfAborted();
-        if (workspaceInventoryComplete && checks.every((check) => workspaceChecks.has(check))) {
+        if (verified()) {
           return true;
         }
         if (workspaceCheck && workspaceCheck.selectionSignal !== selectionSignal) {
@@ -282,6 +300,8 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
               );
             } catch (error) {
               assertCheckCurrent();
+              workspaceChecks.clear();
+              workspaceInventoryComplete = false;
               if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
                 throw error;
               }
@@ -295,8 +315,8 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
               };
             }
             assertCheckCurrent();
-            for (const verified of checks) {
-              workspaceChecks.add(verified);
+            for (const completed of checks) {
+              workspaceChecks.add(completed);
             }
             workspaceInventoryComplete = true;
             return undefined;
@@ -508,7 +528,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
     },
   };
   const unregister = registerOpenClawStatePathAsyncResource(admission, async () => {
-    resetWorkspaceChecks();
+    resetWorkspaceSelection();
     stopHousekeepingTimer();
     await work.beginDrainAll();
     if (work.hasGateways) {

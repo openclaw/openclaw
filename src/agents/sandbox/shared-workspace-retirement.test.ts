@@ -789,13 +789,17 @@ it("ignores an independent Gateway, and rechecks when either owned prefix change
   });
   await expect(prepare()).resolves.toBeDefined();
   const alternate = structuredClone(config);
-  alternate.agents!.defaults!.sandbox!.browser = { containerPrefix: "independent-" };
-  await expectSandboxWorkspaceRecovery(
+  const prepareAlternate = () =>
     ensureSandboxWorkspaceForSession({
       config: alternate,
       sessionKey: "agent:main:private",
       workspaceDir,
-    }),
+    });
+  alternate.agents!.defaults!.sandbox!.browser = { containerPrefix: "unrelated-" };
+  await expect(prepareAlternate()).resolves.toBeDefined();
+  alternate.agents!.defaults!.sandbox!.browser = { containerPrefix: "independent-" };
+  await expectSandboxWorkspaceRecovery(
+    prepareAlternate(),
     /independent-shared.*no matching registry owner/u,
   );
   const sandbox = config.agents!.defaults!.sandbox!;

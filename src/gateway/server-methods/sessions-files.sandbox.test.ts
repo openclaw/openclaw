@@ -41,6 +41,7 @@ import * as checkoutDiff from "../../sessions/session-diff.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { errorShapeFromError } from "../error-shape.js";
+import { prepareMcpAppHostFile } from "../mcp-app-host-files.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { startExactAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
@@ -732,10 +733,64 @@ it("keeps real guest file requests in their session's private sandbox", async ()
                 }
               }
             }
+            const openAppFile = async (filePath: string) => {
+              const absolutePath = path.join(shared.sandboxWorkspaceDir, filePath);
+              const { request: opening, respond } = startExactAuthorizationRequest(
+                "mcp.app.openFile",
+                {
+                  sessionKey: adminKey,
+                  viewId: "fixture-view",
+                  path: absolutePath,
+                },
+                {
+                  client: admin,
+                  context,
+                  extraHandlers: {
+                    "mcp.app.openFile": async (options) => {
+                      const file = await prepareMcpAppHostFile(options, {
+                        sessionKey: adminKey,
+                        agentId: "main",
+                        path: absolutePath,
+                      });
+                      options.respond(true, { name: file.name });
+                    },
+                  },
+                },
+              );
+              await opening;
+              expect(respond.mock.calls[0]?.[2]).toBeUndefined();
+              return respond.mock.calls[0]?.[1];
+            };
+            expect(await openAppFile("shared.txt")).toEqual({ name: "shared.txt" });
+            expect(
+              openedRoots.mock.calls.filter(([file]) => file === shared.sandboxWorkspaceDir),
+            ).toHaveLength(0);
+            const alternate = structuredClone(cfg);
+            alternate.agents!.defaults!.sandbox!.docker = { containerPrefix: "sdk-" };
+            const prepareSdk = () =>
+              ensureSandboxWorkspaceForSession({
+                config: alternate,
+                agentId: "main",
+                sessionKey: adminKey,
+                workspaceDir: state.workspaceDir,
+              });
+            await prepareSdk();
+            inventory.mockClear();
+            openedRoots.mockClear();
+            await expectContent("shared.txt", "shared bytes", admin, adminKey);
+            await prepareSdk();
+            await expectContent("shared.txt", "shared bytes", admin, adminKey);
+            expect(inventory.mock.calls.map(([, args]) => args[0])).toEqual([]);
+            expect(
+              openedRoots.mock.calls.filter(([file]) => file === shared.sandboxWorkspaceDir),
+            ).toHaveLength(0);
             const saved = `${shared.sandboxWorkspaceDir}-saved`;
             await fs.rename(shared.sandboxWorkspaceDir, saved);
             await fs.symlink(state.workspaceDir, shared.sandboxWorkspaceDir, "dir");
             try {
+              await expect(openAppFile("host-only.txt")).rejects.toThrow(
+                "File is missing, unsafe, or too large",
+              );
               expect(
                 await error("get", { sessionKey: adminKey, path: "host-only.txt" }, admin),
               ).toMatchObject({ details: { type: "session_file_not_found" } });

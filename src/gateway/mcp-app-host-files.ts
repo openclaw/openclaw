@@ -143,10 +143,11 @@ export async function prepareMcpAppHostFile(
       throw new Error("File is outside the session workspace");
     }
     const browserPath = path.relative(rootDir, resolved);
-    await session.prepareFiles?.(assertCurrent, authority.administrator);
-    const result = await readWorkspaceFile(rootDir, browserPath, {
-      assertCurrent,
-    });
+    const prepared = await session.prepareFiles?.(assertCurrent, authority.administrator, "read");
+    const result =
+      prepared === null
+        ? undefined
+        : await readWorkspaceFile(prepared?.root ?? rootDir, browserPath, { assertCurrent });
     assertCurrent();
     if (!result || result === "too-large") {
       throw new Error("File is missing, unsafe, or too large");
