@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CallGatewayOptions } from "../../gateway/call.js";
@@ -184,15 +185,58 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     },
   );
 
+  const list = "art/one.png and other/two.png";
   it.each([
-    { name: "withholds a file the room denies to read", deny: ["read"] },
-    { name: "sends a file the room allows to read", deny: [] },
+    {
+      name: "withholds a file the room denies to read",
+      deny: ["read"],
+      files: ["plans.txt"],
+      message: "Here are the plans.\n⚠️ plans.txt: Delivery failed. Try again.",
+    },
+    {
+      name: "sends a file the room allows to read",
+      deny: [],
+      files: ["plans.txt"],
+      message: "Here are the plans.",
+    },
+    {
+      name: "keeps the caption between readable files",
+      deny: [],
+      files: ["art/one.png", "other/two.png"],
+      message: "Ready\nand",
+    },
+    {
+      name: "keeps the word in a single filename out of the caption",
+      deny: [],
+      files: [list],
+      message: "Ready",
+    },
+    {
+      name: "retains the caption and reports both denied files",
+      deny: ["read"],
+      files: ["art/one.png", "other/two.png"],
+      message:
+        "Ready\nand\n⚠️ one.png: Delivery failed. Try again.\n⚠️ two.png: Delivery failed. Try again.",
+    },
   ])(
     "reads same-session reply media under the requester's room policy: $name",
-    async ({ deny }) => {
+    async ({ deny, files, message }) => {
       const workspace = tempDirs.make("a2a-reply-media-workspace-");
       vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("a2a-reply-media-state-"));
-      await fs.writeFile(path.join(workspace, "plans.txt"), "room plans");
+      const plans = files[0] === "plans.txt";
+      const reply = plans
+        ? `Here are the plans.\nMEDIA:${path.join(workspace, "plans.txt")}`
+        : `Ready\nMEDIA:${list}`;
+      const expected: Buffer[] = [];
+      for (const [index, file] of files.entries()) {
+        const bytes = plans
+          ? Buffer.from("room plans")
+          : createSolidPngBuffer(1, 1, { r: index * 255, g: 0, b: 255 });
+        expected.push(bytes);
+        const target = path.join(workspace, file);
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        await fs.writeFile(target, bytes);
+      }
       runtimeConfig.current = {
         tools: { allow: ["read"] },
         agents: { entries: { main: { workspace } } },
@@ -214,7 +258,7 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
             senderId: "member",
           },
         },
-        reply: visibleReply(`Here are the plans.\nMEDIA:${path.join(workspace, "plans.txt")}`),
+        reply: visibleReply(reply),
       });
       vi.unstubAllEnvs();
 
@@ -222,17 +266,12 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
         message: string;
         mediaUrls?: string[];
       };
+      expect(sendParams.message).toBe(message);
       if (deny.length) {
-        expect(sendParams.message).toBe(
-          "Here are the plans.\n⚠️ plans.txt: Delivery failed. Try again.",
-        );
         expect(sendParams.mediaUrls).toBeUndefined();
       } else {
-        expect(sendParams.message).toBe("Here are the plans.");
-        expect(sendParams.mediaUrls).toHaveLength(1);
-        await expect(fs.readFile(sendParams.mediaUrls?.[0] ?? "", "utf8")).resolves.toBe(
-          "room plans",
-        );
+        const sent = await Promise.all((sendParams.mediaUrls ?? []).map((url) => fs.readFile(url)));
+        expect(sent).toEqual(expected);
       }
     },
   );

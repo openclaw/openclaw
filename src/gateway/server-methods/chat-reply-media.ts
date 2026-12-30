@@ -10,7 +10,6 @@ import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
-  type ReplyMediaFailure,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
 import type { ReplyDispatchOperation } from "../../auto-reply/reply/reply-dispatcher.types.js";
@@ -425,7 +424,7 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
       return params.payloads;
     }
     const assertCurrent = captureChannelReadAuthority();
-    const { applyPreparedReplyMedia, createReplyMediaSourcePreparer } =
+    const { applyPreparedReplyMedia, createReplyMediaSourcePreparer, prepareReplyPayloadMedia } =
       await import("../../auto-reply/reply/reply-media-paths.js");
     assertCurrent?.();
     const workspaceOnly = resolveWebchatReplyWorkspaceOnly(params);
@@ -450,100 +449,64 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
     const prepareNamed = params.requesterContext?.participationCeiling
       ? createPreparer(workspaceDir)
       : undefined;
-    const normalizeMediaPaths = async (payload: ReplyPayload) => {
-      const urls = resolveSendableOutboundReplyParts(payload).mediaUrls;
-      const created = getReplyPayloadMetadata(payload)?.toolCreatedMediaUrls;
-      const named =
-        prepareNamed && !payload.trustedLocalMedia
-          ? collectReplyMediaEntries(payload, urls).flatMap(({ url, attachment }) =>
-              attachment?.trustedLocalMedia || created?.includes(url) ? [] : [url],
-            )
-          : [];
-      return applyPreparedReplyMedia(payload, [
-        ...(await prepareCreated(urls.filter((url) => !named.includes(url)))),
-        ...((await prepareNamed?.(named)) ?? []),
-      ]);
-    };
     const normalized: ReplyPayload[] = [];
     for (const payload of params.payloads) {
       if (payload.sensitiveMedia === true) {
         normalized.push(payload);
         continue;
       }
-      const mediaUrls = resolveSendableOutboundReplyParts(payload).mediaUrls;
-      if (!mediaUrls.some((mediaUrl) => shouldPreserveDisplayMediaUrl(payload, mediaUrl))) {
-        normalized.push(await normalizeMediaPaths(payload));
-        continue;
-      }
-      if (!mediaUrls.some((mediaUrl) => !shouldPreserveDisplayMediaUrl(payload, mediaUrl))) {
+      const urls = resolveSendableOutboundReplyParts(payload).mediaUrls;
+      const staged = urls.filter((url) => !shouldPreserveDisplayMediaUrl(payload, url));
+      if (!staged.length) {
         normalized.push(payload);
         continue;
       }
-      const mergedMediaUrls: string[] = [];
-      const mergedAttachments: NonNullable<ReplyPayload["attachments"]> = [];
-      const sourceUrls = new Map(getReplyPayloadMetadata(payload)?.replyMediaSourceUrls);
-      const previousMediaFailures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
-      const mediaFailures: ReplyMediaFailure[] = [...previousMediaFailures];
-      const failureSources = new Map(
-        getReplyPayloadMetadata(payload)?.assistantMediaFailureSources,
-      );
-      let text = payload.text;
-      for (const { url: mediaUrl, attachment } of collectReplyMediaEntries(payload, mediaUrls)) {
-        if (shouldPreserveDisplayMediaUrl(payload, mediaUrl)) {
-          mergedMediaUrls.push(mediaUrl);
-          mergedAttachments.push(attachment ?? {});
-          continue;
+      const metadata = getReplyPayloadMetadata(payload);
+      const mixed = staged.length !== urls.length;
+      const splits = metadata?.relativeMediaSplits;
+      const source =
+        mixed && splits
+          ? setReplyPayloadMetadata(
+              { ...payload },
+              {
+                ...metadata,
+                relativeMediaSplits: new Map([...splits].filter(([url]) => staged.includes(url))),
+              },
+            )
+          : payload;
+      const named = new Set<string>();
+      if (prepareNamed && !payload.trustedLocalMedia) {
+        for (const { url, attachment } of collectReplyMediaEntries(payload, staged)) {
+          if (attachment?.trustedLocalMedia || metadata?.toolCreatedMediaUrls?.includes(url)) {
+            continue;
+          }
+          named.add(url);
+          const split = splits?.get(url);
+          if (split?.prefix) {
+            named.add(split.prefix);
+          }
+          for (const part of split?.parts ?? []) {
+            named.add(part);
+          }
         }
-        const normalizedPayload = await normalizeMediaPaths(
-          copyReplyPayloadMetadata(payload, {
-            ...payload,
-            text,
-            mediaUrl,
-            mediaUrls: [mediaUrl],
-            attachments: attachment ? [attachment] : undefined,
-          }),
-        );
-        const normalizedMediaUrls = resolveSendableOutboundReplyParts(normalizedPayload).mediaUrls;
-        for (const [url, sources] of getReplyPayloadMetadata(normalizedPayload)
-          ?.replyMediaSourceUrls ?? []) {
-          sourceUrls.set(url, sources);
-        }
-        mediaFailures.push(
-          ...(getReplyPayloadMetadata(normalizedPayload)?.assistantMediaFailures ?? []).slice(
-            previousMediaFailures.length,
-          ),
-        );
-        for (const [failure, source] of getReplyPayloadMetadata(normalizedPayload)
-          ?.assistantMediaFailureSources ?? []) {
-          failureSources.set(failure, source);
-        }
-        text = normalizedPayload.text;
-        if (normalizedMediaUrls.length === 0) {
-          continue;
-        }
-        mergedMediaUrls.push(...normalizedMediaUrls);
-        mergedAttachments.push(
-          ...(normalizedPayload.attachments ?? normalizedMediaUrls.map(() => ({}))),
-        );
       }
-      const merged = copyReplyPayloadMetadata(payload, {
-        ...payload,
-        text,
-        mediaUrl: mergedMediaUrls[0],
-        mediaUrls: mergedMediaUrls,
-        attachments: mergedAttachments,
-      });
-      normalized.push(
-        setReplyPayloadMetadata(merged, {
-          replyMediaSourceUrls: sourceUrls,
-          ...(mediaFailures.length > 0
-            ? {
-                assistantMediaFailures: mediaFailures,
-                assistantMediaFailureSources: failureSources,
-              }
-            : {}),
-        }),
+      const prepared = await prepareReplyPayloadMedia(
+        [copyReplyPayloadMetadata(source, { mediaUrls: staged })],
+        async (sources) => {
+          if (!prepareNamed || !named.size) {
+            return prepareCreated(sources);
+          }
+          return [
+            ...(await prepareCreated(sources.filter((url) => !named.has(url)))),
+            ...(await prepareNamed(sources.filter((url) => named.has(url)))),
+          ];
+        },
       );
+      const result = applyPreparedReplyMedia(source, prepared);
+      if (mixed && result.trustedLocalMedia && !payload.trustedLocalMedia) {
+        result.trustedLocalMedia = payload.trustedLocalMedia;
+      }
+      normalized.push(result);
     }
     return normalized;
   });

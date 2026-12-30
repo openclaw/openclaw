@@ -51,7 +51,7 @@ import {
   type ReplyMediaFailure,
 } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
-import { parseReplyDirectives } from "./reply-directives.js";
+import { resolveRelativeMediaCaption } from "./reply-directives.js";
 
 const FILE_URL_RE = /^file:/i;
 const WINDOWS_DRIVE_RE = /^[a-zA-Z]:[\\/]/;
@@ -639,6 +639,7 @@ export function applyPreparedReplyMedia(
   const mediaFailures: ReplyMediaFailure[] = [];
   const failureSources = new Map(getReplyPayloadMetadata(payload)?.assistantMediaFailureSources);
   let caption: RelativeMediaSplit["listCaption"];
+  const selectedLists = new Set<string>();
   const mediaEntries = collectReplyMediaEntries(payload, mediaList).flatMap((entry) => {
     const { url, attachment } = entry;
     const split = splits?.get(url);
@@ -655,6 +656,10 @@ export function applyPreparedReplyMedia(
       return [{ url, attachment, original: url }];
     }
     caption ??= split.listCaption;
+    selectedLists.add(url);
+    if (prefix && references === parts) {
+      selectedLists.add(prefix);
+    }
     return references
       .filter((part) => bySource.has(part))
       .map((part) => ({ url: part, attachment, original: url }));
@@ -718,11 +723,7 @@ export function applyPreparedReplyMedia(
       : undefined;
   const resolvedText =
     caption && caption.text === (payload.text ?? "")
-      ? parseReplyDirectives(caption.source, {
-          extractMarkdownImages: caption.extractMarkdownImages,
-          preserveTrailingWhitespace: caption.preserveTrailingWhitespace,
-          knownMedia: { mediaUrls: mediaEntries.map(({ url }) => url) },
-        }).text
+      ? resolveRelativeMediaCaption(caption, selectedLists)
       : payload.text;
   const text = appendReplyMediaFailures(resolvedText, mediaFailures);
   const previousMediaFailures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];

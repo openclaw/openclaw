@@ -213,6 +213,33 @@ it.each([true, false])("keeps intervening words only for a list (%s)", async (li
   expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(list ? 2 : 3);
 });
 
+it.each([true, false])("restores words only inside an expanded prefix (%s)", async (list) => {
+  const prefix = "art/cover and other/one.png";
+  const files = [...(list ? ["art/cover", "other/one.png"] : [prefix]), "third/two.png"];
+  provideWorkspaceFiles(...files);
+  const result = await stageReply({ text: `Ready\nMEDIA:${prefix} third/two.png` });
+  expect(result.text).toBe(list ? "Ready\nand" : "Ready");
+  expect(result.mediaUrls).toEqual(
+    files.map((file) => path.join("/tmp/outbound-media", path.basename(file))),
+  );
+});
+
+it("keeps a word in the filename when another list shares its first path", async () => {
+  const joined = "art/one.png and other/two.png";
+  provideWorkspaceFiles(joined, "other/three.png");
+  const result = await stageReply({
+    text: `Ready\nMEDIA:${joined}\nMEDIA:art/one.png or other/three.png`,
+  });
+  expect(result.text).toMatch(/^Ready\nor\n/);
+  expect(result.mediaUrls).toEqual([
+    "/tmp/outbound-media/two.png",
+    "/tmp/outbound-media/three.png",
+  ]);
+  expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toMatchObject([
+    { code: "file-not-found" },
+  ]);
+});
+
 it("restores list text without repeating extracted images or reply tags", async () => {
   provideWorkspaceFiles("art/one.png", "other/two.png");
   const { payload } = normalizeReplyPayloadDirectives({

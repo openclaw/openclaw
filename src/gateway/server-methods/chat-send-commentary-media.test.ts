@@ -171,6 +171,9 @@ it.for([
             "joined/detail.png",
             "retained/First Album/photo.png",
             "injected/extra.png",
+            "art/one.png",
+            "other/two.png",
+            "album/one.png or album/two.png",
           ].map((file) => path.join(worktree, file))
         : [absoluteImage, path.join(worktree, relativeImage), siblingImage];
       for (const file of files) {
@@ -282,6 +285,8 @@ it.for([
           "MEDIA:progress/cover progress/extra.png",
           'MEDIA:"joined/cover joined/detail.png"',
           'MEDIA:"retained/First Album/photo.png"',
+          "MEDIA:art/one.png and other/two.png",
+          "MEDIA:album/one.png or album/two.png",
           "After",
         ].join("\n")
       : fileLink
@@ -503,6 +508,8 @@ it.for([
             "progress/cover progress/extra.png",
             "joined/cover joined/detail.png",
             "retained/First Album/photo.png",
+            "art/one.png and other/two.png",
+            "album/one.png or album/two.png",
           ]);
           expect(reads?.mock.calls.map(([file]) => path.relative(worktree, file))).toEqual([
             "other/detail.png",
@@ -513,6 +520,11 @@ it.for([
             "progress/extra.png",
             "joined/cover joined/detail.png",
             "retained/First Album/photo.png",
+            "art/one.png",
+            "other/two.png",
+            "album/one.png",
+            "album/two.png",
+            "album/one.png or album/two.png",
           ]);
           expect(blocks.filter((block) => block?.type !== "toolCall")).toEqual([
             textBlock("Before"),
@@ -525,6 +537,10 @@ it.for([
             outgoingImage(),
             outgoingImage(),
             textBlock("MEDIA:injected/extra.png"),
+            outgoingImage(),
+            outgoingImage(),
+            textBlock("and"),
+            outgoingImage(),
             textBlock("After"),
             textBlock("MEDIA:hook/added.png"),
           ]);

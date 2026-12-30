@@ -6,6 +6,7 @@ import {
 } from "../../../auto-reply/reply-payload.js";
 import { sanitizePendingFinalDeliveryText } from "../../../auto-reply/reply/pending-final-delivery-state.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
+import { resolveRelativeMediaCaption } from "../../../auto-reply/reply/reply-directives.js";
 import { createReplyMediaPathNormalizer } from "../../../auto-reply/reply/reply-media-paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../../../gateway/operator-tool-gateway-authority.js";
@@ -18,6 +19,7 @@ import { normalizeOutboundReplyPayloadCore } from "../../../infra/outbound/reply
 import {
   resolveRelativeMediaSegments,
   type ParsedMediaOutputSegment,
+  type RelativeMediaCaption,
   type RelativeMediaSplit,
 } from "../../../media/parse-output.js";
 import { splitMediaFromOutput } from "../../../media/parse.js";
@@ -212,7 +214,7 @@ function collectDirectCompletionContent(params: {
     payloads: readonly unknown[],
     eventMediaUrls: readonly string[] = [],
   ): DirectCompletionContent | undefined => {
-    const textParts: string[] = [];
+    const textParts: (string | RelativeMediaCaption)[] = [];
     const segments: ParsedMediaOutputSegment[] = [];
     const grouped = new Map<ParsedMediaOutputSegment, RelativeMediaSplit>();
     let audioAsVoice = false;
@@ -244,30 +246,40 @@ function collectDirectCompletionContent(params: {
       if (parsed.audioAsVoice === true || record.audioAsVoice === true) {
         audioAsVoice = true;
       }
-      const text = sanitizePendingFinalDeliveryText(parsed.text);
-      if (text) {
-        textParts.push(text);
-      }
       const previous = getReplyPayloadMetadata(record)?.relativeMediaSplits;
+      let caption: RelativeMediaCaption | undefined;
       for (const url of [...declared, ...(parsed.mediaUrls ?? [])]) {
         const segment = { type: "media" as const, url };
         const split = previous?.get(url) ?? parsed.relativeMediaSplits?.get(url);
         if (split) {
           grouped.set(segment, split);
+          const candidate = split.listCaption;
+          if (candidate && "source" in candidate && candidate.text === parsed.text) {
+            caption = candidate;
+          }
         }
         segments.push(segment);
       }
+      textParts.push(caption ?? parsed.text);
     }
     for (const url of eventMediaUrls) {
       segments.push({ type: "media", url });
     }
-    const { resolved, splits } = resolveRelativeMediaSegments(segments, grouped);
+    const { resolved, splits, expandedLists } = resolveRelativeMediaSegments(segments, grouped);
     const mediaUrls = new Set(
       resolved.flatMap((segment) => (segment.type === "media" ? [segment.url] : [])),
     );
-    return textParts.length > 0 || mediaUrls.size > 0
+    const caption = { payloads: textParts, expandedLists };
+    const content = resolveRelativeMediaCaption(caption);
+    if (textParts.some((part) => typeof part !== "string")) {
+      const listCaption = { ...caption, text: content };
+      for (const [url, split] of splits) {
+        splits.set(url, { ...split, listCaption });
+      }
+    }
+    return content.length > 0 || mediaUrls.size > 0
       ? {
-          content: textParts.join("\n\n"),
+          content,
           mediaUrls: [...mediaUrls],
           ...(splits.size ? { relativeMediaSplits: splits } : {}),
           ...(audioAsVoice ? { audioAsVoice: true as const } : {}),

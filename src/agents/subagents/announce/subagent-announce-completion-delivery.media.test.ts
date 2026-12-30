@@ -79,6 +79,44 @@ it("recovers direct completion files in order only for unquoted relative directi
       expect(sent.content).toContain("File not found");
     }
     const joined = createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 });
+    const captioned = "art/one.png and other/two.png";
+    const reply = `Ready\nMEDIA:${captioned}`;
+    await fs.mkdir(path.dirname(path.join(state.workspaceDir, captioned)));
+    await fs.writeFile(path.join(state.workspaceDir, captioned), joined);
+    const raw = { text: reply };
+    expect(await deliver({ agentResult: { payloads: [raw] } })).toEqual({
+      content: "Ready",
+      files: [joined],
+    });
+    const first = createSolidPngBuffer(1, 1, { r: 0, g: 255, b: 0 });
+    await fs.writeFile(path.join(state.workspaceDir, "art/one.png"), first);
+    await fs.writeFile(path.join(state.workspaceDir, "other/two.png"), detail);
+    for (const input of [
+      { agentResult: { payloads: [raw] } },
+      { internalEvents: taskCompletionEvents({ ...event, result: reply }) },
+    ]) {
+      expect(await deliver(input)).toEqual({ content: "Ready\nand", files: [first, detail] });
+    }
+    for (const payload of [raw, prepareCliReplyPayload(reply)]) {
+      const payloads = [{ text: "Intro" }, payload, { text: "Done", mediaUrl: "other/two.png" }];
+      expect(await deliver({ agentResult: { payloads } })).toEqual({
+        content: "Intro\n\nReady\nand\n\nDone",
+        files: [first, detail],
+      });
+    }
+    const named = { mediaUrl: captioned };
+    const quoted = `MEDIA:"${captioned}"`;
+    for (const { payloads, files } of [
+      { payloads: [raw, named], files: [first, detail, joined] },
+      { payloads: [named, raw], files: [joined, first, detail] },
+      { payloads: [{ text: `${reply}\n${quoted}` }], files: [first, detail, joined] },
+      { payloads: [{ text: `${quoted}\n${reply}` }], files: [joined, first, detail] },
+    ]) {
+      expect(await deliver({ agentResult: { payloads } })).toEqual({
+        content: "Ready\nand",
+        files,
+      });
+    }
     const explicitFiles = [{ mediaUrls: [source] }, { text: `MEDIA:"${source}"` }];
     const collisions = explicitFiles.flatMap((explicit) => [
       { payloads: [{ text }, explicit], expected: [cover, detail, joined] },
