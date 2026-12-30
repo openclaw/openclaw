@@ -673,9 +673,17 @@ it
           { timeout: 15_000 },
         );
         if (!privateContinuation && !retryingRequester) {
-          const before = await client.request<{ messages: unknown[] }>("chat.history", {
-            sessionKey: rootKey,
-          });
+          const before = await vi.waitFor(
+            async () => {
+              const history = await client!.request<{
+                messages: unknown[];
+                sessionInfo: { hasActiveRun: boolean };
+              }>("chat.history", { sessionKey: rootKey });
+              expect(history.sessionInfo.hasActiveRun).toBe(busyRequester);
+              return history;
+            },
+            { timeout: 15_000 },
+          );
           expect(JSON.stringify(before.messages)).not.toContain("CAPTURED_CUSTODY_RESULT");
         }
         if (retryingRequester) {
