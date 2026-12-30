@@ -1,23 +1,11 @@
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { setCurrentManifestModelIdNormalizationPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
-import { expectDefined } from "@openclaw/normalization-core";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { describe, expect, it, vi } from "vitest";
-import { getProviderLocalServiceReadinessHeaders } from "../agents/provider-local-service-readiness.js";
 import type { OpenClawConfig } from "../config/types.js";
-import type { SecretRef } from "../config/types.secrets.js";
-import type {
-  MediaUnderstandingConfig,
-  MediaUnderstandingModelConfig,
-} from "../config/types.tools.js";
+import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import * as publicSurfaceLoader from "../plugins/public-surface-loader.js";
-import {
-  resolveImageRequestEndpoint,
-  resolveMediaRuntimeTimeoutMs,
-  resolveModelEntries,
-  resolveTimeoutMs,
-  type ResolveImageModelRequest,
-} from "./resolve.js";
+import { resolveMediaRuntimeTimeoutMs, resolveModelEntries, resolveTimeoutMs } from "./resolve.js";
 import type { MediaUnderstandingCapability } from "./types.js";
 
 const providerRegistry = new Map<string, { capabilities: MediaUnderstandingCapability[] }>([
@@ -40,116 +28,6 @@ function resolve(
     modelOverride,
   });
 }
-
-it.each(["plain", "bearer"])(
-  "defers the shadowed legacy image %s credential until readiness",
-  async (kind) => {
-    const legacy: SecretRef = {
-      source: "env",
-      provider: "default",
-      id: "UNAVAILABLE_IMAGE_LEGACY",
-    };
-    const named: SecretRef = { source: "env", provider: "default", id: "IMAGE_VISION_KEY" };
-    const image: MediaUnderstandingConfig = {
-      baseUrl: "http://127.0.0.1:11434",
-      ...(kind === "bearer"
-        ? { request: { auth: { mode: "authorization-bearer", token: legacy } } }
-        : {}),
-    };
-    const entry: MediaUnderstandingModelConfig = {
-      provider: "ollama",
-      ...(kind === "plain"
-        ? {
-            request: {
-              headers: { "X-API-Key": legacy },
-              auth: { mode: "header", headerName: "X-API-Key", prefix: "Vision::", value: named },
-            },
-          }
-        : {}),
-    };
-    const overlay: MediaUnderstandingModelConfig | undefined =
-      kind === "bearer"
-        ? {
-            provider: "ollama",
-            model: "vision",
-            request: {
-              auth: {
-                mode: "header",
-                headerName: "Authorization",
-                prefix: "Vision::",
-                value: named,
-              },
-            },
-          }
-        : undefined;
-    let legacyAvailable = false;
-    const resolveRequest = vi.fn<ResolveImageModelRequest>(
-      async (owner, headerNames, useBearer, useHeader) => {
-        expect([image, entry, overlay].some((original) => original === owner)).toBe(true);
-        if ((headerNames.length > 0 || useBearer) && !legacyAvailable) {
-          throw new Error("Legacy image credential is unavailable");
-        }
-        const request = owner.request;
-        return {
-          ...request,
-          ...(headerNames.length > 0 ? { headers: { "X-API-Key": "legacy-plain" } } : {}),
-          auth:
-            useHeader && request?.auth?.mode === "header"
-              ? { ...request.auth, value: "vision-key" }
-              : useBearer && request?.auth?.mode === "authorization-bearer"
-                ? { ...request.auth, token: "legacy-bearer" }
-                : request?.auth,
-        };
-      },
-    );
-    const endpoint = await resolveImageRequestEndpoint(image, entry, resolveRequest, true, overlay);
-    expect(endpoint?.headers).toEqual(
-      kind === "plain"
-        ? { "X-API-Key": "Vision::vision-key" }
-        : { Authorization: "Vision::vision-key" },
-    );
-    expect(
-      endpoint?.redactErrorText?.(
-        "bare=vision-key wire=Vision::vision-key unused=legacy-plain legacy-bearer",
-        endpoint.headers,
-      ),
-    ).toBe("bare=*** wire=*** unused=legacy-plain legacy-bearer");
-    expect(resolveRequest.mock.calls.some(([, names, bearer]) => names.length > 0 || bearer)).toBe(
-      false,
-    );
-    const createHeaders = vi.fn((headers?: Record<string, string>) => ({
-      "X-Provider": "provider-only",
-      ...headers,
-    }));
-    const target = expectDefined(
-      endpoint?.buildLocalServiceTarget?.(
-        { providerId: "ollama", baseUrl: "http://127.0.0.1:11434" },
-        createHeaders,
-      ),
-      "Expected private readiness target",
-    );
-    expect(Object.keys(target)).toEqual(["providerId", "baseUrl"]);
-    const resolveReadinessHeaders = expectDefined(
-      getProviderLocalServiceReadinessHeaders(target),
-      "Expected deferred readiness headers",
-    );
-    expect(getProviderLocalServiceReadinessHeaders({ ...target })).toBe(resolveReadinessHeaders);
-    expect(createHeaders).not.toHaveBeenCalled();
-    legacyAvailable = true;
-    const readiness = await resolveReadinessHeaders();
-    expect(readiness).toEqual({
-      "X-Provider": "provider-only",
-      ...(kind === "plain"
-        ? { "X-API-Key": "legacy-plain" }
-        : { Authorization: "Bearer legacy-bearer" }),
-    });
-    expect(endpoint?.headers).toEqual(
-      kind === "plain"
-        ? { "X-API-Key": "Vision::vision-key" }
-        : { Authorization: "Vision::vision-key" },
-    );
-  },
-);
 
 describe("media timeout resolution", () => {
   it("caps configured media timeout seconds to timer-safe values", () => {

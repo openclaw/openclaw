@@ -9,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import { createPluginMetadataSnapshot } from "../../config/plugin-auto-enable.test-helpers.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
-import type { describeImageWithModelCore } from "../../media-understanding/image.js";
 import {
   buildMediaUnderstandingRegistry,
   getMediaUnderstandingProvider,
@@ -855,16 +854,6 @@ describe("image tool implicit imageModel config", () => {
     timeoutSeconds: 90,
   };
   const modelEntry = { provider: "ollama", model: visionModel, timeoutSeconds: 300 };
-  const namedAuth = {
-    mode: "header" as const,
-    headerName: "X-API-Key",
-    value: "vision-token",
-    prefix: "Key-",
-  };
-  const unavailableBearer = {
-    mode: "authorization-bearer" as const,
-    token: { source: "env" as const, provider: "default", id: "MISSING_UNUSED_VISION_BEARER" },
-  };
   it.each([
     {
       name: "image defaults",
@@ -894,118 +883,6 @@ describe("image tool implicit imageModel config", () => {
       timeoutMs: 300_000,
       baseUrl: "https://vision.example",
       headers: { Authorization: "Bearer vision-token" },
-    },
-    {
-      name: "model named-header auth at the inherited image URL",
-      models: [
-        {
-          ...modelEntry,
-          request: {
-            headers: { Authorization: "Bearer vision-front-proxy" },
-            auth: namedAuth,
-          },
-        },
-      ],
-      imageUrl: "https://vision.example",
-      timeoutMs: 300_000,
-      baseUrl: "https://vision.example",
-      headers: {
-        Authorization: "Bearer vision-front-proxy",
-        "X-API-Key": "Key-vision-token",
-      },
-    },
-    {
-      name: "provider URL before unused image defaults with named auth",
-      models: [providerEntry, { ...modelEntry, request: { auth: namedAuth } }],
-      imageUrl: "https://vision.example",
-      imageRequest: { auth: unavailableBearer },
-      timeoutMs: 300_000,
-      baseUrl: providerEntry.baseUrl,
-      headers: { "X-API-Key": "Key-vision-token" },
-    },
-    ...["provider", "image"].map((owner) => ({
-      name: `${owner} bearer with a URL-less named-auth model`,
-      models: [
-        ...(owner === "provider"
-          ? [
-              {
-                ...providerEntry,
-                request: {
-                  headers: { authorization: "stale" },
-                  auth: { mode: "authorization-bearer" as const, token: "vision-front" },
-                },
-              },
-            ]
-          : []),
-        { ...modelEntry, request: { auth: namedAuth } },
-      ],
-      imageUrl: "https://vision.example",
-      imageRequest: {
-        auth:
-          owner === "provider"
-            ? unavailableBearer
-            : { mode: "authorization-bearer" as const, token: "vision-front" },
-      },
-      timeoutMs: 300_000,
-      baseUrl: owner === "image" ? "https://vision.example" : providerEntry.baseUrl,
-      headers: { Authorization: "Bearer vision-front", "X-API-Key": "Key-vision-token" },
-    })),
-    ...["provider-default", "provider-authorization"].map((override) => ({
-      name: "unused image-default bearer with " + override,
-      models: [
-        {
-          ...providerEntry,
-          ...(override === "provider-authorization"
-            ? { headers: { authorization: "vision-front" } }
-            : {}),
-          ...(override === "provider-default"
-            ? { request: { auth: { mode: "provider-default" as const } } }
-            : {}),
-        },
-        { ...modelEntry, request: { auth: namedAuth } },
-      ],
-      imageUrl: providerEntry.baseUrl,
-      imageRequest: { auth: unavailableBearer },
-      timeoutMs: 300_000,
-      baseUrl: providerEntry.baseUrl,
-      headers: {
-        "X-API-Key": "Key-vision-token",
-        ...(override === "provider-authorization" ? { authorization: "vision-front" } : {}),
-      },
-    })),
-    ...["legacy", "request", "auth"].map((override) => ({
-      name: `unused provider bearer replaced by model ${override} Authorization`,
-      models: [
-        { ...providerEntry, request: { auth: unavailableBearer } },
-        {
-          ...modelEntry,
-          headers: override === "legacy" ? { authorization: "vision-front" } : undefined,
-          request: {
-            headers: override === "request" ? { authorization: "vision-front" } : undefined,
-            auth:
-              override === "auth"
-                ? { mode: "header" as const, headerName: "authorization", value: "vision-front" }
-                : namedAuth,
-          },
-        },
-      ],
-      imageUrl: undefined,
-      timeoutMs: 300_000,
-      baseUrl: providerEntry.baseUrl,
-      headers: {
-        authorization: "vision-front",
-        ...(override === "auth" ? {} : { "X-API-Key": "Key-vision-token" }),
-      },
-    })),
-    {
-      name: "unused provider bearer without an image endpoint",
-      models: [
-        { provider: "ollama", request: { auth: unavailableBearer } },
-        { ...modelEntry, request: { auth: namedAuth } },
-      ],
-      imageUrl: undefined,
-      timeoutMs: 300_000,
-      baseUrl: undefined,
     },
     {
       name: "model URL after a provider URL",
@@ -1040,58 +917,30 @@ describe("image tool implicit imageModel config", () => {
     },
   ])("uses $name for provider calls", async (scenario) => {
     const { models, imageUrl, timeoutMs, baseUrl, headers } = scenario;
-    const primary =
-      ("primary" in scenario ? scenario.primary : undefined) ?? `ollama/${visionModel}`;
-    const registeredProvider = "provider" in scenario ? scenario.provider : undefined;
+    const primary = scenario.primary ?? `ollama/${visionModel}`;
     await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
       await withTempAgentDir(async (agentDir) => {
-        const requests: Parameters<typeof describeImageWithModelCore>[0][] = [];
-        const describeImage = vi.fn<typeof describeImageWithModelCore>(async (request) => {
-          if (registeredProvider) {
-            expect(request).not.toHaveProperty("resolveRequestEndpoint");
-          }
-          requests.push({
-            ...request,
-            requestEndpoint: (await request.resolveRequestEndpoint?.()) ?? request.requestEndpoint,
-          });
-          return replyImageOk(request);
+        const describeImage = vi.fn(replyImageOk);
+        installFastLocalImageProviderStubs({
+          id: scenario.provider ?? "ollama",
+          capabilities: ["image"],
+          describeImage,
         });
-        installImageUnderstandingProviderDeps(
-          [
-            {
-              id: registeredProvider ?? "ollama",
-              capabilities: ["image"],
-              ...(registeredProvider ? { describeImage } : {}),
-            },
-          ],
-          {
-            describeImageWithModel: describeImage,
-            resolveImageCompressionPolicy: async ({ imageCount }) => ({ imageCount }),
-          },
-        );
         const cfg: OpenClawConfig = {
           agents: { defaults: { imageModel: { primary } } },
           tools: {
             media: {
-              image: {
-                baseUrl: imageUrl,
-                timeoutSeconds: 180,
-                request: "imageRequest" in scenario ? scenario.imageRequest : undefined,
-              },
+              image: { baseUrl: imageUrl, timeoutSeconds: 180 },
               models,
             },
           },
         };
         const tool = createRequiredImageTool({ config: cfg, agentDir, workspaceDir });
         await expectImageToolExecOk(tool, imagePath);
-        expect(requests[0]?.timeoutMs).toBe(timeoutMs);
-        const endpoint = requests[0]?.requestEndpoint;
-        if (baseUrl) {
-          expect(endpoint?.baseUrl).toBe(baseUrl);
-          expect(endpoint?.headers).toEqual(headers ?? {});
-        } else {
-          expect(endpoint).toBeUndefined();
-        }
+        expect(firstImageRequest(describeImage)).toMatchObject({
+          timeoutMs,
+          requestEndpoint: { baseUrl, ...(headers ? { headers } : {}) },
+        });
       });
     });
   });

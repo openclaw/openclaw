@@ -9,7 +9,6 @@ export async function openOllamaChatResponse(params: {
   body: string;
   exactModel: string;
   shortcutModel: string;
-  redactErrorText?: typeof redactProviderResponseErrorText;
   onResponse: (response: Response) => Promise<void>;
 }) {
   let body = params.body;
@@ -37,11 +36,9 @@ export async function openOllamaChatResponse(params: {
           : undefined;
       const payload = missing === params.exactModel ? safeParseJson<unknown>(body) : null;
       if (!shortcut || !isRecord(payload) || payload.model !== params.exactModel) {
-        const detail = (params.redactErrorText ?? redactProviderResponseErrorText)(
-          text,
-          params.request.init?.headers ?? {},
-          { sourceTruncated: truncated },
-        );
+        const detail = redactProviderResponseErrorText(text, params.request.init?.headers ?? {}, {
+          sourceTruncated: truncated,
+        });
         throw Object.assign(new Error(`${response.status} ${detail}`), {
           status: response.status,
           body: detail,

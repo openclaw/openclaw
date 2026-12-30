@@ -1,9 +1,31 @@
-import { parseOllamaNdjsonRecord } from "./stream-ndjson-record.js";
-import type { OllamaChatResponse } from "./stream-ndjson-types.js";
-
-export type { OllamaChatResponse } from "./stream-ndjson-types.js";
+import { parseJsonPreservingUnsafeIntegers } from "openclaw/plugin-sdk/json-unsafe-integers";
+import { redactProviderResponseErrorText } from "openclaw/plugin-sdk/provider-http";
+import { MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE } from "openclaw/plugin-sdk/provider-stream-shared";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { OllamaToolCall } from "./stream-messages.js";
 
 const OLLAMA_NDJSON_RECORD_MAX_BYTES = 16 * 1024 * 1024;
+
+export interface OllamaChatResponse extends Record<string, unknown> {
+  model: string;
+  created_at: string;
+  message: {
+    role: "assistant";
+    content: string;
+    thinking?: string;
+    reasoning?: string;
+    tool_calls?: OllamaToolCall[];
+  };
+  done: boolean;
+  done_reason?: string;
+  total_duration?: number;
+  load_duration?: number;
+  prompt_eval_count?: number;
+  prompt_eval_cached_count?: number;
+  prompt_eval_duration?: number;
+  eval_count?: number;
+  eval_duration?: number;
+}
 
 export async function* readOllamaNdjsonLines(
   reader: ReadableStreamDefaultReader<Uint8Array>,
@@ -68,4 +90,34 @@ export async function* parseNdjsonStream(
   for await (const line of readOllamaNdjsonLines(reader)) {
     yield parseOllamaNdjsonRecord(line, requestHeaders);
   }
+}
+
+function parseOllamaNdjsonRecord(value: string, requestHeaders: HeadersInit): OllamaChatResponse {
+  let parsed: unknown;
+  try {
+    parsed = parseJsonPreservingUnsafeIntegers(value);
+  } catch {
+    throw new Error(MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE);
+  }
+  if (!isRecord(parsed)) {
+    throw new Error(MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE);
+  }
+  if (typeof parsed.error === "string") {
+    const redact = (text: string) =>
+      redactProviderResponseErrorText(text, requestHeaders, { streamed: true });
+    const detail = redact(parsed.error);
+    const status =
+      typeof parsed.status === "number" && Number.isFinite(parsed.status)
+        ? parsed.status
+        : undefined;
+    throw Object.assign(new Error(status === undefined ? detail : `${status}: ${detail}`), {
+      ...(status === undefined ? {} : { status }),
+      body: redact(JSON.stringify(parsed)),
+    });
+  }
+  if (!isRecord(parsed.message) || typeof parsed.done !== "boolean") {
+    throw new Error(MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE);
+  }
+  // SAFETY: Required Ollama chat-record fields are validated above; optional fields remain inert.
+  return parsed as OllamaChatResponse;
 }

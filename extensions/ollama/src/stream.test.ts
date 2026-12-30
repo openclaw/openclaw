@@ -27,7 +27,6 @@ import {
   createOllamaStreamFn,
   isOllamaCompatProvider,
 } from "./stream-api.js";
-import type { OllamaLocalService } from "./stream-registration.js";
 import {
   createConfiguredOllamaCompatStreamWrapper,
   createConfiguredOllamaStreamFn,
@@ -610,15 +609,9 @@ describe("createOllamaStreamFn thinking events", () => {
         async (streamFn) => {
           const stream = await streamFn(STREAM_MODEL, realContext, { signal: caller.signal });
           const events: AssistantMessageEvent[] = [];
-          let observedText = "";
-          let interrupted = false;
           for await (const event of stream) {
             events.push(event);
-            if (event.type === "text_delta") {
-              observedText += event.delta;
-            }
-            if (!interrupted && observedText === "Hello world.") {
-              interrupted = true;
+            if (event.type === "text_delta" && event.delta === "world.") {
               if (ending === "caller abort") {
                 caller.abort();
               } else {
@@ -631,11 +624,7 @@ describe("createOllamaStreamFn thinking events", () => {
             stopReason: ending === "caller abort" ? "aborted" : "error",
             content: [{ type: "text", text: "Hello world." }],
           });
-          expect(interrupted).toBe(true);
-          expect(observedText).toBe("Hello world.");
-          expect(events.map((event) => event.type).join(" ")).toMatch(
-            /^start text_start(?: text_delta)+ text_end error$/,
-          );
+          expectEventTypes(events, "start text_start text_delta text_delta text_end error");
           expect(events.at(-2)).toMatchObject({
             contentIndex: 0,
             content: "Hello world.",
@@ -873,103 +862,23 @@ describe("native Ollama reasoning", () => {
   });
 });
 
-it.each([
-  [STREAM_MODEL.baseUrl, true],
-  [STREAM_MODEL.baseUrl, false],
-  ["http://127.0.0.1:11435", true],
-  ["http://127.0.0.1:11435", false],
-] as const)("vision auth at %s (explicit=%s)", async (baseUrl, authorization) => {
-  const model = {
-    ...STREAM_MODEL,
-    headers: { "x-chat-key": "chat-only", "x-api-key": "provider-only" },
-  };
-  let readinessHeaders: HeadersInit | undefined;
-  let resolveReadinessHeaders: (() => Promise<HeadersInit>) | undefined;
-  const acquire = vi.fn<OllamaLocalService["acquire"]>(async (target) => {
-    expect(target).not.toHaveProperty("headers");
-    expect(target).not.toHaveProperty("resolveReadinessHeaders");
-    readinessHeaders = await resolveReadinessHeaders?.();
-    return { release: vi.fn() };
-  });
-  const resolveLegacyHeaders = vi.fn(async () => {
-    if (baseUrl !== model.baseUrl) {
-      throw new Error("Unused legacy image credential is unavailable");
-    }
-    return {
-      ...(authorization ? { authorization: "Bearer vision-only" } : {}),
-      "x-plain-image": "plain-image",
-    };
-  });
-  const buildLocalServiceTarget = vi.fn(
-    (
-      target: Parameters<OllamaLocalService["acquire"]>[0],
-      createHeaders: (headers?: Record<string, string>) => HeadersInit,
-    ) => {
-      resolveReadinessHeaders = async () => createHeaders(await resolveLegacyHeaders());
-      return { ...target };
-    },
-  );
+it.each([STREAM_MODEL.baseUrl, "http://127.0.0.1:11435"])("vision auth at %s", async (baseUrl) => {
+  const model = { ...STREAM_MODEL, headers: { "x-chat-key": "chat-only" } };
   const options = {
     apiKey: "chat-only",
     headers: model.headers,
-    requestEndpoint: {
-      baseUrl,
-      headers: {
-        ...(authorization ? { authorization: "Bearer vision-only" } : {}),
-        "x-api-key": "vision-only",
-        "x-plain-image": "plain-image",
-      },
-      originBoundHeaderNames: ["x-api-key"],
-      buildLocalServiceTarget,
-    },
+    requestEndpoint: { baseUrl, headers: { authorization: "Bearer vision-only" } },
   };
   await successfulRequest(
     model,
     options,
     realContext,
-    createConfiguredOllamaStreamFn({
-      model,
-      providerBaseUrl: model.baseUrl,
-      localService: { providerId: model.provider, acquire },
-    }),
+    createOllamaStreamFn(model.baseUrl, model.headers),
   );
   const request = fetchWithSsrFGuardMock.mock.calls[0]?.[0];
-  const headers = new Headers(request.init.headers);
   expect(request.url).toBe(baseUrl + "/api/chat");
-  expect(request.originBoundHeaderNames).toEqual(["x-api-key"]);
-  expect(headers.get("authorization")).toBe(
-    authorization ? "Bearer vision-only" : baseUrl === model.baseUrl ? "Bearer chat-only" : null,
-  );
-  expect(headers.get("x-api-key")).toBe("vision-only");
-  expect(headers.get("x-plain-image")).toBe("plain-image");
-  expect(headers.has("x-chat-key")).toBe(baseUrl === model.baseUrl);
-  if (baseUrl === model.baseUrl) {
-    expect(acquire).toHaveBeenCalledOnce();
-    expect(buildLocalServiceTarget).toHaveBeenCalledOnce();
-    expect(buildLocalServiceTarget).toHaveBeenCalledWith(
-      { providerId: model.provider, baseUrl: model.baseUrl },
-      expect.any(Function),
-    );
-    expect(acquire.mock.calls[0]?.[0]).toBe(buildLocalServiceTarget.mock.results[0]?.value);
-    expect(acquire.mock.calls[0]?.[0]).toEqual({
-      providerId: model.provider,
-      baseUrl: model.baseUrl,
-    });
-    expect(readinessHeaders).toEqual({
-      "Content-Type": "application/json",
-      "x-chat-key": "chat-only",
-      "x-api-key": "provider-only",
-      "x-plain-image": "plain-image",
-      ...(authorization
-        ? { authorization: "Bearer vision-only" }
-        : { Authorization: "Bearer chat-only" }),
-    });
-    expect(resolveLegacyHeaders).toHaveBeenCalledOnce();
-  } else {
-    expect(acquire).not.toHaveBeenCalled();
-    expect(buildLocalServiceTarget).not.toHaveBeenCalled();
-    expect(resolveLegacyHeaders).not.toHaveBeenCalled();
-  }
+  expect(new Headers(request.init.headers).get("authorization")).toBe("Bearer vision-only");
+  expect(new Headers(request.init.headers).has("x-chat-key")).toBe(baseUrl === model.baseUrl);
 });
 
 async function sentThinking(

@@ -10,27 +10,22 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeMediaExecutionProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
-import { attachProviderLocalServiceReadinessHeaders } from "../agents/provider-local-service-readiness.js";
-import type { ConfiguredProviderLocalServiceTarget } from "../agents/provider-local-service-target.js";
 import {
   mergeProviderRequestHeaders,
   normalizeBaseUrl,
-  resolveProviderRequestConfig,
+  resolveConfiguredBearerToken,
   sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
-import type { redactProviderResponseErrorText } from "../agents/provider-request-header-redaction.js";
-import { createProviderResponseErrorTextRedactor } from "../agents/provider-response-error-redaction.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
 import type { OpenClawConfig } from "../config/types.js";
-import { assertSecretInputResolved, type SecretInput } from "../config/types.secrets.js";
+import { assertSecretInputResolved } from "../config/types.secrets.js";
 import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
   MediaUnderstandingScopeConfig,
 } from "../config/types.tools.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
-import { attachCaptureRequestSecretValues } from "../proxy-capture/request-secret-values.js";
 import { toAgentRequestSessionKey } from "../routing/session-key.js";
 import { runtimeMediaModelSecretOwnerId } from "../secrets/runtime-media-secret-owner.js";
 import { DEFAULT_MEDIA_CONCURRENCY, MEDIA_CAPABILITY_DEFAULTS } from "./defaults.constants.js";
@@ -115,99 +110,51 @@ export type ResolveImageModelRequest = (
   useHeader?: boolean,
 ) => Promise<MediaUnderstandingModelConfig["request"]>;
 
-type ImageRequestEndpoint = {
-  baseUrl: string;
-  headers: Record<string, string>;
-  originBoundHeaderNames?: string[];
-  redactErrorText?: typeof redactProviderResponseErrorText;
-  buildCaptureOptions?: <T extends object>(capture: T) => T;
-  buildLocalServiceTarget?: (
-    target: ConfiguredProviderLocalServiceTarget,
-    createHeaders: (headers?: Record<string, string>) => HeadersInit,
-  ) => ConfiguredProviderLocalServiceTarget;
-};
-
 export async function resolveImageRequestEndpoint(
   config: MediaUnderstandingConfig | undefined,
   entry: MediaUnderstandingModelConfig | undefined,
   resolveModelRequest?: ResolveImageModelRequest,
-  allowHeaderAuth = true,
-  authOverlay?: MediaUnderstandingModelConfig,
-): Promise<ImageRequestEndpoint | undefined> {
+  authEntry?: MediaUnderstandingModelConfig,
+) {
   const imageBaseUrl = normalizeBaseUrl(config?.baseUrl);
   const baseUrl = normalizeBaseUrl(entry?.baseUrl, imageBaseUrl);
   if (!baseUrl) {
     return undefined;
   }
   const image = baseUrl === imageBaseUrl ? config : undefined;
-  const overlay =
-    allowHeaderAuth && authOverlay !== entry && authOverlay?.request?.auth?.mode === "header"
-      ? authOverlay
-      : undefined;
-  const headerKey = (name: string) => (overlay ? name.trim() : name).toLowerCase();
   const overriddenHeaders = new Set<string>();
-  let inheritAuth = true;
-  const layers = [overlay, entry, image].map((owner) => {
-    const auth = owner?.request?.auth;
-    const authHeader =
-      allowHeaderAuth && auth?.mode === "header"
-        ? auth.headerName.trim().toLowerCase()
-        : "authorization";
-    const useAuth =
-      inheritAuth &&
-      !overriddenHeaders.has(authHeader) &&
-      (!overlay || owner === overlay || auth?.mode === "authorization-bearer");
-    const useBearer = useAuth && auth?.mode === "authorization-bearer";
-    const useHeader = allowHeaderAuth && useAuth && auth?.mode === "header";
-    if (useBearer || useHeader) {
-      overriddenHeaders.add(authHeader);
+  const resolveRequest = (
+    owner: MediaUnderstandingModelConfig | undefined,
+    inheritAuth: boolean,
+  ) => {
+    if (!owner?.request || !resolveModelRequest) {
+      return owner?.request;
+    }
+    const useBearer = inheritAuth && owner.request.auth?.mode === "authorization-bearer";
+    if (useBearer) {
+      overriddenHeaders.add("authorization");
     }
     const headerNames = Object.keys(
-      mergeProviderRequestHeaders(owner?.request?.headers) ?? {},
-    ).filter((name) => !overriddenHeaders.has(headerKey(name)));
-    for (const name of Object.keys(
-      mergeProviderRequestHeaders(owner?.headers, owner?.request?.headers) ?? {},
-    )) {
-      overriddenHeaders.add(headerKey(name));
-    }
-    if (owner !== overlay) {
-      inheritAuth &&= !auth;
-    }
-    return { owner, headerNames, useBearer, useHeader };
-  });
-  let selected: Record<string, SecretInput | null> | undefined;
-  let originBoundHeaderNames: string[] | undefined;
-  let redactErrorText: typeof redactProviderResponseErrorText | undefined;
-  let buildCaptureOptions: ImageRequestEndpoint["buildCaptureOptions"];
-  for (const { owner, headerNames, useBearer, useHeader } of layers) {
-    if (!owner) {
-      continue;
-    }
-    const request =
-      owner.request && resolveModelRequest
-        ? await resolveModelRequest(owner, headerNames, useBearer, useHeader)
-        : owner.request;
-    const auth = sanitizeConfiguredProviderRequest({
-      auth: useBearer || useHeader ? request?.auth : undefined,
-    })?.auth;
-    selected = mergeProviderRequestHeaders<SecretInput | null>(
-      owner.headers,
-      request?.headers,
-      auth
-        ? resolveProviderRequestConfig({
-            provider: entry?.provider ?? "",
-            request: { auth },
-          }).headers
-        : undefined,
-      selected,
-    );
-    if (auth?.mode === "header") {
-      originBoundHeaderNames = [auth.headerName];
-      redactErrorText = createProviderResponseErrorTextRedactor([auth.value]);
-      buildCaptureOptions = (capture) =>
-        attachCaptureRequestSecretValues({ ...capture }, [auth.value]);
-    }
+      mergeProviderRequestHeaders(owner.request.headers) ?? {},
+    ).filter((name) => !overriddenHeaders.has(name.toLowerCase()));
+    return resolveModelRequest(owner, headerNames, useBearer);
+  };
+  const request = await resolveRequest(entry, true);
+  const modelHeaders = mergeProviderRequestHeaders(entry?.headers, request?.headers);
+  for (const name of Object.keys(modelHeaders ?? {})) {
+    overriddenHeaders.add(name.toLowerCase());
   }
+  const inheritAuth = !request?.auth && !overriddenHeaders.has("authorization");
+  const imageRequest = await resolveRequest(image, inheritAuth);
+  const auth = inheritAuth ? imageRequest?.auth : request?.auth;
+  const selected = mergeProviderRequestHeaders(
+    image?.headers,
+    imageRequest?.headers,
+    modelHeaders,
+    auth?.mode === "authorization-bearer"
+      ? { Authorization: `Bearer ${resolveConfiguredBearerToken(auth.token)}` }
+      : undefined,
+  );
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(selected ?? {})) {
     if (typeof value === "string") {
@@ -216,22 +163,33 @@ export async function resolveImageRequestEndpoint(
       assertSecretInputResolved({ value, path: `request.headers.${name}` });
     }
   }
-  if (!originBoundHeaderNames) {
-    return { baseUrl, headers };
+  const endpoint = { baseUrl, headers };
+  const authOwner = authEntry?.request?.auth ? authEntry : entry?.request?.auth ? entry : image;
+  const namedAuth = authOwner?.request?.auth;
+  if (
+    authOwner &&
+    namedAuth?.mode === "header" &&
+    !(
+      authOwner === image &&
+      Object.keys(modelHeaders ?? {}).some(
+        (name) => name.toLowerCase() === namedAuth.headerName.trim().toLowerCase(),
+      )
+    )
+  ) {
+    Object.defineProperty(endpoint, Symbol.for("openclaw.ollamaImageRequestHeaders"), {
+      enumerable: true,
+      value: async () => {
+        const namedRequest = resolveModelRequest
+          ? await resolveModelRequest(authOwner, [], false, true)
+          : authOwner.request;
+        const selectedAuth = sanitizeConfiguredProviderRequest({ auth: namedRequest?.auth })?.auth;
+        return selectedAuth?.mode === "header"
+          ? { [selectedAuth.headerName]: `${selectedAuth.prefix ?? ""}${selectedAuth.value}` }
+          : undefined;
+      },
+    });
   }
-  return {
-    baseUrl,
-    headers,
-    originBoundHeaderNames,
-    redactErrorText,
-    buildCaptureOptions,
-    buildLocalServiceTarget: (target, createHeaders) =>
-      attachProviderLocalServiceReadinessHeaders(target, async () =>
-        createHeaders(
-          (await resolveImageRequestEndpoint(config, entry, resolveModelRequest, false))?.headers,
-        ),
-      ),
-  };
+  return endpoint;
 }
 
 function resolveMaxChars(params: MediaEntryRunParams): number | undefined {

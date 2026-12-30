@@ -15,13 +15,11 @@ import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { isMinimaxVlmModel, minimaxUnderstandImage } from "../agents/minimax-vlm.js";
 import { requireApiKey, resolveApiKeyForProviderCore } from "../agents/model-auth.js";
 import { resolveProviderRequestCapabilities } from "../agents/provider-attribution.js";
-import type { ConfiguredProviderLocalServiceTarget } from "../agents/provider-local-service-target.js";
 import {
   getModelProviderRequestRouteFacts,
   getModelProviderRequestTransport,
 } from "../agents/provider-request-config.js";
 import type { ModelProviderRequestTransportOverrides } from "../agents/provider-request-config.types.js";
-import type { redactProviderResponseErrorText } from "../agents/provider-request-header-redaction.js";
 import {
   unwrapModelHeaderSentinelsForProviderEgress,
   unwrapSecretSentinelsForProviderEgress,
@@ -37,22 +35,6 @@ import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createMediaAssistantTextCoercer, MediaAssistantNoTextError } from "./assistant-text.js";
 import { resolveImageRuntime } from "./image-model-runtime.js";
 import type { ImageDescriptionRequest, ImagesDescriptionRequest } from "./provider-types.js";
-
-type ImageRequestEndpoint = NonNullable<ImagesDescriptionRequest["requestEndpoint"]> & {
-  originBoundHeaderNames?: string[];
-  redactErrorText?: typeof redactProviderResponseErrorText;
-  buildCaptureOptions?: <T extends object>(capture: T) => T;
-  buildLocalServiceTarget?: (
-    target: ConfiguredProviderLocalServiceTarget,
-    createHeaders: (headers?: Record<string, string>) => HeadersInit,
-  ) => ConfiguredProviderLocalServiceTarget;
-};
-type ImagesDescriptionRuntimeRequest = ImagesDescriptionRequest & {
-  requestEndpoint?: ImageRequestEndpoint;
-  resolveRequestEndpoint?: () => Promise<ImageRequestEndpoint | undefined>;
-};
-type ImageDescriptionRuntimeRequest = ImageDescriptionRequest &
-  Pick<ImagesDescriptionRuntimeRequest, "requestEndpoint" | "resolveRequestEndpoint">;
 
 const coerceImageAssistantText = createMediaAssistantTextCoercer("Image");
 
@@ -321,7 +303,7 @@ async function withImageDescriptionTimeout<T>(params: {
 }
 
 export async function describeImagesWithModelPayloadTransformCore(
-  params: ImagesDescriptionRuntimeRequest,
+  params: ImagesDescriptionRequest,
   onPayload: ProviderStreamOptions["onPayload"],
 ): Promise<ImagesDescriptionResult> {
   return await runWithAsyncWorkResources(async (onAcquired) => {
@@ -433,12 +415,6 @@ export async function describeImagesWithModelPayloadTransformCore(
         });
       }
 
-      const requestEndpoint =
-        model.api === "ollama"
-          ? ((await params.resolveRequestEndpoint?.()) ?? params.requestEndpoint)
-          : undefined;
-      params.signal?.throwIfAborted();
-      assertResourcesOpen?.();
       const requestModel = unwrapModelHeaderSentinelsForProviderEgress(
         model,
         "image description provider request",
@@ -495,7 +471,8 @@ export async function describeImagesWithModelPayloadTransformCore(
           : onPayload;
         const timeoutMs = configuredTimeoutMs;
         const streamOptions = {
-          ...(requestEndpoint && { requestEndpoint }),
+          ...(model.api === "ollama" &&
+            params.requestEndpoint && { requestEndpoint: params.requestEndpoint }),
           apiKey,
           maxTokens,
           signal: requestSignal,
@@ -553,9 +530,7 @@ export async function describeImagesWithModelPayloadTransformCore(
   });
 }
 
-function toImagesDescriptionRequest(
-  params: ImageDescriptionRuntimeRequest,
-): ImagesDescriptionRuntimeRequest {
+function toImagesDescriptionRequest(params: ImageDescriptionRequest): ImagesDescriptionRequest {
   const {
     buffer,
     fileName,
@@ -577,19 +552,19 @@ function toImagesDescriptionRequest(
 }
 
 export async function describeImagesWithModelCore(
-  params: ImagesDescriptionRuntimeRequest,
+  params: ImagesDescriptionRequest,
 ): Promise<ImagesDescriptionResult> {
   return await describeImagesWithModelPayloadTransformCore(params, undefined);
 }
 
 export async function describeImageWithModelCore(
-  params: ImageDescriptionRuntimeRequest,
+  params: ImageDescriptionRequest,
 ): Promise<ImageDescriptionResult> {
   return await describeImagesWithModelCore(toImagesDescriptionRequest(params));
 }
 
 export async function describeImageWithModelPayloadTransformCore(
-  params: ImageDescriptionRuntimeRequest,
+  params: ImageDescriptionRequest,
   onPayload: ProviderStreamOptions["onPayload"],
 ): Promise<ImageDescriptionResult> {
   return await describeImagesWithModelPayloadTransformCore(

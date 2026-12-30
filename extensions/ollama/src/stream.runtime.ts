@@ -17,7 +17,6 @@ import type { ImageDescriptionRequest } from "openclaw/plugin-sdk/media-understa
 import { asNonNegativeFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { isNonSecretApiKeyMarker } from "openclaw/plugin-sdk/provider-auth-markers";
-import type { redactProviderResponseErrorText } from "openclaw/plugin-sdk/provider-http";
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import {
   applyProviderPayloadHook,
@@ -70,8 +69,7 @@ import {
   type OllamaToolCall,
   type OllamaToolCallNameOptions,
 } from "./stream-messages.js";
-import { parseOllamaNdjsonRecord } from "./stream-ndjson-record.js";
-import { readOllamaNdjsonLines, type OllamaChatResponse } from "./stream-ndjson.js";
+import { parseNdjsonStream, type OllamaChatResponse } from "./stream-ndjson.js";
 import type { OllamaLocalService } from "./stream-registration.js";
 import {
   createOllamaStreamCooperativeScheduler,
@@ -407,15 +405,11 @@ function resolveOllamaRequestTimeoutMs(
   return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : undefined;
 }
 
+const OLLAMA_IMAGE_REQUEST_HEADERS = Symbol.for("openclaw.ollamaImageRequestHeaders");
+
 type OllamaStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
   requestEndpoint?: ImageDescriptionRequest["requestEndpoint"] & {
-    originBoundHeaderNames?: string[];
-    redactErrorText?: typeof redactProviderResponseErrorText;
-    buildCaptureOptions?: <T extends object>(capture: T) => T;
-    buildLocalServiceTarget?: (
-      target: Parameters<OllamaLocalService["acquire"]>[0],
-      createHeaders: (headers?: Record<string, string>) => HeadersInit,
-    ) => Parameters<OllamaLocalService["acquire"]>[0];
+    [OLLAMA_IMAGE_REQUEST_HEADERS]?: () => Promise<Record<string, string> | undefined>;
   };
   topP?: number;
   frequencyPenalty?: number;
@@ -538,30 +532,26 @@ function createRawOllamaStreamFn(
         );
         const exactModel = body.model;
         const requestBody = await applyProviderPayloadHook(options, body, model);
-        const createHeaders = (endpointHeaders?: ModelRequestHeaders) => {
-          const headers =
-            omitNullRequestHeaders(
-              mergeTransportHeaders(
-                { "Content-Type": "application/json" },
-                providerOwnsEndpoint ? defaultHeaders : undefined,
-                providerOwnsEndpoint ? options?.headers : undefined,
-                endpointHeaders,
-              ),
-            ) ?? {};
-          const endpointHasAuthorization =
-            endpointHeaders &&
-            Object.keys(endpointHeaders).some((name) => name.toLowerCase() === "authorization");
-          if (
-            providerOwnsEndpoint &&
-            options?.apiKey &&
-            !endpointHasAuthorization &&
-            (!headers.Authorization || !isNonSecretApiKeyMarker(options.apiKey))
-          ) {
-            headers.Authorization = `Bearer ${options.apiKey}`;
-          }
-          return headers;
-        };
-        const headers = createHeaders(endpoint?.headers);
+        let headers =
+          omitNullRequestHeaders(
+            mergeTransportHeaders(
+              { "Content-Type": "application/json" },
+              providerOwnsEndpoint ? defaultHeaders : undefined,
+              providerOwnsEndpoint ? options?.headers : undefined,
+              endpoint?.headers,
+            ),
+          ) ?? {};
+        const endpointHasAuthorization =
+          endpoint?.headers &&
+          Object.keys(endpoint.headers).some((name) => name.toLowerCase() === "authorization");
+        if (
+          providerOwnsEndpoint &&
+          options?.apiKey &&
+          !endpointHasAuthorization &&
+          (!headers.Authorization || !isNonSecretApiKeyMarker(options.apiKey))
+        ) {
+          headers.Authorization = `Bearer ${options.apiKey}`;
+        }
         const requestTimeoutMs = resolveOllamaRequestTimeoutMs(
           model,
           options as { requestTimeoutMs?: unknown; timeoutMs?: unknown } | undefined,
@@ -569,6 +559,8 @@ function createRawOllamaStreamFn(
         const payload = applyOllamaThinkingFloor(requestBody, model);
         let buffered = isRecord(payload) && payload.stream === false;
         const serializedBody = JSON.stringify(payload);
+        const resolveImageHeaders = endpoint?.[OLLAMA_IMAGE_REQUEST_HEADERS];
+        const imageRequestHeaders = resolveImageHeaders ? await resolveImageHeaders() : undefined;
 
         const acquisitionDeadline = localService
           ? buildTimeoutAbortSignal({
@@ -579,31 +571,29 @@ function createRawOllamaStreamFn(
           : undefined;
         const localServiceLease = await localService
           ?.acquire(
-            endpoint?.buildLocalServiceTarget
-              ? endpoint.buildLocalServiceTarget(
-                  { providerId: localService.providerId, baseUrl },
-                  createHeaders,
-                )
-              : { providerId: localService.providerId, baseUrl, headers },
+            { providerId: localService.providerId, baseUrl, headers },
             acquisitionDeadline?.signal,
           )
           .finally(acquisitionDeadline?.cleanup);
+        if (imageRequestHeaders) {
+          headers =
+            omitNullRequestHeaders(mergeTransportHeaders(headers, imageRequestHeaders)) ?? {};
+        }
         wait.start();
         let receivedHeaders = false;
         const requestObservation = providerRequestObservation.get(options);
-        const capture = {
-          sensitiveRequestHeaderNames: Object.keys(headers).filter(
-            (name) => name.toLowerCase() !== "content-type" || headers[name] !== "application/json",
-          ),
-        };
         const { response, release, refreshTimeout } = await openOllamaChatResponse({
           request: {
             url: chatUrl,
             onDispatch: requestObservation?.onDispatch,
             init: { method: "POST", headers },
-            capture: endpoint?.buildCaptureOptions?.(capture) ?? capture,
+            capture: {
+              sensitiveRequestHeaderNames: Object.keys(headers).filter(
+                (name) =>
+                  name.toLowerCase() !== "content-type" || headers[name] !== "application/json",
+              ),
+            },
             policy: buildOllamaBaseUrlSsrFPolicy(chatUrl),
-            originBoundHeaderNames: options?.requestEndpoint?.originBoundHeaderNames,
             ...(options?.signal ? { signal: options.signal } : {}),
             timeoutMs: requestTimeoutMs,
             onResponse: () => {
@@ -614,7 +604,6 @@ function createRawOllamaStreamFn(
           body: serializedBody,
           exactModel,
           shortcutModel: normalizeOllamaWireModelId(model.id, model.provider),
-          redactErrorText: endpoint?.redactErrorText,
           onResponse: (received) =>
             notifyProviderHttpResponse({ options, response: received, model }),
         }).catch((error: unknown) => {
@@ -801,8 +790,7 @@ function createRawOllamaStreamFn(
               : accumulatedRawContent;
           };
 
-          for await (const line of readOllamaNdjsonLines(reader)) {
-            const chunk = parseOllamaNdjsonRecord(line, headers, endpoint?.redactErrorText);
+          for await (const chunk of parseNdjsonStream(reader, headers)) {
             wait.stop();
             throwIfOllamaStreamAborted(options?.signal);
             notifyLlmRequestActivity(options?.signal);

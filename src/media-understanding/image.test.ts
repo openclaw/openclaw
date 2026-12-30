@@ -148,121 +148,81 @@ describe("describeImageWithModelCore", () => {
     });
   });
 
-  it.each([
-    { api: "ollama", deferred: true },
-    { api: "openai-responses", deferred: true },
-    { api: "ollama", deferred: false },
-  ] as const)(
-    "uses only the $api endpoint consumer (deferred=$deferred)",
-    async ({ api, deferred }) => {
-      mockImageModel({ provider: acme.provider, id: acme.model, api });
-      completeMock.mockResolvedValue(
-        imageCompletion(api, acme.provider, acme.model, "image received"),
-      );
-      const endpoint = {
-        baseUrl: "https://vision.example.test",
-        headers: { "X-API-Key": "vision-key" },
-        originBoundHeaderNames: ["X-API-Key"],
-        buildLocalServiceTarget: vi.fn(() => ({
-          providerId: acme.provider,
-          baseUrl: "https://vision.example.test",
-        })),
-      };
-      const resolveRequestEndpoint = vi.fn(async () => {
-        if (api !== "ollama") {
-          throw new Error("Unused vision credential is unavailable");
-        }
-        return endpoint;
-      });
-      await expect(
-        describeImageWithModelCore(
-          request(acme, {
-            requestEndpoint: deferred ? undefined : endpoint,
-            resolveRequestEndpoint: deferred ? resolveRequestEndpoint : undefined,
-          }),
-        ),
-      ).resolves.toEqual({ text: "image received", model: acme.model });
-      const options = expectDefined(completeMock.mock.calls[0], "image endpoint completion")[2];
-      if (api === "ollama") {
-        expect(options).toHaveProperty("requestEndpoint", endpoint);
-      } else {
-        expect(options).not.toHaveProperty("requestEndpoint");
-      }
-      expect(resolveRequestEndpoint).toHaveBeenCalledTimes(api === "ollama" && deferred ? 1 : 0);
-      expect(endpoint.buildLocalServiceTarget).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(["HTTP", "clipped HTTP", "NDJSON"] as const)(
-    "redacts selected prefixed image auth from native %s failures",
-    async (responseKind) => {
-      const ref = { provider: "ollama", model: "vision-fixture" };
+  it.each([false, true])(
+    "sends named image auth only to inference (managed=%s)",
+    async (managed) => {
       const baseUrl = "http://127.0.0.1:11434";
-      const credential = "violet/+parrot?credential-tail";
-      const rendered = `Vision::${credential}`;
-      const safe = "trace=id%252f7 \\u004a";
-      let detail = `vision rejected bare=${credential} wire=${rendered} chat=test-api-key; ${safe}`;
-      let expected = `vision rejected bare=*** wire=*** chat=***; ${safe}`;
-      if (responseKind === "clipped HTTP") {
-        const start = `vision rejected wire=${rendered}; `;
-        const paddingBytes = 8 * 1024 - Buffer.byteLength(start) - " bare=".length - 18;
-        const padding = "界".repeat(Math.floor(paddingBytes / 3)) + "x".repeat(paddingBytes % 3);
-        detail = `${start}${padding} bare=${credential}`;
-        expected = `vision rejected wire=***; ${padding} bare=***`;
-      } else if (responseKind === "NDJSON") {
-        detail += ` encoded=${Buffer.from(credential).toString("base64url")} uri=${encodeURIComponent(encodeURIComponent(credential))} preview=${credential.slice(0, 18)}...`;
-        expected += " encoded=*** uri=*** preview=***...";
-      }
-      const { createOllamaStreamFn } = await loadBundledPluginFacade<{
-        createOllamaStreamFn: (baseUrl: string) => StreamFn;
+      const visionUrl = managed ? baseUrl : "http://127.0.0.1:11435";
+      const ref = { provider: "ollama", model: "vision-fixture" };
+      const acquire = vi.fn(async () => ({ release: vi.fn() }));
+      const streamConfig = {
+        model: { baseUrl, headers: { "X-Chat-Only": "chat-header" } },
+        providerBaseUrl: baseUrl,
+        localService: { providerId: "ollama", acquire },
+      };
+      const { createConfiguredOllamaStreamFn } = await loadBundledPluginFacade<{
+        createConfiguredOllamaStreamFn: (params: typeof streamConfig) => StreamFn;
       }>({ pluginId: "ollama", artifactBasename: "runtime-api.js" });
-      const nativeStream = vi.fn(createOllamaStreamFn(baseUrl));
-      registerProviderStreamForModelMock.mockReturnValue(nativeStream);
+      registerProviderStreamForModelMock.mockReturnValue(
+        createConfiguredOllamaStreamFn(streamConfig),
+      );
       mockImageModel({ provider: ref.provider, id: ref.model, api: "ollama", baseUrl });
+      const requestEndpoint = await resolveImageRequestEndpoint(
+        {
+          baseUrl: visionUrl,
+          headers: { "X-API-Key": "health-key", "X-Plain": "plain" },
+          request: { auth: { mode: "authorization-bearer", token: "vision-bearer" } },
+        },
+        undefined,
+        undefined,
+        {
+          provider: "ollama",
+          model: ref.model,
+          request: { auth: { mode: "header", headerName: "X-API-Key", value: "vision-key" } },
+        },
+      );
+      let requestUrl: string | undefined;
+      let requestHeaders: Record<string, string> | undefined;
       fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
-        expect(url).toBe("http://127.0.0.1:11434/api/chat");
-        const headers = new Headers(init.headers);
-        expect(headers.get("X-API-Key")).toBe("Vision::violet/+parrot?credential-tail");
-        expect(headers.get("Authorization")).toBe("Bearer test-api-key");
-        const body =
-          responseKind === "clipped HTTP" ? detail : JSON.stringify({ error: detail, status: 400 });
-        return new Response(responseKind === "NDJSON" ? `${body}\n` : body, {
-          status: responseKind === "NDJSON" ? 200 : 400,
+        requestUrl = url;
+        requestHeaders = Object.fromEntries(new Headers(init.headers));
+        return Response.json({
+          model: ref.model,
+          message: { role: "assistant", content: "image received" },
+          done: true,
         });
       });
-      const completion = describeImageWithModelCore(
-        request(ref, {
-          resolveRequestEndpoint: () =>
-            resolveImageRequestEndpoint(undefined, {
-              provider: "ollama",
-              baseUrl,
-              request: {
-                auth: {
-                  mode: "header",
-                  headerName: "X-API-Key",
-                  prefix: "Vision::",
-                  value: `  ${credential}  `,
-                },
-              },
-            }),
-        }),
-      );
-      await expect(completion).rejects.toThrow(
-        responseKind === "HTTP" ? JSON.stringify({ error: expected, status: 400 }) : expected,
-      );
-      const call = expectDefined(nativeStream.mock.results[0], "native image stream");
-      if (call.type !== "return") {
-        throw new Error("Expected a native image stream");
-      }
-      const output = await (await call.value).result();
-      expect(output.stopReason).toBe("error");
-      expect(output.errorMessage).toMatch(/^400\b/);
-      if (responseKind !== "clipped HTTP") {
-        expect(output.errorBody).toBe(JSON.stringify({ error: expected, status: 400 }));
-      }
-      expect(JSON.stringify(output)).not.toContain(credential);
+      await expect(describeImageWithModelCore(request(ref, { requestEndpoint }))).resolves.toEqual({
+        text: "image received",
+        model: ref.model,
+      });
       expect(fetchMock).toHaveBeenCalledOnce();
-      expect(completeMock).not.toHaveBeenCalled();
+      expect(requestUrl).toBe(`${visionUrl}/api/chat`);
+      expect(requestHeaders).toEqual({
+        "content-type": "application/json",
+        authorization: "Bearer vision-bearer",
+        "x-api-key": "vision-key",
+        "x-plain": "plain",
+        ...(managed ? { "x-chat-only": "chat-header" } : {}),
+      });
+      if (managed) {
+        expect(acquire).toHaveBeenCalledExactlyOnceWith(
+          {
+            providerId: "ollama",
+            baseUrl,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Chat-Only": "chat-header",
+              "X-API-Key": "health-key",
+              "X-Plain": "plain",
+              Authorization: "Bearer vision-bearer",
+            },
+          },
+          expect.any(AbortSignal),
+        );
+      } else {
+        expect(acquire).not.toHaveBeenCalled();
+      }
     },
   );
 

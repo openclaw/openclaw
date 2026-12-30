@@ -12,7 +12,6 @@ import type { ConfiguredProviderRequest } from "../../config/types.provider-requ
 import type { SecretInput } from "../../config/types.secrets.js";
 import * as image from "../../image-generation/runtime.js";
 import * as imageRuntime from "../../media-understanding/image-runtime.js";
-import type { describeImageWithModelCore } from "../../media-understanding/image.js";
 import * as mediaRegistry from "../../media-understanding/provider-registry.js";
 import type { MediaUnderstandingProvider } from "../../media-understanding/provider-types.js";
 import * as media from "../../media-understanding/runtime.js";
@@ -125,54 +124,36 @@ async function runLocalCapability(argv: string[], agent = "ops"): Promise<void> 
   await capability.parseAsync(args, { from: "user" });
 }
 
-const imageAuthScopes = ["model", "image", "header", "separate", "key", "image-key"];
-it.each(imageAuthScopes)("uses %s credentials", async (scope) =>
+it.each(["model", "image", "header", "separate"])("uses %s credentials", async (scope) =>
   withOpenClawTestState({ env: { [envKey]: apiKey, UNSET_VISION: undefined } }, async (state) => {
-    const named = scope.endsWith("key");
-    const imageDefault = scope === "image" || scope === "image-key";
     vi.mocked(media.describeImageFile).mockRestore();
-    const requests: Parameters<typeof describeImageWithModelCore>[0][] = [];
-    vi.spyOn(imageRuntime, "describeImageWithModel").mockImplementation(
-      async (request: Parameters<typeof describeImageWithModelCore>[0]) => {
-        requests.push({
-          ...request,
-          requestEndpoint: (await request.resolveRequestEndpoint?.()) ?? request.requestEndpoint,
-        });
-        return { text: "image received", model: "vision" };
-      },
-    );
+    const describe = vi
+      .spyOn(imageRuntime, "describeImageWithModel")
+      .mockResolvedValue({ text: "image received", model: "vision" });
     const model = (id: string, secretId: string) => ({
       provider: "ollama",
       model: id,
       capabilities: ["image" as const],
       baseUrl: "http://127.0.0.1:11434",
       request: {
-        headers: {
-          "X-Vision": { source: "env" as const, provider: "default", id: secretId },
-          ...(named ? { Authorization: "Bearer vision-front-proxy" } : {}),
+        headers: { "X-Vision": { source: "env" as const, provider: "default", id: secretId } },
+        auth: {
+          mode: "authorization-bearer" as const,
+          token: { source: "env" as const, provider: "default", id: secretId },
         },
-        auth: named
-          ? {
-              mode: "header" as const,
-              headerName: "X-API-Key",
-              value: { source: "env" as const, provider: "default", id: secretId },
-            }
-          : {
-              mode: "authorization-bearer" as const,
-              token: { source: "env" as const, provider: "default", id: secretId },
-            },
       },
     });
     const vision = model("vision", envKey);
     const { baseUrl, request, ...entry } = vision;
-    const selected = imageDefault
-      ? entry
-      : scope === "header"
-        ? {
-            ...vision,
-            request: { headers: { ...request.headers, Authorization: `Bearer ${apiKey}` } },
-          }
-        : vision;
+    const selected =
+      scope === "image"
+        ? entry
+        : scope === "header"
+          ? {
+              ...vision,
+              request: { headers: { ...request.headers, Authorization: `Bearer ${apiKey}` } },
+            }
+          : vision;
     const cfg: OpenClawConfig = {
       agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
       tools: {
@@ -180,26 +161,23 @@ it.each(imageAuthScopes)("uses %s credentials", async (scope) =>
           models: [selected, model("unused", "UNSET_IMAGE_TEST_HEADER")],
           image: {
             baseUrl: scope === "separate" ? "http://127.0.0.1:11435" : baseUrl,
-            request: imageDefault
-              ? request
-              : {
-                  headers: {
-                    [named ? "x-api-key" : "Authorization"]: {
-                      source: "env",
-                      provider: "default",
-                      id: "UNSET_VISION",
+            request:
+              scope === "image"
+                ? request
+                : {
+                    headers: {
+                      Authorization: { source: "env", provider: "default", id: "UNSET_VISION" },
+                      "x-vision": { source: "env", provider: "default", id: "UNSET_VISION" },
                     },
-                    "x-vision": { source: "env", provider: "default", id: "UNSET_VISION" },
-                  },
-                  auth: {
-                    mode: "authorization-bearer",
-                    token: {
-                      source: "env",
-                      provider: "default",
-                      id: "UNSET_VISION",
+                    auth: {
+                      mode: "authorization-bearer",
+                      token: {
+                        source: "env",
+                        provider: "default",
+                        id: "UNSET_VISION",
+                      },
                     },
                   },
-                },
           },
         },
       },
@@ -207,102 +185,20 @@ it.each(imageAuthScopes)("uses %s credentials", async (scope) =>
     setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
     const file = path.join(state.workspaceDir, "input.png");
     await writeFile(file, createSolidPngBuffer(2, 2, { r: 10, g: 20, b: 30 }));
-    const requestedModels =
-      scope === "model"
-        ? [undefined, "vision", "vision:latest"]
-        : scope === "key"
-          ? ["vision"]
-          : [undefined, "vision"];
-    for (const requested of requestedModels) {
+    for (const requested of [undefined, "vision", "vision:latest"]) {
       const override = requested ? ["--model", `ollama/${requested}`] : [];
       await runLocalCapability(["image", "describe", "--file", file, ...override]);
-      expect(requests.at(-1)).toEqual(
+      expect(describe).toHaveBeenLastCalledWith(
         expect.objectContaining({
           model: requested ?? "vision",
           requestEndpoint: {
             baseUrl: "http://127.0.0.1:11434",
-            ...(named
-              ? {
-                  originBoundHeaderNames: ["X-API-Key"],
-                  redactErrorText: expect.any(Function),
-                  buildCaptureOptions: expect.any(Function),
-                  buildLocalServiceTarget: expect.any(Function),
-                }
-              : {}),
-            headers: {
-              ...(named
-                ? { "X-API-Key": apiKey, Authorization: "Bearer vision-front-proxy" }
-                : { Authorization: `Bearer ${apiKey}` }),
-              "X-Vision": apiKey,
-            },
+            headers: { Authorization: `Bearer ${apiKey}`, "X-Vision": apiKey },
           },
         }),
       );
     }
   }),
-);
-
-it.each(["openai", "image-proxy"])(
-  "does not resolve unused named image auth for %s",
-  async (providerId) =>
-    withOpenClawTestState({ env: { UNSET_VISION: undefined } }, async (state) => {
-      const cfg: OpenClawConfig = {
-        agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
-        tools: {
-          media: {
-            image: {
-              baseUrl: "https://unused-vision.example.test",
-              request: {
-                auth: {
-                  mode: "header",
-                  headerName: "X-API-Key",
-                  value: { source: "env", provider: "default", id: "UNSET_VISION" },
-                },
-              },
-            },
-            models: [{ provider: providerId, model: "vision", capabilities: ["image"] }],
-          },
-        },
-      };
-      setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
-      vi.spyOn(imageRuntime, "describeImageWithModel").mockResolvedValue({
-        text: "provider image received",
-        model: "vision",
-      });
-      vi.spyOn(mediaRegistry, "buildMediaUnderstandingRegistry").mockReturnValue(
-        new Map<string, MediaUnderstandingProvider>([
-          [
-            providerId,
-            {
-              id: providerId,
-              capabilities: ["image"],
-              ...(providerId === "openai"
-                ? {
-                    describeImage: imageRuntime.describeImageWithModel,
-                  }
-                : {}),
-            },
-          ],
-        ]),
-      );
-      const file = path.join(state.workspaceDir, "input.png");
-      await writeFile(file, createSolidPngBuffer(2, 2, { r: 10, g: 20, b: 30 }));
-      await runLocalCapability([
-        "image",
-        "describe",
-        "--file",
-        file,
-        "--model",
-        `${providerId}/vision`,
-      ]);
-      expect(imageRuntime.describeImageWithModel).toHaveBeenCalledWith(
-        expect.objectContaining({ provider: providerId, model: "vision" }),
-      );
-      expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
-        ok: true,
-        outputs: [{ text: "provider image received" }],
-      });
-    }),
 );
 
 it("lists and transcribes with the Deepgram model's local bearer SecretRef without a native key", async () =>

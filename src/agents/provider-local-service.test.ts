@@ -17,7 +17,6 @@ import {
   installSecretRedactionRegistrySnapshot,
   isSecretValueRegisteredForRedaction,
 } from "../logging/secret-redaction-registry.js";
-import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import type { ProviderPlugin } from "../plugins/provider-plugin.types.js";
 import { mintSecretSentinel } from "../secrets/sentinel.js";
@@ -26,7 +25,6 @@ import { isPidAlive } from "../shared/pid-alive.js";
 import { killPidIfAlive, readPidFile } from "../test-utils/process-tree.js";
 import { agentProcessTestEntrypoints } from "./process-runtime.test-support.js";
 import { getLocalServiceDiagnosticTail } from "./provider-local-service-diagnostics.js";
-import { attachProviderLocalServiceReadinessHeaders } from "./provider-local-service-readiness.js";
 import type { ProviderLocalServiceLease } from "./provider-local-service-target.js";
 import {
   attachModelProviderLocalService,
@@ -351,129 +349,37 @@ describe("provider local service", () => {
     }
   });
 
-  it.each(["abort", "abort-reject", "authority"])(
-    "does not probe when %s is lost while resolving readiness headers",
-    async (kind) => {
-      const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"));
-      onTestFinished(() => fetch.mockRestore());
-      const controller = new AbortController();
-      const stopped = new Error("Readiness credential owner stopped");
-      let current = true;
-      const target = attachProviderAuthAuthority(
-        attachProviderLocalServiceReadinessHeaders(
-          {
-            providerId: "local-resolver",
-            baseUrl: "http://127.0.0.1:11434",
-            service: { command: process.execPath },
-          },
-          async () => {
-            if (kind === "abort-reject") {
-              controller.abort(stopped);
-              throw new Error("Readiness credential resolution failed");
-            }
-            await Promise.resolve();
-            if (kind === "abort") {
-              controller.abort(stopped);
-            } else {
-              current = false;
-            }
-            return { "X-API-Key": "health-only" };
-          },
-        ),
-        () => {
-          if (!current) {
-            throw stopped;
-          }
-        },
-      );
-      await expect(ensureProviderLocalService(target, controller.signal)).rejects.toBe(stopped);
-      expect(fetch).not.toHaveBeenCalled();
-    },
-  );
-
-  it("does not fall back to inference headers when the readiness supplier returns undefined", async () => {
-    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
-      expect(new Headers(init?.headers).has("X-API-Key")).toBe(false);
-      return new Response("ok");
-    });
-    onTestFinished(() => fetch.mockRestore());
-    const lease = await ensureProviderLocalService(
-      attachProviderLocalServiceReadinessHeaders(
-        {
-          providerId: "local-no-health-auth",
-          baseUrl: "http://127.0.0.1:11434",
-          service: { command: process.execPath },
-          headers: { "X-API-Key": "vision-only" },
-        },
-        async () => undefined,
-      ),
-    );
-    expect(lease).toBeDefined();
-    expect(fetch).toHaveBeenCalledOnce();
-    lease?.release();
-  });
-
   it("sends provider request headers on local service health probes", async () => {
     const port = await fixture.claimPort();
     const healthUrl = `http://127.0.0.1:${port}/v1/models`;
-    const service = scriptService(
+    const model = serviceModel(
       port,
-      `const http=require("http");http.createServer((req,res)=>{if(req.headers.authorization!=="Bearer health-secret"||req.headers["x-tenant"]!=="acme"||req.headers["x-api-key"]!=="provider-only"){res.writeHead(401);res.end("unauthorized");return;}res.writeHead(200,{"content-type":"application/json"});res.end('{"ok":true}');}).listen(${port},"127.0.0.1");`,
-      { healthUrl: undefined },
+      "local-auth",
+      scriptService(
+        port,
+        `const http=require("http");http.createServer((req,res)=>{if(req.headers.authorization!=="Bearer health-secret"||req.headers["x-tenant"]!=="acme"){res.writeHead(401);res.end("unauthorized");return;}res.writeHead(200,{"content-type":"application/json"});res.end('{"ok":true}');}).listen(${port},"127.0.0.1");`,
+        { healthUrl: undefined },
+      ),
     );
-    const model = serviceModel(port, "local-auth", service);
 
     const sentinel = mintSecretSentinel("health-secret", { label: "local-health-probe" });
     const lease = await withSpawnReadyHealthProbe(() =>
       ensureModelProviderLocalService(model, {
         Authorization: `Bearer ${sentinel}`,
         "X-Tenant": "acme",
-        "X-API-Key": "provider-only",
       }),
-    );
-    const resolveReadinessHeaders = vi.fn(async () => ({
-      Authorization: `Bearer ${sentinel}`,
-      "X-Tenant": "acme",
-      "X-API-Key": "provider-only",
-    }));
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-    onTestFinished(() => fetchSpy.mockRestore());
-    const deferredLease = await configuredAcquirer(
-      "local-auth",
-      baseUrl(port),
-      service,
-    )(
-      attachProviderLocalServiceReadinessHeaders(
-        {
-          providerId: "local-auth",
-          baseUrl: baseUrl(port),
-          headers: { "X-API-Key": "vision-only" },
-        },
-        resolveReadinessHeaders,
-      ),
     );
 
     expectDefined(lease, "Expected local service lease");
-    expectDefined(deferredLease, "Expected deferred-header service lease");
-    expect(resolveReadinessHeaders).toHaveBeenCalledOnce();
-    const probe = expectDefined(fetchSpy.mock.calls[0], "Expected deferred readiness probe");
-    expect(probe[0] instanceof Request ? probe[0].url : probe[0].toString()).toBe(healthUrl);
-    expect(new Headers(probe[1]?.headers).get("X-API-Key")).toBe("provider-only");
-    await expect(fetchSpy.mock.results[0]?.value).resolves.toMatchObject({ status: 200 });
     expect((await fetch(healthUrl)).status).toBe(401);
     expect(
       (
         await fetch(healthUrl, {
-          headers: {
-            Authorization: "Bearer health-secret",
-            "X-Tenant": "acme",
-            "X-API-Key": "provider-only",
-          },
+          headers: { Authorization: "Bearer health-secret", "X-Tenant": "acme" },
         })
       ).ok,
     ).toBe(true);
     lease?.release();
-    deferredLease?.release();
     await waitForProbeFailure(healthUrl);
   });
 

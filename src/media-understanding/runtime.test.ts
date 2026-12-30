@@ -40,7 +40,7 @@ const mocks = vi.hoisted(() => {
     normalizeMediaProviderId: vi.fn((provider: string) => provider.trim().toLowerCase()),
     buildMediaUnderstandingRegistry: vi.fn(() => new Map()),
     getMediaUnderstandingProvider: vi.fn(),
-    describeImageWithModel: vi.fn<typeof import("./image.js").describeImageWithModelCore>(
+    describeImageWithModel: vi.fn<typeof import("./image-runtime.js").describeImageWithModel>(
       async () => ({ text: "generic image ok", model: "vision" }),
     ),
     convertHeicToJpeg: vi.fn(async () => Buffer.from("jpeg-normalized")),
@@ -382,14 +382,6 @@ describe("media-understanding runtime", () => {
   it.each([false, true])("pins image headers and profiles (separate: %s)", async (separate) => {
     const profiles = { profile: "ollama:vision", preferredProfile: "ollama:backup" };
     const baseUrl = separate ? "http://selected.test" : "http://default.test";
-    const requests: Parameters<typeof mocks.describeImageWithModel>[0][] = [];
-    mocks.describeImageWithModel.mockImplementationOnce(async (request) => {
-      requests.push({
-        ...request,
-        requestEndpoint: (await request.resolveRequestEndpoint?.()) ?? request.requestEndpoint,
-      });
-      return { text: "generic image ok", model: "vision" };
-    });
     await describeImageFileWithModel({
       ...IMAGE_MODEL_DEFAULTS,
       filePath: "/tmp/photo.png",
@@ -419,7 +411,7 @@ describe("media-understanding runtime", () => {
       provider: "ollama",
       model: "selected",
     });
-    expect(requests[0]).toEqual(
+    expect(mocks.describeImageWithModel).toHaveBeenCalledWith(
       expect.objectContaining({
         requestEndpoint: {
           baseUrl,

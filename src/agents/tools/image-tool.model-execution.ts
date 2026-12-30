@@ -175,7 +175,7 @@ export async function runImagePrompt(params: {
             normalizeMediaExecutionProviderId(entry.provider ?? "") === providerId &&
             matchesImageEntryCapability({ entry, providerRegistry }),
         );
-        const transportEntry =
+        const endpointEntry =
           exact?.baseUrl?.trim() ||
           (media?.image?.baseUrl?.trim() &&
             (exact?.headers ||
@@ -188,39 +188,18 @@ export async function runImagePrompt(params: {
           MEDIA_CAPABILITY_DEFAULTS.image.timeoutSeconds,
         );
         const imageProvider = getMediaUnderstandingProvider(provider, providerRegistry);
-        const useMultipleImages =
-          params.images.length > 1 &&
-          Boolean(imageProvider?.describeImages || !imageProvider?.describeImage);
-        const providerMethod = useMultipleImages
-          ? imageProvider?.describeImages
-          : imageProvider?.describeImage;
         const request = {
           provider,
           model: modelId,
           prompt: params.prompt,
           maxTokens: 4096,
           timeoutMs,
-          ...(providerMethod
-            ? {
-                requestEndpoint: await resolveImageRequestEndpoint(
-                  media?.image,
-                  transportEntry,
-                  undefined,
-                  false,
-                ),
-              }
-            : {
-                resolveRequestEndpoint: () => {
-                  assertCurrent();
-                  return resolveImageRequestEndpoint(
-                    media?.image,
-                    transportEntry,
-                    undefined,
-                    true,
-                    exact,
-                  );
-                },
-              }),
+          requestEndpoint: await resolveImageRequestEndpoint(
+            media?.image,
+            endpointEntry,
+            undefined,
+            exact,
+          ),
           profile: selected?.entry.profile,
           preferredProfile: selected?.entry.preferredProfile,
           ...(signal ? { signal } : {}),
@@ -233,7 +212,10 @@ export async function runImagePrompt(params: {
             ? { preparedModelRuntime: params.preparedModelRuntime }
             : {}),
         };
-        if (useMultipleImages) {
+        if (
+          params.images.length > 1 &&
+          (imageProvider?.describeImages || !imageProvider?.describeImage)
+        ) {
           const describeImages = imageProvider?.describeImages ?? describeImagesWithModel;
           assertCurrent();
           const described = await describeImages({

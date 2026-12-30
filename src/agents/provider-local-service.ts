@@ -42,7 +42,6 @@ import {
   unrefLocalServiceOutput,
   type ManagedLocalServiceProcess,
 } from "./provider-local-service-process.js";
-import { getProviderLocalServiceReadinessHeaders } from "./provider-local-service-readiness.js";
 import { getModelProviderLocalServiceReconciler } from "./provider-local-service-reconcile.js";
 import type {
   AcquireConfiguredProviderLocalService,
@@ -214,22 +213,7 @@ async function acquireProviderLocalService(
     );
   }
   const healthUrl = resolveHealthUrl(service, target.baseUrl);
-  let readinessHeaders = target.headers;
-  const resolveReadinessHeaders = getProviderLocalServiceReadinessHeaders(target);
-  if (resolveReadinessHeaders) {
-    assertProviderAuthAuthority(target);
-    readinessHeaders = await racePromiseWithAbortSignal(
-      resolveReadinessHeaders,
-      signal ?? undefined,
-      toAbortError,
-    ).catch((error: unknown) => {
-      throwIfAborted(signal);
-      throw error;
-    });
-    throwIfAborted(signal);
-    assertProviderAuthAuthority(target);
-  }
-  const healthHeaders = buildHealthProbeHeaders(readinessHeaders);
+  const healthHeaders = buildHealthProbeHeaders(target.headers);
   const outputHeaders = diagnosticHeaders ?? healthHeaders;
   const key = localServiceKey(target.providerId, service, healthUrl);
   installExitHandler();
