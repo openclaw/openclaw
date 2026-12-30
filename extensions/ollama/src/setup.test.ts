@@ -1140,26 +1140,62 @@ describe("Ollama non-interactive onboarding", () => {
     );
   });
 
-  it("allows an installed fallback before reset when the automatic model is absent", async () => {
-    const { runtime, fetchMock } = startNonInteractive({
-      tags: ["plain-chat"],
-      show: { "plain-chat": 8_192 },
-      capabilities: { "plain-chat": ["completion"] },
-    });
-    await expect(
-      validateOllamaNonInteractive({
+  it.each([
+    { name: "installed fallback", context: 8_192, downloadedContext: 131_072, pulls: 0 },
+    { name: "downloaded default", context: 2_048, downloadedContext: 131_072, pulls: 1 },
+    {
+      name: "failed default download",
+      context: 2_048,
+      downloadedContext: 131_072,
+      pulls: 1,
+      pullFails: true,
+      error: /plain-chat.*2048 available; 4000 required/,
+    },
+    {
+      name: "undersized downloaded default",
+      context: 2_048,
+      downloadedContext: 2_048,
+      pulls: 1,
+      error: /gemma4.*2048 available; 4000 required/,
+    },
+  ])(
+    "preflights reset with an absent automatic model and $name",
+    async ({ context, downloadedContext, pulls, pullFails, error }) => {
+      const { runtime, fetchMock, nextConfig } = startNonInteractive(
+        {
+          tags: ["plain-chat"],
+          show: { "plain-chat": context, gemma4: downloadedContext },
+          capabilities: { "plain-chat": ["completion"], gemma4: ["completion", "tools"] },
+          pullResponse: new Response(
+            pullFails ? '{"error":"disk full"}\n' : '{"status":"success"}\n',
+          ),
+        },
+        { agents: { defaults: { model: { primary: "ollama/previous" } } } },
+      );
+      const originalConfig = structuredClone(nextConfig);
+      const result = validateOllamaNonInteractive({
         authChoice: "ollama",
-        config: {},
-        baseConfig: {},
+        config: nextConfig,
+        baseConfig: nextConfig,
         opts: {},
         runtime,
         resolveApiKey: async () => null,
-      }),
-    ).resolves.toBe(true);
-    expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).not.toContain(
-      "http://127.0.0.1:11434/api/pull",
-    );
-  });
+      });
+      if (error) {
+        await expect(result).rejects.toThrow(error);
+      } else {
+        await expect(result).resolves.toBe(true);
+      }
+      const pullCalls = fetchMock.mock.calls.filter(([input]) =>
+        requestUrl(input).endsWith("/api/pull"),
+      );
+      expect(pullCalls).toHaveLength(pulls);
+      for (const [, init] of pullCalls) {
+        expect(JSON.parse(requestBodyText(init?.body))).toEqual({ model: "gemma4" });
+      }
+      expect(nextConfig).toEqual(originalConfig);
+    },
+  );
 
   it("skips non-chat and effectively undersized models in order after a requested download fails", async () => {
     const embeddingNames = Array.from({ length: 201 }, (_, index) => `embedding-${index}`);

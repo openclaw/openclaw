@@ -563,10 +563,8 @@ export async function validateOllamaNonInteractive(
     });
   } else {
     const { discoveredModelsByName } = await scanOllamaModelsForSetup({ baseUrl, models });
-    const selectedModel = findAvailableOllamaModelName(
-      selectNonInteractiveOllamaDefault(discoveredModelsByName.values()),
-      availableModelNames,
-    );
+    const defaultModelId = selectNonInteractiveOllamaDefault(discoveredModelsByName.values());
+    const selectedModel = findAvailableOllamaModelName(defaultModelId, availableModelNames);
     let modelRejection: string | undefined;
     for (const model of models) {
       if (selectedModel && model.name !== selectedModel) {
@@ -593,6 +591,18 @@ export async function validateOllamaNonInteractive(
           "Learn more: https://docs.openclaw.ai/providers/ollama/setup",
         ].join("\n"),
       );
+    }
+    if (
+      !models.every(isOllamaNonChatModel) &&
+      (await pullOllamaModelNonInteractive(baseUrl, defaultModelId, ctx.runtime))
+    ) {
+      const [downloaded] = await enrichOllamaModelsWithContext(baseUrl, [{ name: defaultModelId }]);
+      if (downloaded) {
+        modelRejection = resolveOllamaFallbackRejection(ctx.config, baseUrl, downloaded);
+        if (!modelRejection) {
+          return true;
+        }
+      }
     }
     throw createOllamaFallbackError(baseUrl, modelRejection);
   }
