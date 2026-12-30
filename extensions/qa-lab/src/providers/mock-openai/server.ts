@@ -1931,8 +1931,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const { echoedPlan, codeModeControlJson, toolOutputStructuredError, toolOutputCallId } =
       completion;
     const canonicalWrite =
-      completion.writeState === "completed" &&
-      isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
+      completion.writeState === "completed" && isCanonicalCompactionRetryWriteResult(completion);
     const rootCallId = completion.completedToolCallId;
     const matchesWrite = rootCallId !== undefined && prior.write?.plannedToolCallId === rootCallId;
     const bringsRequestedCall =
@@ -1940,7 +1939,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       activeTask.userItem &&
       !activeTask.readAnswered &&
       !completion.conflictingEcho &&
-      !completion.pendingWait &&
+      (codeModeControlJson?.status !== "waiting" || completion.pendingWait) &&
       rootCallId === undefined &&
       echoedPlan &&
       matchesRequestedCall(taskPrompt, echoedPlan);
@@ -2005,7 +2004,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       servedFaultMarkers: servedCompactionSummaryFaultMarkers,
     });
     const { rawToolOutput: toolOutput } = completion;
-    const recovering = !task.started && requestKind === "tool-continuation";
+    const recovering =
+      requestKind === "tool-continuation" &&
+      (!task.started || (startsTask && !replacement && bringsRequestedCall));
     if (recovering && echoedPlan && !completion.conflictingEcho) {
       if (echoedPlan.plannedToolName === "sessions_yield") {
         task.yields.push(echoedPlan);
@@ -2163,6 +2164,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           completedCompactionWrite: currentCompactionWrite && canonicalWrite,
           hasCompletedYield: Boolean(currentYield),
           allowCodeModeWait:
+            codeModeExecSurface !== undefined &&
+            codeModeExecSurface === completion.codeModeExecSurface &&
             (currentCompactionWrite
               ? task.compactionRetry === "active" && compactionWrite
               : task.compactionRetry !== "active" && !compactionWrite) &&
@@ -2214,6 +2217,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     };
     const plan = {
       ...call,
+      codeModeExecSurface,
       plannedToolName: plannedTool.name,
       ...(plannedTool.wireName && plannedTool.wireName !== plannedTool.name
         ? { plannedWireToolName: plannedTool.wireName }

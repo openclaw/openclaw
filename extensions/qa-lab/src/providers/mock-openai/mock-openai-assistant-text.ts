@@ -1,7 +1,6 @@
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
-  type MockOpenAiCodeModeExecSurface,
   type ResponsesInputItem,
   QA_STRANDED_FINAL_RECOVERY_PROMPT_RE,
   QA_STRANDED_FINAL_RETRY_PROMPT_RE,
@@ -89,9 +88,8 @@ export function isCompactionRetryWrite(completion: ReturnType<typeof readScenari
 
 export function isCanonicalCompactionRetryWriteResult(
   completion: ReturnType<typeof readScenarioToolCompletion>,
-  surface: MockOpenAiCodeModeExecSurface | undefined,
 ): boolean {
-  const guest = surface === "guest" && completion.hasCodeModeControlOutput;
+  const guest = completion.codeModeExecSurface === "guest" && completion.hasCodeModeControlOutput;
   const output = guest ? completion.rawToolOutput : completion.toolOutput;
   if (!output || !isCompactionRetryWrite(completion)) {
     return false;

@@ -187,6 +187,7 @@ export type MockToolPlan = MockCallIdentity & { completed?: true } & Pick<
     | "plannedToolName"
     | "plannedToolArgs"
     | "plannedWireToolName"
+    | "codeModeExecSurface"
     | "plannedExecDigest"
     | "toolOutputCallId"
   >;

@@ -1523,17 +1523,18 @@ describe("qa mock openai server", () => {
       const full = userInputs(compactionPrompt, exec, result);
       expect(await openAiReply(server, full, options("direct"))).toBe(marker);
       expect(await openAiReply(server, [result], options("direct"))).toBe(marker);
+      const withoutWait = (sessionId: string) => ({
+        ...options(sessionId),
+        tools: options(sessionId).tools.filter((tool) => tool.name !== "wait"),
+      });
+      expect(await openAiReply(server, [result], withoutWait("original"))).toBe(marker);
+      expect(await openAiReply(server, full, withoutWait("cold-no-wait"))).toBe(marker);
 
       const durable = userInputs("Retain QA-COMPACTION-DURABLE-MARKER.", exec, pending);
       const resumedContext = options("delayed-checkpoint");
       expectNoTool(await respondOpenAi(server, [exec, pending], resumedContext));
       const recovered = findToolCall(await respondOpenAi(server, durable, resumedContext), "wait");
-      expectNoTool(
-        await respondOpenAi(server, [pending], {
-          ...resumedContext,
-          tools: resumedContext.tools.filter((tool) => tool.name !== "wait"),
-        }),
-      );
+      expectNoTool(await respondOpenAi(server, [pending], withoutWait("delayed-checkpoint")));
       expect(findToolCall(await respondOpenAi(server, [pending], resumedContext), "wait")).toEqual(
         recovered,
       );
@@ -1560,6 +1561,7 @@ describe("qa mock openai server", () => {
       ).toEqual(wait);
       const resumed = toolResult(callIdOf(wait, "wait"), result.output);
       const coldRoot = options("cold-root-retry");
+      expect(await openAiReply(server, [resumed], withoutWait("waiting"))).toBe(marker);
       expect(
         findToolCall(await respondOpenAi(server, [...running, wait, rootAgain], coldRoot), "wait"),
       ).toEqual(wait);
@@ -2081,6 +2083,7 @@ describe("qa mock openai server", () => {
     "namespaced",
     "empty",
     "denied",
+    "denied flagged",
     "exec",
     "denied exec",
     "altered",
@@ -2109,6 +2112,12 @@ describe("qa mock openai server", () => {
     }
     const target = { client_metadata: { session_id: "target" } };
     const write = findToolCall(await respondOpenAi(server, compactionPrompt, target), "write");
+    const receipt =
+      kind !== "failure"
+        ? "receipt-7"
+        : custom
+          ? "patch rejected: writing outside of the project; rejected by user approval settings"
+          : JSON.stringify({ status: "error", tool: "exec", error: "Provide a command to start." });
     const changed = { ...call, input: "another patch" };
     const input = userInputs(
       prompt,
@@ -2121,7 +2130,8 @@ describe("qa mock openai server", () => {
       {
         type: custom && mode !== "wrong kind" ? "custom_tool_call_output" : "function_call_output",
         call_id: callIdOf(call, name),
-        output: mode === "empty" ? "" : [textBlock("receipt-7")],
+        output: mode === "empty" ? "" : [textBlock(receipt)],
+        ...(mode === "denied flagged" ? { is_error: true } : {}),
       },
       stalledResume,
     );
@@ -2135,7 +2145,10 @@ describe("qa mock openai server", () => {
       return;
     }
     if (mode !== "empty") {
-      expect(outputText(result)).toContain("receipt-7");
+      expect(outputText(result)).toContain(receipt);
+    }
+    if (mode === "denied flagged") {
+      expect((await readDebug(server)).toolOutputStructuredError).toBe(true);
     }
     for (const replay of [[late], userInputs(compactionPrompt, write, late)]) {
       const after = await respondOpenAi(server, replay, target);
@@ -2522,7 +2535,7 @@ describe("qa mock openai server", () => {
       expect(completion.toolOutput).toBe(
         "Successfully wrote 35 bytes to compaction-retry-summary.txt",
       );
-      expect(isCanonicalCompactionRetryWriteResult(completion, "native")).toBe(false);
+      expect(isCanonicalCompactionRetryWriteResult(completion)).toBe(false);
     }
     const pending = {
       ...read,
@@ -2612,6 +2625,53 @@ describe("qa mock openai server", () => {
       const next = options("active");
       expect(await openAiReply(server, ferryPrompt, next)).toBe("FERRY-OK");
       expectNoTool(await respondOpenAi(server, replay, next));
+    },
+  );
+
+  it.each(["guest", "native"])(
+    "adopts a pending %s read as the replacement task",
+    async (surface) => {
+      const server = await startMockServer();
+      const native = surface === "native";
+      const options = (session_id: string) => ({
+        tools: native ? NATIVE_CODE_MODE_TOOLS : CODE_MODE_TOOLS,
+        client_metadata: { session_id },
+      });
+      const prompt = "Read QA_MODEL_SWITCH.md first.";
+      const exec = outputItem(await respondOpenAi(server, prompt, options("source")));
+      const id = callIdOf(exec, "exec");
+      const output = native
+        ? "Script running with cell ID read-1\nOutput:\n"
+        : JSON.stringify({ status: "waiting", runId: "read-1" });
+      const pending = native
+        ? { type: "custom_tool_call_output", call_id: id, output }
+        : toolResult(id, output);
+      const running = userInputs(prompt, exec, pending);
+      const poll = findToolCall(await respondOpenAi(server, running, options("source")), "wait");
+      const next = toolResult(callIdOf(poll, "wait"), output);
+      const marker = "Protocol note: replay unsafe after write.";
+      for (const mode of ["exec", "poll", "failed", "mismatch"]) {
+        const target = options(mode);
+        const direct = { client_metadata: target.client_metadata };
+        const write = findToolCall(await respondOpenAi(server, compactionPrompt, direct), "write");
+        const late = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
+        if (mode === "failed" || mode === "mismatch") {
+          const input =
+            mode === "failed"
+              ? userInputs(prompt, exec, { ...pending, is_error: true })
+              : userInputs("Read QA_KICKOFF_TASK.md first.", exec, pending);
+          expectNoTool(await respondOpenAi(server, input, target));
+          expect(await openAiReply(server, [late], direct)).toBe(marker);
+          continue;
+        }
+        const resumed =
+          mode === "poll" ? userInputs(...running, poll, next, stalledResume) : running;
+        const wait = findToolCall(await respondOpenAi(server, resumed, target), "wait");
+        expect(callArgs(wait)).toEqual(native ? { cell_id: "read-1" } : { runId: "read-1" });
+        const step = mode === "poll" ? next : pending;
+        expect(findToolCall(await respondOpenAi(server, [step], target), "wait")).toEqual(wait);
+        expect(await openAiReply(server, [late], direct)).not.toBe(marker);
+      }
     },
   );
 

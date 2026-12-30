@@ -661,7 +661,6 @@ export function readScenarioToolCompletion(
 ) {
   const { output, activeCall } = readToolTurn(input, findPlan);
   const rawToolOutput = stringifyFunctionCallOutput(output?.output);
-  const codeModeSurface = resolveCodeModeExecSurface(toolDeclarationBody);
   const toolOutputCallId = readToolOutputCallId(output);
   const callId = baseCallId(toolOutputCallId);
   const plan = callId ? findPlan?.(callId) : undefined;
@@ -676,10 +675,15 @@ export function readScenarioToolCompletion(
   const rootCallId = typeof rootCall?.call_id === "string" ? rootCall.call_id : toolOutputCallId;
   const completedTool = readScenarioCompletedTool(rootCall);
   const recordedPlan = !rootCall || rootCall.name === "wait" ? plan : undefined;
-  const hasCodeModeControlOutput =
-    codeModeSurface !== null &&
-    Boolean(toolOutputCallId) &&
-    (recordedPlan?.plannedWireToolName === "exec" || isGeneratedCodeModeExecCall(rootCall));
+  const codeModeSurface: MockOpenAiCodeModeExecSurface | undefined =
+    plan?.plannedWireToolName === "exec"
+      ? plan.codeModeExecSurface
+      : isGeneratedCodeModeExecCall(rootCall)
+        ? rootCall?.type === "custom_tool_call"
+          ? "native"
+          : "guest"
+        : undefined;
+  const hasCodeModeControlOutput = Boolean(toolOutputCallId) && codeModeSurface !== undefined;
   const codeModeControlJson = hasCodeModeControlOutput
     ? codeModeSurface === "native"
       ? parseNativeCodeModeOutput(output?.output)
@@ -737,6 +741,7 @@ export function readScenarioToolCompletion(
           ...(typeof rootCall.id === "string" ? { plannedToolItemId: rootCall.id } : {}),
           plannedToolName: completedToolName,
           plannedToolArgs: completedTool?.args ?? undefined,
+          codeModeExecSurface: codeModeSurface,
           ...(typeof rootCall.name === "string" && rootCall.name !== completedToolName
             ? { plannedWireToolName: rootCall.name }
             : {}),
@@ -785,6 +790,7 @@ export function readScenarioToolCompletion(
       output,
     completedYields,
     hasCodeModeControlOutput,
+    codeModeExecSurface: codeModeSurface,
     codeModeControlJson,
     pendingWait: wait?.pending,
     toolOutput,
