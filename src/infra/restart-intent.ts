@@ -30,6 +30,7 @@ import { readGatewayOwnerLeaseAsync } from "./gateway-owner-lease.js";
 import { readGatewayOwnerLeaseFromDatabase } from "./gateway-owner-lease.read.js";
 import { StateDatabaseOfflineMaintenanceError } from "./gateway-state-owner-errors.js";
 import { tryAcquireGatewayStateOwner } from "./gateway-state-owner.js";
+import { resolveGitReleasePrefixForRoot, servingGitReleaseSlot } from "./git-release-paths.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -120,8 +121,11 @@ export async function prepareGatewayRestartIntentLegacyProcess(opts: {
     if (startTime === null) {
       return undefined;
     }
+    const packageRoot = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+    const releasePrefix = packageRoot && resolveGitReleasePrefixForRoot(packageRoot);
     const roots = [
-      await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url }),
+      packageRoot,
+      releasePrefix && servingGitReleaseSlot(releasePrefix),
       readGatewayServiceUpdateOriginalRoot(),
     ].filter((root): root is string => Boolean(root));
     const ownership = await Promise.all(
