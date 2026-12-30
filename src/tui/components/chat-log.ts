@@ -465,6 +465,11 @@ export class ChatLog extends Container {
     }
   }
 
+  restoreAssistantStream(runId: string, prefix: string, tail: string) {
+    this.getAssistantRun(runId).committedText = prefix;
+    this.updateAssistant(prefix + tail, runId);
+  }
+
   updateAssistant(text: string, runId = "default") {
     this.updateAssistantSegment(text, runId, false);
   }

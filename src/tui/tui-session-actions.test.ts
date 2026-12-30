@@ -1139,6 +1139,70 @@ describe("tui session actions", () => {
     expect(state.historyLoaded).toBe(true);
   });
 
+  it.each([
+    {
+      textFromMessage: [1, 2],
+      text: "",
+      messages: [
+        userMessage("Check progress", "request", 1),
+        assistantMessage("NOTE-1"),
+        assistantMessage("NOTE-2"),
+      ],
+    },
+    { textFromMessage: 0, text: "\n\nNOTE-2", messages: [assistantMessage("NOTE-1")] },
+  ])(
+    "shows saved progress once when resuming from $textFromMessage",
+    async ({ textFromMessage, text, messages }) => {
+      const runId = "active-cli";
+      const chatLog = new ChatLog();
+      const { loadHistory, events } = createHarness({
+        chatLog,
+        backend: {
+          loadHistory: mockHistory(messages, {
+            sessionInfo: mainSession,
+            inFlightRun: { runId, text, textFromMessage },
+          }),
+        },
+      });
+      const handlers = events();
+      const notes = () => renderChat(chatLog).match(/NOTE-\d/g);
+      try {
+        await loadHistory();
+        expect(notes()).toEqual(["NOTE-1", "NOTE-2"]);
+        if (text) {
+          chatLog.startTool("check", "read", {}, runId);
+        }
+        handlers.handleChatEvent(
+          assistantEvent(runId, mainSession.key, 1, "delta", "NOTE-1\n\nNOTE-2\n\nNOTE-3"),
+        );
+        expect(notes()).toEqual(["NOTE-1", "NOTE-2", "NOTE-3"]);
+        handlers.handleChatEvent({
+          ...assistantEvent(runId, mainSession.key, 2, "delta", "NOTE-4"),
+          replace: true,
+        });
+        expect(notes()).toEqual(text ? ["NOTE-1", "NOTE-4"] : ["NOTE-1", "NOTE-2", "NOTE-4"]);
+      } finally {
+        handlers.dispose();
+      }
+    },
+  );
+
+  it("keeps live text intact when a saved prefix reference is missing", async () => {
+    const chatLog = new ChatLog();
+    const { loadHistory } = createHarness({
+      chatLog,
+      backend: {
+        loadHistory: mockHistory([assistantMessage("Before")], {
+          sessionInfo: mainSession,
+          inFlightRun: { runId: "active", textFromMessage: [0, 1], text: "" },
+        }),
+      },
+    });
+    await loadHistory();
+    chatLog.updateAssistant("Before and after", "active");
+    expect(renderChat(chatLog)).toContain("Before and after");
+  });
+
   it("adopts an in-flight run with no buffered text (Codex) and shows streaming", async () => {
     const loadHistory = mockHistory([], {
       sessionId: "session-bg",

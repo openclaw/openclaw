@@ -19,6 +19,7 @@ import type { ChatLog } from "./components/chat-log.js";
 import { MAX_MESSAGE_IMAGE_PREVIEWS } from "./components/message-images.js";
 import type { TuiAgentsList, TuiBackend, TuiSessionMutationResult } from "./tui-backend.js";
 import {
+  extractContentFromMessage,
   formatPrimitiveString,
   extractTextFromMessage,
   formatTuiErrorMessage,
@@ -77,6 +78,22 @@ type SessionActionContext = {
   onSessionSelection?: (history?: Promise<TuiHistoryLoadResult>) => void | Promise<void>;
   flushEditorSubmit?: () => void;
 };
+
+function readSavedAssistantPrefix(messages: unknown[], source: number | number[] | undefined) {
+  if (source === undefined) {
+    return "";
+  }
+  const parts: string[] = [];
+  for (const index of Array.isArray(source) ? source : [source]) {
+    const message = Number.isSafeInteger(index) ? asOptionalRecord(messages[index]) : undefined;
+    const text = message?.role === "assistant" ? extractContentFromMessage(message) : "";
+    if (!text) {
+      return "";
+    }
+    parts.push(text);
+  }
+  return parts.join("\n\n");
+}
 
 export function createSessionActions(context: SessionActionContext) {
   const {
@@ -465,7 +482,7 @@ export function createSessionActions(context: SessionActionContext) {
         fastMode?: FastMode;
         verboseLevel?: string;
         traceLevel?: string;
-        inFlightRun?: { runId?: unknown; text?: unknown };
+        inFlightRun?: { runId?: unknown; text?: unknown; textFromMessage?: number | number[] };
         runtimePluginsPrewarm?: { status?: string; error?: string };
       };
       const sessionInfo = record.sessionInfo;
@@ -613,7 +630,13 @@ export function createSessionActions(context: SessionActionContext) {
       const inFlightRunId = formatPrimitiveString(record.inFlightRun?.runId, "");
       const inFlightText = formatPrimitiveString(record.inFlightRun?.text, "");
       if (inFlightRunId) {
-        if (inFlightText) {
+        const prefix = readSavedAssistantPrefix(
+          record.messages ?? [],
+          record.inFlightRun?.textFromMessage,
+        );
+        if (prefix) {
+          chatLog.restoreAssistantStream(inFlightRunId, prefix, inFlightText);
+        } else if (inFlightText) {
           chatLog.updateAssistant(inFlightText, inFlightRunId);
         }
         state.activeChatRunId = inFlightRunId;
