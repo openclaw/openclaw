@@ -44,7 +44,7 @@ Reading a web page or other outside content doesn't take tools away from a turn.
 - An owner's own [automation](/automation/cron-jobs) keeps the owner-only tools, such as `nodes`, `portal` and `gateway`. This applies when it runs in its own session and the owner's saved sign-in still has admin access at the start of the run. For trusted-proxy and Tailscale sign-ins, `gateway.auth.identityScopes` must grant that access.
 - Any other automation keeps the tools it started with. For example, an admin's automation that is linked to a chat keeps `gateway`, `plugins` and `automations`.
 
-These tools stay available after the read, so a planted instruction in a page that the model follows can use them: `gateway` can change config and, with the default tool profile, assign a profile's role, and `plugins` can enable, disable, reload or uninstall plugins. To keep these tools away from a job, limit its [tool list](/automation/cron-jobs/payloads#param-tools).
+These tools stay available after the read, so a planted instruction in a page that the model follows can use them. `gateway` can read config, restart and update the Gateway, and, with the default tool profile, read and set a profile's role. `plugins` can enable, disable, reload or uninstall plugins. To keep these tools away from a job, limit its [tool list](/automation/cron-jobs/payloads#param-tools).
 
 Web content is still [untrusted input](/gateway/security/prompt-injection). It cannot approve actions, and tool policy, scopes, sandbox limits, and approvals still apply.
 
