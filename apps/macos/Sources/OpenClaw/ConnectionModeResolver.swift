@@ -56,6 +56,11 @@ enum ConnectionModeResolver {
             {
                 return EffectiveConnectionMode(mode: .remote, source: .userDefaults)
             }
+            if let cleared = defaults.data(forKey: remotePrimaryFingerprintKey),
+               cleared == self.gatewayRoutingFingerprint(root)
+            {
+                return EffectiveConnectionMode(mode: .unconfigured, source: .userDefaults)
+            }
             return EffectiveConnectionMode(mode: .local, source: .configMode)
         case "remote":
             return EffectiveConnectionMode(mode: .remote, source: .configMode)
@@ -66,9 +71,16 @@ enum ConnectionModeResolver {
 
     static func recordPrimary(_ mode: AppState.ConnectionMode, root: [String: Any]) {
         let gateway = root["gateway"] as? [String: Any]
-        let selection = mode == .remote && self.fileMode(gateway) == "local"
-            ? self.remoteFingerprint(root) : nil
-        AppDefaults.standard.set(selection, forKey: remotePrimaryFingerprintKey)
+        let defaults = AppDefaults.standard
+        guard self.fileMode(gateway) == "local", mode != .local else {
+            defaults.removeObject(forKey: remotePrimaryFingerprintKey)
+            return
+        }
+        if mode == .remote {
+            defaults.set(self.remoteFingerprint(root), forKey: remotePrimaryFingerprintKey)
+        } else {
+            defaults.set(self.gatewayRoutingFingerprint(root), forKey: remotePrimaryFingerprintKey)
+        }
     }
 
     private static func remoteFingerprint(_ root: [String: Any]) -> String? {

@@ -71,7 +71,7 @@ enum PrimaryGatewayControlConfiguration: Sendable {
         case .clear:
             mode = .unconfigured
             if ConnectionModeResolver.fileMode(gateway) != "local" ||
-                ConnectionModeResolver.resolve(root: current).mode == .local
+                ConnectionModeResolver.resolve(root: current).source != .userDefaults
             {
                 removesGatewayMode = gateway.removeValue(forKey: "mode") != nil
             }

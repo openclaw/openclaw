@@ -144,6 +144,18 @@ struct PrimaryGatewayConnectionDraftTests {
         }
     }
 
+    @Test func explicitClearAfterOnboardingDeferralRemovesMode() async throws {
+        try await self.withSavedConnection(remote: [:], localPort: 18789, mode: "local") { _, root in
+            let deferred = ConnectionModeResolver.gatewayRoutingFingerprint(root)
+            AppDefaults.standard.set(deferred, forKey: primaryGatewayDeferredFingerprintKey)
+            let state = AppState(preview: true)
+            state._testEnableGatewayConfigSync()
+            #expect(state.connectionMode == .unconfigured)
+            try state.setPrimaryGateway(.clear)
+            #expect((OpenClawConfigFile.loadDict()["gateway"] as? [String: Any])?["mode"] == nil)
+        }
+    }
+
     @Test func explicitSSHListenerSurvivesReopenAndRejectedPortChange() async throws {
         try await self.withSavedConnection(remote: [:], localPort: 18789, appPort: "18793", mode: "local") { state, _ in
             func selection(_ port: Int) -> PrimaryGatewayControlConfiguration {
