@@ -630,7 +630,6 @@ export function createSessionActivitySummaries(deps: {
         })
         .finally(() => {
           running.delete(work);
-          // A closed work scope refuses new work, so it would drop every queued recap.
           if (getAsyncWorkSignal()?.aborted) {
             runInDetachedAsyncContext(pump);
           } else {
