@@ -345,12 +345,14 @@ describe("A2A channel inbound dispatch", () => {
   });
 
   it.each([
-    ["the first task", "first", undefined],
-    ["the joined task", "joined", undefined],
-    ["both tasks", "both", "database is gone"],
+    ["a resumed answer", "first", true, undefined],
+    ["a resumed answer", "joined", true, undefined],
+    ["a resumed answer", "both", true, "database is gone"],
+    ["an ordinary answer", "first", false, "database is gone"],
+    ["an ordinary answer", "joined", false, "database is gone"],
   ] as const)(
-    "rejects a resumed answer only when no task stores it (saving %s throws)",
-    async (_l, bad, error) => {
+    "settles both tasks with %s when a save throws (%s)",
+    async (_label, bad, resumed, error) => {
       const joined = fixture.store.create(fixture.task.contextId, "hermes", "joined");
       fixture.store.start(joined.id);
       fixture.dispatch
@@ -369,7 +371,9 @@ describe("A2A channel inbound dispatch", () => {
       });
       const deliver = options.onQueuedFollowupReplyBatch!;
       expect(deliver.awaitsCommands).toBe(true);
-      deliver.onYielded!("queued-run");
+      if (resumed) {
+        deliver.onYielded!("queued-run");
+      }
       const settled = deliver({
         kind: "queued-followup",
         runId: "successor",
@@ -377,15 +381,42 @@ describe("A2A channel inbound dispatch", () => {
         payloads: [{ text: "answer" }],
         completion: { kind: "completed" },
       });
-      await (error
-        ? expect(settled).rejects.toThrow(error)
-        : expect(settled).resolves.toBeUndefined());
+      await (error ? expect(settled).rejects.toThrow(error) : expect(settled).resolves.toBe(true));
       const state = (name: string) =>
         bad === "both" || bad === name ? "TASK_STATE_WORKING" : "TASK_STATE_COMPLETED";
       expect(fixture.task.status.state).toBe(state("first"));
       expect(joined.status.state).toBe(state("joined"));
     },
   );
+
+  it.each([
+    ["stores the text", undefined, [{ text: "answer" }], true],
+    ["gets only a file", undefined, [{ mediaUrl: "file:///tmp/chart.png" }], false],
+    ["refuses the text", "PLUGIN_STATE_LIMIT_EXCEEDED", [{ text: "answer" }], false],
+  ])("reports if the task took the answer when it %s", async (_label, code, payloads, took) => {
+    const terminals = createTerminalStoreFixture();
+    const store = new A2aTaskStore(terminals);
+    stores.push(store);
+    const task = store.create("ctx-took", "hermes", "took");
+    store.start(task.id);
+    if (code) {
+      vi.spyOn(terminals, "register").mockRejectedValue(Object.assign(new Error("full"), { code }));
+    }
+    fixture.dispatch.mockImplementation(async (turn) => dispatched(turn, "followup"));
+    await fixture.run({ store, taskId: task.id, messageId: "took" });
+    const deliver = fixture.dispatch.mock.calls[0]![0].replyOptions!.onQueuedFollowupReplyBatch!;
+    deliver.onYielded!("run");
+    await expect(
+      deliver({
+        kind: "queued-followup",
+        runId: "successor",
+        originatingChannel: "a2a",
+        payloads,
+        completion: { kind: "completed" },
+      }),
+    ).resolves.toBe(took);
+    expect(task.status.state).toBe(code ? "TASK_STATE_FAILED" : "TASK_STATE_COMPLETED");
+  });
 
   it("propagates dispatch failure to the HTTP owner", async () => {
     const failure = new Error("provider unavailable");

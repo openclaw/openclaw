@@ -142,31 +142,38 @@ describe("followup queue collect routing", () => {
   });
 
   it.each([
-    ["first", [], true],
-    ["first", [{ text: "answer" }], false],
-    ["last", [{ text: "answer" }], true],
+    ["an ordinary empty reply", "first", false, [], true],
+    ["an ordinary file", "first", false, [{ mediaUrl: "file:///tmp/chart.png" }], true],
+    ["an ordinary answer", "first", false, [{ text: "answer" }], true],
+    ["a resumed file", "first", true, [{ mediaUrl: "file:///tmp/chart.png" }], true],
+    ["a resumed answer", "first", true, [{ text: "answer" }], false],
+    ["a resumed answer", "last", true, [{ text: "answer" }], true],
   ])(
-    "settles remaining collected sources before the %s source's failure (payloads %j)",
-    async (failing, payloads, rejects) => {
+    "settles remaining collected sources with %s before the %s source's failure",
+    async (_label, failing, resumed, payloads, rejects) => {
       const q = createQueueCase();
       const releaseDelivery = createDeferred();
       const deliveryStarted = createDeferred();
       const events: string[] = [];
       const error = new Error(`${failing} source delivery failed`);
       for (const prompt of ["first", "last"]) {
-        const deliver = async () => {
+        const deliver = async (batch: QueuedFollowupReplyBatch) => {
           if (prompt === failing) {
             throw error;
           }
           deliveryStarted.resolve();
           await releaseDelivery.promise;
           events.push("other source settled");
+          return batch.payloads.some((payload) => payload.text);
         };
         q.add({
           ...createRun({ prompt, originatingChannel: "webchat" }),
           queuedFollowupReplyDisposition: {
             kind: "deliver",
-            deliver: Object.assign(deliver, { awaitsCommands: prompt === "last" }),
+            deliver: Object.assign(deliver, {
+              awaitsCommands: prompt === "last",
+              onYielded: () => undefined,
+            }),
           },
         });
       }
@@ -176,6 +183,9 @@ describe("followup queue collect routing", () => {
         throw new Error("Collected execution lost its source delivery owner");
       }
       expect(owner.deliver.awaitsCommands).toBe(true);
+      if (resumed) {
+        owner.deliver.onYielded?.("batch-execution");
+      }
       const delivery = Promise.resolve(
         owner.deliver({
           kind: "queued-followup",
@@ -190,7 +200,7 @@ describe("followup queue collect routing", () => {
       });
       const settled = rejects
         ? expect(delivery).rejects.toBe(error)
-        : expect(delivery).resolves.toBeUndefined();
+        : expect(delivery).resolves.toBe(true);
       await deliveryStarted.promise;
       releaseDelivery.resolve();
       await settled;

@@ -15,7 +15,7 @@ import {
 } from "../../infra/exec-request-context.js";
 import type { QueuedFollowupReplyDelivery } from "../get-reply-options.types.js";
 import { setReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js";
-import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
+import { createSettledExecution } from "./followup-delivery.test-helpers.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 import {
   resolveReplyDispatchDeliveryOutcome,
@@ -27,13 +27,15 @@ import { createMockFollowupRun } from "./test-helpers.js";
 import { claimYieldedSourceReplies } from "./yielded-source-replies.js";
 
 const sessionKey = "agent:main:a2a:default:direct:peer:ctx";
-const yielded = {
-  outcome: { kind: "settled", status: "ok", result: { meta: { yielded: true } } },
-} as unknown as AgentTurnExecutionResult;
+const yielded = createSettledExecution();
+yielded.outcome.result.meta.yielded = true;
 const withheld = { visibleReplySent: false, suppression: { reason: "channel_transform" } };
 
 const request = (awaitsCommands = true) =>
-  Object.assign(vi.fn(), { ownsCompletion: () => true, onYielded: vi.fn(), awaitsCommands });
+  Object.assign(
+    vi.fn<QueuedFollowupReplyDelivery>(async (batch) => batch.payloads.length > 0),
+    { ownsCompletion: () => true, onYielded: vi.fn(), awaitsCommands },
+  );
 
 function startCommand(id: string, runId: string, owner = createExecRequestOwner({ runId })) {
   const command = withExecRequestOwners(createProcessSessionFixture({ id, backgrounded: true }), [
@@ -292,27 +294,32 @@ it("does not count an answer that the request's send policy holds back", async (
   expect(onDelivered).not.toHaveBeenCalled();
 });
 
-it.each([false, true])(
-  "answers every request that waits for one command (all reject: %s)",
-  async (allReject) => {
-    const [refused, other] = [request(), request()];
-    refused.mockRejectedValue(new Error("store is full"));
-    if (allReject) {
-      other.mockRejectedValue(new Error("store is full"));
-    }
-    const command = startCommand(`shared-${allReject}`, `shared-${allReject}`);
-    await yieldFor(`shared-${allReject}`, refused, [command]);
-    await yieldFor(`later-${allReject}`, other, [command]);
-    const { delivery } = wake(command);
-    const sent = delivery.deliver({ text: "answer" }, "final");
-    if (allReject) {
-      await expect(sent).rejects.toThrow("store is full");
-    } else {
-      await sent;
-    }
-    expect(refused).toHaveBeenCalledOnce();
-    expect(other).toHaveBeenCalledOnce();
-    expect(delivery.delivered).toBe(!allReject);
-    await release(command);
-  },
-);
+const lost = async () => {
+  throw new Error("store is gone");
+};
+const refused = async () => false;
+const none = async () => undefined;
+const stored = async () => true;
+it.each([
+  ["the first save throws", lost, stored, undefined],
+  ["the first task refuses it", refused, stored, undefined],
+  ["both saves throw", lost, lost, "store is gone"],
+  ["one task refuses it and the other save throws", refused, lost, "did not store the answer"],
+  ["both tasks refuse it", refused, refused, "did not store the answer"],
+  ["no callback confirms it", none, none, "did not store the answer"],
+])("counts an answer as delivered only when a task stored it: %s", async (label, a, b, error) => {
+  const [first, second] = [request(), request()];
+  first.mockImplementation(a);
+  second.mockImplementation(b);
+  const command = startCommand(label, label);
+  await yieldFor(label, first, [command]);
+  await yieldFor(`later ${label}`, second, [command]);
+  const { delivery, onDelivered } = wake(command);
+  const sent = delivery.deliver({ text: "answer" }, "final");
+  await (error ? expect(sent).rejects.toThrow(error) : sent);
+  expect(first).toHaveBeenCalledOnce();
+  expect(second).toHaveBeenCalledOnce();
+  expect(delivery.delivered).toBe(!error);
+  expect(onDelivered).toHaveBeenCalledTimes(error ? 0 : 1);
+  await release(command);
+});

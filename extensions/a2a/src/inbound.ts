@@ -14,7 +14,7 @@ type RunCompletion = Exclude<QueuedReplyBatch["completion"], { kind: "progress" 
 type ActiveA2aRun = {
   finals: ReplyPayload[];
   completion?: RunCompletion;
-  steered: Array<(completion: RunCompletion) => Promise<void>>;
+  steered: Array<(completion: RunCompletion) => Promise<boolean>>;
 };
 const activeRuns = new Map<string, ActiveA2aRun>();
 
@@ -115,14 +115,15 @@ export async function dispatchA2aInbound(params: {
   const settle = async (payloads: readonly ReplyPayload[], completion: RunCompletion) => {
     if (completion.kind !== "completed") {
       await params.store.fail(params.taskId, `Agent run ${completion.kind}`);
-      return;
+      return false;
     }
     const text = payloads
       .filter((payload) => filterA2aReplyPayload(payload) !== null)
       .map((payload) => payload.text)
       .filter(Boolean)
       .join("\n\n");
-    await params.store.complete(params.taskId, text);
+    const task = await params.store.complete(params.taskId, text);
+    return Boolean(text.trim()) && task?.status.state === "TASK_STATE_COMPLETED";
   };
   const run: ActiveA2aRun = { finals: [], steered: [] };
   let completionRetained = false;
@@ -143,11 +144,14 @@ export async function dispatchA2aInbound(params: {
         ...closeRun(batch.completion),
       ]);
       const errors = writes.flatMap((write) => (write.status === "rejected" ? [write.reason] : []));
-      if (errors.length === writes.length) {
+      const stored = writes.some((write) => write.status === "fulfilled" && write.value);
+      if (errors.length > 0 && !(completionRetained && stored)) {
         throw errors[0];
       }
       errors.forEach(reportPersistenceError);
+      return stored;
     }
+    return false;
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
   deliverQueuedReply.awaitsCommands = true;

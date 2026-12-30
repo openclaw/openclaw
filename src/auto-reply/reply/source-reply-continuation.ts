@@ -59,13 +59,16 @@ export function prepareSourceReplyContinuation(
     if (signal.aborted) {
       return false;
     }
-    await source.deliver({
+    const stored = await source.deliver({
       kind: "queued-followup",
       runId: sourceRunId,
       originatingChannel: channel,
       payloads,
       completion: outcome,
     });
+    if (source.deliver.awaitsCommands && payloads.length > 0 && stored !== true) {
+      throw new Error("The request did not store the answer.");
+    }
     return payloads.length > 0;
   };
   const deliverRetainedReply = async (releaseCallbacks?: () => void) => {

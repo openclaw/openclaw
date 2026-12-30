@@ -26,7 +26,7 @@ const logSettlementError = (error: unknown) =>
 
 /**
  * Gives every request the same answer. One request that took it is enough; the error of another one
- * is logged. Throws when none could take it.
+ * is logged. Throws an error when none took it.
  */
 export async function settleYieldedReplies(
   replies: readonly YieldedSourceReply[],
@@ -34,11 +34,12 @@ export async function settleYieldedReplies(
 ): Promise<boolean> {
   const results = await Promise.allSettled(replies.map((reply) => reply.settle(...answer)));
   const errors = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
-  if (errors.length > 0 && errors.length === results.length) {
+  const taken = results.some((result) => result.status === "fulfilled" && result.value);
+  if (errors.length > 0 && !taken) {
     throw errors[0];
   }
   errors.forEach(logSettlementError);
-  return results.some((result) => result.status === "fulfilled" && result.value);
+  return taken;
 }
 
 /** Keeps a request open until a resumed turn answers it or its last command is released. */
@@ -115,9 +116,11 @@ export function claimYieldedSourceReplies(sourceRunId: string | undefined, signa
     replies: YieldedSourceReply[],
     { payloads, completion }: Pick<QueuedFollowupReplyBatch, "payloads" | "completion">,
   ) => {
-    if (!(await settleYieldedReplies(replies, payloads, completion)) && payloads.length > 0) {
+    const taken = await settleYieldedReplies(replies, payloads, completion);
+    if (!taken && payloads.length > 0) {
       throw new Error("No waiting request took the answer.");
     }
+    return taken;
   };
   return {
     read,

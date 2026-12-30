@@ -344,35 +344,39 @@ function collectReplyDisposition(
     return primary;
   }
   const deliver = primary?.kind === "deliver" ? primary.deliver : undefined;
+  let yielded = false;
   return {
     kind: "deliver",
     deliver: Object.assign(
       async (batch: QueuedFollowupReplyBatch) => {
         if (batch.completion.kind === "progress") {
-          await deliver?.(batch);
-          return;
+          return deliver?.(batch);
         }
         const results = await Promise.allSettled([
           ...terminalRecipients.map(async (recipient) => recipient({ ...batch, payloads: [] })),
           Promise.resolve().then(() => deliver?.(batch)),
         ]);
         const failure = results.find((result) => result.status === "rejected");
+        const last = results.at(-1);
+        const stored = last?.status === "fulfilled" && last.value === true;
         if (failure) {
-          const answered = batch.payloads.length > 0 && results.at(-1)?.status === "fulfilled";
-          if (!deliver || !answered) {
+          if (!yielded || !stored) {
             throw failure.reason;
           }
           logWarn(`collected request settlement: ${formatErrorMessage(failure.reason)}`);
         }
+        return stored;
       },
       {
         ownsCompletion: deliver?.ownsCompletion,
         awaitsCommands: deliver?.awaitsCommands,
         onYielded: deliver?.onYielded
-          ? (runId: string) =>
-              Promise.all(
+          ? (runId: string) => {
+              yielded = true;
+              return Promise.all(
                 [...terminalRecipients, deliver].map(async (source) => source.onYielded?.(runId)),
-              )
+              );
+            }
           : undefined,
         createSourceRetry: deliver?.createSourceRetry,
       },
