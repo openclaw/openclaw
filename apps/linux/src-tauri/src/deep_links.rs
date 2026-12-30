@@ -356,7 +356,6 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 enum Registration {
     Keep,
     Repair,
-    IfUnindexed,
     SetDefault,
 }
 
@@ -423,6 +422,82 @@ fn is_indexed(dir: &Path, mime: &str, handler: &str) -> bool {
         && index
             .string_list("MIME Cache", mime)
             .is_ok_and(|ids| ids.iter().any(|id| id.as_str() == handler))
+}
+
+#[cfg(target_os = "linux")]
+fn refresh_association(
+    dir: &Path,
+    mime: &str,
+    handler: &str,
+    advertised: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if is_indexed(dir, mime, handler) == advertised {
+        return Ok(());
+    }
+    match Command::new("update-desktop-database").arg(dir).status() {
+        Ok(status) if status.success() => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            update_cached_handler(&dir.join("mimeinfo.cache"), mime, handler, advertised)
+        }
+        result => Err(format!("update-desktop-database failed: {}", result?).into()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn update_cached_handler(
+    path: &Path,
+    mime: &str,
+    handler: &str,
+    advertised: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use gtk::gio::{
+        self,
+        prelude::{FileExt, FileExtManual},
+    };
+
+    // Without desktop-file-utils, repair only this association. A saved
+    // default would outrank a reinstalled package and survive a later opt-out.
+    const GROUP: &str = "MIME Cache";
+    if path.is_symlink() || (path.try_exists()? && !path.is_file()) {
+        return Err("Unexpected desktop cache path".into());
+    }
+    let cache = KeyFile::new();
+    let file = gio::File::for_path(path);
+    let etag = match file.load_contents(gio::Cancellable::NONE) {
+        Ok((bytes, etag)) => {
+            cache.load_from_data(std::str::from_utf8(&bytes)?, KeyFileFlags::KEEP_COMMENTS)?;
+            etag
+        }
+        Err(err) if err.matches(gio::IOErrorEnum::NotFound) && advertised => None,
+        Err(err) => return Err(err.into()),
+    };
+    let mut ids = String::new();
+    if cache.has_group(GROUP) && cache.has_key(GROUP, mime)? {
+        for id in cache.value(GROUP, mime)?.split_terminator(';') {
+            if id != handler && !id.is_empty() {
+                ids.push_str(id);
+                ids.push(';');
+            }
+        }
+    }
+    if advertised {
+        ids.push_str(handler);
+        ids.push(';');
+    }
+    if ids.is_empty() {
+        cache.remove_key(GROUP, mime)?;
+    } else {
+        cache.set_value(GROUP, mime, &ids);
+    }
+    // Reject a concurrent replacement of an existing index.
+    file.replace_contents(
+        cache.to_data().as_bytes(),
+        etag.as_deref(),
+        false,
+        gio::FileCreateFlags::REPLACE_DESTINATION,
+        gio::Cancellable::NONE,
+    )?;
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -597,13 +672,13 @@ fn saved_registration(
     }
     // On a clean profile GIO can discover an indexed launcher even if XDG
     // cannot query this desktop. A failed query never authorizes assignment.
-    Ok(if !assign || (gio == generated && !replace_bare) {
-        Registration::Repair
-    } else if installed && !replace_bare {
-        Registration::IfUnindexed
-    } else {
-        Registration::SetDefault
-    })
+    Ok(
+        if !assign || ((installed || gio == generated) && !replace_bare) {
+            Registration::Repair
+        } else {
+            Registration::SetDefault
+        },
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -712,7 +787,8 @@ pub(crate) fn register_linux(
         current_id.as_deref().unwrap_or_default(),
         installed,
     )?;
-    if matches!(action, Registration::Keep) {
+    let keep = matches!(action, Registration::Keep);
+    if keep && (!installed || !is_indexed(&applications, &mime, &generated)) {
         return Ok(());
     }
     let entry = KeyFile::new();
@@ -744,8 +820,20 @@ pub(crate) fn register_linux(
             || !entry.boolean("Desktop Entry", "NoDisplay").unwrap_or(false)
             || custom_launch(&entry)?
             || !owns_entry(&generated, Some(&file), Some(OsStr::new(command.as_str())))?
-            || !can_repair_target(&entry, &previous, target, product, &mime, image_version)
         {
+            return Ok(());
+        }
+        // GIO can still launch an opted-out handler from a stale cache.
+        // Leave the edited launcher and any explicit preferences intact.
+        if !entry.has_key("Desktop Entry", "MimeType")?
+            || !entry
+                .string_list("Desktop Entry", "MimeType")?
+                .iter()
+                .any(|value| value.as_str() == mime)
+        {
+            return refresh_association(&applications, &mime, &generated, false);
+        }
+        if keep || !can_repair_target(&entry, &previous, target, product, &mime, image_version) {
             return Ok(());
         }
         // Switching away and back with Tauri can leave the original command
@@ -782,27 +870,10 @@ pub(crate) fn register_linux(
         }
         entry.save_to_file(&file)?;
     }
-    // A previous run may have saved the command without an indexer installed.
-    let cached = !write_launcher && is_indexed(&applications, &mime, &generated);
-    let indexed = if cached {
-        true
-    } else {
-        match Command::new("update-desktop-database")
-            .arg(&applications)
-            .status()
-        {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-            Ok(status) if status.success() => true,
-            result => return Err(format!("update-desktop-database failed: {}", result?).into()),
-        }
-    };
-    // Without a cache or a saved choice GIO cannot see even a correct Exec.
-    // Retry a failed first registration only while both are still missing.
-    let assign = matches!(action, Registration::SetDefault)
-        || (!indexed && matches!(action, Registration::IfUnindexed));
+    refresh_association(&applications, &mime, &generated, true)?;
     // Even replacing a missing package in the user's generic default can
     // shadow a working system preference on another desktop.
-    if assign && !has_conflicting_default(&mime, &generated)? {
+    if matches!(action, Registration::SetDefault) && !has_conflicting_default(&mime, &generated)? {
         query?;
         let status = Command::new("xdg-mime")
             .args(["default", &generated, &mime])
@@ -936,6 +1007,36 @@ mod tests {
         entry.set_boolean("Desktop Entry", "Terminal", false);
         entry.set_string("Desktop Entry", "MimeType", &format!("{mime};"));
         entry
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cache_fallback_preserves_other_handlers_and_rejects_invalid_input() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("mimeinfo.cache");
+        let mime = "x-scheme-handler/openclaw";
+        let id = "current.desktop";
+        let update = |advertised| update_cached_handler(&file, mime, id, advertised);
+        update(true).unwrap();
+        assert!(is_indexed(&dir, mime, id));
+        update(false).unwrap();
+        assert!(!is_indexed(&dir, mime, id));
+
+        let other =
+            format!("[MIME Cache]\ntext/plain=editor.desktop;\n{mime}=one.desktop;two.desktop;\n");
+        std::fs::write(&file, &other).unwrap();
+        update(true).unwrap();
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .ends_with("one.desktop;two.desktop;current.desktop;\n"));
+        update(false).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
+        std::fs::write(&file, "invalid").unwrap();
+        assert!(update(true).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "invalid");
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[cfg(target_os = "linux")]

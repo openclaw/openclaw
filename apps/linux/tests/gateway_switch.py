@@ -306,9 +306,8 @@ class GatewaySwitchFixture(GatewayFixture):
         applications = Path(os.environ["XDG_DATA_HOME"]) / "applications"
         generated = applications / f"{binary.name}-handler.desktop"
 
-        def expect_current_handler(*, indexed=True):
-            if indexed:
-                expect_handler(generated.name)
+        def expect_current_handler():
+            expect_handler(generated.name)
             commands = {f'Exec="{binary}" %u', f"Exec={binary} %u"}
             fields = generated.read_text().splitlines()
             if commands.isdisjoint(fields):
@@ -334,13 +333,18 @@ class GatewaySwitchFixture(GatewayFixture):
         opted_out = original.replace(f"MimeType={mime};\n".encode(), b"")
         if opted_out == original:
             raise RuntimeError("No advertised URL scheme to remove")
+        cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
         generated.write_bytes(opted_out)
-        cache.unlink(missing_ok=True)
+        expect_handler(generated.name)
         app = restart()
         wait("Studio Gateway", "heading")
         wait("Selected: Studio Gateway")
         if generated.read_bytes() != opted_out or preferences.exists():
             raise RuntimeError("Restart restored an explicitly removed MIME type")
+        if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
+            raise RuntimeError("GIO still delivers links through the stale association")
+        if self.chrome.command("xdg-mime", "query", "default", mime) == generated.name:
+            raise RuntimeError("XDG still resolves the opted-out handler")
         record("restart respects a removed URL scheme even at the same path")
 
         # A desktop can also persist a removal outside the launcher itself.
@@ -371,7 +375,7 @@ class GatewaySwitchFixture(GatewayFixture):
             wait("Selected: Studio Gateway")
             if not generated.is_file() or invalid.read_bytes() != broken or (invalid != preferences and preferences.exists()):
                 raise RuntimeError("A malformed preference should block only a global default")
-            expect_current_handler(indexed=bool(shutil.which("update-desktop-database")))
+            expect_current_handler()
             if invalid == preferences:
                 preferences.unlink()
         inactive.write_bytes(single_default)
@@ -451,7 +455,7 @@ class GatewaySwitchFixture(GatewayFixture):
         app = restart()
         wait("Studio Gateway", "heading")
         wait("Selected: Studio Gateway")
-        expect_current_handler(indexed=bool(shutil.which("update-desktop-database")))
+        expect_current_handler()
         if preferences.exists() or attempted.exists():
             raise RuntimeError("A failed query was treated as an unassigned scheme")
         os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
@@ -765,18 +769,38 @@ class GatewaySwitchFixture(GatewayFixture):
         # A full uninstall also removes the desktop file. Keep its saved ID
         # ahead of an indexed fallback so a reinstall can handle links again.
         launcher.unlink()
+        package_cache = launcher.with_name("mimeinfo.cache")
+        package_defaults = launcher.with_name("mimeapps.list")
+        package_cache.unlink()
+        package_defaults.unlink()
+        hidden = handler.with_suffix(".offline")
+        handler.rename(hidden)
         generated.unlink()
         cache.unlink(missing_ok=True)
         app = restart()
         wait("Studio Gateway", "heading")
         wait("Selected: Studio Gateway")
-        expect_current_handler(indexed=bool(shutil.which("update-desktop-database")))
-        (installed / binary.name).symlink_to(binary)
-        write_launcher(f"{binary.name} %u")
-        expect_handler(launcher.name)
+        expect_current_handler()
+        main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "fallback window")
+        self.chrome.command("xdotool", "windowminimize", "--sync", main)
+        self.chrome.until(lambda: "_NET_WM_STATE_HIDDEN" in self.chrome.state(main), "minimized dashboard")
+        self.chrome.command("gio", "open", "openclaw://dashboard")
+        self.chrome.until(lambda: "_NET_WM_STATE_HIDDEN" not in self.chrome.state(main), "dashboard link on fallback")
         if preferences.read_bytes() != packaged:
             raise RuntimeError("The fallback replaced the saved package selection")
+        (installed / binary.name).symlink_to(receiver)
+        write_launcher(f"{binary.name} %u")
+        expect_handler(launcher.name)
+        self.chrome.command("gio", "open", "openclaw://dashboard")
+        self.chrome.until(lambda: received.exists() and received.read_text() == "openclaw://dashboard\n",
+                          "dashboard link delivered to the reinstalled package")
+        received.unlink()
+        if preferences.read_bytes() != packaged:
+            raise RuntimeError("Reinstall changed the saved package selection")
         (installed / binary.name).unlink()
+        hidden.rename(handler)
+        package_cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
+        package_defaults.write_bytes(packaged)
         write_launcher(binary.name)
         record("restart preserves package priority across uninstall and reinstall")
 
