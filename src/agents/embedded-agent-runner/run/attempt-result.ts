@@ -307,18 +307,18 @@ export function completeEmbeddedAttemptResult(
         /^<function=([^<>\s]+)>\s*(<parameter=(?![\s\S]*<\/function>)[\s\S]*)?$/.exec(inlineOpen);
       const name =
         input.preparedStreamRuntime.lastReplyScrubbedEndingToolName?.() ??
+        findQuotingTextToolCallOpener(
+          sourceText,
+          (candidate) => Boolean(resolveToolCallName(candidate, allowedToolNames, undefined, true)),
+          findCodeRegions,
+        )?.name ??
         (inlineCall !== null &&
         (inlineCall[2] !== undefined ||
           inlineOpen !== inlineTail ||
           /<tool_calls?>\s*$/i.test(sourceText.slice(0, inlineStart))) &&
         !isInsideCode(inlineStart, findCodeRegions(sourceText))
           ? inlineCall[1]
-          : undefined) ??
-        findQuotingTextToolCallOpener(
-          sourceText,
-          (candidate) => Boolean(resolveToolCallName(candidate, allowedToolNames, undefined, true)),
-          findCodeRegions,
-        )?.name;
+          : undefined);
       const tagged = sourceText.trim();
       const taggedCall =
         (tagged.endsWith("</tool_call>") ||

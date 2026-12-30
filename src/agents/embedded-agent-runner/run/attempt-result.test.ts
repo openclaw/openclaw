@@ -351,6 +351,21 @@ describe("attempt result projection", () => {
       true,
     ],
     [
+      "a call that quotes a complete unoffered call",
+      "<function=read>\n<parameter=path>\nnotes </parameter> then </function> and <function=NO_REPLY>\n<parameter=x>\nseen\n</parameter>\n</function>",
+      true,
+    ],
+    [
+      "a call that quotes a complete offered call",
+      "<function=read>\n<parameter=path>\nnotes </parameter> then </function> and <function=write>\n<parameter=content>\nseen\n</parameter>\n</function>",
+      true,
+    ],
+    [
+      "a wrapped call before bare closing tags",
+      "<function=read>\n<parameter=path>\na\n</parameter>\n</function></tool_call>\nThe closing tags are\n</parameter>\n</function>",
+      false,
+    ],
+    [
       "a call that quotes closing lines followed by prose",
       "<function=read>\n<parameter=path>\nnotes\n</parameter>\n</function> seen in the log\n</parameter>\n</function>",
       true,

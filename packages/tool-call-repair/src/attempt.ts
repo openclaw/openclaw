@@ -271,7 +271,7 @@ export function detectToolCallShapedText(
 const QUOTING_CALL_CLOSE_RE =
   /(?<=\n)[^\S\n]*<\/parameter>[^\S\n]*\n[^\S\n]*<\/function>\s*(?:<\/?tool_calls?>\s*)*$/i;
 const LINE_CLOSE_PAIR_RE =
-  /\n[^\S\n]*<\/parameter>[^\S\n]*\n[^\S\n]*<\/function>[^\S\n]*(?=\n|$)/gi;
+  /\n[^\S\n]*<\/parameter>[^\S\n]*\n[^\S\n]*<\/function>[^\S\n]*(?:<\/tool_calls?>[^\S\n]*)?(?=\n|$)/gi;
 const TEMPLATE_CALL_OPEN_RE =
   /^[^\S\n]*<function=([^<>\s]+)>[^\S\n]*\n[^\S\n]*<parameter=[^<>\n]+>[^\S\n]*\n/gm;
 

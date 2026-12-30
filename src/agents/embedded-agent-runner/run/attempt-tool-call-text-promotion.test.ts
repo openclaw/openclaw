@@ -221,6 +221,11 @@ it.each([
     `Example:\n${readCall}\nThe closing tags are\n</parameter>\n</function>`,
     false,
   ],
+  [
+    "prose after a call closed on one line with its wrapper",
+    `Example:\n<tool_call>\n${readCall}</tool_call>\nThe closing tags are\n</parameter>\n</function>`,
+    false,
+  ],
   ["an unfinished call", "Let me check.\n<function=read>\n<parameter=path>\nnotes.txt", true],
   ["a fenced example", `Example:\n\`\`\`xml\n${readCall}\n\`\`\``, false],
   ["a promoted standalone call", readCall, false],
