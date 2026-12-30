@@ -116,7 +116,8 @@ export class PluginInvocationScope {
     (!this.ownTurn || this.ownTurn()) &&
     this.work?.prepared?.has(instance) === true &&
     !this.consumers?.has(instance) &&
-    !this.parent?.retainedInstances?.includes(instance);
+    (!this.parent?.retainedInstances?.includes(instance) ||
+      this.parent.canYieldPreparedWork?.(instance) === true);
 
   readonly canHandOver = (): boolean =>
     this.ownTurn

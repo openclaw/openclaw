@@ -759,7 +759,10 @@ async function verifyInstalledPackageRetention(
               path.join(packageDir, "dist", "helper.cjs"),
               'module.exports = "updated";',
             );
-            await expect(lease.run(() => reload())).resolves.toMatchObject({
+            await using child = lease.run(() =>
+              createPreparedModelRuntimeLease(snapshot, lease.pluginGeneration),
+            );
+            await expect(child.run(() => reload())).resolves.toMatchObject({
               runtime: { pluginIds: ["installed-probe"] },
             });
             const current = await probe("installed-probe");
