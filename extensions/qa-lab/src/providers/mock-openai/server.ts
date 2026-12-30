@@ -2255,8 +2255,13 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       events = adaptAnthropicToolCallIds(events);
     }
     let plannedTool = extractScenarioPlannedTool(events);
-    const replay =
-      plannedTool.name === "wait" && completedToolCallId
+    const rejectionAck =
+      plannedTool.name === "message" && plannedTool.args?.message === QA_YIELD_REJECTION_ACK_MARKER
+        ? currentYield
+        : undefined;
+    const replay = rejectionAck?.acknowledged
+      ? buildAssistantEvents("")
+      : plannedTool.name === "wait" && completedToolCallId
         ? replayCodeModeWait(task, root, completedToolCallId, toolOutputCallId, plannedTool.args)
         : undefined;
     if (replay) {
@@ -2319,6 +2324,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     });
     if (recorded.outcome === "success") {
       if (plan.plannedToolCallId) {
+        if (rejectionAck) {
+          rejectionAck.acknowledged = true;
+        }
         task.issued.add(recorded);
         task.started = true;
         task.promptDigest ??= promptDigest;

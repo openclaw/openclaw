@@ -421,7 +421,7 @@ export type MockScenarioState = {
     compactionRetry: "idle" | "active" | "failed";
     write?: MockToolPlan;
     exec?: MockToolPlan;
-    yields: MockToolPlan[];
+    yields: (MockToolPlan & { acknowledged?: true })[];
     waits: (MockToolPlan & { root: MockToolPlan })[];
   };
   subagentFanoutCompletedWorkers: Set<"alpha" | "beta">;

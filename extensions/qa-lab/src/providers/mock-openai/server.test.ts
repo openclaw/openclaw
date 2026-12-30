@@ -3571,11 +3571,59 @@ describe("qa mock openai server", () => {
       const replay = (call: Record<string, unknown>) =>
         respondOpenAi(server, [...input, call, receipt], options);
       expectNoTool(await replay({ ...issued, arguments: other.arguments }));
-      expect(callArgs(findToolCall(await replay(issued), "message"))).toMatchObject({
+      const receiptOnly = () => respondOpenAi(server, [...input, receipt], options);
+      const results = await Promise.all([replay(issued), receiptOnly()]);
+      const calls = results
+        .flatMap((response) => outputItems(response))
+        .filter((item) => item.type === "function_call");
+      expect(calls).toHaveLength(1);
+      const acknowledgement = requireRecord(calls[0], "acknowledgement");
+      expect(acknowledgement.name).toBe("message");
+      expect(callArgs(acknowledgement)).toMatchObject({
+        action: "send",
         message: "QA-YIELD-REJECTION-ACK",
+        final: false,
       });
+      expectNoTool(await receiptOnly());
+      expectNoTool(await replay(issued));
     },
   );
+
+  it("acknowledges a polled rejection once per yield even if delivery was initially unavailable", async () => {
+    const server = await startMockServer();
+    const prompt = "Yield rejection QA check.";
+    const options = {
+      tools: [MESSAGE_TOOL, ...CODE_MODE_TOOLS],
+      client_metadata: { session_id: "polled-rejection" },
+    };
+    const issue = async (id: string) => {
+      const input = userInputs(
+        prompt,
+        functionCall("image_generate", {}, id),
+        toolResult(id, '{"status":"accepted"}'),
+      );
+      const exec = findToolCall(await respondOpenAi(server, input, options), "exec");
+      const pending = toolResult(callIdOf(exec, "exec"), JSON.stringify(waitingYield));
+      const wait = findToolCall(
+        await respondOpenAi(server, [...input, exec, pending], options),
+        "wait",
+      );
+      const done = toolResult(callIdOf(wait, "wait"), '{"status":"nothing_pending"}');
+      const replay = [...input, exec, pending, wait, done];
+      expectNoTool(
+        await respondOpenAi(server, replay, {
+          tools: [SESSIONS_YIELD_TOOL],
+          client_metadata: options.client_metadata,
+        }),
+      );
+      const ack = findToolCall(await respondOpenAi(server, replay, options), "message");
+      expect(callArgs(ack).message).toBe("QA-YIELD-REJECTION-ACK");
+      expectNoTool(await respondOpenAi(server, userInputs(prompt, done), options));
+      expectNoTool(await respondOpenAi(server, replay, options));
+      return callIdOf(ack, "message");
+    };
+    expect(await issue("first")).not.toBe(await issue("second"));
+  });
 
   it("acknowledges a rejected yield replay after restart", async () => {
     const server = await startMockServer();
@@ -3592,6 +3640,7 @@ describe("qa mock openai server", () => {
       const conflict = await respondOpenAi(server, userInputs(prompt, changed, receipt), options);
       expectNoTool(conflict);
       expect(outputText(conflict)).toBe("");
+      expectNoTool(await respondOpenAi(server, userInputs(prompt, call, receipt), options));
       expectNoTool(response, "sessions_yield");
       expect(callArgs(findToolCall(response, "message"))).toMatchObject({
         action: "send",
