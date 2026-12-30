@@ -961,6 +961,11 @@ class GatewaySwitchFixture(GatewayFixture):
             app = restart_for_registration(inner)
             if generated.exists() or cache.exists() or preferences.read_bytes() != primary:
                 raise RuntimeError("A new AppImage changed discovery ahead of an indexed system backup")
+            hidden = backup.rename(backup.with_suffix(".offline"))
+            app = restart_for_registration(inner)
+            hidden.rename(backup)
+            if generated.exists() or cache.exists():
+                raise RuntimeError("A temporarily missing launcher lost its indexed backup slot")
             # GIO omits the backup while its executable is disconnected.
             program = Path.home() / "backup-program"
             backup.write_text(backup_entry.replace("/usr/bin/echo", str(program)))
@@ -1152,6 +1157,19 @@ class GatewaySwitchFixture(GatewayFixture):
                 if self.chrome.command(*opener, "openclaw://dashboard") != "openclaw://dashboard":
                     raise RuntimeError("A later backup prevented delivery to the moved image")
             offline.rename(router)
+            # GIO opens a quoted router, but generic XDG reaches the
+            # image. Repair the command without changing either route.
+            router.write_text(direct.replace("/usr/bin/echo", '"/usr/bin/echo"'))
+            outer = outer.rename(outer.with_name("Secondary.AppImage"))
+            os.environ["APPIMAGE"] = str(outer)
+            app = restart_for_registration(inner)
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("The XDG fallback still points to the old AppImage")
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("Moving the XDG fallback displaced the GIO router")
+            if cache.read_bytes() != listed or preferences.read_bytes() != ordered:
+                raise RuntimeError("Moving the XDG fallback changed handler preferences")
+            router.write_text(direct)
             backup.unlink()
             system_cache.unlink()
             self.chrome.command("xdg-mime", "default", generated.name, mime)

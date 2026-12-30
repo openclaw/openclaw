@@ -676,18 +676,16 @@ fn saved_registration(
         // ahead of a returning backup even in the user's own index.
         let candidate = |id: &str| backup(id) && Some(id) != bare;
         let other = |app: &AppInfo| app.id().as_deref().is_none_or(candidate);
-        let has_slot = |dir: &Path, ids: &[String]| {
-            ids.iter().any(|id| {
-                candidate(id)
-                    && id.ends_with(".desktop")
-                    && !id.contains('/')
-                    && has_other_entry(dir, id, None).unwrap_or(true)
-            })
+        // A removable installation can lose its desktop file too. While
+        // a saved router works, defer a new offer until its index clears.
+        let has_slot = |ids: &[String]| {
+            ids.iter()
+                .any(|id| candidate(id) && id.ends_with(".desktop") && !id.contains('/'))
         };
-        has_slot(&glib::user_data_dir().join("applications"), user_cache)
+        has_slot(user_cache)
             || application_directories()
                 .skip(1)
-                .any(|dir| cached_handlers(&dir, mime).is_some_and(|ids| has_slot(&dir, &ids)))
+                .any(|dir| cached_handlers(&dir, mime).is_some_and(|ids| has_slot(&ids)))
             || AppInfo::all_for_type(mime).iter().any(other)
             || AppInfo::all()
                 .iter()
@@ -1134,7 +1132,8 @@ pub(crate) fn register_linux(
         _ => false,
     };
     let offer = appimage.is_some() && shared_router;
-    let record_only = keep && !offer;
+    let preserve_discovery = keep && !offer;
+    let record_only = preserve_discovery && current_id.as_deref() == Some(generated.as_str());
     let removed = matches!(action, Registration::Removed { .. });
     let recover_xdg = matches!(action, Registration::RecoverXdg);
     // MIME Applications §2 permits per-desktop defaults but reserves
@@ -1147,7 +1146,7 @@ pub(crate) fn register_linux(
             ..
         } | Registration::Removed { desktop_only: true }
     );
-    if !installed && (record_only || (removed && !desktop_only)) {
+    if !installed && (preserve_discovery || (removed && !desktop_only)) {
         // An orphan in the user index still blocks the next router. A
         // nested or system launcher can legitimately share this ID.
         if removed && cached && owns_entry(&generated, None, None)? {
@@ -1259,8 +1258,7 @@ pub(crate) fn register_linux(
         // and honors a lower router. Record an in-place upgrade without
         // changing either resolver's command, declaration or cache.
         let repair = stock
-            && (!record_only
-                || (appimage.is_some() && current_id.as_deref() == Some(generated.as_str())))
+            && (!preserve_discovery || appimage.is_some())
             && !custom_launch(&entry)?
             && command.as_deref().is_some_and(|command| {
                 let Some(previous) =
@@ -1268,22 +1266,22 @@ pub(crate) fn register_linux(
                 else {
                     return false;
                 };
-                if record_only && previous != target {
-                    return false;
-                }
-                // A router still owns delivery. Adopt a legacy candidate
-                // in place, then require its record before following a move.
-                if offer {
+                // XDG and GIO can use different backups. A move of an
+                // advertised, recorded image only needs a command repair,
+                // even when offering a new association would change routes.
+                if keep {
                     let eligible = match registered.as_deref() {
-                        None => previous == target,
+                        _ if record_only => previous == target,
+                        None => offer && previous == target,
                         Some(saved) if matches_record(command, &previous, saved) => {
-                            // Refresh the version on an in-place upgrade too.
-                            previous == target || !previous.exists()
+                            (offer && previous == target)
+                                || ((offer || advertises) && !previous.exists())
                         }
                         Some(saved) => {
                             // Tauri appends the package command on rollback.
                             // Recover only the same recorded image after removal.
-                            previous == Path::new(PACKAGED_EXECUTABLE)
+                            offer
+                                && previous == Path::new(PACKAGED_EXECUTABLE)
                                 && !previous.exists()
                                 && exec.as_deref() == Some(saved)
                         }
@@ -1322,7 +1320,7 @@ pub(crate) fn register_linux(
             }
         }
         let write = registered.as_deref() != Some(exec.as_str())
-            || (!record_only && !desktop_only && types == mime)
+            || (!preserve_discovery && !desktop_only && types == mime)
             || restore_order
             || (!record_only && command.as_deref() != Some(exec.as_str()))
             || entry.value("Desktop Entry", IMAGE_VERSION).ok().as_deref() != image_version;
@@ -1350,7 +1348,7 @@ pub(crate) fn register_linux(
             }
             entry.set_value("Desktop Entry", "MimeType", "");
             entry.set_string("Desktop Entry", WITHDRAWN, &mime);
-        } else if !desktop_only && !record_only {
+        } else if !desktop_only && !preserve_discovery {
             // The generic cacheless scan needs a literal trailing delimiter.
             entry.set_value("Desktop Entry", "MimeType", &format!("{mime};"));
         }
@@ -1363,7 +1361,7 @@ pub(crate) fn register_linux(
         }
         entry.save_to_file(&file)?;
     }
-    if removed || record_only {
+    if removed || preserve_discovery {
         return Ok(());
     }
     if offer {
