@@ -56,7 +56,7 @@ access is your decision. See [Sandboxing](/gateway/sandboxing) for other backend
     ```
   </Step>
   <Step title="Connect messaging channels">
-    Use your channel's guide to prepare before the command below and to finish setup after it: [Discord](/channels/discord/setup), [Signal](/channels/signal), [Telegram](/channels/telegram/setup), or [WhatsApp](/channels/whatsapp). If the guide tells you to run `openclaw gateway`, skip that command: onboarding already installed the Gateway as a service.
+    Use your channel's guide to prepare before the command below, and to link your device or approve your first DM after it: [Discord](/channels/discord/setup), [Signal](/channels/signal), [Telegram](/channels/telegram/setup), or [WhatsApp](/channels/whatsapp).
 
     For Discord, Signal, or Telegram, run guided setup with the lowercase channel name:
     ```bash
