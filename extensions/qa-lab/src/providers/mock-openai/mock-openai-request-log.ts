@@ -78,17 +78,19 @@ export function createMockOpenAiRequestLog() {
         }
         if (request.plannedToolName !== "wait" || !request.toolOutputCallId) {
           const matchedWait = waits[0];
-          if (!matchedWait && request.plannedWireToolName === "exec") {
-            const firstWait = plans.find(
-              (poll) =>
-                poll.cursor > request.cursor &&
-                poll.outcome === "success" &&
+          if (request.plannedWireToolName === "exec") {
+            let parent: MockToolPlan = matchedWait ?? request;
+            for (let next = index + 1; next < plans.length; next++) {
+              const poll = plans[next];
+              if (
+                poll?.outcome === "success" &&
                 poll.plannedToolName === "wait" &&
                 poll.toolOutputCallId &&
-                matchesCall(request, poll.toolOutputCallId),
-            );
-            if (firstWait) {
-              waits.push(firstWait);
+                matchesCall(parent, poll.toolOutputCallId)
+              ) {
+                waits.push(poll);
+                parent = poll;
+              }
             }
           }
           return {

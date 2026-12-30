@@ -459,10 +459,16 @@ function conflictsWithToolPlan(
   receipts: Map<string, ResponsesInputItem>,
   completedCalls: Map<string, ResponsesInputItem>,
 ) {
-  const calls = new Map(plan.waits?.map((wait) => [wait.plannedToolCallId, wait]));
+  const calls = new Map<string | undefined, MockToolPlan>();
+  const parents = new Set<string>();
+  for (const wait of plan.waits ?? []) {
+    calls.set(wait.plannedToolCallId, wait);
+    if (plan.retired && plan.plannedToolName === "write" && wait.toolOutputCallId) {
+      parents.add(baseCallId(wait.toolOutputCallId));
+    }
+  }
   calls.set(plan.plannedToolCallId, plan);
   const unseen = recovering ? new Set(calls.keys()) : undefined;
-  const parents = new Set<string>();
   const conflict = input.some((call) => {
     if (isResponsesToolCallOutput(call)) {
       const id = readToolOutputCallId(call);

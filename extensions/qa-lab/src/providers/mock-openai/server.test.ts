@@ -2776,7 +2776,7 @@ describe("qa mock openai server", () => {
     expectNoTool(await respondOpenAi(server, [read, otherCell, wait, lateWait], options));
   });
 
-  it.each(["separate", "replay"])(
+  it.each(["separate", "replay", "second wait"])(
     "accepts a predecessor's late guest wait with a queued notice (%s)",
     async (mode) => {
       const server = await startMockServer();
@@ -2789,13 +2789,25 @@ describe("qa mock openai server", () => {
       const first = await start();
       const waiting = toolResult(first, JSON.stringify({ status: "waiting", runId: "first-run" }));
       const wait = findToolCall(await respondOpenAi(server, [waiting], options), "wait");
+      const firstWait = callIdOf(wait, "wait");
+      let terminal = firstWait;
+      if (mode === "second wait") {
+        const pending = { ...waiting, call_id: firstWait };
+        const next = findToolCall(await respondOpenAi(server, [pending], options), "wait");
+        terminal = callIdOf(next, "wait");
+        expect(terminal).not.toBe(firstWait);
+      }
       const current = await start();
       const result = (id: string, value: Record<string, boolean>) =>
         toolResult(id, [textBlock(JSON.stringify(value)), textBlock(subagentNotice)]);
       const unchanged = result(current, { changed: false });
       expect(await openAiReply(server, [unchanged], options)).toBe("");
-      const late = result(callIdOf(wait, "wait"), compactionWriteResult.value);
-      if (mode === "replay") {
+      const late = result(terminal, compactionWriteResult.value);
+      if (mode === "second wait") {
+        const stale = result(firstWait, compactionWriteResult.value);
+        expect(await openAiReply(server, [stale, waiting, unchanged], options)).toBe("");
+      }
+      if (mode !== "separate") {
         const wrong = toolResult(
           first,
           JSON.stringify({ status: "waiting", runId: "another-run" }),
