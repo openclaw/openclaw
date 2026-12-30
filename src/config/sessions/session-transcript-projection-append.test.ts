@@ -38,3 +38,36 @@ it.each([
   );
   expect(entry?.text).toBe(expected);
 });
+
+it.each([
+  {
+    name: "an audio-only user message indexes its saved caption",
+    message: {
+      content: "",
+      __openclaw: { media: [{ audioCaption: "quartz bluejay lantern" }] },
+    },
+    expected: "quartz bluejay lantern",
+  },
+  {
+    name: "typed text and a different audio caption are both indexed",
+    message: {
+      content: "typed words",
+      __openclaw: { media: [{ audioCaption: "spoken words" }] },
+    },
+    expected: "typed words\nspoken words",
+  },
+  {
+    name: "a caption identical to the typed text is not indexed twice",
+    message: {
+      content: "same words",
+      __openclaw: { media: [{ audioCaption: "same words" }] },
+    },
+    expected: "same words",
+  },
+])("search index: $name", ({ message, expected }) => {
+  const entry = extractTranscriptIndexEntry(
+    { type: "message", id: "event-1", message: { role: "user", ...message } },
+    1,
+  );
+  expect(entry?.text).toBe(expected);
+});

@@ -73,6 +73,18 @@ function readMessageText(message: unknown): string | undefined {
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
+function readAudioCaptions(message: Record<string, unknown>): string[] {
+  const metadata = isRecord(message["__openclaw"]) ? message["__openclaw"] : undefined;
+  if (!metadata || !Array.isArray(metadata.media)) {
+    return [];
+  }
+  return metadata.media.flatMap((fact) =>
+    isRecord(fact) && typeof fact.audioCaption === "string" && fact.audioCaption.trim()
+      ? [fact.audioCaption.trim()]
+      : [],
+  );
+}
+
 export function extractTranscriptIndexEntry(
   event: unknown,
   fallbackTimestamp: number,
@@ -86,7 +98,12 @@ export function extractTranscriptIndexEntry(
   if (!message || !id || (role !== "user" && role !== "assistant")) {
     return undefined;
   }
-  const text = readMessageText(projectAssistantDisplayContent(message))?.replaceAll("\0", " ");
+  const messageText = readMessageText(projectAssistantDisplayContent(message));
+  const parts = [
+    ...(messageText ? [messageText] : []),
+    ...readAudioCaptions(message).filter((caption) => caption !== messageText),
+  ];
+  const text = parts.length > 0 ? parts.join("\n").replaceAll("\0", " ") : undefined;
   if (!text) {
     return undefined;
   }
