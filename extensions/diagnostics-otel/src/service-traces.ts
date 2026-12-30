@@ -56,6 +56,10 @@ export function createDiagnosticsTraceRuntime(
     { span: ReturnType<typeof tracer.startSpan>; spanId: string; owner: string }
   >();
   const retainedTrustedSpanContexts = new Map<string, SpanContext>();
+  const turns = new WeakMap<
+    ReturnType<typeof tracer.startSpan> | SpanContext,
+    DiagnosticTraceContext
+  >();
   const retainedHttpContexts = new Map<string, SpanContext>();
   const stopActiveTrustedSpans = () => {
     const stopAt = Date.now();
@@ -269,14 +273,42 @@ export function createDiagnosticsTraceRuntime(
     }
     return parent ?? internalOrTrustedParentContext(evt, metadata);
   };
+  const resolveTurnContext = (traceContext: DiagnosticTraceContext) => {
+    const find = (spanId: string | undefined) => {
+      if (!spanId) {
+        return undefined;
+      }
+      const span =
+        activeTrustedSpans.get(spanId) ??
+        retainedTrustedSpanContexts.get(
+          retainedTrustedSpanContextKey(traceContext.traceId, spanId),
+        );
+      const turn = span && turns.get(span);
+      return turn?.traceId === traceContext.traceId ? turn : undefined;
+    };
+    return (
+      find(traceContext.spanId) ??
+      (traceContext.httpRequest || traceContext.parentKind === "http"
+        ? undefined
+        : find(traceContext.parentSpanId))
+    );
+  };
   const trackInternalOrTrustedSpan = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
     span: ReturnType<typeof tracer.startSpan>,
   ) => {
-    const spanId = internalOrTrustedTraceContext(evt, metadata)?.spanId;
-    if (spanId) {
-      activeTrustedSpans.set(spanId, span);
+    const context = internalOrTrustedTraceContext(evt, metadata);
+    if (context?.spanId) {
+      activeTrustedSpans.set(context.spanId, span);
+      if (
+        (evt.type === "run.started" ||
+          evt.type === "harness.run.started" ||
+          evt.type === "message.dispatch.started") &&
+        span.isRecording()
+      ) {
+        turns.set(span, context);
+      }
     }
     return span;
   };
@@ -321,6 +353,10 @@ export function createDiagnosticsTraceRuntime(
     }
     const spanId = traceContext.spanId;
     const spanContext = span.spanContext();
+    const turn = turns.get(span);
+    if (turn) {
+      turns.set(spanContext, turn);
+    }
     const retainedKeys: Array<{ spanId: string; owner?: string }> = [{ spanId }];
     for (const [aliasKey, alias] of activeTrustedSpanAliases) {
       if (alias.span === span) {
@@ -449,6 +485,7 @@ export function createDiagnosticsTraceRuntime(
     resolvedParentContext,
     exportedSpanContextForDiagnosticTraceContext,
     trackInternalOrTrustedSpan,
+    resolveTurnContext,
     takeTrackedTrustedSpan,
     getTrackedInternalOrTrustedSpan,
     setSpanAttrs,

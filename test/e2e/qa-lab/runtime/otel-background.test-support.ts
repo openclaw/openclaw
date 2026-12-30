@@ -26,6 +26,8 @@ import {
   createTestRegistry,
 } from "../../../../src/test-utils/channel-plugins.js";
 
+export { startDiagnosticGatewayHttpSpan } from "../../../../src/infra/diagnostic-trace-propagation.js";
+
 export function runOtelBackgroundCompletion(
   purpose: "session-observer" | "session-activity-summary" | "conversation-label" | "skill-diet",
 ) {

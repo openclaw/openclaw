@@ -47,6 +47,7 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
     request: McpRequest,
     owner: DiagnosticTraceContext,
   ) => EndMcpRequest | undefined;
+  resolveTurnContext?: (trace: DiagnosticTraceContext) => DiagnosticTraceContext | undefined;
   startBackgroundCompletion?: (
     trace: DiagnosticTraceContext,
     purpose: BackgroundCompletionPurpose,
@@ -95,21 +96,13 @@ export function runWithBackgroundCompletionTrace<T>(
 ): Promise<T> {
   if (purpose === "conversation-label") {
     const active = getActiveDiagnosticTraceContext();
-    const bridge = tracePropagationState.activeBridge;
-    if (active && bridge) {
-      if (resolveExportedTraceContext(bridge, active)?.spanId) {
-        return run();
-      }
-      if (active.parentSpanId && !active.httpRequest) {
-        const parent: DiagnosticTraceContext = {
-          traceId: active.traceId,
-          spanId: active.parentSpanId,
-          traceFlags: active.traceFlags,
-          ...(active.parentKind === "http" ? { httpRequest: true } : {}),
-        };
-        if (resolveExportedTraceContext(bridge, parent)?.spanId) {
-          return runWithDiagnosticTraceContext(parent, run);
-        }
+    if (active) {
+      let turn: DiagnosticTraceContext | undefined;
+      try {
+        turn = tracePropagationState.activeBridge?.resolveTurnContext?.(active);
+      } catch {}
+      if (turn) {
+        return runWithDiagnosticTraceContext(turn, run);
       }
     }
   }

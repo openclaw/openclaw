@@ -38,6 +38,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import {
   runOtelBackgroundCompletion,
   sendOtelCronAnnouncement,
+  startDiagnosticGatewayHttpSpan,
 } from "../../../test/e2e/qa-lab/runtime/otel-background.test-support.js";
 import {
   callStdioTraceProbe,
@@ -730,6 +731,15 @@ test("exports background attempts under their run and cron delivery under its en
   for (const purpose of ["session-observer", "session-activity-summary", "skill-diet"] as const) {
     await runOtelBackgroundCompletion(purpose);
   }
+  const http = createDiagnosticTraceContext({ httpRequest: true });
+  const end = startDiagnosticGatewayHttpSpan(http, "POST", "https");
+  await runWithDiagnosticTraceContext(http, () =>
+    runOtelBackgroundCompletion("conversation-label"),
+  );
+  end?.(200, false);
+  await runWithDiagnosticTraceContext(createChildDiagnosticTraceContext(http), () =>
+    runOtelBackgroundCompletion("conversation-label"),
+  );
   const missing = createChildDiagnosticTraceContext(createDiagnosticTraceContext());
   await runWithDiagnosticTraceContext(missing, () =>
     runOtelBackgroundCompletion("conversation-label"),
@@ -742,6 +752,9 @@ test("exports background attempts under their run and cron delivery under its en
   expect
     .soft(roots.map((span) => span.name).toSorted())
     .toEqual([
+      "POST",
+      "openclaw.conversation_label.run",
+      "openclaw.conversation_label.run",
       "openclaw.conversation_label.run",
       "openclaw.message.processed",
       "openclaw.session_observer.run",
@@ -749,8 +762,8 @@ test("exports background attempts under their run and cron delivery under its en
       "openclaw.skill_diet.run",
     ]);
   expect.soft(spans.filter((span) => span.attributes["openclaw.parent_missing"])).toEqual([]);
-  expect(new Set(roots.map((span) => span.traceId)).size).toBe(5);
-  for (const root of roots.filter((span) => span.name !== "openclaw.message.processed")) {
+  expect(new Set(roots.map((span) => span.traceId)).size).toBe(8);
+  for (const root of roots.filter((span) => span.name.endsWith(".run"))) {
     const calls = spans.filter((span) => span.parentSpanId === root.spanId);
     expect(calls).toHaveLength(2);
     expect(new Set(calls.map((span) => span.attributes["openclaw.model"]))).toEqual(
