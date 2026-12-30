@@ -197,8 +197,9 @@ describe("candidate node runtime and database compatibility", () => {
     setVersion(OPENCLAW_AGENT_SCHEMA_VERSION - 1);
     const sharing = { ...fixture, agentSessionConfig: {} };
 
+    const physicalAgentPath = await fs.realpath(agentPath);
     await expect(assertNodeRuntimeUpdateCompatible(sharing)).rejects.toThrow(
-      `this node shares sessions from ${await fs.realpath(agentPath)}`,
+      `this node shares sessions from ${physicalAgentPath}`,
     );
     await assertNodeRuntimeUpdateCompatible(fixture);
 

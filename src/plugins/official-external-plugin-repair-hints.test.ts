@@ -44,6 +44,7 @@ it.each([
 
   expect(repairHint("acme-plugin")).toMatchObject({
     installSpec,
+    installTarget: target,
     installCommand: `openclaw plugins install ${target}`,
   });
 });

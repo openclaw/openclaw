@@ -20,7 +20,11 @@ import {
 import type { PluginHttpRouteRegistration, PluginRegistry } from "../../plugins/registry.js";
 import { withPluginGatewayRequestAuthority } from "../../plugins/runtime/gateway-request-authority.js";
 import type { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
-import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
+import {
+  finishUnreportedWebSocketUpgrade,
+  markWebSocketUpgradeAccepted,
+  rejectWebSocketUpgrade,
+} from "../../shared/websocket-upgrade-reject.js";
 import { onUserProfilesChanged } from "../../state/user-profile-events.js";
 import { respondControlUiPluginAuthCookieProbe } from "../control-ui-plugin-auth-cookie.js";
 import { listControlUiPluginTabAuthGrants } from "../control-ui-plugin-tabs.js";
@@ -509,7 +513,7 @@ export function createGatewayPluginUpgradeHandler(params: {
               async () => {
                 const handleUpgrade = route.handleUpgrade!;
                 return runPluginHttpRoute(registry, route, handleUpgrade, () =>
-                  handleUpgrade(req, socket, head),
+                  handleUpgrade(req, socket, head, () => markWebSocketUpgradeAccepted(socket)),
                 );
               },
               route.auth === "gateway" ? gatewayRequestAuth : undefined,
@@ -517,6 +521,9 @@ export function createGatewayPluginUpgradeHandler(params: {
             )) !== false,
         );
         if (handled) {
+          if (!route.reportsUpgradeAcceptance) {
+            finishUnreportedWebSocketUpgrade(socket);
+          }
           return true;
         }
       } catch (err) {

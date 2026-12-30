@@ -9,6 +9,7 @@ import type { PreparedSessionTranscriptHydration } from "./session-history-read.
 import type { SessionTranscriptAuthority } from "./session-transcript-authority.types.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
+import type { HeldTranscriptEntries } from "./session-transcript-hydration.types.js";
 import { transcriptEventContextEligibility } from "./session-transcript-projection-append.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { freezeTranscriptSnapshot } from "./transcript-snapshot.js";
@@ -43,15 +44,25 @@ export type SessionActorTranscriptReplica = {
         /** Rows that hold navigation only because the bounded read skipped their payload. */
         placeholders?: ReadonlySet<unknown>;
         activeLeafEntryId: string | null;
+        held?: never;
         exact?: never;
         admission?: never;
         window?: never;
       }
-    | { rows?: never; exact?: never; admission?: never; window: ContextWindow }
+    | { rows?: never; exact?: never; admission?: never; held?: never; window: ContextWindow }
+    | {
+        rows?: never;
+        exact?: never;
+        admission?: never;
+        window?: never;
+        held: SessionActorTranscriptRow[];
+      }
     | {
         rows?: never;
         window?: never;
+        held?: never;
         exact: Bounded;
+        exactRows?: NonNullable<Bounded["residentRows"]>;
         admission?: UserTurnTranscriptAdmissionReceipt;
       }
   );
@@ -96,19 +107,29 @@ function hasCacheTtl(rows: SessionActorTranscriptRow[]): boolean {
   );
 }
 
-function boundedContextWindow(window: ContextWindow, limits: Limits): ContextWindow {
-  const rows = [...window.rows];
-  let bytes =
-    (window.header?.serializedBytes ?? 0) + rows.reduce((sum, row) => sum + row.serializedBytes, 0);
-  let preceding = window.preceding;
-  while (rows.length > limits.maxEvents + 128 || bytes > limits.maxBytes + 512 * 1024) {
-    const removed = rows.shift()!;
-    bytes -= removed.serializedBytes;
-    preceding = { rawSeq: removed.rawSeq, serializedBytes: removed.serializedBytes };
+function windowStart(
+  rows: readonly SessionActorTranscriptRow[],
+  limits: Limits,
+  headerBytes = 0,
+): number {
+  let start = 0;
+  let bytes = headerBytes + rows.reduce((sum, row) => sum + row.serializedBytes, 0);
+  while (rows.length - start > limits.maxEvents + 128 || bytes > limits.maxBytes + 512 * 1024) {
+    bytes -= rows[start]!.serializedBytes;
+    start += 1;
   }
+  return start;
+}
+
+function boundedContextWindow(window: ContextWindow, limits: Limits): ContextWindow {
+  const start = windowStart(window.rows, limits, window.header?.serializedBytes ?? 0);
+  const removed = window.rows[start - 1];
+  const preceding = removed
+    ? { rawSeq: removed.rawSeq, serializedBytes: removed.serializedBytes }
+    : window.preceding;
   return {
     ...window,
-    rows,
+    rows: window.rows.slice(start),
     preceding,
     truncatedPrefix: window.truncatedPrefix || Boolean(preceding),
   };
@@ -211,6 +232,87 @@ function readContextWindow(
   }
   delete snapshot.completeActivePath;
   return Object.freeze({ ...result, snapshot: freezeTranscriptSnapshot(snapshot) });
+}
+
+function contextRows(
+  context: NonNullable<SessionActorTranscriptReplica["context"]>,
+): SessionActorTranscriptRow[] {
+  if (context.held) {
+    return context.held;
+  }
+  if (context.window) {
+    return context.window.rows;
+  }
+  if (context.exact) {
+    const { events } = context.exact.snapshot;
+    return context.exactRows?.map((row, index) => ({ ...row, event: events[index] })) ?? [];
+  }
+  const { placeholders } = context;
+  return placeholders ? context.rows.filter((row) => !placeholders.has(row.event)) : context.rows;
+}
+
+function holdContextRows(
+  rows: readonly SessionActorTranscriptRow[],
+  limits: Limits,
+): NonNullable<SessionActorTranscriptReplica["context"]> {
+  return { limits, held: rows.slice(windowStart(rows, limits)) };
+}
+
+export function readHeldSessionActorTranscriptRows(
+  retained: SessionActorTranscriptReplica | undefined,
+  hot: SessionActorHotState,
+): { entries: HeldTranscriptEntries; rows: Map<number, unknown> } | undefined {
+  if (
+    !retained?.context ||
+    retained.sessionId !== hot.entry?.sessionId ||
+    !sameSessionTranscriptContextVersion(retained.version, hot.transcript.version)
+  ) {
+    return undefined;
+  }
+  const rows = new Map<number, unknown>();
+  const ranges: HeldTranscriptEntries["ranges"] = [];
+  for (const { rawSeq, event } of contextRows(retained.context)) {
+    if (
+      !isRecord(event) ||
+      typeof event.id !== "string" ||
+      !event.id ||
+      event.id !== event.id.trim() ||
+      (event.parentId !== null && typeof event.parentId !== "string") ||
+      event.type === "session" ||
+      event.type === "compaction" ||
+      event.type === "reset"
+    ) {
+      continue;
+    }
+    rows.set(rawSeq, event);
+    const range = ranges.at(-1);
+    if (range && range[1] + 1 === rawSeq) {
+      range[1] = rawSeq;
+    } else {
+      ranges.push([rawSeq, rawSeq]);
+    }
+  }
+  return rows.size ? { entries: { version: { ...retained.version }, ranges }, rows } : undefined;
+}
+
+export function restoreHeldTranscriptEntries(
+  prepared: Bounded,
+  rows: ReadonlyMap<number, unknown>,
+): Bounded {
+  if (!prepared.snapshot.events.includes(undefined)) {
+    return prepared;
+  }
+  const events = prepared.snapshot.events.map((event, index) => {
+    if (event !== undefined) {
+      return event;
+    }
+    const held = rows.get(prepared.residentRows?.[index]?.rawSeq ?? -1);
+    if (held === undefined) {
+      throw new Error("Transcript read left out an entry its caller does not hold");
+    }
+    return held;
+  });
+  return { ...prepared, snapshot: { ...prepared.snapshot, events } };
 }
 
 function boundedTail(
@@ -333,6 +435,9 @@ export function rewriteSessionActorTranscriptReplica(
       };
     }
   }
+  if (previous.context && !next.context) {
+    next.context = holdContextRows(patch(contextRows(previous.context)), previous.context.limits);
+  }
   return next;
 }
 
@@ -408,6 +513,7 @@ export function seedSessionActorTranscriptContext(
         : {
             limits: { ...limits },
             exact: Object.freeze({ kind: "bounded", snapshot }),
+            exactRows: prepared.residentRows,
             admission: admission && { ...admission },
           },
   };
@@ -501,6 +607,12 @@ export function advanceSessionActorTranscriptReplica(
       };
     }
   }
+  if (contiguous && retained.context && !next.context) {
+    next.context = holdContextRows(
+      [...contextRows(retained.context), ...appended],
+      retained.context.limits,
+    );
+  }
   return next;
 }
 
@@ -523,6 +635,9 @@ export function readSessionActorTranscriptContext(
   }
   if (context.window) {
     return readContextWindow(context.window, hot, limits, admission);
+  }
+  if (context.held) {
+    return undefined;
   }
   if (!context.rows) {
     if (JSON.stringify(context.admission) !== JSON.stringify(admission)) {

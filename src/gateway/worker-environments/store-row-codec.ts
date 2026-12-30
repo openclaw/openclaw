@@ -9,6 +9,7 @@ import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { WorkerSshEndpoint } from "../../plugins/capability-provider.types.js";
 import { requireWorkerResourceReceipt } from "../../plugins/worker-resource-receipt.js";
 import { requireWorkerEnvironmentRetention } from "../../plugins/worker-retention.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import type {
   DB as StateDatabase,
   WorkerEnvironmentCredentials,
@@ -22,6 +23,7 @@ import type {
   WorkerEnvironmentRecord,
   WorkerEnvironmentTeardownTerminalState,
 } from "./environment-record.js";
+import type { GuestWorkerJob, GuestWorkerTicket } from "./guest-ticket.js";
 import { readWorkerEnvironmentPreparation } from "./prepared-environment-store.js";
 import { readWorkerEnvironmentSessionAttachments } from "./session-attachment-store.js";
 import { parseWorkerEnvironmentState } from "./state.js";
@@ -292,7 +294,60 @@ export function readWorkerEnvironmentFacts(
   };
 }
 
+export type GuestTicketRow = {
+  operation_id: string;
+  principal_id: string;
+  chat_digest: string;
+  intent_digest: string;
+  expires_at_ms: number;
+  granted_at_ms: number | null;
+  held_seconds: number;
+  stop_requested: number;
+  outcome: GuestWorkerTicket["outcome"];
+  settled_at_ms: number | null;
+  charged_seconds: number;
+  receipt_id: string | null;
+};
+
+export function decodeGuestTicketRow(row: GuestTicketRow): GuestWorkerTicket {
+  return {
+    operationId: row.operation_id,
+    principalId: row.principal_id,
+    chatDigest: row.chat_digest,
+    intentDigest: row.intent_digest,
+    expiresAtMs: row.expires_at_ms,
+    grantedAtMs: row.granted_at_ms,
+    heldSeconds: row.held_seconds,
+    stopRequested: row.stop_requested === 1,
+    outcome: row.outcome,
+    chargedSeconds: row.charged_seconds,
+  };
+}
+
+function readOwnGuestTicket(db: EngineConnection, job: GuestWorkerJob) {
+  const table = "worker_guest_tickets";
+  if (!tableExists(db, table)) {
+    return undefined;
+  }
+  const query = getNodeSqliteKysely<{ worker_guest_tickets: GuestTicketRow }>(db);
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    query
+      .selectFrom(table)
+      .selectAll()
+      .where("operation_id", "=", job.operationId)
+      .where("principal_id", "=", job.principalId)
+      .where("chat_digest", "=", job.chatDigest)
+      .where("intent_digest", "=", job.intentDigest),
+  );
+  return row ? decodeGuestTicketRow(row) : undefined;
+}
+
 export const workerEnvironmentReadOperations = {
+  "workerEnvironments.guestTicketStatus": (input: GuestWorkerJob, db: EngineConnection) => ({
+    type: "workerEnvironments.guestTicketStatus" as const,
+    ticket: readOwnGuestTicket(db, input),
+  }),
   "workerEnvironments.snapshot": (input: { ids?: readonly string[] }, db: EngineConnection) => ({
     type: "workerEnvironments.snapshot" as const,
     facts: runSqliteReadSnapshotSync(db, () => readWorkerEnvironmentFacts(db, input.ids)),

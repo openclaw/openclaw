@@ -269,7 +269,9 @@ it.each([
     const output = printed();
     expect(output).toContain(c.manifestPath);
     expect(output).toContain(directory);
-    expect(output).toContain("incomplete");
+    expect(output).toMatch(
+      /is incomplete and cannot be restored automatically\. Cleanup keeps its files for now \([a-z-]+\)\./u,
+    );
     expect(output).not.toContain("Update recovery sets unavailable");
   }
   expect(await text(c.manifestPath)).toBe(c.raw);

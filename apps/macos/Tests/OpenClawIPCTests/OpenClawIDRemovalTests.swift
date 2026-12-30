@@ -97,15 +97,33 @@ struct OpenClawIDRemovalTests {
         #expect(!removal.settingsMessage(now: Self.now).contains("recovery kit"))
     }
 
-    @Test(arguments: [(200, "member-account"), (503, "member-account"), (200, "other-account")])
+    enum AddressLookup: Sendable, CaseIterable {
+        case v2, unknown, unsupported, failed
+
+        var response: (status: Int, body: String) {
+            switch self {
+            case .v2: (200, #"{"protocol":"v2"}"#)
+            case .unknown: (404, "{}")
+            case .unsupported: (200, #"{"protocol":"v3"}"#)
+            case .failed: (503, "{}")
+            }
+        }
+    }
+
+    @Test(arguments: [
+        (200, "member-account", AddressLookup.v2), (200, "member-account", .unknown),
+        (200, "member-account", .unsupported), (200, "member-account", .failed),
+        (503, "member-account", .v2), (200, "other-account", .v2),
+    ])
     func `a member route retires its selection only when its own account no longer lists the claw`(
         status: Int,
-        sessionAccount: String) async throws
+        sessionAccount: String,
+        address: AddressLookup) async throws
     {
         let suite = "ocid-member-delisted-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let http = AccessibleClaws(status: status)
+        let http = AccessibleClaws(status: status, address: address.response)
         let store = MacOpenClawIDDeviceStore(
             defaults: defaults,
             databaseURL: URL(fileURLWithPath: "/unused.sqlite"),
@@ -129,7 +147,18 @@ struct OpenClawIDRemovalTests {
                     device, origin: .elsewhere, now: Self.now, stopRoute: {}, deselectNode: {},
                     forgetKeys: { _ in }, clearPrimary: {})
             })
-        if status == 200, sessionAccount == "member-account" {
+        if address == .unsupported || address == .failed {
+            // Neither answer shows the pairing ended, so the Mac keeps it and its keys.
+            if address == .failed {
+                await #expect(throws: OpenClawIDNodeEnrollmentError.discoveryRejected(503)) {
+                    try await route.resolve()
+                }
+            } else {
+                await #expect(throws: OpenClawIDRetirementError.updateRequired) { try await route.resolve() }
+            }
+            #expect(store.load() == member)
+            #expect(store.lastRemoval() == nil)
+        } else if status == 200, sessionAccount == "member-account" {
             await #expect(throws: OpenClawIDNodeEnrollmentError.notAdmitted) { try await route.resolve() }
             #expect(store.load() == nil)
             #expect(store.lastRemoval() == .init(
@@ -289,13 +318,18 @@ private struct MissingRemovalTrust: OpenClawIDNodeTrustStore {
 
 private actor AccessibleClaws: OpenClawIDNodeEnrollmentHTTP {
     private let status: Int
+    private let address: (status: Int, body: String)
     private(set) var requests = 0
 
-    init(status: Int) {
+    init(status: Int, address: (status: Int, body: String)) {
         self.status = status
+        self.address = address
     }
 
     func send(_ request: URLRequest) -> OpenClawIDNodeEnrollmentHTTPResponse {
+        if request.url?.path == "/v2/hostnames/claw.example.test/protocol" {
+            return .init(status: self.address.status, body: Data(self.address.body.utf8))
+        }
         #expect(request.url?.path == "/v2/account/claws")
         self.requests += 1
         return .init(status: self.status, body: Data("[]".utf8))

@@ -31,6 +31,7 @@ export async function preparePluginHarnessParams<
   setToolPolicyScope?: (
     scope: "conversation" | "turn" | undefined,
     sessionEventSteerEligible?: boolean,
+    childToolPolicyScope?: "conversation" | "restricted-conversation",
   ) => void,
   setToolPolicies?: (policies: ResolvedPluginHarnessToolPolicies) => void,
 ): Promise<T> {
@@ -47,7 +48,7 @@ export async function preparePluginHarnessParams<
       ? params
       : { ...params, model, resolvedApiKey, currentInboundContext };
   const policies = await preparePluginHarnessToolPolicies(
-    preparedParams,
+    { ...preparedParams, agentHarnessId: harness.id },
     harness.conversationToolPolicySupport === "exact"
       ? harness.conversationToolPolicySafeDenyTools
       : undefined,
@@ -79,6 +80,16 @@ export async function preparePluginHarnessParams<
     effectiveParams.pluginHarnessToolPolicyScope === "conversation" &&
       effectiveParams.toolsAllow === policyParams.toolsAllow &&
       policies.sessionEventSteerEligible,
+    harness.id !== "codex" ||
+      effectiveParams.pluginHarnessToolPolicyScope !== "conversation" ||
+      effectiveParams.requireWorkspaceOnly === true ||
+      effectiveParams.delegationCapability === "host_only" ||
+      effectiveParams.delegationCapability === "report_only" ||
+      effectiveParams.trigger === "memory"
+      ? undefined
+      : policies.toolPolicyRestricted
+        ? "restricted-conversation"
+        : "conversation",
   );
   const allowsTool = (name: string) =>
     (effectiveParams.exactToolGrant

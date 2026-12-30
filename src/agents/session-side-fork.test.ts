@@ -92,7 +92,9 @@ const sideQuestion = (
     Parameters<typeof runSessionSideFork>[0],
     "operatorAuthority" | "assertCurrent" | "sideForkHistory"
   > &
-    Partial<Pick<Parameters<typeof runSessionSideFork>[0], "owner" | "prompt">> = {},
+    Partial<
+      Pick<Parameters<typeof runSessionSideFork>[0], "owner" | "prompt" | "optionalTools">
+    > = {},
 ) =>
   runSessionSideFork({
     owner: "btw",

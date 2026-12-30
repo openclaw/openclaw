@@ -1,6 +1,7 @@
 import { isAcpRuntimeSpawnAvailable } from "../../../acp/runtime/availability.js";
 import { resolveControlUiLinkLocation } from "../../../config/control-ui-link-base.js";
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
+import { isOpenClawMainPromptSurface } from "../../../plugins/agent-prompt-surface-kind.js";
 import { listRegisteredPluginAgentPromptGuidance } from "../../../plugins/command-registry-state.js";
 import { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
 import {
@@ -9,9 +10,11 @@ import {
 } from "../../../plugins/provider-runtime.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
+import { isIncognitoSessionKey } from "../../../shared/incognito-session-key.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { readToolGrant, toolGrantPolicy } from "../../../shared/tool-grant.js";
 import { prepareTtsPreferences } from "../../../tts/tts-preferences.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../../utils/message-channel-constants.js";
 import { isReasoningTagProvider } from "../../../utils/provider-utils.js";
 import {
   readRunOperatorAuthority,
@@ -19,6 +22,7 @@ import {
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
 import { isHostSystemTurn } from "../../agent-tools.turn-authority.js";
+import { prepareAutomationsPrompt } from "../../automations-prompt.js";
 import {
   buildBootstrapPromptWarningNotice,
   buildBootstrapTruncationReportMeta,
@@ -36,6 +40,7 @@ import { buildModelToolsUnavailablePrompt } from "../../model-tool-support.js";
 import { formatParticipationAccessNote } from "../../participation-ceiling.js";
 import { prepareProjectMemoryBootstrap } from "../../project-memory-bootstrap.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "../../prompt-surface.js";
+import { REMINDER_OFFERS_OFF, REMINDER_OFFERS_ON } from "../../runtime-facts-prompt.js";
 import { resolveAgentRuntimePrompt } from "../../runtime-prompt.js";
 import {
   describeSpawnWorkspaceForTurn,
@@ -52,6 +57,7 @@ import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
 import { buildRunGrantedToolDirectory, buildToolSchemaDirectoryPrompt } from "../../tool-search.js";
 import type { ToolUsageRankingSnapshot } from "../../tool-usage-ranking.js";
+import { AUTOMATIONS_TOOL_NAME } from "../../tools/automations-tool-name.js";
 import {
   buildWatchedSessionsPromptLines,
   prepareWatchedSessionsPromptAsync,
@@ -76,6 +82,7 @@ function buildPermissionNotice(mode: EmbeddedRunAttemptParams["permissionMode"])
 }
 
 export async function prepareEmbeddedAttemptSystemPrompt(params: {
+  automationProfileIds?: ReadonlySet<string>;
   activeContextEngine: EmbeddedRunAttemptParams["contextEngine"];
   modelProfile?: PreparedModelProfile;
   attempt: Omit<
@@ -290,6 +297,13 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     attempt.promptMode ??
     (params.isRawModelRun ? "none" : resolvePromptModeForSession(attempt.sessionKey));
   const promptSurface = resolveAgentPromptSurfaceForSessionKey(attempt.sessionKey);
+  const offersReminders =
+    attempt.typedInChatWindow === true &&
+    runtimePrompt.runtimeInfo.channel === INTERNAL_MESSAGE_CHANNEL &&
+    isOpenClawMainPromptSurface(promptSurface) &&
+    params.capabilityToolNames.has("ask_user") &&
+    params.capabilityToolNames.has(AUTOMATIONS_TOOL_NAME) &&
+    !isIncognitoSessionKey(attempt.sessionKey);
   const toolPolicyRestricted =
     !isHostSystemTurn(attempt) && toolPolicyRestrictsTools(toolGrantPolicy(readToolGrant(attempt)));
   const effectivePromptMode = toolPolicyRestricted ? ("minimal" as const) : promptMode;
@@ -386,6 +400,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     { preparedMemoryPrompt, preparedWatchedSessions },
     projectMemoryBootstrap,
     preparedTtsPreferences,
+    automationsPrompt,
   ] = await settleCurrentReadPreparations([
     prepareToolContextSections(
       initialPromptTools,
@@ -418,6 +433,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       : [],
     attempt.preparedTtsPreferences ??
       (effectivePromptMode === "full" ? prepareTtsPreferences() : undefined),
+    effectivePromptMode === "full"
+      ? prepareAutomationsPrompt(params.automationProfileIds)
+      : undefined,
   ] as const);
   params.setup.recordPrepWait?.("system-prompt.context", contextStartedAt);
   let currentWatchedSessions = preparedWatchedSessions;
@@ -503,6 +521,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       ),
       includeMemorySection,
       preparedMemoryPrompt,
+      automationsPrompt,
       projectMemoryBootstrap,
       activeProjectKeys,
       projectKey,
@@ -561,6 +580,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
 
   return {
     runtimeChannel,
+    offersReminders,
     runtimeInfo: runtimePrompt.runtimeInfo,
     systemPromptReport,
     projectMemoryBudget,
@@ -628,6 +648,13 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
             params.capabilityToolNames.has("sessions_spawn"),
         ),
       );
+      if (!params.isRawModelRun) {
+        fragments.push({
+          kind: "runtime-instruction",
+          text: offersReminders ? REMINDER_OFFERS_ON : REMINDER_OFFERS_OFF,
+        });
+      }
+
       const participationCeiling = readRunOperatorAuthority(attempt)?.participationCeiling;
       if (participationCeiling) {
         fragments.push({

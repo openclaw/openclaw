@@ -4,7 +4,7 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { UI_COMMAND_EVENT } from "../../components/panel-toggle-contract.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatHistoryResult } from "../../pages/chat/chat-history-snapshot.ts";
-import { copyToClipboard } from "../clipboard.ts";
+import { beginClipboardCopy, copyToClipboard } from "../clipboard.ts";
 import { showToast } from "../toast.ts";
 import {
   canSplitSessionView,
@@ -13,7 +13,10 @@ import {
 } from "./session-menu-navigation.ts";
 import { registerSessionSplitHost } from "./session-split-host.ts";
 
-vi.mock("../clipboard.ts", () => ({ copyToClipboard: vi.fn(async () => true) }));
+vi.mock("../clipboard.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../clipboard.ts")>()),
+  copyToClipboard: vi.fn(async () => true),
+}));
 vi.mock("../toast.ts", () => ({ showToast: vi.fn() }));
 
 const session = {
@@ -78,6 +81,17 @@ afterEach(() => {
   document.body.replaceChildren();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+});
+
+it("does not write a transcript over a newer copy waiting for its original text", async () => {
+  request.mockImplementationOnce(async () => {
+    beginClipboardCopy();
+    return page([message(1, "First")], { totalMessages: 1 });
+  });
+  await copy();
+  expect(request).toHaveBeenCalledOnce();
+  expect(copyToClipboard).not.toHaveBeenCalled();
+  expect(showToast).not.toHaveBeenCalled();
 });
 
 it.each([false, true])("copies credential-free session links (preview=%s)", async (preview) => {

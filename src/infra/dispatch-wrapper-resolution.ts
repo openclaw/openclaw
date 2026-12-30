@@ -69,6 +69,7 @@ function isKnownArchSelectorToken(token: string): boolean {
 }
 
 type WrapperScanDirective = "continue" | "consume-next" | "stop" | "invalid";
+type WrapperScanResult = string[] | "ambiguous" | null;
 
 function scanWrapperInvocation(
   argv: string[],
@@ -77,19 +78,18 @@ function scanWrapperInvocation(
     onToken: (token: string, lowerToken: string) => WrapperScanDirective;
     adjustCommandIndex?: (commandIndex: number, argv: string[]) => number | null;
   },
-): string[] | null {
+): WrapperScanResult {
   let idx = 1;
   let expectsOptionValue = false;
   while (idx < argv.length) {
-    const token = argv[idx]?.trim() ?? "";
-    if (!token) {
-      idx += 1;
-      continue;
-    }
+    const token = argv[idx] ?? "";
     if (expectsOptionValue) {
       expectsOptionValue = false;
       idx += 1;
       continue;
+    }
+    if (!token || token !== token.trim()) {
+      return "ambiguous";
     }
     if (params.separators?.has(token)) {
       idx += 1;
@@ -146,7 +146,7 @@ function unwrapDashOptionInvocation(
     allowDoubleDash?: boolean;
     adjustCommandIndex?: (commandIndex: number, argv: string[]) => number | null;
   },
-): string[] | null {
+): WrapperScanResult {
   return scanWrapperInvocation(argv, {
     separators: params.allowDoubleDash === false ? undefined : new Set(["--"]),
     onToken: (token, lower) => {
@@ -170,7 +170,7 @@ function unwrapDashOptionInvocation(
   });
 }
 
-function unwrapNiceInvocation(argv: string[]): string[] | null {
+function unwrapNiceInvocation(argv: string[]): WrapperScanResult {
   return unwrapDashOptionInvocation(argv, {
     onFlag: (flag, lower) => {
       if (/^-\d+$/.test(lower)) {
@@ -187,7 +187,7 @@ function unwrapNiceInvocation(argv: string[]): string[] | null {
   });
 }
 
-function unwrapNohupInvocation(argv: string[]): string[] | null {
+function unwrapNohupInvocation(argv: string[]): WrapperScanResult {
   return unwrapDashOptionInvocation(argv, {
     onFlag: (_flag, token) =>
       token === "--help" || token === "--version" ? "continue" : "invalid",
@@ -198,7 +198,7 @@ function isFlockShortFlagCluster(token: string): boolean {
   return /^-[eFnsxo]+$/.test(token);
 }
 
-function unwrapFlockInvocation(argv: string[]): string[] | null {
+function unwrapFlockInvocation(argv: string[]): WrapperScanResult {
   return unwrapDashOptionInvocation(argv, {
     caseSensitive: true,
     onFlag: (flag, token) => {
@@ -260,7 +260,7 @@ function timeInvocationWritesOutputFile(argv: string[]): boolean {
 function unwrapScriptInvocation(
   argv: string[],
   platform: NodeJS.Platform = process.platform,
-): string[] | null {
+): WrapperScanResult {
   if (platform !== "darwin" && platform !== "freebsd") {
     return null;
   }
@@ -286,7 +286,7 @@ function unwrapScriptInvocation(
   });
 }
 
-function unwrapTimeoutInvocation(argv: string[]): string[] | null {
+function unwrapTimeoutInvocation(argv: string[]): WrapperScanResult {
   return unwrapDashOptionInvocation(argv, {
     flagOptions: TIMEOUT_FLAG_OPTIONS,
     optionsWithValue: TIMEOUT_OPTIONS_WITH_VALUE,
@@ -297,7 +297,7 @@ function unwrapTimeoutInvocation(argv: string[]): string[] | null {
   });
 }
 
-function unwrapArchInvocation(argv: string[]): string[] | null {
+function unwrapArchInvocation(argv: string[]): WrapperScanResult {
   let expectsArchName = false;
   return scanWrapperInvocation(argv, {
     onToken: (token, lower) => {
@@ -327,7 +327,7 @@ function supportsDarwinDispatchWrapper(platform: NodeJS.Platform = process.platf
   return platform === "darwin";
 }
 
-function unwrapXcrunInvocation(argv: string[]): string[] | null {
+function unwrapXcrunInvocation(argv: string[]): WrapperScanResult {
   return unwrapDashOptionInvocation(argv, {
     allowDoubleDash: false,
     onFlag: (_flag, token) => (XCRUN_FLAG_OPTIONS.has(token) ? "continue" : "invalid"),
@@ -336,7 +336,7 @@ function unwrapXcrunInvocation(argv: string[]): string[] | null {
 
 type DispatchWrapperSpec = {
   name: string;
-  unwrap?: (argv: string[], platform?: NodeJS.Platform) => string[] | null;
+  unwrap?: (argv: string[], platform?: NodeJS.Platform) => WrapperScanResult;
   dashOptions?: Parameters<typeof unwrapDashOptionInvocation>[1];
   transparentUsage?: boolean | ((argv: string[], platform?: NodeJS.Platform) => boolean);
   changesExecutableLookup?: true;
@@ -432,7 +432,7 @@ const DISPATCH_WRAPPER_SPEC_BY_NAME = new Map(
 
 type DispatchWrapperUnwrapResult =
   | { kind: "not-wrapper" }
-  | { kind: "blocked"; wrapper: string }
+  | { kind: "blocked"; wrapper: string; ambiguousUtility?: true }
   | { kind: "unwrapped"; wrapper: string; argv: string[] };
 
 type DispatchWrapperTrustPlan = {
@@ -466,6 +466,9 @@ export function unwrapKnownDispatchWrapperInvocation(
   const unwrapped = spec.dashOptions
     ? unwrapDashOptionInvocation(argv, spec.dashOptions)
     : spec.unwrap?.(argv, platform);
+  if (unwrapped === "ambiguous") {
+    return { kind: "blocked", wrapper, ambiguousUtility: true };
+  }
   return unwrapped ? { kind: "unwrapped", wrapper, argv: unwrapped } : { kind: "blocked", wrapper };
 }
 

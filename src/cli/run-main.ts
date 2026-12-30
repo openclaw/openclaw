@@ -100,8 +100,8 @@ import type {
 } from "./run-main.gateway-types.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
 import {
-  closeCliResources,
-  pauseNonTtyStdinForCliExit,
+  closeCliInvocationResources,
+  parseCliCommandWithRegistrations,
   runCliDisposer,
 } from "./runtime-cleanup.js";
 import { exitAfterSignalExitBarriers, registerSignalExitBarrier } from "./signal-exit-barrier.js";
@@ -635,17 +635,7 @@ export async function runCli(
             }
             throw error;
           } finally {
-            const resources = harnessCleanup?.pluginResources;
-            try {
-              if (gatewayCleanup === undefined) {
-                await closeCliResources(harnessCleanup);
-              }
-            } finally {
-              if (resources) {
-                await runCliDisposer("plugin-registration-resources", () => resources.release());
-              }
-              pauseNonTtyStdinForCliExit();
-            }
+            await closeCliInvocationResources(harnessCleanup, gatewayCleanup === undefined);
           }
         };
         const gatewayRun = isGatewayRunInvocationArgv(originalArgv);
@@ -1269,8 +1259,7 @@ async function runCliWithPreparedOutputMode(
           startupTrace.measure("parse", () => program.parseAsync(parseArgv), {
             timeline: false,
           });
-        await (resources ? resources.run(parse) : parse());
-        await resources?.waitForRegistrations();
+        await parseCliCommandWithRegistrations(options.harnessCleanup, parse);
         completedHelpOrVersion = isHelpOrVersionInvocation;
       } catch (error) {
         if (!isCommanderParseExit(error)) {

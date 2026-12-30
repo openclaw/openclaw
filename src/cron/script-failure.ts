@@ -1,6 +1,7 @@
 import type {
   CronFailureNotificationDetail,
   CronRunErrorClassification,
+  CronScriptFailure,
   CronTriggerFailureCode,
 } from "./types.js";
 
@@ -31,6 +32,28 @@ function classifyCronScriptFailure(
     return { kind: "aborted" };
   }
   return undefined;
+}
+
+export function cronScriptFailureOutcome(
+  source: CronScriptFailureSource,
+  failure: CronScriptFailure,
+) {
+  if (failure.errorClassification) {
+    return {
+      status: "error" as const,
+      error: failure.error,
+      errorClassification: failure.errorClassification,
+      failureNotificationDetail: { ...failure.errorClassification, source },
+      executionStarted: false,
+      delivered: false,
+      deliveryAttempted: false,
+    };
+  }
+  return {
+    status: "error" as const,
+    error: formatCronScriptFailure(source, failure.code, failure.error),
+    ...cronScriptFailureMetadata(source, failure.code),
+  };
 }
 
 export function cronScriptFailureMetadata(

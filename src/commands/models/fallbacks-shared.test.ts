@@ -4,11 +4,16 @@ import { registerModelsCli } from "../../cli/models-cli.js";
 import { defaultRuntime } from "../../runtime.js";
 import { runRegisteredCli } from "../../test-utils/command-runner.js";
 
-const mocks = vi.hoisted(() => ({ readRuntimeConfig: vi.fn() }));
+const mocks = vi.hoisted(() => ({ readRuntimeConfig: vi.fn(), updateConfig: vi.fn() }));
 // mock-isolation: CLI fallback cases supply their own config without reading operator state.
 vi.mock("../../config/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/config.js")>()),
   captureRuntimeConfigAsyncReader: () => mocks.readRuntimeConfig,
+}));
+// mock-isolation: JSON write cases observe emitted JSON without touching operator config files.
+vi.mock("../../commands/models/shared.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../commands/models/shared.js")>()),
+  updateConfig: mocks.updateConfig,
 }));
 
 describe.each([
@@ -80,5 +85,42 @@ describe.each([
       [`${label} (${empty ? 0 : 1}):`],
       [empty ? "- none" : `- ${defaultModel}`],
     ]);
+  });
+
+  it.each([
+    ["--json", name, "clear"],
+    [name, "clear", "--json"],
+  ])("writes JSON after clearing fallbacks for %s %s %s", async (...args) => {
+    const cfg = { agents: { defaults: { [key]: { fallbacks: [defaultModel] } } } };
+    mocks.updateConfig
+      .mockReset()
+      .mockImplementation(async (mutator: (c: unknown, ctx: unknown) => unknown) =>
+        mutator(cfg, { runtimeConfig: cfg }),
+      );
+    await run(...args);
+
+    expect(vi.mocked(defaultRuntime.writeJson).mock.calls.map(([value]) => value)).toEqual([
+      { ok: true, fallbacks: [] },
+    ]);
+    expect(defaultRuntime.log).not.toHaveBeenCalled();
+    expect(mocks.updateConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["--json", name, "add", defaultModel],
+    [name, "add", defaultModel, "--json"],
+  ])("writes JSON after adding fallbacks for %s %s %s %s", async (...args) => {
+    const cfg = { agents: { defaults: { [key]: { fallbacks: [] } } } };
+    mocks.updateConfig
+      .mockReset()
+      .mockImplementation(async (mutator: (c: unknown, ctx: unknown) => unknown) =>
+        mutator(structuredClone(cfg), { runtimeConfig: cfg }),
+      );
+    await run(...args);
+
+    expect(vi.mocked(defaultRuntime.writeJson).mock.calls.map(([value]) => value)).toEqual([
+      { ok: true, fallbacks: [defaultModel] },
+    ]);
+    expect(defaultRuntime.log).not.toHaveBeenCalled();
   });
 });

@@ -60,6 +60,13 @@ export function createChatTranscript(
       }
       return render(sessionVirtualizer);
     },
+    get continuesReading(): boolean {
+      if (!sessionVirtualizer || sessionVirtualizer.searchReturn.hasPrepend) {
+        return false;
+      }
+      const input = sessionVirtualizer.offsetState;
+      return input.touchActive || (input.nativeInputActive && !input.inputTargetsStart);
+    },
     get isMaintenanceScroll(): boolean {
       return sessionVirtualizer?.isMaintenanceScroll ?? false;
     },
@@ -69,11 +76,24 @@ export function createChatTranscript(
     get hasMessageRows(): boolean {
       return sessionVirtualizer?.hasMessageRows ?? false;
     },
+    get awaitingStartRow(): boolean {
+      const key = sessionVirtualizer?.searchReturn.firstMessageKey;
+      return Boolean(
+        key &&
+        sessionVirtualizer?.scrollElement?.scrollTop === 0 &&
+        !sessionVirtualizer.messageElements.elements
+          .get(key)
+          ?.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+      );
+    },
     get observedScrollTop(): number | null {
       return sessionVirtualizer?.observedScrollTop ?? null;
     },
     get isPositionSettled(): boolean {
       return sessionVirtualizer?.isPositionSettled ?? false;
+    },
+    get isFramePlaced(): boolean {
+      return sessionVirtualizer?.isFramePlaced ?? false;
     },
     scrollToEnd(options: ChatScrollToEndOptions = {}): boolean {
       return sessionVirtualizer?.scrollToEnd(options) ?? false;

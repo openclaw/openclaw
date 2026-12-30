@@ -22,6 +22,7 @@ import {
   TUNNEL_EXIT_UNAVAILABLE,
   type TunnelReadyMessage,
 } from "../tunnel-ipc.js";
+import { tunnelTransportProblem } from "../tunnel-runtime.js";
 import { createTunnelSupervisor, type TunnelSupervisor } from "../tunnel-supervisor.js";
 import { loadIrohBinding, type IrohBinding } from "./addon.js";
 import { FrameReader, writeFrame } from "./frames.js";
@@ -405,6 +406,26 @@ function forkChild() {
     stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
 }
+
+it("checks whether the transport loads without starting a tunnel", async () => {
+  const warn = vi.fn();
+  const problem = await tunnelTransportProblem(warn);
+  if (binding) {
+    expect(problem).toBeUndefined();
+  } else {
+    expect(problem).toContain("This OpenClaw build can't run remote access yet");
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("pnpm build:iroh"));
+  }
+  vi.stubEnv("NODE_OPTIONS", "--require=/missing-openclaw-id-preload.cjs");
+  try {
+    expect(await tunnelTransportProblem(warn)).toContain("didn't start");
+    expect(warn).toHaveBeenLastCalledWith(
+      expect.stringContaining("missing-openclaw-id-preload.cjs"),
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}, 30_000);
 
 describe.skipIf(binding)("tunnel child without the iroh binding", () => {
   it("exits by itself as transport unavailable", async () => {

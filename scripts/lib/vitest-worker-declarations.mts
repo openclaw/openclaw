@@ -174,6 +174,8 @@ export const vitestWorkerDeclarationEntries = {
     "src/agents/bash-tools.process-liveness-runtime.test-support.ts",
   "agents/code-mode-retention-entrypoint.test-support":
     "src/agents/code-mode-retention-entrypoint.test-support.ts",
+  "agents/command/acpx-gemini-fallback-runtime.test-support":
+    "src/agents/command/acpx-gemini-fallback-runtime.test-support.ts",
   "agents/command/cli-compaction-runtime.test-support":
     "src/agents/command/cli-compaction-runtime.test-support.ts",
   "agents/worktrees/service-gc-runtime.test-support":

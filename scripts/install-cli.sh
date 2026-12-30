@@ -53,7 +53,7 @@ installer_error() {
   log "Support: https://community.openclaw.ai/"
 }
 installer_npm_version_error() {
-  log "ERROR: unable to determine npm version; no package changes were made"
+  log "ERROR: unable to determine npm version; no package changes were made" >&2
   log "Support: https://community.openclaw.ai/" >&2
 }
 installer_clone_error() {
@@ -322,7 +322,7 @@ prepare_tmpdir() {
 require_bin() {
   local name="$1"
   if ! command -v "$name" >/dev/null 2>&1; then
-    fail "Missing required binary: $name"
+    fail "Missing required binary: $name. Install it with your system package manager, then rerun the installer."
   fi
 }
 
@@ -1010,13 +1010,13 @@ install_node() {
   download_file "${base_url}/SHASUMS256.txt" "$tmp/SHASUMS256.txt"
   expected_sha="$(grep "  ${tarball}$" "$tmp/SHASUMS256.txt" | awk '{print $1}' | head -n 1 || true)"
   if [[ -z "${expected_sha}" ]]; then
-    fail "Failed to resolve Node shasum for ${tarball}"
+    fail "Failed to resolve Node shasum for ${tarball}; check your network or proxy settings, then rerun the installer. If it persists, try another --node-version or check the published checksums at ${base_url}/SHASUMS256.txt"
   fi
 
   download_file "$url" "$tmp/node.tgz"
   actual_sha="$(sha256_file "$tmp/node.tgz")"
   if [[ "$actual_sha" != "$expected_sha" ]]; then
-    fail "Node tarball sha256 mismatch for ${tarball} (expected ${expected_sha}, got ${actual_sha})"
+    fail "Node tarball sha256 mismatch for ${tarball} (expected ${expected_sha}, got ${actual_sha}); check your network or proxy settings, then rerun the installer. If it persists, try another --node-version or verify the tarball at ${url}"
   fi
 
   if [[ -L "$dir" || -L "$dir/bin" || -L "$dir/lib" || -L "$dir/lib/node_modules" ]]; then
@@ -1059,7 +1059,7 @@ install_node() {
 
 ensure_pnpm() {
   local repo_dir="${1:-$PWD}"
-  local spec version pnpm_dir corepack_cmd="" npm_cmd lifecycle_arg selected_version
+  local spec version pnpm_dir corepack_cmd="" corepack_display="" npm_cmd lifecycle_arg selected_version
   spec="$(repo_pnpm_spec "$repo_dir" || true)"
   [[ "$spec" == pnpm@* ]] || spec="pnpm@12.15.0"
   version="${spec#pnpm@}"
@@ -1070,6 +1070,10 @@ ensure_pnpm() {
     corepack_cmd="$(node_dir)/bin/corepack"
   else
     corepack_cmd="$(command -v corepack || true)"
+  fi
+  corepack_display="$corepack_cmd"
+  if [[ "$corepack_display" == */* && "$corepack_display" != /* ]]; then
+    corepack_display="${INSTALLER_CWD}/${corepack_display#./}"
   fi
   if [[ -n "$corepack_cmd" ]]; then
     emit_json step name pnpm status start method corepack
@@ -1089,10 +1093,23 @@ ensure_pnpm() {
   npm_cmd="$(npm_bin)"
   lifecycle_arg="$(npm_lifecycle_allow_arg "$npm_cmd" "pnpm@${version}" "$repo_dir" "pnpm@${version}")" || return 1
 
-  "$npm_cmd" install -g --prefix "$pnpm_dir/npm" "pnpm@${version}" ${lifecycle_arg:+"$lifecycle_arg"} || return 1
+  if ! "$npm_cmd" install -g --prefix "$pnpm_dir/npm" "pnpm@${version}" ${lifecycle_arg:+"$lifecycle_arg"}; then
+    installer_error "Could not provision pnpm ${version} for ${repo_dir}. Fix the npm error above, then rerun the installer. If npm printed no error, replace any existing npm log-level environment setting with NPM_CONFIG_LOGLEVEL=error and rerun to see the cause."
+    return 1
+  fi
   set_pnpm_cmd "$pnpm_dir/npm/bin/pnpm"
-  if [[ ! -x "${PNPM_CMD[0]}" ]] || ! selected_version="$(run_pnpm -C "$repo_dir" --version 2>/dev/null)" || [[ "$selected_version" != "$version" ]]; then
-    fail "Could not provision pnpm ${version} for ${repo_dir}"
+  if [[ ! -e "${PNPM_CMD[0]}" ]]; then
+    fail "Could not provision pnpm ${version} for ${repo_dir}. npm finished without creating the pnpm executable; make sure npm executable links (bin-links) are enabled, then rerun the installer, or build manually from source: https://docs.openclaw.ai/install#from-source"
+  fi
+  if [[ ! -x "${PNPM_CMD[0]}" ]]; then
+    fail "Could not provision pnpm ${version} for ${repo_dir}. npm created the pnpm launcher but it cannot be executed; check its execute permissions and whether TMPDIR is on a noexec mount, then rerun the installer, or build manually from source: https://docs.openclaw.ai/install#from-source"
+  fi
+  if ! selected_version="$(run_pnpm -C "$repo_dir" --version 2>/dev/null)" || [[ "$selected_version" != "$version" ]]; then
+    if [[ -n "$corepack_cmd" ]]; then
+      fail "Could not provision pnpm ${version} for ${repo_dir}. Prepare the pinned release with the Corepack the installer selected (${corepack_display}), with the installer's Node runtime ($(node_dir)/bin) first on PATH, from inside the checkout so it reads the checkout's configuration; do not activate a global default. Then rerun the installer, or build manually from source: https://docs.openclaw.ai/install#from-source"
+    else
+      fail "Could not provision pnpm ${version} for ${repo_dir}. Check that your npm registry serves pnpm ${version}, then rerun the installer, or build manually from source: https://docs.openclaw.ai/install#from-source"
+    fi
   fi
   emit_json step name pnpm status ok
 }

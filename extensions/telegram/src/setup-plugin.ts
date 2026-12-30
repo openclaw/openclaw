@@ -5,6 +5,7 @@ import type { ResolvedTelegramAccount } from "./accounts.js";
 import { telegramConfigAdapter } from "./config-adapter.js";
 import { TelegramChannelConfigSchema } from "./config-schema.js";
 import { collectRuntimeConfigAssignments, secretTargetRegistryEntries } from "./secret-contract.js";
+import { telegramSecurityAdapter } from "./security.js";
 
 const TELEGRAM_CHANNEL = "telegram" as const;
 
@@ -82,6 +83,7 @@ export function createTelegramSetupPluginBase(params: {
         };
       },
     },
+    security: telegramSecurityAdapter,
     secrets: {
       secretTargetRegistryEntries,
       collectRuntimeConfigAssignments,

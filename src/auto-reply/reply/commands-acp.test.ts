@@ -1,11 +1,13 @@
 import path from "node:path";
-import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
+import type { AcpElicitationHandler, AcpRuntime } from "@openclaw/acp-core/runtime/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bindTestChannelParticipantAdmissionEvidence } from "../../../test/helpers/channel-admission-evidence.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { AcpInitializeSessionInput } from "../../acp/control-plane/manager.js";
 import { AcpRuntimeError } from "../../acp/runtime/errors.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { claimPendingAgentQuestionAnswer } from "../../agents/harness/gateway-question.js";
 import { configureExecutionIdentityAdmissionSink } from "../../audit/execution-identity-admission.js";
 import {
   copyConversationBindingRouteFacts,
@@ -23,6 +25,7 @@ import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-
 import { expectObjectFields, mockFirstObjectArg } from "../../test-utils/mock-call-assertions.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import type { MsgContext } from "../templating.js";
+import { resolveAcpChannelAnswerScope } from "./acp-channel-answer-scope.js";
 import { setMinimalAcpCommandRegistryForTests } from "./commands-acp.channels.test-support.js";
 import {
   createAcpCommandSessionBindingService,
@@ -35,6 +38,7 @@ const hoisted = vi.hoisted(() => ({
   readAcpSessionEntryAsyncMock:
     vi.fn<typeof import("../../acp/runtime/session-meta.js").readAcpSessionEntryAsync>(),
   callGatewayMock: vi.fn(),
+  callGatewayToolMock: vi.fn(),
   cleanupFailedAcpSpawnMock: vi.fn(),
   closeRuntimeOnFailureMock: vi.fn(),
   requireAcpRuntimeBackendMock: vi.fn(),
@@ -68,6 +72,11 @@ vi.mock("../../acp/control-plane/spawn.js", () => ({
 // mock-isolation: Command tests use a fixture transport and must not open a live Gateway connection.
 vi.mock("../../gateway/call.js", () => ({
   callGateway: hoisted.callGatewayMock,
+}));
+
+// mock-isolation: Agent questions are answered by a fixture instead of a live Gateway.
+vi.mock("../../agents/tools/gateway.js", () => ({
+  callGatewayTool: hoisted.callGatewayToolMock,
 }));
 
 // mock-isolation: Resolve only the fixture backend, not the process-global runtime registry.
@@ -828,6 +837,114 @@ describe("/acp command", () => {
       }),
     );
   });
+
+  it.each([
+    { name: "the chat bound to the steered session", boundTo: defaultAcpSessionKey, asks: true },
+    { name: "a chat bound to another session", boundTo: "agent:codex:acp:s2", asks: false },
+    {
+      name: "a muted chat bound to the steered session",
+      boundTo: defaultAcpSessionKey,
+      muted: true,
+      asks: false,
+    },
+  ])(
+    "asks a steer question in $name only when its answer can reach that session",
+    async ({ boundTo, muted, asks }) => {
+      mockGatewaySessionResolution(defaultAcpSessionKey);
+      hoisted.readAcpSessionEntryMock.mockReturnValue(createAcpSessionEntry());
+      const binding = createBoundThreadSession(boundTo);
+      hoisted.sessionBindingResolveByConversationMock.mockReturnValue(binding);
+      const resolved = createDeferred<unknown>();
+      hoisted.callGatewayToolMock.mockImplementation(
+        async (method: string, _opts: unknown, rawParams: unknown) => {
+          const request = rawParams as { id: string; answers?: unknown };
+          if (method === "question.request") {
+            return { id: request.id };
+          }
+          if (method === "question.resolve") {
+            resolved.resolve(request.answers);
+            return { status: "answered" };
+          }
+          if (method === "question.waitAnswer") {
+            return { status: "answered", answers: await resolved.promise };
+          }
+          return { status: "cancelled" };
+        },
+      );
+      const params = createParams(`/acp steer --session ${defaultAcpSessionKey} ask me`, baseCfg, {
+        MessageThreadId: defaultThreadId,
+        SenderId: "user-1",
+      });
+      const route = withConversationBindingRouteFacts(
+        { sessionKey: params.sessionKey, agentId: "main" },
+        resolveConversationBindingSelection(binding),
+        "main",
+        { channel: "discord", accountId: "default", conversationId: defaultThreadId },
+      );
+      params.ctx.SessionKey = params.sessionKey;
+      copyConversationBindingRouteFacts(route, Object.assign(params.ctx, { AgentId: "main" }));
+      const order: string[] = [];
+      const delivered: string[] = [];
+      const questionShown = createDeferred();
+      params.opts = {
+        ...params.opts,
+        ...(muted ? { questionPromptsHidden: true } : {}),
+        onBlockReply: (payload) => {
+          delivered.push(payload.text ?? "");
+          questionShown.resolve();
+        },
+        turnAdoptionLifecycle: { onAdopted: () => void order.push("adopted") },
+      };
+      let questionResponse: unknown;
+      hoisted.runTurnMock.mockImplementation(async function* (turn: {
+        onBeforePrompt?: () => Promise<void>;
+        onElicitation?: AcpElicitationHandler;
+      }) {
+        await turn.onBeforePrompt?.();
+        order.push("prompt");
+        const response = turn.onElicitation?.(
+          {
+            mode: "form",
+            sessionId: "acp-session",
+            message: "Which color should I use?",
+            requestedSchema: {
+              type: "object",
+              properties: { color: { type: "string", enum: ["Vermilion", "Cerulean"] } },
+              required: ["color"],
+            },
+          },
+          { requestId: "rpc-1", signal: new AbortController().signal },
+        );
+        if (response) {
+          await questionShown.promise;
+          await expect(
+            claimPendingAgentQuestionAnswer({
+              sessionKey: boundTo,
+              channelAnswerScope: resolveAcpChannelAnswerScope(params.ctx),
+              text: "Vermilion",
+            }),
+          ).resolves.toBe(true);
+          questionResponse = await response;
+        }
+        yield { type: "text_delta", text: "Done." };
+        yield { type: "done" };
+      });
+
+      const result = await handleAcpCommand(params, true);
+
+      expect(result?.reply?.text).toBe(`✅ ACP steer sent to ${defaultAcpSessionKey}.\nDone.`);
+      if (asks) {
+        expect(order).toEqual(["adopted", "prompt"]);
+        expect(delivered).toHaveLength(1);
+        expect(delivered[0]).toContain("Cerulean");
+        expect(questionResponse).toEqual({ action: "accept", content: { color: "Vermilion" } });
+      } else {
+        expect(order).toEqual(["prompt"]);
+        expect(delivered).toEqual([]);
+        expect(questionResponse).toBeUndefined();
+      }
+    },
+  );
 
   it.each([
     { name: "a plain steer from the chat bound to the session", bound: true, expected: true },

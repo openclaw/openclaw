@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createBtwPresenter } from "./tui-btw-overlay.js";
 import { createOverlayHandle } from "./tui-overlay-handle.test-support.js";
 import "./tui-overlay.test-support.js";
 import { createTuiQuestionController } from "./tui-questions.js";
@@ -74,7 +75,7 @@ const answered = {
 
 const controllers: Array<ReturnType<typeof createTuiQuestionController>> = [];
 
-function createHarness(initialRecord?: QuestionRecord) {
+function createHarness(initialRecord?: QuestionRecord, screenReader = false) {
   let agentId = "main";
   let sessionKey = "agent:main:main";
   let shown: Component | undefined;
@@ -105,6 +106,7 @@ function createHarness(initialRecord?: QuestionRecord) {
     },
     onPendingChange,
     requestRender: vi.fn(),
+    screenReaderRows: screenReader ? () => 24 : undefined,
   });
   controllers.push(controller);
   const harness = {
@@ -316,6 +318,22 @@ describe("TUI questions", () => {
     harness.expectAnswers({ value: ["prefix\tsuffix"] });
   });
 
+  it("keeps typing and Enter in the masked prompt when a side answer arrives", async () => {
+    const harness = createHarness(textQuestion({ isSecret: true }), true);
+    const btw = createBtwPresenter({
+      screenReader: true,
+      chatLog: { addSystem: harness.addSystem, showBtw: vi.fn(), dismissBtw: vi.fn() },
+      tui: { requestRender: vi.fn() },
+      openOverlay: harness.openOverlay,
+      closeOverlay: vi.fn(),
+    });
+    harness.input("sample-");
+    btw.showResult({ question: "side", text: "reply" });
+    await harness.answer("value");
+    harness.expectAnswers({ value: ["sample-value"] });
+    expectNoLeak(harness, "sample-value");
+  });
+
   it("preserves whitespace-only secret values", async () => {
     const harness = createHarness(textQuestion({ isSecret: true }));
     await harness.answer("   ");
@@ -443,6 +461,29 @@ describe("TUI questions", () => {
     expect(harness.onPendingChange).toHaveBeenLastCalledWith("");
     harness.expectOutcome("expired");
     expect(harness.resolveQuestion).not.toHaveBeenCalled();
+  });
+
+  it("keeps the expiry text still between ticks in screen reader mode", async () => {
+    const harness = createHarness(questionRecord({ expiresAtMs: 3_000 }), true);
+    const prompt = harness.render();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(harness.render()).toBe(prompt);
+    expect(prompt).toMatch(/Expires at \S/u);
+    harness.input(ESC);
+    const pending = harness.onPendingChange.mock.lastCall?.[0];
+    await vi.advanceTimersByTimeAsync(500);
+    expect(pending).toMatch(/^Question pending · expires at \S.* · \/question to open$/u);
+    expect(harness.onPendingChange).toHaveBeenLastCalledWith(pending);
+  });
+
+  it("warns once when a screen reader question is about to expire", async () => {
+    const harness = createHarness(questionRecord({ expiresAtMs: 61_000 }), true);
+    expect(harness.render()).not.toContain("under 30 seconds left");
+    await vi.advanceTimersByTimeAsync(30_000);
+    const warned = harness.render();
+    expect(warned).toContain("under 30 seconds left");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(harness.render()).toBe(warned);
   });
 
   it("does not print rejected secret values and leaves the question retryable", async () => {

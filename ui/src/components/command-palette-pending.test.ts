@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -23,6 +24,10 @@ import {
 import "./command-palette.tsx";
 
 registerCommandPaletteTestHooks({ mockScroll: false });
+
+function isArchive(params: unknown) {
+  return isRecord(params) && isRecord(params.scope) && params.scope.archived === true;
+}
 
 describe("CommandPalette pending searches", () => {
   it.each([false, true])(
@@ -207,10 +212,7 @@ describe("CommandPalette pending searches", () => {
   }
 
   it.each([
-    [
-      "partial",
-      "OpenClaw couldn’t search messages. You can still search session titles and details.",
-    ],
+    ["partial", "OpenClaw couldn’t search all messages. Edit your search to try again."],
     ["model failure", "OpenClaw couldn’t load the model list. Edit your search to try again."],
   ] as const)("does not announce empty success for %s transcript results", async (name, notice) => {
     const { palette, query } = await emptyTranscriptSearch((method) => {
@@ -230,25 +232,37 @@ describe("CommandPalette pending searches", () => {
     expect(query(".cmd-palette__no-results")).toBeNull();
   });
 
-  it("keeps indexing quiet without declaring the search empty", async () => {
-    const { palette, query } = await emptyTranscriptSearch((method) =>
-      method === "sessions.search" ? { results: [], indexing: true } : { models: [] },
-    );
-    await searchPalette(palette, "zzfixtureunique");
-    expect(query('[role="listbox"]')?.getAttribute("aria-busy")).toBe("false");
-    expect(query('.cmd-palette__search [role="status"]')).toBeNull();
-    expect(palette.textContent).not.toMatch(/Searching|may be incomplete|No results/);
-  });
+  it.each([false, true])(
+    "keeps indexing quiet without declaring the search empty (archived %s)",
+    async (archived) => {
+      const { palette, query } = await emptyTranscriptSearch((method, params) =>
+        method === "sessions.search"
+          ? {
+              results: [],
+              indexing: isArchive(params) === archived,
+            }
+          : { models: [] },
+      );
+      await searchPalette(palette, "zzfixtureunique");
+      expect(query('[role="listbox"]')?.getAttribute("aria-busy")).toBe("false");
+      expect(query('.cmd-palette__search [role="status"]')).toBeNull();
+      expect(palette.textContent).not.toMatch(/Searching|may be incomplete|No results/);
+      palette.querySelector<HTMLButtonElement>(".cmd-palette__filter:nth-child(2)")!.click();
+      await settlePalette(palette, 0);
+      expect(palette.textContent).toContain("No results match your search.");
+    },
+  );
 
   it("says when a capped message search found no recent matches", async () => {
-    const { palette } = await emptyTranscriptSearch((method) =>
-      method === "sessions.search" ? { results: [], truncated: true } : { models: [] },
+    const { palette, query } = await emptyTranscriptSearch((method, params) =>
+      method === "sessions.search" ? { results: [], truncated: isArchive(params) } : { models: [] },
     );
     await searchPalette(palette, "zzfixtureunique");
     expect(palette.textContent).toContain(
       "No matching messages in recent history. Add a distinctive word to search older messages.",
     );
     expect(palette.textContent).not.toContain("More matches may exist");
+    expect(query(".cmd-palette__no-results")).toBeNull();
   });
 
   it("shows the empty state when cold-stored transcripts were skipped", async () => {
@@ -475,7 +489,12 @@ describe("CommandPalette session search", () => {
     const { palette, query } = await mountSearch(
       {
         methods: ["sessions.search"],
-        request: (method) => (method === "sessions.search" ? search() : { models: [] }),
+        request: (method, params) => {
+          if (method !== "sessions.search") {
+            return { models: [] };
+          }
+          return isArchive(params) ? { results: [] } : search();
+        },
       },
       async () => live,
     );

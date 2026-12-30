@@ -135,9 +135,12 @@ describe("gateway tool defaults", () => {
     timeoutMs: "5000",
   };
 
-  it("advertises batch support when discovering a remote computer", async () => {
-    await callGatewayTool("computer.status", {}, { probe: false });
-    expect(capturedGatewayCall().caps).toContain("computer-run-steps");
+  it.each([
+    ["computer.status", { probe: false }, "computer-run-steps"],
+    ["chat.history", { sessionKey: "agent:main:main" }, "chat-history-queue-observation"],
+  ] as const)("advertises the capability for %s", async (method, params, cap) => {
+    await callGatewayTool(method, {}, params);
+    expect(capturedGatewayCall().caps).toContain(cap);
   });
 
   it("ignores per-call Gateway URL and token arguments", async () => {

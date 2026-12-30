@@ -15,6 +15,7 @@ export async function handleBrowserScreencastUpgrade(
   req: IncomingMessage,
   socket: Duplex,
   head: Buffer,
+  onAccepted?: () => void,
 ): Promise<boolean> {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   if (url.pathname !== "/browser/screencast") {
@@ -35,6 +36,7 @@ export async function handleBrowserScreencastUpgrade(
   }
   socket.once("close", () => params.releaseRequester?.());
   wss.handleUpgrade(req, socket, head, (ws) => {
+    onAccepted?.();
     startWebSocketKeepalive(ws, () => ws.terminate());
     ws.on("error", () => ws.terminate());
     ws.on("message", (_data, binary) => {
