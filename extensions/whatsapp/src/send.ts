@@ -267,9 +267,11 @@ export async function sendMessageWhatsApp(
             : await active.sendMessage(to, part, buffer, mime),
         );
         acceptedResults.push(accepted);
-        const receipt = accepted.receipt?.parts.some((receiptPart) => receiptPart.nativeReplyAbsent)
-          ? accepted.receipt
-          : undefined;
+        const receipt =
+          options.quotedMessageKey &&
+          accepted.receipt?.parts.some((receiptPart) => receiptPart.nativeReplyAbsent)
+            ? accepted.receipt
+            : undefined;
         const result = {
           messageId: accepted.messageId,
           toJid: await resolveSentChatJid(accepted, jid, account),

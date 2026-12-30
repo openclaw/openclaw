@@ -471,22 +471,24 @@ it.each([
   }
 });
 
-it.each(["registered", "immediate"] as const)(
-  "drops a quote revoked during %s readiness",
+it.each(["registered", "immediate", "uncached"] as const)(
+  "reports actual quote absence after %s readiness",
   async (route) => {
     const { raw, sender, observed } = installRawSocket();
     const ready = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const id = `readiness-${route}`;
     const jid = "1555@s.whatsapp.net";
-    cacheInboundMessageMeta(accountId, jid, id, { body: "question" });
+    if (route !== "uncached") {
+      cacheInboundMessageMeta(accountId, jid, id, { body: "question" });
+    }
     raw.fetchAccountReachoutTimelock.mockImplementationOnce(async () => {
       ready.resolve();
       await release.promise;
       return undefined;
     });
     const pending =
-      route === "registered"
+      route !== "immediate"
         ? whatsappMessageAdapter.send!.text!({ cfg, to: "+1555", text: "answer", replyToId: id })
         : deliverWebReply({
             replyResult: { text: "answer", replyToId: id },
@@ -518,13 +520,15 @@ it.each(["registered", "immediate"] as const)(
         }),
       ]);
       expect(raw.sendMessage).not.toHaveBeenCalled();
-      cacheInboundMessageEdit(accountId, jid, id, null);
+      if (route !== "uncached") {
+        cacheInboundMessageEdit(accountId, jid, id, null);
+      }
     } finally {
       release.resolve();
       await pending;
     }
     expect(observed).toEqual([[jid, { text: "answer" }, { messageId: expect.any(String) }]]);
-    if (route === "registered") {
+    if (route !== "immediate") {
       const result = await pending;
       expect(result.receipt.replyToId).toBeUndefined();
       expect(

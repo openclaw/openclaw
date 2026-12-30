@@ -134,7 +134,7 @@ export function createWhatsAppSocketOperationTimeoutAdapter(
         "sendMessage",
         () => {
           const resolvedOptions = resolveQuotedMessageOptionsForSend(options);
-          const nativeReplyAbsent = Boolean(options?.quoted && !resolvedOptions?.quoted);
+          const nativeReplyAbsent = !resolvedOptions?.quoted;
           const result = resolvedOptions
             ? sock.sendMessage(jid, content, resolvedOptions)
             : sock.sendMessage(jid, content);
