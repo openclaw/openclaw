@@ -20,6 +20,7 @@ import { createSessionEventRefreshCoordinator } from "../lib/sessions/event-refr
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import {
+  CatalogReplayWaiters,
   preserveExpandedCatalogHost,
   refetchExpandedSessionCatalogPages,
   sessionCatalogPageFailed,
@@ -72,6 +73,7 @@ export class SessionCatalogLiveState {
   requestGeneration: number | null = null;
   refreshPending = false;
   supportsProfileRelation = false;
+  readonly pendingReplays = new CatalogReplayWaiters();
   readonly discoveryPages = new Map<
     string,
     { headCursor: string; nextCursor: string; depth: number; cursors: Set<string> }
@@ -147,6 +149,7 @@ export class SessionCatalogLiveState {
     this.#requestChangedHostKeys.clear();
     this.refreshPending = false;
     this.discoveryPages.clear();
+    this.pendingReplays.retireExcept();
   }
 
   resumeDiscovery(catalogs: SessionCatalog[]): SessionCatalog[] {
@@ -218,6 +221,7 @@ export class SessionCatalogLiveState {
   }
 
   beginRequest(generation: number): { progressId: string } {
+    this.pendingReplays.retireExcept();
     this.#eventRefresh.absorb();
     this.#activationRefresh = null;
     this.requestGeneration = generation;
@@ -404,6 +408,7 @@ export async function refreshSessionCatalogsLive(params: {
   withdrawPrevious: () => void;
   applyFinal: (catalogs: SessionCatalog[]) => void;
   continueRefresh: () => Promise<void>;
+  onReplay?: (completion: Promise<unknown>) => void;
   applyError: (error: unknown) => void;
   refresh: () => Promise<void>;
 }) {
@@ -437,6 +442,7 @@ export async function refreshSessionCatalogsLive(params: {
     }
     let catalogs = live.mergeFinal(result.catalogs, params.catalogs());
     let pageDepths = params.pageDepths;
+    const deferred: Array<() => Promise<void>> = [];
     do {
       const observed = params.catalogs();
       catalogs = await refetchExpandedSessionCatalogPages({
@@ -447,6 +453,33 @@ export async function refreshSessionCatalogsLive(params: {
         profileRelation: params.profileRelation,
         pageDepths,
         isCurrent: requestIsCurrent,
+        waitForPages: (host) => live.pendingReplays.wait(host),
+        defer: (pending, replay) => {
+          deferred.push(async () => {
+            const current = () =>
+              requestIsCurrent() &&
+              params.catalogs().some((catalog) => catalog.hosts.includes(pending));
+            if (!current()) {
+              return;
+            }
+            const host = await replay(current);
+            if (!requestIsCurrent()) {
+              return;
+            }
+            const latest = params.catalogs();
+            const index = latest.findIndex((catalog) => catalog.hosts.includes(pending));
+            if (index >= 0) {
+              const catalog = latest[index]!;
+              params.applyFinal(
+                latest.with(index, {
+                  ...catalog,
+                  hosts: catalog.hosts.with(catalog.hosts.indexOf(pending), host),
+                }),
+              );
+              await params.continueRefresh();
+            }
+          });
+        },
         canRequestPage: () => requestIsCurrent() && document.visibilityState !== "hidden",
       });
       if (!requestIsCurrent()) {
@@ -503,6 +536,14 @@ export async function refreshSessionCatalogsLive(params: {
     }
     params.applyFinal(catalogs);
     live.requestGeneration = null;
+    if (deferred.length) {
+      const completion = Promise.all(deferred.map((resume) => resume())).catch((error: unknown) => {
+        if (requestIsCurrent()) {
+          live.warnRequestError(error);
+        }
+      });
+      params.onReplay?.(completion);
+    }
     await params.continueRefresh();
   } catch (error) {
     if (requestIsCurrent()) {

@@ -22,9 +22,9 @@ import {
   refreshSessionCatalogsLive,
   SessionCatalogLiveState,
 } from "./app-sidebar-session-catalog-live.ts";
+import { loadSidebarSessionCatalog } from "./app-sidebar-session-catalog-loader.ts";
 import {
   excludeSessionCatalogRows,
-  loadCatalogPages,
   preserveExpandedCatalogHost,
   refetchExpandedSessionCatalogPages,
   sessionCatalogRequestError,
@@ -321,6 +321,7 @@ async function replayFreshSessionCatalogHost(
   const [replayed] = await refetchExpandedSessionCatalogPages({
     catalogs: [catalog],
     previousCatalogs: [],
+    waitForPages: () => owner.sessionCatalogLive.pendingReplays.wait(pending),
     client,
     agentId,
     profileRelation: owner.sessionCatalogProfileRelation,
@@ -350,7 +351,11 @@ export function applySessionCatalogContinuation(
   owner.requestSessionDataUpdate();
 }
 
-export async function refreshSessionCatalogs(owner: SessionCatalogDataOwner): Promise<void> {
+export async function refreshSessionCatalogs(
+  owner: SessionCatalogDataOwner,
+  awaitReplay = false,
+): Promise<void> {
+  let replay: Promise<unknown> | undefined;
   owner.synchronizeSessionScope();
   const agentId = owner.sessionCatalogAgentId;
   const client = visibleSessionCatalogClient(owner);
@@ -365,6 +370,9 @@ export async function refreshSessionCatalogs(owner: SessionCatalogDataOwner): Pr
     agentId,
     profileRelation: owner.sessionCatalogProfileRelation,
     generation,
+    onReplay: (completion) => {
+      replay = completion;
+    },
     currentGeneration: () => owner.sessionScopeGeneration,
     currentClient: () => owner.sessionCatalogGatewayClient(),
     catalogs: () => owner.sessionCatalogs,
@@ -394,7 +402,12 @@ export async function refreshSessionCatalogs(owner: SessionCatalogDataOwner): Pr
       ) {
         const hiddenIds = new Set(owner.sessionCatalogIdsWithoutVisibleRows());
         const pages = owner.sessionCatalogs.flatMap((catalog) => {
-          if (!hiddenIds.has(catalog.id) || catalog.pending || catalog.error) {
+          if (
+            !hiddenIds.has(catalog.id) ||
+            catalog.pending ||
+            catalog.error ||
+            owner.loadingMoreSessionCatalogIds.has(catalog.id)
+          ) {
             return [];
           }
           const hostIds = catalog.hosts
@@ -427,6 +440,9 @@ export async function refreshSessionCatalogs(owner: SessionCatalogDataOwner): Pr
     },
     refresh: () => refreshSessionCatalogsInBackground(owner),
   });
+  if (awaitReplay) {
+    await replay;
+  }
   owner.requestSessionDataUpdate();
 }
 
@@ -475,7 +491,7 @@ export async function loadMoreSessionCatalog(
     if (owner.sessionCatalogLive.requestGeneration === owner.sessionScopeGeneration) {
       owner.sessionCatalogLive.refreshPending = true;
     } else {
-      await owner.refreshSessionCatalogs();
+      await refreshSessionCatalogs(owner, true);
     }
     return;
   }
@@ -487,6 +503,11 @@ export async function loadMoreSessionCatalog(
   owner.loadingMoreSessionCatalogIds = new Set([...owner.loadingMoreSessionCatalogIds, catalogId]);
   owner.requestSessionDataUpdate();
   try {
+    const { applySessionCatalogPage } =
+      loadSidebarSessionCatalog.peek() ?? (await loadSidebarSessionCatalog());
+    if (!isCurrent()) {
+      return;
+    }
     const result = await client.request<SessionsCatalogListResult>("sessions.catalog.list", {
       agentId,
       catalogId,
@@ -496,7 +517,6 @@ export async function loadMoreSessionCatalog(
       hostIds: Object.keys(cursors),
       cursors,
     });
-    const { applySessionCatalogPage } = await loadCatalogPages();
     if (!isCurrent()) {
       return;
     }

@@ -84,7 +84,14 @@ const chipUnreadQuery = {
 } satisfies SessionListScope;
 
 export class SessionDataOwner implements SessionCatalogDataOwner {
-  sessionCatalogs: SessionCatalog[] = [];
+  private catalogSnapshot: SessionCatalog[] = [];
+  get sessionCatalogs() {
+    return this.catalogSnapshot;
+  }
+  set sessionCatalogs(catalogs: SessionCatalog[]) {
+    this.sessionCatalogLive.pendingReplays.retireExcept(catalogs);
+    this.catalogSnapshot = catalogs;
+  }
   pendingCatalogArchives: ReadonlySet<string> = new Set();
   sessionCatalogRefreshStatus: PanelRefreshStatus = createPanelRefreshStatus();
   loadingMoreSessionCatalogIds: ReadonlySet<string> = new Set();

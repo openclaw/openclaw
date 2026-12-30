@@ -3,22 +3,64 @@ import type {
   SessionCatalog,
   SessionCatalogHost,
   SessionCatalogProfileRelation,
+  SessionCatalogSession,
 } from "../../../packages/gateway-protocol/src/index.ts";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { ignoreOptionalImportFailure } from "../app/stale-chunk-reload.ts";
+import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { buildCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
 
-const importCatalogPages = lazyModule(() => import("./app-sidebar-session-catalog-pages.ts"));
+type CatalogPages = typeof import("./app-sidebar-session-catalog-pages.ts");
 
-export async function loadCatalogPages() {
-  try {
-    return await importCatalogPages();
-  } catch (error) {
-    ignoreOptionalImportFailure(error);
-    throw error;
+export class CatalogReplayWaiters extends Map<SessionCatalogHost, () => void> {
+  static readonly pages = lazyModule(() => import("./app-sidebar-session-catalog-pages.ts"));
+  static readonly cursors = new WeakMap<SessionCatalogHost, Set<string>>();
+  static readonly #waiting = new Set<(pages?: Promise<CatalogPages>) => void>();
+  static #loading = false;
+
+  static prepare() {
+    if (this.#loading || this.pages.peek()) {
+      return;
+    }
+    this.#loading = true;
+    const pages = this.pages.preload();
+    const finish = () => {
+      this.#loading = false;
+      for (const resume of this.#waiting) {
+        resume(pages);
+      }
+    };
+    void pages.then(finish, (error: unknown) => {
+      ignoreOptionalImportFailure(error);
+      finish();
+    });
+  }
+
+  wait(host: SessionCatalogHost) {
+    const { promise, resolve } = Promise.withResolvers<CatalogPages | undefined>();
+    const resume = (pages?: Promise<CatalogPages>) => {
+      CatalogReplayWaiters.#waiting.delete(resume);
+      this.delete(host);
+      resolve(pages);
+    };
+    this.set(host, resume);
+    CatalogReplayWaiters.#waiting.add(resume);
+    CatalogReplayWaiters.prepare();
+    return promise;
+  }
+
+  retireExcept(catalogs: SessionCatalog[] = []) {
+    if (this.size) {
+      const current = new Set(catalogs.flatMap((catalog) => catalog.hosts));
+      for (const [host, retire] of this) {
+        if (!current.has(host)) {
+          retire();
+        }
+      }
+    }
   }
 }
 
@@ -91,6 +133,11 @@ export async function refetchExpandedSessionCatalogPages(params: {
   pageDepths: ReadonlyMap<string, number>;
   isCurrent: () => boolean;
   canRequestPage: () => boolean;
+  waitForPages?: (host: SessionCatalogHost) => ReturnType<CatalogReplayWaiters["wait"]>;
+  defer?: (
+    pending: SessionCatalogHost,
+    replay: (current: () => boolean) => Promise<SessionCatalogHost>,
+  ) => void;
 }): Promise<SessionCatalog[]> {
   const previousCatalogs = new Map(params.previousCatalogs.map((catalog) => [catalog.id, catalog]));
   return Promise.all(
@@ -139,17 +186,44 @@ export async function refetchExpandedSessionCatalogPages(params: {
           if (pageDepth === 0 || !host.nextCursor) {
             return host;
           }
-          let pages;
-          try {
-            pages = await loadCatalogPages();
-          } catch (error) {
-            return preserveExpandedCatalogHost(
-              { ...host, error: sessionCatalogRequestError(error) },
+          const replay = async (current: () => boolean, pending = host) => {
+            let pages;
+            try {
+              pages =
+                CatalogReplayWaiters.pages.peek() ??
+                (await (params.waitForPages?.(pending) ?? CatalogReplayWaiters.pages()));
+              if (!pages) {
+                return host;
+              }
+            } catch (error) {
+              return preserveExpandedCatalogHost(
+                { ...host, error: sessionCatalogRequestError(error) },
+                previous,
+                catalog.requiresFreshList,
+              );
+            }
+            return pages.replaySessionCatalogHost(
+              {
+                ...params,
+                isCurrent: current,
+                canRequestPage: () => current() && params.canRequestPage(),
+              },
+              catalog,
+              host,
+              previous,
+              pageDepth,
+            );
+          };
+          if (params.defer && !CatalogReplayWaiters.pages.peek()) {
+            const pending = preserveExpandedCatalogHost(
+              { ...host, pending: true },
               previous,
               catalog.requiresFreshList,
             );
+            params.defer(pending, (current) => replay(current, pending));
+            return pending;
           }
-          return pages.replaySessionCatalogHost(params, catalog, host, previous, pageDepth);
+          return replay(params.isCurrent);
         }),
       );
       return {
@@ -161,4 +235,29 @@ export async function refetchExpandedSessionCatalogPages(params: {
       };
     }),
   );
+}
+
+export function repeatedCatalogCursorError(): NonNullable<SessionCatalog["error"]> {
+  return { code: "PAGINATION_FAILED", message: t("chat.sidebar.catalogPaginationFailed") };
+}
+
+export function missingCatalogPageError(): NonNullable<SessionCatalog["error"]> {
+  return { code: "PAGINATION_FAILED", message: t("chat.sidebar.catalogPageMissingHost") };
+}
+
+export function createCatalogPageAppender(first: readonly SessionCatalogSession[]) {
+  const sessions = first.slice();
+  const earlierIds = new Set<string>();
+  let indexedRows = 0;
+  return (page: readonly SessionCatalogSession[]) => {
+    for (; indexedRows < sessions.length; indexedRows += 1) {
+      earlierIds.add(sessions[indexedRows]!.threadId);
+    }
+    for (const session of page) {
+      if (!earlierIds.has(session.threadId)) {
+        sessions.push(session);
+      }
+    }
+    return sessions;
+  };
 }

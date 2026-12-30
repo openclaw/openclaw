@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   mountCatalog,
@@ -19,11 +19,14 @@ vi.mock("./app-sidebar-session-catalog-pages.ts", () => {
   throw new TypeError("Failed to fetch dynamically imported module");
 });
 
-it("keeps peer navigation and fresh-list retry usable without the paging chunk", async () => {
+beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   onTestFinished(() => {
     vi.useRealTimers();
   });
+});
+
+it("keeps peer navigation and fresh-list retry usable without the paging chunk", async () => {
   const listing = createDeferred<ReturnType<typeof catalogPage>>();
   const peer = catalogPage([{ threadId: "peer", name: "Healthy peer" }]).catalogs[0]!;
   const beam = (name: string, cursor?: string) => ({
@@ -57,4 +60,83 @@ it("keeps peer navigation and fresh-list retry usable without the paging chunk",
   expect(error()).toBeNull();
   expect(sidebar.textContent).toContain("Recovered");
   expect(link()?.textContent).toContain("Healthy peer");
+});
+
+function page(ids: string[], cursor?: string) {
+  return catalogPage(
+    ids.map((threadId) => ({ threadId, name: threadId })),
+    cursor,
+  );
+}
+
+it("appends each visible Load More page once without the replay chunk", async () => {
+  const request = createGatewayRequestMock()
+    .mockResolvedValueOnce(page(["original"], "second"))
+    .mockResolvedValueOnce(page(["original", "appended"], "last"))
+    .mockResolvedValueOnce(page(["terminal"]));
+  const { sidebar } = await mountCatalog(createTestGatewayClient(request));
+  await settleCatalog(sidebar);
+  const more = () =>
+    sidebar.querySelector<HTMLButtonElement>('[data-session-catalog-load-more="codex"]');
+  const rows = () =>
+    sidebar.sessionData.sessionCatalogs[0]?.hosts[0]?.sessions.map((row) => row.threadId);
+  expect(more()?.disabled).toBe(false);
+  more()!.click();
+  await settleCatalog(sidebar);
+  expect(rows()).toEqual(["original", "appended"]);
+  expect(sidebar.textContent).toContain("appended");
+  more()!.click();
+  await settleCatalog(sidebar);
+  expect(rows()).toEqual(["original", "appended", "terminal"]);
+  expect(sidebar.textContent).toContain("terminal");
+  expect(more()).toBeNull();
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenNthCalledWith(
+    2,
+    "sessions.catalog.list",
+    expect.objectContaining({ cursors: { "gateway:local": "second" } }),
+  );
+  expect(request).toHaveBeenNthCalledWith(
+    3,
+    "sessions.catalog.list",
+    expect.objectContaining({ cursors: { "gateway:local": "last" } }),
+  );
+});
+
+it("discovers the first visible row past empty pages without the replay chunk", async () => {
+  const request = createGatewayRequestMock()
+    .mockResolvedValueOnce(page([], "second"))
+    .mockResolvedValueOnce(page([], "last"))
+    .mockResolvedValueOnce(page(["discovered"]));
+  const { sidebar } = await mountCatalog(createTestGatewayClient(request));
+  await settleCatalog(sidebar);
+  expect(sidebar.textContent).toContain("discovered");
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenNthCalledWith(
+    3,
+    "sessions.catalog.list",
+    expect.objectContaining({ cursors: { "gateway:local": "last" } }),
+  );
+});
+
+it("discards a pending page when the viewer changes without the replay chunk", async () => {
+  const pending = createDeferred<ReturnType<typeof page>>();
+  const request = createGatewayRequestMock()
+    .mockResolvedValueOnce(page(["original"], "second"))
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(page(["replacement"]));
+  const { sidebar, gateway } = await mountCatalog(createTestGatewayClient(request), {
+    snapshot: { selfUser: { id: "first", name: "First" } },
+  });
+  await settleCatalog(sidebar);
+  sidebar.querySelector<HTMLButtonElement>('[data-session-catalog-load-more="codex"]')!.click();
+  expect(request).toHaveBeenCalledTimes(2);
+  gateway.publish({ selfUser: { id: "second", name: "Second" } });
+  await settleCatalog(sidebar);
+  expect(sidebar.textContent).not.toContain("original");
+  pending.resolve(page(["stale"]));
+  await settleCatalog(sidebar);
+  expect(sidebar.textContent).toContain("replacement");
+  expect(sidebar.textContent).not.toContain("stale");
+  expect(request).toHaveBeenCalledTimes(3);
 });
