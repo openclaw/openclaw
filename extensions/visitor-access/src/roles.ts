@@ -60,7 +60,7 @@ export function resolveVisitorRole(config: VisitorRuntimeConfig): string {
   const name = roles?.default;
   if (!name || !roles) {
     throw new VisitorAccessError(
-      "Visitor Access needs a restricted guest role. Assign staff roles before changing the default. Set gateway.roles.default to the guest role name.",
+      "Visitor Access needs a restricted guest role. Define staff and guest roles in gateway.roles.definitions. Assign staff roles before changing the default. Set gateway.roles.default to the guest role name.",
     );
   }
   const role = Object.hasOwn(roles.definitions, name) ? roles.definitions[name] : undefined;
@@ -72,7 +72,7 @@ export function resolveVisitorRole(config: VisitorRuntimeConfig): string {
   const problems = visitorRoleProblems(role);
   if (problems.length) {
     throw new VisitorAccessError(
-      `Visitor Access needs these changes to the default role: ${problems.join(" ")}`,
+      `Visitor Access needs a dedicated guest role, not changes to a staff role. Keep staff roles unchanged and configure a separate guest role in gateway.roles.definitions. Assign staff roles before changing gateway.roles.default. Missing guest role requirements: ${problems.join(" ")}`,
     );
   }
   return name;

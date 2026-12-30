@@ -126,7 +126,10 @@ describe("VisitorAccessService", () => {
 
   it.each<[string, RegExp, GatewayRoles?, boolean?]>([
     ["profile lookup fails", /Profile directory unavailable/, undefined, true],
-    ["roles are disabled", /Set gateway\.roles\.default/],
+    [
+      "roles are disabled",
+      /Define staff and guest roles in gateway\.roles\.definitions.*Assign staff roles.*Set gateway\.roles\.default/,
+    ],
     ["default is absent", /Set gateway\.roles\.default/, { definitions: { guest: guestRole } }],
     [
       "default is unknown",
@@ -143,7 +146,16 @@ describe("VisitorAccessService", () => {
       /Set accessPolicyPlugin to "visitor-access"/,
       guestRoles({ accessPolicyPlugin: "unrelated-policy" }),
     ],
-    ["sandbox is inherited", /Set sandbox to "required"/, guestRoles({ sandbox: "inherit" })],
+    [
+      "sandbox is inherited",
+      /^Visitor Access needs a dedicated guest role, not changes to a staff role\. Keep staff roles unchanged and configure a separate guest role in gateway\.roles\.definitions\. Assign staff roles before changing gateway\.roles\.default\. Missing guest role requirements: Set sandbox to "required"\.$/,
+      guestRoles({ sandbox: "inherit" }),
+    ],
+    [
+      "staff is the default",
+      /Keep staff roles unchanged.*separate guest role in gateway\.roles\.definitions.*Assign staff roles before changing gateway\.roles\.default/,
+      { default: "staff", definitions: { staff: staffRole } },
+    ],
     ["models are unrestricted", /Set modelPolicy/, guestRoles({ modelPolicy: undefined })],
     [
       "shared sessions are writable",
