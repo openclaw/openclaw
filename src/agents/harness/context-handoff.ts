@@ -170,6 +170,10 @@ export function hasConfiguredHandoffCap(config: OpenClawConfig | undefined): boo
   return Boolean(limits?.maxBytes || limits?.windowShare);
 }
 
+export function sendsWholeHistoryOnSwitch(config: OpenClawConfig | undefined): boolean {
+  return !hasConfiguredHandoffCap(config) && resolveMaxActiveTranscriptBytes(config) === undefined;
+}
+
 export function resolveHandoffMaxBytes(params: {
   contextTokens?: number;
   config?: OpenClawConfig;
@@ -459,6 +463,7 @@ export function nextRequestView(params: {
   recorded?: readonly AgentMessage[];
   now: number;
   cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined;
+  wholeOnSwitch?: boolean;
 }): { kind: "idle"; since?: number } | { kind: "switch" } | undefined {
   if (!mayUseSwitchView(params.messages, params.route, params.recorded)) {
     return undefined;
@@ -478,6 +483,38 @@ export function nextRequestView(params: {
         ...(view.idleRun.startedAt !== undefined ? { since: view.idleRun.startedAt } : {}),
       }
     : { kind: "switch" };
+}
+
+export type ModelSwitch = {
+  previous: { provider: string; model: string; authProfileId?: string };
+};
+
+export function readModelSwitch(
+  recorded: readonly AgentMessage[],
+  route: string,
+): (ModelSwitch & { answeredAt: number }) | undefined {
+  const answers = createReplayAnswerPredicate(recorded);
+  const last = recorded.findLast(
+    (message) => messageRoute(message) !== undefined && answers(message),
+  );
+  if (last?.role !== "assistant" || messageRoute(last) === route) {
+    return undefined;
+  }
+  const previousRoute = messageRoute(last);
+  for (const message of recorded.toReversed()) {
+    const answeredBy = answers(message) ? messageRoute(message) : undefined;
+    if (answeredBy !== undefined && answeredBy !== previousRoute) {
+      break;
+    }
+    if (answeredBy !== undefined && recordsContextHandoff(message)) {
+      return undefined;
+    }
+  }
+  const lead = recorded[0];
+  if (lead?.role === "compactionSummary" && last.timestamp <= new Date(lead.timestamp).getTime()) {
+    return undefined;
+  }
+  return { previous: { provider: last.provider, model: last.model }, answeredAt: last.timestamp };
 }
 
 /** The model that wrote the newest answer, as `provider/model`. */
@@ -817,6 +854,7 @@ export function selectSwitchView(params: {
    * session's recorded cache expiry, which keep-warm prewarms extend past the last reply's.
    */
   idleReturn?: { minPromptTokens: number; cacheExpiresAt?: number };
+  wholeOnSwitch?: boolean;
 }):
   | {
       messages: AgentMessage[];
@@ -1193,6 +1231,9 @@ export function selectSwitchView(params: {
   const current = continuing && !idle ? runs.length - 1 : runs.length;
   const opened = current === runs.length;
   const switched = opened && !idle;
+  if (switched && params.wholeOnSwitch) {
+    return undefined;
+  }
   // A later turn keeps a view only when its run's first turn recorded one.
   if (!opened && !servedView(current)) {
     return undefined;

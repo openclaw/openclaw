@@ -379,6 +379,7 @@ describe("createCronExitWatchers", () => {
     expect(oldUpdateWatcherState).toHaveBeenCalledWith(
       expect.objectContaining({ id: "job-a" }),
       expect.objectContaining({ consecutiveErrors: 1 }),
+      false,
     );
     expectNoCalls(reserveExit, fireOnExit);
     expect(watchers.activeJobIds()).toEqual(["job-a"]);

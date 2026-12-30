@@ -24,6 +24,7 @@ export type GatewayCronCreatorAuthorityAdmission = Readonly<{
   callerOrigin: { kind: "local" } | { kind: "unknown" };
   managementEntitlement?: CronCreatorAuthorityCapability["managementEntitlement"];
   personalProfileId?: string;
+  personalScopes?: readonly string[];
   personalEditsOnly?: true;
   callerScopedCreation?: true;
   isCurrent?: () => boolean;
