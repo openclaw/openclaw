@@ -343,7 +343,7 @@ export async function openHarnessToolLoopback(params: {
       sessionEventSourcePolicy: {
         toolsAllow: isExactToolGrant(runtimeToolsAllowPolicy)
           ? intersectRuntimeToolGrants(runtimeToolsAllowPolicy, exactToolGrant(servedToolNames))
-          : (runtimeToolsAllowPolicy ?? servedToolNames),
+          : servedToolNames,
       },
       runtimeOwnerToken: runtime.ownerToken,
       turnAudience: projection.grantAudience,

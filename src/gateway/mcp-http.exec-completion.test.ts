@@ -150,6 +150,14 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "sende
   ["an uncapped native harness", "native-full", "text", "completed", undefined, "native"],
   ["a sender-limited native harness", "native-sender", "text", "completed", undefined, "sender"],
   [
+    "a capped and sender-limited native harness",
+    "native-sender-capped",
+    "text",
+    "failed",
+    ["apply_patch", "exec", "process", "session_status"],
+    "sender",
+  ],
+  [
     "a capped native harness",
     "native-capped",
     "text",
@@ -253,11 +261,11 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "sende
     }
     expect(normalSurface).toEqual({
       native: [],
-      mcp: toolsAllow ?? expect.arrayContaining(["exec", "session_status"]),
+      mcp:
+        nativeHarness === "sender"
+          ? ["exec", "process", "session_status"]
+          : (toolsAllow ?? expect.arrayContaining(["exec", "session_status"])),
     });
-    if (nativeHarness === "sender") {
-      expect(normalSurface.mcp).not.toContain("apply_patch");
-    }
 
     const completionSurfaces: ToolSurface[] = [];
     const execute = vi
