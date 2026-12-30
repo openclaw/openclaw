@@ -101,7 +101,8 @@ runtime still missing there, confirm the graph-root path from
 recovery command. If the runtime is present, restart the Gateway to stop and retain it. If the connection
 changed, follow the [Podman connection recovery steps](/gateway/sandboxing/podman-backend#changing-connections-and-upgrading-existing-sandboxes).
 Use separate, nonoverlapping directories for managed sandboxes and agent workspaces, including
-`agents.defaults.workspace` when individual agents use other directories. Files inside an
+the default workspace selected by `agents.defaults.workspace` or `OPENCLAW_WORKSPACE_DIR`
+when individual agents use other directories. Files inside an
 agent workspace are visible to sandboxes with `ro` or `rw` access
 to that workspace, including any sandbox directories you put there. A generated workspace
 directory must be a real directory.

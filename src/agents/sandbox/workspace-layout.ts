@@ -32,9 +32,14 @@ import {
   listAgentIds,
   readAgentConfigEntry,
   resolveAgentWorkspaceDir,
+  tryResolveConfiguredAgentWorkspaceDir,
   withAgentRosterFactsBatch,
 } from "../agent-scope-config.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
+import {
+  DEFAULT_AGENT_WORKSPACE_DIR,
+  resolveDefaultAgentWorkspaceDir,
+} from "../workspace-default.js";
 import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
@@ -154,13 +159,16 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
       const { config, agentWorkspaceDir } = params.shared;
       const collect = (settings: OpenClawConfig) => {
         const defaultWorkspace = settings.agents?.defaults?.workspace?.trim();
-        if (defaultWorkspace) {
-          agentWorkspaces.add(resolveUserPath(defaultWorkspace).replaceAll("\0", ""));
-        }
+        agentWorkspaces.add(
+          resolveUserPath(defaultWorkspace || DEFAULT_AGENT_WORKSPACE_DIR).replaceAll("\0", ""),
+        );
         sandboxRoots.add(
           settings.agents?.defaults?.sandbox?.workspaceRoot ?? DEFAULT_SANDBOX_WORKSPACE_ROOT,
         );
         withAgentRosterFactsBatch(settings, () => {
+          if (!defaultWorkspace && !tryResolveConfiguredAgentWorkspaceDir(settings)) {
+            agentWorkspaces.add(resolveDefaultAgentWorkspaceDir());
+          }
           for (const agentId of listAgentIds(settings)) {
             agentWorkspaces.add(resolveAgentWorkspaceDir(settings, agentId));
             const root = readAgentConfigEntry(settings, agentId)?.sandbox?.workspaceRoot;

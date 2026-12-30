@@ -14,6 +14,7 @@ import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnost
 import { SqliteWorkerError } from "../../infra/sqlite-worker-error.js";
 import * as releaseTrial from "../../infra/update-release-trial-migration.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
+import * as workspaceDefaults from "../workspace-default.js";
 import { SHARED_SANDBOX_CONFIG_HASH_PREFIX } from "./config-hash.js";
 import { resolveSandboxWorkspaceAdmissionConfig } from "./config.js";
 import { execContainer } from "./container-engine.js";
@@ -276,7 +277,7 @@ it("holds shared and private workspaces when a configured root is inside the sha
   }
 });
 
-it.each(["agent", "sandbox", "default"] as const)(
+it.each(["agent", "sandbox", "default", "implicit", "environment"] as const)(
   "keeps the Gateway's protected %s workspace in scope for independently configured shared runs",
   async (protectedKind) => {
     listed = false;
@@ -297,6 +298,12 @@ it.each(["agent", "sandbox", "default"] as const)(
     };
     if (protectedKind === "default") {
       config.agents!.defaults!.workspace = protectedDir;
+    } else if (protectedKind === "implicit") {
+      vi.spyOn(workspaceDefaults, "DEFAULT_AGENT_WORKSPACE_DIR", "get").mockReturnValue(
+        protectedDir,
+      );
+    } else if (protectedKind === "environment") {
+      vi.stubEnv("OPENCLAW_WORKSPACE_DIR", protectedDir);
     }
     setRuntimeConfigSnapshot(config);
     const detail = /overlaps (?:an agent workspace|a sandbox workspace root)/u;
@@ -305,7 +312,7 @@ it.each(["agent", "sandbox", "default"] as const)(
       await expectSandboxWorkspaceRecovery(prepare(), detail);
       const alternate = structuredClone(config);
       delete alternate.agents!.entries!.private;
-      if (protectedKind === "default") {
+      if (protectedKind !== "agent" && protectedKind !== "sandbox") {
         alternate.agents!.defaults!.workspace = workspaceDir;
       }
       const params = { config: alternate, sessionKey: "agent:main:private", workspaceDir };
@@ -315,7 +322,7 @@ it.each(["agent", "sandbox", "default"] as const)(
       const callerProtected = structuredClone(config);
       const restored = path.join(state.root, "restored");
       await fs.rename(protectedDir, restored);
-      if (protectedKind === "default") {
+      if (protectedKind !== "agent" && protectedKind !== "sandbox") {
         config.agents!.defaults!.workspace = restored;
       } else {
         config.agents!.entries!.private =
