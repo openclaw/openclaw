@@ -95,6 +95,7 @@ it.each([
   "reset",
   "pre-queue reset",
   "replacement",
+  "missing entry",
   "missing row",
   "missing projection",
   "store alias",
@@ -104,69 +105,57 @@ it.each([
 ])("publishes only current queue evidence across lazy delivery: %s", async (change) => {
   const params = createSubscriptionTestFixture().createParams();
   const sessionKey = "agent:main:queued";
+  const agentId = "main";
   const storePath = "/synthetic/queued.sqlite";
   const resolveGateway = () => undefined;
   params.resolveGatewayContext = resolveGateway;
   const entry = { sessionId: "original", updatedAt: 1 };
+  const nextId = change === "replacement" ? "new" : entry.sessionId;
+  const next = { sessionId: nextId, lifecycleRevision: "next", updatedAt: 2 };
+  const store: Record<string, typeof entry> =
+    change === "missing row" ? {} : { [sessionKey]: entry };
   const rows =
     change === "missing projection"
       ? undefined
-      : createSessionRowProjectionFixture({
-          cfg: {},
-          storePath,
-          store: change === "missing row" ? {} : { [sessionKey]: entry },
-        });
-  const alias = "/synthetic/alias.sqlite";
+      : createSessionRowProjectionFixture({ cfg: {}, storePath, store });
+  const sourcePath = change === "store alias" ? "/synthetic/alias.sqlite" : storePath;
   if (rows && change === "store alias") {
-    vi.spyOn(rows, "physicalPaths").mockImplementation((path) => [
-      path === alias ? storePath : path,
-    ]);
+    rows.physicalPaths = (path) => [path === sourcePath ? storePath : path];
   }
   params.getSessionRowProjection = () => rows;
   params.sessionEventSubscribers.subscribe("viewer");
   const subscriptions = startGatewayEventSubscriptions(params);
   const current = "00000000-0000-4000-8000-000000000002";
+  const original = "00000000-0000-4000-8000-000000000001";
   const queued = (id: string, sessionId: string) => {
-    const foreign = id !== current;
-    const { input } = createRpcSourceForTest(
-      {},
-      {
-        sessionKey,
-        agentId: "main",
-        sessionId,
-        storePath:
-          foreign && change === "other store"
-            ? "/synthetic/other.sqlite"
-            : change === "store alias"
-              ? alias
-              : storePath,
-      },
-    );
-    bindGatewayContextResolver(
-      input,
-      foreign && change === "other Gateway" ? () => undefined : resolveGateway,
-    );
+    const first = id === original;
+    const path = first && change === "other store" ? "/synthetic/other.sqlite" : sourcePath;
+    const source = { sessionKey, agentId, sessionId, storePath: path };
+    const { input } = createRpcSourceForTest({}, source);
+    const gateway = first && change === "other Gateway" ? () => undefined : resolveGateway;
+    bindGatewayContextResolver(input, gateway);
     input.inputEchoId = id;
-    input.inputEchoLifecycleRevision = rows?.capture({
-      key: sessionKey,
-      agentId: "main",
-    })?.entry?.lifecycleRevision;
-    if (foreign && change === "pre-queue reset") {
-      rows?.setEntry(sessionKey, { ...entry, lifecycleRevision: "next", updatedAt: 2 });
+    const row = rows?.capture({ key: sessionKey, agentId });
+    input.inputEchoLifecycleRevision = row?.entry?.lifecycleRevision;
+    if (first && change === "missing entry" && rows && row) {
+      vi.spyOn(rows, "capture").mockReturnValueOnce({
+        ...row,
+        entry: undefined,
+        unresolvedDatabaseFacts: true,
+      });
+    }
+    if (first && change === "pre-queue reset") {
+      rows?.setEntry(sessionKey, next);
     }
     expect(enqueueRpcSourceForTest(input)).toBe(true);
   };
   try {
-    queued(
-      "00000000-0000-4000-8000-000000000001",
-      change === "other session" ? "other" : entry.sessionId,
-    );
+    queued(original, change === "other session" ? "other" : entry.sessionId);
     if (rows) {
-      const sessionId = change === "replacement" ? "new" : entry.sessionId;
       if (!change.startsWith("other")) {
-        rows.setEntry(sessionKey, { sessionId, lifecycleRevision: "next", updatedAt: 2 });
+        rows.setEntry(sessionKey, next);
       }
-      queued(current, sessionId);
+      queued(current, next.sessionId);
     }
   } finally {
     await subscriptions.agentUnsub();
@@ -175,15 +164,17 @@ it.each([
     subscriptions.lifecycleUnsub();
     rows?.dispose();
   }
-  const notices = vi.mocked(params.broadcastToConnIds).mock.calls.map(([, payload]) => payload);
-  expect(notices[0]).not.toHaveProperty("inputOwner");
-  if (change === "missing projection" || change === "missing row") {
-    expect(notices[0]).toMatchObject({ reason: "agent.input.queued", inputIdsIncomplete: true });
+  const notices = vi.mocked(params.broadcastToConnIds).mock.calls.map(([event, payload]) => {
+    expect(event).toBe("sessions.changed");
+    expect(payload).toMatchObject({ sessionKey, reason: "agent.input.queued" });
+    expect(payload).not.toHaveProperty("inputOwner");
+    return payload;
+  });
+  if (change.startsWith("missing")) {
+    expect(notices[0]).toMatchObject({ inputIdsIncomplete: true });
     expect(notices.shift()).not.toHaveProperty("inputIds");
   }
-  expect(notices).toMatchObject(
-    rows ? [{ reason: "agent.input.queued", inputIds: [current] }] : [],
-  );
+  expect(notices).toMatchObject(rows ? [{ inputIds: [current] }] : []);
 });
 
 it("coalesces background process changes without invalidating session rows and stops on disposal", async () => {

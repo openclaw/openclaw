@@ -153,6 +153,16 @@ function revocableAuthority(message: string, beforeThrow?: () => void) {
   };
 }
 
+function observeQueued(input: ReturnType<typeof reserveSource>) {
+  const notices: unknown[] = [];
+  const stop = onSessionLifecycleEvent(({ reason, sessionKey, inputIds }) => {
+    if (reason === "agent.input.queued") {
+      notices.push([sessionKey, input.phase, inputIds]);
+    }
+  });
+  return { notices, [Symbol.dispose]: stop };
+}
+
 describe("controller mailbox scheduling", () => {
   it.each([true, false])(
     "announces a waiting direct mailbox claim (tagged: %s)",
@@ -160,20 +170,14 @@ describe("controller mailbox scheduling", () => {
       const first = await claimSessionControllerTask(reserveSource(), () => {});
       const input = reserveSource();
       const run = source("waiting for the current turn");
-      const id = "35a52649-a3b3-4774-ae31-3ae323b57dcd";
+      const echoId = "35a52649-a3b3-4774-ae31-3ae323b57dcd";
       input.custody.rpcAccepted = true;
-      input.inputEchoId = tagged ? id : undefined;
+      input.inputEchoId = tagged ? echoId : undefined;
       bindSessionControllerSource(input, run);
-      const notices: unknown[] = [];
-      const stop = onSessionLifecycleEvent((event) => {
-        if (event.reason === "agent.input.queued") {
-          notices.push([event.sessionKey, event.inputIds]);
-        }
-      });
-      using _ = { [Symbol.dispose]: stop };
+      using queued = observeQueued(input);
       const next = claimSessionControllerInput(run);
       expect.soft(input.phase).toBe("waiting");
-      expect.soft(notices).toEqual([[key, tagged ? [id] : undefined]]);
+      expect.soft(queued.notices).toEqual([[key, "waiting", tagged ? [echoId] : undefined]]);
       await releaseClaim(first);
       await releaseClaim(await next);
     },
@@ -1057,34 +1061,28 @@ describe("early source injection custody", () => {
       activeOperation("active");
       const policy = { mode: "steer" as const, debounceMs: 0 };
       const input = reserveSource({ policy });
-      const id = "eefad6ea-41eb-4172-b41b-9742c28067b4";
-      input.inputEchoId = id;
+      const echoId = "eefad6ea-41eb-4172-b41b-9742c28067b4";
+      input.inputEchoId = echoId;
       const run = source("steer or follow up");
       bindSessionControllerSource(input, run);
       if (outcome === "unavailable") {
         inject(input).finish(false);
       }
-      const notices: unknown[] = [];
-      const stop = onSessionLifecycleEvent((event) => {
-        if (event.sessionKey === key && event.reason === "agent.input.queued") {
-          notices.push([input.phase, event.inputIds]);
-        }
-      });
-      using _ = { [Symbol.dispose]: stop };
+      using queued = observeQueued(input);
       const steer = reserveSteerCandidate(key, run, policy, async () => {});
       if (outcome === "unavailable") {
         expect(steer).toBeUndefined();
       } else {
         assert(steer);
         expect(await steer.admit()).toBe("steer");
-        expect.soft(notices).toEqual([]);
+        expect.soft(queued.notices).toEqual([]);
         if (outcome === "accepted") {
           steer.consume("consumed");
         } else {
           steer.fallback();
         }
       }
-      expect(notices).toEqual(outcome === "accepted" ? [] : [["waiting", [id]]]);
+      expect(queued.notices).toEqual(outcome === "accepted" ? [] : [[key, "waiting", [echoId]]]);
     },
   );
 

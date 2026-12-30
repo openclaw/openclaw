@@ -142,15 +142,11 @@ it.each([
     expectedLeafEntryId: "selected",
   };
   let sequence = 0;
-  const submit = (request = original) =>
-    send(undefined, undefined, {
-      ...request,
-      ...(scenario === "retry first"
-        ? {
-            inputEchoId: String(++sequence).padStart(8, "0") + "-4026-4b68-aacd-32a3d221a6a0",
-          }
-        : {}),
-    });
+  const submit = (request = original) => {
+    const inputEchoId = String(++sequence).padStart(8, "0") + "-4026-4b68-aacd-32a3d221a6a0";
+    const attempt = scenario === "retry first" ? { ...request, inputEchoId } : request;
+    return send(undefined, undefined, attempt);
+  };
   const before = fixture.readTranscript();
   const preparing = createDeferred();
   const release = createDeferred();

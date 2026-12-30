@@ -105,59 +105,54 @@ async function admitPending(fixture: FollowupFixture) {
 }
 
 describe("ordinary chat input admission", () => {
+  const inputEchoId = "f7c3dc7a-20f2-46ef-a767-20014e82455a";
+
   it.for(["session", "store", "generation", "unchanged"] as const)(
     "binds staged echo evidence to its accepted owner: %s",
     async (replacement) => {
       await using fixture = await createBrowserFollowupFixture();
-      fixture.params.inputEchoId = "f7c3dc7a-20f2-46ef-a767-20014e82455a";
-      fixture.context.getSessionEventSubscriberConnIds = () => new Set(["observer"]);
-      await patchSessionEntryCore(fixture.scope, () => ({ lifecycleRevision: "admitted" }));
-      const physical = (await prepareSqliteScope(fixture.scope)).path;
+      const { params, context, scope } = fixture;
+      params.inputEchoId = inputEchoId;
+      context.getSessionEventSubscriberConnIds = () => new Set(["observer"]);
+      await patchSessionEntryCore(scope, () => ({ lifecycleRevision: "admitted" }));
+      const physical = (await prepareSqliteScope(scope)).path;
       if (!physical) {
         throw new Error("Expected the durable input database path");
       }
+      const entry = { ...loadSessionEntry(scope), sessionId: scope.sessionId, updatedAt: 1 };
+      if (replacement === "session") {
+        entry.sessionId = "replacement";
+      } else if (replacement === "generation") {
+        entry.lifecycleRevision = "reset";
+      }
       const rows = createSessionRowProjectionFixture({
-        cfg: fixture.context.getRuntimeConfig(),
+        cfg: context.getRuntimeConfig(),
         storePath: replacement === "store" ? "/synthetic/replacement.sqlite" : physical,
-        store: {
-          [fixture.scope.sessionKey]: {
-            ...loadSessionEntry(fixture.scope),
-            sessionId: replacement === "session" ? "replacement" : fixture.scope.sessionId,
-            ...(replacement === "generation" ? { lifecycleRevision: "reset" } : {}),
-            updatedAt: 1,
-          },
-        },
+        store: { [scope.sessionKey]: entry },
       });
-      rows.physicalPaths = (locator) => [locator === fixture.scope.storePath ? physical : locator];
+      using _ = { [Symbol.dispose]: () => rows.dispose() };
+      rows.physicalPaths = (locator) => [locator === scope.storePath ? physical : locator];
       const stage = pendingInputs.stageSessionPendingInput;
-      const staging = vi
-        .spyOn(pendingInputs, "stageSessionPendingInput")
-        .mockImplementationOnce(async (...args) => {
-          const receipt = await stage(...args);
-          bindSessionRowProjection(fixture.context, () => rows);
-          return receipt;
-        });
-      try {
-        await fixture.send();
-        expect(staging).toHaveBeenCalledOnce();
-        expect(
-          rpcSourceTesting.get(fixture.params.idempotencyKey)?.input.inputEchoLifecycleRevision,
-        ).toBe("admitted");
-        await flushPendingSessionsChangedEvents(fixture.context);
-        const notices = vi
-          .mocked(fixture.context.broadcastToConnIds)
-          .mock.calls.map(([, payload]) => payload)
-          .filter((payload) => isRecord(payload) && payload.reason === "send");
-        expect(notices).toHaveLength(1);
-        if (replacement === "unchanged") {
-          expect(notices[0]).toMatchObject({ inputIds: [fixture.params.inputEchoId] });
-        } else {
-          expect(notices[0]).toMatchObject({ inputIdsIncomplete: true });
-          expect(notices[0]).not.toHaveProperty("inputIds");
-        }
-      } finally {
-        staging.mockRestore();
-        rows.dispose();
+      using staging = vi.spyOn(pendingInputs, "stageSessionPendingInput");
+      staging.mockImplementationOnce(async (...args) => {
+        const receipt = await stage(...args);
+        bindSessionRowProjection(context, () => rows);
+        return receipt;
+      });
+      await fixture.send();
+      expect(staging).toHaveBeenCalledOnce();
+      const source = rpcSourceTesting.get(params.idempotencyKey);
+      expect(source?.input.inputEchoLifecycleRevision).toBe("admitted");
+      await flushPendingSessionsChangedEvents(context);
+      const calls = vi.mocked(context.broadcastToConnIds).mock.calls;
+      const notices = calls.filter(([, payload]) => isRecord(payload) && payload.reason === "send");
+      expect(notices).toHaveLength(1);
+      const notice = notices[0]?.[1];
+      if (replacement === "unchanged") {
+        expect(notice).toMatchObject({ inputIds: [inputEchoId] });
+      } else {
+        expect(notice).toMatchObject({ inputIdsIncomplete: true });
+        expect(notice).not.toHaveProperty("inputIds");
       }
     },
   );
@@ -339,8 +334,7 @@ describe("ordinary chat input admission", () => {
       await using fixture = await createBrowserFollowupFixture({ storage });
       fixture.client.connect.client = { ...fixture.client.connect.client, ...clientInfo };
       fixture.params.queueMode = "followup";
-      const echo =
-        clientInfo.mode === "webchat" ? "f7c3dc7a-20f2-46ef-a767-20014e82455a" : undefined;
+      const echo = clientInfo.mode === "webchat" ? inputEchoId : undefined;
       if (echo) {
         fixture.params.inputEchoId = echo;
       }

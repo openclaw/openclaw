@@ -782,11 +782,15 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
         return;
       }
       const captured = incognito ? incognito.record : query && projection?.capture(query);
-      if (owner && captured && !matchesInputOwner(owner, captured, projection)) {
+      if (!captured?.entry) {
+        delivery = {
+          ...event,
+          inputIds: undefined,
+          inputOwner: undefined,
+          inputIdsIncomplete: true,
+        };
+      } else if (owner && !matchesInputOwner(owner, captured, projection)) {
         return;
-      }
-      if (!captured) {
-        delivery = { ...event, inputIds: undefined, inputIdsIncomplete: true };
       } else if (!incognito) {
         isDeliveryCurrent = () =>
           projection === params.getSessionRowProjection?.() &&

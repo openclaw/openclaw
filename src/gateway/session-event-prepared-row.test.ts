@@ -184,6 +184,8 @@ it("coalesces N same-session lifecycle changes in a tick to 1 preparation and 1 
   );
 });
 
+const queued = "agent.input.queued";
+
 it("keeps distinct lifecycle reasons separate and preserves arrival order across coalesced and uncoalesced events", async () => {
   const cfg = { agents: { entries: { main: {} } } };
   setRuntimeConfigSnapshot(cfg);
@@ -211,34 +213,29 @@ it("keeps distinct lifecycle reasons separate and preserves arrival order across
 
   const first = "00000000-0000-4000-8000-000000000001";
   const second = "00000000-0000-4000-8000-000000000002";
-  const queued = (id?: string) =>
-    handler({ sessionKey, reason: "agent.input.queued", ...(id ? { inputIds: [id] } : {}) });
+  const enqueue = (id?: string) =>
+    handler({ sessionKey, reason: queued, ...(id ? { inputIds: [id] } : {}) });
   await Promise.all([
     handler({ sessionKey, reason: "run-capacity" }),
-    queued(first),
-    queued(second),
-    queued(first),
+    ...[first, second, first].map(enqueue),
     handler({ sessionKey, reason: "agent.input.settled" }),
-    queued(first),
-    queued(),
-    queued(second),
+    ...[first, undefined, second].map(enqueue),
     handler({ sessionKey, reason: "background-processes" }),
     handler({ sessionKey, reason: "background-processes" }),
   ]);
   await drainSessionEventPublications(projection);
 
   expect(preparations).toBe(5);
-  expect(
-    broadcastToConnIds.mock.calls.map(([, payload]) => [
-      payload.reason,
-      payload.inputIds,
-      payload.inputIdsIncomplete,
-    ]),
-  ).toEqual([
+  const notices = broadcastToConnIds.mock.calls.map(([, event]) => [
+    event.reason,
+    event.inputIds,
+    event.inputIdsIncomplete,
+  ]);
+  expect(notices).toEqual([
     ["run-capacity", undefined, undefined],
-    ["agent.input.queued", [first, second], undefined],
+    [queued, [first, second], undefined],
     ["agent.input.settled", undefined, undefined],
-    ["agent.input.queued", undefined, true],
+    [queued, undefined, true],
     ["background-processes", undefined, undefined],
   ]);
 });
@@ -563,14 +560,7 @@ it.each(["replacement", "reset"])(
   },
 );
 
-const rowInvalidationReasons = [
-  "agent.input.queued",
-  "agent.input.settled",
-  "background-processes",
-  "run-capacity",
-  "subagent-status",
-];
-it.each(rowInvalidationReasons)(
+it.each([queued, "agent.input.settled", "background-processes", "run-capacity", "subagent-status"])(
   "invalidates the roster when %s row preparation fails",
   async (reason) => {
     const cfg = { agents: { entries: { main: {} } } };
@@ -589,8 +579,7 @@ it.each(rowInvalidationReasons)(
       sessionEventSubscribers: { getAll: () => new Set(["viewer"]) },
       getSessionRowProjection: () => projection,
     });
-    const inputs =
-      reason === "agent.input.queued" ? { inputIds: ["18df8303-6cb0-4ff3-b91e-7fdf6b897549"] } : {};
+    const inputs = reason === queued ? { inputIds: ["18df8303-6cb0-4ff3-b91e-7fdf6b897549"] } : {};
     await expect(handler({ sessionKey, reason, ...inputs })).rejects.toBe(error);
     expect(prepare).toHaveBeenCalledOnce();
     expect(broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(

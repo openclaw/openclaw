@@ -199,21 +199,36 @@ afterEach(async () => {
 });
 
 describe("sessions.changed coalescing", () => {
+  type Change = Parameters<typeof emitSessionsChanged>[1];
+  const chat = "agent:main:chat";
+  const chatCfg = { agents: { entries: { main: {} } } };
   const inputId = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
-  const ids = Array.from({ length: 33 }, (_, index) => inputId(index));
+  const send = (index: number) => ({ reason: "send", inputIds: [inputId(index)] });
+  const incomplete = { reason: "send", inputIdsIncomplete: true };
+
+  function inputEvents(config: OpenClawConfig = {}) {
+    const context = createContext(undefined, config);
+    const emit = (event: Change) => emitSessionsChanged(context, { sessionKey: chat, ...event });
+    async function flush() {
+      await flushPendingSessionsChangedEvents(context);
+      return broadcasts(context).map(([, payload]) => payload);
+    }
+    async function expectNoIds(...expected: object[]) {
+      const delivered = await flush();
+      expect(delivered).toMatchObject(expected);
+      for (const payload of delivered) {
+        expect(payload).not.toHaveProperty("inputIds");
+      }
+    }
+    return { context, emit, flush, expectNoIds };
+  }
 
   it("does not fold a waiting input into a later staging notice", async () => {
-    const context = createContext();
-    const sessionKey = "agent:main:chat";
-    emitSessionsChanged(context, { sessionKey, reason: "patch" });
-    emitSessionsChanged(context, {
-      sessionKey,
-      reason: "agent.input.queued",
-      inputIds: [inputId(0)],
-    });
-    emitSessionsChanged(context, { sessionKey, reason: "send", inputIds: [inputId(1)] });
-    await flushPendingSessionsChangedEvents(context);
-    expect(broadcasts(context).map(([, payload]) => payload)).toMatchObject([
+    const { emit, flush } = inputEvents();
+    emit({ reason: "patch" });
+    emit({ reason: "agent.input.queued", inputIds: [inputId(0)] });
+    emit(send(1));
+    expect(await flush()).toMatchObject([
       { reason: "patch" },
       { reason: "agent.input.queued", inputIds: [inputId(0)] },
       { reason: "send", inputIds: [inputId(1)] },
@@ -221,87 +236,50 @@ describe("sessions.changed coalescing", () => {
   });
 
   it("unions only deferred sends for the same session and counts distinct inputs", async () => {
-    const context = createContext();
-    const a = "agent:main:chat-a";
-    const b = "agent:main:chat-b";
-    const send = (sessionKey: string, id: string) =>
-      emitSessionsChanged(context, { sessionKey, reason: "send", inputIds: [id] });
-    send(a, inputId(32));
-    send(b, inputId(0));
-    for (const id of ids.slice(0, 32)) {
-      send(a, id);
-      send(b, inputId(32));
+    const { emit, flush } = inputEvents();
+    const other = "agent:main:other";
+    const ids = Array.from({ length: 32 }, (_, index) => inputId(index));
+    emit(send(32));
+    emit({ sessionKey: other, ...send(0) });
+    for (const id of ids) {
+      emit({ reason: "send", inputIds: [id] });
+      emit({ sessionKey: other, ...send(32) });
     }
-    send(a, inputId(0));
-    await flushPendingSessionsChangedEvents(context);
-    const delivered = broadcasts(context).map(([, payload]) => payload);
+    emit(send(0));
+    const delivered = await flush();
+    const notices = (key: string) =>
+      delivered.filter((row) => isRecord(row) && row.sessionKey === key);
     expect(delivered).toHaveLength(4);
-    expect(delivered).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ sessionKey: a, inputIds: [inputId(32)] }),
-        expect.objectContaining({ sessionKey: b, inputIds: [inputId(0)] }),
-        expect.objectContaining({ sessionKey: a, inputIds: ids.slice(0, 32) }),
-        expect.objectContaining({ sessionKey: b, inputIds: [inputId(32)] }),
-      ]),
-    );
+    expect(notices(chat)).toMatchObject([{ inputIds: [inputId(32)] }, { inputIds: ids }]);
+    expect(notices(other)).toMatchObject([{ inputIds: [inputId(0)] }, { inputIds: [inputId(32)] }]);
     for (const payload of delivered) {
       expect(payload).not.toHaveProperty("inputIdsIncomplete");
     }
   });
 
+  const untagged = { reason: "send" };
+  const overflow = Array.from({ length: 33 }, (_, index) => send(index));
   it.each([
-    ["missing", [{ reason: "send" }]],
-    [
-      "explicitly incomplete",
-      [{ reason: "send", inputIds: [inputId(1)], inputIdsIncomplete: true }],
-    ],
-    ["malformed", [{ reason: "send", inputIds: ["not-an-input-id"] }]],
-    ["overflow", ids.map((id) => ({ reason: "send", inputIds: [id] }))],
-    ["replacement", [{ reason: "send", sessionId: "old", inputIds: [inputId(1)] }]],
-  ] satisfies [string, Parameters<typeof emitSessionsChanged>[1][]][])(
-    "keeps %s coverage incomplete after a known send",
-    async (_, changes) => {
-      const context = createContext();
-      const sessionKey = "agent:main:chat";
-      emitSessionsChanged(context, { sessionKey, reason: "send" });
-      for (const change of changes) {
-        emitSessionsChanged(context, { sessionKey, ...change });
-      }
-      emitSessionsChanged(context, { sessionKey, reason: "send", inputIds: [inputId(0)] });
-      await flushPendingSessionsChangedEvents(context);
-      const delivered = broadcasts(context).map(([, payload]) => payload);
-      expect(delivered).toMatchObject([
-        { reason: "send", inputIdsIncomplete: true },
-        { reason: "send", inputIdsIncomplete: true },
-      ]);
-      expect(delivered[1]).not.toHaveProperty("inputIds");
-    },
-  );
-
-  it("invalidates staged sends without echoing unverified IDs when the projection is absent", async () => {
-    const context = createContext();
-    bindSessionRowProjection(context, () => undefined);
-    for (const id of ids.slice(0, 3)) {
-      emitSessionsChanged(context, {
-        sessionKey: "agent:main:chat",
-        reason: "send",
-        inputIds: [id],
-      });
+    ["missing ID", [untagged, untagged]],
+    ["incomplete flag", [untagged, { ...send(1), inputIdsIncomplete: true }]],
+    ["malformed ID", [untagged, { reason: "send", inputIds: ["not-an-input-id"] }]],
+    ["overflow", [untagged, ...overflow]],
+    ["replacement", [untagged, { ...send(1), sessionId: "old" }]],
+    ["absent projection", [send(1), send(2)]],
+  ] satisfies [string, Change[]][])("keeps sends incomplete after %s", async (cause, changes) => {
+    const { context, emit, expectNoIds } = inputEvents();
+    if (cause === "absent projection") {
+      bindSessionRowProjection(context, () => undefined);
     }
-    await flushPendingSessionsChangedEvents(context);
-    const delivered = broadcasts(context).map(([, payload]) => payload);
-    expect(delivered).toHaveLength(2);
-    for (const payload of delivered) {
-      expect(payload).toMatchObject({ reason: "send", inputIdsIncomplete: true });
-      expect(payload).not.toHaveProperty("inputIds");
-    }
+    changes.forEach(emit);
+    emit(send(0));
+    await expectNoIds(incomplete, incomplete);
   });
 
   it("does not attach queued or staged IDs to a new same-key store winner", async () => {
     vi.useRealTimers();
     await withSessionRowProjectionState(async (create, state) => {
-      const cfg = { agents: { entries: { main: {} } } };
-      const context = createContext(undefined, cfg);
+      const { context, expectNoIds } = inputEvents(chatCfg);
       const agentId = "main";
       const primary = resolveOpenClawAgentSqlitePath({ agentId, env: state.env });
       const secondary = state.statePath("secondary.sqlite");
@@ -312,7 +290,7 @@ describe("sessions.changed coalescing", () => {
       for (const path of [primary, secondary]) {
         registerOpenClawAgentDatabase({ agentId, path });
       }
-      const projection = await create({ cfg, modelCatalog: [] });
+      const projection = await create({ cfg: chatCfg, modelCatalog: [] });
       await projection.ensureMaterialized();
       bindSessionRowProjection(context, () => projection);
       const query = { key: sessionKey, agentId };
@@ -320,100 +298,64 @@ describe("sessions.changed coalescing", () => {
       expect(captured?.storeTarget.storePath).toBe(secondary);
       const publish = createLifecycleEventBroadcastHandler({
         broadcastToConnIds: context.broadcastToConnIds,
-        sessionEventSubscribers: { getAll: () => new Set(["conn-1"]) },
+        sessionEventSubscribers: { getAll: context.getSessionEventSubscriberConnIds },
         getSessionRowProjection: () => projection,
       });
-      const queued = publish({
-        sessionKey,
-        agentId,
-        reason: "agent.input.queued",
-        inputIds: [inputId(0)],
-      });
-      emitSessionsChanged(
-        context,
-        { sessionKey, agentId, reason: "send", inputIds: [inputId(1)] },
-        {
-          rowAlreadyPublished: true,
-          inputOwner: { ...entry, storePath: secondary },
-        },
-      );
+      const target = { sessionKey, agentId };
+      const queued = publish({ ...target, reason: "agent.input.queued", inputIds: [inputId(0)] });
+      const inputOwner = { ...entry, storePath: secondary };
+      const staged = { ...target, ...send(1) };
+      emitSessionsChanged(context, staged, { rowAlreadyPublished: true, inputOwner });
       seedProjectionRow(sessionKey, { ...entry, updatedAt: 2 }, agentId, primary);
       await queued;
-      await flushPendingSessionsChangedEvents(context);
+      const stale = { updatedAt: 2, inputIdsIncomplete: true };
+      await expectNoIds(stale, stale);
       expect(projection.capture(query)?.storeTarget.storePath).toBe(primary);
       expect(captured && projection.isCurrent(captured)).toBe(true);
-      const delivered = broadcasts(context).map(([, payload]) => payload);
-      expect(delivered).toHaveLength(2);
-      for (const payload of delivered) {
-        expect(payload).toMatchObject({ updatedAt: 2, inputIdsIncomplete: true });
-        expect(payload).not.toHaveProperty("inputIds");
-      }
     });
   });
 
-  it.each(["reset", "projection"])(
-    "does not publish earlier sends after %s replacement",
-    async (change) => {
-      const sessionKey = "agent:main:chat";
-      const cfg = { agents: { entries: { main: {} } } };
-      const context = createContext(undefined, cfg);
-      const entry = { sessionId: "chat", updatedAt: 1 };
-      const projection = createSessionRowProjectionFixture({ cfg, store: { [sessionKey]: entry } });
-      bindSessionRowProjection(context, () => projection);
-      onTestFinished(() => projection.dispose());
-      const send = (id: string) =>
-        emitSessionsChanged(context, { sessionKey, reason: "send", inputIds: [id] });
-      const entered = createDeferred();
-      const release = createDeferred();
-      const prepare = projection.withPreparedExactRows.bind(projection);
-      vi.spyOn(projection, "withPreparedExactRows").mockImplementationOnce(async (...args) => {
-        entered.resolve();
-        await release.promise;
-        return prepare(...args);
-      });
-      send(inputId(0));
-      send(inputId(1));
-      await entered.promise;
-      if (change === "projection") {
-        const next = createSessionRowProjectionFixture({ cfg, store: { [sessionKey]: entry } });
-        bindSessionRowProjection(context, () => next);
-        onTestFinished(() => next.dispose());
-      } else {
-        projection.setEntry(sessionKey, { ...entry, lifecycleRevision: "next", updatedAt: 2 });
-      }
-      release.resolve();
-      send(inputId(2));
-      await flushPendingSessionsChangedEvents(context);
-      const delivered = broadcasts(context).map(([, payload]) => payload);
-      expect(delivered).toMatchObject(
-        change === "projection"
-          ? [{ reason: "send" }, { reason: "update" }, { reason: "send", inputIdsIncomplete: true }]
-          : Array.from({ length: 2 }, () => ({ reason: "send", inputIdsIncomplete: true })),
-      );
-      for (const payload of delivered) {
-        expect(payload).not.toHaveProperty("inputIds");
-      }
-    },
-  );
+  it.each(["reset", "projection"])("drops IDs after %s replacement", async (change) => {
+    const { context, emit, expectNoIds } = inputEvents(chatCfg);
+    const entry = { sessionId: "chat", updatedAt: 1 };
+    function installProjection() {
+      const rows = createSessionRowProjectionFixture({ cfg: chatCfg, store: { [chat]: entry } });
+      bindSessionRowProjection(context, () => rows);
+      onTestFinished(() => rows.dispose());
+      return rows;
+    }
+    const projection = installProjection();
+    const release = createDeferred();
+    const prepare = holdExactPreparation(projection, release.promise);
+    emit(send(0));
+    emit(send(1));
+    await vi.advanceTimersByTimeAsync(0);
+    expect.soft(prepare).toHaveBeenCalledOnce();
+    if (change === "projection") {
+      installProjection();
+    } else {
+      projection.setEntry(chat, { ...entry, lifecycleRevision: "next", updatedAt: 2 });
+    }
+    release.resolve();
+    emit(send(2));
+    const invalidation = [{ reason: "send" }, { reason: "update" }];
+    await expectNoIds(...(change === "projection" ? invalidation : [incomplete]), incomplete);
+  });
 
   it.each(["patch", "send"])("keeps both invalidations with a trailing %s", async (last) => {
-    const context = createContext();
-    const sessionKey = "agent:main:chat";
-    emitSessionsChanged(context, { sessionKey, reason: "create" });
-    emitSessionsChanged(context, { sessionKey, reason: "send", inputIds: [inputId(0)] });
-    emitSessionsChanged(context, { sessionKey, reason: "patch", catalogChanged: true });
-    emitSessionsChanged(context, { sessionKey, reason: "send", inputIds: [inputId(1)] });
+    const { emit, flush } = inputEvents();
+    emit({ reason: "create" });
+    emit(send(0));
+    emit({ reason: "patch", catalogChanged: true });
+    emit(send(1));
     if (last === "patch") {
-      emitSessionsChanged(context, { sessionKey, reason: "patch" });
+      emit({ reason: "patch" });
     }
-    await flushPendingSessionsChangedEvents(context);
-    const delivered = broadcasts(context).map(([, payload]) => payload);
-    const send = { reason: "send", inputIds: [inputId(0), inputId(1)] };
+    const delivered = await flush();
+    const staged = { reason: "send", inputIds: [inputId(0), inputId(1)] };
     const patch = { reason: "patch", catalogChanged: true };
-    expect(delivered).toMatchObject([
-      { reason: "create" },
-      ...(last === "patch" ? [send, patch] : [patch, send]),
-    ]);
+    const trailing = last === "patch" ? [staged, patch] : [patch, staged];
+    expect(delivered).toMatchObject([{ reason: "create" }, ...trailing]);
     const ordinary = delivered[last === "patch" ? 2 : 1];
     expect(ordinary).not.toHaveProperty("inputIds");
     expect(ordinary).not.toHaveProperty("inputIdsIncomplete");
