@@ -9,6 +9,7 @@ type PublicReplyOptions<T> = T extends undefined
       | "onReplyOperationAdmitted"
       | "onReplyOperationOwned"
       | "assertChannelAuthority"
+      | "adoptSilentProgressDraft"
     >;
 
 type PublicReplyFunction<T> = T extends (params: infer P) => infer R

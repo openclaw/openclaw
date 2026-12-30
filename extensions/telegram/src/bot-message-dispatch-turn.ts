@@ -273,7 +273,11 @@ function holdQueuedNotice(turn: Turn): () => void {
 
 type DispatchReplyOptions = NonNullable<
   ChannelInboundTurnPlan<"provider_message_sending">["replyOptions"]
->;
+> & {
+  adoptSilentProgressDraft: (
+    adopt: NonNullable<Parameters<typeof adoptProgressDraft>[2]["adoptProgressDraft"]>,
+  ) => Promise<boolean>;
+};
 
 function createTelegramDispatchReplyOptions(
   turn: Turn,

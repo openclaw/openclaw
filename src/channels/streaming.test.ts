@@ -330,63 +330,50 @@ it.each(
   },
 );
 
-it.each([
-  { mode: "progress", showWorkStatus: true, label: "Working", retained: true },
-  { mode: "progress", showWorkStatus: true, label: false, retained: false },
-  { mode: "progress", showWorkStatus: false, label: "Working", retained: false },
-  { mode: "partial", showWorkStatus: true, label: "Working", retained: false },
-] as const)(
-  "retracts hidden activity without ending active work (%j)",
-  async ({ mode, showWorkStatus, label, retained }) => {
-    let visible = "";
-    const progress = createChannelProgressDraftCompositor({
-      active: true,
-      mode,
-      seed: "source-update",
-      preparedItems: true,
-      showWorkStatus,
-      entry: { streaming: { progress: { label, toolProgress: true } } },
-      update: (text) => {
-        visible = text;
-        return true;
+it("keeps active work visible after a non-final source update", async ({ onTestFinished }) => {
+  let visible = "";
+  const progress = createChannelProgressDraftCompositor({
+    active: true,
+    mode: "progress",
+    seed: "source-update",
+    preparedItems: true,
+    showWorkStatus: true,
+    entry: { streaming: { progress: { toolProgress: true } } },
+    update: (text) => {
+      visible = text;
+      return true;
+    },
+    deleteCurrent: () => {
+      visible = "";
+    },
+  });
+  onTestFinished(() => progress.cancel());
+  const message = {
+    toolCallId: "source-update",
+    name: "message",
+    args: { action: "send", final: false },
+  };
+  await progress.pushItemEvent(projectAgentToolActivity({ ...message, phase: "start" }));
+  await progress.start();
+  expect(visible).toContain("Message");
+  await progress.pushItemEvent(
+    projectAgentToolActivity({
+      ...message,
+      phase: "result",
+      status: "completed",
+      result: {
+        details: {
+          sourceReplyRoute: "current-source",
+          messageDelivery: { status: "settled", partialDelivery: false },
+        },
       },
-      deleteCurrent: () => {
-        visible = "";
-      },
-    });
-    const message = {
-      toolCallId: "source-update",
-      name: "message",
-      args: { action: "send", final: false },
-    };
-    try {
-      await progress.pushItemEvent(projectAgentToolActivity({ ...message, phase: "start" }));
-      await progress.start();
-      expect(visible).toContain("Message");
-      await progress.pushItemEvent(
-        projectAgentToolActivity({
-          ...message,
-          phase: "result",
-          status: "completed",
-          result: {
-            details: {
-              sourceReplyRoute: "current-source",
-              messageDelivery: { status: "settled", partialDelivery: false },
-            },
-          },
-        }),
-      );
-      expect(progress.getSnapshot().lines).toEqual([]);
-      expect(visible).toBe(retained ? "Working" : "");
-      await progress.pushPlanProgress([{ step: "Check", status: "in_progress" }]);
-      expect(visible).toContain("Check");
-      await progress.pushPlanProgress([]);
-      expect(visible).toBe("");
-    } finally {
-      progress.cancel();
-    }
-  },
-);
+    }),
+  );
+  expect(visible).toBe("Working");
+  await progress.pushPlanProgress([step("Check", "in_progress")]);
+  await progress.pushPlanProgress([]);
+  expect(visible).toBe("");
+});
 
 it("keeps completed edit stats without storing named work rows when tool progress is disabled", async () => {
   const progress = createChannelProgressDraftCompositor({

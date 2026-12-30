@@ -7,6 +7,7 @@ import type {
   ReplyDeliveryFactsObserver,
   ReplyDeliveryObserver,
 } from "../../agents/reply-completion.js";
+import type { ProgressContinuationCapability } from "../../channels/progress-continuation.js";
 import type { SessionEntryCreationCommit } from "../../config/sessions/session-entry-creation.types.js";
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { SessionEntry, SessionToolOverrides } from "../../config/sessions/types.js";
@@ -55,6 +56,9 @@ export type ReplyRunVerbosity = {
 };
 
 type InternalReplySessionOptions = {
+  adoptSilentProgressDraft?: (
+    adopt: ProgressContinuationCapability["adopt"],
+  ) => Promise<boolean> | boolean;
   questionPromptsHidden?: boolean;
   turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"] & {
     readQueuedEdit?: () => Promise<string | undefined>;

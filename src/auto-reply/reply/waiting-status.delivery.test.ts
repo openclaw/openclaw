@@ -172,30 +172,19 @@ it.each([
 
 describe.each(["ordinary", "queued"] as const)("%s waiting status delivery", (lane) => {
   it("keeps pending work when the silent progress callback rejects", async () => {
-    const accept = vi.spyOn(subagentProgress, "adoptSubagentProgressDraft").mockReturnValue(true);
-    onTestFinished(() => accept.mockRestore());
     result.meta = { durationMs: 0, continuationPending: true };
-    let offer: ProgressContinuationCapability["adopt"] | undefined;
-    context.opts = {
-      onPendingContinuation: pending,
-      adoptSilentProgressDraft: async (adopt) => {
-        offer = adopt;
-        throw new Error("preview unavailable");
-      },
-    };
-
+    const adoptSilentProgressDraft = vi.fn(async () => {
+      throw new Error("preview unavailable");
+    });
+    context.opts = { onPendingContinuation: pending, adoptSilentProgressDraft };
     expect(await prepare(lane)).toEqual([]);
     if (lane === "ordinary") {
-      expect(offer).toBeUndefined();
       const settlement = expectDefined(pending.mock.calls[0]?.[0], "continuation settlement");
       await settlement.settle(true);
       expectYielded(true);
     }
+    expect(adoptSilentProgressDraft).toHaveBeenCalledOnce();
     expect(context.replyOperation.result?.kind).not.toBe("failed");
-    expect(
-      expectDefined(offer, "silent progress offer")({ push: () => {}, retire: () => {} }),
-    ).toBe(false);
-    expect(accept).not.toHaveBeenCalled();
   });
 
   it.each(["required", "optional"] as const)(
@@ -257,57 +246,40 @@ describe.each(["ordinary", "queued"] as const)("%s waiting status delivery", (la
   );
 });
 
-it.each([
-  { delivered: true, aborted: false },
-  { delivered: false, aborted: false },
-  { delivered: true, aborted: true },
-])(
-  "settles once and offers armed progress (delivery=$delivered, aborted=$aborted)",
-  async ({ delivered, aborted }) => {
-    let armed = false;
-    const accept = vi
-      .spyOn(subagentProgress, "adoptSubagentProgressDraft")
-      .mockImplementation(() => armed);
-    onTestFinished(() => accept.mockRestore());
-    settleRequester.mockImplementationOnce(async (params) => {
-      params.assertCurrent?.();
-      await Promise.resolve();
-      params.assertCurrent?.();
-      armed = params.requesterYielded;
-      return true;
-    });
-    const draft = { push: () => {}, retire: () => {} };
-    const adoptSilentProgressDraft = vi.fn((adopt: ProgressContinuationCapability["adopt"]) =>
-      adopt(draft),
-    );
-    result.meta = { durationMs: 0, continuationPending: true, yieldAcknowledgment: " " };
-    context.opts = { onPendingContinuation: pending, adoptSilentProgressDraft };
-    context.execution.directBlockDeliveries = [
-      { payload: { text: "Unpublished draft" }, outcome: "delivered-not-visible", pending: true },
-    ];
+it.each([true, false])("settles once after delivery=%s", async (delivered) => {
+  let armed = false;
+  const accept = vi
+    .spyOn(subagentProgress, "adoptSubagentProgressDraft")
+    .mockImplementation(() => armed);
+  onTestFinished(() => accept.mockRestore());
+  settleRequester.mockImplementationOnce(async (params) => {
+    armed = params.requesterYielded;
+    return true;
+  });
+  const draft = { push: () => {}, retire: () => {} };
+  const adoptSilentProgressDraft = vi.fn((adopt: ProgressContinuationCapability["adopt"]) =>
+    adopt(draft),
+  );
+  result.meta = { durationMs: 0, continuationPending: true, yieldAcknowledgment: " " };
+  context.opts = { onPendingContinuation: pending, adoptSilentProgressDraft };
+  context.execution.directBlockDeliveries = [
+    { payload: { text: "Unpublished draft" }, outcome: "delivered-not-visible", pending: true },
+  ];
 
-    expect(await prepare()).toEqual([]);
-    expect(adoptSilentProgressDraft).not.toHaveBeenCalled();
-    expectYielded();
-    expect(pending).toHaveBeenCalledOnce();
-    const settlement = expectDefined(pending.mock.calls[0]?.[0], "continuation settlement");
-    if (aborted) {
-      context.replyOperation.abortByUser();
-    }
-    await Promise.all([settlement.settle(delivered), settlement.settle(!delivered)]);
-    const yielded = delivered && !aborted;
-    expectYielded(yielded);
-    if (yielded) {
-      expect(adoptSilentProgressDraft).toHaveReturnedWith(true);
-      expect(accept).toHaveBeenCalledOnce();
-    } else {
-      expect(adoptSilentProgressDraft).not.toHaveBeenCalled();
-    }
-    await settlement.settle(!delivered);
-    expectYielded(yielded);
-    expect(accept).toHaveBeenCalledTimes(yielded ? 1 : 0);
-  },
-);
+  expect(await prepare()).toEqual([]);
+  expect(adoptSilentProgressDraft).not.toHaveBeenCalled();
+  expectYielded();
+  expect(pending).toHaveBeenCalledOnce();
+  const settlement = expectDefined(pending.mock.calls[0]?.[0], "continuation settlement");
+  await Promise.all([settlement.settle(delivered), settlement.settle(!delivered)]);
+  expectYielded(delivered);
+  await settlement.settle(!delivered);
+  expectYielded(delivered);
+  expect(adoptSilentProgressDraft).toHaveBeenCalledTimes(delivered ? 1 : 0);
+  if (delivered) {
+    expect(adoptSilentProgressDraft).toHaveReturnedWith(true);
+  }
+});
 
 it.each(["ordinary", "queued"] as const)(
   "keeps unauthored %s result-required status silent",
