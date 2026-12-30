@@ -38,6 +38,7 @@ import {
   sessionChanges,
 } from "../sessions/session-row-changes.js";
 import { resolveSessionWorkerPlacementContext } from "./session-worker-placement-context.js";
+import { localWorkspaceProjectionRoot } from "./worker-environments/local-workspace-paths.js";
 
 function currentLocalRunSessions(cfg: OpenClawConfig) {
   let unboundSince = Infinity;
@@ -159,6 +160,16 @@ export async function prepareScratchMaintenanceTargets(
           owned.push(root);
           rootsBySession.set(record.ownerId, owned);
         }
+      }
+    }
+    const removedIds = new Set(
+      state.records.flatMap((record) => (record.removedAt === undefined ? [] : [record.id])),
+    );
+    const projectionRoot = await localWorkspaceProjectionRoot().catch(() => undefined);
+    const projections = projectionRoot ? await fs.readdir(projectionRoot).catch(() => []) : [];
+    for (const id of projections) {
+      if (removedIds.has(id)) {
+        roots.set(path.join(projectionRoot!, id, "workspace"), [id]);
       }
     }
     const otherRoots = [

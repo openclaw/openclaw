@@ -40,7 +40,14 @@ const fixtures = vi.hoisted(() => ({
   sandboxes: [] as { sessionKey: string; workspaceDir: string; backendId: string }[],
   librarySelections: undefined as SessionEntry["skillLibrarySelections"],
   records: undefined as
-    | { id: string; path: string; createdAt?: number; ownerKind?: string; ownerId?: string }[]
+    | {
+        id: string;
+        path: string;
+        createdAt?: number;
+        removedAt?: number;
+        ownerKind?: string;
+        ownerId?: string;
+      }[]
     | undefined,
 }));
 // mock-isolation: Fixture inventory supplies local projection paths; run custody remains real.
@@ -675,6 +682,58 @@ it("preserves a successor's existing project scratch while its changed binding i
     releaseAgentRunContext("successor", successor);
     await closeScratchCleanupCursor(cursor);
     prepared?.release();
+    await tempDirs.cleanup();
+  }
+});
+
+it("expires scratch in the sandbox copy of a removed worktree until it is restored", async () => {
+  const tempDirs = createTrackedTempDirs();
+  const state = await fs.realpath(await tempDirs.make("scratch-removed-projection-"));
+  vi.stubEnv("OPENCLAW_STATE_DIR", state);
+  const now = Date.now();
+  fixtures.records = [
+    { id: "removed", path: "/fixture/removed", removedAt: now },
+    { id: "live", path: "/fixture/live" },
+  ];
+  const expired = new Date(now - SCRATCH_TTL_MS - 1);
+  const workspace = (id: string) => path.join(state, "worktree-projections", id, "workspace");
+  const write = async (id: string, name: string) => {
+    const file = path.join(workspace(id), name);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, "synthetic");
+    await fs.utimes(file, expired, expired);
+    return file;
+  };
+  const scratch = await write("removed", ".openclaw/tmp/proof.txt");
+  const edit = await write("removed", "src/edit.ts");
+  const live = await write("live", ".openclaw/tmp/proof.txt");
+  const unknown = await write("unknown", ".openclaw/tmp/proof.txt");
+  const sweep = async (beforeClean = () => {}) => {
+    const { targets, release } = await prepareScratchMaintenanceTargets(config);
+    const cursor: ScratchCleanupCursor = {};
+    try {
+      beforeClean();
+      return await cleanScratch({
+        targets: targets.filter((target) => target.root.startsWith(state)),
+        now,
+        cursor,
+        assertCurrent() {},
+        pause: async () => {},
+      });
+    } finally {
+      release();
+      await closeScratchCleanupCursor(cursor);
+    }
+  };
+  try {
+    await sweep(() => fixtures.revisions.set("removed", 1)).catch(() => {});
+    expect(await fs.readFile(scratch, "utf8")).toBe("synthetic");
+    expect((await sweep()).entriesRemoved).toBe(1);
+    await expect(fs.stat(scratch)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const file of [edit, live, unknown]) {
+      expect(await fs.readFile(file, "utf8")).toBe("synthetic");
+    }
+  } finally {
     await tempDirs.cleanup();
   }
 });
