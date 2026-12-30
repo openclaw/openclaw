@@ -139,15 +139,40 @@ export async function admitSandboxSkillRuntime(params: {
       'const supported=family===process.argv[2]&&isolated&&fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
       "process.stdout.write(JSON.stringify({platform:process.platform,supported,family,executable:process.argv[1]}));if(!supported)process.exitCode=3;",
     ].join(";");
-    // Report the invoked wrapper, not its inner process.execPath: wrappers may
-    // supply required environment. Probe the same family flags we publish.
-    // Retained instructions name one invocation. A different preferred runtime
-    // cannot qualify those bytes, even when it can execute the same helper API.
+    // Both CLIs print their native version before running JavaScript. Keep the
+    // caller's cwd for project-aware wrappers, but never try Node eval on Bun:
+    // even an unsuccessful eval would already have loaded the workspace .env.
+    const probeInstalled = `unset NODE_OPTIONS NODE_PATH
+probe() {
+  runtime=$1
+  required=$2
+  version=$("$runtime" --version 2>/dev/null) || return 3
+  case "$version" in
+    v[0-9]*) family=node; set -- ;;
+    [0-9]*) family=bun; set -- ${SANDBOX_BUN_FLAGS} ;;
+    *) return 3 ;;
+  esac
+  [ -z "$required" ] || [ "$required" = "$family" ] || return 3
+  if [ "$family" = bun ]; then
+    help=$("$runtime" --help 2>/dev/null) || return 3
+    case "$help" in *--no-env-file*) ;; *) return 3 ;; esac
+  fi
+  "$runtime" "$@" -e '${installedProbe}' "$runtime" "$family"
+}`;
     const installed = await backend.runShellCommand({
-      script: params.requiredRuntime
-        ? `unset NODE_OPTIONS NODE_PATH; exec "$1" ${params.requiredRuntime.family === "bun" ? SANDBOX_BUN_FLAGS + " " : ""}-e '${installedProbe}' "$1" '${params.requiredRuntime.family}'`
-        : `unset NODE_OPTIONS NODE_PATH; for name in node bun; do runtime=$(command -v "$name") || continue; case "$runtime" in /*) ;; */*) runtime="$PWD/$runtime" ;; *) continue ;; esac; for family in node bun; do set --; [ "$family" != bun ] || set -- ${SANDBOX_BUN_FLAGS}; result=$("$runtime" "$@" -e '${installedProbe}' "$runtime" "$family" 2>/dev/null) && { printf '%s' "$result"; exit 0; }; done; done; exit 3`,
-      args: params.requiredRuntime ? [params.requiredRuntime.executable] : undefined,
+      script: `${probeInstalled}\n${
+        params.requiredRuntime
+          ? 'probe "$1" "$2"'
+          : `for name in node bun; do
+  runtime=$(command -v "$name") || continue
+  case "$runtime" in /*) ;; */*) runtime="$PWD/$runtime" ;; *) continue ;; esac
+  result=$(probe "$runtime" "" 2>/dev/null) && { printf '%s' "$result"; exit 0; }
+done
+exit 3`
+      }`,
+      args: params.requiredRuntime
+        ? [params.requiredRuntime.executable, params.requiredRuntime.family]
+        : undefined,
       allowFailure: true,
       signal,
     });

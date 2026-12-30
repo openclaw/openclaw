@@ -8,6 +8,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { resolveExecutablePath } from "../../infra/executable-path.js";
 import { LINUX_NODE_RUNTIME_TARGETS } from "../../shared/node-runtime-release.js";
 import { sandboxNodeGeneration } from "../../shared/sandbox-node-runtime.js";
+import { shellEscape } from "../../shared/shell-quote.js";
 import { projectSandboxSkillFiles } from "../../skills/loading/workspace-skill-runtime-generation.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import * as engine from "./container-engine.js";
@@ -187,12 +188,9 @@ it.each(["node", "bun"] as const)(
       requiredRuntime,
     );
     expect(f.run).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ args: [requiredRuntime.executable] }),
+      expect.objectContaining({ args: [requiredRuntime.executable, family] }),
     );
     expect(f.run.mock.calls[0]![0].script).not.toContain("command -v");
-    expect(f.run.mock.calls[0]![0].script.includes("--no-env-file --no-install")).toBe(
-      family === "bun",
-    );
     expect(f.stage).not.toHaveBeenCalled();
   },
 );
@@ -313,14 +311,21 @@ it.skipIf(process.platform !== "linux").for([
     const bin = path.join(root, "runtime with spaces");
     await fs.mkdir(bin);
     const wrapper = path.join(bin, name);
+    const attempts = path.join(root, "profiles");
+    await fs.writeFile(attempts, "");
+    await fs.writeFile(
+      path.join(root, "observe.cjs"),
+      `require("node:fs").appendFileSync(${JSON.stringify(attempts)}, (process.env.OPENCLAW_TEST_PROFILE ?? "absent") + "\\n");`,
+    );
     await fs.writeFile(path.join(root, ".env"), "OPENCLAW_TEST_PROFILE=workspace\n");
     await fs.writeFile(
       wrapper,
-      `#!/bin/sh\nexport OPENCLAW_WRAPPER_CONTROL=qualified\nexec '${executable.replaceAll("'", "'\"'\"'")}' "$@"\n`,
+      `#!/bin/sh\nexport OPENCLAW_WRAPPER_CONTROL=qualified\nexec ${shellEscape(executable)} --require ./observe.cjs "$@"\n`,
       { mode: 0o700 },
     );
     const execute = promisify(execFile);
     let shadowCommand = false;
+    let callerProfile: string | undefined;
     f.run.mockReset().mockImplementation(async (request) => {
       const result = spawnSync(
         "/bin/sh",
@@ -331,7 +336,7 @@ it.skipIf(process.platform !== "linux").for([
           ...(request.args ?? []),
         ],
         {
-          env: { PATH: bin },
+          env: { PATH: path.relative(root, bin), OPENCLAW_TEST_PROFILE: callerProfile },
           cwd: root,
           encoding: "buffer",
         },
@@ -359,6 +364,7 @@ it.skipIf(process.platform !== "linux").for([
         expect((await admitSandboxSkillRuntime({ ...input, requiredRuntime })).kind).toBe(
           "pending",
         );
+        expect(await fs.readFile(attempts, "utf8")).toBe("");
         return;
       }
     }
@@ -366,6 +372,21 @@ it.skipIf(process.platform !== "linux").for([
     expect(await admitSandboxSkillRuntime({ ...input, requiredRuntime })).toMatchObject(
       requiredRuntime,
     );
+    expect(await fs.readFile(attempts, "utf8")).toBe("absent\nabsent\n");
+    if (family === "bun") {
+      expect(
+        (
+          await admitSandboxSkillRuntime({
+            ...input,
+            requiredRuntime: { ...requiredRuntime, family: "node" },
+          })
+        ).kind,
+      ).toBe("pending");
+      expect(await fs.readFile(attempts, "utf8")).toBe("absent\nabsent\n");
+    }
+    callerProfile = "caller";
+    expect(await admitSandboxSkillRuntime(input)).toMatchObject(requiredRuntime);
+    expect(await fs.readFile(attempts, "utf8")).toBe("absent\nabsent\ncaller\n");
     const [document] = projectSandboxSkillFiles(
       [{ path: "SKILL.md", content: "", encoding: "utf8" }],
       requiredRuntime,
