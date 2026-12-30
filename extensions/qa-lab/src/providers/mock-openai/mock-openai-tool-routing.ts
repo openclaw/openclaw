@@ -432,7 +432,7 @@ function conflictsWithToolPlan(
   input: ResponsesInputItem[],
   plan: NonNullable<ReturnType<FindMockToolPlan>>,
   recovering: ResponsesInputItem | undefined,
-  completedCalls: Set<string>,
+  completedCalls: Map<string, ResponsesInputItem>,
 ) {
   const calls = new Map(plan.waits?.map((wait) => [wait.plannedToolCallId, wait]));
   calls.set(plan.plannedToolCallId, plan);
@@ -561,7 +561,7 @@ function conflictsWithToolPlan(
       return true;
     }
     if (!pending) {
-      completedCalls.add(id);
+      completedCalls.set(id, receipt);
     }
   }
   return false;
@@ -584,7 +584,6 @@ function readEchoedWaits(
   const seen = new Set([chain.root.call_id]);
   let parent = chain.root;
   let pendingId: string | undefined;
-  let closed = false;
   for (let i = first + 1; i < end; i++) {
     const item = input[i];
     if (!item) {
@@ -595,7 +594,6 @@ function readEchoedWaits(
       const receipt = readWaitReceipt(item);
       if (matchesMockCall(id, parent.call_id, parent.id)) {
         pendingId = isDeepStrictEqual(receipt?.pending, chain.args) ? id : undefined;
-        closed ||= !pendingId;
       } else if (!seen.has(baseCallId(id)) && isDeepStrictEqual(receipt?.target, chain.args)) {
         return null;
       }
@@ -632,7 +630,6 @@ function readEchoedWaits(
   if (matchedWait !== waits.at(-1)) {
     const id = output && baseCallId(readToolOutputCallId(output));
     if (
-      closed ||
       !output ||
       !isDeepStrictEqual(readWaitReceipt(output)?.pending, chain.args) ||
       !waits.some((wait) => wait.toolOutputCallId && baseCallId(wait.toolOutputCallId) === id)
@@ -650,20 +647,16 @@ export function readScenarioToolCompletion(
   findPlan?: FindMockToolPlan,
   priorPromptDigest?: string,
 ) {
-  const { output, activeCall } = readToolTurn(input, findPlan, priorPromptDigest);
-  const rawToolOutput = stringifyFunctionCallOutput(output?.output);
-  const toolOutputCallId = readToolOutputCallId(output);
-  const callId = baseCallId(toolOutputCallId);
+  const { output: latest, activeCall } = readToolTurn(input, findPlan, priorPromptDigest);
+  const latestId = readToolOutputCallId(latest);
+  const callId = baseCallId(latestId);
   const plan = callId ? findPlan?.(callId) : undefined;
   const wire = plan?.matchedWait ?? plan;
-  const completedToolCall = findToolCallByCallId(
-    input,
-    wire?.plannedToolCallId ?? toolOutputCallId,
-  );
+  const completedToolCall = findToolCallByCallId(input, wire?.plannedToolCallId ?? latestId);
   const chain = completedToolCall && findGeneratedCodeModeWaitTarget(input, completedToolCall);
   const waitTarget = chain?.root;
   const rootCall = waitTarget ?? completedToolCall;
-  const rootCallId = typeof rootCall?.call_id === "string" ? rootCall.call_id : toolOutputCallId;
+  const rootCallId = typeof rootCall?.call_id === "string" ? rootCall.call_id : latestId;
   const completedTool = readScenarioCompletedTool(rootCall);
   const recordedPlan = !rootCall || rootCall.name === "wait" ? plan : undefined;
   const codeModeSurface: MockOpenAiCodeModeExecSurface | undefined =
@@ -674,46 +667,27 @@ export function readScenarioToolCompletion(
           ? "native"
           : "guest"
         : undefined;
-  const hasCodeModeControlOutput = Boolean(toolOutputCallId) && codeModeSurface !== undefined;
-  const codeModeControlJson = hasCodeModeControlOutput
-    ? codeModeSurface === "native"
-      ? parseNativeCodeModeOutput(output?.output)
-      : parseCodeModeOutput(rawToolOutput)
-    : null;
-  const toolOutput =
-    codeModeControlJson?.status === "completed" && Object.hasOwn(codeModeControlJson, "value")
-      ? stringifyScenarioToolOutput(codeModeControlJson.value)
-      : codeModeSurface === "native" && hasCodeModeControlOutput
-        ? ""
-        : unwrapScenarioCatalogOutput(input, output, rawToolOutput);
+  const hasCodeModeControlOutput = Boolean(latestId) && codeModeSurface !== undefined;
+  const decodeReceipt = (item: ResponsesInputItem | undefined) => {
+    const rawToolOutput = stringifyFunctionCallOutput(item?.output);
+    const codeModeControlJson = hasCodeModeControlOutput
+      ? codeModeSurface === "native"
+        ? parseNativeCodeModeOutput(item?.output)
+        : parseCodeModeOutput(rawToolOutput)
+      : null;
+    return { rawToolOutput, codeModeControlJson };
+  };
+  const receipt = decodeReceipt(latest);
   const linkedTarget = recordedPlan
     ? { name: recordedPlan.plannedToolName, args: recordedPlan.plannedToolArgs }
     : completedTool;
   const completedToolName = linkedTarget?.name;
-  const scenarioToolOutput =
-    toolOutput ||
-    (/thread memory check|session memory ranking check|memory tools check|repo contract followthrough check/i.test(
-      allInputText,
-    )
-      ? extractLatestToolOutput(input)
-      : "");
-  const toolJson = parseToolOutputJson(scenarioToolOutput);
-  const writeState =
-    completedToolName === "write"
-      ? readToolOutputState(output, rawToolOutput, completedToolName)
-      : undefined;
-  const hasCompletedStructuredWrite =
-    writeState === "completed" &&
-    (!hasCodeModeControlOutput || codeModeControlJson?.status === "completed") &&
-    !hasReceiptError(toolJson) &&
-    !hasToolErrorOutput(toolJson, "") &&
-    typeof toolJson?.changed === "boolean";
   const currentCall =
     rootCall &&
     completedToolCall &&
-    isCallInCurrentToolTurn(input, rootCall, output) &&
-    (!waitTarget || isCallInCurrentToolTurn(input, completedToolCall, output));
-  const wait = readWaitState(codeModeControlJson, output);
+    isCallInCurrentToolTurn(input, rootCall, latest) &&
+    (!waitTarget || isCallInCurrentToolTurn(input, completedToolCall, latest));
+  const wait = readWaitState(receipt.codeModeControlJson, latest);
   const echoedPlan: MockToolPlan | undefined =
     currentCall &&
     rootCallId &&
@@ -740,13 +714,13 @@ export function readScenarioToolCompletion(
       : undefined;
   const replay = chain ?? (rootCall && wait?.pending && { root: rootCall, args: wait.pending });
   const recovered =
-    !plan && echoedPlan && replay && output ? readEchoedWaits(input, output, replay) : undefined;
+    !plan && echoedPlan && replay && latest ? readEchoedWaits(input, latest, replay) : undefined;
   const validationPlan = plan ?? (echoedPlan && { ...echoedPlan, ...recovered });
   const declaration =
     !plan && echoedPlan && typeof rootCall?.name === "string" && !hasCodeModeControlOutput
       ? scenarioToolDefinition(toolDeclarationBody, rootCall.name)
       : undefined;
-  const completedCalls = new Set<string>();
+  const completedCalls = new Map<string, ResponsesInputItem>();
   const conflictingEcho = Boolean(
     (wait !== undefined && (plan?.retired || !wait.target || (!plan && !currentCall))) ||
     conflictsWithWaitTarget(wait, chain?.args) ||
@@ -758,6 +732,38 @@ export function readScenarioToolCompletion(
       conflictsWithToolPlan(input, validationPlan, plan ? undefined : rootCall, completedCalls)),
   );
   const currentTaskReceipt = plan !== undefined && !plan.retired && !conflictingEcho;
+  const terminal =
+    wait?.pending && !conflictingEcho && completedCalls.size === 1
+      ? completedCalls.values().next().value
+      : undefined;
+  const output = terminal && isCallInCurrentToolTurn(input, terminal, latest) ? terminal : latest;
+  const toolOutputCallId = readToolOutputCallId(output);
+  const { rawToolOutput, codeModeControlJson } =
+    output === latest ? receipt : decodeReceipt(output);
+  const toolOutput =
+    codeModeControlJson?.status === "completed" && Object.hasOwn(codeModeControlJson, "value")
+      ? stringifyScenarioToolOutput(codeModeControlJson.value)
+      : codeModeSurface === "native" && hasCodeModeControlOutput
+        ? ""
+        : unwrapScenarioCatalogOutput(input, output, rawToolOutput);
+  const scenarioToolOutput =
+    toolOutput ||
+    (/thread memory check|session memory ranking check|memory tools check|repo contract followthrough check/i.test(
+      allInputText,
+    )
+      ? extractLatestToolOutput(input)
+      : "");
+  const toolJson = parseToolOutputJson(scenarioToolOutput);
+  const writeState =
+    completedToolName === "write"
+      ? readToolOutputState(output, rawToolOutput, completedToolName)
+      : undefined;
+  const hasCompletedStructuredWrite =
+    writeState === "completed" &&
+    (!hasCodeModeControlOutput || codeModeControlJson?.status === "completed") &&
+    !hasReceiptError(toolJson) &&
+    !hasToolErrorOutput(toolJson, "") &&
+    typeof toolJson?.changed === "boolean";
   return {
     rawToolOutput,
     toolOutputCallId,
