@@ -347,6 +347,7 @@ export function applyJobResult(
     if (
       ownsSchedule &&
       result.status === "error" &&
+      !learning &&
       previousScheduleState.pacedNextRunAtMs !== undefined
     ) {
       job.state.pacedNextRunAtMs = job.state.nextRunAtMs;
@@ -501,7 +502,9 @@ export function applyJobResult(
       learning &&
       isJobEnabled(job) &&
       (learningRetryAtMs !== undefined ||
-        (pendingLearningWait !== undefined && result.status !== "ok" && !runFailed) ||
+        (pendingLearningWait !== undefined &&
+          result.status !== "ok" &&
+          job.state.lastErrorReason !== "billing") ||
         (result.nextCheck && result.status === "ok") ||
         (result.admissionDeferredReason === "active-hours" &&
           (result.ifEnabledRun || previousScheduleState.pacedNextRunAtMs !== undefined)))
