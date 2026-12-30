@@ -74,6 +74,10 @@ import { projectToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
+import type {
+  QueuedFollowupReplyBatch,
+  QueuedFollowupReplyDelivery,
+} from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
@@ -589,6 +593,9 @@ export function enqueueSessionEventForHost(
         return;
       }
       const { status } = terminal;
+      if (status === "completed") {
+        await delivery.confirmSources();
+      }
       const refusedStoredResult =
         options.execResultStored &&
         startedAtMs === undefined &&
@@ -719,8 +726,9 @@ export function enqueueSessionEventForHost(
     }
   };
   const deliverReply = async (payload: ReplyPayload, kind: "block" | "final") => {
-    await deliver(payload, kind);
+    const outcome = await deliver(payload, kind);
     deliveredReplies.push(payload);
+    return outcome;
   };
   const deliver: typeof delivery.deliver = async (payload, kind) => {
     if (
@@ -728,10 +736,52 @@ export function enqueueSessionEventForHost(
       waitProgress?.carry() &&
       !hasUnansweredSteeredUserInput(operation)
     ) {
-      return;
+      return undefined;
     }
-    await delivery.deliver(payload, kind);
+    return delivery.deliver(payload, kind);
   };
+  const waitingReplies = () => [...(options.readYieldedSourceReplies?.() ?? [])];
+  let repliesHandedOff = false;
+  const settleWaitingReplies = async (batch: QueuedFollowupReplyBatch) => {
+    const results = await Promise.allSettled(
+      waitingReplies().map(async (reply) => reply.deliver(batch)),
+    );
+    const failures = results.filter((result) => result.status === "rejected");
+    for (const { reason } of failures) {
+      log.warn("Could not settle a waiting request", {
+        occurrenceId,
+        error: formatErrorMessage(reason),
+      });
+    }
+    if (failures.length > 0 && failures.length === results.length) {
+      throw failures[0]!.reason;
+    }
+  };
+  const handOffWaitingReplies = (runId: string) => {
+    repliesHandedOff = true;
+    waitingReplies().forEach((reply) => reply.deliver.onYielded?.(runId));
+    const stop = () =>
+      settleWaitingReplies({
+        kind: "queued-followup",
+        runId,
+        originatingChannel: undefined,
+        payloads: [],
+        completion: { kind: "aborted" },
+      }).catch(() => undefined);
+    signal.addEventListener("abort", () => void stop(), { once: true });
+  };
+  const orWaitingReplies = (
+    deliverBatch: (batch: QueuedFollowupReplyBatch) => Promise<void>,
+  ): QueuedFollowupReplyDelivery =>
+    Object.assign(
+      (batch: QueuedFollowupReplyBatch) =>
+        repliesHandedOff ? settleWaitingReplies(batch) : deliverBatch(batch),
+      {
+        ownsCompletion: (channel: string | undefined) =>
+          waitingReplies().some((reply) => reply.deliver.ownsCompletion?.(channel)),
+        onYielded: handOffWaitingReplies,
+      },
+    );
   signal.addEventListener("abort", onAbort, { once: true });
   const execute = async () => {
     await readAgentDeletionJournalStatusInWorker(agentId, { env }, signal);
@@ -961,6 +1011,7 @@ export function enqueueSessionEventForHost(
         admittedSessionSettings: settings,
         senderPermissionMode: permissionCeiling,
         ...projectToolGrant(toolsAllow),
+        ...(waitingReplies().length > 0 && { disableBlockStreaming: true }),
         onDeliberateSilentTerminalReply: () => {
           deliverySuppressionReason = "silent";
         },
@@ -1190,7 +1241,7 @@ export function enqueueSessionEventForHost(
             }
           },
         },
-        onQueuedFollowupReplyBatch: async (batch) => {
+        onQueuedFollowupReplyBatch: orWaitingReplies(async (batch) => {
           if (batch.completion.kind === "failed") {
             failure ??= batch.completion.error;
           } else if (batch.completion.kind === "aborted") {
@@ -1214,7 +1265,7 @@ export function enqueueSessionEventForHost(
             failure ??= error instanceof Error ? error : String(error);
             throw error;
           }
-        },
+        }),
         turnAdoptionLifecycle: {
           admission: "exclusive",
           abortSignal: signal,

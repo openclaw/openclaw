@@ -164,7 +164,9 @@ describe("A2A channel inbound dispatch", () => {
       turn.replyOptions?.onQueuedFollowupReplyBatch?.onYielded?.("original");
       turn.replyOptions?.onAgentRunTerminalOutcome?.("failed");
       turn.delivery.onError?.(error, { kind: "final" });
-      await turn.delivery.deliver({ text: "Predecessor status" }, { kind: "final" });
+      await expect(
+        turn.delivery.deliver({ text: "Predecessor status" }, { kind: "final" }),
+      ).resolves.toMatchObject({ visibleReplySent: false });
       throw error;
     });
     await fixture.run();
@@ -182,6 +184,35 @@ describe("A2A channel inbound dispatch", () => {
     expect(complete).toHaveBeenCalledExactlyOnceWith(fixture.task.id, "Resumed answer");
     expect(fixture.task.status.state).toBe("TASK_STATE_COMPLETED");
   });
+
+  it.each([true, false])(
+    "rejects an answer that the store refused only after a yield (%s)",
+    async (yielded) => {
+      fixture.dispatch.mockImplementation(async (turn) => dispatched(turn, "followup"));
+      await fixture.run();
+      vi.spyOn(fixture.store, "complete").mockImplementation((id) =>
+        fixture.store.fail(id, "limit reached"),
+      );
+      const deliver = fixture.dispatch.mock.calls[0]![0].replyOptions!.onQueuedFollowupReplyBatch!;
+      if (yielded) {
+        deliver.onYielded!("original");
+      }
+      const settled = deliver({
+        kind: "queued-followup",
+        runId: "successor",
+        originatingChannel: "a2a",
+        payloads: [{ text: "answer" }],
+        completion: { kind: "completed" },
+      });
+      await (yielded
+        ? expect(settled).rejects.toThrow("did not store the answer")
+        : expect(settled).resolves.toBeUndefined());
+      expect(fixture.task.status).toMatchObject({
+        state: "TASK_STATE_FAILED",
+        message: { parts: [{ text: "limit reached" }] },
+      });
+    },
+  );
 
   it.each(["hermes", "crew"])(
     "correlates interleaved same-context replies from %s",

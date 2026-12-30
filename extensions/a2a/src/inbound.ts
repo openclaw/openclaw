@@ -140,6 +140,14 @@ export async function dispatchA2aInbound(params: {
       run.finals.push(...batch.payloads);
       await settle(batch.payloads, batch.completion);
       await finishRun(batch.completion);
+      const task = params.store.get(params.taskId, params.peerName);
+      if (
+        completionRetained &&
+        batch.completion.kind === "completed" &&
+        task?.status.state === "TASK_STATE_FAILED"
+      ) {
+        throw new Error("The A2A task did not store the answer.");
+      }
     }
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
@@ -167,10 +175,14 @@ export async function dispatchA2aInbound(params: {
       ctxPayload,
       delivery: {
         deliver: async (payload, info) => {
-          if (info.kind === "final" && !completionRetained) {
+          if (completionRetained) {
+            return { visibleReplySent: false, suppression: { reason: "channel_transform" } };
+          }
+          if (info.kind === "final") {
             run.finals.push(payload);
             await params.store.complete(params.taskId, payload.text);
           }
+          return undefined;
         },
         onError: (error) => {
           if (completionRetained) {

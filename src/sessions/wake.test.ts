@@ -124,6 +124,7 @@ function owed(
     sourceRunId?: string;
     execDelivery?: SessionEventOptions["execDelivery"];
     mcpTask?: true;
+    replies?: ReadonlySet<never>;
     onStartFailed?: () => void;
   } = {},
 ) {
@@ -141,7 +142,10 @@ function owed(
       },
     },
     requester: options.requester ?? "owner",
-    options: options.request && withExecRequestOwners({}, [options.request]),
+    options: {
+      ...(options.request && withExecRequestOwners({}, [options.request])),
+      ...(options.replies && { peekYieldedSourceReplies: () => options.replies! }),
+    },
     admit: options.admit ?? (async () => ({ target })),
     onStartFailed: options.onStartFailed,
     sessionId: "long-task",
@@ -149,6 +153,20 @@ function owed(
 }
 
 const turns = () => mocks.enqueue.mock.calls.map(([text]) => text);
+
+test("results share a turn only when the same waiting requests await them", async () => {
+  const [first, second] = [{} as never, {} as never];
+  owed("a", { replies: new Set([first]) });
+  owed("b", { replies: new Set([first]) });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual(["a\nb"]);
+
+  owed("c", { replies: new Set([first]) });
+  owed("d", { replies: new Set([second]) });
+  owed("e");
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(turns()).toEqual(["a\nb", "c", "d", "e"]);
+});
 
 test("results that finish close together share one turn", async () => {
   const results = ["a", "b", "c"].map((id) => owed(id));

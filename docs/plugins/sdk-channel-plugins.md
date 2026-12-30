@@ -646,7 +646,7 @@ Both durable inbound helpers accept a synchronous `prepareRuntimeHandoff(cfg)` f
 
 A wrapper that overrides only `onAbandoned` misses drops: wrap `onDropped` too, or use `onSettled`. Without `onDropped`, dropped messages are abandoned and replayed.
 
-`onQueuedFollowupReplyBatch` can keep a task open while subagents work. Declare `ownsCompletion(channel)` and optionally `onYielded(runId)`, which runs once when the original run hands its reply to the batch. From then on only the batch settles the task. Pass cancellation through `turnAdoptionLifecycle.abortSignal`; a plain `abortSignal` detaches when a user turn queues.
+`onQueuedFollowupReplyBatch` can keep a task open while subagents or background commands work. Declare `ownsCompletion(channel)` and optionally `onYielded(runId)`, which runs once when the original run hands its reply to the batch. From then on only the batch settles the task. Pass cancellation through `turnAdoptionLifecycle.abortSignal`; a plain `abortSignal` detaches when a user turn queues.
 
 Each `queuedDeliveryCorrelations` entry belongs to one source message, even when messages are batched:
 

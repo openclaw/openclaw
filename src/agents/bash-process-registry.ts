@@ -7,6 +7,7 @@ import type {
   ExecExitDelivery,
   SessionEventReceipt,
   SessionEventTarget,
+  YieldedSourceReply,
 } from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
@@ -115,6 +116,7 @@ export interface ProcessSession {
   yieldWaiterRunId?: string;
   resumeOwnerRunId?: string;
   yieldWakeListeners?: Set<(adopted: boolean) => void>;
+  yieldedSourceReplies?: Set<YieldedSourceReply>;
   runWaitsForExit?: true;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
@@ -399,7 +401,12 @@ function queueProcessChange(session: ProcessSession, delayMs = 5_000) {
   );
 }
 
-export function waitForExecYieldWake(runId: string, sessionKey: string, signal: AbortSignal) {
+export function waitForExecYieldWake(
+  runId: string,
+  sessionKey: string,
+  signal: AbortSignal,
+  sourceReply?: YieldedSourceReply,
+) {
   const sessions = yieldWaiters.get(runId);
   if (
     signal.aborted ||
@@ -410,24 +417,40 @@ export function waitForExecYieldWake(runId: string, sessionKey: string, signal: 
   }
   const listenerSets: Set<(adopted: boolean) => void>[] = [];
   const wake = createDeferredCore<boolean>();
-  let pending = sessions.size;
+  const own = sourceReply
+    ? Array.from(sessions.keys()).filter((session) =>
+        matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }),
+      )
+    : [];
+  const waiting = own.length ? own : Array.from(sessions.keys());
+  let pending = waiting.length;
+  if (sourceReply) {
+    sourceReply.awaitsOtherCommands = () => pending > 1;
+  }
   const finish = (adopted: boolean) => {
     abortListener[Symbol.dispose]();
     for (const listeners of listenerSets) {
       listeners.delete(settled);
     }
+    for (const session of waiting) {
+      session.yieldedSourceReplies?.delete(sourceReply!);
+    }
     wake.resolve(adopted);
   };
   const settled = (adopted: boolean) => {
-    if (adopted || --pending === 0) {
+    const answered = adopted && (sourceReply?.hasAnswer() ?? true);
+    if (--pending === 0 || answered) {
       finish(adopted);
     }
   };
   const abortListener = addAbortListener(signal, () => finish(false));
-  for (const session of sessions.keys()) {
+  for (const session of waiting) {
     const listeners = (session.yieldWakeListeners ??= new Set());
     listeners.add(settled);
     listenerSets.push(listeners);
+    if (sourceReply) {
+      (session.yieldedSourceReplies ??= new Set()).add(sourceReply);
+    }
   }
   return wake.promise;
 }
