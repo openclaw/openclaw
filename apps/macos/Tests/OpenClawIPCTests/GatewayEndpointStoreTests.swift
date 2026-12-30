@@ -1338,7 +1338,12 @@ extension GatewayEndpointStoreTests {
             let store = self.makeStore(
                 sourceSnapshot: { source },
                 remoteRouteIfRunning: { running.value },
-                remoteRouteIsCurrent: { route in
+                remoteRouteIsCurrent: { running.value == $0 },
+                ensureRemoteTunnel: {
+                    running.setValue(successorRoute)
+                    return successorRoute
+                },
+                preparePrimaryGateway: { _ in
                     if holdNext.withValue({ let hold = $0
                         $0 = false
                         return hold })
@@ -1347,13 +1352,8 @@ extension GatewayEndpointStoreTests {
                         preparing.notify()
                         await release.wait()
                     }
-                    return running.value == route
-                },
-                ensureRemoteTunnel: {
-                    running.setValue(successorRoute)
-                    return successorRoute
-                },
-                preparePrimaryGateway: { _ in true })
+                    return true
+                })
             let original = try await store.requireEndpoint()
             holdNext.setValue(true)
             let pending = Task { try await store.requireEndpoint() }
@@ -1679,7 +1679,7 @@ extension GatewayEndpointStoreTests {
             reads.setValue(0)
             let unchanged = try await store.requireEndpoint()
             #expect(unchanged.revision == original.revision)
-            #expect(reads.value == 4)
+            #expect(reads.value == 5)
         }
     }
 
@@ -1700,7 +1700,7 @@ extension GatewayEndpointStoreTests {
         }
     }
 
-    @Test func `SSH ensure retires chat only after its single successful publication check`() async throws {
+    @Test func `SSH ensure checks routes before and after chat retirement`() async throws {
         try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
             let source = self.source(mode: .remote)
             let effects = LockIsolated<[String]>([])
@@ -1724,7 +1724,74 @@ extension GatewayEndpointStoreTests {
                 })
             let endpoint = try await store.requireEndpoint()
             #expect(endpoint.routeAuthority == 8)
-            #expect(effects.value == ["ensure-7", "verify-7", "ensure-8", "verify-8", "retire-chat"])
+            #expect(effects.value == ["ensure-7", "verify-7", "ensure-8", "verify-8", "retire-chat", "verify-8"])
+        }
+    }
+
+    @Test func `Tailnet fallback rejects a live address change during chat preparation`() async throws {
+        try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
+            let sourceGate = GatewayEndpointSourceGate(self.source(mode: .local, bindMode: "tailnet"))
+            let liveHost = LockIsolated("127.0.0.1")
+            let store = self.makeStore(
+                sourceSnapshot: { await sourceGate.snapshot() },
+                preparePrimaryGateway: { source in
+                    if source.localHost == "100.64.1.8" { liveHost.setValue("100.64.1.9") }
+                    return true
+                },
+                liveSourceIsCurrent: { GatewayEndpointStore.liveSourceIsCurrent(
+                    $0, currentRoutingGeneration: 1, currentTailnetIP: liveHost.value) })
+            let loopback = try await store.requireEndpoint()
+            let tailnet = self.source(
+                mode: .local, localHost: "100.64.1.8", bindMode: "tailnet", routingGeneration: 1)
+            liveHost.setValue("100.64.1.8")
+            await sourceGate.update(tailnet)
+            #expect(await store.maybeFallbackToTailnet(from: loopback.config.url) == nil)
+            if case let .ready(_, url, _, _, _) = await store.currentState() {
+                #expect(url.host != "100.64.1.8")
+            }
+        }
+    }
+
+    @MainActor
+    @Test(arguments: [false, true])
+    func `superseded recovery candidate converges on newest same selection route`(publishSuccessor: Bool) async throws {
+        try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
+            let source = self.source(mode: .remote)
+            let running = LockIsolated(RemoteTunnelManager.Route(localPort: 49219, generation: 8))
+            let holdNext = LockIsolated(false)
+            let entered = LockIsolated(false)
+            let preparing = AsyncTestSignal()
+            let release = AsyncTestGate()
+            defer { release.open() }
+            let store = self.makeStore(
+                sourceSnapshot: { source },
+                remoteRouteIfRunning: { running.value },
+                remoteRouteIsCurrent: { running.value == $0 },
+                ensureRemoteTunnel: { running.value },
+                preparePrimaryGateway: { _ in
+                    if holdNext.withValue({ let hold = $0
+                        $0 = false
+                        return hold })
+                    {
+                        entered.setValue(true)
+                        preparing.notify()
+                        await release.wait()
+                    }
+                    return true
+                })
+            _ = try await store.requireEndpoint()
+            holdNext.setValue(true)
+            let pending = Task { try await store.recoverRemoteControlTunnel(
+                expectedSource: source, failedRouteAuthority: 7) }
+            defer { pending.cancel() }
+            try await preparing.wait("recovery candidate preparation") { entered.value }
+            running.setValue(.init(localPort: 49220, generation: 9))
+            if publishSuccessor { _ = try await store.requireEndpoint() }
+            release.open()
+            try await pending.value
+            let endpoint = try await store.requireEndpoint()
+            #expect(endpoint.routeAuthority == 9)
+            #expect(endpoint.config.url.port == 49220)
         }
     }
 

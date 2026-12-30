@@ -708,9 +708,23 @@ actor GatewayEndpointStore {
            }), route.generation != failedRouteAuthority
         {
             let url = URL(string: "\(source.scheme)://127.0.0.1:\(Int(route.localPort))")!
-            guard try await self.publishReadyEndpoint(
-                source: source, url: url, generation: generation, tunnelRoute: route) != nil
-            else { throw CancellationError() }
+            let candidateRevision = self.routeRevision
+            do {
+                if try await self.publishReadyEndpoint(
+                    source: source, url: url, generation: generation, tunnelRoute: route) != nil
+                {
+                    return
+                }
+            } catch is CancellationError {
+                guard self.routeRevision != candidateRevision else { throw CancellationError() }
+            }
+            guard await self.sourceAdmitsTunnel(source, generation: generation) else { throw CancellationError() }
+            if case .ready = self.state, let endpoint = self.resolvedEndpoint,
+               endpoint.routeAuthority != route.generation
+            {
+                return
+            }
+            _ = try await self.ensureRemoteEndpoint(source: source, generation: generation)
             return
         }
         let admittedRevision = self.routeRevision
@@ -1010,7 +1024,17 @@ actor GatewayEndpointStore {
               self.remoteEnsure?.token == publicationEnsureToken,
               source.mode != .local || self.localUnavailableReason == nil,
               await self.deps.preparePrimaryGateway(source),
-              self.sourceMatchesCurrentState(source, generation: generation),
+              await self.sourceIsCurrent(source, generation: generation),
+              self.routeRevision == publicationRevision,
+              self.remoteEnsure?.token == publicationEnsureToken,
+              source.mode != .local || self.localUnavailableReason == nil
+        else { throw CancellationError() }
+        if let tunnelRoute {
+            guard await self.deps.remoteRouteIsCurrent(tunnelRoute, source.sshConfiguration, {
+                await self.sourceAdmitsTunnel(source, generation: generation)
+            }) else { return nil }
+        }
+        guard await self.sourceIsCurrent(source, generation: generation),
               self.routeRevision == publicationRevision,
               self.remoteEnsure?.token == publicationEnsureToken,
               source.mode != .local || self.localUnavailableReason == nil
