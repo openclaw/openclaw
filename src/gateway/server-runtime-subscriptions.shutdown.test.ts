@@ -93,6 +93,7 @@ it("attributes detached lifecycle and transcript fan-out to session-event public
 
 it.each([
   "reset",
+  "pre-queue reset",
   "replacement",
   "missing row",
   "missing projection",
@@ -146,6 +147,13 @@ it.each([
       foreign && change === "other Gateway" ? () => undefined : resolveGateway,
     );
     input.inputEchoId = id;
+    input.inputEchoLifecycleRevision = rows?.capture({
+      key: sessionKey,
+      agentId: "main",
+    })?.entry?.lifecycleRevision;
+    if (foreign && change === "pre-queue reset") {
+      rows?.setEntry(sessionKey, { ...entry, lifecycleRevision: "next", updatedAt: 2 });
+    }
     expect(enqueueRpcSourceForTest(input)).toBe(true);
   };
   try {

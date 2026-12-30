@@ -8,7 +8,7 @@ export type SessionLifecycleEvent = {
   displayName?: string;
   scope?: "runtime" | "session-entry";
   catalogChanged?: true;
-  inputOwner?: Readonly<{ sessionId: string; storePath?: string }>;
+  inputOwner?: Readonly<{ sessionId: string; storePath?: string; lifecycleRevision?: string }>;
   inputIds?: string[];
   inputIdsIncomplete?: true;
 } & (

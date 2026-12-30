@@ -130,7 +130,12 @@ export function notifySessionControllerInputQueued(input: SessionControllerInput
   ) {
     return;
   }
-  const inputOwner = input.inputEchoId ? getSessionControllerSourceIdentity(input) : undefined;
+  const inputOwner = input.inputEchoId
+    ? {
+        ...getSessionControllerSourceIdentity(input),
+        lifecycleRevision: input.inputEchoLifecycleRevision,
+      }
+    : undefined;
   if (inputOwner) {
     bindGatewayContextResolver(inputOwner, getGatewayContextResolver(input));
   }

@@ -93,6 +93,7 @@ import {
 import {
   captureIncognitoEventOwner,
   type IncognitoEventOwner,
+  matchesInputOwner,
 } from "./session-row-projection-access.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import {
@@ -781,18 +782,8 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
         return;
       }
       const captured = incognito ? incognito.record : query && projection?.capture(query);
-      if (owner && captured) {
-        const path = captured.storeTarget.storePath;
-        const sameStore =
-          owner.storePath === path ||
-          (owner.storePath &&
-            projection &&
-            projection
-              .physicalPaths(owner.storePath, agentId)
-              .some((candidate) => projection.physicalPaths(path, agentId).includes(candidate)));
-        if (!sameStore || owner.sessionId !== captured.entry?.sessionId) {
-          return;
-        }
+      if (owner && captured && !matchesInputOwner(owner, captured, projection)) {
+        return;
       }
       if (!captured) {
         delivery = { ...event, inputIds: undefined, inputIdsIncomplete: true };

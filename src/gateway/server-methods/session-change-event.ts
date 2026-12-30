@@ -27,6 +27,7 @@ import {
   getSessionRowProjection,
   type IncognitoEventOwner,
   isCurrentIncognitoEvent,
+  matchesInputOwner,
 } from "../session-row-projection-access.js";
 import { resolveSessionStoreKey } from "../session-store-key.js";
 import {
@@ -546,16 +547,7 @@ export function emitSessionsChanged(
         : projection?.capture(query)
       : undefined;
   const inputOwner = options.inputOwner;
-  const sameInputOwner =
-    !inputOwner ||
-    (captured?.entry?.sessionId === inputOwner.sessionId &&
-      captured.entry.lifecycleRevision === inputOwner.lifecycleRevision &&
-      (captured.storeTarget.storePath === inputOwner.storePath ||
-        projection
-          ?.physicalPaths(inputOwner.storePath, scope?.[1])
-          .some((path) =>
-            projection.physicalPaths(captured.storeTarget.storePath, scope?.[1]).includes(path),
-          )));
+  const sameInputOwner = !inputOwner || matchesInputOwner(inputOwner, captured, projection);
   const inputGeneration = sameInputOwner ? captured?.generation : undefined;
   if (inputs && inputGeneration === undefined) {
     inputs = { inputIdsIncomplete: true };

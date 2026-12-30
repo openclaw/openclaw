@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { SessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import { SessionRowProjectionBinding } from "./session-row-projection-binding.js";
@@ -44,6 +45,28 @@ export function requireSessionRowProjection(context?: { sessionRowProjectionOwne
     throw new Error("Session projection is unavailable before Gateway startup completes");
   }
   return projection;
+}
+
+export function matchesInputOwner(
+  owner: NonNullable<SessionLifecycleEvent["inputOwner"]>,
+  row: ReturnType<SessionRowProjection["capture"]>,
+  projection: SessionRowProjection | undefined,
+) {
+  if (
+    !row?.entry ||
+    !owner.storePath ||
+    row.entry.sessionId !== owner.sessionId ||
+    row.entry.lifecycleRevision !== owner.lifecycleRevision
+  ) {
+    return false;
+  }
+  const path = row.storeTarget.storePath;
+  return (
+    owner.storePath === path ||
+    projection
+      ?.physicalPaths(owner.storePath, row.agentId)
+      .some((candidate) => projection.physicalPaths(path, row.agentId).includes(candidate))
+  );
 }
 
 export function captureIncognitoEventOwner(

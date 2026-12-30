@@ -259,7 +259,6 @@ export async function admitChatSend(
     lifecycleGeneration,
   });
   if (admittedRunAbort.registered) {
-    admittedRunAbort.entry.input.inputEchoId = p.inputEchoId;
     admittedRunAbort.entry.adapter.stopQueuedInput =
       readQueuedChatInputAdmission(clientRunId)?.stopQueuedInput;
   }
@@ -704,6 +703,12 @@ export async function admitChatSend(
 
   const acquiredGatewayWorkAdmission = gatewayWorkAdmission;
   const sourceRef = admittedRunAbort.entry;
+  const lifecycleRevision =
+    admittedSessionEntry?.lifecycleRevision ?? initialSessionEntry?.lifecycleRevision;
+  if (p.inputEchoId) {
+    sourceRef.input.inputEchoId = p.inputEchoId;
+    sourceRef.input.inputEchoLifecycleRevision = lifecycleRevision;
+  }
   let sessionPreparationActive = true;
   const onSessionPrepared = bindChatSendPreparedSession({
     runId: clientRunId,
@@ -724,8 +729,7 @@ export async function admitChatSend(
       target: session.sessionTarget,
       storePath,
       sourceRef,
-      lifecycleRevision:
-        admittedSessionEntry?.lifecycleRevision ?? initialSessionEntry?.lifecycleRevision,
+      lifecycleRevision,
       isActive: () => acquiredGatewayWorkAdmission.isActive(),
     },
   });

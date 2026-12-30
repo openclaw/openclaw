@@ -111,6 +111,7 @@ describe("ordinary chat input admission", () => {
       await using fixture = await createBrowserFollowupFixture();
       fixture.params.inputEchoId = "f7c3dc7a-20f2-46ef-a767-20014e82455a";
       fixture.context.getSessionEventSubscriberConnIds = () => new Set(["observer"]);
+      await patchSessionEntryCore(fixture.scope, () => ({ lifecycleRevision: "admitted" }));
       const physical = (await prepareSqliteScope(fixture.scope)).path;
       if (!physical) {
         throw new Error("Expected the durable input database path");
@@ -139,6 +140,9 @@ describe("ordinary chat input admission", () => {
       try {
         await fixture.send();
         expect(staging).toHaveBeenCalledOnce();
+        expect(
+          rpcSourceTesting.get(fixture.params.idempotencyKey)?.input.inputEchoLifecycleRevision,
+        ).toBe("admitted");
         await flushPendingSessionsChangedEvents(fixture.context);
         const notices = vi
           .mocked(fixture.context.broadcastToConnIds)

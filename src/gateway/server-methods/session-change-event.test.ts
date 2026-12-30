@@ -24,13 +24,20 @@ import {
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
+import { registerOpenClawAgentDatabase } from "../../state/openclaw-agent-db-registry.js";
+import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
+import { createLifecycleEventBroadcastHandler } from "../server-session-lifecycle-events.js";
 import { createSessionRowPlacementProjection } from "../session-row-placement-projection.js";
 import {
   bindSessionRowProjection,
   getSessionRowProjection,
 } from "../session-row-projection-access.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
-import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
+import {
+  createSessionRowProjectionFixture,
+  seedProjectionRow,
+  withSessionRowProjectionState,
+} from "../session-row-projection.test-support.js";
 import { replaceSessionRowFacts } from "../session-utils-row.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import { projectWorkerSessionPlacement } from "../worker-environments/placement-projector.js";
@@ -288,6 +295,60 @@ describe("sessions.changed coalescing", () => {
       expect(payload).toMatchObject({ reason: "send", inputIdsIncomplete: true });
       expect(payload).not.toHaveProperty("inputIds");
     }
+  });
+
+  it("does not attach queued or staged IDs to a new same-key store winner", async () => {
+    vi.useRealTimers();
+    await withSessionRowProjectionState(async (create, state) => {
+      const cfg = { agents: { entries: { main: {} } } };
+      const context = createContext(undefined, cfg);
+      const agentId = "main";
+      const primary = resolveOpenClawAgentSqlitePath({ agentId, env: state.env });
+      const secondary = state.statePath("secondary.sqlite");
+      const sessionKey = "agent:main:queued";
+      const entry = { sessionId: "shared", lifecycleRevision: "original", updatedAt: 1 };
+      seedProjectionRow("seed", {}, agentId, primary);
+      seedProjectionRow(sessionKey, entry, agentId, secondary);
+      for (const path of [primary, secondary]) {
+        registerOpenClawAgentDatabase({ agentId, path });
+      }
+      const projection = await create({ cfg, modelCatalog: [] });
+      await projection.ensureMaterialized();
+      bindSessionRowProjection(context, () => projection);
+      const query = { key: sessionKey, agentId };
+      const captured = projection.capture(query);
+      expect(captured?.storeTarget.storePath).toBe(secondary);
+      const publish = createLifecycleEventBroadcastHandler({
+        broadcastToConnIds: context.broadcastToConnIds,
+        sessionEventSubscribers: { getAll: () => new Set(["conn-1"]) },
+        getSessionRowProjection: () => projection,
+      });
+      const queued = publish({
+        sessionKey,
+        agentId,
+        reason: "agent.input.queued",
+        inputIds: [inputId(0)],
+      });
+      emitSessionsChanged(
+        context,
+        { sessionKey, agentId, reason: "send", inputIds: [inputId(1)] },
+        {
+          rowAlreadyPublished: true,
+          inputOwner: { ...entry, storePath: secondary },
+        },
+      );
+      seedProjectionRow(sessionKey, { ...entry, updatedAt: 2 }, agentId, primary);
+      await queued;
+      await flushPendingSessionsChangedEvents(context);
+      expect(projection.capture(query)?.storeTarget.storePath).toBe(primary);
+      expect(captured && projection.isCurrent(captured)).toBe(true);
+      const delivered = broadcasts(context).map(([, payload]) => payload);
+      expect(delivered).toHaveLength(2);
+      for (const payload of delivered) {
+        expect(payload).toMatchObject({ updatedAt: 2, inputIdsIncomplete: true });
+        expect(payload).not.toHaveProperty("inputIds");
+      }
+    });
   });
 
   it.each(["reset", "projection"])(

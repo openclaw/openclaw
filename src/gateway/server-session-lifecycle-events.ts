@@ -159,6 +159,10 @@ export function createLifecycleEventBroadcastHandler(params: {
       generation: captured?.generation,
       inputs: sessionEventInputs(event),
     };
+    const inputsFor = (row: typeof captured) =>
+      lifecycle.inputs?.inputIds && (!row || row.generation !== lifecycle.generation)
+        ? { inputIdsIncomplete: true as const }
+        : lifecycle.inputs;
     const fallback =
       runStatusChange || event.reason === "agent.input.queued"
         ? () => {
@@ -172,7 +176,12 @@ export function createLifecycleEventBroadcastHandler(params: {
             ) {
               return;
             }
-            broadcastInvalidation(true, lifecycle.inputs);
+            broadcastInvalidation(
+              true,
+              inputsFor(
+                lifecycle.inputs?.inputIds && !incognito ? projection?.capture(query) : captured,
+              ),
+            );
           }
         : undefined;
     const publish = () =>
@@ -201,7 +210,7 @@ export function createLifecycleEventBroadcastHandler(params: {
               sessionKey: event.sessionKey,
               ...(eventAgentId ? { agentId: eventAgentId } : {}),
               reason: event.reason,
-              ...lifecycle.inputs,
+              ...inputsFor(record),
               ...(event.catalogChanged ? { catalogChanged: true } : {}),
               parentSessionKey: event.parentSessionKey,
               label: event.label,

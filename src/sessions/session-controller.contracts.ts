@@ -512,6 +512,7 @@ export type SessionControllerInput = {
   readonly sourceTurnId?: string;
   protocolRunId?: string;
   inputEchoId?: string;
+  inputEchoLifecycleRevision?: string;
   onTranscriptCommitted?: (runId: string) => void | Promise<void>;
   policy: Readonly<QueueSettings>;
   mailbox: SessionControllerMailbox;
