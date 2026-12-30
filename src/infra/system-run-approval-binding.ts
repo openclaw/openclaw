@@ -19,12 +19,18 @@ import {
   resolveExternalLaunchers,
   resolveCommandResolutionFromArgv,
 } from "./exec-command-resolution.js";
+import { normalizeExecutableToken } from "./exec-wrapper-tokens.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import { normalizeHostOverrideEnvVarKey } from "./host-env-security.js";
 import { resolveEnvironmentValue } from "./process-env.js";
 import {
+  isPowerShellInlineRestCommandFlag,
+  resolvePowerShellInlineCommandMatch,
+} from "./shell-inline-command.js";
+import {
   extractShellWrapperInlineCommand,
   hasPosixShellStartupBeforeInlineCommand,
+  POWERSHELL_WRAPPERS,
 } from "./shell-wrapper-resolution.js";
 import { extractShellCommandFromArgv } from "./system-run-command.js";
 import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
@@ -52,7 +58,10 @@ import {
   hasPosixShellStartupEnvironment,
   isAmbiguousShellScriptPath,
 } from "./system-run-shell-file-operand.js";
-import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
+import {
+  analyzeWindowsShellCommand,
+  isDirectWindowsShellPayload,
+} from "./windows-shell-command.js";
 
 export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval script operand changed before execution";
@@ -287,6 +296,16 @@ export async function resolveMutableFileOperandSnapshot(params: {
   });
 }
 
+function isPowerShellCommand(argv: string[]): boolean {
+  if (!POWERSHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? ""))) {
+    return false;
+  }
+  const { valueTokenIndex } = resolvePowerShellInlineCommandMatch(argv);
+  return (
+    valueTokenIndex !== null && isPowerShellInlineRestCommandFlag(argv[valueTokenIndex - 1] ?? "")
+  );
+}
+
 export async function resolvePreparedFileOperandSnapshot(
   params: Parameters<typeof resolveMutableFileOperandSnapshot>[0],
 ): ReturnType<typeof resolveMutableFileOperandSnapshot> {
@@ -333,6 +352,7 @@ export async function resolvePreparedFileOperandSnapshot(
   if (!launcher || operands.length < resolution.dispatch.length + 1) {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
+  let payloadSegments: readonly ExecCommandSegment[] = [];
   if (
     params.shellCommand &&
     isPosixScriptShell(resolution.execution.rawExecutable) &&
@@ -348,16 +368,27 @@ export async function resolvePreparedFileOperandSnapshot(
       const commands = plan.groups.flatMap((group) =>
         group.candidates.map((candidate) => candidate.sourceSegment),
       );
-      const payload = await prepareSystemRunExecutableIdentityBinding({
-        ...params,
-        segments: segmentsForInspection(commands),
-        shellCommand: true,
-      });
-      if (!payload.ok) {
-        return payload;
-      }
-      operands.push(...payload.binding.operands);
+      payloadSegments = segmentsForInspection(commands);
     }
+  } else if (
+    process.platform === "win32" &&
+    params.shellCommand &&
+    isPowerShellCommand(resolution.effectiveArgv ?? []) &&
+    isDirectWindowsShellPayload(params.shellCommand)
+  ) {
+    const analysis = await analyzeWindowsShellCommand({ ...params, command: params.shellCommand });
+    payloadSegments = analysis.segments;
+  }
+  if (payloadSegments.length) {
+    const payload = await prepareSystemRunExecutableIdentityBinding({
+      ...params,
+      segments: payloadSegments,
+      shellCommand: true,
+    });
+    if (!payload.ok) {
+      return payload;
+    }
+    operands.push(...payload.binding.operands);
   }
   const script = file.snapshot;
   const childIndex = params.argv.length - (resolution.effectiveArgv?.length ?? 0);

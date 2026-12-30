@@ -36,7 +36,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { withRestoredMocks } from "../test-utils/vitest-spies.js";
+import { withMockedWindowsPlatform, withRestoredMocks } from "../test-utils/vitest-spies.js";
 import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
 import { handleSystemRunInvoke } from "./invoke-system-run.js";
 import {
@@ -1728,6 +1728,47 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       }
     },
   );
+
+  it("binds the direct Windows child while wrapped PowerShell approval is pending", async () => {
+    await withMockedWindowsPlatform(async () => {
+      const cwd = fixtureDir("dispatch-child-");
+      fs.mkdirSync(path.join(cwd, "bin"));
+      const launcher = executable(cwd, "nice");
+      const receiver = executable(cwd, "pwsh");
+      const child = executable(cwd, "bin\\report");
+      const prefix = [launcher, "-n", "3", receiver, "-NoProfile", "-NonInteractive", "-Command"];
+      const command = [...prefix, "bin\\report.exe ok"];
+      const prepared = await prepareCwd(command, cwd);
+      requireApprovalPlan(prepared);
+      const approval = { preparedPlan: prepared.plan, approvalDecision: "allow-once" } as const;
+      fs.appendFileSync(child, "changed");
+      const stale = await runLocal(approval);
+      expect(stale.runCommand).not.toHaveBeenCalled();
+      expectError(stale.sendInvokeResult, "approval script operand changed");
+      fs.writeFileSync(child, "");
+      expect(runArgv((await runLocal(approval)).runCommand)).toEqual(command);
+      for (const unsupported of [
+        [...prefix, `& '${child}' ok`],
+        [launcher, executable(cwd, "bash"), "-lc", "bin\\report.exe ok"],
+      ]) {
+        expect(await prepareCwd(unsupported, cwd)).toMatchObject({
+          ok: false,
+          reason: "unsupported-command-shape",
+        });
+      }
+      const absolute = [...prefix, child, "ok"];
+      const request = { command: absolute, cwd, security: "allowlist" } as const;
+      const save = await runLocal({ ...request, ask: "on-miss", approvalDecision: "allow-always" });
+      expect(runArgv(save.runCommand)).toEqual(absolute);
+      expect(loadExecApprovals().agents?.main?.allowlist?.map((rule) => rule.pattern)).toEqual([
+        launcher,
+        receiver,
+        child,
+      ]);
+      const repeat = await runLocal({ ...request, ask: "off" });
+      expect(runArgv(repeat.runCommand)).toEqual(absolute);
+    });
+  });
 
   it("checks a private PowerShell receiver on fresh dispatch through authorization commit", async () => {
     const cwd = fixtureDir("dispatch-receiver-");
