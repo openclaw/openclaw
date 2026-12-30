@@ -68,6 +68,16 @@ export const HISTORY_SUMMARY_FAILED_MESSAGE = formatRunFailurePresentationText(
   HISTORY_SUMMARY_FAILED_PRESENTATION,
 );
 
+export const UNCONFIRMED_DISK_FULL_PRESENTATION = {
+  title: "OpenClaw couldn't confirm this was saved because the disk is full.",
+  description:
+    "Free up space, then check the conversation history or automation list before trying again.",
+} satisfies RunFailurePresentation;
+
+export const UNCONFIRMED_DISK_FULL_MESSAGE = formatRunFailurePresentationText(
+  UNCONFIRMED_DISK_FULL_PRESENTATION,
+);
+
 export const STATE_CONTENTION_PRESENTATION = {
   title: "Your request was interrupted while the server was busy.",
   description: "Check its status before trying again.",

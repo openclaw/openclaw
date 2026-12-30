@@ -6,6 +6,7 @@ import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
 import { plainTextProviderRejection } from "../shared/provider-rejection-text.js";
 import {
+  ERROR_DETAILS_HINT,
   HARNESS_UPDATE_PRESENTATION,
   readProviderRunFailurePresentation,
   refusedProviderRoutePresentation,
@@ -20,6 +21,8 @@ import {
   RUNNER_OFFLINE_PRESENTATION,
   SESSION_REFRESH_PRESENTATION,
   STATE_CONTENTION_PRESENTATION,
+  UNCONFIRMED_DISK_FULL_MESSAGE,
+  UNCONFIRMED_DISK_FULL_PRESENTATION,
   type RunFailurePresentation,
 } from "../shared/run-failure-notice.js";
 import { SKILL_READ_RECOVERY_COPY } from "../skills/skill-read-error.js";
@@ -62,6 +65,8 @@ const hostRecoveryBySummary = new Map<string, RunFailurePresentation>([
   ...[RUNNER_OFFLINE_PRESENTATION, ...skillReadRecovery].map(
     (copy) => [`⚠️ ${formatRunFailurePresentationText(copy)}`, copy] as const,
   ),
+  [`⚠️ ${UNCONFIRMED_DISK_FULL_MESSAGE}`, UNCONFIRMED_DISK_FULL_PRESENTATION],
+  [`⚠️ ${UNCONFIRMED_DISK_FULL_MESSAGE} ${ERROR_DETAILS_HINT}`, UNCONFIRMED_DISK_FULL_PRESENTATION],
 ]);
 
 export const STATE_CONTENTION_SUMMARY = formatRunFailurePresentationText(

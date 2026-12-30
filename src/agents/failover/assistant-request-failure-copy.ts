@@ -37,6 +37,7 @@ import {
   formatRunFailurePresentationText,
   HISTORY_SUMMARY_FAILED_MESSAGE,
   RUNNER_OFFLINE_PRESENTATION,
+  UNCONFIRMED_DISK_FULL_MESSAGE,
 } from "../../shared/run-failure-notice.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
 import {
@@ -104,9 +105,6 @@ const STORAGE_FAILURE_COPY: Record<GatewayStorageFailure, string> = {
   "57014":
     "PostgreSQL canceled a database operation or its statement timed out. Check the conversation for completed work before trying again. If it happens again, ask the operator to check PostgreSQL timeouts and server activity.",
 };
-
-const UNCONFIRMED_DISK_FULL_COPY =
-  "OpenClaw couldn't confirm this was saved because the disk is full. Free up space, then check the conversation history or automation list before trying again.";
 
 const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> = {
   PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED:
@@ -261,7 +259,7 @@ export function renderStorageFailureSummary(
   error?: unknown,
 ): string | undefined {
   if (storageFailure === "session_actor_reconciliation" && hasDiskFullCause(error)) {
-    return UNCONFIRMED_DISK_FULL_COPY;
+    return UNCONFIRMED_DISK_FULL_MESSAGE;
   }
   return storageFailure ? STORAGE_FAILURE_COPY[storageFailure] : undefined;
 }
@@ -852,7 +850,7 @@ export function renderRecordedAssistantFailureCopy(
     API_KEY_EXPIRED_USER_TEXT,
     MODEL_MEMORY_FAILURE_COPY,
     HISTORY_SUMMARY_FAILED_MESSAGE,
-    UNCONFIRMED_DISK_FULL_COPY,
+    UNCONFIRMED_DISK_FULL_MESSAGE,
     ...ASSISTANT_REQUEST_FAILURE_COPY,
   ]) {
     if (copy && (raw === copy || raw === `⚠️ ${copy}`)) {

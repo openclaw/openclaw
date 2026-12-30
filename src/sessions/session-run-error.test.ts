@@ -1,10 +1,13 @@
 import { expect, it, vi } from "vitest";
 import { renderStorageFailureSummary } from "../agents/failover/assistant-request-failure-copy.js";
+import { resolveReplyFailoverFacts } from "../agents/failover/request-error-facts.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
+import { wrapSqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import {
   HISTORY_SUMMARY_FAILED_MESSAGE,
   HISTORY_SUMMARY_FAILED_PRESENTATION,
+  UNCONFIRMED_DISK_FULL_PRESENTATION,
 } from "../shared/run-failure-notice.js";
 import {
   SKILL_READ_CHANGED_MESSAGE,
@@ -501,30 +504,42 @@ it("keeps the update-required code and its instructions in the failure notice", 
   });
 });
 
-it("keeps the full-disk cause and both recovery steps in the row and the saved notice", async () => {
-  const summary = renderStorageFailureSummary(
-    "session_actor_reconciliation",
-    Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }),
-  );
-  expect(summary).toMatch(/disk is full\. Free up space.*check.*history.*before trying again/);
-  expect(resolveSessionRunError({ error: summary }, "failed")).toBe(summary);
-  let notice: unknown;
-  vi.mocked(appendSessionTranscriptReport).mockImplementationOnce(async (_target, report) => {
-    notice = report.selectReport(undefined)?.content;
-    return { ok: true, value: undefined };
-  });
-  await recordGatewaySessionRunFailure({
-    target: {
-      agentId: "main",
-      storePath: "/synthetic/sessions.json",
-      sessionKey: "agent:main:full-disk",
-      sessionId: "full-disk",
-    },
-    runId: "failed-run",
-    error: summary,
-  });
-  expect(notice).toBe(`⚠️ ${summary}`);
-});
+it.each(["row text", "live notice"] as const)(
+  "keeps the full-disk cause and both recovery steps in the session row and history: %s",
+  async (source) => {
+    const error = wrapSqliteWorkerError(
+      "Worker response lost",
+      "outcome-unknown",
+      Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }),
+    );
+    const summary = renderStorageFailureSummary("session_actor_reconciliation", error);
+    expect(summary).toMatch(/disk is full\. Free up space.*check.*history.*before trying again/);
+    expect(resolveSessionRunError({ error: summary }, "failed")).toBe(summary);
+    let saved: unknown;
+    vi.mocked(appendSessionTranscriptReport).mockImplementationOnce(async (_target, report) => {
+      saved = report.kind === "custom" ? report.selectReport(undefined) : undefined;
+      return { ok: true, value: undefined };
+    });
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:full-disk",
+        sessionId: "full-disk",
+      },
+      runId: "failed-run",
+      error: summary,
+      notice:
+        source === "live notice"
+          ? resolveReplyFailoverFacts(error, error.message).requestFailureText
+          : undefined,
+    });
+    expect(saved).toMatchObject({
+      content: expect.stringContaining(`⚠️ ${summary}`),
+      details: { presentation: UNCONFIRMED_DISK_FULL_PRESENTATION },
+    });
+  },
+);
 
 it.each([
   ...storageFailures.map(([, legacyError, summary]) => [legacyError, summary] as const),
