@@ -12,6 +12,7 @@ import {
   type ResponsesInputItem,
   type StreamEvent,
   QA_MISSING_READ_PATH,
+  QA_YIELD_REJECTION_ACK_MARKER,
   QA_RESTART_CODE_MODE_WAIT_PROMPT_RE,
   QA_RESTART_RESUME_PROMPT_RE,
   parseJsonObjectBody,
@@ -659,6 +660,31 @@ function readEchoedWaits(
   return { matchedWait, waits: waits.slice(-MOCK_OPENAI_DEBUG_REQUEST_LIMIT) };
 }
 
+function hasIssuedYieldAcknowledgement(input: ResponsesInputItem[], receipt: ResponsesInputItem) {
+  for (let i = input.lastIndexOf(receipt) + 1; i < input.length; i++) {
+    const call = input[i];
+    if (
+      !call ||
+      (call.type !== "function_call" && call.type !== "custom_tool_call") ||
+      typeof call.call_id !== "string" ||
+      !call.call_id
+    ) {
+      continue;
+    }
+    const target = readScenarioCompletedTool(call);
+    if (
+      target?.name === "message" &&
+      target.args?.action === "send" &&
+      target.args.message === QA_YIELD_REJECTION_ACK_MARKER &&
+      target.args.final === false &&
+      isCallInCurrentToolTurn(input, receipt, call)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function readScenarioToolCompletion(
   toolDeclarationBody: Record<string, unknown>,
   input: ResponsesInputItem[],
@@ -822,6 +848,10 @@ export function readScenarioToolCompletion(
     pendingWait: completedCalls.size === 0 ? wait?.pending : undefined,
     toolOutput,
     completedToolName,
+    yieldAcknowledged:
+      completedToolName === "sessions_yield" &&
+      output !== undefined &&
+      hasIssuedYieldAcknowledgement(input, output),
     echoedPlan,
     echoedWaits: recovered?.waits ?? [],
     completedToolCallId: plan?.plannedToolCallId,

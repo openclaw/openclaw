@@ -5,14 +5,14 @@ import { WebSocket, WebSocketServer, type RawData } from "ws";
 import {
   isPreviewCompletion,
   parseJsonObjectBody,
+  type QaMockProviderDispatchRequest,
   type QaMockProviderDispatchResult,
   type ResponsesInputItem,
 } from "./mock-openai-contracts.js";
 
-type QaMockResponsesWebSocketDispatch = (params: {
-  body: Record<string, unknown>;
-  raw: string;
-}) => Promise<QaMockProviderDispatchResult>;
+type QaMockResponsesWebSocketDispatch = (
+  params: Omit<QaMockProviderDispatchRequest, "route">,
+) => Promise<QaMockProviderDispatchResult>;
 
 type QaMockResponsesWebSocketHistory = {
   id: string;
@@ -49,6 +49,12 @@ export function attachQaMockResponsesWebSocketServer(params: {
   });
 
   webSocketServer.on("connection", (socket: WebSocket) => {
+    const disconnected = new AbortController();
+    socket.once("close", () => disconnected.abort());
+    const connection = {
+      closed: disconnected.signal,
+      writable: () => socket.readyState === WebSocket.OPEN,
+    };
     let cachedResponse: QaMockResponsesWebSocketHistory | undefined;
     let warmupOrdinal = 0;
     let sequenceNumber = 0;
@@ -146,7 +152,7 @@ export function attachQaMockResponsesWebSocketServer(params: {
             return;
           }
 
-          const dispatched = await params.dispatch({ body, raw: JSON.stringify(body) });
+          const dispatched = await params.dispatch({ body, raw: JSON.stringify(body), connection });
           if (dispatched.failure) {
             cachedResponse = undefined;
             sendEvent({

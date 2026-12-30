@@ -2165,6 +2165,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         task.yields.push({
           ...echoedPlan,
           rejection: QA_YIELD_REJECTION_PROMPT_RE.test(taskPrompt),
+          ...(completion.yieldAcknowledged ? { acknowledged: true as const } : {}),
         });
       } else if (
         (canonicalWrite && (compactionTask || activeTask.prompt === undefined)) ||
@@ -2443,17 +2444,35 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       scenarioState.stalledTurnRecoveryAttempts += 1;
     }
     const held = requestLog.waitForContinuation(recorded);
-    if (held) {
-      try {
-        await held;
-      } catch (error) {
-        if (rejectionAck && !replay && recorded.outcome === "success" && plan.plannedToolCallId) {
-          delete rejectionAck.acknowledged;
-          task.issued.delete(recorded);
+    const reservedAck =
+      !replay && recorded.outcome === "success" && plan.plannedToolCallId
+        ? rejectionAck
+        : undefined;
+    if (held || reservedAck) {
+      const connection = request.connection;
+      const revokeUnsent = () => {
+        if (reservedAck && task.issued.delete(recorded)) {
+          delete reservedAck.acknowledged;
           recorded.outcome = "error";
           recorded.errorCode = "continuation_cancelled";
         }
-        throw error;
+      };
+      if (held) {
+        connection?.closed.addEventListener("abort", revokeUnsent, { once: true });
+        try {
+          if (connection?.closed.aborted) {
+            revokeUnsent();
+          }
+          await held;
+        } catch (error) {
+          revokeUnsent();
+          throw error;
+        } finally {
+          connection?.closed.removeEventListener("abort", revokeUnsent);
+        }
+      }
+      if (connection && !connection.writable()) {
+        revokeUnsent();
       }
     }
     return {
@@ -2629,8 +2648,14 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         });
         return;
       }
+      const disconnected = new AbortController();
+      res.once("close", () => disconnected.abort());
+      const connection = {
+        closed: disconnected.signal,
+        writable: () => !res.destroyed && !res.writableEnded,
+      };
       if (url.pathname === "/v1/responses") {
-        const dispatched = await dispatchResponses({ body, raw, headers: req.headers });
+        const dispatched = await dispatchResponses({ body, raw, headers: req.headers, connection });
         const recordStatus = dispatched.recordHttpFailureStatus;
         if (recordStatus) {
           res.once("finish", () => recordStatus(res.statusCode));
@@ -2643,6 +2668,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         body,
         raw,
         headers: req.headers,
+        connection,
       });
       const { status, responseBody, streamEvents } = buildMessagesPayload(dispatched);
       if (!streamEvents) {

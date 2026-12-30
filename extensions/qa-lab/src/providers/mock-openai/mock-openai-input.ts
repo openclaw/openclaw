@@ -82,6 +82,16 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
       yield {
         role: "user",
         currentUser: originIndex === -1 ? index === lastUser : index > originIndex && canStart,
+        latestRequest:
+          index === lastUser &&
+          input
+            .slice(index + 1)
+            .every(
+              (later) =>
+                (later.role === "user" || later.role === "developer" || later.role === "system") &&
+                (later.type === undefined || later.type === "message") &&
+                isInternalRuntimeContextCarrierText(extractInputText(later.content)),
+            ),
         beforeUnanchoredReceipt:
           unanchored &&
           index < originIndex &&

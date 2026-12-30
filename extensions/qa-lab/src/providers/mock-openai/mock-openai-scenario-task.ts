@@ -400,7 +400,7 @@ export function resolveActiveScenarioTask(
     } else if (role === "user") {
       const instruction = scenarioInstruction(text);
       const continuation = classifyScenarioContinuation(instruction);
-      if ("item" in turn && turn.item === input.at(-1)) {
+      if ("latestRequest" in turn && turn.latestRequest) {
         retryPrompt = text.trim();
       }
       pastReadRetry ||= /^retry[.!?]?$/iu.test(instruction);

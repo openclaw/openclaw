@@ -3981,6 +3981,25 @@ describe("qa mock openai server", () => {
     expectNoTool(await retry());
   });
 
+  it("recovers an issued progress acknowledgement without a persisted message result", async () => {
+    const server = await startMockServer();
+    const prompt = "Yield rejection QA check.";
+    const call = functionCall("sessions_yield", {}, "rejected");
+    const receipt = toolResult("rejected", '{"status":"error"}');
+    const rejected = userInputs(prompt, call, receipt);
+    const replay = (id: string, input: unknown[]) =>
+      respondOpenAi(server, input, {
+        tools: [SESSIONS_YIELD_TOOL, MESSAGE_TOOL],
+        client_metadata: { session_id: id },
+      });
+    const ack = findToolCall(await replay("original", rejected), "message");
+    expectNoTool(await replay("restored", [...rejected, ack]));
+    expectNoTool(await replay("restored", rejected));
+    const other = functionCall("message", { ...callArgs(ack), message: "different" }, "elsewhere");
+    findToolCall(await replay("different", [...rejected, other]), "message");
+    findToolCall(await replay("earlier", userInputs(prompt, ack, call, receipt)), "message");
+  });
+
   it("acknowledges a rejected yield replay after restart", async () => {
     const server = await startMockServer();
     for (const flag of ["isError", "is_error"]) {
@@ -4689,16 +4708,16 @@ describe("qa mock openai server", () => {
               ),
             );
       };
-      const input = retry(answer);
-      const delivery = findToolCall(await respondOpenAi(server, input, options), "message");
-      expect(callArgs(delivery)).toEqual({ action: "send", message: answer });
-      expectNoTool(
-        await respondOpenAi(
-          server,
-          [...input, delivery, toolResult(callIdOf(delivery, "message"), '{"ok":true}')],
-          options,
-        ),
-      );
+      for (const role of [undefined, "user", "developer", "system"]) {
+        const context = role ? [{ ...makeDeveloperInput(TEST_RUNTIME_CONTEXT_CARRIER), role }] : [];
+        const input = [...retry(answer), ...context];
+        const delivery = findToolCall(await respondOpenAi(server, input, options), "message");
+        expect(callArgs(delivery)).toEqual({ action: "send", message: answer });
+        const receipt = toolResult(callIdOf(delivery, "message"), '{"ok":true}');
+        expectNoTool(
+          await respondOpenAi(server, [...input, delivery, receipt, ...context], options),
+        );
+      }
       expectNoTool(await respondOpenAi(server, retry(primary), options));
       expectNoTool(await respondOpenAi(server, retry(answer, ""), options));
     },

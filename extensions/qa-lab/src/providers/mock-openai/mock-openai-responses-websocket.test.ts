@@ -9,6 +9,8 @@ import {
   getJson,
   makeToolOutputWithCallId,
   outputItem,
+  outputItems,
+  outputToolArgsFromItem,
   outputToolCall,
   postJson,
   requireRecord,
@@ -91,6 +93,50 @@ function expectError(events: JsonObject[], status: number, error: JsonObject, fi
 function functionOutput(callId: unknown, output: string) {
   return [{ type: "function_call_output", call_id: callId, output }];
 }
+
+it("releases a held acknowledgement on disconnect before replaying the rejection", async () => {
+  const server = await startMockServer();
+  const socket = await connectResponsesWebSocket(server.baseUrl);
+  const session = "held-progress";
+  const hold = server.holdNextContinuation(session, new AbortController().signal);
+  const request = {
+    ...streaming,
+    model: "gpt-5.6-luna",
+    type: "response.create",
+    client_metadata: { session_id: session },
+    tools: ["sessions_yield", "message"].map((name) => ({ type: "function", name })),
+    input: userInputs(
+      "Yield rejection QA check.",
+      { type: "function_call", call_id: "yield", name: "sessions_yield", arguments: "{}" },
+      ...functionOutput("yield", '{"status":"error"}'),
+    ),
+  };
+  try {
+    socket.send(JSON.stringify(request));
+    await hold.reached;
+    const closed = once(socket, "close");
+    socket.terminate();
+    await closed;
+    await expect
+      .poll(() => debugJson(server.baseUrl, "last-request"))
+      .toMatchObject({
+        outcome: "error",
+        errorCode: "continuation_cancelled",
+      });
+    const replacement = await connectResponsesWebSocket(server.baseUrl);
+    const replay = async () =>
+      readCompletedResponse(await collectResponseEvents(replacement, request));
+    expect(outputToolArgsFromItem(outputToolCall(await replay(), "message"))).toEqual({
+      action: "send",
+      message: "QA-YIELD-REJECTION-ACK",
+      final: false,
+    });
+    hold.release();
+    expect(outputItems(await replay()).some((item) => item.type === "function_call")).toBe(false);
+  } finally {
+    hold.cancel();
+  }
+});
 
 it("holds one continuation across a disconnect without holding its replacement", async () => {
   const server = await startMockServer();

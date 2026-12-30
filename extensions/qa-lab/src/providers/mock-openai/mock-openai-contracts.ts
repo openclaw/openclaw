@@ -28,6 +28,7 @@ export type QaMockProviderDispatchRequest = {
   body: Record<string, unknown>;
   raw: string;
   headers?: IncomingMessage["headers"];
+  connection?: { closed: AbortSignal; writable: () => boolean };
 };
 
 export type QaMockProviderFailure = {
