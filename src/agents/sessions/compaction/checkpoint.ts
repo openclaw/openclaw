@@ -68,7 +68,7 @@ import {
   extractObservedOverflowTokenCount,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { dropOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
-import { pluginEnvelopeHas } from "../../embedded-agent-message-delivery.js";
+import { pluginEnvelopeHas } from "../../embedded-agent-message-envelope.js";
 import { stripThinkingBlocksFromMessage } from "../../embedded-agent-runner/thinking-replay.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";

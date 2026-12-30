@@ -5,9 +5,9 @@ import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.ty
 import type { ToolResultMessage } from "../llm/types.js";
 import {
   pluginBroadcastHasDelivery,
-  pluginEnvelopeHas,
   readEmbeddedMessageDeliveryFact,
 } from "./embedded-agent-message-delivery.js";
+import { pluginEnvelopeHas } from "./embedded-agent-message-envelope.js";
 import { normalizeMessageDeliveryStatus } from "./embedded-agent-messaging-status.js";
 import {
   isMessageToolConversationCreateActionName,
