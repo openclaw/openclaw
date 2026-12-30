@@ -96,7 +96,7 @@ async function queuedCopy(probe: DiagnosticTraceContext) {
   return copiedParent!;
 }
 
-test("marks a queued local message parent missing only after eviction", async () => {
+test("marks the local parent of queued messages and exec missing only after eviction", async () => {
   await startOtelService({ traces: true });
   const dispatch = (scope: DiagnosticTraceContext) => {
     const message = { channel: "web", trace: scope };
@@ -108,6 +108,7 @@ test("marks a queued local message parent missing only after eviction", async ()
   const copy = await queuedCopy(parent);
   const child = async () => {
     const scope = structuredClone(createChildDiagnosticTraceContext(copy));
+    emitCompletedExec(copy);
     emit({ type: "message.processed", channel: "hook", trace: scope, ...completed });
     await waitForDiagnosticEventsDrained();
     return finishedSpans().findLast(
@@ -127,6 +128,19 @@ test("marks a queued local message parent missing only after eviction", async ()
   const expired = await child();
   expect(expired.parentSpanContext).toBeUndefined();
   expect(expired.attributes["openclaw.parent_missing"]).toBe(true);
+  const execs = finishedSpansNamed("openclaw.exec");
+  expect(execs.map((span) => span.parentSpanContext?.spanId)).toEqual([
+    original.spanContext().spanId,
+    undefined,
+  ]);
+  expect(execs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([
+    undefined,
+    true,
+  ]);
+  expect(execs.map((span) => span.attributes["openclaw.exec.root"])).toEqual([
+    undefined,
+    undefined,
+  ]);
 });
 
 test("exports the HTTP server span and resolves its real ID for live and late children", async () => {
@@ -253,6 +267,74 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   }
 });
 
+test("falls back to the live run when the finished exec tool is evicted", async () => {
+  await startOtelService({ traces: true });
+  const run = { runId: "example-live", trace: createDiagnosticTraceContext() };
+  const tool = {
+    runId: run.runId,
+    toolName: "exec",
+    toolSource: "core" as const,
+    trace: createChildDiagnosticTraceContext(run.trace),
+  };
+  emit({ type: "run.started", ...run });
+  emit({ type: "tool.execution.started", ...tool });
+  emit({ type: "tool.execution.completed", ...tool, durationMs: 10 });
+  await waitForDiagnosticEventsDrained();
+  emitCompletedExec(tool.trace);
+  await waitForDiagnosticEventsDrained();
+  for (let i = 0; i < 1025; i++) {
+    const other = { runId: "other", trace: createDiagnosticTraceContext() };
+    emit({ type: "run.started", ...other });
+    emit({ type: "run.completed", ...other, ...completed });
+  }
+  await waitForDiagnosticEventsDrained();
+  emitCompletedExec(tool.trace);
+  await waitForDiagnosticEventsDrained();
+  emit({ type: "run.completed", ...run, ...completed });
+  await waitForDiagnosticEventsDrained();
+  const execs = finishedSpansNamed("openclaw.exec");
+  const live = finishedSpansNamed("openclaw.run").at(-1)!.spanContext();
+  const cached = finishedSpansNamed("openclaw.tool.execution")[0]!.spanContext();
+  expect(execs.map((s) => s.parentSpanContext?.spanId)).toEqual([cached.spanId, live.spanId]);
+  for (const s of execs) {
+    expect(s.spanContext().traceId).toBe(live.traceId);
+    expect(s.attributes["openclaw.exec.root"]).toBeUndefined();
+    expect(s.attributes["openclaw.parent_missing"]).toBeUndefined();
+  }
+});
+
+test("parents exec to its launching run or finished exec tool", async () => {
+  await startOtelService({ traces: true });
+  const run = { runId: "example", trace: createDiagnosticTraceContext() };
+  const tool = {
+    runId: run.runId,
+    toolName: "exec",
+    toolSource: "core" as const,
+    trace: createChildDiagnosticTraceContext(run.trace),
+  };
+  emit({ type: "run.started", ...run });
+  emitCompletedExec(run.trace);
+  emit({ type: "tool.execution.started", ...tool });
+  emit({ type: "tool.execution.completed", ...tool, durationMs: 10 });
+  emit({ type: "run.completed", ...run, ...completed });
+  await waitForDiagnosticEventsDrained();
+  emitCompletedExec(tool.trace);
+  await waitForDiagnosticEventsDrained();
+
+  const spans = finishedSpans();
+  const runContext = spanNamed(spans, "openclaw.run")!.spanContext();
+  const toolContext = spanNamed(spans, "openclaw.tool.execution")!.spanContext();
+  const execs = finishedSpansNamed("openclaw.exec");
+  expect(execs.map((span) => span.parentSpanContext?.spanId)).toEqual([
+    runContext.spanId,
+    toolContext.spanId,
+  ]);
+  for (const span of execs) {
+    expect(span.spanContext().traceId).toBe(runContext.traceId);
+    expect(span.attributes["openclaw.exec.root"]).toBeUndefined();
+  }
+});
+
 test("marks only unresolved local parents, not intentional roots", async () => {
   installContext();
   await startOtelService({ traces: true });
@@ -276,9 +358,10 @@ test("marks only unresolved local parents, not intentional roots", async () => {
   const runs = finishedSpansNamed("openclaw.run");
   const execs = finishedSpansNamed("openclaw.exec");
   expect(execs.map((span) => span.parentSpanContext)).toEqual([undefined, undefined]);
+  expect(execs.map((span) => span.attributes["openclaw.exec.root"])).toEqual([true, undefined]);
   expect(execs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([
     undefined,
-    undefined,
+    true,
   ]);
   expect(runs.map((span) => span.parentSpanContext)).toEqual([undefined, undefined]);
   expect(runs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([undefined, true]);

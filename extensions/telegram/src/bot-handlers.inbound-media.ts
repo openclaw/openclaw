@@ -55,6 +55,7 @@ import {
   buildTelegramGroupPeerId,
   buildTelegramThreadParams,
   getTelegramTextParts,
+  isCaptionlessTelegramAudio,
   joinTelegramTextParts,
   hasBotMention,
   resolveTelegramPrimaryMedia,
@@ -175,11 +176,7 @@ export function createTelegramInboundMedia({
         ? threadSpec.id
         : undefined;
     const textParts = getTelegramTextParts(msg);
-    const documentMime = msg.document?.mime_type?.split(";")[0]?.trim().toLowerCase();
-    const mayNeedDownload =
-      !textParts.text.trim() &&
-      Boolean(msg.audio ?? msg.voice ?? documentMime?.startsWith("audio/"));
-    if (!isGroup || !hasInboundMedia(msg) || mayNeedDownload) {
+    if (!isGroup || !hasInboundMedia(msg) || isCaptionlessTelegramAudio(msg)) {
       return "process";
     }
     const sessionState = await resolveTelegramSessionState({
