@@ -1316,6 +1316,7 @@ it.each([
   { body: "", recover: true, delivered: [answer] },
   { body: "NO_REPLY", recover: false, delivered: [] },
   { body: "NO_REPLY", bare: true, recover: false, delivered: [] },
+  { body: "[[reply_to_current]] NO_REPLY", bare: true, recover: false, delivered: [] },
   { body: "[[reply_to_current]] Counter B.", recover: false, delivered: ["Counter B."] },
   { body: "`[[reply_to_current]]`", recover: false, delivered: ["`[[reply_to_current]]`"] },
 ])(

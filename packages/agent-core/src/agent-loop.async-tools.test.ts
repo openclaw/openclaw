@@ -657,12 +657,14 @@ it.each([false, true])(
     );
     const context = { systemPrompt: "", messages: saved, tools };
     const config = { ...fixtures.config, toolRepeatRecoveryAttempts: 1 };
+    const emit = vi.fn();
     await expect(
-      runAgentLoopContinue(context, config, () => {}, undefined, retry),
+      runAgentLoopContinue(context, config, emit, undefined, retry),
     ).rejects.toMatchObject({ role: "toolResult" });
-    await expect(
-      runAgentLoop([], context, config, () => {}, undefined, retry),
-    ).rejects.toMatchObject({ role: "toolResult" });
+    await expect(runAgentLoop([], context, config, emit, undefined, retry)).rejects.toMatchObject({
+      role: "toolResult",
+    });
+    expect(emit).not.toHaveBeenCalled();
     const rebuilt = new Agent({ initialState: { model, tools, messages: saved }, streamFn: retry });
     await expect(rebuilt.continue()).rejects.toMatchObject({ role: "toolResult" });
     expect(retry).not.toHaveBeenCalled();

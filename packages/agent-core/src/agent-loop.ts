@@ -100,6 +100,17 @@ export async function runAgentLoop(
   const state = { context: { ...context, messages: [...context.messages] } };
   const promptContext = prompts.filter(isOpenClawSystemUpdateMessage);
   const inputPrompts = prompts.filter((message) => !isOpenClawSystemUpdateMessage(message));
+  const isUserInput = (message: AgentMessage) =>
+    message.role === "user" && !message.operatorMessage;
+  const missingRecovery =
+    !repeatState.recovery &&
+    context.messages.findLast(
+      (message) =>
+        isUserInput(message) || (message.role === "toolResult" && message.openclawRecoveryPending),
+    )?.role === "toolResult";
+  if (missingRecovery && !inputPrompts.some(isUserInput)) {
+    throw new TranscriptNotContinuableError(context.messages.at(-1)?.role ?? "toolResult");
+  }
   await emit({ type: "agent_start" });
   await emit({ type: "turn_start" });
   let resumeInput = config.resumeToolRepeatInput;
@@ -110,22 +121,12 @@ export async function runAgentLoop(
       resetToolRepeatState(repeatState);
     }
   });
-  if (inputPrompts.length > 0 && newMessages.length === 0) {
-    await emit({ type: "agent_end", messages: [] });
-    return [];
-  }
   if (
-    !repeatState.recovery &&
-    !newMessages.some((message) => message.role === "user" && !message.operatorMessage)
+    inputPrompts.length > 0 &&
+    (newMessages.length === 0 || (missingRecovery && !newMessages.some(isUserInput)))
   ) {
-    const boundary = context.messages.findLast(
-      (message) =>
-        (message.role === "user" && !message.operatorMessage) ||
-        (message.role === "toolResult" && message.openclawRecoveryPending),
-    );
-    if (boundary?.role === "toolResult") {
-      throw new TranscriptNotContinuableError(context.messages.at(-1)?.role ?? boundary.role);
-    }
+    await emit({ type: "agent_end", messages: newMessages });
+    return newMessages;
   }
   const attempts = config.toolRepeatRecoveryAttempts;
   return runLoop(

@@ -142,13 +142,14 @@ export function finalAnswerPhaseAfterToolCalls(
   const text = answer.includes("<")
     ? stripReasoningTagsFromMarkdown(answer, { mode: "strict", scope: "all" })
     : answer;
-  const visible = text.includes("<")
-    ? visibleFinalText(text, enforceFinalTag)
-    : enforceFinalTag && !isSilentReplyText(text)
-      ? ""
-      : text;
+  const hasMarkup = text.includes("<");
+  const visible = hasMarkup ? visibleFinalText(text, enforceFinalTag) : text;
   const start = visible.includes("[[") ? leadingDeliveryDirectiveEnd(visible, undefined, true) : 0;
-  return visible.slice(start).trim() ? (marked ? "final_answer" : "unphased") : undefined;
+  const body = visible.slice(start).trim();
+  if (!body || (enforceFinalTag && !hasMarkup && !isSilentReplyText(body))) {
+    return undefined;
+  }
+  return marked ? "final_answer" : "unphased";
 }
 
 export function hasFinalAnswerAfterToolCalls(
