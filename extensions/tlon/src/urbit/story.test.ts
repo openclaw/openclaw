@@ -90,6 +90,8 @@ it.each<[string, Story]>([
       ")",
     ),
   ],
+  ["__Thanks,__~zod!", inline({ bold: ["Thanks,"] }, { ship: "~zod" }, "!")],
+  ["_Thanks,_~zod!", inline({ italics: ["Thanks,"] }, { ship: "~zod" }, "!")],
   [
     "takes ~an hour, ~almost all, ~ten/config, ~zod_backup, foo~zod, 𝕩~zod or e\u0301~zod",
     plain("takes ~an hour, ~almost all, ~ten/config, ~zod_backup, foo~zod, 𝕩~zod or e\u0301~zod"),

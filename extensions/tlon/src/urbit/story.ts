@@ -171,7 +171,8 @@ function parseInlineMarkdown(text: string): StoryInline[] {
       }
     }
     result.push(inline);
-    insideWord = /[\p{L}\p{N}_/]\p{M}*$/u.test(remaining.slice(0, consumed));
+    insideWord =
+      typeof inline === "string" && /[\p{L}\p{N}_/]\p{M}*$/u.test(remaining.slice(0, consumed));
     remaining = remaining.slice(consumed);
   }
   return mergeAdjacentStrings(result);
