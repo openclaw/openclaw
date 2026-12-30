@@ -4889,44 +4889,27 @@ class ChatController internal constructor(
     // Snapshot-only Gateways retain their existing independent read semantics.
     // A cursor-backed window has one read/publication lane; route retirement does
     // not wait for an obsolete network request to release another owner's lock.
-    val mutex =
+    var windowMutex =
       synchronized(gatewayScopeApplyLock) {
         historyWindow?.takeIf { it.owner == currentHistoryOwner() && (it.history.deltaCursor != null || it.history.newerCursor != null || it.history.olderCursor != null) }?.mutex
       }
-    if (mutex != null) mutex.lock()
+    windowMutex?.lock()
+    var healthRefresh: HealthRefresh? = null
     try {
-      return fetchAndApplyHistoryOwned(sessionKey, generation, purpose, runIdsToReconcile, markCompletedTranscript, refreshBranches, mutationReconciliationState, transcriptOwner, openRetries)
-    } finally {
-      mutex?.unlock()
-    }
-  }
-
-  private suspend fun fetchAndApplyHistoryOwned(
-    sessionKey: String,
-    generation: Long,
-    purpose: HistoryRefreshPurpose,
-    runIdsToReconcile: Set<String>,
-    markCompletedTranscript: Boolean,
-    refreshBranches: Boolean,
-    mutationReconciliationState: ChatOutboxBranchState?,
-    transcriptOwner: ChatTranscriptHistoryRefresh.Owner?,
-    openRetries: HistoryOpenRetries?,
-  ): HistoryRefreshResult {
-    var requestSequence = historyRequestSequence.incrementAndGet()
-    val healthRefresh =
-      synchronized(gatewayScopeApplyLock) {
-        if (!isCurrentHistoryLoad(sessionKey, _sessionKey.value, generation, historyLoadGeneration.get())) return HistoryRefreshResult.Superseded
-        pendingHealthRefresh?.takeIf { it.historyGeneration?.let { owner -> owner <= generation } == true }?.also {
-          // Only current-generation history can finish the obligation; an older request
-          // must not release it while a same-generation sibling can still apply.
-          if (it.historyGeneration != generation) {
-            it.historyGeneration = generation
-            it.historyOwners = 0
+      var requestSequence = historyRequestSequence.incrementAndGet()
+      healthRefresh =
+        synchronized(gatewayScopeApplyLock) {
+          if (!isCurrentHistoryLoad(sessionKey, _sessionKey.value, generation, historyLoadGeneration.get())) return HistoryRefreshResult.Superseded
+          pendingHealthRefresh?.takeIf { it.historyGeneration?.let { owner -> owner <= generation } == true }?.also {
+            // Only current-generation history can finish the obligation; an older request
+            // must not release it while a same-generation sibling can still apply.
+            if (it.historyGeneration != generation) {
+              it.historyGeneration = generation
+              it.historyOwners = 0
+            }
+            it.historyOwners += 1
           }
-          it.historyOwners += 1
         }
-      }
-    try {
       while (true) {
         currentCoroutineContext().ensureActive()
         val runIdsOwnedAtRequest = synchronized(pendingRuns) { pendingRuns.toSet() }
@@ -5302,12 +5285,15 @@ class ChatController internal constructor(
         if (refreshBranches && branchSnapshot != null) {
           refreshSessionBranches(branchSnapshot, historyBranchState, BranchRefreshPurpose.Reconcile, historySequence = requestSequence)
         }
+        windowMutex?.unlock()
+        windowMutex = null
         pollHealthIfNeeded(sessionKey, generation)
-        if (outboxChanged) kickFlushForRoutedBacklog()
-        if (history.newerCursor != null) loadHistoryPage(older = false)
+        if (outboxChanged && synchronized(gatewayScopeApplyLock) { pendingHealthRefresh == null }) kickFlushForRoutedBacklog()
+        if (history.newerCursor != null && synchronized(gatewayScopeApplyLock) { isCurrent() }) loadHistoryPage(older = false)
         return applied
       }
     } finally {
+      windowMutex?.unlock()
       finishHistoryHealth(healthRefresh, generation)
     }
   }

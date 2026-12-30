@@ -38,24 +38,32 @@ class ChatControllerSessionMessageSubscriptionTest {
   fun openChatSubscribesBeforeHistoryAndRendersLiveCustomRow() =
     runTest {
       val custom = """{"role":"custom","customType":"plugin.note","content":"Plugin note","display":true,"__openclaw":{"id":"live-custom"}}"""
-      val delta = CompletableDeferred<String>()
-      val (controller, requests) =
-        backgroundScope.chatControllerTestSetup {
-          respond("chat.history") { params -> if (params.orEmpty().contains("\"cursor\"")) delta.await() else page("first") }
-        }
+      val gateway = backgroundScope.chatControllerTestSetup { respond("chat.history", page("first")) }
+      val (controller, requests) = gateway
       controller.load(first)
       runCurrent()
       val methods = requests.map { it.first }
       assertTrue(methods.indexOf("sessions.messages.subscribe") in 0 until methods.indexOf("chat.history"))
       assertEquals(listOf("subscribe $first"), subscriptionCalls(requests))
 
+      val roster = CompletableDeferred<String>()
+      gateway.respond("sessions.list") { roster.await() }
+      gateway.respond("chat.history", """{"kind":"delta","messages":[],"deltaCursor":"refreshed","sessionInfo":{"sessionId":"physical-first"}}""")
+      val beforeRefresh = requests.size
+      controller.refresh()
+      runCurrent()
+      assertTrue(requests.drop(beforeRefresh).any { it.first == "sessions.list" })
+
+      val delta = CompletableDeferred<String>()
+      gateway.respond("chat.history") { delta.await() }
       val event = """{"sessionKey":"$first","agentId":"main","message":$custom}"""
       controller.handleGatewayEvent("session.message", event)
       runCurrent()
 
       fun rendered() = controller.messages.value.any { it.entryId == "live-custom" && it.role == "custom" }
-      assertTrue("live row renders before the transcript read settles", rendered())
+      assertTrue("live row renders before the session list and transcript read settle", rendered())
 
+      roster.complete("""{"sessions":[]}""")
       delta.complete("""{"kind":"delta","messages":[$event],"deltaCursor":"d2","sessionInfo":{"sessionId":"physical-first","activeLeafEntryId":"live-custom"}}""")
       runCurrent()
       assertTrue("the confirming delta keeps the row", rendered())
