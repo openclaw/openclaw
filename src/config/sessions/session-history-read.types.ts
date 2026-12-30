@@ -32,9 +32,7 @@ export type SessionBranchSummarySnapshot = SessionTranscriptWatermark & {
   appendSafe?: boolean;
   source?: { sessionId: string; databaseIdentity: string };
   scan?: readonly Uint8Array[];
-  /** Rows in `scan` whose headline the list still needs. */
   headlineRows?: readonly number[];
-  /** The active headline is known up to `after`; later rows up to `through` still need a search. */
   headlineSearch?: { after: number; through?: number };
 };
 

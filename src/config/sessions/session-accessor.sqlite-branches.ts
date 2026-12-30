@@ -35,7 +35,7 @@ export type SessionBranchSummaryReadRequest = {
   database: { agentId: string; path: string };
   sessionKey: string;
   previous?: SessionBranchSummarySnapshot;
-  whole?: boolean;
+  paged?: boolean;
 };
 const sessionBranchCache = new LruCache<RetainedBranchSummary>(SESSION_BRANCH_CACHE_MAX_ENTRIES, {
   maxBytes: SESSION_BRANCH_CACHE_MAX_BYTES,
@@ -104,7 +104,6 @@ function trackBranchPrefix(change: SessionRowChange): void {
     { sessionId: cached.source.sessionId, generation: cached.generation, rawSeq: cached.maxSeq },
     cached.source.databaseIdentity,
   );
-  // A kept scan resumes only if rows remain after it, else the worker restarts it on every request.
   const kept = cached.maxSeq + (cached.scan ? 1 : 0);
   if (prefix && prefix.rawSeq !== null && prefix.rawSeq >= kept) {
     retainBranches(

@@ -253,10 +253,13 @@ function branchSnapshot(
   appendSafe: boolean,
 ) {
   const database = openOpenClawAgentDatabase(scope);
-  const previous = readSessionBranchSnapshot(database, scope);
+  const previous = readSessionBranchSnapshot(database, { ...scope, paged: true });
   assert(previous.status === "ok");
   expect(previous.appendSafe).toBe(appendSafe);
-  return { database, read: () => readSessionBranchSnapshot(database, { ...scope, previous }) };
+  return {
+    database,
+    read: () => readSessionBranchSnapshot(database, { ...scope, previous, paged: true }),
+  };
 }
 
 it("extends a selected ancestor while retaining its inactive descendants and headline", async () => {
@@ -355,7 +358,7 @@ it.each([
   let previous: SessionBranchSummarySnapshot = listed;
   for (const [part, reads] of expectedReads.entries()) {
     const before = tracked.counts.headlines;
-    const result = readSessionBranchSnapshot(database, { ...scope, previous });
+    const result = readSessionBranchSnapshot(database, { ...scope, previous, paged: true });
     expect(tracked.counts.headlines - before).toBe(reads);
     expect(tracked.counts.unbounded).toBe(0);
     const last = part === expectedReads.length - 1;
@@ -389,7 +392,6 @@ it.each(["unchanged", "extended", "rewritten", "truncated"] as const)(
           phase: "commentary",
         }),
       ),
-      // Only a row that extends the active path can be removed as a certified suffix.
       chat === "truncated"
         ? message("last", "event-2499", "hidden", { role: "assistant", phase: "commentary" })
         : message("last", "root", "last headline"),
@@ -402,7 +404,7 @@ it.each(["unchanged", "extended", "rewritten", "truncated"] as const)(
     const read = (previous?: SessionBranchSummarySnapshot) => {
       parts++;
       const before = tracked.counts.headlines;
-      const result = readSessionBranchSnapshot(database, { ...scope, previous });
+      const result = readSessionBranchSnapshot(database, { ...scope, previous, paged: true });
       expect(tracked.counts.headlines - before).toBeLessThanOrEqual(1_000);
       return result;
     };
@@ -425,7 +427,6 @@ it.each(["unchanged", "extended", "rewritten", "truncated"] as const)(
         ...events.slice(0, -1),
         message("last", "root", "rewritten headline"),
       ]);
-      // A certified tail rewrite moves the kept position to the new generation.
       const { generation } = readSessionTranscriptHotWatermark(database, scope.sessionId);
       previous = { ...first, generation };
     }
@@ -436,7 +437,7 @@ it.each(["unchanged", "extended", "rewritten", "truncated"] as const)(
     }
     expect(result.status).toBe("ok");
     expect(parts).toBeLessThanOrEqual(chat === "truncated" ? 5 : 3);
-    expect(result).toEqual(readSessionBranchSnapshot(database, { ...scope, whole: true }));
+    expect(result).toEqual(readSessionBranchSnapshot(database, scope));
     expect(result).toMatchObject({
       appendSafe: true,
       branches:

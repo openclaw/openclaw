@@ -12,7 +12,7 @@ import { readSessionTranscriptHotWatermark } from "./session-accessor.sqlite-tra
 
 export function readSessionBranchSnapshot(
   database: OpenClawAgentReadOnlyDatabase,
-  request: Pick<SessionBranchSummaryReadRequest, "sessionKey" | "previous" | "whole">,
+  request: Pick<SessionBranchSummaryReadRequest, "sessionKey" | "previous" | "paged">,
 ): SessionBranchSummaryWorkerResult {
   return runSqliteReadSnapshotSync<SessionBranchSummaryWorkerResult>(
     database.db,
@@ -42,7 +42,7 @@ export function readSessionBranchSnapshot(
               database,
               entry.sessionId,
               cached,
-              request.whole ? undefined : watermark.maxSeq,
+              request.paged ? watermark.maxSeq : undefined,
             );
       const progress = "progress" in summaries ? summaries.progress : undefined;
       return {

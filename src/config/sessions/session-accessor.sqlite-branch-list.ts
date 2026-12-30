@@ -75,7 +75,7 @@ export async function listSessionBranches(
         for (;;) {
           params.signal?.throwIfAborted();
           const result = await runSessionBranchSummaryWorkerRequest(
-            { database, sessionKey: sourceKey, previous, whole: !params.signal },
+            { database, sessionKey: sourceKey, previous, paged: Boolean(params.signal) },
             params.signal,
           );
           if (result.status === "ok") {

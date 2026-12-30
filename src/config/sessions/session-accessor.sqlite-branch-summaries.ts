@@ -318,7 +318,6 @@ export function readSessionBranchSummaries(
     });
   }
   if (unread.size > 0) {
-    // The last row stays unread: it carries the identity count, and a tail rewrite may replace it.
     const maxSeq = rows.at(-2)?.seq ?? after;
     const headlinesKept = found.filter(([seq]) => seq <= maxSeq);
     return {
@@ -386,8 +385,6 @@ function resolveBranchHeadline(
     }
     unresolved.push(current);
     headline = read(current.seq);
-    // An empty headline is one that a later part reads. Behind rows without a headline, ask for as
-    // many again, so that a long run of them needs few parts that build the tree.
     if (headline === "" ? ++later * 2 >= unresolved.length : headline !== undefined) {
       break;
     }
