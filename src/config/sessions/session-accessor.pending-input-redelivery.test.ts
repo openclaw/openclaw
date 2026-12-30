@@ -726,3 +726,20 @@ it("restores the original transcript from a released receipt without source meta
   await expect(retry("retry", await voice())).resolves.toBe(true);
   expect(restore).toHaveBeenCalledExactlyOnceWith("Check the booking");
 });
+it("does not promote a legacy pending video on a direct upload retry", async () => {
+  const file = await download("abcd", false);
+  const video = {
+    ...file.fact,
+    kind: "video" as const,
+    contentType: "video/mp4",
+    fileName: "sample.mp4",
+  };
+  await failBeforeSourceTracking([video]);
+  const retry = await answer([{ ...video, directUpload: true }]);
+  const restored = (await retry.recorder.resolveMessage())?.["__openclaw"];
+  expect(restored?.mediaSourceRecorded).toBeUndefined();
+  expect(restored?.media).toMatchObject([{ kind: "video" }]);
+  expect(JSON.stringify(restored)).not.toContain("directUpload");
+  await retry.recorder.persistApproved();
+  await settleUserTurnPendingInput(retry.recorder);
+});

@@ -1206,3 +1206,31 @@ it.each([
     }
   }
 });
+it.each([true, false])(
+  "keeps accepted video permission after retirement (legacy: %s)",
+  async (legacy) => {
+    const id = "direct-retry-" + legacy;
+    const fact = { kind: "video", contentType: "video/mp4", url: "media://inbound/clip.mp4" };
+    const original = {
+      ...message(id),
+      __openclaw: { media: [fact], ...(legacy ? {} : { mediaSourceRecorded: true }) },
+    };
+    const source = await stage(id, { message: original });
+    await promote(source);
+    await finish(source);
+    expect(pendingRows("input_id")).toEqual([]);
+    const incoming = {
+      ...original,
+      __openclaw: { media: [{ ...fact, directUpload: true }], mediaSourceRecorded: true },
+    };
+    if (legacy) {
+      const retry = await stage(id, { trackCompletion: true, message: incoming });
+      expect(retry.message).toEqual(original);
+      await finish(retry);
+    } else {
+      await expect(request(id, { trackCompletion: true, message: incoming })).rejects.toThrow(
+        "conflicts with the committed input",
+      );
+    }
+  },
+);

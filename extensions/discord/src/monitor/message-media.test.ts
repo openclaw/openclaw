@@ -203,6 +203,9 @@ it.each(["video/mp4", "audio/ogg"])(
       {},
     );
     expect(media.map((item) => item.source)).toEqual([undefined, "quote", "quote"]);
+    if (mime === "video/mp4") {
+      expect(media.map((item) => item.directUpload)).toEqual([true, undefined, undefined]);
+    }
   },
 );
 

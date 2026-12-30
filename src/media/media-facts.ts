@@ -32,6 +32,7 @@ export type MediaFact = {
   messageId?: string;
   source?: "quote" | "unknown";
   forwardedAudio?: true;
+  directUpload?: true;
   workspaceDir?: string;
   staged?: boolean;
   hydrationSuppressed?: boolean;
@@ -242,6 +243,7 @@ export function canonicalizePersistedUserMessageMedia<T extends object>(
       ...(fact.width ? { width: fact.width } : {}),
       ...(fact.height ? { height: fact.height } : {}),
       ...(fact.nativeAudio ? { nativeAudio: true } : {}),
+      ...(fact.directUpload ? { directUpload: true } : {}),
       ...(fact.audioUpload ? { audioUpload: true } : {}),
       ...(fact.audioCaption ? { audioCaption: fact.audioCaption } : {}),
       ...(fact.transcribed ? { transcribed: true } : {}),
@@ -380,6 +382,7 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
     ...(durationMs ? { durationMs } : {}),
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
+    ...(input.directUpload === true ? { directUpload: true as const } : {}),
     ...(input.forwardedAudio === true ? { forwardedAudio: true as const } : {}),
     ...(input.nativeAudio === true ? { nativeAudio: true as const } : {}),
     ...(input.audioUpload === true ? { audioUpload: true as const } : {}),

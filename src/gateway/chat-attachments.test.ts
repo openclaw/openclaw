@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createNoisyPngBuffer, createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { detectAndLoadPromptImages } from "../agents/embedded-agent-runner/run/images.js";
+import { parseSessionPendingInputMessage } from "../config/sessions/session-pending-input-value.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 
 const saveMediaBufferMock = vi.hoisted(() =>
@@ -348,6 +349,23 @@ describe("persistInboundImagesForTranscript", () => {
       await expect(result).resolves.toEqual({ entries: [], omission: "inline-image-save-failed" });
       expect(warn).toHaveBeenCalledWith(expect.stringContaining(error.message));
     }
+  });
+
+  it("preserves video upload evidence across transcript storage and reload", async () => {
+    saveMediaBufferMock.mockResolvedValueOnce(savedMedia("video", "video/mp4", 100));
+    const parsed = await parseMessageWithAttachments("Watch", [
+      { fileName: "video.mp4", mimeType: "video/mp4", content: GENERIC_MP4 },
+    ]);
+    const result = await persist(parsed);
+    const message = buildPersistedUserTurnMessage({
+      text: "Watch",
+      media: result.entries.map((entry) => entry.fact),
+    });
+    const canonical = canonicalizePersistedUserMessageMedia(message).message;
+    const recovered = buildPersistedUserTurnMediaInputsFromFields(
+      parseSessionPendingInputMessage(JSON.stringify(canonical)),
+    );
+    expect(recovered[0]).toMatchObject({ kind: "video", directUpload: true });
   });
 
   it("preserves original mixed-media order in claim-only transcript facts", async () => {

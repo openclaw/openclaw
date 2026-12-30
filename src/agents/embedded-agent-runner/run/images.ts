@@ -837,6 +837,7 @@ async function materializePromptMediaMessages(
             options.videoView &&
             uri &&
             hasRecordedMediaSource(meta) &&
+            fact.directUpload === true &&
             !fact.source &&
             !fact.unresolvedThisTurn
           ) {

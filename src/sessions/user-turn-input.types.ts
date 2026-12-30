@@ -17,6 +17,7 @@ export type PersistedUserTurnMediaInput = Pick<
   | "audioCaption"
   | "nativeAudio"
   | "audioUpload"
+  | "directUpload"
   | "contentType"
   | "durationMs"
   | "fileName"

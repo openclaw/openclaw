@@ -208,6 +208,27 @@ export function resolvePendingInputReplayRequest(
   return original;
 }
 
+// Compare only against receipts that predate source tracking. Never update the accepted facts.
+export function legacyAttachmentIdentity(item: unknown) {
+  const fact = asOptionalRecord(item);
+  if (!fact) {
+    return item;
+  }
+  const kind = resolveMediaFactKind(fact);
+  if (
+    fact.source === "quote" ||
+    (fact.source === "unknown" && (kind === "audio" || kind === "video"))
+  ) {
+    const { source: _source, ...legacy } = fact;
+    return legacy;
+  }
+  if (kind === "video" && fact.directUpload === true && !fact.source) {
+    const { directUpload: _directUpload, ...legacy } = fact;
+    return legacy;
+  }
+  return item;
+}
+
 // Old transcripts did not record attachment sources. Compare without the new
 // fields only for those records; never grant a source to the stored message.
 function matchesLegacyCommittedMedia(
@@ -234,20 +255,7 @@ function matchesLegacyCommittedMedia(
   if (old.media.some((item) => Object.hasOwn(asOptionalRecord(item) ?? {}, "source"))) {
     return stableStringify({ ...prepared, __openclaw: metadata }) === expected;
   }
-  metadata.media = next.media.map((item) => {
-    const fact = asOptionalRecord(item);
-    if (fact?.source !== "quote") {
-      if (fact?.source !== "unknown") {
-        return item;
-      }
-      const kind = resolveMediaFactKind(fact);
-      if (kind !== "audio" && kind !== "video") {
-        return item;
-      }
-    }
-    const { source: _source, ...legacy } = fact;
-    return legacy;
-  });
+  metadata.media = next.media.map(legacyAttachmentIdentity);
   return stableStringify({ ...prepared, __openclaw: metadata }) === expected;
 }
 

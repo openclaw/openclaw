@@ -23,6 +23,7 @@ import type { VoiceTranscriptRedelivery } from "../../sessions/user-turn-transcr
 import { rethrowIncognitoSessionError } from "../../state/incognito-session-error.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import {
+  legacyAttachmentIdentity,
   preparePendingInputRequest,
   matchRedeliveredVoiceTranscript,
   resolveCommittedPendingInputRequestHash,
@@ -604,22 +605,13 @@ async function stagePreparedPendingInput(
       const metadata = { ...meta };
       delete metadata.mediaSourceRecorded;
       const legacyMessage = { ...message, __openclaw: metadata };
-      const withoutQuote = (value: unknown) => {
-        const fact = asOptionalRecord(value);
-        if (fact?.source !== "quote") {
-          return value;
-        }
-        const copy = { ...fact };
-        delete copy.source;
-        return copy;
-      };
       const legacyIdentity = (value: unknown) => {
         const item = asOptionalRecord(value);
         if (!item) {
           return value;
         }
         const field = "exact" in item ? "exact" : "metadata";
-        return { ...item, [field]: withoutQuote(item[field]) };
+        return { ...item, [field]: legacyAttachmentIdentity(item[field]) };
       };
       const source = options.sourceMedia;
       const shapes = source ? [source.identities, source.legacyIdentities] : [media];
@@ -628,7 +620,7 @@ async function stagePreparedPendingInput(
           !shape ||
           sourceTurnMediaRequestHash(
             legacyMessage,
-            shape.map(source ? legacyIdentity : withoutQuote),
+            shape.map(source ? legacyIdentity : legacyAttachmentIdentity),
           ) !== replayReceipt.request_hash
         ) {
           continue;

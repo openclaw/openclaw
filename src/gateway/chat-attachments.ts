@@ -75,6 +75,9 @@ function projectOffloadedMediaFact(ref: OffloadedRef, durable: boolean): MediaFa
     contentType: ref.mimeType,
     kind: ref.kind,
     fileName: ref.label,
+    ...(ref.kind === "video" && ref.mediaRef === `media://inbound/${ref.id}`
+      ? { directUpload: true }
+      : {}),
     ...(ref.nativeAudio ? { nativeAudio: true } : {}),
     ...(ref.audioUpload ? { audioUpload: true } : {}),
     ...(ref.origin ? { origin: ref.origin } : {}),

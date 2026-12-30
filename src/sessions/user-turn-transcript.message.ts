@@ -82,6 +82,7 @@ function normalizeStructuredMediaEntryForTranscript(
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
     ...(media.nativeAudio === true ? { nativeAudio: true } : {}),
+    ...(media.directUpload === true && !media.source ? { directUpload: true } : {}),
     ...(media.audioUpload === true ? { audioUpload: true } : {}),
     ...(media.audioCaption ? { audioCaption: media.audioCaption } : {}),
     ...(media.transcribed === true ? { transcribed: true } : {}),
@@ -121,6 +122,7 @@ export function buildPersistedUserTurnMediaInputsFromFields(
     set("kind", fact.kind);
     set("fileName", fact.fileName);
     set("nativeAudio", fact.nativeAudio);
+    set("directUpload", fact.directUpload);
     set("audioUpload", fact.audioUpload);
     set("audioCaption", fact.audioCaption);
     set("origin", fact.origin);

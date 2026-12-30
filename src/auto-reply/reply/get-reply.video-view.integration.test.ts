@@ -29,6 +29,7 @@ const ffprobe = resolveSystemBin("ffprobe", { trust: "standard" });
 async function converse(options: {
   allow: boolean;
   quoted?: boolean;
+  forwarded?: boolean;
   input: ("text" | "image" | "audio")[];
   turns: { text: string; call?: Record<string, unknown> }[];
 }): Promise<string[]> {
@@ -121,6 +122,7 @@ async function converse(options: {
             path: file,
             contentType: "video/mp4",
             kind: "video" as const,
+            ...(!options.forwarded && !options.quoted ? { directUpload: true as const } : {}),
             ...(options.quoted ? { source: "quote" as const } : {}),
           };
           await getReplyFromConfig(
@@ -128,9 +130,12 @@ async function converse(options: {
               Body: turn.text,
               RawBody: turn.text,
               CommandBody: turn.text,
+              ...(options.forwarded
+                ? { ForwardedFrom: "Fixture sender", ForwardedFromId: "456" }
+                : {}),
               From: "discord:123",
               To: "discord:123",
-              Provider: "discord",
+              Provider: options.forwarded ? "telegram" : "discord",
               Surface: "discord",
               OriginatingChannel: "discord",
               OriginatingTo: "discord:123",
@@ -235,6 +240,21 @@ it.skipIf(!ffmpeg || !ffprobe)(
     });
     expect(request).not.toContain("source_ref=");
     expect(request).toContain("provider does not support native video");
+  },
+  120_000,
+);
+
+it.skipIf(!ffmpeg || !ffprobe)(
+  "does not offer an unmarked forwarded Telegram clip",
+  async () => {
+    const [request] = await converse({
+      allow: true,
+      forwarded: true,
+      input: ["text", "image", "audio"],
+      turns: [{ text: "what happens?" }],
+    });
+    expect(request).toContain("video_view");
+    expect(request).not.toContain("source_ref=");
   },
   120_000,
 );
