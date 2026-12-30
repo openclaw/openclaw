@@ -497,13 +497,15 @@ describe("settled fork cache identity and fastMode propagation", () => {
           const source: SessionSourceAssertion = run.preparedRunAdmission!.assertSourceCurrent;
           const prepared = await source.prepareSessionSourceScope!();
           let message = "429 rate limited";
-          if (cause === "the chat changes") {
-            await upsertSessionEntryCore(scope, { lastActivityAt: 2 });
-            try {
+          try {
+            if (cause === "the chat changes") {
+              await upsertSessionEntryCore(scope, { lastActivityAt: 2 });
               prepared!.assertCurrent();
-            } catch (error) {
-              message = String(error);
             }
+          } catch (error) {
+            message = String(error);
+          } finally {
+            await prepared?.release?.();
           }
           return {
             payloads: [{ text: message, isError: true }],
