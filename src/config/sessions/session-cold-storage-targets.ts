@@ -149,12 +149,12 @@ async function prepareSessionColdStorageTargetsOnce(
 }
 
 export async function prepareSessionColdStorageTargets(
-  config: OpenClawConfig,
-  assertCallerCurrent?: () => void,
+  ...args: Parameters<typeof prepareSessionColdStorageTargetsOnce>
 ) {
+  const [, assertCallerCurrent] = args;
   for (let attempt = 1; ; attempt++) {
     try {
-      return await prepareSessionColdStorageTargetsOnce(config, assertCallerCurrent);
+      return await prepareSessionColdStorageTargetsOnce(...args);
     } catch (error) {
       if (!isAgentDatabaseRegistryChangedError(error)) {
         throw error;
