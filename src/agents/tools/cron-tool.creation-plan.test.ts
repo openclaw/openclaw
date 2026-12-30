@@ -1,4 +1,6 @@
 import { afterEach, expect, it } from "vitest";
+import { retainGatewayResponsePayload } from "../../../packages/gateway-client/src/protocol-request.js";
+import { GatewayClientRequestError } from "../../gateway/client.js";
 import {
   registerAgentRunContext,
   resetAgentRunRegistryForTest,
@@ -205,4 +207,35 @@ it("asks for both IDs when a position alone would not bind a slot", async () => 
   ).toMatchObject({
     automationCreation: { slotId: "2", status: "created", jobId: "saved" },
   });
+});
+
+it("releases a planned slot when the conversation already has the declaration", async () => {
+  const tool = createTestCronTool({ requireCreationPlan: true });
+  await tool.execute("plan", { action: "plan", names: [brief.name] });
+  const message =
+    "This automation is already set up in this conversation, so nothing was changed. To change it, ask its owner or an administrator.";
+  const refusal = new GatewayClientRequestError({
+    code: "INVALID_REQUEST",
+    message,
+    details: { code: "cron_declaration_exists", ownedByCaller: false, mutationAccepted: false },
+  });
+  retainGatewayResponsePayload(refusal, undefined);
+  callGatewayMock.mockRejectedValueOnce(refusal);
+  const job = { ...structuredClone(brief), declarationKey: "taken" };
+  expect((await tool.execute("taken", { action: "add", position: 1, job })).details).toEqual({
+    created: false,
+    updated: false,
+    existing: { ownedByCaller: false },
+    message,
+  });
+  callGatewayMock.mockResolvedValueOnce({ ...brief, enabled: true, id: "corrected" });
+  expect(
+    (
+      await tool.execute("corrected", {
+        action: "add",
+        position: 1,
+        job: { ...job, declarationKey: "mine" },
+      })
+    ).details,
+  ).toMatchObject({ automationCreation: { status: "created", jobId: "corrected" } });
 });

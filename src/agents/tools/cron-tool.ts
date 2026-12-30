@@ -574,30 +574,33 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                   }
                 }
               }
-              return mutationResult(
-                await withCreatorAuthorityProvenance(resolvedAuthority, () =>
-                  callGateway("cron.add", gatewayOpts, job).catch((error: unknown) => {
-                    const existing = readCronDeclarationExists(error);
-                    if (existing) {
-                      return {
-                        created: false,
-                        updated: false,
-                        existing: { ownedByCaller: existing.ownedByCaller },
-                        message: existing.message,
-                      };
-                    }
-                    if (
-                      isGatewayProtocolResponseError(error) &&
-                      error.gatewayCode === "INVALID_REQUEST" &&
-                      isRecord(error.details) &&
-                      error.details.mutationAccepted === false
-                    ) {
-                      slot?.release();
-                    }
-                    throw error;
-                  }),
-                ),
+              let declaredElsewhere: ReturnType<typeof readCronDeclarationExists>;
+              const added = await withCreatorAuthorityProvenance(resolvedAuthority, () =>
+                callGateway("cron.add", gatewayOpts, job).catch((error: unknown) => {
+                  if (
+                    isGatewayProtocolResponseError(error) &&
+                    error.gatewayCode === "INVALID_REQUEST" &&
+                    isRecord(error.details) &&
+                    error.details.mutationAccepted === false
+                  ) {
+                    slot?.release();
+                  }
+                  declaredElsewhere = readCronDeclarationExists(error);
+                  if (declaredElsewhere) {
+                    return undefined;
+                  }
+                  throw error;
+                }),
               );
+              if (declaredElsewhere) {
+                return jsonResult({
+                  created: false,
+                  updated: false,
+                  existing: { ownedByCaller: declaredElsewhere.ownedByCaller },
+                  message: declaredElsewhere.message,
+                });
+              }
+              return mutationResult(added);
             }
             case "update": {
               const id = requireCronJobIdParam(params);
