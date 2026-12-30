@@ -15,6 +15,7 @@ import {
   resolveMediaProviderRequestTimeoutMs,
   runMediaGenerationCandidates,
 } from "../media-generation/runtime-shared.js";
+import { isHostedVideoUrl } from "../media-generation/video-url.js";
 import { withAcquiredPluginCapabilityProviders } from "../plugins/capability-provider-acquisition.js";
 import { createCapabilityProviderLookup } from "../plugins/provider-registry-shared.js";
 import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
@@ -413,6 +414,15 @@ async function runVideoGeneration(
           throw new Error("Video generation provider returned no videos.");
         }
         const videos = result.videos.map((video, index) => {
+          if (video.url && !isHostedVideoUrl(video.url)) {
+            if (!video.buffer?.byteLength) {
+              throw new Error(
+                `Video generation provider returned an invalid hosted URL at index ${index}.`,
+              );
+            }
+            const { url: _invalidUrl, ...bytesOnly } = video;
+            return bytesOnly;
+          }
           if (video.buffer?.byteLength === 0) {
             if (video.url) {
               const { buffer: _emptyBuffer, ...urlOnlyVideo } = video;

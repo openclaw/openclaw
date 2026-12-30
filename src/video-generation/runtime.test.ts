@@ -224,6 +224,24 @@ it("falls through when a video provider returns an empty buffer", async () => {
   expect(result.attempts[0]?.model).toBe("vid-v1");
 });
 
+it("falls back when a provider returns an unresolvable relative video reference", async () => {
+  providers = [
+    assetProvider("relative", [{ url: "unfinished.mp4", mimeType: "video/mp4" }]),
+    assetProvider("valid", videoResult().videos),
+  ];
+  const result = await runGenerateVideo({
+    cfg: videoConfig({ primary: "relative/vid-v1", fallbacks: ["valid/vid-v2"] }),
+  });
+  expect(result.provider).toBe("valid");
+  expectSkipped(result, "relative", /invalid hosted URL at index 0/);
+});
+
+it("keeps usable video bytes without an invalid fallback URL", async () => {
+  const video = videoResult().videos[0];
+  providers = [assetProvider("bytes", [{ ...video, url: "unfinished.mp4" }])];
+  expect((await runGenerateVideo()).videos).toEqual([video]);
+});
+
 it("uses a provider URL when the same video asset has an empty buffer", async () => {
   providers = [
     assetProvider("url-provider", [

@@ -33,7 +33,7 @@ import {
   type QueuedSessionDelivery,
 } from "../infra/session-delivery-queue.records.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { canShareVideoUrl } from "../media-generation/video-url.js";
+import { canShareVideoUrl, isHostedVideoUrl } from "../media-generation/video-url.js";
 import { getMediaDir } from "../media/store.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { isSessionControllerWorkActive } from "../sessions/session-controller.lifecycle.js";
@@ -116,9 +116,22 @@ async function persistQueuedGeneratedMedia(params: {
   const preparedMediaBlocks = { ...entry.preparedMediaBlocks };
   const content: Array<Record<string, unknown>> = [];
   for (const mediaUrl of params.mediaUrls) {
+    const attachment = entry.expectedMediaAttachments?.[mediaUrl];
+    // Review staging owns its local copy; ordinary URL-only results remain remote.
+    const hosted =
+      !entry.reviewedTaskId &&
+      attachment?.type === "video" &&
+      !attachment.path &&
+      Boolean(attachment.url);
+    if (hosted && !isHostedVideoUrl(mediaUrl)) {
+      return await deadLetterSessionDelivery(
+        entry,
+        "Generated media expected a hosted URL",
+        params.queueContext,
+      );
+    }
     let blocks = preparedMediaBlocks[mediaUrl];
     if (!blocks) {
-      const attachment = entry.expectedMediaAttachments?.[mediaUrl];
       blocks = await createManagedOutgoingMediaBlocks({
         sessionKey: params.canonicalKey,
         agentId: params.agentId,
@@ -127,7 +140,7 @@ async function persistQueuedGeneratedMedia(params: {
             url: mediaUrl,
             ...(attachment?.name ? { filename: attachment.name } : {}),
             ...(attachment?.mimeType ? { mimeType: attachment.mimeType } : {}),
-            trustedLocal: true,
+            trustedLocal: !hosted,
             ...(attachment?.durationMs !== undefined ? { durationMs: attachment.durationMs } : {}),
             ...(attachment?.width !== undefined ? { width: attachment.width } : {}),
             ...(attachment?.height !== undefined ? { height: attachment.height } : {}),

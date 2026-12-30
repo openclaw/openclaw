@@ -1228,6 +1228,30 @@ describe("scheduleRestartSentinelWake", () => {
     expect(mocks.sendDurableMessageBatchCore).not.toHaveBeenCalled();
   });
 
+  function enqueueHostedVideo(url: string) {
+    return enqueueGeneratedMedia({
+      messageId: "video:hosted:agent-loop",
+      route: { channel: "webchat", to: "agent:main:main", chatType: "direct" },
+      expectedMediaUrls: [url],
+      expectedMediaAttachments: { [url]: { type: "video", url, mimeType: "video/mp4" } },
+    });
+  }
+
+  it("keeps hosted video URLs remote during transcript delivery", async () => {
+    const url = "https://example.com/video.mp4?signature=a%2Bb";
+    await deliverGeneratedMedia(await enqueueHostedVideo(url));
+    expect(mocks.createManagedOutgoingMediaBlocks).toHaveBeenCalledWith(
+      expect.objectContaining({ items: [{ url, mimeType: "video/mp4", trustedLocal: false }] }),
+    );
+  });
+
+  it("settles invalid hosted video references before preparing media", async () => {
+    const entry = await enqueueHostedVideo("unfinished.mp4");
+    await expect(deliverGeneratedMedia(entry)).rejects.toThrow("expected a hosted URL");
+    expect(mocks.createManagedOutgoingMediaBlocks).not.toHaveBeenCalled();
+    expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
+  });
+
   it("persists internal generated media in the owning transcript without another turn", async () => {
     const attachment = {
       type: "audio" as const,
