@@ -326,6 +326,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
         ) => {
           if (
             !activeRun &&
+            !(opts?.repairsAutomation && change === "changed") &&
             callerAgentId &&
             callerSessionKey &&
             !isCronSessionKey(callerSessionKey)

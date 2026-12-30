@@ -69,7 +69,6 @@ const MIMO_THINKING_PROFILE = {
   levels: (["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).map((id) => ({
     id,
   })),
-  defaultLevel: "high",
 } satisfies ProviderThinkingProfile;
 
 function isXiaomiProvider(provider: string) {
@@ -268,15 +267,15 @@ const XIAOMI_PROVIDER_HOOKS = {
     if (!defaultLevel) {
       return undefined;
     }
+    const profile = { ...MIMO_THINKING_PROFILE, defaultLevel };
     if (
       ctx.agentRuntime !== "openclaw" ||
       ctx.api !== "openai-completions" ||
       !isMiMoRoute(ctx.provider, ctx.modelId)
     ) {
-      return MIMO_THINKING_PROFILE;
+      return profile;
     }
     const requestedDefaultLevel = ctx.modelProfileDefaultThinkingLevel;
-    const profile = { ...MIMO_THINKING_PROFILE, defaultLevel };
     return requestedDefaultLevel !== undefined &&
       (requestedDefaultLevel === "adaptive" ||
         ctx.thinkingLevelMap?.[requestedDefaultLevel] !== null)

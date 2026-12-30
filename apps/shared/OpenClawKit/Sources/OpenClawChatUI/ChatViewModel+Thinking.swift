@@ -12,7 +12,7 @@ extension OpenClawChatViewModel {
                 ?? "off")
             : (Self.normalizedThinkingLevel(level) ?? "off")
         if clearsOverride {
-            guard !self.thinkingOverrideIsInherited else { return }
+            guard !self.thinkingOverrideIsInherited || self.prefersExplicitThinkingLevel else { return }
         } else {
             guard next != preferredThinkingLevel || self.thinkingOverrideIsInherited else { return }
         }

@@ -111,6 +111,7 @@ async function startMonitorServer(
   const joined = createDeferred<void>(),
     rejoined = createDeferred<void>();
   const replacementQuitReceived = createDeferred<void>();
+  const privmsgReceived = createDeferred<void>();
   const server = await startIrcTestServer((socket) => {
     const index = sockets.length;
     sockets.push(socket);
@@ -123,6 +124,9 @@ async function startMonitorServer(
       }
       if (index === 1 && line.startsWith("QUIT :")) {
         replacementQuitReceived.resolve();
+      }
+      if (line.startsWith("PRIVMSG ")) {
+        privmsgReceived.resolve();
       }
       if (!line.startsWith("USER ")) {
         return;
@@ -149,6 +153,7 @@ async function startMonitorServer(
     joined: joined.promise,
     rejoined: rejoined.promise,
     replacementQuitReceived: replacementQuitReceived.promise,
+    privmsgReceived: privmsgReceived.promise,
     get connectionCount() {
       return sockets.length;
     },
@@ -258,14 +263,10 @@ describe("IRC automatic reply outcomes", () => {
         runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
       });
       server.sendInbound("bot");
-      await withinTest(
-        vi.waitFor(() =>
-          expect(server.lines.filter((line) => line.startsWith("PRIVMSG "))).toEqual([
-            "PRIVMSG alice :Bird  Attachment: (file not sent because this chat only supports links) Attachment: https://example.org/bird",
-          ]),
-        ),
-        signal,
-      );
+      await withinTest(server.privmsgReceived, signal);
+      expect(server.lines.filter((line) => line.startsWith("PRIVMSG "))).toEqual([
+        "PRIVMSG alice :Bird  Attachment: (file not sent because this chat only supports links) Attachment: https://example.org/bird",
+      ]);
     });
   });
 

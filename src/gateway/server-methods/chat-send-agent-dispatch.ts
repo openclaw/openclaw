@@ -22,6 +22,7 @@ import {
 } from "../../auto-reply/reply/reply-source-binding.js";
 import { isInternalSourceReplyChannel } from "../../auto-reply/reply/source-reply-delivery-mode.js";
 import { readMessageWorkContext } from "../../chat/work-context.js";
+import { runWithoutSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import { amendSessionFailureNotice } from "../../config/sessions/session-run-failure-notice.js";
 import { describeTranscriptCorrectionFailure } from "../../config/sessions/session-transcript-cold-error.js";
 import { reserveAgentTerminalEvent } from "../../infra/agent-events.js";
@@ -265,12 +266,16 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   });
   bindReplySourcePreparationRetry(admission.sourceRef.input, retryDispatch);
   let waitingEntry = admission.admittedSessionEntry ?? admission.initialSessionEntry;
-  admission.sourceRef.input.chatAwaitsResult = () => {
-    waitingEntry =
-      getSessionRowProjection(context)?.readCapabilityEntry({ agentId, storePath, key: sessionKey })
-        ?.entry ?? waitingEntry;
-    return isChatSendSessionAwaitingResult(session, waitingEntry);
-  };
+  admission.sourceRef.input.chatAwaitsResult = () =>
+    runWithoutSessionActorStorage(() => {
+      waitingEntry =
+        getSessionRowProjection(context)?.readCapabilityEntry({
+          agentId,
+          storePath,
+          key: sessionKey,
+        })?.entry ?? waitingEntry;
+      return isChatSendSessionAwaitingResult(session, waitingEntry);
+    });
   const {
     emit: emitServerTiming,
     emitFirstAssistant: emitFirstAssistantServerTiming,
