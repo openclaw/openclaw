@@ -72,7 +72,6 @@ const OMITTED_DIST_SUBTREE_PATTERNS = [
 ] as const;
 type PackageDistExclusionRules = {
   includePackageExcludedFiles?: boolean;
-  declaredPaths?: ReadonlySet<string>;
   files: ReadonlySet<string>;
   prefixes: readonly string[];
   patterns: readonly RegExp[];
@@ -227,22 +226,6 @@ async function collectRelativeFiles(
           return await collectRelativeFiles(entryPath, baseDir, rules, fsLimit);
         }
         if (entry.isFile()) {
-          // Finder can drop .DS_Store into a staged package after it was
-          // sealed. Only the package verifier's scan (the one given the
-          // declared inventory paths) may ignore an undeclared regular
-          // .DS_Store: full scans keep it so sealed installs and local
-          // override capture retain their identity, a declared entry stays
-          // subject to verification, and matching the raw entry name keeps
-          // unrelated files (e.g. a literal backslash before .DS_Store)
-          // visible. Symlinks already threw above.
-          if (
-            entry.name === ".DS_Store" &&
-            !rules.includePackageExcludedFiles &&
-            rules.declaredPaths &&
-            !rules.declaredPaths.has(relativePath)
-          ) {
-            return [];
-          }
           return isPackagedDistPath(relativePath, rules) ? [relativePath] : [];
         }
         if (rules.includePackageExcludedFiles) {
@@ -265,19 +248,15 @@ export async function collectPackageDistInventory(
   options: {
     packageManifest?: unknown;
     includePackageExcludedFiles?: boolean;
-    declaredPaths?: ReadonlySet<string>;
   } = {},
 ): Promise<string[]> {
   const rules = options.includePackageExcludedFiles
     ? { ...collectPackageDistExclusionRules({}), includePackageExcludedFiles: true }
-    : {
-        ...(options.packageManifest === undefined
-          ? collectPackageDistExclusionRules(
-              await readJsonIfExists<unknown>(path.join(packageRoot, "package.json")),
-            )
-          : collectPackageDistExclusionRules(options.packageManifest)),
-        declaredPaths: options.declaredPaths,
-      };
+    : options.packageManifest === undefined
+      ? collectPackageDistExclusionRules(
+          await readJsonIfExists<unknown>(path.join(packageRoot, "package.json")),
+        )
+      : collectPackageDistExclusionRules(options.packageManifest);
   const fsLimit = pLimit(PACKAGE_DIST_INVENTORY_SCAN_CONCURRENCY);
   return await collectRelativeFiles(path.join(packageRoot, "dist"), packageRoot, rules, fsLimit);
 }
@@ -345,12 +324,8 @@ async function readPackageDistJsonIfExists<T>(
 export async function collectPackageDistContentInventory(
   packageRoot: string,
   inventory?: string[],
-  options: { declaredPaths?: ReadonlySet<string> } = {},
 ): Promise<PackageDistContentInventoryEntry[]> {
-  const files = (
-    inventory ??
-    (await collectPackageDistInventory(packageRoot, { declaredPaths: options.declaredPaths }))
-  ).filter(
+  const files = (inventory ?? (await collectPackageDistInventory(packageRoot))).filter(
     (file) => file !== PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH,
   );
   const packageFs = await openPackageDistFsRootIfPresent(packageRoot);
@@ -406,11 +381,10 @@ export async function collectPackageDistContentInventoryErrors(
   if (expected === null) {
     return [];
   }
+  const actual = await collectPackageDistContentInventory(packageRoot);
   return comparePackageDistContentInventory(
     expected,
-    await collectPackageDistContentInventory(packageRoot, undefined, {
-      declaredPaths: new Set(expected.map((entry) => entry.path)),
-    }),
+    actual.filter((entry) => path.basename(entry.path) !== ".DS_Store"),
     warnings,
   );
 }
