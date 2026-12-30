@@ -229,6 +229,42 @@ describe("sessionsCommand", () => {
     },
   );
 
+  it.each([
+    ["200k", 200_000],
+    ["1m", 1_000_000],
+  ])("reports the %s window chosen for the session", async (contextWindow, contextTokens) => {
+    catalogState.readActiveGatewayLockIdentity.mockResolvedValue(gatewayOwner);
+    catalogState.callGateway.mockResolvedValue({
+      models: [
+        {
+          provider: "anthropic",
+          id: "claude-opus-5-6",
+          name: "Claude Opus 5.6",
+          contextWindow: 1_000_000,
+          contextWindows: [
+            { id: "200k", label: "200K", contextWindow: 200_000 },
+            { id: "1m", label: "1M", contextWindow: 1_000_000 },
+          ],
+          contextWindowDefault: "1m",
+        },
+      ],
+    });
+    const store = await writeSession("chosen-window", {
+      updatedAt: Date.now(),
+      modelProvider: "anthropic",
+      model: "claude-opus-5-6",
+      contextWindow,
+    });
+    configureModels("anthropic/claude-opus-5-6", {}, {}, store);
+
+    const payload = await runSessionsJson<SessionsJsonPayload>(
+      (options, runtime) => sessionsCommand({ ...options, store: undefined }, runtime),
+      store,
+    );
+
+    expect(payload.sessions?.[0]).toMatchObject({ contextTokens });
+  });
+
   it.each(["absent", "unreachable", "interrupted", "uninspectable", "other-workspace"])(
     "preserves verified capacity for auto runtime when the Gateway is %s",
     async (gatewayState) => {

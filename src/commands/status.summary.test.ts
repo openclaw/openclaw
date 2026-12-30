@@ -30,6 +30,7 @@ const statusSummaryMocks = vi.hoisted(() => ({
     typeof import("../plugins/channel-plugin-ids.js").hasConfiguredChannelsForReadOnlyScopeAsync
   >(async () => true),
   buildChannelSummary: vi.fn(async () => ["ok"]),
+  resolveManifestStaticModel: vi.fn(),
   resolveProviderStaticModel: vi.fn(),
   getPreparedModelCatalogSnapshot:
     vi.fn<typeof import("../agents/prepared-model-catalog.js").getPreparedModelCatalogSnapshot>(),
@@ -95,7 +96,7 @@ vi.mock("../status/summary.runtime.js", async (importOriginal) => {
 
 // mock-isolation: Keep manifest discovery offline and exercise the provider fallback with fixture data.
 vi.mock("../agents/embedded-agent-runner/model.static-catalog.js", () => ({
-  createBundledStaticCatalogModelResolver: () => () => undefined,
+  createBundledStaticCatalogModelResolver: () => statusSummaryMocks.resolveManifestStaticModel,
   createBundledProviderStaticCatalogContextResolver: vi.fn(
     () => statusSummaryMocks.resolveProviderStaticModel,
   ),
@@ -220,6 +221,7 @@ describe("getStatusSummary", () => {
     clearActiveCredentialDegradedOwner("account", "telegram:work");
     setActiveDegradedSecretOwners([]);
     statusSummaryMocks.hasConfiguredChannelsForReadOnlyScopeAsync.mockResolvedValue(true);
+    statusSummaryMocks.resolveManifestStaticModel.mockReset();
     statusSummaryMocks.resolveProviderStaticModel.mockReset();
     statusSummaryMocks.listSessionEntriesCore.mockReturnValue([]);
     vi.mocked(peekSystemEvents).mockReset().mockReturnValue([]);
@@ -654,6 +656,75 @@ describe("getStatusSummary", () => {
       });
     },
   );
+
+  it.each([
+    ["200k", 200_000, "Gateway", "openclaw"],
+    ["200k", 200_000, "manifest", "openclaw"],
+    ["200k", 200_000, "manifest", "claude-cli"],
+    ["1m", 1_000_000, "manifest", "openclaw"],
+  ])(
+    "reports the chosen %s window as %i (%s catalog, %s)",
+    async (contextWindow, contextTokens, catalog, runtimeId) => {
+      vi.mocked(statusSummaryRuntime.resolveSessionRuntime).mockReturnValueOnce({
+        id: runtimeId,
+        label: runtimeId,
+      });
+      vi.mocked(statusSummaryRuntime.resolveContextTokensForModel).mockImplementation(
+        resolveContextTokensForModelFromCache,
+      );
+      const model = { provider: "anthropic", model: "claude-opus-5-6" };
+      vi.mocked(statusSummaryRuntime.resolveSessionModelRef).mockReturnValue(model);
+      const entry = {
+        provider: model.provider,
+        id: model.model,
+        name: "Claude Opus 5.6",
+        contextWindow: 1_000_000,
+        contextWindows: [
+          { id: "200k", label: "200K", contextWindow: 200_000 },
+          { id: "1m", label: "1M", contextWindow: 1_000_000 },
+        ],
+        contextWindowDefault: "1m",
+      };
+      if (catalog === "Gateway") {
+        statusSummaryMocks.getPreparedModelCatalogSnapshot.mockReturnValue({
+          entries: [entry],
+          routeVariants: [],
+        });
+      } else {
+        statusSummaryMocks.resolveManifestStaticModel.mockReturnValue(entry);
+      }
+      setSession({ modelProvider: model.provider, model: model.model, contextWindow });
+
+      const summary = await getStatusSummary();
+
+      expect(summary.sessions.recent[0]).toMatchObject({ contextTokens });
+    },
+  );
+
+  it("keeps a native runtime's saved capacity when the chosen window no longer exists", async () => {
+    vi.mocked(statusSummaryRuntime.resolveSessionRuntime).mockReturnValueOnce({
+      id: "native-fixture",
+      label: "Native",
+    });
+    vi.mocked(statusSummaryRuntime.resolveContextTokensForModel).mockImplementation(
+      resolveContextTokensForModelFromCache,
+    );
+    const model = { provider: "ollama", model: "qwen3:4b" };
+    vi.mocked(statusSummaryRuntime.resolveSessionModelRef).mockReturnValue(model);
+    statusSummaryMocks.resolveManifestStaticModel.mockReturnValue({ contextWindow: 128_000 });
+    setSession({
+      modelProvider: model.provider,
+      model: model.model,
+      agentHarnessId: "native-fixture",
+      contextTokens: 96_000,
+      contextTokensSource: "resolved-v1",
+      contextWindow: "200k",
+    });
+
+    const summary = await getStatusSummary();
+
+    expect(summary.sessions.recent[0]).toMatchObject({ contextTokens: 96_000 });
+  });
 
   it.each([
     {

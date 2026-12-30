@@ -373,15 +373,17 @@ async function resolveReportContextTokens(
           params.provider,
           model,
         );
+  const contextWindowProfile = resolveModelContextWindowProfile({
+    catalogEntry: modelEntry,
+    selected: targetSessionEntry?.contextWindow,
+  });
   const modelContext = resolveModelContextTokenProjection({
     cfg: params.cfg,
     provider: params.provider,
     model,
     modelContextTokens: modelEntry?.contextTokens,
-    modelContextWindow: resolveModelContextWindowProfile({
-      catalogEntry: modelEntry,
-      selected: targetSessionEntry?.contextWindow,
-    }).contextTokens,
+    modelContextWindow: contextWindowProfile.contextTokens,
+    contextWindowCap: contextWindowProfile.contextWindowCap,
     allowCacheLookup: false,
   });
   return (

@@ -424,14 +424,16 @@ export async function sessionsCommand(
         runtimeId: agentRuntime.id,
         allowApiFallback: false,
       }).entry;
+    const contextWindowProfile = resolveModelContextWindowProfile({
+      catalogEntry,
+      selected: entry.contextWindow,
+    });
     const modelContext = resolveModelContextTokenProjection({
       cfg,
       provider: modelRef.provider,
       model: modelRef.model,
-      modelContextWindow: resolveModelContextWindowProfile({
-        catalogEntry,
-        selected: entry.contextWindow,
-      }).contextTokens,
+      modelContextWindow: contextWindowProfile.contextTokens,
+      contextWindowCap: contextWindowProfile.contextWindowCap,
       modelContextTokens: catalogEntry?.contextTokens,
       allowCacheLookup: false,
       allowAsyncLoad: false,

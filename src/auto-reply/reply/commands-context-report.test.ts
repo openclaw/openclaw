@@ -542,6 +542,35 @@ describe("buildContextReply", () => {
     },
   );
 
+  it.each([
+    ["200k", "1m", 200_000],
+    ["1m", "200k", 1_000_000],
+    [undefined, "200k", 200_000],
+  ])(
+    "reports the window in use (chosen=%s default=%s)",
+    async (contextWindow, contextWindowDefault, expected) => {
+      const params = makeParams("/context json", false);
+      params.provider = "anthropic";
+      params.model = "claude-opus-5-6";
+      params.sessionEntry!.contextWindow = contextWindow;
+      params.thinkingCatalog = [
+        {
+          provider: "anthropic",
+          id: "claude-opus-5-6",
+          contextWindow: 1_000_000,
+          contextWindows: [
+            { id: "200k", label: "200K", contextWindow: 200_000 },
+            { id: "1m", label: "1M", contextWindow: 1_000_000 },
+          ],
+          contextWindowDefault,
+        },
+      ];
+
+      const result = await buildContextReply(params);
+      expect(JSON.parse(result.text ?? "{}").session.contextTokens).toBe(expected);
+    },
+  );
+
   it("measures the card against the last run's validated prompt budget, like the Control UI", async () => {
     const usage = { input: 100, output: 5, cacheRead: 900, cacheWrite: 0, totalTokens: 1_005 };
     await withTranscript(

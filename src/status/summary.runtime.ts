@@ -14,6 +14,7 @@ import {
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-view.js";
+import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
 import { resolveConfiguredModelRef } from "../agents/model-selection-shared.js";
 import { parseModelRef, resolvePersistedSelectedModelRef } from "../agents/model-selection.js";
@@ -39,14 +40,31 @@ const staticModelCatalogResolverLoader = createLazyImportLoader(async () => {
   };
 });
 
+type ModelContextEntry = Pick<
+  ModelCatalogEntry,
+  | "contextWindow"
+  | "contextWindowSource"
+  | "contextWindows"
+  | "contextWindowDefault"
+  | "contextTokens"
+>;
+
 async function createStatusModelContextResolver(cfg: OpenClawConfig) {
   const { resolveManifestModel, createProviderContextResolver } =
     await staticModelCatalogResolverLoader.load();
   const resolveProviderContext = createProviderContextResolver({ cfg });
-  const modelContextCache = new Map<
-    string,
-    Promise<{ modelContextWindow?: number; modelContextTokens?: number }>
-  >();
+  const staticModels = new Map<string, Promise<ModelContextEntry | undefined>>();
+  const readStaticModel = (provider: string, modelId: string) => {
+    const key = `${provider}\0${modelId}`;
+    let model = staticModels.get(key);
+    if (!model) {
+      model = (async () =>
+        resolveManifestModel({ provider, modelId }) ??
+        (await resolveProviderContext({ provider, modelId })))().catch(() => undefined);
+      staticModels.set(key, model);
+    }
+    return model;
+  };
   return async (
     provider: string | undefined,
     model: string | undefined,
@@ -65,9 +83,12 @@ async function createStatusModelContextResolver(cfg: OpenClawConfig) {
           workspaceDir: sessionEntry?.spawnedWorkspaceDir,
         })
       : undefined;
+    const readsStaticCapacity =
+      runtimeId === "openclaw" || runtimeId === "auto" || runtimeId === provider;
+    let entry: ModelContextEntry | undefined;
     if (catalog) {
       const logicalEntry = findModelInCatalog(catalog.entries, provider, model);
-      const entry =
+      entry =
         logicalEntry &&
         selectModelCatalogRuntimeEntry({
           entry: logicalEntry,
@@ -75,37 +96,23 @@ async function createStatusModelContextResolver(cfg: OpenClawConfig) {
           runtimeId,
           allowApiFallback: false,
         }).entry;
-      return {
-        modelContextWindow: resolveModelContextWindowProfile({
-          catalogEntry: entry,
-          selected: sessionEntry?.contextWindow,
-        }).contextTokens,
-        modelContextTokens: entry?.contextTokens,
-      };
+    } else if (readsStaticCapacity || sessionEntry?.contextWindow) {
+      entry = await readStaticModel(provider, model);
     }
-    if (runtimeId !== "openclaw" && runtimeId !== "auto" && runtimeId !== provider) {
-      return {};
+    const contextWindowProfile = resolveModelContextWindowProfile({
+      catalogEntry: entry,
+      selected: sessionEntry?.contextWindow,
+    });
+    if (!catalog && !readsStaticCapacity) {
+      return contextWindowProfile.contextWindow === sessionEntry?.contextWindow
+        ? { contextWindowCap: contextWindowProfile.contextWindowCap }
+        : {};
     }
-    const key = `${provider}\0${model}`;
-    const cached = modelContextCache.get(key);
-    if (cached) {
-      return cached;
-    }
-    const resolved = (async () => {
-      try {
-        const entry =
-          resolveManifestModel({ provider, modelId: model }) ??
-          (await resolveProviderContext({ provider, modelId: model }));
-        return {
-          ...(entry?.contextWindow ? { modelContextWindow: entry.contextWindow } : {}),
-          ...(entry?.contextTokens ? { modelContextTokens: entry.contextTokens } : {}),
-        };
-      } catch {
-        return {};
-      }
-    })();
-    modelContextCache.set(key, resolved);
-    return resolved;
+    return {
+      modelContextWindow: contextWindowProfile.contextTokens,
+      contextWindowCap: contextWindowProfile.contextWindowCap,
+      modelContextTokens: entry?.contextTokens,
+    };
   };
 }
 

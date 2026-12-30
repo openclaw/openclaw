@@ -18,10 +18,12 @@ export function resolveModelContextWindowProfile(params: {
   const effective = selected ?? fallback;
   const window = params.catalogEntry?.contextWindow;
   const limit = params.catalogEntry?.contextWindowSource === "synthetic" ? undefined : window;
+  const contextWindowCap = effective && Math.min(effective.contextWindow, limit ?? Infinity);
   return {
     contextWindow: effective?.id,
     contextWindows: contextWindows.length > 0 ? contextWindows : undefined,
     contextWindowDefault,
-    contextTokens: effective ? Math.min(effective.contextWindow, limit ?? Infinity) : window,
+    contextTokens: contextWindowCap ?? window,
+    contextWindowCap,
   };
 }
