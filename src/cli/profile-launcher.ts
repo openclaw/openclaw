@@ -1,5 +1,5 @@
-import { statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { constants, statSync } from "node:fs";
+import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -12,6 +12,7 @@ import {
 } from "../infra/git-release-paths.js";
 import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import { rewriteUpdateFlagArgv } from "./argv.js";
+import { resolveCliContainerTarget } from "./container-target.js";
 import { normalizeProfileName } from "./profile-name.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 
@@ -26,7 +27,7 @@ export async function resolveProfileLauncher(root: string, marker: string | null
     return null;
   }
   const profile = normalizeProfileName(parsed.profile ?? process.env.OPENCLAW_PROFILE);
-  if (!profile) {
+  if (!profile || resolveCliContainerTarget(process.argv)) {
     return null;
   }
   const argv = rewriteUpdateFlagArgv(parsed.argv);
@@ -47,6 +48,7 @@ export async function resolveProfileLauncher(root: string, marker: string | null
   if (marker === launcher || !statSync(entry, { throwIfNoEntry: false })?.isFile()) {
     return null;
   }
+  await access(entry, constants.R_OK);
   const cli = resolveExecutablePath("openclaw");
   if (!cli || normalizePathForComparison(cli) !== path.join(root, "openclaw.mjs")) {
     return null;

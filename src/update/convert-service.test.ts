@@ -179,6 +179,7 @@ it.each(["npm", "pnpm"] as const)(
         `export { resolveProfileLauncher } from ${JSON.stringify(new URL("../cli/profile-launcher.ts", import.meta.url).href)};`,
       );
       vi.stubEnv("OPENCLAW_RELEASE_LAUNCHER_FORWARDED", undefined);
+      vi.stubEnv("OPENCLAW_CONTAINER", undefined);
       const rootUrl = pathToFileURL(root + path.sep);
       const uid =
         typeof process.geteuid === "function"
@@ -190,7 +191,22 @@ it.each(["npm", "pnpm"] as const)(
       }
       argv.mockReturnValue(["node", "openclaw", "--profile", "default", "doctor", "--fix"]);
       await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(false);
+      argv.mockReturnValue(["node", "openclaw", "--container", "demo", "doctor", "--fix"]);
+      await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(false);
+      vi.stubEnv("OPENCLAW_CONTAINER", "demo");
+      argv.mockReturnValue(["node", "openclaw", "doctor", "--fix"]);
+      await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(false);
+      vi.stubEnv("OPENCLAW_CONTAINER", undefined);
       uid?.mockRestore();
+      if (process.geteuid && process.geteuid() !== 0) {
+        const entry = path.join(selected, "dist", "entry.js");
+        await fs.chmod(entry, 0o000);
+        try {
+          await expect(forwardToReleaseLauncher(rootUrl, async () => true)).resolves.toBe(false);
+        } finally {
+          await fs.chmod(entry, 0o644);
+        }
+      }
       await expect(select("gateway", "restart")).resolves.toBeNull();
       service.mockResolvedValueOnce(null);
       await expect(select("dashboard")).resolves.toBeNull();
