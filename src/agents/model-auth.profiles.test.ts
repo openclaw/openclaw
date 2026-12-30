@@ -413,6 +413,39 @@ it.each([
   );
 });
 
+it.each([
+  { name: "uses the shared login", own: undefined, expected: "ops-key" },
+  { name: "prefers its own login", own: "openai:ops", expected: "own-key" },
+  { name: "prefers its own differently named login", own: "openai:own", expected: "own-key" },
+])("$name when another agent owns the shared logins", async ({ own, expected }) => {
+  await withAuthState(
+    async (state) => {
+      const agentDir = state.agentDir("analyst");
+      writePersistedAuthProfileStoreRaw(
+        authStore({ "openai:ops": keyCredential("openai", "ops-key") }),
+        state.agentDir("ops"),
+      );
+      if (own) {
+        writePersistedAuthProfileStoreRaw(
+          authStore({ [own]: keyCredential("openai", "own-key") }),
+          agentDir,
+        );
+      }
+      const cfg: OpenClawConfig = {
+        agents: {
+          ownership: "explicit",
+          defaults: { authInheritance: { agentId: "ops" } },
+          entries: { ops: {}, analyst: {} },
+        },
+      };
+
+      expect(await hasAuth({ provider: "openai", cfg, agentDir })).toBe(true);
+      expect((await resolveAuth({ provider: "openai", cfg, agentDir })).apiKey).toBe(expected);
+    },
+    { env: { OPENAI_API_KEY: undefined } },
+  );
+});
+
 describe("getApiKeyForModelCore", () => {
   it.each([
     ["openai-responses", "openai:api-key", "direct-openai-key", "api-key"],
