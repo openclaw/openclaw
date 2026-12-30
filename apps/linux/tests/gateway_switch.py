@@ -404,8 +404,9 @@ class GatewaySwitchFixture(GatewayFixture):
             if preferences.read_bytes() != selected or generated.read_bytes() != saved:
                 raise RuntimeError(f"Restart displaced the selected command for {handler_id}")
             if redirect is not None:
+                destination = installed if redirect.is_dir() else receiver
                 redirect.unlink()
-                redirect.symlink_to(receiver)
+                redirect.symlink_to(destination)
             self.chrome.command("gio", "open", "openclaw://dashboard")
             self.chrome.until(lambda: received.exists() and received.read_text() == "openclaw://dashboard\n",
                               f"URL delivered to the selected command for {handler_id}")
@@ -437,9 +438,14 @@ class GatewaySwitchFixture(GatewayFixture):
         alias.symlink_to(binary)
         generated.write_text(old_entry.replace(f'"{previous}"', str(alias)))
         app = restart_with_receiver(generated.name, redirect=alias)
+        current = installed / "current"
+        current.symlink_to(binary.parent)
+        generated.write_text(old_entry.replace(f'"{previous}"', str(current / binary.name)))
+        app = restart_with_receiver(generated.name, redirect=current)
+        current.unlink()
         alias.unlink()
         alias.symlink_to(binary)
-        record("restart keeps user wrappers and a redirectable symlink with the same executable name")
+        record("restart keeps user wrappers, executable symlinks and directory symlinks")
 
         def stale_registration():
             os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"

@@ -77,8 +77,6 @@ fn release_filename<'a>(path: &'a Path, product: &str) -> Option<&'a str> {
 fn same_or_missing(previous: &Path, target: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
 
-    // Keep a user's symlink even when it currently points to this binary.
-    // Resolving it here would break the next switch to a different target.
     if previous == target {
         return true;
     }
@@ -429,8 +427,15 @@ pub(crate) fn register_linux(
         let Some(previous) = generated_target(&command, name, product, target) else {
             return Ok(());
         };
+        // A symlink anywhere in the part of Exec we'd replace can switch
+        // releases independently, even if it points to this very binary now.
+        let redirected = previous
+            .ancestors()
+            .take_while(|path| !target.starts_with(path))
+            .any(Path::is_symlink);
         if entry.value("Desktop Entry", "Name")?.as_str() != product
             || entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
+            || redirected
             || !owns_entry(&generated, &file, Some(OsStr::new(command.as_str())))?
             || (!same_or_missing(&previous, target)
                 && !upgrades_image(&entry, &previous, product, &mime, &version))
