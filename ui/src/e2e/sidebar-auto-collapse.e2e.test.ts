@@ -740,6 +740,47 @@ suite.define(() => {
     },
   );
 
+  it("fits against the narrower Sessions column a landscape tablet renders", async () => {
+    await suite.withPage(
+      {
+        ...createControlUiE2eContextOptions(),
+        viewport: { width: 850, height: 600 },
+        hasTouch: true,
+        isMobile: true,
+      },
+      async ({ page }) => {
+        await seedChatSettings(page, suite.server.baseUrl, {
+          navWidth: 400,
+          sidebarSessionLayouts: { [SESSION_KEY]: conversationSide(430) },
+        });
+        await openChat(page);
+        await expect.poll(() => visibleConversationWidth(page)).toBe(430);
+        await expectSidebar(page, "open");
+      },
+    );
+  });
+
+  it("fits a restored chat panel before its lazy region arrives", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 991, height: HEIGHT } },
+      async ({ page }) => {
+        const held: string[] = [];
+        await page.route("**/*chat-sidebar-region.runtime*", (route) => {
+          held.push(route.request().url());
+        });
+        await seedChatSettings(page, suite.server.baseUrl, {
+          sidebarSessionLayouts: { [SESSION_KEY]: conversationMain(430) },
+        });
+        await openChat(page);
+        await expectSidebar(page, "collapsed");
+        expect(held.length).toBeGreaterThan(0);
+        expect(await page.locator("openclaw-chat-sidebar-region .side-panel__panel").count()).toBe(
+          0,
+        );
+      },
+    );
+  });
+
   it("keeps a sidebar the user collapsed closed when the window widens", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1600, height: HEIGHT } },
