@@ -412,6 +412,11 @@ export async function setupGatewayDesktop(params: {
     if (!canTurnOff) {
       return config;
     }
+  } else if (params.action === "off") {
+    const effect = retryOff
+      ? `This will clear the previous desktop approval for this Gateway profile on ${host}.`
+      : `Turning off desktop control will revoke this Gateway profile’s access to the desktop on ${host}.`;
+    await prompter.note(`${effect} No new system permissions are needed.`, title);
   } else {
     await prompter.note(
       [

@@ -451,7 +451,7 @@ function desktopRpc(
       expect(initial.step?.message).not.toContain("configure --section");
     }
     expect((await next()).step?.initialValue).toBe("skip");
-    return { next, sessionId };
+    return { next, sessionId, disclosure: initial.step?.message };
   };
 
   return {
@@ -713,6 +713,7 @@ it("releases a saved desktop grant for a different administrator to revoke", asy
     const remote = authorizationClient("remote", ["operator.admin"]);
     const other = desktopRpc(context, remote, () => true);
     const grant = await start("setup");
+    expect(grant.disclosure).toContain("approve permissions");
     const stale = {
       sessionId: grant.sessionId,
       answer: { stepId: getSession(context, grant.sessionId).getCurrentStep()?.id, value: "allow" },
@@ -742,6 +743,12 @@ it("releases a saved desktop grant for a different administrator to revoke", asy
         lastTest: { outcome: "passed" },
       },
     });
+    const skip = await other.start("off");
+    expect(skip.disclosure).toContain("No new system permissions are needed.");
+    expect(skip.disclosure).not.toContain("test window");
+    expect((await skip.next("skip")).desktopOutcome).toBe("unchanged");
+    expect(await hasStoredComputerConsent(file)).toBe(true);
+    expect(await passiveStatus()).toMatchObject({ desktop: { selection: "on" } });
     const retry = { flow: "desktop", desktopAction: "off" };
     const lost = await other.rpc("wizard.start", retry);
     expectBusy(await callWizard("wizard.start", retry, context, vi.fn(), undefined, client));
@@ -1223,6 +1230,9 @@ it.each(["off", "failed publication", "cleanup", "grant", "unchanged"])(
           await grant();
         } else if (scenario !== "unchanged") {
           const off = await start("off");
+          if (scenario === "cleanup") {
+            expect(off.disclosure).toContain("clear the previous desktop approval");
+          }
           if (scenario === "failed publication") {
             const previous = await fs.readFile(file, "utf8");
             const write = shared.writeWizardConfigFile;
