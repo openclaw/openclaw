@@ -157,7 +157,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
       dock.open = open;
       dock.syncReservation();
       if (persist) {
-        dock.persist();
+        dock.persist(open);
       }
       deps.notify();
     },
@@ -200,13 +200,13 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
       deps.notify();
     },
 
-    persist() {
+    persist(open?: boolean) {
       if (deps.sheet) {
         return;
       }
-      persistedOpen = dock.open;
+      persistedOpen = open ?? (suppressed ? persistedOpen : dock.open);
       deps.layout.save({
-        open: dock.open,
+        open: persistedOpen,
         dock: dock.dock,
         height: dock.height,
         width: preferredWidth,
