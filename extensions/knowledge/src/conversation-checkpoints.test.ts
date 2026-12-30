@@ -930,6 +930,49 @@ it("keeps a receiptless global checkpoint with its owner when its remark names a
   ]);
 });
 
+it("keeps both exact tab cutoffs when a decorated row mentions the other chat", () => {
+  const other = "agent:main:another-chat";
+  const body = [
+    [`\`${key}\``, iso, `see ${other}`].join("\t"),
+    [key, new Date(through + 1).toISOString()].join("\t"),
+    [other, new Date(through - 1).toISOString()].join("\t"),
+  ].join("\n");
+  const resolve = conversationCheckpoints(new Map([[1, note(1, body)]]), receipts);
+  expect([resolve(key).cursor?.through, resolve(other).cursor?.through]).toEqual([
+    through + 1,
+    through - 1,
+  ]);
+});
+
+it("still refuses a tab row with two chat keys in the first field", () => {
+  const other = "agent:main:another-chat";
+  const row = `\`${key}\` and \`${other}\`\t${iso}`;
+  const resolve = conversationCheckpoints(new Map([[1, note(1, row)]]), receipts);
+  expect(() => resolve(key)).toThrow("ambiguous");
+  expect(() => resolve(other)).toThrow("ambiguous");
+});
+
+it("refuses a qualified last-learned continuation after a skip with an inline reason", () => {
+  const body = `- ${key} — skipped: history unavailable\n\nLast learned: ${iso} (from archive)`;
+  expect(() => conversationCheckpoints(new Map([[1, note(1, body)]]), receipts)(key)).toThrow(
+    "ambiguous",
+  );
+});
+
+it("uses the root cutoff beside an unresolved skip in Part 2, but refuses the skip alone", () => {
+  const skip = note(2, `- ${key} — skipped\n\nLast learned: 2027-01-15 08:00:00 (local time)`);
+  const root = note(1, `${key}\t${iso}`);
+  const resolve = conversationCheckpoints(
+    new Map([
+      [1, root],
+      [2, skip],
+    ]),
+    receipts,
+  );
+  expect(resolve(key).cursor?.through).toBe(through);
+  expect(() => conversationCheckpoints(new Map([[2, skip]]), receipts)(key)).toThrow("ambiguous");
+});
+
 it("keeps a completed decorated tab row with a skip mentioned in a remark", () => {
   const row = [`\`${key}\``, iso, "(1 tool message skipped)"].join("\t");
   expect(conversationCheckpoints(new Map([[1, note(1, row)]]), receipts)(key).cursor?.through).toBe(

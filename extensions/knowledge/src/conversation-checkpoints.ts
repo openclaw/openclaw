@@ -38,7 +38,7 @@ const namedLastProgressField =
 const skipStatus = /^(?:skipped|unread|failed|not (?:read|learned|processed))$/iu;
 const skipped = /\b(?:skipped|unread|failed|not (?:read|learned|processed))\b/iu;
 
-function isTabSkipStatus(cell: string | undefined) {
+function isSkipStatus(cell: string | undefined) {
   const status = cell
     ?.trim()
     .replace(/(?:\s*\([^()]+\)|\s*:\s*\S.*|(?:\s*[—–]|\s+-)\s+\S.*)$/u, "");
@@ -76,7 +76,7 @@ function legacySkipKey(line: string) {
   const [, wrapped, bare, status] =
     /^\s*[-*+]\s+(?:`(agent:[^`]+)`|(agent:\S+))\s+[—–-]\s+(.+)$/u.exec(line) ?? [];
   const key = wrapped ?? bare;
-  return key && status && skipStatus.test(status.trim()) ? key : undefined;
+  return key && isSkipStatus(status) ? key : undefined;
 }
 
 function exactLegacySkipKey(line: string) {
@@ -168,7 +168,9 @@ function tabCursor(line: string, receipts: Receipts) {
             requestId ||
             /^\d{13}$/u.test(activity ?? ""))
         ? [key]
-        : tokens(line).filter((name) => name.startsWith("agent:"));
+        : first.length
+          ? first
+          : tokens(line).filter((name) => name.startsWith("agent:"));
   const names = mentions.length ? mentions : bare ? [key] : [];
   const direct = (exact || whole) && names.length === 1 && names[0] === key;
   const listedAt =
@@ -203,9 +205,9 @@ function tabCursor(line: string, receipts: Receipts) {
     suffixAliases,
     competing: provenAliases.length > 1 || new Set(names).size > 1,
     skip:
-      isTabSkipStatus(activity) ||
+      isSkipStatus(activity) ||
       (!direct && skipped.test(key.replaceAll(owned ?? names[0] ?? "", ""))) ||
-      (!structured && [receipt, extra, next, ...remarks].some(isTabSkipStatus)),
+      (!structured && [receipt, extra, next, ...remarks].some(isSkipStatus)),
     writable,
     entry:
       through === undefined
@@ -288,6 +290,7 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
   const partialRows: number[] = [];
   let partial: Partial | undefined;
   let uncertain = false;
+  let unresolvedSkip = false;
   const skipTimes: number[] = [];
   for (const index of positions) {
     const line = lines[index]!;
@@ -343,7 +346,7 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
           uncertain = true;
         }
       }
-      uncertain ||= annotated && dates.length === 0;
+      unresolvedSkip ||= annotated && dates.length === 0;
       continue;
     }
     const { dates, continued } = markdownProgress(remaining, lines[index + 1]);
@@ -400,6 +403,7 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
     entries: current,
     rows,
     skipTimes,
+    unresolvedSkip,
     keepsBoundary,
     partial,
     partialRows,
@@ -541,6 +545,7 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     let target: Location | undefined;
     let tail: Location | undefined = last && { page: last, rows: [] };
     const skipTimes: number[] = [];
+    let unresolvedSkip = false;
     let fallback: Entry | undefined;
     const partialLocations = new Map<Page, Location & { cursor: Partial }>();
     const completedLocations = new Map<Page, Location>();
@@ -555,6 +560,7 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
       }
       const parsed = readPage(page, key, positions, receipts);
       skipTimes.push(...parsed.skipTimes);
+      unresolvedSkip ||= parsed.unresolvedSkip;
       if (parsed.partial) {
         partialLocations.set(page, { page, rows: parsed.partialRows, cursor: parsed.partial });
       }
@@ -625,7 +631,9 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
         partialWidens = widens;
       }
     }
+    // An unqualified skip annotation cannot displace saved progress in another note.
     if (
+      (unresolvedSkip && !complete && !activePartial) ||
       skipTimes.some(
         (time) =>
           time > (complete?.through ?? -Infinity) &&
