@@ -619,9 +619,14 @@ fn install_guidance(stdout: &[u8]) -> Option<String> {
     let result: Value = serde_json::from_slice(stdout).ok()?;
     let error = result.get("error")?.as_str()?;
     let unsafe_directory = cfg!(target_os = "linux")
-        && error.starts_with(
-            "Gateway install blocked: SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions]",
-        );
+        && error
+            .strip_prefix("Gateway install blocked: ")
+            .is_some_and(|reason| {
+                reason
+                    .strip_prefix("Error: ")
+                    .unwrap_or(reason)
+                    .starts_with("SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions]")
+            });
     if result.get("ok").and_then(Value::as_bool) == Some(true)
         || (!unsafe_directory
             && result.get("result").and_then(Value::as_str)
