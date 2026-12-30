@@ -523,7 +523,8 @@ function isExactMediaDirective(
     return (
       source === payload.trim() &&
       quotedList.exact &&
-      parts.every((part, index) => part.slice(1, -1) === media[index])
+      parts.length === media.length &&
+      parts.every((part, index) => unwrapQuoted(part) === media[index])
     );
   }
   if (media.length === 1) {
@@ -539,7 +540,14 @@ function isExactMediaDirective(
   const matches = (wholeSpan: boolean) =>
     parts.every((part, index) => {
       const last = index === parts.length - 1;
-      const stripSuffix = last ? wholeSpan : part.endsWith(",");
+      if (wholeSpan && last) {
+        if (!part.endsWith("`")) {
+          return false;
+        }
+        const raw = part.slice(0, -1).trimEnd();
+        return raw.trim() === raw && (unwrapQuoted(raw) ?? raw) === media[index]?.trimEnd();
+      }
+      const stripSuffix = !last && part.endsWith(",");
       const token = stripSuffix ? part.slice(0, -1) : part;
       const raw = leadingTick && !wholeSpan && index === 0 ? "`" + token : token;
       return raw.trim() === raw && (unwrapQuoted(raw) ?? raw) === media[index];

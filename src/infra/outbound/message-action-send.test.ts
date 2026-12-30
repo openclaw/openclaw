@@ -430,6 +430,11 @@ describe("runMessageAction plugin dispatch", () => {
     const pair = ["chart.txt", "report.pdf"] as const;
     it.each([
       ['MEDIA: ["/sandbox/chart.txt", "/sandbox/report.pdf"]', pair],
+      ['MEDIA: [" /sandbox/chart.txt", "/sandbox/report.pdf"]', pair],
+      ['MEDIA: ["/sandbox/chart.txt", "/sandbox/report.pdf "]', pair],
+      ['MEDIA: " chart.txt " " report.pdf "', pair],
+      ["MEDIA: ' chart.txt', 'report.pdf '", pair],
+      ['MEDIA: " chart.txt" `report.pdf `', pair],
       ["MEDIA: /sandbox/chart.txt /sandbox/report.pdf", pair],
       ["MEDIA: /sandbox/chart.txt, /sandbox/report.pdf", pair],
       ["MEDIA: file:///sandbox/chart.txt ./report.pdf", pair],
@@ -440,6 +445,7 @@ describe("runMessageAction plugin dispatch", () => {
       ["`MEDIA: /sandbox/chart.txt /sandbox/report.pdf`", pair],
       ["MEDIA: `/sandbox/chart.txt` `/sandbox/report.pdf`", pair],
       ["MEDIA: `/sandbox/chart.txt /sandbox/report.pdf`", pair],
+      ["MEDIA: ` /sandbox/chart.txt /sandbox/report.pdf `", pair],
       ["MEDIA: /sandbox/my chart.txt /sandbox/report.pdf", ["my chart.txt", "report.pdf"]],
       ['MEDIA: "/sandbox/chart,final.txt" /sandbox/report.pdf', ["chart,final.txt", "report.pdf"]],
       ["MEDIA: chart.txt report.pdf", ["chart.txt report.pdf"]],
@@ -462,6 +468,7 @@ describe("runMessageAction plugin dispatch", () => {
     it.each([
       "MEDIA: chart.txt report.pdf",
       "MEDIA: /sandbox/chart.txt /sandbox/report.pdf for details",
+      "MEDIA: ` /sandbox/chart.txt /sandbox/report.pdf, `",
     ])("keeps %s when a full parsed filename is not attached", async (message) => {
       registerGatewayChat();
       mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-list" });
@@ -541,6 +548,17 @@ describe("runMessageAction plugin dispatch", () => {
       ["unmatched", "Caption\nMEDIA: /workspace/other.png", photo],
       ["mixed", `MEDIA: ${photo}\nMEDIA: /workspace/other.png`, photo],
       ["mixed list", `MEDIA: ["${photo}", "./other.png"]`, photo],
+      ["padded unmatched member", `MEDIA: [" ${photo}", " ./other.png "]`, photo],
+      ["blank member", `MEDIA: [" ${photo}", "   "]`, photo],
+      ["padded rejected path", `MEDIA: [" ${photo}", " ../other.png "]`, photo],
+      ["padded trailing comma", `MEDIA: [" ${photo}", "${photo} ",]`, photo],
+      ["padded missing comma", `MEDIA: [" ${photo}" "${photo} "]`, photo],
+      ["padded list with prose", `MEDIA: [" ${photo}", "${photo} "] for details`, photo],
+      ["padded singleton", `MEDIA: [" ${photo}"]`, photo],
+      ["padded mixed quoting", `MEDIA: " ${photo}" ${photo}`, photo],
+      ["padded unmatched backtick list", `MEDIA: \` ${photo} ./other.png \``, photo],
+      ["padded unclosed backtick list", `MEDIA: \` ${photo} ${photo}`, photo],
+      ["padded backtick list suffix", `MEDIA: \` ${photo} ${photo} \` for details`, photo],
       ["unattached array", `MEDIA: ["${photo}"]`, undefined],
       ["unquoted array", `MEDIA: [${photo}]`, photo],
       ["dangling array comma", `MEDIA: ["${photo}",]`, photo],

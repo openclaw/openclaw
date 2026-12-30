@@ -124,6 +124,18 @@ it("delivers only the staged sandbox attachment through message.action", async (
         [chart, report],
       ],
       [
+        "padded-list",
+        'MEDIA: [" /sandbox/chart.txt", "/sandbox/report.pdf"]',
+        { mediaUrls: ["/sandbox/chart.txt", "/sandbox/report.pdf"] },
+        [chart, report],
+      ],
+      [
+        "padded-backtick-list",
+        "MEDIA: ` /sandbox/chart.txt /sandbox/report.pdf `",
+        { mediaUrls: ["/sandbox/chart.txt", "/sandbox/report.pdf"] },
+        [chart, report],
+      ],
+      [
         "unquoted-list",
         "MEDIA: /sandbox/chart.txt /sandbox/report.pdf",
         { mediaUrls: ["/sandbox/chart.txt", "/sandbox/report.pdf"] },
@@ -170,7 +182,19 @@ it("delivers only the staged sandbox attachment through message.action", async (
         stale,
         sent,
       };
-      console.info(JSON.stringify({ [label]: { ...trace, refs } }));
+      const originalPaths = [
+        ...new Set(
+          plan.mock.results.flatMap((result) =>
+            result.type === "return"
+              ? result.value
+                  .flatMap((entry) => entry.payload.mediaUrls ?? [])
+                  .filter((url) => url.startsWith("/sandbox/"))
+              : [],
+          ),
+        ),
+      ];
+      console.info(JSON.stringify({ [label]: { ...trace, refs, originalPaths } }));
+      expect.soft(originalPaths, label).toEqual([]);
       expect.soft(trace, label).toEqual({
         reads: files.length,
         rpc: 1,
