@@ -368,6 +368,35 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     socket.close();
   });
 
+  it.each(["same", "denied", "different"] as const)(
+    "keeps a trailing-slash glob grant only for the same directory: %s",
+    async (scenario) => {
+      const readEntries = vi.fn(async () => []);
+      const socket = await connect({
+        prepareDirectoryListing: async () => ({
+          policyPaths: [scenario === "different" ? "/workspace/elsewhere" : "/workspace/reports"],
+          readEntries,
+        }),
+      });
+      const sandbox = codexFsSandboxContext({
+        entries: [
+          { path: globPath("/workspace/reports/*"), access: "read" },
+          ...(scenario === "denied"
+            ? [{ path: globPath("/workspace/report?"), access: "deny" as const }]
+            : []),
+        ],
+      });
+      const result = fileRpc(socket, "readDirectory", "reports/", { sandbox });
+      if (scenario === "same") {
+        await expect(result).resolves.toEqual({ entries: [] });
+      } else {
+        await expect(result).rejects.toThrow("denied read access");
+        expect(readEntries).not.toHaveBeenCalled();
+      }
+      socket.close();
+    },
+  );
+
   it.each(["grant", "primary", "alternate"] as const)(
     "matches literal directory spellings: %s",
     async (scenario) => {

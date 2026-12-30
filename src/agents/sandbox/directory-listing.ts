@@ -60,7 +60,10 @@ export const enterListingDirectory = `CDPATH= cd -P "$1" 2>/dev/null || {
       fi
       break
     fi
-    [ ! -L "$cursor" ] || break
+    if [ -L "$cursor" ]; then
+      echo ENOENT >&2
+      break
+    fi
     case "$cursor" in
       /) break ;;
       /*) cursor=\${cursor%/*}; cursor=\${cursor:-/} ;;

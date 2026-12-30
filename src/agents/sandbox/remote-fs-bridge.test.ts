@@ -480,6 +480,25 @@ describe("remote sandbox fs bridge", () => {
     },
   );
 
+  it.runIf(process.platform === "linux" && process.getuid?.() !== 0)(
+    "separates the permission reason from misleading directory names",
+    async () => {
+      const fixture = await createFixture();
+      const parent = fixture.at("not found");
+      await fs.mkdir(path.join(parent, "child"), { recursive: true });
+      await fs.chmod(parent, 0);
+      try {
+        await expect(
+          createWorkspaceBridge(fixture.workspaceDir).prepareDirectoryListing!({
+            filePath: "not found/child",
+          }),
+        ).rejects.toMatchObject({ code: "EACCES", message: "EACCES" });
+      } finally {
+        await fs.chmod(parent, 0o755);
+      }
+    },
+  );
+
   it.runIf(process.platform === "linux")(
     "lists across exposed remote mounts without widening copy admission",
     async () => {

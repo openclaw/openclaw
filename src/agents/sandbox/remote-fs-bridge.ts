@@ -300,7 +300,16 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       '  printf "%s." "${p##*/}"',
       "}",
       ...(mode === "directory"
-        ? ['[ -d "$source_path" ] || LC_ALL=C stat -L -- "$source_path/" >/dev/null']
+        ? [
+            'if [ ! -d "$source_path" ]; then',
+            '  diagnostic=$(LC_ALL=C stat -L -- "$source_path/" 2>&1 >/dev/null) || case "$diagnostic" in',
+            '    *": Permission denied"|*": Operation not permitted") fatal EACCES ;;',
+            '    *": No such file or directory") fatal ENOENT ;;',
+            '    *": Not a directory") fatal ENOTDIR ;;',
+            '    *) fatal "Cannot verify directory" ;;',
+            "  esac",
+            "fi",
+          ]
         : []),
       'if [ -d "$source_path" ]; then',
       "  kind=dir",
@@ -490,7 +499,14 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     const canonicalizationError = () =>
       new Error(`Sandbox path canonicalization failed; cannot authorize file reads: ${sourcePath}`);
     if (fatalIndex >= 0) {
-      throw new Error(tokens[fatalIndex + 1] ?? canonicalizationError().message);
+      const reason = tokens[fatalIndex + 1];
+      if (
+        mode === "directory" &&
+        (reason === "EACCES" || reason === "ENOENT" || reason === "ENOTDIR")
+      ) {
+        throw Object.assign(new Error(reason), { code: reason });
+      }
+      throw new Error(reason ?? canonicalizationError().message);
     }
     const guestPath = mode === "directory" ? tokens.shift() : sourcePath;
     if (!guestPath || !path.posix.isAbsolute(guestPath)) {

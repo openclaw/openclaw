@@ -555,7 +555,10 @@ export class CodexSandboxExecSession {
       if (!primary) {
         throw new Error("Missing directory identity");
       }
-      assertDirectoryReadAccess(fsSandboxPolicy, primary, "required");
+      // The requested spelling already passed. If physical lookup only removed
+      // its trailing slash, keep that grant but still check the spelling for denies.
+      const sameDirectory = filePath === primary + "/";
+      assertDirectoryReadAccess(fsSandboxPolicy, primary, sameDirectory ? "alternate" : "required");
       for (const alias of aliases) {
         assertDirectoryReadAccess(fsSandboxPolicy, alias, "alternate");
       }
@@ -595,6 +598,8 @@ export class CodexSandboxExecSession {
           "Container-only mount. Use exec to access it; file tools require a host-backed bind mount.";
       } else if (code === "ENOTDIR" || /ENOTDIR|not a directory/i.test(reason)) {
         help = "Not a directory. Choose a directory and check that each parent is a directory.";
+      } else if (code === "EACCES") {
+        help = "Permission denied. Check directory permissions.";
       } else if (/ENOENT|no such file|not found|does not exist/i.test(reason)) {
         help = "Directory not found. Check the path and retry.";
       } else if (/EACCES|EPERM|permission denied|operation not permitted/i.test(reason)) {

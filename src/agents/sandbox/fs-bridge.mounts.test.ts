@@ -48,9 +48,11 @@ describe("sandbox effective filesystem mounts", () => {
         const locked = path.join(root, "locked");
         await fs.mkdir(path.join(locked, "child"), { recursive: true });
         const bridge = createSandboxFsBridge({ sandbox: mountedSandbox(root) });
+        await fs.symlink("absent", path.join(root, "dangling"));
         await fs.chmod(locked, 0);
         try {
           for (const [filePath, code] of [
+            ["dangling/child", "ENOENT"],
             ["missing", "ENOENT"],
             ["missing/child", "ENOENT"],
             ["locked", "EACCES"],
