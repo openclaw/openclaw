@@ -432,6 +432,35 @@ describe("runMemoryFlushIfNeeded", () => {
     },
   );
 
+  it("saves a switched chat's notes on the previous model and account only", async () => {
+    const run = createTestFollowupRun({
+      authProfileId: "anthropic:work",
+      authProfileIdSource: "user",
+    });
+    await runDefaultMemoryFlush(createFlushSessionEntry(), {
+      cfg: {
+        agents: {
+          defaults: {
+            compaction: { memoryFlush: {} },
+            model: { primary: "anthropic/claude", fallbacks: ["openai/gpt-5.5"] },
+          },
+        },
+      },
+      followupRun: run,
+      recoveryContextTokenBudget: Number.POSITIVE_INFINITY,
+      onlyRoute: true,
+    });
+    expect(runWithModelFallbackMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ fallbacksOverride: [] }),
+    );
+    expect(runEmbeddedAgentMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        authProfileId: "anthropic:work",
+        allowAuthProfileFallback: false,
+      }),
+    );
+  });
+
   it.each([false, true])(
     "flushes below the threshold only for a pending idle compaction (pending=%s)",
     async (pending) => {

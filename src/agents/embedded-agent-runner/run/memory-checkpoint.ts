@@ -12,6 +12,8 @@ export type MemoryCheckpointContext = {
   contextTokenBudget: number;
   /** The notes read the chat up to this message, without it. */
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
+  /** The notes run on this model and account or not at all. */
+  onlyRoute?: boolean;
   signal?: AbortSignal;
 };
 
@@ -59,6 +61,7 @@ export function buildAttemptMemoryCheckpoint(
             authProfileIdSource: route.authProfileId ? "user" : "auto",
             contextTokenBudget: Number.POSITIVE_INFINITY,
             preflightAdmission: attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),
+            onlyRoute: true,
           }
         : {
             provider: attempt.provider,

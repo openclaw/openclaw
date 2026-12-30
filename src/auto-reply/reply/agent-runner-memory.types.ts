@@ -18,6 +18,8 @@ export type MemoryFlushRunParams = {
   recoveryContextTokenBudget?: number;
   compactionPending?: true;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
+  /** Run on the selected model and account or not at all. */
+  onlyRoute?: boolean;
   cfg: OpenClawConfig;
   followupRun: FollowupRun;
   promptForEstimate?: string;

@@ -134,7 +134,7 @@ export async function runEmbeddedFallbackCandidate(
       let toolResultChain: Promise<void> = Promise.resolve();
       const embeddedRunParams: SourceReplyRunParams = {
         ...runBaseParams,
-        beforeRecoveryCompaction: async ({ preflightAdmission, ...recovery }) => {
+        beforeRecoveryCompaction: async ({ preflightAdmission, onlyRoute, ...recovery }) => {
           if (turn.recoveryMemoryFlushFailed) {
             return "skipped: already failed this turn";
           }
@@ -158,6 +158,7 @@ export async function runEmbeddedFallbackCandidate(
             },
             recoveryContextTokenBudget: recovery.contextTokenBudget,
             preflightAdmission,
+            onlyRoute,
             defaultModel: recovery.model,
             resolvedVerboseLevel: turn.resolvedVerboseLevel,
             sessionEntry: entry,

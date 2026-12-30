@@ -312,6 +312,7 @@ async function runCommandAttempts(
       }),
       recoveryContextTokenBudget: recovery.contextTokenBudget,
       preflightAdmission: recovery.preflightAdmission,
+      onlyRoute: recovery.onlyRoute,
       defaultModel: recovery.model,
       resolvedVerboseLevel: resolvedVerboseLevel ?? "off",
       sessionEntry: entry,

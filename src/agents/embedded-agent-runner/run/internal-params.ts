@@ -73,6 +73,7 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
     authProfileIdSource: "auto" | "user";
     contextTokenBudget: number;
     preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
+    onlyRoute?: boolean;
     signal?: AbortSignal;
   }) => Promise<string>;
   disableCompactionRecovery?: true;
