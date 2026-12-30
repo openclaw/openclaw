@@ -95,6 +95,26 @@ describe("doctor allowlist-policy repair", () => {
     expect(result.config.channels?.matrix?.dm?.allowFrom).toEqual(["@alice:example.org"]);
   });
 
+  it.each(["222", 222])(
+    "keeps a scalar account sender %s when recovering parent DMs",
+    async (sender) => {
+      readChannelAllowFromStoreMock.mockResolvedValue(["999"]);
+      const telegram = {
+        dmPolicy: "allowlist",
+        allowFrom: [],
+        accounts: { bot2: { allowFrom: sender } },
+      };
+      const cfg = { channels: { telegram } } as unknown as OpenClawConfig;
+      const result = await maybeRepairAllowlistPolicyAllowFrom(cfg);
+      expect(result.config.channels?.telegram).toMatchObject({
+        allowFrom: ["999"],
+        groupAllowFrom: [],
+        accounts: { bot2: { allowFrom: sender, groupAllowFrom: sender } },
+      });
+      expect(result.changes.join("\n")).not.toContain("999");
+    },
+  );
+
   it.each([
     ["one account", {}, {}, []],
     ["an unusable group list", { groupAllowFrom: false }, {}, []],
@@ -131,7 +151,7 @@ describe("doctor allowlist-policy repair", () => {
         ...kept,
       });
       expect(result.changes).toEqual([
-        '- channels.telegram.allowFrom: restored 1 sender entry from pairing store (dmPolicy="allowlist"). Added: 999. They can now also use native commands in groups, unless your command or group settings block them. To remove someone, delete their ID here, and have the owner send /allowlist remove dm <ID> --store --channel telegram --account default (needs commands.config: true and configWrites not turned off). Without that command, their saved pairing stays: Doctor can add them again, and private chats with their own dmPolicy "pairing" still let them in. Before you empty this list, restrict accounts with dmPolicy "open" or "*" in their own allowFrom, or they can let everyone in.',
+        '- channels.telegram.allowFrom: restored 1 sender entry from pairing store (dmPolicy="allowlist"). Restored senders can now also use native commands in groups, unless your command or group settings block them. To remove someone, delete their ID here, and have the owner send /allowlist remove dm <ID> --store --channel telegram --account default (needs commands.config: true and configWrites not turned off). Without that command, their saved pairing stays: Doctor can add them again, and private chats with their own dmPolicy "pairing" still let them in. Before you empty this list, restrict accounts with dmPolicy "open" or "*" in their own allowFrom, or they can let everyone in.',
         ...copied,
         "- channels.telegram.groupAllowFrom: set to [] to keep group access as it was. As before, everyone in a group listed by ID can write to the bot, unless your group settings limit that. People you add to allowFrom later can't write in groups through it; add them to groupAllowFrom for that.",
       ]);
