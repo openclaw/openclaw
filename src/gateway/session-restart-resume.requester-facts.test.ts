@@ -63,14 +63,12 @@ await Promise.all([
 const ACCOUNT = "default";
 const WILDCARD_DENY = { "*": { deny: ["exec", "process", "nodes", "gateway"] } };
 
-// Signal names a sender by phone number and reports their UUID as an alias (#222513).
 const SIGNAL_SENDER = "+15551234567";
 const SIGNAL_UUID = "uuid:123e4567-e89b-12d3-a456-426614174000";
 const { signalPlugin } = await loadBundledPluginFacade<{ signalPlugin: ChannelPlugin }>({
   pluginId: "signal",
   artifactBasename: "channel-plugin-api.ts",
 });
-// A Telegram private chat's id is the sender's user id.
 const TELEGRAM_SENDER = "2222";
 const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
   pluginId: "telegram",
@@ -82,7 +80,6 @@ const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: Channel
   artifactBasename: "channel-plugin-api.ts",
 });
 
-// What each channel's inbound context reports for a direct message from the requester.
 const requesters = {
   signal: {
     plugin: signalPlugin,
@@ -90,7 +87,6 @@ const requesters = {
     chatId: SIGNAL_SENDER,
   },
   telegram: {
-    // Thread bindings need a running account's adapter; the DM tool policy stays Telegram's own.
     plugin: { ...telegramPlugin, conversationBindings: undefined },
     sender: { id: TELEGRAM_SENDER },
     chatId: TELEGRAM_SENDER,
@@ -110,29 +106,19 @@ type Row = {
   channel: keyof typeof requesters;
   channels?: OpenClawConfig["channels"];
   toolsBySender?: Record<string, { deny?: string[] }>;
-  // The interrupted turn left an exec call unresolved, and a later message in the shared direct
-  // session moved its route to another chat, so the turn resumes on the call's saved route.
   movedRoute?: true;
-  // The Gateway crashed, so only that exec call's saved notice knows the requester.
   crashed?: true;
   probe?: "write";
-  // The turn starts a background command, whose result comes in without another restart.
   background?: true;
-  // A group shares the direct session and took over its route, so the turn resumes in the group.
   sharedGroup?: true;
-  // That group is reached through another of the channel's accounts.
   otherAccount?: true;
-  // The interrupted turn came from that group, and the direct chat took over the route.
   fromGroup?: true;
-  // The shared session's route moved to this chat, so the turn resumes there.
   elsewhere?: {
     to: string;
     chatType: "direct" | "group" | "channel";
     accountId?: string;
-    // The message that moved the route also stored that chat's server and parent channel.
     routeContext?: { peerId: string; guildId?: string; parentPeerId?: string };
   };
-  // The interrupted turn also answered an earlier message, sent under these other details.
   earlier?: { senderName?: string; senderUsername?: string };
   outcome: "ran" | "gated";
 };
@@ -140,7 +126,6 @@ type Row = {
 const GROUP = "telegram:-100500";
 const groups = {
   telegram: { kind: "group", id: "-100500", from: "telegram:group:-100500", to: GROUP },
-  // A thread: its policy comes from the parent channel on the server.
   discord: {
     kind: "channel",
     id: "902",
@@ -160,8 +145,6 @@ const externalDelivery = (
   origin: { provider: route.channel, chatType, accountId: route.accountId },
 });
 
-// Runs the requester's direct message once as an ordinary turn, or interrupts it with a real
-// shutdown capture and resumes it through startup, then reports whether its exec call ran.
 async function runRequesterTurn(
   row: Row,
   arm: "ordinary" | "resumed",
@@ -308,7 +291,6 @@ async function runRequesterTurn(
       }
       seen.to = params.messageTo;
       if (row.sharedGroup) {
-        // What another restart would save for this turn.
         seen.savedChat = captureSessionRestartSource(
           params.replyOperation,
         )?.sourcePolicy?.sender?.conversationId;
@@ -367,7 +349,6 @@ async function runRequesterTurn(
         expect(committed.ok).toBe(true);
       }
       if (row.movedRoute) {
-        // A live turn's marker also names its run, which its shell calls are saved under.
         const runId = "interrupted-run";
         const saved = expectDefined(
           (await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart,
@@ -385,7 +366,6 @@ async function runRequesterTurn(
             delivery: externalDelivery({ ...route, to: `${channel}:3333` }),
           },
         });
-        // What the exec tool saves for a call it started: the chat, and who the turn ran for.
         await applySessionEntryOperation(target, {
           kind: "shell-call",
           runId,
@@ -417,14 +397,11 @@ async function runRequesterTurn(
   return expectDefined(result, `${arm} turn result`);
 }
 
-// A sender's exception to a wildcard deny, and optionally a deny for one of the sender's channel
-// addresses, which is matched before the sender id entry.
 const senderRules = (channel: string, senderId: string, deny?: string) => ({
   [`id:${senderId}`]: {},
   ...(deny ? { [`channel:${channel}:${deny}`]: { deny: ["exec"] } } : {}),
   ...WILDCARD_DENY,
 });
-// Telegram resolves a private chat's tool policy from the chat id.
 const telegramDmDeny = {
   telegram: { direct: { [TELEGRAM_SENDER]: { tools: { deny: ["exec"] } } } },
 };
@@ -520,7 +497,6 @@ it.for<Row>([
       resumed: await runRequesterTurn(row, "resumed", context),
     };
     const expected = {
-      // Both arms reply to the requester's chat, not where the shared session moved to.
       to: `${row.channel}:${requesters[row.channel].chatId}`,
       offered: true,
       outcome: row.outcome,
@@ -528,7 +504,6 @@ it.for<Row>([
     };
     expect(results).toEqual({
       ordinary: { ...expected, warn: 0 },
-      // The first turn's own reply has no Telegram account to go out through.
       resumed: { ...expected, warn: row.background ? 1 : 0 },
     });
   },
@@ -607,7 +582,6 @@ it.for<Row>([
       offered: true,
       outcome: row.outcome,
       ran: row.outcome === "ran",
-      // The first turn's own reply has no Telegram account to go out through.
       warn: row.background ? 1 : 0,
       savedChat: TELEGRAM_SENDER,
     });

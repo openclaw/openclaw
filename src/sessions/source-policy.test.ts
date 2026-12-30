@@ -4,12 +4,10 @@ import { captureSourcePolicy, restoreSourcePolicy } from "./source-policy.js";
 const SESSION_KEY = "agent:main:dashboard:alice";
 
 const saved = (messageProvider: string) =>
-  JSON.parse(
-    JSON.stringify(
-      captureSourcePolicy(
-        { settings: { permissionMode: "guarded" } },
-        { messageProvider, senderId: "alice-profile", senderName: "Alice" },
-      ),
+  structuredClone(
+    captureSourcePolicy(
+      { settings: { permissionMode: "guarded" } },
+      { messageProvider, senderId: "alice-profile", senderName: "Alice" },
     ),
   );
 
