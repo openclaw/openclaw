@@ -472,9 +472,10 @@ it("skips restart health checks when restart is only scheduled", async () => {
 });
 
 it("reports startup recovery instead of install hints when restart cannot verify a serving owner", async () => {
-  writeGatewayRestartIntentSync.mockImplementationOnce(() => {
+  const refuse = () => {
     throw new GatewayRestartPreparationError("serving-owner");
-  });
+  };
+  writeGatewayRestartIntentSync.mockImplementationOnce(refuse).mockImplementationOnce(refuse);
   await expect(restart({ renderStartHints: () => ["openclaw gateway install"] })).rejects.toThrow(
     "__exit__:1",
   );

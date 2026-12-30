@@ -495,26 +495,10 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
     beforeServiceMutation,
     restartOwnedProcess: preserveDefinition
       ? undefined
-      : async ({ json, stdout }) => {
+      : async () => {
           const { readServiceStartupState } = await import("./service-start-maintenance.js");
           const owner = await readServiceStartupState(readGatewayOwnerLease, "repair");
-          if (!owner || owner.state === "dead") {
-            const runtime = await service.readRuntime(process.env).catch(() => null);
-            if (runtime?.status === "running") {
-              if (!json) {
-                stdout.write("Waiting for the running Gateway to be ready before restarting it.\n");
-              }
-              await waitForGatewayHealthyListener({
-                port: configuredPort ?? restartContext.port,
-                env: process.env,
-                attempts: restartHealthAttempts,
-                delayMs: DEFAULT_RESTART_HEALTH_DELAY_MS,
-                signal: getAsyncWorkSignal(),
-              });
-            }
-            return null;
-          }
-          if (owner.mode !== "foreground") {
+          if (!owner || owner.state === "dead" || owner.mode !== "foreground") {
             return null;
           }
           assertGatewayServiceFallbackAllowed("foreground owner restart");

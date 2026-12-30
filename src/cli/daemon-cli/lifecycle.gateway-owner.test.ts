@@ -251,22 +251,3 @@ it.each([
     expect(service.restart).toHaveBeenCalledOnce();
   },
 );
-
-it.each(["running", "stopped"] as const)(
-  "waits for a starting service without an owner before restarting it (%s)",
-  async (status) => {
-    service.readRuntime.mockResolvedValue({ status, pid: owner.pid });
-    service.restart.mockResolvedValue({ outcome: "scheduled" });
-    mocks.readOwner.mockReturnValue(undefined);
-    mocks.waitForGatewayHealthyListener.mockClear();
-
-    const { runDaemonRestart } = await import("./lifecycle.js");
-    await expect(runDaemonRestart({ json: true })).resolves.toBe(true);
-
-    const restarted = service.restart.mock.invocationCallOrder[0]!;
-    const waits = mocks.waitForGatewayHealthyListener.mock.invocationCallOrder.filter(
-      (order) => order < restarted,
-    );
-    expect(waits).toHaveLength(status === "running" ? 1 : 0);
-  },
-);
