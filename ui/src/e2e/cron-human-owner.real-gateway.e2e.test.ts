@@ -626,6 +626,7 @@ suite.define(() => {
     expect(providerAuthorizations).toEqual(Array(3).fill("Bearer synthetic-owner-test"));
     await alice.reload();
     await waitForControlUiGatewayReady(alice);
+    await alice.locator('[data-test-id="cron-edit"]').click();
     await expect.poll(() => alice.locator("#cron-payload-text").isDisabled()).toBe(true);
     expect(await alice.locator("#cron-name").count()).toBe(0);
     await expect(
