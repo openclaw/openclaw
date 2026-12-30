@@ -1,3 +1,4 @@
+import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { preparedSessionTargetRelation } from "../config/sessions/prepared-session-store.js";
 import type { captureSessionModelContextView } from "../config/sessions/session-model-context-view.js";
 import { readCommittedTranscriptPrefix } from "../config/sessions/session-transcript-authority.js";
@@ -18,7 +19,11 @@ export const MAX_WARM_TTL_MS = 60 * 60_000;
 export const MIN_WARM_TTL_MS = 5 * 60_000;
 
 export type ServedAccount = { authProfileId?: string; keyHash?: string };
-export type ServedRoute = { provider: string; model: string } & ServedAccount;
+export type ServedRoute = {
+  provider: string;
+  model: string;
+  fastMode?: Exclude<FastMode, "auto">;
+} & ServedAccount;
 
 export type PromptCacheKeepWarmCandidate = {
   agentId: string;

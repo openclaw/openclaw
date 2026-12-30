@@ -895,6 +895,7 @@ async function summarizeIdleSession(params: {
   target: SessionTranscriptTargetBinding;
   model: { provider: string; model: string; authProfileId?: string };
   onlyAccount?: ServedAccount;
+  fastMode?: ServedRoute["fastMode"];
   requester: SessionForkRequester;
   workspaceDir: string;
   compaction: NonNullable<Series["compaction"]>;
@@ -1007,6 +1008,7 @@ async function summarizeIdleSession(params: {
           timeoutMs: compactionDeadlineAt(resolveCompactionTimeoutMs(cfg)) - Date.now(),
           cachedReply: true,
           onlyAccount: params.onlyAccount,
+          fastMode: params.fastMode,
           sourceTarget: params.target,
           abortSignal: AbortSignal.any([requestSignal, stall.signal]),
           assertCallerCurrent: guard.assertCallerCurrent,
@@ -1689,6 +1691,7 @@ async function writeEarlySummary(
     target,
     model,
     onlyAccount: previous,
+    fastMode: previous?.fastMode,
     requester,
     workspaceDir,
     compaction: compaction!,

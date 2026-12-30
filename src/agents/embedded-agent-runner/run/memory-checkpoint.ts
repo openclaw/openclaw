@@ -3,6 +3,7 @@ import type { ServedAccount, ServedRoute } from "../../prompt-cache-keep-warm-ca
 import type { AgentRuntimePlan } from "../../runtime-plan/types.js";
 import { log } from "../logger.js";
 import { outsideExecutionCapacity } from "./execution-capacity.js";
+import type { EmbeddedRunFastModeParam } from "./types.js";
 
 export type MemoryCheckpointContext = {
   sessionId: string;
@@ -14,8 +15,16 @@ export type MemoryCheckpointContext = {
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   onlyAccount?: ServedAccount;
   reuseChatPrompt?: boolean;
+  fastMode?: ServedRoute["fastMode"];
+  fastModeOverride?: true;
   signal?: AbortSignal;
 };
+
+export function readAttemptFastMode(
+  fastMode: EmbeddedRunFastModeParam | undefined,
+): ServedRoute["fastMode"] {
+  return typeof fastMode === "function" ? fastMode() : fastMode;
+}
 
 export function combineMemoryCheckpointSignal(
   turnSignal: AbortSignal | undefined,
@@ -34,6 +43,7 @@ export function buildAttemptMemoryCheckpoint(
     provider: string;
     modelId: string;
     abortSignal?: AbortSignal;
+    fastMode?: EmbeddedRunFastModeParam;
     runtimePlan?: Pick<AgentRuntimePlan, "auth">;
     userTurnTranscriptRecorder?: {
       getAdmissionReceipt: () => UserTurnTranscriptAdmissionReceipt | undefined;
@@ -47,9 +57,11 @@ export function buildAttemptMemoryCheckpoint(
     return undefined;
   }
   const forwardedAuthProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
-  return async (route, reuseChatPrompt) =>
-    await checkpoint({
+  return async (route, reuseChatPrompt) => {
+    const fastMode = route ? route.fastMode : readAttemptFastMode(attempt.fastMode);
+    return await checkpoint({
       sessionId: attempt.sessionId,
+      ...(fastMode === undefined ? {} : { fastMode, fastModeOverride: true as const }),
       ...(reuseChatPrompt ? { reuseChatPrompt } : {}),
       ...(route
         ? {
@@ -72,6 +84,7 @@ export function buildAttemptMemoryCheckpoint(
         ? { signal: attemptSignal ?? attempt.abortSignal }
         : {}),
     });
+  };
 }
 
 export async function runCompactionMemoryCheckpoint(params: {

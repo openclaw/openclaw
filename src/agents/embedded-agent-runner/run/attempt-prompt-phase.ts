@@ -54,7 +54,7 @@ import type { PreparedStreamRuntime } from "./attempt-stream-runtime.types.js";
 import { removeTrailingRequestBoundaryCompactedMessage } from "./attempt-transcript-helpers.js";
 import { captureOverflowSystemPrompt } from "./context-recovery-state.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
-import { buildAttemptMemoryCheckpoint } from "./memory-checkpoint.js";
+import { buildAttemptMemoryCheckpoint, readAttemptFastMode } from "./memory-checkpoint.js";
 import { reportOmittedHistory } from "./omitted-history-notice.js";
 import { sessionMessagesContainIdempotencyKey } from "./pre-persisted-user-turn.js";
 import {
@@ -745,6 +745,7 @@ export async function runEmbeddedAttemptPromptPhase(
           {
             provider: attempt.provider,
             model: attempt.modelId,
+            fastMode: readAttemptFastMode(attempt.fastMode),
             ...readAttemptAccount(attempt),
           },
           Date.now(),

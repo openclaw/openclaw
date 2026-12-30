@@ -302,6 +302,7 @@ async function runCommandAttempts(
         model: recovery.model,
         thinkLevel: effectiveTurnThinkLevel,
         thinkingCatalog: effectiveTurnThinkingCatalog,
+        fastMode: recovery.fastMode,
         profiles: {
           authProfileId: recovery.authProfileId,
           authProfileIdSource: recovery.authProfileIdSource,
