@@ -149,7 +149,7 @@ type TextAppend = TextArrival & {
   end: number;
   reconstructed?: true;
   releaseEnd?: number;
-  trimmedSuffix?: boolean;
+  trimmedRelease?: number;
   project?: () => TextProjection;
   previous?: TextAppend;
 };
@@ -225,7 +225,9 @@ function combineTextTiming(
     end.trackTextAppends === true ||
     start.trackTextAppends ||
     end.trackTextAppends ||
-    (start.firstTextLength === undefined && prefix.length && !/\S/u.test(prefix)
+    (suffixLength &&
+    (start.firstTextLength ?? prefix.length) === prefix.length &&
+    !/\S/u.test(prefix)
       ? "deferred"
       : undefined);
   const tracking =
@@ -426,7 +428,11 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
 }
 
 function releaseStart(part: TextAppend) {
-  return part.previous?.trimmedSuffix && part.previous.order === part.order ? part.previous : part;
+  return part.trimmedRelease !== undefined &&
+    part.previous?.trimmedRelease === part.trimmedRelease &&
+    part.previous.buffered
+    ? part.previous
+    : part;
 }
 
 function firstVisibleAppend(event: object, times: AssistantEventTiming | undefined) {
@@ -464,7 +470,6 @@ export function getAssistantEventTimes(
   const candidates: TextAppend[] = [];
   for (let part: TextAppend | undefined = times.textAppends; part; part = part.previous) {
     if (
-      part.end > (visible?.previous?.end ?? 0) &&
       part.replayGroup === times.replayGroup &&
       part.snapshotAt !== undefined &&
       !part.unverifiedText
@@ -485,10 +490,15 @@ export function getAssistantEventTimes(
     }
     const proof = part.project?.();
     const verified = proof?.arrival ?? part;
+    const start = part.previous?.end ?? times.firstTextLength ?? 0;
+    const end = Math.min(part.end, proof?.end ?? part.end);
     if (
       verified.snapshotAt === undefined ||
       verified.unverifiedText ||
-      (proof && proof.end <= (part.previous?.end ?? times.firstTextLength ?? 0))
+      end <= start ||
+      ("delta" in event &&
+        typeof event.delta === "string" &&
+        !/\S/u.test(event.delta.slice(start, end)))
     ) {
       continue;
     }
@@ -606,6 +616,7 @@ export function recordAssistantEventSnapshot(
     provisional: provisional || undefined,
   };
   const release = typeof trackTextAppends === "object" ? trackTextAppends : undefined;
+  const trimmedRelease = release?.trimmedSuffix ? order : undefined;
   assistantEventTimes.set(event, {
     ...arrival,
     last: now,
@@ -620,12 +631,13 @@ export function recordAssistantEventSnapshot(
             first: now,
             snapshotsSeen,
             end: release.length,
+            trimmedRelease,
             previous: {
               ...arrival,
               end: release.held,
               buffered: true,
               releaseEnd: release.length,
-              trimmedSuffix: release.trimmedSuffix,
+              trimmedRelease,
             },
           },
         }
@@ -784,7 +796,7 @@ export function updateAssistantTextPrefix(
           ...arrival,
           replayGroup: part.replayGroup,
           reconstructed: part.reconstructed,
-          trimmedSuffix: part.trimmedSuffix,
+          trimmedRelease: part.trimmedRelease,
           pendingOutput,
           end: limit,
           project: projection ? () => projection : project,
