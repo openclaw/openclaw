@@ -113,12 +113,33 @@ struct ChatMarkdownTableColumnWidthTests {
         #expect(width + 2 * ChatMarkdownTableView.cardPadding > cardWidth)
     }
 
+    @Test(
+        arguments: [1, 2, 3, 6],
+        [270, 320, 366, 500, 736] as [CGFloat])
+    func `scrolling columns never drop below the scaled readable width`(columns: Int, cardWidth: CGFloat) {
+        for textScale in [1, 1.5, 2, 3] as [CGFloat] {
+            guard ChatMarkdownTableView.overflowsReplyWidth(
+                cardWidth: cardWidth,
+                columns: columns,
+                textScale: textScale)
+            else { continue }
+            let width = ChatMarkdownTableView.scrollingColumnWidth(
+                cardWidth: cardWidth,
+                alignments: Array(repeating: .leading, count: columns),
+                textScale: textScale)
+            #expect(
+                width >= textScale * ChatMarkdownTableView.minimumScrollingColumnWidth,
+                "text scale \(textScale)")
+        }
+    }
+
     #if os(iOS)
-    @Test func `a one column table has room to pan at accessibility text size`() async throws {
+    @Test(arguments: [1, 2, 3])
+    func `a narrow table has room to pan at accessibility text size`(columns: Int) async throws {
         let table = ChatMarkdownTable(
-            header: ["Identifier"],
-            alignments: [.leading],
-            rows: [["Internationalization"]])
+            header: Array(repeating: "Identifier", count: columns),
+            alignments: Array(repeating: .leading, count: columns),
+            rows: [Array(repeating: "Internationalization", count: columns)])
         let host = UIHostingController(rootView: ChatMarkdownTableView(
             table: table,
             typography: .response,
@@ -138,6 +159,7 @@ struct ChatMarkdownTableColumnWidthTests {
 
         let scroller = try #require(Self.scrollView(in: host.view))
         #expect(scroller.contentSize.width > scroller.bounds.width)
+        #expect(scroller.contentSize.width >= CGFloat(columns) * 270)
     }
 
     private static func scrollView(in view: UIView) -> UIScrollView? {

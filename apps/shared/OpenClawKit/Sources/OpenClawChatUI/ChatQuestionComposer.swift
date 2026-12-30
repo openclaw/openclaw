@@ -27,6 +27,7 @@ public struct OpenClawChatQuestionComposer: View {
                 }
                 ChatComposerTextViewIOS(
                     text: self.$text,
+                    placeholder: self.placeholder,
                     focusRequested: self.focusRequested,
                     isEnabled: true,
                     minHeight: 0,
@@ -38,7 +39,6 @@ public struct OpenClawChatQuestionComposer: View {
                     onHistoryUp: { _ in false },
                     onHistoryDown: { false },
                     onPasteImageAttachment: nil)
-                    .accessibilityLabel(Text(verbatim: self.placeholder))
             }
             .frame(
                 maxWidth: .infinity,

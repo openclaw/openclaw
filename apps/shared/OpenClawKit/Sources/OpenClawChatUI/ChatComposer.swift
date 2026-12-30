@@ -869,6 +869,9 @@ struct OpenClawChatComposer: View {
                 ChatComposerPlaceholder(
                     text: listening ? String(localized: "Listening…") : self.placeholderText,
                     compactText: listening ? String(localized: "Listening…") : self.compactMessagePlaceholder)
+                    .accessibilityRepresentation {
+                        if listening { Text("Listening…") }
+                    }
                     .padding(.horizontal, self.cleanFieldTextInset)
                     .padding(.vertical, self.composerChrome == .clean ? 0 : 4)
             }

@@ -62,6 +62,99 @@ struct ChatComposerTextViewIOSTests {
         #expect(try #require(Self.input(in: host.view)).accessibilityLabel == "Message OpenClaw")
     }
 
+    @Test func `the empty message field announces its prompt once`() async throws {
+        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: SilentTransport())
+        defer { viewModel.detachTransport() }
+        let composer = OpenClawChatComposer(
+            viewModel: viewModel,
+            style: .standard,
+            showsSessionSwitcher: false,
+            userAccent: nil,
+            composerChrome: .clean,
+            isComposerEnabled: true,
+            isAttachmentInputEnabled: true,
+            messagePlaceholder: "Message main",
+            talkControl: nil,
+            dictationControl: nil,
+            voiceNoteControl: nil)
+
+        let labels = try await Self.spokenLabels(in: composer, awaiting: "Message main")
+
+        #expect(labels.filter { $0 == "Message main" }.count == 1, "\(labels)")
+    }
+
+    @Test func `a listening composer says so apart from the field name`() async throws {
+        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: SilentTransport())
+        defer { viewModel.detachTransport() }
+        let composer = OpenClawChatComposer(
+            viewModel: viewModel,
+            style: .standard,
+            showsSessionSwitcher: false,
+            userAccent: nil,
+            composerChrome: .clean,
+            isComposerEnabled: true,
+            isAttachmentInputEnabled: true,
+            messagePlaceholder: "Message main",
+            talkControl: nil,
+            dictationControl: OpenClawChatDictationControl(
+                phase: .listening,
+                isAvailable: true,
+                partialTranscript: "",
+                level: 0,
+                start: { nil },
+                finish: {},
+                cancel: {}),
+            voiceNoteControl: nil)
+
+        let labels = try await Self.spokenLabels(in: composer, awaiting: "Listening…")
+
+        #expect(labels.filter { $0 == "Listening…" }.count == 1, "\(labels)")
+        #expect(labels.filter { $0 == "Message main" }.count == 1, "\(labels)")
+    }
+
+    @Test func `the question editor keeps its prompt as its name`() async throws {
+        let composer = OpenClawChatQuestionComposer(
+            text: .constant(""),
+            placeholder: "Type your answer",
+            canSend: false,
+            send: {})
+
+        let labels = try await Self.spokenLabels(in: composer, awaiting: "Type your answer")
+
+        #expect(labels.filter { $0 == "Type your answer" }.count == 1, "\(labels)")
+    }
+
+    private static func spokenLabels(in view: some View, awaiting label: String) async throws -> [String] {
+        // SwiftUI builds its accessibility tree only while an assistive or automation client is active.
+        let library = try #require(dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW))
+        let symbol = try #require(dlsym(library, "_AXSSetAutomationEnabled"))
+        let setAutomation = unsafeBitCast(symbol, to: (@convention(c) (Int32) -> Void).self)
+        setAutomation(1)
+        defer { setAutomation(0) }
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 400))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        var labels: [String] = []
+        for _ in 0..<200 {
+            labels = Self.spokenLabels(of: window)
+            if labels.contains(label) { break }
+            try await Task.sleep(for: .milliseconds(10))
+            window.layoutIfNeeded()
+        }
+        return labels
+    }
+
+    private static func spokenLabels(of element: NSObject) -> [String] {
+        if element.accessibilityElementsHidden || (element as? UIView)?.isHidden == true { return [] }
+        if element.isAccessibilityElement || element is ChatComposerUITextView { return element.accessibilityLabel.map { [$0] } ?? [] }
+        let children = element.accessibilityElements?.compactMap { $0 as? NSObject }
+            ?? (element as? UIView)?.subviews ?? []
+        return children.flatMap { Self.spokenLabels(of: $0) }
+    }
+
     private static func input(in view: UIView) -> ChatComposerUITextView? {
         if let input = view as? ChatComposerUITextView { return input }
         return view.subviews.lazy.compactMap { Self.input(in: $0) }.first
@@ -381,6 +474,30 @@ struct ChatComposerTextViewIOSTests {
         coordinator.parent.onPasteImageAttachment = nil
         #expect(!textView.pasteImageAttachments(from: pasteboard))
         #expect(pasted.isEmpty)
+    }
+}
+
+private struct SilentTransport: OpenClawChatTransport {
+    func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
+        OpenClawChatHistoryPayload(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: "off")
+    }
+
+    func sendMessage(
+        sessionKey _: String,
+        message _: String,
+        thinking _: String,
+        idempotencyKey: String,
+        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
+    {
+        OpenClawChatSendResponse(runId: idempotencyKey, status: "started")
+    }
+
+    func requestHealth(timeoutMs _: Int) async throws -> Bool {
+        true
+    }
+
+    func events() -> AsyncStream<OpenClawChatTransportEvent> {
+        AsyncStream { $0.finish() }
     }
 }
 

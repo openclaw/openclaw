@@ -28,21 +28,26 @@ struct ChatDecisionCardAccessibilityTests {
                 button("Deny", style: .quiet)
                 button("Allow once", style: .prominent)
             })
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                frames.values["card"] = $0
+            }
         let host = UIHostingController(rootView: card.frame(width: 320).environment(\.dynamicTypeSize, size))
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 800))
         window.rootViewController = host
         window.isHidden = false
         defer { window.isHidden = true }
         window.layoutIfNeeded()
-        for _ in 0..<500 where frames.values.count < 2 {
+        for _ in 0..<500 where frames.values.count < 3 {
             try await Task.sleep(for: .milliseconds(10))
             window.layoutIfNeeded()
         }
 
         let deny = try #require(frames.values["Deny"])
         let allow = try #require(frames.values["Allow once"])
+        let bounds = try #require(frames.values["card"]).insetBy(dx: -0.5, dy: -0.5)
         #expect(!deny.intersects(allow))
-        #expect(max(deny.width, allow.width) <= 320)
+        #expect(bounds.contains(deny))
+        #expect(bounds.contains(allow))
         if size.isAccessibilitySize {
             #expect(allow.minY >= deny.maxY)
         } else {
