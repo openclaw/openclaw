@@ -63,11 +63,22 @@ struct ChatOpenRowRefreshTests {
 
     private struct Transport: OpenClawChatTransport {
         let gateway: Gateway
+        var showsReactions = false
 
         func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
             try JSONDecoder().decode(
                 OpenClawChatHistoryPayload.self,
-                from: Data(#"{"sessionKey":"\#(sessionKey)","messages":[]}"#.utf8))
+                from: Data(#"{"sessionKey":"\#(sessionKey)","sessionId":"session","messages":[]}"#.utf8))
+        }
+
+        func acquireReactionsRouteLease() async -> OpenClawChatReactionsRouteLease? {
+            guard self.showsReactions else { return nil }
+            return .init(
+                routeID: UUID(),
+                access: .init(role: nil, scopes: [], sessionCap: nil, methods: []),
+                isCurrent: { true },
+                list: { _, _ in throw CancellationError() },
+                set: { _, _, _, _, _ in throw CancellationError() })
         }
 
         func listSessions(
@@ -106,13 +117,14 @@ struct ChatOpenRowRefreshTests {
 
     private func model(
         _ rows: [OpenClawChatSessionEntry],
-        cache: OfflineRoster? = nil) -> (OpenClawChatViewModel, Gateway)
+        cache: OfflineRoster? = nil,
+        showsReactions: Bool = false) -> (OpenClawChatViewModel, Gateway)
     {
         let gateway = Gateway(rows: rows)
         return (
             OpenClawChatViewModel(
                 sessionKey: Self.open,
-                transport: Transport(gateway: gateway),
+                transport: Transport(gateway: gateway, showsReactions: showsReactions),
                 transcriptCache: cache),
             gateway)
     }
@@ -197,6 +209,24 @@ struct ChatOpenRowRefreshTests {
         }
         #expect(await gateway.requests.dropFirst(2).first == "50 all")
         #expect(Set(model.sessions.map(\.key)) == [Self.open, Self.other])
+    }
+
+    @Test func `reactions after a new connection keep an older open chat without a longer list`() async throws {
+        let newer = try (0..<60).map { try Self.row("agent:main:newer-\($0)", model: "atlas", updatedAt: 9) }
+        let (model, gateway) = try self.model(
+            newer + [Self.row(Self.open, model: "atlas")], showsReactions: true)
+        #expect(await model.refreshHistoryAfterRun().applied)
+        model.applyTransportHealth(true)
+        await model.reactionState.refreshTask?.value
+        await model.fetchSessions(limit: nil)
+        let before = await gateway.requests.count
+
+        await model.handleTransportEvent(.reconnected)?.value
+        await model.reactionState.refreshTask?.value
+
+        #expect(await Array(gateway.requests.dropFirst(before)) == ["50 all", "5 \(Self.open)"])
+        #expect(model.currentSessionEntry()?.key == Self.open)
+        #expect(model.sessions.count == 51)
     }
 
     @Test func `similar keys that crowd out the open chat fall back to the whole list`() async throws {

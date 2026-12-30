@@ -166,9 +166,26 @@ Notes:
 
 ### Access policy
 
-- `allowFrom` lists the people who can message the bot directly. `dmPolicy`
-  (`open` | `allowlist` | `disabled`) controls whether the list applies. List
-  user IDs here; access groups work only in `groupSenderAllowFrom`.
+- `allowFrom` lists the people who can message the bot directly, approve
+  requests and run admin commands. `dmPolicy` (`open` | `allowlist` | `pairing`
+  | `disabled`) controls who else can message it. List user IDs here, not access
+  groups.
+- `directSenderAllowFrom` lists people who can message the bot directly. The list
+  doesn't let them approve requests or run admin commands. Access groups such as
+  `accessGroup:team` work here. The list applies only with
+  `dmPolicy: "pairing"`. Anyone who isn't on either list or already paired gets a
+  pairing code. Each account needs its own list.
+- When it moves an older config, `openclaw doctor --fix` puts people who could
+  message the bot but shouldn't approve requests in `directSenderAllowFrom`, and
+  sets `dmPolicy: "pairing"`. If that would let in someone who was paired
+  earlier but isn't on the old list, or if there may be old pairings, Doctor
+  leaves `dmPolicy` as it is. People in `directSenderAllowFrom` then can't message
+  the bot until you check the old pairings and set `dmPolicy: "pairing"`.
+  `openclaw doctor` lists them and shows the steps.
+- To go back to an OpenClaw version before 2026.8.1, restore the full backup from
+  before the update. The old config alone isn't enough, and those versions don't
+  start with `dmPolicy: "pairing"`. See
+  [Downgrade](/cli/update/repair-and-recovery#downgrade).
 - `groupAllowFrom` lists the groups where the bot answers, by group OpenID.
   `groupPolicy` (`open` | `allowlist` | `disabled`) controls whether the list
   applies. Without `groupPolicy`, the list applies once it has an entry; without

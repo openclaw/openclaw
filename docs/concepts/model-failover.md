@@ -311,7 +311,7 @@ Claude CLI, Codex, and ACP agents get a shortened view when starting a native se
 | `agents.defaults.contextHandoff.maxBytes`             | Unset                                                              | Fixed limit such as `"256kb"`. `0` means no limit. |
 | `agents.defaults.compaction.maxActiveTranscriptBytes` |                                                                    | A lower value shortens the view further.           |
 
-- The view starts with the current request, the latest compaction summary, the first and latest user messages, and the latest reply and tool call.
+- The view prioritizes your request, summary, latest exchange and tool call. Embedded chats prefer the active `/goal` over the first message when it fits.
 - Up to a quarter holds your other messages.
 - After fallback, it includes finished tool calls. CLI, Codex and ACP fallbacks cannot continue them and are skipped.
 - Tool results over 4,000 characters are cut to a short note. The model can read the rest with `sessions_history` or `sessions_search`.

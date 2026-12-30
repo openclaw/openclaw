@@ -8,7 +8,6 @@ import type { ResponseOutputItem } from "openai/resources/responses/responses.js
 import { observesOutputTiming } from "../provider-options.js";
 import { CodexApiError } from "../providers/openai-chatgpt-responses-events.js";
 import {
-  extendResponsesMessageText,
   isRefusalMessageItem,
   isRefusalPart,
   renderResponsesMessageText,
@@ -19,7 +18,6 @@ import {
   OPENAI_RESPONSES_OUTPUT_TEXT_CONTENT_PART_TYPE,
   isAzureResponsesTextDeltaEvent,
   isResponsesTextContentPartType,
-  resolveResponsesMessageSnapshotCollapse,
   type ResponsesTextContentPartType,
 } from "../providers/openai-responses-stream-compat.js";
 import {
@@ -52,7 +50,7 @@ import {
   createResponsesOutputTracker,
   createResponsesOutputSlotTracker,
   readResponsesOutputIndex,
-  retainsResponsesToolArguments,
+  retainedResponsesArguments,
   RESPONSES_BOOKKEEPING_TIMEOUT_MS,
   type ResponsesStreamOutputSlot,
 } from "./openai-responses-stream-slots-internal.js";
@@ -61,7 +59,6 @@ import {
   resolveCompletedResponsesToolCall,
   resolveResponsesToolCallId,
   type ResponsesEventSink,
-  type TextBlockReference,
 } from "./openai-responses-stream-terminal-internal.js";
 import type {
   CompletedResponse,
@@ -129,12 +126,11 @@ export async function processResponsesStream<TApi extends Api>(
       : input;
   type CompletedToolCall = Extract<ResponseOutputItem, { type: "function_call" }>;
   type StreamingToolCallBlock = ToolCall & { partialJson: string };
-  type ArgumentTiming = { live: string; decision: { confirmed?: boolean } };
+  type ArgumentTiming = { live: string; decision: { confirmed?: boolean }; closed?: true };
   type StreamingToolCallState = ResponsesToolCallState & {
     block: StreamingToolCallBlock;
     timingSource?: CompletedToolCall;
-    argumentTiming?: ArgumentTiming;
-    revisedArguments?: ArgumentTiming[];
+    argumentTiming?: ArgumentTiming[];
     bufferedTiming?: { confirmed?: boolean };
     readonly providerName: string;
     contentIndex: number;
@@ -151,16 +147,10 @@ export async function processResponsesStream<TApi extends Api>(
     tool: StreamingToolCallState,
     accepted?: Pick<ToolCall, "arguments" | "argumentsSignature">,
   ) => {
-    if (tool.argumentTiming || tool.revisedArguments) {
-      const raw =
-        accepted && (accepted.argumentsSignature?.raw ?? JSON.stringify(accepted.arguments));
-      const settle = ({ live, decision }: ArgumentTiming) => {
-        decision.confirmed =
-          raw !== undefined && retainsResponsesToolArguments(live, raw, accepted?.arguments);
-      };
-      tool.revisedArguments?.forEach(settle);
-      if (tool.argumentTiming) {
-        settle(tool.argumentTiming);
+    if (tool.argumentTiming) {
+      const retains = accepted && retainedResponsesArguments(accepted);
+      for (const { live, decision } of tool.argumentTiming) {
+        decision.confirmed = retains?.(live) ?? false;
       }
     }
     if (tool.bufferedTiming) {
@@ -184,7 +174,6 @@ export async function processResponsesStream<TApi extends Api>(
   let terminalResult: { response: CompletedResponse | undefined; terminalAt: number } | undefined;
   let rejectedToolCall: { error: unknown } | undefined;
   let refused = false;
-  let lastTextBlock: TextBlockReference | null = null;
   const blocks = output.content;
   const createTextBlock = (item: ResponsesStreamOutputMessage, text: string): TextContent => ({
     type: "text",
@@ -206,7 +195,7 @@ export async function processResponsesStream<TApi extends Api>(
       };
       terminal.recordPendingReasoning(slot.contentIndex);
     } else if (item.type === "message") {
-      const collapseCandidate = lastTextBlock;
+      const collapseCandidate = terminal.textOutput.last;
       const block = collapseCandidate ? null : createTextBlock(item, "");
       slot = {
         type: "text",
@@ -258,8 +247,8 @@ export async function processResponsesStream<TApi extends Api>(
         slot.item,
       );
     }
-    if (lastTextBlock === slot.collapseCandidate) {
-      lastTextBlock = null;
+    if (terminal.textOutput.last === slot.collapseCandidate) {
+      terminal.textOutput.last = null;
     }
     slot.pendingText = null;
     slot.collapseCandidate = null;
@@ -295,10 +284,6 @@ export async function processResponsesStream<TApi extends Api>(
     pendingTextItem: (outputIndex) =>
       outputSlots.resolve({ output_index: outputIndex }, "text")?.item,
     toolCalls: streamingToolCalls,
-    getLastTextBlock: () => lastTextBlock,
-    setLastTextBlock: (block) => {
-      lastTextBlock = block;
-    },
   });
 
   const finalizeToolCall = (
@@ -500,7 +485,7 @@ export async function processResponsesStream<TApi extends Api>(
           }
         }
         if (item.type !== "message") {
-          lastTextBlock = null;
+          terminal.textOutput.last = null;
         }
         if (item.type === "reasoning" || item.type === "message") {
           createOutputSlot(event, item);
@@ -656,9 +641,9 @@ export async function processResponsesStream<TApi extends Api>(
             (doneArguments.length > 0 || previousPartialJson === "")
           ) {
             toolCall.block.partialJson = doneArguments;
-            if (toolCall.argumentTiming && doneArguments !== previousPartialJson) {
-              (toolCall.revisedArguments ??= []).push(toolCall.argumentTiming);
-              toolCall.argumentTiming = undefined;
+            const epoch = toolCall.argumentTiming?.at(-1);
+            if (epoch && doneArguments !== previousPartialJson) {
+              epoch.closed = true;
             }
             outputs.observeToolArguments(toolCall.timingSource, doneArguments);
             toolCall.block.arguments = parseStreamingJson(toolCall.block.partialJson);
@@ -677,12 +662,15 @@ export async function processResponsesStream<TApi extends Api>(
             if (buffered || !delta.trim()) {
               decision = toolCall.bufferedTiming ??= {};
             } else {
-              if (toolCall.argumentTiming) {
-                toolCall.argumentTiming.live = toolCall.block.partialJson;
+              const epochs = (toolCall.argumentTiming ??= []);
+              let epoch = epochs.at(-1);
+              if (!epoch || epoch.closed) {
+                epoch = { live: toolCall.block.partialJson, decision: {} };
+                epochs.push(epoch);
               } else {
-                toolCall.argumentTiming = { live: toolCall.block.partialJson, decision: {} };
+                epoch.live = toolCall.block.partialJson;
               }
-              decision = toolCall.argumentTiming.decision;
+              decision = epoch.decision;
             }
           }
           stream.push(
@@ -700,7 +688,7 @@ export async function processResponsesStream<TApi extends Api>(
       } else if (event.type === "response.output_item.done") {
         const item = event.item;
         if (item.type !== "message") {
-          lastTextBlock = null;
+          terminal.textOutput.last = null;
         }
 
         const existingOutputSlot = outputSlots.resolveOutputItem(event, item);
@@ -743,85 +731,41 @@ export async function processResponsesStream<TApi extends Api>(
             outputSlot.item.content ?? [{ type: "text", text: streamedText }];
           const rendered = renderResponsesMessageText(content);
           const phase = item.phase ?? undefined;
-          const collapse =
+          const extension =
             outputSlot.pendingText !== null
-              ? resolveResponsesMessageSnapshotCollapse({
-                  prior: outputSlot.collapseCandidate && {
-                    text: outputSlot.collapseCandidate.rendered.prose,
-                    phase: outputSlot.collapseCandidate.phase,
-                  },
-                  nextText: rendered.prose,
-                  nextPhase: phase,
-                })
-              : ({ kind: "keep" } as const);
+              ? terminal.textOutput.extension(outputSlot.collapseCandidate, rendered, phase)
+              : undefined;
           outputSlot.pendingText = null;
-          if (collapse.kind === "extend" && outputSlot.collapseCandidate) {
-            const extended = extendResponsesMessageText(
-              rendered,
-              outputSlot.collapseCandidate.rendered,
-            );
-            outputs.completeSnapshot(
-              outputSlot.item,
-              item,
-              content,
-              outputSlot.collapseCandidate.index,
-            );
-            outputSlot.collapseCandidate.rendered = extended;
-            outputSlot.collapseCandidate.block.text = extended.text;
-            outputSlot.collapseCandidate.block.textSignature = responsesTextSignature(
-              item.id,
-              phase,
-              extended,
-            );
+          const prior = extension && outputSlot.collapseCandidate;
+          if (!prior && !outputSlot.block) {
+            outputSlot.block = createTextBlock(item, "");
+            outputSlot.contentIndex = blocks.push(outputSlot.block) - 1;
             stream.push({
-              type: "text_end",
-              contentIndex: outputSlot.collapseCandidate.index,
-              content: extended.text,
-              partial: output,
-            });
-            lastTextBlock = outputSlot.collapseCandidate;
-            terminal.recordCompletedText(outputSlot.collapseCandidate.index, extended);
-            outputs.set(
-              item,
-              outputSlot.collapseCandidate.index,
-              readResponsesOutputIndex(event) ?? outputSlot.outputIndex,
-              true,
-              rendered.prose,
-            );
-          } else {
-            if (!outputSlot.block) {
-              outputSlot.block = createTextBlock(item, "");
-              blocks.push(outputSlot.block);
-              outputSlot.contentIndex = blocks.length - 1;
-              stream.push({
-                type: "text_start",
-                contentIndex: outputSlot.contentIndex,
-                partial: output,
-              });
-            }
-            outputSlot.block.text = rendered.text;
-            outputSlot.block.textSignature = responsesTextSignature(item.id, phase, rendered);
-            const contentIndex = outputSlot.contentIndex;
-            if (contentIndex === undefined) {
-              throw new Error("Responses stream finalized text without a content index");
-            }
-            outputs.completeSnapshot(outputSlot.item, item, content, contentIndex);
-            lastTextBlock = { block: outputSlot.block, index: contentIndex, phase, rendered };
-            terminal.recordCompletedText(contentIndex, rendered);
-            outputs.set(
-              item,
-              contentIndex,
-              readResponsesOutputIndex(event) ?? outputSlot.outputIndex,
-              true,
-              rendered.prose,
-            );
-            stream.push({
-              type: "text_end",
-              contentIndex,
-              content: outputSlot.block.text,
+              type: "text_start",
+              contentIndex: outputSlot.contentIndex,
               partial: output,
             });
           }
+          const block = prior?.block ?? outputSlot.block;
+          const index = prior?.index ?? outputSlot.contentIndex;
+          if (!block || index === undefined) {
+            throw new Error("Responses stream finalized text without a content index");
+          }
+          const accepted = extension ?? rendered;
+          outputs.completeSnapshot(outputSlot.item, item, content, index);
+          block.text = accepted.text;
+          block.textSignature = responsesTextSignature(item.id, phase, accepted);
+          if (prior) {
+            prior.rendered = accepted;
+          }
+          outputs.set(
+            item,
+            index,
+            readResponsesOutputIndex(event) ?? outputSlot.outputIndex,
+            true,
+            rendered.prose,
+          );
+          terminal.textOutput.finish(prior ?? { block, index, phase, rendered: accepted });
           outputSlots.forget(outputSlot);
         } else if (item.type === "function_call") {
           if (outputs.get(item, readResponsesOutputIndex(event))?.completed) {

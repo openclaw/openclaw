@@ -361,7 +361,7 @@ async function readDoc(client: Lark.Client, docToken: string) {
 
   assertFeishuApiSuccess(contentRes);
 
-  const blocks = blocksRes.data?.items ?? [];
+  const blocks = blocksRes.code === 0 ? (blocksRes.data?.items ?? []) : [];
   const blockCounts: Record<string, number> = {};
   const structuredTypes: string[] = [];
 
@@ -380,12 +380,25 @@ async function readDoc(client: Lark.Client, docToken: string) {
     hint = `This document contains ${structuredTypes.join(", ")} which are NOT included in the plain text above. Use feishu_doc with action: "list_blocks" to get full content.`;
   }
 
+  for (const [part, response] of [
+    ["title", infoRes],
+    ["structure", blocksRes],
+  ] as const) {
+    if (response.code !== 0) {
+      hint = [
+        hint,
+        `Document ${part} could not be read (Feishu code ${response.code ?? "unknown"}).`,
+      ]
+        .filter(Boolean)
+        .join(" ");
+    }
+  }
+
   return {
-    title: infoRes.data?.document?.title,
+    title: infoRes.code === 0 ? infoRes.data?.document?.title : undefined,
     content: contentRes.data?.content,
-    revision_id: infoRes.data?.document?.revision_id,
-    block_count: blocks.length,
-    block_types: blockCounts,
+    revision_id: infoRes.code === 0 ? infoRes.data?.document?.revision_id : undefined,
+    ...(blocksRes.code === 0 && { block_count: blocks.length, block_types: blockCounts }),
     ...(hint && { hint }),
   };
 }

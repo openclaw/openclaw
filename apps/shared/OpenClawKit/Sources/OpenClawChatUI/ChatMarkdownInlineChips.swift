@@ -94,9 +94,32 @@ enum ChatInlineCodeSwatchAttribute: AttributedStringKey {
 }
 #endif
 
+#if os(iOS)
+public struct OpenClawChatSessionLinkAvailability: Equatable {
+    let unavailable: Set<OpenClawChatSessionLink>
+    let check: @MainActor (URL) -> Bool?
+
+    public init(
+        unavailable: Set<OpenClawChatSessionLink>,
+        check: @escaping @MainActor (URL) -> Bool?)
+    {
+        self.unavailable = unavailable
+        self.check = check
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.unavailable == rhs.unavailable
+    }
+
+    @MainActor public func callAsFunction(_ url: URL) -> Bool? {
+        self.check(url)
+    }
+}
+#endif
+
 extension EnvironmentValues {
     #if os(iOS)
-    @Entry public var openClawChatSessionLinkAvailable: (@MainActor (URL) -> Bool?)?
+    @Entry public var openClawChatSessionLinkAvailable: OpenClawChatSessionLinkAvailability?
     #endif
     /// Message bodies turn file references into chips (web enables `fileLinks` only there).
     @Entry var openClawChatMarkdownFileLinks: Bool = false
