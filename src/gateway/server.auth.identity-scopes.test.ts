@@ -1473,10 +1473,11 @@ test("keeps a native device-token reconnect within its device and identity grant
     const metadata = (await meta.json()) as { available?: boolean; mediaTicket?: string };
     expect(metadata.available).toBe(true);
     expect(metadata.mediaTicket).toBeUndefined();
-    for (const browser of [
+    const browserHeaders: Record<string, string>[] = [
       { origin: "https://untrusted.example.test" },
       { "sec-fetch-site": "cross-site" },
-    ]) {
+    ];
+    for (const browser of browserHeaders) {
       expect((await nativeRead(background, login, browser)).status).toBe(401);
     }
 
