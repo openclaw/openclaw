@@ -384,18 +384,12 @@ async function loadAggregateCostUsageSummary(
 }
 
 function requestUsageReportRepair(
-  prepared: PreparedUsageCostWorker,
-  params: { config?: OpenClawConfig; agentId: string },
-  staleFiles: string[] | undefined,
-  rebuildRows: SessionCostUsageRollupRow[],
+  params: UsageCostRefreshRequest & { databasePath: string },
 ): UsageCostRefreshState | undefined {
-  const { databasePath, storePath, env } = prepared.location;
-  // A stale report can outlive its priority wait. Keep a live append's deadline,
-  // but repair files left dirty without queued or running work after a failed batch.
   let publisher: UsageCostRefreshState | undefined;
-  const sessionFiles = staleFiles?.filter((file) => {
+  const sessionFiles = params.sessionFiles?.filter((file) => {
     for (const [signal, refreshes] of usageCostRefreshes) {
-      const state = refreshes.get(databasePath);
+      const state = refreshes.get(params.databasePath);
       if (
         !signal?.aborted &&
         state?.dirtySessionFiles.has(file) &&
@@ -408,21 +402,7 @@ function requestUsageReportRepair(
     }
     return true;
   });
-  if (sessionFiles?.length === 0 && !rebuildRows.length) {
-    return publisher;
-  }
-  return (
-    enqueueUsageCostCacheRefresh({
-      config: params.config,
-      agentId: params.agentId,
-      storePath,
-      databasePath,
-      env,
-      sessionFiles,
-      rebuildRows,
-      sessionActor: prepared.sessionActor,
-    }) ?? publisher
-  );
+  return enqueueUsageCostCacheRefresh({ ...params, sessionFiles }) ?? publisher;
 }
 
 function markUsageReportRefreshing(
@@ -460,12 +440,16 @@ export async function runUsageReportAfterRefresh<
     if (!wholeActor && !result.staleSessionFiles.length && !result.invalidRows.length) {
       return undefined;
     }
-    return requestUsageReportRepair(
-      prepared,
-      params,
-      wholeActor ? undefined : result.staleSessionFiles,
-      result.invalidRows,
-    );
+    return requestUsageReportRepair({
+      config: params.config,
+      agentId: params.agentId,
+      storePath: prepared.location.storePath,
+      sessionFiles: wholeActor ? undefined : result.staleSessionFiles,
+      rebuildRows: result.invalidRows,
+      databasePath: prepared.location.databasePath,
+      env: prepared.location.env,
+      sessionActor: prepared.sessionActor,
+    });
   };
   const signal = prepared.reportSignal ?? getAsyncWorkSignal();
   const read = async () => {
@@ -540,7 +524,7 @@ export async function loadCapturedSessionCostSummariesFromCache(
   params: SessionCostReadParams,
   prepared: PreparedUsageCostWorker,
 ): Promise<Extract<UsageCostWorkerResult, { kind: "sessions" }>> {
-  const { databasePath } = prepared.location;
+  const { databasePath, storePath } = prepared.location;
   const { missing, record } = collectMissingTranscripts();
   await flushPendingUsageCostRefresh(
     prepared,
@@ -572,7 +556,16 @@ export async function loadCapturedSessionCostSummariesFromCache(
   const refreshRequested =
     params.requestRefresh !== false &&
     staleSessionFiles.length > 0 &&
-    requestUsageReportRepair(prepared, params, staleSessionFiles, result.invalidRows);
+    requestUsageReportRepair({
+      config: params.config,
+      agentId: params.agentId,
+      storePath,
+      sessionFiles: staleSessionFiles,
+      rebuildRows: result.invalidRows,
+      databasePath,
+      env: prepared.location.env,
+      sessionActor: prepared.sessionActor,
+    });
   if (
     staleSessionFiles.length > 0 &&
     (refreshRequested ||
