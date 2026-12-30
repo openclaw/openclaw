@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { afterEach, beforeEach, expect, it as base, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { installDaemonServiceAndEmit } from "../cli/daemon-cli/response.js";
 import * as sqliteSnapshots from "../infra/sqlite-snapshot-source.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
@@ -201,9 +202,22 @@ it.for(["before-native-write", "before-persistence"] as const)(
       read.mockImplementationOnce(async () => native.command);
     }
     read.mockImplementationOnce(changePin);
-    await expect(service.install({ ...args, runtimePinUpdate: { expected, pin } })).rejects.toThrow(
-      /Runtime pin changed/,
+    const fail = vi.fn();
+    const emit = vi.fn();
+    await installDaemonServiceAndEmit({
+      serviceNoun: "Gateway",
+      service,
+      warnings: [],
+      emit,
+      fail,
+      install: () => service.install({ ...args, runtimePinUpdate: { expected, pin } }),
+    });
+    expect(fail).toHaveBeenCalledWith(
+      expect.stringContaining("Runtime pin changed"),
+      undefined,
+      phase === "before-native-write" ? "runtime-selection-changed" : undefined,
     );
+    expect(emit).not.toHaveBeenCalled();
     expect(native.install).toHaveBeenCalledTimes(phase === "before-native-write" ? 0 : 1);
     expect(readPin(args).pin).toEqual(newerPin);
   },

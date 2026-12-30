@@ -1,3 +1,4 @@
+import { RuntimePinSelectionChangedError } from "../../daemon/runtime-pin-types.js";
 import { currentGatewayServiceRebindReceipt } from "../../daemon/service-rebind.js";
 import type { GatewayServiceDefinitionBackupReceipt } from "../../daemon/service-stage.js";
 import type { GatewayService } from "../../daemon/service.js";
@@ -156,7 +157,7 @@ export async function installDaemonServiceAndEmit(params: {
   service: GatewayService;
   warnings: string[];
   emit: (payload: Omit<DaemonActionResponse, "action">) => void;
-  fail: (message: string, hints?: string[]) => void;
+  fail: ReturnType<typeof createDaemonActionContext>["fail"];
   install: () => Promise<void>;
   successMessage?: string;
   onVerified?: () => Promise<void>;
@@ -171,6 +172,9 @@ export async function installDaemonServiceAndEmit(params: {
     params.fail(
       `${params.serviceNoun} ${phase} failed: ${String(err)}`,
       await buildInstallFailureHints(err),
+      phase === "install" && err instanceof RuntimePinSelectionChangedError
+        ? "runtime-selection-changed"
+        : undefined,
     );
     return;
   }

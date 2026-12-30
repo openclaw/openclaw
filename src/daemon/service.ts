@@ -30,6 +30,7 @@ import {
   readDaemonRuntimePinForInstall,
   readDaemonRuntimePinForUninstall,
 } from "./runtime-pin-state.js";
+import { RuntimePinSelectionChangedError } from "./runtime-pin-types.js";
 import { restartScheduledTask, startScheduledTask, stopScheduledTask } from "./schtasks-control.js";
 import {
   installScheduledTask,
@@ -452,16 +453,23 @@ function withGatewayServiceMutationGuards(
           }
         }
         await mutate(args);
-        if (checkDefinition) {
-          const command = await service.readCommand(args.env);
-          args.assertCurrent?.();
-          assertDaemonRuntimePinDefinition(
-            { programArguments: args.programArguments, workingDirectory: args.workingDirectory },
-            command,
-          );
-          commitDaemonRuntimePin(scope, update, command);
-        } else {
-          assertDaemonRuntimePinCurrent(scope, update.expected);
+        try {
+          if (checkDefinition) {
+            const command = await service.readCommand(args.env);
+            args.assertCurrent?.();
+            assertDaemonRuntimePinDefinition(
+              { programArguments: args.programArguments, workingDirectory: args.workingDirectory },
+              command,
+            );
+            commitDaemonRuntimePin(scope, update, command);
+          } else {
+            assertDaemonRuntimePinCurrent(scope, update.expected);
+          }
+        } catch (error) {
+          if (error instanceof RuntimePinSelectionChangedError) {
+            throw new Error(error.message, { cause: error });
+          }
+          throw error;
         }
       },
       readCommand,
