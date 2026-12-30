@@ -372,3 +372,18 @@ it("notifies an item-only observer without delaying legacy transcript delivery",
   expect(result.transcripts).toEqual([{ speaker: "assistant", text: "Stop now", final: true }]);
   expect(result.callbackOrder).toEqual(["item:Stop now", "transcript"]);
 });
+
+it("delivers buffered deltas to an item-only observer before the legacy final", async () => {
+  const result = await captureRealtimeOutcome(
+    [
+      { type: "response.output_text.delta", item_id: "first", delta: "Stop " },
+      { type: "response.output_text.delta", item_id: "first", delta: "now" },
+      { type: "response.output_text.done", item_id: "first" },
+    ],
+    { observeItem: true },
+  );
+  expect(result.transcripts.filter((t) => t.final)).toEqual([
+    { speaker: "assistant", text: "Stop now", final: true },
+  ]);
+  expect(result.callbackOrder).toEqual(["transcript", "transcript", "item:Stop now", "transcript"]);
+});

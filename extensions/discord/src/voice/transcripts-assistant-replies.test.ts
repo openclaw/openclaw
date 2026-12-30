@@ -102,6 +102,38 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["Before stop"]);
   });
 
+  it.each([false, true])(
+    "keeps the participant final at Stop with batch disabled (reply: %s)",
+    async (withReply) => {
+      const f = await fixture("agent-proxy", false, {
+        tools: { media: { audio: { enabled: false } } },
+      });
+      await startTranscripts(f.manager, f.sink);
+      const receiving = f.begin(OWNER);
+      await vi.waitFor(() => expect(f.streams.has(OWNER)).toBe(true));
+      const stream = f.streams.get(OWNER)!;
+      try {
+        stream.write(Buffer.alloc(96000, 1));
+        await vi.waitFor(() => expect(harness.realtimeSessionMock.sendAudio).toHaveBeenCalled());
+        const provider = lastRealtimeBridgeParams();
+        provider.onTranscript?.("user", "Question?", true);
+        if (withReply) {
+          provider.onTranscript?.("assistant", "Answer.", true);
+        }
+        await stopTranscripts();
+        expect(stream.writableEnded).toBe(false);
+        provider.onTranscript?.("user", "After stop", true);
+      } finally {
+        stream.end();
+        await receiving;
+      }
+      expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(
+        withReply ? ["Question?", "Answer."] : ["Question?"],
+      );
+      expect(transcribeAudioFileMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("uses a fresh speaker recording after Stop without leaving the room", async () => {
     const { f, batch, provider, rows } = await askWithPendingBatch();
     provider.onTranscript?.("assistant", "First answer", true);

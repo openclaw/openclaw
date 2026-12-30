@@ -26,7 +26,7 @@ export class DiscordRealtimeRecordingInput {
   private pending = 0;
   onChange: (() => void) | undefined;
 
-  constructor(batchDisabled: boolean) {
+  constructor(readonly batchDisabled: boolean) {
     this.unavailable = batchDisabled;
   }
 
@@ -340,8 +340,18 @@ export class DiscordRealtimeRecording {
     });
   }
 
-  private settleRows(): void {
-    if (!this.stopped && this.inputs.size === 0 && this.unavailable) {
+  private settleRows(boundary?: "stop"): void {
+    if (this.stopped) {
+      return;
+    }
+    let fallback = this.unavailable;
+    for (const input of this.inputs) {
+      if (boundary !== "stop" || !input.batchDisabled || !input.eligible || !input.receiving) {
+        return;
+      }
+      fallback = true;
+    }
+    if (fallback) {
       for (const row of this.rows) {
         row.ready ||= !row.reply;
       }
@@ -349,7 +359,9 @@ export class DiscordRealtimeRecording {
   }
 
   private readonly drain = (boundary?: "stop"): Promise<void> | undefined => {
-    // The capture epoch has ended. Later microphone packets belong to the conversation only.
+    // Sealing audio can synchronously publish rows after capture has retired.
+    this.draining = true;
+    this.settleRows(boundary);
     if (boundary === "stop") {
       for (const row of this.rows) {
         if (row.input?.receiving) {
@@ -357,8 +369,6 @@ export class DiscordRealtimeRecording {
         }
       }
     }
-    this.draining = true;
-    this.settleRows();
     this.close();
     if (!this.rows.length && !this.publishing) {
       return undefined;

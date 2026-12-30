@@ -405,7 +405,9 @@ export class XaiRealtimeVoiceBridge
         }
         // An item can finish before the enclosing response fails.
         const itemText =
-          event.transcript || event.text || this.assistantTranscript.get(event.item_id ?? "");
+          event.transcript ||
+          event.text ||
+          this.assistantTranscript.get(this.transcriptKey(event.item_id));
         if (itemText) {
           this.config.onAssistantTranscriptItem?.(itemText);
         }
@@ -636,12 +638,16 @@ export class XaiRealtimeVoiceBridge
     });
   }
 
+  private transcriptKey(itemId?: string): string {
+    return this.config.onIncompleteTranscript ? (itemId ?? "") : "";
+  }
+
   private appendAssistantTranscriptDelta(delta: string, itemId?: string): void {
     if (this.assistantTranscriptFinalized) {
       this.assistantTranscript.clear();
       this.assistantTranscriptFinalized = false;
     }
-    const key = this.config.onIncompleteTranscript ? (itemId ?? "") : "";
+    const key = this.transcriptKey(itemId);
     this.assistantTranscript.set(key, (this.assistantTranscript.get(key) ?? "") + delta);
     this.config.onTranscript?.("assistant", delta, false);
   }
