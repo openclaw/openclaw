@@ -3,19 +3,16 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { resolveActiveTalkProviderConfig } from "../../../config/talk.js";
-import type { TalkProviderConfig } from "../../../config/types.gateway.js";
-import type { OpenClawConfig, TtsConfig, TtsProviderConfigMap } from "../../../config/types.js";
-import type { SpeechProviderPlugin } from "../../../plugins/types.js";
-import { assertSecretOwnerAvailable } from "../../../secrets/runtime-degraded-state.js";
-import { canonicalizeSpeechProviderId, getSpeechProvider } from "../../../tts/provider-registry.js";
-import type { SpeechProviderResolveTalkConfigContext } from "../../../tts/provider-types.js";
-import {
-  withSpeakerSelectionCompat,
-  withSpeakerSelectionFallbackCompat,
-} from "../../../tts/speaker.js";
-import { resolveSpeechProviderRawConfig } from "../../../tts/tts-provider-resolution.js";
-import { providerMatchesId } from "../../../tts/voice-models.js";
+import { resolveActiveTalkProviderConfig } from "../config/talk.js";
+import type { TalkProviderConfig } from "../config/types.gateway.js";
+import type { OpenClawConfig, TtsConfig, TtsProviderConfigMap } from "../config/types.js";
+import type { SpeechProviderPlugin } from "../plugins/types.js";
+import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
+import { canonicalizeSpeechProviderId, getSpeechProvider } from "./provider-registry.js";
+import type { SpeechProviderResolveTalkConfigContext } from "./provider-types.js";
+import { withSpeakerSelectionCompat, withSpeakerSelectionFallbackCompat } from "./speaker.js";
+import { resolveSpeechProviderRawConfig } from "./tts-provider-resolution.js";
+import { providerMatchesId } from "./voice-models.js";
 
 export type TalkSpeakReason =
   | "talk_unconfigured"

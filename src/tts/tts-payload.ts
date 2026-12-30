@@ -17,6 +17,7 @@ import { parseTtsDirectives, resolveTtsDirectiveFacts } from "./directives.js";
 import { canonicalizeSpeechProviderId, getSpeechProvider } from "./provider-registry.js";
 import { assertSpeechRuntimeAvailable, isSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { isCodeHeavySpeechText, normalizeSpeechText } from "./speech-text.js";
+import { buildTalkTtsConfig } from "./talk-config.js";
 import { summarizeText } from "./tts-core.js";
 import { prepareTtsPreferences, type PreparedTtsPreferences } from "./tts-preferences.js";
 import {
@@ -45,17 +46,28 @@ export function setLastTtsAttempt(entry: TtsStatusEntry | undefined): void {
 export async function listSpeechVoices(params: {
   provider: string;
   cfg?: OpenClawConfig;
+  talk?: boolean;
   config?: ResolvedTtsConfig;
   apiKey?: string;
   baseUrl?: string;
 }): Promise<SpeechVoiceOption[]> {
   assertSpeechRuntimeAvailable();
-  const cfg = params.cfg ? selectLiveRuntimeConfig(params.cfg) : undefined;
-  const provider = canonicalizeSpeechProviderId(params.provider, cfg);
+  const runtime = params.cfg ? selectLiveRuntimeConfig(params.cfg) : undefined;
+  const provider = canonicalizeSpeechProviderId(params.provider, runtime);
   if (!provider) {
     throw new Error("speech provider id is required");
   }
-  const config = params.config ?? (cfg ? resolveTtsConfig(cfg) : undefined);
+  const talk = params.talk && runtime ? buildTalkTtsConfig(runtime) : undefined;
+  if (talk && "error" in talk) {
+    throw new Error(talk.error);
+  }
+  if (params.talk && talk?.provider !== provider) {
+    throw new Error("Talk voice listing requires the active Talk provider and configuration");
+  }
+  const cfg = talk?.cfg ?? runtime;
+  const config = talk
+    ? resolveTtsConfig(talk.cfg)
+    : (params.config ?? (cfg ? resolveTtsConfig(cfg) : undefined));
   if (!config) {
     throw new Error(`speech provider ${provider} requires cfg or resolved config`);
   }

@@ -28,7 +28,9 @@ function asLegacyTtsConfig(value: unknown): OpenClawConfig {
   return value as OpenClawConfig;
 }
 
-function createOpenAiSpeechCfg(model: "tts-1" | "gpt-4o-mini-tts"): OpenClawConfig {
+function createOpenAiSpeechCfg(
+  model: "tts-1" | "gpt-4o-mini-tts" | "gpt-realtime-2.1-mini",
+): OpenClawConfig {
   return asLegacyTtsConfig({
     tts: {
       provider: "openai",
@@ -158,6 +160,22 @@ describe("OpenAI speech public runtime contract", () => {
     expect(getTtsProvider(resolveTtsConfig({ tts: {} }), prefsPath)).toBe(expected);
   });
 
+  it.each([
+    ["gpt-realtime-2.1-mini", "tts-1", true],
+    ["tts-1", "gpt-realtime-2.1-mini", false],
+  ] as const)(
+    "keeps voice inventories separate for ordinary %s and Talk %s",
+    async (model, modelId, talkHasNova) => {
+      const cfg = createOpenAiSpeechCfg(model);
+      cfg.talk = { provider: "openai", providers: { openai: { modelId } } };
+      for (const talk of [true, false]) {
+        const voices = await ttsRuntime.listSpeechVoices({ provider: "openai", cfg, talk });
+        expect(voices.some(({ id }) => id === "nova")).toBe(talk ? talkHasNova : !talkHasNova);
+      }
+      expect(cfg.talk.providers?.openai?.modelId).toBe(modelId);
+    },
+  );
+
   it("defers hosted Realtime Mini to one buffered attempt when the caller can play files", async () => {
     const streamSynthesize = vi.fn(async () => {
       throw new Error("unexpected streaming synthesis");
@@ -184,6 +202,34 @@ describe("OpenAI speech public runtime contract", () => {
     ]);
     expect(streamSynthesize).not.toHaveBeenCalled();
     await ttsRuntime.textToSpeechStream(req);
+    expect(streamSynthesize).toHaveBeenCalledOnce();
+    const fallback = vi.fn(async () => {
+      throw new Error("fallback stream attempted");
+    });
+    registry.speechProviders.push({
+      pluginId: "alternate",
+      provider: {
+        id: "alternate",
+        label: "Alternate",
+        isConfigured: () => true,
+        synthesize: async () => {
+          throw new Error("unexpected file request");
+        },
+        streamSynthesize: fallback,
+      },
+      source: "test",
+    });
+    setActivePluginRegistry(registry);
+    const multiple = await ttsRuntime.textToSpeechStream({
+      ...req,
+      disableFallback: false,
+      allowBufferedFallback: true,
+    });
+    expect(multiple.attempts?.map(({ provider, outcome }) => [provider, outcome])).toEqual([
+      ["openai", "skipped"],
+      ["alternate", "failed"],
+    ]);
+    expect(fallback).toHaveBeenCalledOnce();
     expect(streamSynthesize).toHaveBeenCalledOnce();
   });
 

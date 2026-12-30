@@ -187,12 +187,19 @@ describe("OpenAI Realtime speech", () => {
     }
   });
 
-  it("rejects partial encoder output on failure", async () => {
+  it.each([
+    ["voice-note", "libopus"],
+    ["audio-file", "libmp3lame"],
+  ] as const)("rejects partial %s output with safe encoder guidance", async (target, codec) => {
     respond(delta, done);
-    runCommandBuffered.mockResolvedValue({ ...encoded, code: 1 });
-    await expect(provider.synthesize({ ...request, target: "audio-file" })).rejects.toThrow(
-      /FFmpeg/,
-    );
+    runCommandBuffered.mockResolvedValue({
+      ...encoded,
+      code: 1,
+      stderr: Buffer.from("private detail"),
+    });
+    const result = provider.synthesize({ ...request, target });
+    await expect(result).rejects.toThrow(`FFmpeg build with the ${codec} encoder`);
+    await expect(result).rejects.not.toThrow(/private detail/);
   });
 
   it("discards failed stream output before starting the encoder", async () => {
@@ -321,6 +328,42 @@ describe("OpenAI Realtime speech", () => {
         cfg: { agents: { defaults: { mediaMaxMb: 3 / 1024 / 1024 } } },
       }),
     ).rejects.toThrow(/exceeds/);
+  });
+
+  it("cancels public streaming synthesis after partial audio without starting the encoder", async () => {
+    const { createEmptyPluginRegistry, setActivePluginRegistry } =
+      await import("openclaw/plugin-sdk/plugin-test-runtime");
+    const { textToSpeechStream } = await import("openclaw/plugin-sdk/tts-runtime");
+    const registry = createEmptyPluginRegistry();
+    registry.speechProviders = [{ pluginId: "openai", provider, source: "test" }];
+    setActivePluginRegistry(registry);
+    const controller = new AbortController();
+    Socket.onCreated = (socket) =>
+      setImmediate(() => {
+        socket.emit("open");
+        socket.emit("message", Buffer.from(JSON.stringify(delta)));
+        controller.abort();
+        socket.emit("message", Buffer.from(JSON.stringify(done)));
+      });
+    try {
+      await expect(
+        textToSpeechStream({
+          cfg: {
+            tts: {
+              provider: "openai",
+              providers: { openai: { apiKey: "test-key", model, voice: "marin" } },
+            },
+          },
+          text: request.text,
+          signal: controller.signal,
+          disableFallback: true,
+        }),
+      ).rejects.toMatchObject({ name: "AbortError" });
+      expect(Socket.instances[0]?.closed).toBe(true);
+      expect(runCommandBuffered).not.toHaveBeenCalled();
+    } finally {
+      setActivePluginRegistry(createEmptyPluginRegistry());
+    }
   });
 
   it("terminates a pending socket on cancellation", async () => {

@@ -152,6 +152,21 @@ it.each([
   },
 );
 
+it("uses the Talk inventory for both listing and setting a voice", async () => {
+  const cfg = {
+    ...talkConfig("openai", { modelId: "tts-1" }),
+    tts: { provider: "openai", providers: { openai: { model: "gpt-realtime-2.1-mini" } } },
+  };
+  const { run, runtime, listVoices } = createHarness(cfg, [voice("nova", "Nova")]);
+  await run("list");
+  await run("set nova", { senderIsOwner: true });
+  expect(listVoices.mock.calls.map(([params]) => params.talk)).toEqual([true, true]);
+  expect(runtime.config.current()).toMatchObject({
+    talk: { providers: { openai: { modelId: "tts-1", voiceId: "nova" } } },
+    tts: cfg.tts,
+  });
+});
+
 it("reports active provider status", async () => {
   const { run, mutate } = createHarness(
     talkConfig("microsoft", { voiceId: "en-US-AvaNeural", apiKey: "secret-token" }),

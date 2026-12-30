@@ -269,7 +269,9 @@ async function encodeSpeech(req: SpeechRequest, pcm: Buffer, ffmpeg: string): Pr
     throw new Error(`OpenAI Realtime speech exceeds ${req.maxBytes} bytes`);
   }
   if (result.termination !== "exit" || result.code !== 0 || !result.stdout.length) {
-    throw new Error(`OpenAI Realtime speech could not encode ${req.format} with FFmpeg`);
+    throw new Error(
+      `OpenAI Realtime speech could not encode ${req.format} with FFmpeg. Check that the Gateway has an FFmpeg build with the ${codec} encoder.`,
+    );
   }
   return result.stdout;
 }
