@@ -75,11 +75,12 @@ function createChatEngine(opts: SystemAgentTuiOptions): SystemAgentChatEngine {
   });
 }
 
-function message(role: "assistant" | "user", text: string) {
+function message(role: "assistant" | "user", text: string, runId?: string) {
   return {
     role,
     content: [{ type: "text" as const, text }],
     timestamp: Date.now(),
+    ...(runId ? { __openclaw: { id: `${runId}:${role}`, runId } } : {}),
   };
 }
 
@@ -284,6 +285,7 @@ class SystemAgentTuiBackend implements TuiBackend {
     const assistant = message(
       "assistant",
       reply.text || "OpenClaw listened and found nothing to change.",
+      runId,
     );
     this.appendMessage(assistant);
     this.emit("chat", {
@@ -321,6 +323,7 @@ class SystemAgentTuiBackend implements TuiBackend {
             systemAgentErrorPasteOffset(text) === undefined
               ? input
               : SYSTEM_AGENT_ERROR_HISTORY_TEXT,
+            runId,
           ),
         );
       }
