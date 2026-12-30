@@ -299,6 +299,8 @@ export type PreparedModelRuntimeOwner = {
 export type PreparedModelRuntimeReplacement = {
   agentIds?: ReadonlySet<string>;
   degraded?: boolean;
+  checkBuildExtension?: () => void;
+  restoreReadyProfiles?: () => boolean;
   deferredAgentIds?: ReadonlySet<string>;
   gateId: PreparedModelRuntimeReplacementGateId;
   promise: Promise<void>;

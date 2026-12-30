@@ -501,8 +501,12 @@ const remoteCatalogPublication = configuredRefresh.createRemoteCatalogPublicatio
     (modelRuntimeDrain.pending ?? pendingModelRuntimeReplacement)?.promise,
   onPluginGenerationRetired: modelRuntimeRecovery.recoverPlugin,
 });
-export const { applyRemoteModelCatalogUpdate, advancePreparedModelRuntimeConfig } =
-  remoteCatalogPublication;
+export const { applyRemoteModelCatalogUpdate } = remoteCatalogPublication;
+
+export function advancePreparedModelRuntimeConfig(config: OpenClawConfig): void {
+  remoteCatalogPublication.advancePreparedModelRuntimeConfig(config);
+  pendingModelRuntimeReplacement?.checkBuildExtension?.();
+}
 
 export function refreshPreparedModelRuntimeSnapshots(
   config: OpenClawConfig | (() => OpenClawConfig | Promise<OpenClawConfig>),
@@ -530,6 +534,7 @@ export function refreshPreparedModelRuntimeSnapshots(
   const isPublicationCurrent = () =>
     requestEpoch === refreshRequestEpoch && options.isPublicationCurrent?.() !== false;
   const background = options.startup === "background";
+  const extension = background ? new AbortController() : undefined;
   const deferredAgentIds = background ? options.agentIds : undefined;
   const stagedAdmissions: Array<() => void> = [];
   if (replacement) {
@@ -553,6 +558,16 @@ export function refreshPreparedModelRuntimeSnapshots(
             notifyPreparedModelRuntimePublication({ phase: "published" });
           },
           onDegraded: (publish) => {
+            // Only live work gets the extended startup budget. A config-only reload
+            // can retire a stalled build without enqueuing another model refresh.
+            if (extension) {
+              replacement.checkBuildExtension = () => {
+                if (!isPublicationCurrent()) {
+                  extension.abort();
+                }
+              };
+              replacement.checkBuildExtension();
+            }
             const transaction = authPublication.releaseAdopted(replacement.gateId);
             if (!transaction) {
               return;
@@ -565,10 +580,11 @@ export function refreshPreparedModelRuntimeSnapshots(
                 ) {
                   return;
                 }
-                await drainPendingAuthMutations(() => {
+                await drainPendingAuthMutations((failure) => {
                   if (requestEpoch === refreshRequestEpoch) {
                     commitAuthPublication(
                       transaction,
+                      failure,
                       pendingModelRuntimeReplacement === replacement ? publish : undefined,
                     );
                   }
@@ -700,6 +716,7 @@ export function refreshPreparedModelRuntimeSnapshots(
               : undefined,
           progress: startup && {
             ...startup.progress,
+            extensionSignal: extension?.signal,
             admission: deferredAgentIds && { agentIds: deferredAgentIds, staged: stagedAdmissions },
           },
           acquisitionSignal,
@@ -764,9 +781,10 @@ export function refreshPreparedModelRuntimeSnapshots(
 
 function commitAuthPublication(
   transaction: PreparedModelRuntimeAuthTransaction,
+  failure?: Error,
   publishStartup?: () => void,
 ): void {
-  if (profileLifetime.signal.aborted) {
+  if (profileLifetime.signal.aborted || !authPublication.isCurrent(transaction)) {
     return;
   }
   const replacement = getBlockingReplacement();
@@ -775,7 +793,11 @@ function commitAuthPublication(
     return;
   }
   const publishedOwners = authPublication.finishPublication(transaction, owners);
-  if (publishStartup) {
+  if (failure) {
+    if (!pendingModelRuntimeReplacement?.restoreReadyProfiles?.()) {
+      failInvalidatedModelRuntimePublication(failure);
+    }
+  } else if (publishStartup) {
     publishStartup();
   } else if (
     publishedOwners &&
@@ -792,10 +814,11 @@ function commitAuthPublication(
 }
 
 async function drainPendingAuthMutations(
-  commit?: () => void,
+  commit?: (failure?: Error) => void,
   pluginMetadataSnapshot?: PreparedModelRuntimeRefreshOptions["pluginMetadataSnapshot"],
   completing?: PreparedModelRuntimeReplacement,
 ): Promise<void> {
+  let componentFailure: Error | undefined;
   const acquisitionSignal = profileLifetime.signal;
   await authPublication.drain({
     holdUntilCommit: completing?.deferredAgentIds,
@@ -832,10 +855,16 @@ async function drainPendingAuthMutations(
         );
       }
     },
-    commit,
+    commit: () => commit?.(componentFailure),
     onOwnerFailure: (error) => {
       const refreshError = toStringifiedError(error);
-      notifyPreparedModelRuntimePublication({ phase: "failed", error: refreshError });
+      // A failed profile has its own rejected gate. Let startup commit the ready
+      // siblings before deciding whether the shared metadata read also failed.
+      if (!completing && pendingModelRuntimeReplacement?.degraded) {
+        componentFailure ??= refreshError;
+      } else {
+        notifyPreparedModelRuntimePublication({ phase: "failed", error: refreshError });
+      }
       log.warn(`auth-triggered model runtime refresh failed: ${String(refreshError)}`);
     },
   });
@@ -872,7 +901,7 @@ function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): voi
       authPublication.adoptTransaction(transaction, getBlockingReplacement()!.gateId);
       return;
     }
-    await drainPendingAuthMutations(() => commitAuthPublication(transaction));
+    await drainPendingAuthMutations((failure) => commitAuthPublication(transaction, failure));
   };
   const publication = runInDetachedAsyncContext(() =>
     modelRuntimeDrain.runAfter(publicationQueue, publish),

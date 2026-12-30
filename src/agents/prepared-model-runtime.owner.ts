@@ -511,6 +511,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     ) => PreparedModelRuntimePluginGeneration | undefined;
     pluginMetadataSnapshot?: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"];
     progress?: {
+      extensionSignal?: AbortSignal;
       onStage: (stage: string) => void;
       onPublished: (owner: PreparedModelRuntimeOwner) => void;
       retainReadyOnFailure: () => boolean;
@@ -619,6 +620,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
         params.includeCredentialProviders,
         progress
           ? {
+              extensionSignal: progress.extensionSignal,
               onStage: progress.onStage,
               onPrepared: (input, result) => {
                 const candidate = currentGroup.find((entry) => entry.input === input)!;

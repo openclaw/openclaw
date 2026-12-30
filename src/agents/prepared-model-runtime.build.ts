@@ -3,6 +3,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { runAbortableTimeout } from "../node-host/with-timeout.js";
 import { getPluginMetadataSnapshotCache } from "../plugins/plugin-cache.js";
 import {
@@ -537,6 +538,7 @@ export function startSerializedSnapshotBuildBatch(
   pluginMetadataSnapshot?: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"],
   includeCredentialProviders = catalogMode === "live",
   progress?: {
+    extensionSignal?: AbortSignal;
     onStage: (stage: string) => void;
     onPrepared: (input: PreparedModelRuntimeInput, result: PreparedModelRuntimeBuildResult) => void;
   },
@@ -605,8 +607,18 @@ export function startSerializedSnapshotBuildBatch(
     );
   })();
   let abandoned = false;
+  // End the publication wait even if a provider ignores cancellation. The
+  // per-directory completion below still owns the build until it really exits.
   const pending = runAbortableTimeout(
-    () => startBuild,
+    () =>
+      racePromiseWithAbortSignal(
+        startBuild,
+        progress?.extensionSignal,
+        () =>
+          new Error(
+            `prepared model runtime publication (${stage}) timed out after a configuration change`,
+          ),
+      ),
     buildTimeoutMs,
     () => `prepared model runtime publication (${stage})`,
   ).catch((error: unknown) => {

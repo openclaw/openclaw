@@ -41,7 +41,7 @@ export class PreparedModelRuntimeStartup {
   };
 
   update(
-    event: "stage" | "publish" | "rejected" = "stage",
+    event: "stage" | "publish" | "profile-failed" | "rejected" = "stage",
     uncommittedProfiles?: ReadonlySet<PreparedModelRuntimeOwner>,
   ): boolean {
     const current = this.host.isCurrent();
@@ -55,6 +55,9 @@ export class PreparedModelRuntimeStartup {
       settling,
     );
     if (current && event !== "stage" && this.host.replacement.degraded) {
+      if (event === "profile-failed" && !ready.length) {
+        return false;
+      }
       this.host.publish(ready);
       if (event === "rejected") {
         const retained = ready.filter(
@@ -111,6 +114,7 @@ export class PreparedModelRuntimeStartup {
     const timer = setTimeout(() => {
       if (this.host.isCurrent()) {
         this.host.replacement.degraded = true;
+        this.host.replacement.restoreReadyProfiles = () => this.update("profile-failed");
         this.host.onDegraded(() => this.update("publish"));
         this.update("publish");
         const pending = [...this.host.owners()].filter(
