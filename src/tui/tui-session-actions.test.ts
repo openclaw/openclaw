@@ -429,6 +429,12 @@ describe("tui session actions", () => {
   it("loads the replacement chat when the picker sees removal first", async () => {
     const { client, refreshAgents } = createHarness({
       state: { currentAgentId: "removed", currentSessionKey: "agent:removed:main" },
+      context: {
+        resolveSessionSelection: (_raw, agentId = "removed") => ({
+          key: `agent:${agentId}:main`,
+          agentId,
+        }),
+      },
     });
     const removal = createDeferred<Awaited<ReturnType<TuiBackend["listAgents"]>>>();
     const roster = {
