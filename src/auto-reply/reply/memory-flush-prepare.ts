@@ -77,6 +77,9 @@ export async function prepareMemoryFlushAttempt(params: {
   if (params.recoveryContextTokenBudget !== undefined) {
     maintenanceRun.sessionUserProfileId = undefined;
   }
+  if (params.onlyRoute) {
+    maintenanceRun.modelSelectionLocked = true;
+  }
   const context = buildEmbeddedRunContext({
     run: maintenanceRun,
     sessionCtx: {},

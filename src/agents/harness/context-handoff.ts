@@ -489,6 +489,7 @@ export function nextRequestView(params: {
 export type ModelSwitch = {
   /** The route that answered last. */
   previous: { provider: string; model: string; authProfileId?: string };
+  answeredAt: number;
 };
 
 /**
@@ -521,7 +522,7 @@ export function readModelSwitch(
   if (lead?.role === "compactionSummary" && last.timestamp <= new Date(lead.timestamp).getTime()) {
     return undefined;
   }
-  return { previous: { provider: last.provider, model: last.model } };
+  return { previous: { provider: last.provider, model: last.model }, answeredAt: last.timestamp };
 }
 
 /** The model that wrote the newest answer, as `provider/model`. */

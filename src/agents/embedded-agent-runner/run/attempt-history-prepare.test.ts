@@ -1484,6 +1484,7 @@ it.each([
   { chat: "on a plain key", expected: true },
   { chat: "on a plain key, with an account saved since", saved: true, expected: false },
   { chat: "on a saved account", saved: true, authProfileId: "anthropic:work", expected: true },
+  { chat: "answered after its account was noted", servedAt: 1, expected: false },
   { chat: "from a shortened view", view: true, expected: undefined },
   { chat: "one reply into a shortened view", view: true, later: true, expected: undefined },
 ])("asks the previous model of a chat $chat: $expected", async (row) => {
@@ -1530,7 +1531,7 @@ it.each([
     model: anthropicModel.id,
     authProfileId: row.authProfileId,
   };
-  promptCacheKeepWarmState.served.set(key, { route } as never);
+  promptCacheKeepWarmState.served.set(key, { route, at: row.servedAt ?? Date.now() });
   try {
     const result = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
     expect(result.modelSwitch?.previousAvailable).toBe(row.expected);

@@ -457,6 +457,7 @@ describe("runMemoryFlushIfNeeded", () => {
       expect.objectContaining({
         authProfileId: "anthropic:work",
         allowAuthProfileFallback: false,
+        modelSelectionLocked: true,
       }),
     );
   });

@@ -606,12 +606,14 @@ export async function prepareEmbeddedAttemptHistory(
           sessionKey &&
           promptCacheKeepWarmState.served.get(
             promptCacheKeepWarmCandidateKey(sessionAgentId, sessionKey),
-          )?.route;
+          );
+        // An account noted before the last answer may not be the one that gave it.
         const previous =
           served &&
-          served.provider === switching.previous.provider &&
-          served.model === switching.previous.model
-            ? served
+          served.at >= switching.answeredAt &&
+          served.route.provider === switching.previous.provider &&
+          served.route.model === switching.previous.model
+            ? served.route
             : undefined;
         modelSwitch = {
           ...switching,
