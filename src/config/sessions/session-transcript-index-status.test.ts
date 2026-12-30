@@ -533,34 +533,72 @@ function scanAhead(
   return scan;
 }
 
-it("hands an unfinished readiness traversal to the backlog reader without another writer page", () => {
-  const { db, other } = pairedDatabases("index-scan-handoff-");
-  seedSessions(db, "s-");
-  const readiness = transaction(db, () => maintainSessionTranscriptIndexStatus(db, true));
-  db.exec("DELETE FROM session_transcript_active_events WHERE session_id = 's-150'");
-  const writer = trackSqliteStatementExecutions(db, ["checks"], (sql) =>
-    sql.includes('as "needs_reconcile"') ? "checks" : null,
-  );
-  try {
-    const start = transaction(db, () =>
-      maintainSessionTranscriptIndexStatus(db, false, { previous: undefined }),
+function trackWriterPage(db: DatabaseSync) {
+  return trackSqliteStatementExecutions(db, ["seeks", "checks"], (sql) => {
+    if (sql.includes('as "candidates"')) {
+      return "seeks";
+    }
+    return sql.includes('as "needs_reconcile"') ? "checks" : null;
+  });
+}
+
+it.each([72, 128])(
+  "returns queued repairs in one backlog turn with %i sessions left",
+  (remaining) => {
+    const db = createDatabase();
+    seedSessions(db, "s-", 128 + remaining);
+    const mark = db.prepare(
+      "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?",
     );
-    expect(writer.rowCounts.checks).toBe(0);
-    expect(start.traversal).toEqual(readiness.traversal);
-    const scan = scanAhead(other, start);
-    expect(scan.sessionIds).toEqual(["s-150"]);
-    db.exec(
-      "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-042'",
-    );
-    const end = transaction(db, () =>
-      maintainSessionTranscriptIndexStatus(db, false, { previous: start.traversal }, scan),
-    );
-    expectStatus(withoutTraversal(end), ["s-042", "s-150"]);
-    expect(writer.rowCounts.checks).toBe(2);
-  } finally {
-    writer.restore();
-  }
-});
+    mark.run("s-042");
+    const readiness = transaction(db, () => maintainSessionTranscriptIndexStatus(db, true));
+    expect(readiness).toMatchObject({ sessionIds: ["s-042"], foundPendingInBatch: true });
+    const last = `s-${127 + remaining}`;
+    mark.run(last);
+    const writer = trackWriterPage(db);
+    try {
+      const result = transaction(db, () =>
+        maintainSessionTranscriptIndexStatus(db, false, { previous: undefined }),
+      );
+      expectStatus(withoutTraversal(result), ["s-042", last]);
+      expect(writer.counts.seeks).toBe(1);
+      expect(writer.rowCounts.checks).toBe(remaining);
+    } finally {
+      writer.restore();
+    }
+  },
+);
+
+it.each([129, 172])(
+  "hands %i remaining sessions to the backlog reader without another writer page",
+  (remaining) => {
+    const { db, other } = pairedDatabases("index-scan-handoff-");
+    seedSessions(db, "s-", 128 + remaining);
+    const readiness = transaction(db, () => maintainSessionTranscriptIndexStatus(db, true));
+    db.exec("DELETE FROM session_transcript_active_events WHERE session_id = 's-150'");
+    const writer = trackWriterPage(db);
+    try {
+      const start = transaction(db, () =>
+        maintainSessionTranscriptIndexStatus(db, false, { previous: undefined }),
+      );
+      expect(writer.counts.seeks).toBe(1);
+      expect(writer.rowCounts).toEqual({ seeks: 129, checks: 0 });
+      expect(start.traversal).toEqual(readiness.traversal);
+      const scan = scanAhead(other, start);
+      expect(scan.sessionIds).toEqual(["s-150"]);
+      db.exec(
+        "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-042'",
+      );
+      const end = transaction(db, () =>
+        maintainSessionTranscriptIndexStatus(db, false, { previous: start.traversal }, scan),
+      );
+      expectStatus(withoutTraversal(end), ["s-042", "s-150"]);
+      expect(writer.rowCounts.checks).toBe(2);
+    } finally {
+      writer.restore();
+    }
+  },
+);
 
 it("finishes a long traversal in two writer turns when a reader scans ahead", () => {
   const { db, other } = pairedDatabases("index-scan-");

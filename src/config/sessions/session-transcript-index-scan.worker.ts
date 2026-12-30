@@ -39,7 +39,7 @@ export type StatusDatabase = Pick<DB, "session_windows" | "transcript_events"> &
 
 function createPageSeeks(db: EngineConnection, tables: readonly (keyof StatusDatabase)[]) {
   const kysely = getNodeSqliteKysely<StatusDatabase>(db);
-  const selectBatch = (after?: RawBuilder<string>) => {
+  const selectBatch = (limit: number | RawBuilder<number>, after?: RawBuilder<string>) => {
     const [first, ...remaining] = tables.map((table) => {
       const source =
         table === "openclaw_transcript_index_pending" ? kysely.withSchema("temp") : kysely;
@@ -55,9 +55,7 @@ function createPageSeeks(db: EngineConnection, tables: readonly (keyof StatusDat
           page = page.where("session_id", ">", after);
         }
         return kysely
-          .selectFrom(
-            page.orderBy("session_id").limit(TRANSCRIPT_INDEX_PAGE_SESSIONS).as("candidate"),
-          )
+          .selectFrom(page.orderBy("session_id").limit(limit).as("candidate"))
           .select("session_id");
       }
       const keys = source.withRecursive("session_keys", (query) => {
@@ -82,7 +80,7 @@ function createPageSeeks(db: EngineConnection, tables: readonly (keyof StatusDat
               eb("depth", "+", 1).as("depth"),
             ])
             .where("session_id", "is not", null)
-            .where("depth", "<", TRANSCRIPT_INDEX_PAGE_SESSIONS),
+            .where("depth", "<", limit),
         );
       });
       return kysely
@@ -94,12 +92,19 @@ function createPageSeeks(db: EngineConnection, tables: readonly (keyof StatusDat
       .selectFrom(remaining.reduce((query, next) => query.union(next), first!).as("candidates"))
       .select("session_id")
       .orderBy("session_id")
-      .limit(TRANSCRIPT_INDEX_PAGE_SESSIONS);
+      .limit(limit);
   };
   return {
-    first: prepareSqliteQuerySync<void, { session_id: string }>(db, () => selectBatch()),
-    after: prepareSqliteQuerySync<string, { session_id: string }>(db, (parameter) =>
-      selectBatch(parameter((sessionId) => sessionId)),
+    first: prepareSqliteQuerySync<void, { session_id: string }>(db, () =>
+      selectBatch(TRANSCRIPT_INDEX_PAGE_SESSIONS),
+    ),
+    after: prepareSqliteQuerySync<{ after: string; limit: number }, { session_id: string }>(
+      db,
+      (parameter) =>
+        selectBatch(
+          parameter((input) => input.limit),
+          parameter((input) => input.after),
+        ),
     ),
   };
 }
@@ -182,7 +187,9 @@ export function scanTranscriptIndexPages(
   const sessionIds: string[] = [];
   let through = after;
   for (let page = 0; page < SCAN_PAGES_PER_READ; page++) {
-    const ids = seeks.after(through).rows.map((row) => row.session_id);
+    const ids = seeks
+      .after({ after: through, limit: TRANSCRIPT_INDEX_PAGE_SESSIONS })
+      .rows.map((row) => row.session_id);
     const classified = classifyTranscriptIndexSessions(db, ids);
     const withoutEvents = classified
       .filter((row) => row.needs_reconcile === null)
