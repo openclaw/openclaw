@@ -1,10 +1,10 @@
 import Foundation
-import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 import Testing
 import UIKit
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 struct AgentAvatarPresentationTests {
     @Test @MainActor
@@ -30,6 +30,11 @@ struct AgentAvatarPresentationTests {
         #expect(model.agentAvatarImage(for: "main") === portrait)
         model.selectedAgentId = nil
 
+        let chat = try #require(model.chatPresentation.viewModel)
+        chat.beginAttachmentStaging()
+        defer { chat.endAttachmentStaging() }
+        #expect(chat.isAttachmentOwnerPinned)
+        #expect(model.chatPresentation.presentationAgentAvatar === portrait)
         model.gatewayAgents = [Self.agent(avatar: "data:image/png;base64,aW52YWxpZA==")]
         #expect(model.agentAvatarImage(for: "main") == nil)
         await model.refreshAgentAvatars(model.agentAvatarRequest)

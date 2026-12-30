@@ -43,6 +43,7 @@ import { logSessionTurnCreated } from "../../logging/diagnostic.js";
 import {
   isCronExecutionInputProvenance,
   internalTurnRunProjection,
+  readHiddenWakeSource,
 } from "../../sessions/input-provenance.js";
 import { turnInputRecorders } from "../../sessions/reply-operation-steered-input.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
@@ -200,6 +201,7 @@ async function executeAgentTurnInternalLoop(
         params.followupRun.run.internalEventExecution?.requesterSteerEligible,
       execSourceRunId: params.followupRun.run.internalEventExecution?.execSourceRunId,
       resumesRunId: params.followupRun.run.internalEventExecution?.resumesRunId,
+      wakeSource: readHiddenWakeSource(params.followupRun.run.inputProvenance),
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);
   }

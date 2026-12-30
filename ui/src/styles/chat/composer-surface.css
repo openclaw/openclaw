@@ -92,6 +92,10 @@
   overscroll-behavior: auto;
 }
 
+.chat-queue-live {
+  display: contents;
+}
+
 :root[data-theme-mode="light"]
   .session-progress-card--composer:not(.session-progress-card--details),
 :root[data-theme-mode="light"] .chat-queue {

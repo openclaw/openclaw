@@ -417,6 +417,48 @@ it.each([
   },
 );
 
+it("shrinks a summary another account already refused as too long without sending it again", async () => {
+  const model = fx.createModel();
+  const message = "Your input exceeds the context window of this model.";
+  const sizes: number[] = [];
+  const send = vi.fn<typeof fetch>(async (_, init) => {
+    sizes.push(JSON.stringify(await fx.requestBody(init)).length);
+    return Response.json({ error: { message, type: "invalid_request_error" } }, { status: 400 });
+  });
+  configureAiTransportHost({ ...originalHost, buildModelFetch: () => send });
+  const rejectedRequests = new Map<string, Error>();
+  const cold = () =>
+    createColdCheckpointRequest({
+      rejectedRequests,
+      pathEntries: [
+        {
+          type: "message",
+          id: "e0",
+          parentId: null,
+          timestamp: "2026-01-01T00:00:00.000Z",
+          message: { role: "user", content: "detail ".repeat(4_000), timestamp: 1 },
+        },
+      ],
+      model,
+      streamFn: createOpenAIResponsesTransportStreamFn(),
+      convertToLlm,
+      options: { apiKey: "synthetic", transport: "sse" },
+      systemPrompt: "fixture",
+      promptTokens: 100_000,
+    });
+  const { signal } = new AbortController();
+  const first = await cold()("summarize", signal);
+  expect(first).toMatchObject({ errorMessage: expect.stringContaining(message), tooLong: "retry" });
+  rejectedRequests.set(first.requestKey!, rejectedModelRequestError(first.errorMessage!, first));
+
+  const nextAccount = cold();
+  expect(await nextAccount("summarize", signal)).toMatchObject({ tooLong: "retry" });
+  expect(send).toHaveBeenCalledOnce();
+  await nextAccount("summarize", signal);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(sizes[1]).toBeLessThan(sizes[0]!);
+});
+
 it("preserves the pre-policy tier retry for live forks", async () => {
   const model = fx.createModel();
   const runId = crypto.randomUUID();

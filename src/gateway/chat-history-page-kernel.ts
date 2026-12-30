@@ -153,7 +153,7 @@ export async function readChatHistoryPageKernel(
     );
     const project = (
       messages: unknown[],
-      keepActivityFor?: ChatDisplayProjectionOptions["keepActivityFor"],
+      recovered?: Pick<ChatDisplayProjectionOptions, "keepActivityFor" | "sessionSendRuns">,
     ) =>
       projectChatDisplayMessagesWithState(messages, {
         includePluginSteering: params.includePluginSteering,
@@ -167,7 +167,8 @@ export async function readChatHistoryPageKernel(
           ? {}
           : { resolveCurrentUserProfileDisplay: options.resolveCurrentUserProfileDisplay }),
         turnBoundaryPending: projectedHistoryTurnBoundary(overreadContextMessage),
-        keepActivityFor,
+        keepActivityFor: recovered?.keepActivityFor,
+        sessionSendRuns: recovered?.sessionSendRuns,
       });
     const projection = project(localMessages);
     let projected = projection.messages;
@@ -193,10 +194,14 @@ export async function readChatHistoryPageKernel(
         readOnly: options.readOnly,
         sessionStartedAt: entry?.sessionStartedAt,
       });
-      if (recoveryContext.newer.length > 0 || recoveryContext.keepActivityFor) {
+      if (
+        recoveryContext.newer.length > 0 ||
+        recoveryContext.keepActivityFor ||
+        recoveryContext.sessionSendRuns
+      ) {
         projected = project(
           [...localMessages, ...recoveryContext.newer],
-          recoveryContext.keepActivityFor,
+          recoveryContext,
         ).messages.filter((message) => (readSequence(message) ?? Infinity) <= newestPageSeq);
       }
     }

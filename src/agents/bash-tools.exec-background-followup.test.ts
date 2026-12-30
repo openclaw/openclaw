@@ -539,11 +539,6 @@ test("admits every completion that arrives while its cron run is live", async ({
     { sessionKey, sessionId, agentId: "main", cronRunsByJobId: cronInvocation() },
     { trackOwner: true },
   );
-  vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation((text, options) => {
-    const receipt = enqueue(text, options);
-    receipts.push(receipt);
-    return receipt;
-  });
   const exec = backgroundExec(sessionKey, { agentId: "main" });
   try {
     await exec("cron-two-a", 'process.stdout.write("A")');

@@ -128,6 +128,21 @@ describe("transcripts CLI", () => {
     expect(await captureStdout(() => noteStaleUpdateRuns())).toContain(warning);
   });
 
+  it("offers dated selectors for a repeated meeting ID", async () => {
+    await store.writeSession(sessionFixture("standup"));
+    await store.writeSession(sessionFixture("standup", { startedAt: "2026-05-21T10:00:00.000Z" }));
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    for (const command of ["show", "path"]) {
+      stderr.mockClear();
+      await expect(runCli([command, "standup"])).rejects.toMatchObject({
+        humanOutputWritten: true,
+      });
+      expect(stderr).toHaveBeenCalledWith(
+        expect.stringMatching(/2026-05-22\/standup.*2026-05-21\/standup.*transcripts list/s),
+      );
+    }
+  });
+
   it("keeps JSON inspection available before a summary exists", async () => {
     await store.writeSession(sessionFixture("active-session"));
     expect(await runJson("show", "active-session")).toMatchObject({
