@@ -4198,7 +4198,7 @@ describe("qa mock openai server", () => {
       const server = await startMockServer();
       const options = { model: "gpt-5.6-luna-alt", tools: [READ_TOOL] };
       const first = "Read QA_MODEL_SWITCH.md first.";
-      const primary = "Read code: aaaaaaaa-1111";
+      const primary = "Understand the repo. Read code: aaaaaaaa-1111.";
       const alternate = "Tool continuity check: reread QA_MODEL_SWITCH.md and give both codes.";
       const resume = "Continue after compaction.";
       const final = (text: string) => ({
@@ -4206,12 +4206,12 @@ describe("qa mock openai server", () => {
         phase: "final_answer",
         content: [{ type: "output_text", text }],
       });
-      const retained = (answer: string) =>
+      const retained = (answer: string, prior = primary) =>
         mode === "wire"
-          ? userInputs(first, final(primary), alternate, final(answer), resume)
+          ? userInputs(first, final(prior), alternate, final(answer), resume)
           : userInputs(
               project(
-                `[user]\n${first}\n\n[assistant]\n${primary}\n\n[user]\n${alternate}\n\n[assistant]\n${answer}`,
+                `[user]\n${first}\n\n[assistant]\n${prior}\n\n[user]\n${alternate}\n\n[assistant]\n${answer}`,
                 resume,
               ),
             );
@@ -4225,6 +4225,16 @@ describe("qa mock openai server", () => {
       expectNoTool(await respondOpenAi(server, retained(answer), options));
       const both = retained(`${primary}\nRead code: bbbbbbbb-2222`);
       expectNoTool(await respondOpenAi(server, both, options));
+      const incomplete = retained("Read code: bbbbbbbb-2222");
+      const retry = findToolCall(await respondOpenAi(server, incomplete, options), "read");
+      expect(callArgs(retry)).toEqual({ path: "QA_MODEL_SWITCH.md" });
+      const oldCode = "77d67ba5-e2a3-44dd-9e71-993219c1aad1";
+      const newCode = "6ba4f9eb-11f8-4c05-89ea-d3ee28f28269";
+      const inline = retained(
+        `Handoff complete, previous read code \`${oldCode}\`, new read code \`${newCode}\`.`,
+        `QA checks the repo from source and docs, ${oldCode}.`,
+      );
+      expectNoTool(await respondOpenAi(server, inline, options));
     },
   );
 

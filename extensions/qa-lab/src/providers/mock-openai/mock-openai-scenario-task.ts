@@ -150,24 +150,23 @@ function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }) {
   if (turn.phase !== undefined && turn.phase !== null && turn.phase !== "final_answer") {
     return [];
   }
-  const labels: string[] = [];
-  for (const [, code] of turn.text.matchAll(/^Read code: ([a-f0-9-]+)\b/gmu)) {
-    if (code) {
-      labels.push(code);
-    }
-  }
-  if (labels.length) {
-    return labels;
-  }
   const summary = turn.text.split(QA_MODEL_SWITCH_MISSION)[1]?.trim();
-  const code = summary && /^(?:[a-f0-9-]+ )?([a-f0-9-]+)$/u.exec(summary)?.[1];
-  return code ? [code] : [];
+  if (summary && /^[a-f0-9-]+(?: [a-f0-9-]+)?$/u.test(summary)) {
+    return summary.split(" ");
+  }
+  const codes: string[] = [];
+  for (const [match, label] of turn.text.matchAll(
+    /\bread code:?\s+[`*]*([a-f0-9]+(?:-[a-f0-9]+)+)\b|\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b/giu,
+  )) {
+    codes.push(label ?? match);
+  }
+  return codes;
 }
 
 function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
   const codes: string[] = [];
   for (const turn of history) {
-    if (turn.role === "assistant") {
+    if (turn.role === "assistant" && !("leadsToolCall" in turn && turn.leadsToolCall)) {
       for (const code of modelSwitchAnswerCodes(turn).reverse()) {
         codes.push(code);
       }
@@ -204,7 +203,8 @@ export function resolveActiveScenarioTask(
         const phase = "phase" in turn ? turn.phase : undefined;
         readAnswered ||=
           (phase === "final_answer" && Boolean(text.trim())) ||
-          answerCodes.length > 0 ||
+          (answerCodes.length > 0 &&
+            (text.includes(QA_MODEL_SWITCH_MISSION) || /^Read code: /mu.test(text))) ||
           ((phase === undefined || phase === null) &&
             ((text.startsWith(QA_READ_EVIDENCE_PREFIX) &&
               text.length > QA_READ_EVIDENCE_PREFIX.length) ||
@@ -242,13 +242,15 @@ export function resolveActiveScenarioTask(
       retryUnexecutedCall ||= continuation === "tool-retry";
       if (!continuation) {
         const seededRead = text.includes("QA_MODEL_SWITCH.md");
-        const previous =
-          seededRead || /tool continuity check/i.test(text) ? priorReadCodes(history) : undefined;
+        const handoff = /tool continuity check/i.test(text);
+        const previous = seededRead || handoff ? priorReadCodes(history) : undefined;
+        const requiredCode = handoff ? previous?.[0] : undefined;
         return {
           prompt: text,
           readAnswered:
             previous && (seededRead || previous.length > 0)
-              ? answerCodes.some((code) => !previous.includes(code))
+              ? (!requiredCode || answerCodes.includes(requiredCode)) &&
+                answerCodes.some((code) => !previous.includes(code))
               : readAnswered,
           priorReadCodes: previous,
           userItem: "item" in turn ? turn.item : undefined,
