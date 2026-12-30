@@ -154,7 +154,7 @@ describe("readScheduledTaskCommand", () => {
     mockLauncherFiles(new Map([[file, body]]));
     const result = effectiveCommand({ OPENCLAW_WINDOWS_TASK_NAME: name });
     await expect(
-      result.catch((error) => {
+      result.catch((error: unknown) => {
         throw sanitizeServiceInspectionError(error);
       }),
     ).rejects.toThrow(
