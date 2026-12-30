@@ -87,7 +87,6 @@ type TelegramMediaGroupInput = MediaAuthorization & {
   promptContextAmbientWatermark?: TelegramAmbientTranscriptWatermark;
   dispatchDedupeClaims: ChannelReplayClaimHandle[];
   channelIngressResolvers: readonly TelegramChannelIngressResolver[];
-  precedingBatch?: Promise<void>;
 };
 
 type BufferedMediaGroupEntry = MediaGroupEntry &
@@ -527,7 +526,6 @@ export function createTelegramInboundMedia({
         heads.set(key, entry);
         try {
           await entry.collectionClosed.promise;
-          await entry.precedingBatch?.catch(() => undefined);
           const processing = processMediaGroup(entry).catch(() => undefined);
           await (participants.length > 0 ? Promise.race([processing, claimsSettled]) : processing);
         } finally {

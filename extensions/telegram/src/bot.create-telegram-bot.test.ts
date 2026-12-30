@@ -1214,7 +1214,7 @@ describe("createTelegramBot", () => {
         forward_origin: { type: "hidden_user", date: 500, sender_user_name: "Original A" },
       });
       await vi.advanceTimersByTimeAsync(pauseMs);
-      await send(476, "", {
+      const album = send(476, "", {
         text: undefined,
         media_group_id: "later-album",
         photo: [{ file_id: "photo-476", file_unique_id: "unique-476", width: 1, height: 1 }],
@@ -1222,6 +1222,8 @@ describe("createTelegramBot", () => {
       await vi.advanceTimersByTimeAsync(10_000);
       expect(replySpy).not.toHaveBeenCalled();
       download.resolve(writeSavedPhoto());
+      await album;
+      await vi.advanceTimersByTimeAsync(10_000);
 
       await vi.waitFor(() => expect(replySpy).toHaveBeenCalledTimes(2), { timeout: 10_000 });
       const turns = replySpy.mock.calls.map(([ctx]) => ctx);

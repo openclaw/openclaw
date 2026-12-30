@@ -327,19 +327,7 @@ export function createTelegramInboundPipeline({
             senderId: debounceSenderId,
           })
         : null;
-      if (
-        handleMediaGroup({
-          ...mediaInput,
-          channelIngressResolvers: [gate.resolveChannelIngress],
-          precedingBatch:
-            normalizedMsg.media_group_id && debounceKey ? flushPending(debounceKey) : undefined,
-        })
-      ) {
-        return { kind: "buffered", buffer: "media-group" };
-      }
-
-      const pendingAlbums = !bypassTextBuffer && pendingMediaGroups(mediaInput);
-      if (pendingAlbums) {
+      const waitForEarlierInput = async (earlier: Promise<unknown>) => {
         const lifecycle = getTelegramSpooledReplayLifecycle();
         const intervalMs = lifecycle?.deferredHeartbeatIntervalMs;
         const heartbeat =
@@ -348,10 +336,26 @@ export function createTelegramInboundPipeline({
             : setInterval(() => lifecycle?.onDeferredHeartbeat?.(), intervalMs);
         heartbeat?.unref();
         try {
-          await pendingAlbums;
+          await earlier;
         } finally {
           clearInterval(heartbeat);
         }
+      };
+      if (normalizedMsg.media_group_id && debounceKey) {
+        await waitForEarlierInput(flushPending(debounceKey));
+      }
+      if (
+        handleMediaGroup({
+          ...mediaInput,
+          channelIngressResolvers: [gate.resolveChannelIngress],
+        })
+      ) {
+        return { kind: "buffered", buffer: "media-group" };
+      }
+
+      const pendingAlbums = !bypassTextBuffer && pendingMediaGroups(mediaInput);
+      if (pendingAlbums) {
+        await waitForEarlierInput(pendingAlbums);
       }
 
       const mediaDisposition = await resolveUnaddressedGroupMediaDisposition(mediaInput);
