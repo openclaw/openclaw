@@ -244,7 +244,6 @@ function* skillYamlTokens(source) {
   let consumed = 0;
   let fed = 0;
   let literal = false;
-  let scanBatch = true;
   let prefix = "";
   while (fed < source.length) {
     let chunk = "";
@@ -265,20 +264,11 @@ function* skillYamlTokens(source) {
       chunk = " ".repeat(column) + quote;
       fed = end;
     }
-    // Feed ordinary documents as one chunk. Line-by-line buffering would
-    // repeatedly rescan large literal blocks while waiting for their terminator.
-    let end;
-    if (scanBatch) {
-      // Keep an explicit-indent block in a single lexer call, including when a
-      // recovered quote precedes it. Replaying the lexical prefix preserves
-      // nesting without calculating block boundaries ourselves.
-      const before = prefix + chunk;
-      end = fed + firstSplitQuote(before + source.slice(fed)) - before.length;
-      scanBatch = false;
-    } else {
-      const newline = source.indexOf("\n", fed);
-      end = newline < 0 ? source.length : newline + 1;
-    }
+    // Pause only inside a quote that needs SafeLoader's indentation rule.
+    // Splitting at any other newline can lose flow-collection lookahead or
+    // reapply a literal block's explicit indentation when the lexer resumes.
+    const before = prefix + chunk;
+    const end = fed + firstSplitQuote(before + source.slice(fed)) - before.length;
     chunk += source.slice(fed, end);
     prefix += chunk;
     fed = end;
@@ -296,8 +286,6 @@ function* skillYamlTokens(source) {
       ) {
         throw new Error("Invalid YAML in frontmatter: Missing closing quote");
       }
-      if (!literal && CST.tokenType(lexeme) === "block-scalar-header") scanBatch = true;
-      if (literal) scanBatch = false;
       literal = lexeme === CST.SCALAR;
       yield* parser.next(lexeme);
     }

@@ -94,6 +94,12 @@ describe("detached skill-creator CLI", () => {
       "valid",
     ],
     ['name: valid\ndescription: "first\n...\nsecond"', false, "Invalid YAML"],
+    ['name: valid\ndescription: "first\nsecond"\nmetadata: [\n...\n  ]', false, "Invalid YAML"],
+    [
+      'name: valid\ndescription: "first\nsecond"\nmetadata: [\n  "...",\n  "one\ntwo"\n]',
+      true,
+      "valid",
+    ],
     [
       'name: valid\ndescription: "first\nsecond"\nmetadata: |2-\n    alpha\n  beta\n  gamma\nlicense: MIT',
       true,
