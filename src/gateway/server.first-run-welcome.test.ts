@@ -38,6 +38,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   stopApplyingConfig?.();
+  testState.agentConfig = undefined;
   testState.agentsConfig = undefined;
 });
 
@@ -46,15 +47,19 @@ test("fresh setup opens a saved welcome without completing workspace bootstrap",
 }) => {
   const { dir } = await createSessionStoreDir();
   const workspace = path.join(dir, "welcome-workspace");
-  const agents = { entries: { main: { workspace } } };
-  testState.agentsConfig = agents;
+  const defaults = { workspace };
+  testState.agentConfig = defaults;
   const welcomeSessionKey = "agent:main:dashboard:welcome";
   const prepare = () =>
     prepareReplyWorkspace({
       dir: workspace,
       ensureBootstrapFiles: true,
       useFastTestBootstrap: false,
-      provisioningInput: { cfg: { agents }, agentId: "main", sessionKey: welcomeSessionKey },
+      provisioningInput: {
+        cfg: { agents: { defaults } },
+        agentId: "main",
+        sessionKey: welcomeSessionKey,
+      },
     });
   expect((await prepare()).bootstrapPending).toBe(true);
   const identityPath = path.join(workspace, "IDENTITY.md");
