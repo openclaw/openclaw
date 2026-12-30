@@ -9,7 +9,6 @@ import {
   ABOVE_EARLY_MARK,
   ABOVE_TRIGGER,
   createBackgroundCompactionHarness,
-  withRuntimeConfig,
 } from "./background-compaction.test-support.js";
 import { sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 
@@ -34,31 +33,6 @@ const {
 
 describe("shared memory gateway (200k)", () => {
   useSharedGateway({ plugins: "memory" });
-
-  it("saves no notes after a silent turn without an early summary", async () => {
-    await start("memory");
-    await withRuntimeConfig(
-      (config) => ({
-        ...config,
-        agents: {
-          ...config.agents,
-          defaults: { ...config.agents?.defaults, compaction: { idle: false } },
-        },
-      }),
-      async () => {
-        fx.answerText = "NO_REPLY";
-        await fill("agent:main:silent-notes", ABOVE_TRIGGER);
-
-        fx.answerText = "Short answer.";
-        for (const text of ["First question", "Second question"]) {
-          await send("agent:main:visible-notes", text, 1_000);
-        }
-        await send("agent:main:visible-notes", "Third question", ABOVE_TRIGGER);
-        await until(() => expect(requests.at(-1)).toBe("notes"));
-        expect(requests).toEqual(["answer", "answer", "answer", "answer", "notes"]);
-      },
-    );
-  }, 180_000);
 
   it("saves notes after the reply so the request at the trigger waits for nothing", async () => {
     await start("memory");
@@ -132,35 +106,6 @@ describe("shared memory gateway (200k)", () => {
     await send(key, "Asked at the trigger", 5_000);
     expect(requests).toEqual(["answer", "answer"]);
     expect(compactions(key)).toBe(1);
-  }, 180_000);
-
-  it("keeps the normal notes timing when no early summary can be written", async () => {
-    await start("memory");
-    await withRuntimeConfig(
-      (config) => ({
-        ...config,
-        agents: {
-          ...config.agents,
-          defaults: {
-            ...config.agents?.defaults,
-            models: Object.fromEntries(
-              Object.entries(config.agents?.defaults?.models ?? {}).map(([ref, entry]) => [
-                ref,
-                { ...entry, params: { ...entry?.params, cacheRetention: "none" } },
-              ]),
-            ),
-          },
-        },
-      }),
-      async () => {
-        const key = "agent:main:uncached";
-        await fill(key, ABOVE_EARLY_MARK);
-        await send(key, "Next question", ABOVE_EARLY_MARK);
-        await sleep(2_000);
-        expect(requests).toEqual(["answer", "answer"]);
-        expect(stored(key)?.memoryFlush?.compactionCount).toBeUndefined();
-      },
-    );
   }, 180_000);
 
   it("writes the summary and saves notes at the limit that a larger reply reserve sets", async () => {
@@ -372,4 +317,32 @@ describe("shared memory gateway (200k)", () => {
     (state) => runStaleReadySummaryNotesCase(state),
     180_000,
   );
+});
+
+describe("isolated startup settings", () => {
+  it("saves no notes after a silent turn without an early summary", async () => {
+    fx.background = false;
+    await start("memory");
+    fx.answerText = "NO_REPLY";
+    await fill("agent:main:silent-notes", ABOVE_TRIGGER);
+
+    fx.answerText = "Short answer.";
+    for (const text of ["First question", "Second question"]) {
+      await send("agent:main:visible-notes", text, 1_000);
+    }
+    await send("agent:main:visible-notes", "Third question", ABOVE_TRIGGER);
+    await until(() => expect(requests.at(-1)).toBe("notes"));
+    expect(requests).toEqual(["answer", "answer", "answer", "answer", "notes"]);
+  }, 180_000);
+
+  it("keeps the normal notes timing when no early summary can be written", async () => {
+    fx.retention = "none";
+    await start("memory");
+    const key = "agent:main:uncached";
+    await fill(key, ABOVE_EARLY_MARK);
+    await send(key, "Next question", ABOVE_EARLY_MARK);
+    await sleep(2_000);
+    expect(requests).toEqual(["answer", "answer"]);
+    expect(stored(key)?.memoryFlush?.compactionCount).toBeUndefined();
+  }, 180_000);
 });

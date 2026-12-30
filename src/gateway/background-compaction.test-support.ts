@@ -16,12 +16,10 @@ import { waitForSessionMaintenance } from "../agents/session-maintenance/coordin
 import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../agents/usage.js";
-import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import * as hostMemory from "../infra/host-memory.js";
 import { resolveBundledPluginPublicModulePath } from "../test-utils/bundled-plugin-public-surface.js";
@@ -82,19 +80,6 @@ const createDefaultFx = () => ({
   overflows: 0,
   notes: "write" as "write" | "hold" | "fail",
 });
-
-export async function withRuntimeConfig<T>(
-  patch: (config: OpenClawConfig) => OpenClawConfig,
-  run: () => Promise<T>,
-): Promise<T> {
-  const previous = getRuntimeConfig();
-  setRuntimeConfigSnapshot(patch(previous));
-  try {
-    return await run();
-  } finally {
-    setRuntimeConfigSnapshot(previous);
-  }
-}
 
 export function createBackgroundCompactionHarness() {
   const requests: RequestKind[] = [];
@@ -481,7 +466,15 @@ export function createBackgroundCompactionHarness() {
     fx.notes = "write";
     fx.countsOutput = false;
     fx.overflows = 0;
-    try {
+    const cleanupErrors: unknown[] = [];
+    const attempt = async (step: () => Promise<void>) => {
+      try {
+        await step();
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    };
+    await attempt(async () => {
       if (failed) {
         for (const finish of [...held.splice(0), ...helperReplies.values()]) {
           finish();
@@ -497,29 +490,42 @@ export function createBackgroundCompactionHarness() {
             expect(promptCacheKeepWarmState.summaries.size).toBe(0);
             expect(pendingEarlySummaries.size).toBe(0);
           });
+        const drainMaintenance = () =>
+          vi.waitFor(() => Promise.all([...chats].map((key) => waitForSessionMaintenance(key))), {
+            timeout: 30_000,
+          });
         await drainSummaries();
-        await Promise.all([...chats].map((key) => waitForSessionMaintenance(key)));
+        await drainMaintenance();
         await drainSummaries();
-        await Promise.all([...chats].map((key) => waitForSessionMaintenance(key)));
+        await drainMaintenance();
       }
-    } finally {
-      acceptingRequests = false;
-      chats.clear();
-      const shiftedClock = vi.isFakeTimers();
-      vi.useRealTimers();
-      vi.restoreAllMocks();
-      promptCacheKeepWarmState.recoverAtMs = Infinity;
-      promptCacheKeepWarmState.recoverUntilMs = 0;
-      const wasRestarted = restarted;
-      restarted = false;
-      const restartNeedsStop = wasRestarted && fx.helpers > 0;
-      if (failed || chat.errors.length > 0 || !sharedGatewayOwner || restartNeedsStop) {
-        await stop();
-      } else if (shiftedClock && running) {
-        await chat.reconnectClient();
-      }
+    });
+    acceptingRequests = false;
+    chats.clear();
+    const shiftedClock = vi.isFakeTimers();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    promptCacheKeepWarmState.recoverAtMs = Infinity;
+    promptCacheKeepWarmState.recoverUntilMs = 0;
+    const restartNeedsStop = restarted && fx.helpers > 0;
+    restarted = false;
+    const mustStop = () =>
+      failed ||
+      cleanupErrors.length > 0 ||
+      chat.errors.length > 0 ||
+      !sharedGatewayOwner ||
+      restartNeedsStop;
+    if (shiftedClock && running && !mustStop()) {
+      await attempt(() => chat.reconnectClient());
     }
-    expect(chat.errors.splice(0)).toEqual([]);
+    if (mustStop()) {
+      await attempt(stop);
+    }
+    const chatErrors = chat.errors.splice(0);
+    if (cleanupErrors.length > 0) {
+      throw cleanupErrors[0];
+    }
+    expect(chatErrors).toEqual([]);
   }, 120_000);
   afterAll(stop, 120_000);
 
@@ -568,8 +574,6 @@ export function createBackgroundCompactionHarness() {
     }));
     if (!vi.isFakeTimers()) {
       await chat.reconnectClient();
-      // Keep the shared Gateway's real-timer scheduler on real wall time so periodic ticks
-      // do not fire cron-maintenance's keep-warm pass early against the shifted Date clock.
       vi.spyOn(GatewayScheduler.prototype, "now").mockImplementation(() => vi.getRealSystemTime());
       vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 245_000 });
     }

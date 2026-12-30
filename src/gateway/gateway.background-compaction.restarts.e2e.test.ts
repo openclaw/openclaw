@@ -13,7 +13,6 @@ import {
   SUMMARY_CHARGE,
   createBackgroundCompactionHarness,
   helperResult,
-  withRuntimeConfig,
 } from "./background-compaction.test-support.js";
 import { sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 
@@ -228,43 +227,31 @@ describe("isolated helper and window-limit cases", () => {
   }, 180_000);
 
   it("answers the next message as before when the provider counts the output against the window", async () => {
-    fx.maxTokens = 32_000;
-    await start();
-    const run = (enabled: boolean) =>
-      withRuntimeConfig(
-        (config) => ({
-          ...config,
-          agents: {
-            ...config.agents,
-            defaults: {
-              ...config.agents?.defaults,
-              compaction: enabled ? undefined : { idle: false },
-            },
-          },
-        }),
-        async () => {
-          fx.countsOutput = false;
-          fx.summaries = "write";
-          const key = `agent:main:counts-output-${enabled}`;
-          await send(key, "First question", 1_000);
-          await send(key, "Second question", 1_000);
-          requests.length = 0;
-          refused.length = 0;
-          fx.countsOutput = true;
-          await send(key, "Third question", 168_000);
-          fx.measured = 169_000;
-          if (enabled) {
-            await until(() => expect(refused).toHaveLength(1));
-          }
-          await waitForSessionMaintenance(key);
-          await settled();
-          const ahead = [...refused];
-          const paused = promptCacheKeepWarmState.earlyPausedUntil.size;
-          requests.length = 0;
-          await send(key, "Next question", 169_000);
-          return { ahead, paused, next: [...requests], compactions: compactions(key) };
-        },
-      );
+    const run = async (enabled: boolean) => {
+      fx.background = enabled;
+      fx.maxTokens = 32_000;
+      fx.countsOutput = false;
+      fx.summaries = "write";
+      await start();
+      const key = `agent:main:counts-output-${enabled}`;
+      await send(key, "First question", 1_000);
+      await send(key, "Second question", 1_000);
+      requests.length = 0;
+      refused.length = 0;
+      fx.countsOutput = true;
+      await send(key, "Third question", 168_000);
+      fx.measured = 169_000;
+      if (enabled) {
+        await until(() => expect(refused).toHaveLength(1));
+      }
+      await waitForSessionMaintenance(key);
+      await settled();
+      const ahead = [...refused];
+      const paused = promptCacheKeepWarmState.earlyPausedUntil.size;
+      requests.length = 0;
+      await send(key, "Next question", 169_000);
+      return { ahead, paused, next: [...requests], compactions: compactions(key) };
+    };
     const off = await run(false);
     const on = await run(true);
     expect(off).toEqual({

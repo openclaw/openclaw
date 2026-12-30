@@ -23,7 +23,6 @@ import {
   BELOW_EARLY_MARK,
   WINDOW,
   createBackgroundCompactionHarness,
-  withRuntimeConfig,
 } from "./background-compaction.test-support.js";
 import { sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 
@@ -407,32 +406,6 @@ describe("shared default gateway (200k)", () => {
     expect(compactions(key)).toBe(1);
   }, 180_000);
 
-  it("gives up a silent summary for its own chat only", async () => {
-    await start();
-    await withRuntimeConfig(
-      (config) => ({
-        ...config,
-        agents: {
-          ...config.agents,
-          defaults: { ...config.agents?.defaults, compaction: { timeoutSeconds: 2 } },
-        },
-      }),
-      async () => {
-        const key = "agent:main:silent";
-        await fill(key, ABOVE_TRIGGER);
-        await until(() => expect(held).toHaveLength(1));
-        await settled();
-        expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
-        expect(promptCacheKeepWarmState.earlyPausedUntil.size).toBe(1);
-        fx.summaries = "write";
-        requests.length = 0;
-        await send(key, "Asked at the trigger", 5_000);
-        expect(requests).toEqual(["summary", "answer"]);
-        expect(compactions(key)).toBe(1);
-      },
-    );
-  }, 180_000);
-
   it("sends no more pings after a summary that missed the cache", async () => {
     await start();
     const key = "agent:main:cache-miss";
@@ -598,27 +571,35 @@ describe("shared default gateway (200k)", () => {
     expect(requests).toEqual(["answer", "summary", "summary"]);
     expect(compactions(key)).toBe(1);
   }, 180_000);
+});
+
+describe("isolated startup settings", () => {
+  it("gives up a silent summary for its own chat only", async () => {
+    fx.timeoutSeconds = 2;
+    await start();
+    const key = "agent:main:silent";
+    await fill(key, ABOVE_TRIGGER);
+    await until(() => expect(held).toHaveLength(1));
+    await settled();
+    expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+    expect(promptCacheKeepWarmState.earlyPausedUntil.size).toBe(1);
+    fx.summaries = "write";
+    requests.length = 0;
+    await send(key, "Asked at the trigger", 5_000);
+    expect(requests).toEqual(["summary", "answer"]);
+    expect(compactions(key)).toBe(1);
+  }, 180_000);
 
   it("compacts on request within its timeout while another chat's summary is running", async () => {
+    fx.timeoutSeconds = 9;
     await start();
-    await withRuntimeConfig(
-      (config) => ({
-        ...config,
-        agents: {
-          ...config.agents,
-          defaults: { ...config.agents?.defaults, compaction: { timeoutSeconds: 9 } },
-        },
-      }),
-      async () => {
-        const key = "agent:main:manual-queued";
-        await fill(key, 100_000);
-        await waitForSessionMaintenance(key);
-        await fill("agent:main:manual-other", ABOVE_EARLY_MARK);
-        await until(() => expect(held).toHaveLength(1));
-        fx.summaries = "write";
-        expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
-        expect(held).toHaveLength(1);
-      },
-    );
+    const key = "agent:main:manual-queued";
+    await fill(key, 100_000);
+    await waitForSessionMaintenance(key);
+    await fill("agent:main:manual-other", ABOVE_EARLY_MARK);
+    await until(() => expect(held).toHaveLength(1));
+    fx.summaries = "write";
+    expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
+    expect(held).toHaveLength(1);
   }, 180_000);
 });
