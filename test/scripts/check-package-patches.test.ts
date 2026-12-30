@@ -45,6 +45,7 @@ it("allows approved pnpm patches together", () => {
     ["baileys@7.0.1", "patches/baileys@7.0.1.patch"],
     ["vitest@5.1.2", "patches/vitest@5.1.2.patch"],
     ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17.patch"],
+    ["yaml@2.9.1", "patches/yaml@2.9.1.patch"],
     ["matrix-js-sdk@45.4.0", "patches/matrix-js-sdk@45.4.0.patch"],
     ["ghostty-web@0.4.0", "patches/ghostty-web@0.4.0.patch"],
   ] as const;

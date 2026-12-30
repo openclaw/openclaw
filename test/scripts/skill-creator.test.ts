@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import JSZip from "jszip";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { parseDocument } from "yaml";
 import { collectBundledSandboxSkills } from "../../src/skills/loading/bundled-sandbox-runtime.js";
 import {
   parseSkillFrontmatter,
@@ -86,6 +87,24 @@ describe("detached skill-creator CLI", () => {
   });
 
   const cases: [string, boolean, string][] = [
+    ["name: valid\nmetadata: &key description\n*key: Useful", true, "valid"],
+    ['name: valid\ndescription: useful\nmetadata: [\n"one\ncontinued"]', true, "valid"],
+    ["name: valid\ndescription: useful\nmetadata: [\none\n]", true, "valid"],
+    ["name: valid\ndescription: useful\nmetadata: [one\n\ttwo\n]", false, "Invalid YAML"],
+    ["name: valid\ndescription: useful\nmetadata: !!binary [SGk=]", false, "Invalid YAML"],
+    ["name: valid\ndescription: useful\nmetadata: !!binary {a: b}", false, "Invalid YAML"],
+    ["name: valid\ndescription: useful\nmetadata: !!binary {=: SGk=}", true, "valid"],
+    ["name: valid\ndescription: !!str {=: 001, =: 002}", true, "valid"],
+    ["name: valid\nmetadata: &v useful\ndescription: !!str {=: *v}", true, "valid"],
+    ["name: valid\ndescription: !!str {ignored: !other x, =: !!int BAD}", true, "valid"],
+    ["name: valid\ndescription: !!str {ignored: *missing, =: ok}", false, "Invalid YAML"],
+    ["name: valid\ndescription: !!str {=: [a]}", false, "Invalid YAML"],
+    ['name: valid\ndescription: !!str {"=": hello}', false, "Invalid YAML"],
+    [
+      "name: valid\ndescription: useful\nmetadata: !!timestamp {=: 2020-01-01}",
+      false,
+      "Invalid YAML",
+    ],
     ["name: y\ndescription: 1e3\nmetadata: {group: [yes, no]}", true, "valid"],
     ["name: valid\ndescription: !!float 1e3", false, "Description must be a string"],
     [
@@ -213,6 +232,14 @@ describe("detached skill-creator CLI", () => {
       "valid",
     ],
   ];
+  it("keeps the regular YAML parser's indentation and anchor rules", () => {
+    expect(parseDocument("items: [\none\n]").errors.length).toBeGreaterThan(0);
+    expect(parseDocument("item: &a.b one\ncopy: *a.b").toJS()).toEqual({
+      item: "one",
+      copy: "one",
+    });
+  });
+
   it.each(cases)("validates frontmatter case %#", (fields, valid, message) => {
     const { manifest, run } = fixture();
     fs.writeFileSync(

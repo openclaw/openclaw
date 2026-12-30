@@ -16,7 +16,7 @@ import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { ZipWriter } from "@zip.js/zip.js/lib/zip-core-writer.js";
-import { Composer, CST, isAlias, isCollection, isMap, Lexer, Parser, visit } from "yaml";
+import { Composer, isAlias, isCollection, isMap, isPair, isScalar, Parser, visit } from "yaml";
 
 const allowedKeys = new Set([
   "name",
@@ -142,7 +142,7 @@ function resolveTimestamp(value) {
 // preserves single-letter names, invalid octal forms, short dates and
 // exponent-only descriptions as strings.
 function skillYamlTags(tags) {
-  return tags.flatMap((tag) => {
+  const resolved = tags.flatMap((tag) => {
     if (tag.tag === "tag:yaml.org,2002:null") return [tag, { ...tag, default: false }];
     if (tag.tag === "tag:yaml.org,2002:binary") return { ...tag, resolve: resolveBinary };
     if (tag.tag === "tag:yaml.org,2002:merge") {
@@ -204,97 +204,52 @@ function skillYamlTags(tags) {
     }
     return tag;
   });
+  resolved.push({ tag: valueTag, default: false, resolve: (text) => text });
+  return resolved;
 }
 
-function firstQuotedScalar(source) {
-  for (const token of new Lexer().lex(source)) {
-    if (token !== CST.DOCUMENT) return token;
+const yamlTag = (name) => "tag:yaml.org,2002:" + name;
+const valueTag = yamlTag("value");
+const projectionTags = new Set(["str", "null", "bool", "int", "float", "binary"].map(yamlTag));
+
+function valueKey(node) {
+  return node?.tag === valueTag || (!node?.tag && node?.type === "PLAIN" && node.source === "=");
+}
+
+function projectionText(map, targets) {
+  const seen = new Set();
+  let node = map;
+  while (isMap(node) && !seen.has(node)) {
+    seen.add(node);
+    const field = node.items.find(({ key }) => valueKey(targets.get(key) ?? key));
+    node = targets.get(field?.value) ?? field?.value;
   }
-  return "";
+  if (!isScalar(node)) throw new Error("Expected a scalar value in tagged mapping");
+  return node.source;
 }
 
-function physicalLength(token) {
-  return token === CST.DOCUMENT || token === CST.SCALAR || token === CST.FLOW_END
-    ? 0
-    : token.length;
-}
-
-function firstSplitQuote(source) {
-  let offset = 0;
-  let literal = false;
-  for (const token of new Lexer().lex(source)) {
-    offset += physicalLength(token);
-    // A concrete plain or block scalar follows CST.SCALAR. Its contents may
-    // start with punctuation without opening a quoted value.
-    if (
-      !literal &&
-      source[offset] === "\n" &&
-      (token[0] === '"' || token[0] === "'") &&
-      firstQuotedScalar(token + " ") !== token
-    )
-      return offset + 1;
-    literal = token === CST.SCALAR;
-  }
-  return source.length;
-}
-
-function* skillYamlTokens(source) {
-  const lexer = new Lexer();
-  const parser = new Parser();
-  let consumed = 0;
-  let fed = 0;
-  let literal = false;
-  let prefix = "";
-  while (fed < source.length) {
-    let chunk = "";
-    let original;
-    const quote = source[consumed];
-    if (consumed < fed && (quote === '"' || quote === "'")) {
-      // The document lexer buffered a quoted scalar at the preceding newline.
-      // SafeLoader allows its next line at any indent. Root-context lexing keeps
-      // quote escaping and document boundaries in the YAML library.
-      original = firstQuotedScalar(source.slice(consumed));
-      const end = consumed + original.length;
-      if (end <= fed || firstQuotedScalar(original + " ") !== original) {
-        throw new Error("Invalid YAML in frontmatter: Missing closing quote");
-      }
-      // Finish the buffered token in its original collection. The parser receives
-      // the real bytes for folding, multiline-key checks and source positions.
-      const column = consumed - source.lastIndexOf("\n", consumed - 1);
-      chunk = " ".repeat(column) + quote;
-      fed = end;
-    }
-    // Pause only inside a quote that needs SafeLoader's indentation rule.
-    // Splitting at any other newline can lose flow-collection lookahead or
-    // reapply a literal block's explicit indentation when the lexer resumes.
-    const before = prefix + chunk;
-    const end = fed + firstSplitQuote(before + source.slice(fed)) - before.length;
-    chunk += source.slice(fed, end);
-    prefix += chunk;
-    fed = end;
-    for (const token of lexer.lex(chunk, fed < source.length)) {
-      const lexeme = original ?? token;
-      original = undefined;
-      consumed += physicalLength(lexeme);
-      // At EOF the lexer can return an unterminated scalar ending in an escaped
-      // quote. A closed token keeps its boundary when followed by another byte.
-      if (
-        !literal &&
-        consumed === source.length &&
-        (lexeme[0] === '"' || lexeme[0] === "'") &&
-        firstQuotedScalar(lexeme + " ") !== lexeme
-      ) {
-        throw new Error("Invalid YAML in frontmatter: Missing closing quote");
-      }
-      literal = lexeme === CST.SCALAR;
-      yield* parser.next(lexeme);
+function constructedNodes(root, targets, projected) {
+  const live = new Set();
+  const pending = [root];
+  while (pending.length) {
+    const node = pending.pop();
+    if (!node || live.has(node)) continue;
+    live.add(node);
+    if (projected.has(node)) continue;
+    if (isAlias(node)) pending.push(targets.get(node));
+    else if (isPair(node)) pending.push(node.key, node.value);
+    else if (isCollection(node)) {
+      for (const item of node.items) pending.push(item);
     }
   }
-  yield* parser.end();
+  return live;
 }
 
 function constructFields(doc, source) {
   const anchors = new Map();
+  const targets = new Map();
+  const projected = new Set();
+  const nodes = [];
   const merges = new Map();
   visit(doc, {
     Pair(_position, pair, parents) {
@@ -313,13 +268,70 @@ function constructFields(doc, source) {
         throw new Error("Implicit mapping keys must fit on one line");
       }
     },
-    Node(position, node, parents) {
+    Node(_position, node) {
+      nodes.push(node);
       if (node.anchor) {
         if (anchors.has(node.anchor)) throw new Error("Duplicate anchor: " + node.anchor);
         anchors.set(node.anchor, node);
       }
-      const target = isAlias(node) ? anchors.get(node.source) : node;
-      if (position === "key" && isMap(parents.at(-2)) && isCollection(target)) {
+      if (isAlias(node)) {
+        if (!anchors.has(node.source)) throw new Error("Unresolved alias: " + node.source);
+        targets.set(node, anchors.get(node.source));
+      } else if (isMap(node) && projectionTags.has(node.tag)) {
+        projected.add(node);
+      }
+    },
+  });
+  const live = projected.size ? constructedNodes(doc.contents, targets, projected) : null;
+  // Composition validates syntax throughout the document. SafeLoader constructs
+  // only the selected value of a scalar-tagged map, even if other values have tags.
+  for (const problem of [...doc.errors, ...doc.warnings]) {
+    const tagProblem = ["TAG_RESOLVE_FAILED", "BAD_COLLECTION_TYPE"].includes(problem.code);
+    if (tagProblem && projected.size) {
+      const offset = problem.pos[0];
+      let low = 0;
+      let high = nodes.length;
+      while (low < high) {
+        const mid = low + Math.floor((high - low) / 2);
+        if (nodes[mid].range[0] < offset) low = mid + 1;
+        else high = mid;
+      }
+      const owner = nodes[low];
+      const ownTag = owner?.tag || owner?.range[0] === offset;
+      if (ownTag && (!live.has(owner) || projected.has(owner))) continue;
+    }
+    if (tagProblem || doc.errors.includes(problem)) {
+      const before = source.slice(0, problem.pos[0]);
+      throw new Error(
+        problem.message +
+          " at line " +
+          before.split("\n").length +
+          ", column " +
+          (before.length - before.lastIndexOf("\n")),
+      );
+    }
+  }
+  for (const node of projected) {
+    if (!live.has(node)) continue;
+    const text = projectionText(node, targets);
+    const constructor = doc.schema.tags.find(
+      (tag) => tag.tag === node.tag && !tag.collection && (!tag.default || !tag.test),
+    );
+    const value = constructor.resolve(text);
+    node.toJSON = () => (isScalar(value) ? value.value : value);
+  }
+  visit(doc, {
+    Node(position, node, parents) {
+      if (live && !live.has(node)) return;
+      const target = targets.get(node) ?? node;
+      if (valueKey(target) && position !== "key")
+        throw new Error("Value tag requires a mapping key");
+      if (
+        position === "key" &&
+        isMap(parents.at(-2)) &&
+        isCollection(target) &&
+        !projected.has(target)
+      ) {
         throw new Error("Unhashable mapping key");
       }
       if (typeof target?.value !== "symbol" || !target.addToJSMap) return;
@@ -376,28 +388,16 @@ async function validate(directory) {
     uniqueKeys: false,
     keepSourceTokens: true,
   });
-  const documents = composer.compose(skillYamlTokens(source), true, source.length);
-  const doc = documents.next().value;
-  if (!documents.next().done) throw new Error("Invalid YAML in frontmatter: Multiple documents");
-  const problem =
-    doc.errors[0] ?? doc.warnings.find((warning) => warning.code === "TAG_RESOLVE_FAILED");
-  if (problem) {
-    const before = source.slice(0, problem.pos[0]);
-    const line = before.split("\n").length;
-    const column = before.length - before.lastIndexOf("\n");
-    throw new Error(
-      `Invalid YAML in frontmatter: ${problem.message} at line ${line}, column ${column}`,
-    );
-  }
-  if (!isMap(doc.contents)) {
-    throw new Error("Frontmatter must be a YAML dictionary");
-  }
+  const documents = composer.compose(Parser.parsePyYaml(source), true, source.length);
   let fields;
   try {
+    const doc = documents.next().value;
+    if (!documents.next().done) throw new Error("Multiple documents");
     fields = constructFields(doc, source);
   } catch (error) {
     throw new Error("Invalid YAML in frontmatter: " + error.message, { cause: error });
   }
+  if (!(fields instanceof Map)) throw new Error("Frontmatter must be a YAML dictionary");
   const unknown = [...fields.keys()].filter((key) => !allowedKeys.has(key));
   if (unknown.length) {
     throw new Error(

@@ -1,5 +1,7 @@
 # Temporary dependency patches
 
+Skill Creator opts in to PyYAML scanning with `yaml@2.9.1` so manifests accepted by the shipped Python helper still validate and package. The patch covers the Node and browser parser entry points. It keeps ordinary YAML parsing as the default. Remove the patch and its registration when an upstream release supports the same alias, quoted scalar and flow collection cases in `test/scripts/skill-creator.test.ts`.
+
 Dependabot skips version updates for patched packages, because each patch fits one exact version. When adding or removing a patch, update the npm `ignore` list in `.github/dependabot.yml`. Upgrade a patched package by hand together with its patch, and any package that pins it (`playwright` with `playwright-core`, `@vitest/*` with `vitest`).
 
 Keep existing insertion anchors when extending these patches: pnpm 12 can apply a zero-context, zero-length insertion one line early. After regeneration and installation, verify installed files against the patch's target blob hashes before testing.

@@ -1,0 +1,395 @@
+diff --git a/browser/dist/compose/resolve-props.js b/browser/dist/compose/resolve-props.js
+index b6336e1eb18d5b229187ef0e58e7b6c84043841a..0d04106dde0f0613ba6757b375a0a689f22d7677 100644
+--- a/browser/dist/compose/resolve-props.js
++++ b/browser/dist/compose/resolve-props.js
+@@ -75,7 +75,7 @@ function resolveProps(tokens, { flow, indicator, next, offset, onError, parentIn
+                 start ?? (start = token.offset);
+                 atNewline = false;
+                 hasSpace = false;
+-                reqSpace = true;
++                reqSpace = !token.terminatorChecked;
+                 break;
+             case 'tag': {
+                 if (tag)
+diff --git a/browser/dist/parse/lexer.js b/browser/dist/parse/lexer.js
+index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..065235f806e7389a59b2a14dfaf9012f4110c6d4 100644
+--- a/browser/dist/parse/lexer.js
++++ b/browser/dist/parse/lexer.js
+@@ -101,6 +101,7 @@ const isNotAnchorChar = (ch) => !ch || invalidAnchorChars.has(ch);
+  */
+ class Lexer {
+     constructor() {
++        this.pyYaml = false;
+         /**
+          * Flag indicating whether the end of the current buffer marks the end of
+          * all input
+@@ -173,9 +174,9 @@ class Lexer {
+     charAt(n) {
+         return this.buffer[this.pos + n];
+     }
+-    continueScalar(offset) {
++    continueScalar(offset, minIndent = this.indentNext) {
+         let ch = this.buffer[offset];
+-        if (this.indentNext > 0) {
++        if (minIndent > 0) {
+             let indent = 0;
+             while (ch === ' ')
+                 ch = this.buffer[++indent + offset];
+@@ -184,7 +185,7 @@ class Lexer {
+                 if (next === '\n' || (!next && !this.atEnd))
+                     return offset + indent + 1;
+             }
+-            return ch === '\n' || indent >= this.indentNext || (!ch && !this.atEnd)
++            return ch === '\n' || indent >= minIndent || (!ch && !this.atEnd)
+                 ? offset + indent
+                 : -1;
+         }
+@@ -339,7 +340,7 @@ class Lexer {
+                 yield* this.pushCount(1);
+                 return 'doc';
+             case '*':
+-                yield* this.pushUntil(isNotAnchorChar);
++                yield* this.pushAnchor();
+                 return 'doc';
+             case '"':
+             case "'":
+@@ -372,7 +373,7 @@ class Lexer {
+         const line = this.getLine();
+         if (line === null)
+             return this.setNext('flow');
+-        if ((indent !== -1 && indent < this.indentNext && line[0] !== '#') ||
++        if ((!this.pyYaml && indent !== -1 && indent < this.indentNext && line[0] !== '#') ||
+             (indent === 0 &&
+                 (line.startsWith('---') || line.startsWith('...')) &&
+                 isEmpty(line[3]))) {
+@@ -415,7 +416,8 @@ class Lexer {
+                 this.flowLevel -= 1;
+                 return this.flowLevel ? 'flow' : 'doc';
+             case '*':
+-                yield* this.pushUntil(isNotAnchorChar);
++                yield* this.pushAnchor();
++                if (this.pyYaml) this.flowKey = true;
+                 return 'flow';
+             case '"':
+             case "'":
+@@ -459,12 +461,14 @@ class Lexer {
+         let nl = qb.indexOf('\n', this.pos);
+         if (nl !== -1) {
+             while (nl !== -1) {
+-                const cs = this.continueScalar(nl + 1);
++                const cs = this.continueScalar(nl + 1, this.pyYaml ? 0 : this.indentNext);
+                 if (cs === -1)
+                     break;
+                 nl = qb.indexOf('\n', cs);
+             }
+             if (nl !== -1) {
++                if (this.pyYaml)
++                    throw new SyntaxError('Document boundary inside quoted scalar');
+                 // this is an error caused by an unexpected unindent
+                 end = nl - (qb[nl - 1] === '\r' ? 2 : 1);
+             }
+@@ -472,6 +476,8 @@ class Lexer {
+         if (end === -1) {
+             if (!this.atEnd)
+                 return this.setNext('quoted-scalar');
++            if (this.pyYaml)
++                throw new SyntaxError('Missing closing quote');
+             end = this.buffer.length;
+         }
+         yield* this.pushToIndex(end + 1, false);
+@@ -580,6 +586,7 @@ class Lexer {
+                 end = i;
+             }
+             else if (isEmpty(ch)) {
++                if (this.pyYaml && ch === '\t') break;
+                 let next = this.buffer[i + 1];
+                 if (ch === '\r') {
+                     if (next === '\n') {
+@@ -593,7 +600,7 @@ class Lexer {
+                 if (next === '#' || (inFlow && flowIndicatorChars.has(next)))
+                     break;
+                 if (ch === '\n') {
+-                    const cs = this.continueScalar(i + 1);
++                    const cs = this.continueScalar(i + 1, this.pyYaml && inFlow ? 0 : this.indentNext);
+                     if (cs === -1)
+                         break;
+                     i = Math.max(i, cs - 2); // to advance, but still account for ' #'
+@@ -639,7 +646,7 @@ class Lexer {
+                     n += yield* this.pushSpaces(true);
+                     continue loop;
+                 case '&':
+-                    n += yield* this.pushUntil(isNotAnchorChar);
++                    n += yield* this.pushAnchor();
+                     n += yield* this.pushSpaces(true);
+                     continue loop;
+                 case '-': // this is an error
+@@ -703,12 +710,23 @@ class Lexer {
+             ch = this.buffer[++i];
+         } while (ch === ' ' || (allowTabs && ch === '\t'));
+         const n = i - this.pos;
++        if (this.pyYaml && allowTabs && this.buffer.slice(this.pos, i).includes('\t'))
++            throw new SyntaxError('Tab outside quoted or block scalar');
+         if (n > 0) {
+             yield this.buffer.substr(this.pos, n);
+             this.pos = i;
+         }
+         return n;
+     }
++    *pushAnchor() {
++        if (!this.pyYaml) return yield* this.pushUntil(isNotAnchorChar);
++        let i = this.pos + 1;
++        while (i < this.buffer.length && /[A-Za-z0-9_-]/.test(this.buffer[i])) ++i;
++        const end = this.buffer[i];
++        if (i === this.pos + 1 || (!isEmpty(end) && !'?:,]}%@`'.includes(end)))
++            throw new SyntaxError('Invalid anchor or alias name');
++        return yield* this.pushToIndex(i, false);
++    }
+     *pushUntil(test) {
+         let i = this.pos;
+         let ch = this.buffer[i];
+diff --git a/browser/dist/parse/parser.js b/browser/dist/parse/parser.js
+index 2009ddc2b96bed1b71d02054725f602876a96dc5..6f8945b5ca34093646f86f105a5672fab110991e 100644
+--- a/browser/dist/parse/parser.js
++++ b/browser/dist/parse/parser.js
+@@ -126,6 +126,13 @@ function fixFlowSeqItems(fc) {
+  * ```
+  */
+ class Parser {
++    // PyYAML uses indentation-independent flow scalars. This profile accepts
++    // a complete document so a chunk boundary cannot hide a document marker.
++    static parsePyYaml(source) {
++        const parser = new Parser();
++        parser.lexer.pyYaml = true;
++        return parser.parse(source);
++    }
+     /**
+      * @param onNewLine - If defined, called separately with the start position of
+      *   each new line (in `parse()`, including the start of input).
+@@ -230,6 +237,7 @@ class Parser {
+             indent: this.indent,
+             source: this.source
+         };
++        if (this.type === 'anchor' && this.lexer.pyYaml) st.terminatorChecked = true;
+         return st;
+     }
+     *step() {
+diff --git a/dist/compose/resolve-props.js b/dist/compose/resolve-props.js
+index a3598c892d68c6da0c86b11042981abca5354090..be8344b0c1acdabf358527f862da2a442dc0be0a 100644
+--- a/dist/compose/resolve-props.js
++++ b/dist/compose/resolve-props.js
+@@ -77,7 +77,7 @@ function resolveProps(tokens, { flow, indicator, next, offset, onError, parentIn
+                 start ?? (start = token.offset);
+                 atNewline = false;
+                 hasSpace = false;
+-                reqSpace = true;
++                reqSpace = !token.terminatorChecked;
+                 break;
+             case 'tag': {
+                 if (tag)
+diff --git a/dist/parse/cst.d.ts b/dist/parse/cst.d.ts
+index 3606c0cf341cf0cb74d04986b3f4e23353ec8573..4fd57080131ad6c348a8490b3cbe8a4fae372729 100644
+--- a/dist/parse/cst.d.ts
++++ b/dist/parse/cst.d.ts
+@@ -7,6 +7,8 @@ export interface SourceToken {
+     offset: number;
+     indent: number;
+     source: string;
++    /** The lexer already checked this anchor terminator. */
++    terminatorChecked?: true;
+ }
+ export interface ErrorToken {
+     type: 'error';
+diff --git a/dist/parse/lexer.d.ts b/dist/parse/lexer.d.ts
+index 4c01430d7adbe2149483984d13261ead72cf56a4..42b7b2cb1ea507abacd8d5f3d27d4f7802445813 100644
+--- a/dist/parse/lexer.d.ts
++++ b/dist/parse/lexer.d.ts
+@@ -14,6 +14,7 @@
+  * - `\u{FEFF}` (Byte order mark): Emitted separately outside documents
+  */
+ export declare class Lexer {
++    private pyYaml;
+     /**
+      * Flag indicating whether the end of the current buffer marks the end of
+      * all input
+@@ -83,5 +84,6 @@ export declare class Lexer {
+     private pushTag;
+     private pushNewline;
+     private pushSpaces;
++    private pushAnchor;
+     private pushUntil;
+ }
+diff --git a/dist/parse/lexer.js b/dist/parse/lexer.js
+index 01d8643bfb9056375737344e6095bc789fe0cd4b..e9361d4a60de90cef694adb253bb7c286c88dd60 100644
+--- a/dist/parse/lexer.js
++++ b/dist/parse/lexer.js
+@@ -103,6 +103,7 @@ const isNotAnchorChar = (ch) => !ch || invalidAnchorChars.has(ch);
+  */
+ class Lexer {
+     constructor() {
++        this.pyYaml = false;
+         /**
+          * Flag indicating whether the end of the current buffer marks the end of
+          * all input
+@@ -175,9 +176,9 @@ class Lexer {
+     charAt(n) {
+         return this.buffer[this.pos + n];
+     }
+-    continueScalar(offset) {
++    continueScalar(offset, minIndent = this.indentNext) {
+         let ch = this.buffer[offset];
+-        if (this.indentNext > 0) {
++        if (minIndent > 0) {
+             let indent = 0;
+             while (ch === ' ')
+                 ch = this.buffer[++indent + offset];
+@@ -186,7 +187,7 @@ class Lexer {
+                 if (next === '\n' || (!next && !this.atEnd))
+                     return offset + indent + 1;
+             }
+-            return ch === '\n' || indent >= this.indentNext || (!ch && !this.atEnd)
++            return ch === '\n' || indent >= minIndent || (!ch && !this.atEnd)
+                 ? offset + indent
+                 : -1;
+         }
+@@ -341,7 +342,7 @@ class Lexer {
+                 yield* this.pushCount(1);
+                 return 'doc';
+             case '*':
+-                yield* this.pushUntil(isNotAnchorChar);
++                yield* this.pushAnchor();
+                 return 'doc';
+             case '"':
+             case "'":
+@@ -374,7 +375,7 @@ class Lexer {
+         const line = this.getLine();
+         if (line === null)
+             return this.setNext('flow');
+-        if ((indent !== -1 && indent < this.indentNext && line[0] !== '#') ||
++        if ((!this.pyYaml && indent !== -1 && indent < this.indentNext && line[0] !== '#') ||
+             (indent === 0 &&
+                 (line.startsWith('---') || line.startsWith('...')) &&
+                 isEmpty(line[3]))) {
+@@ -417,7 +418,8 @@ class Lexer {
+                 this.flowLevel -= 1;
+                 return this.flowLevel ? 'flow' : 'doc';
+             case '*':
+-                yield* this.pushUntil(isNotAnchorChar);
++                yield* this.pushAnchor();
++                if (this.pyYaml) this.flowKey = true;
+                 return 'flow';
+             case '"':
+             case "'":
+@@ -461,12 +463,14 @@ class Lexer {
+         let nl = qb.indexOf('\n', this.pos);
+         if (nl !== -1) {
+             while (nl !== -1) {
+-                const cs = this.continueScalar(nl + 1);
++                const cs = this.continueScalar(nl + 1, this.pyYaml ? 0 : this.indentNext);
+                 if (cs === -1)
+                     break;
+                 nl = qb.indexOf('\n', cs);
+             }
+             if (nl !== -1) {
++                if (this.pyYaml)
++                    throw new SyntaxError('Document boundary inside quoted scalar');
+                 // this is an error caused by an unexpected unindent
+                 end = nl - (qb[nl - 1] === '\r' ? 2 : 1);
+             }
+@@ -474,6 +478,8 @@ class Lexer {
+         if (end === -1) {
+             if (!this.atEnd)
+                 return this.setNext('quoted-scalar');
++            if (this.pyYaml)
++                throw new SyntaxError('Missing closing quote');
+             end = this.buffer.length;
+         }
+         yield* this.pushToIndex(end + 1, false);
+@@ -582,6 +588,7 @@ class Lexer {
+                 end = i;
+             }
+             else if (isEmpty(ch)) {
++                if (this.pyYaml && ch === '\t') break;
+                 let next = this.buffer[i + 1];
+                 if (ch === '\r') {
+                     if (next === '\n') {
+@@ -595,7 +602,7 @@ class Lexer {
+                 if (next === '#' || (inFlow && flowIndicatorChars.has(next)))
+                     break;
+                 if (ch === '\n') {
+-                    const cs = this.continueScalar(i + 1);
++                    const cs = this.continueScalar(i + 1, this.pyYaml && inFlow ? 0 : this.indentNext);
+                     if (cs === -1)
+                         break;
+                     i = Math.max(i, cs - 2); // to advance, but still account for ' #'
+@@ -641,7 +648,7 @@ class Lexer {
+                     n += yield* this.pushSpaces(true);
+                     continue loop;
+                 case '&':
+-                    n += yield* this.pushUntil(isNotAnchorChar);
++                    n += yield* this.pushAnchor();
+                     n += yield* this.pushSpaces(true);
+                     continue loop;
+                 case '-': // this is an error
+@@ -705,12 +712,23 @@ class Lexer {
+             ch = this.buffer[++i];
+         } while (ch === ' ' || (allowTabs && ch === '\t'));
+         const n = i - this.pos;
++        if (this.pyYaml && allowTabs && this.buffer.slice(this.pos, i).includes('\t'))
++            throw new SyntaxError('Tab outside quoted or block scalar');
+         if (n > 0) {
+             yield this.buffer.substr(this.pos, n);
+             this.pos = i;
+         }
+         return n;
+     }
++    *pushAnchor() {
++        if (!this.pyYaml) return yield* this.pushUntil(isNotAnchorChar);
++        let i = this.pos + 1;
++        while (i < this.buffer.length && /[A-Za-z0-9_-]/.test(this.buffer[i])) ++i;
++        const end = this.buffer[i];
++        if (i === this.pos + 1 || (!isEmpty(end) && !'?:,]}%@`'.includes(end)))
++            throw new SyntaxError('Invalid anchor or alias name');
++        return yield* this.pushToIndex(i, false);
++    }
+     *pushUntil(test) {
+         let i = this.pos;
+         let ch = this.buffer[i];
+diff --git a/dist/parse/parser.d.ts b/dist/parse/parser.d.ts
+index b7ab5451171a2fdd3e8743b315c26bd7f63a7e2f..944f62eab023efc9387b1afd7e53217a676bc2b8 100644
+--- a/dist/parse/parser.d.ts
++++ b/dist/parse/parser.d.ts
+@@ -49,6 +49,8 @@ export declare class Parser {
+      *   each new line (in `parse()`, including the start of input).
+      */
+     constructor(onNewLine?: (offset: number) => void);
++    /** Tokenize a complete source using PyYAML scanner rules. */
++    static parsePyYaml(source: string): Generator<Token, void>;
+     /**
+      * Parse `source` as a YAML stream.
+      * If `incomplete`, a part of the last line may be left as a buffer for the next call.
+diff --git a/dist/parse/parser.js b/dist/parse/parser.js
+index 88ba53496b0010e04e2f86dcb8fe6731b6d56777..eb1a6a19b989fe95adc650ac6d7bcfd2c793fb12 100644
+--- a/dist/parse/parser.js
++++ b/dist/parse/parser.js
+@@ -129,6 +129,13 @@ function fixFlowSeqItems(fc) {
+  * ```
+  */
+ class Parser {
++    // PyYAML uses indentation-independent flow scalars. This profile accepts
++    // a complete document so a chunk boundary cannot hide a document marker.
++    static parsePyYaml(source) {
++        const parser = new Parser();
++        parser.lexer.pyYaml = true;
++        return parser.parse(source);
++    }
+     /**
+      * @param onNewLine - If defined, called separately with the start position of
+      *   each new line (in `parse()`, including the start of input).
+@@ -235,6 +242,7 @@ class Parser {
+             indent: this.indent,
+             source: this.source
+         };
++        if (this.type === 'anchor' && this.lexer.pyYaml) st.terminatorChecked = true;
+         return st;
+     }
+     *step() {
