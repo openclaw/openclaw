@@ -224,8 +224,18 @@ describe("reset boundary planning", () => {
     expect(boundary.firstKeptEntryId).toBe(firstKept);
   });
 
-  it("carries over a short question that follows long reasoning", () => {
-    const thinking = { type: "thinking", thinking: "", thinkingSignature: "s".repeat(30_000) };
+  it.each([
+    [
+      "keeps a short question after long reasoning",
+      { type: "thinking", thinking: "", thinkingSignature: "s".repeat(30_000) },
+      "last",
+    ],
+    [
+      "drops a short question that shares its reply with a long note",
+      { type: "text", text: "n".repeat(24_001), textSignature: '{"v":1,"phase":"commentary"}' },
+      undefined,
+    ],
+  ])("%s", (_name, before, firstKept) => {
     const steps = Array.from({ length: 6 }, (_, index) =>
       message(
         "step-" + index,
@@ -236,14 +246,20 @@ describe("reset boundary planning", () => {
       ),
     );
     const last = message("last", "step-5", "assistant", "", 7);
-    const content = [thinking, { type: "text", text: "Save it as is?" }];
-    const events = [
-      message("ask", null, "user", "ask", 0),
-      ...steps,
-      { ...last, message: { role: "assistant", content } },
-    ];
-    expect(
-      buildSessionResetBoundaryEvent({ events, context: "preserve-tail", reason: "daily" }),
-    ).toMatchObject({ firstKeptEntryId: "last" });
+    const answer = {
+      type: "text",
+      text: "Save it as is?",
+      textSignature: '{"v":1,"phase":"final_answer"}',
+    };
+    const boundary = buildSessionResetBoundaryEvent({
+      events: [
+        message("ask", null, "user", "ask", 0),
+        ...steps,
+        { ...last, message: { role: "assistant", content: [before, answer] } },
+      ],
+      context: "preserve-tail",
+      reason: "daily",
+    });
+    expect(boundary.firstKeptEntryId).toBe(firstKept);
   });
 });

@@ -6,11 +6,14 @@ import {
   isAssistantTextContentBlockType,
   prepareAssistantTranscriptText,
 } from "../../shared/chat-message-content.js";
-import { isStoppedPartialMessage } from "../../shared/transcript-only-openclaw-assistant.js";
+import {
+  isExcludedFromModelReplay,
+  isStoppedPartialMessage,
+} from "../../shared/transcript-only-openclaw-assistant.js";
 
 export const DEFAULT_REPLAY_MAX_MESSAGES = 6;
-/** Counts visible text only, so long reasoning does not drop the short question it led to. */
 const MAX_TRAILING_REPLY_TEXT_BYTES = 24_000;
+const MAX_TRAILING_REPLY_CANDIDATES = 24;
 
 type SessionRecord = {
   type?: unknown;
@@ -72,8 +75,7 @@ export function selectRecentUserAssistantReplayRecords(records: readonly unknown
   return tail.map((entry) => entry.record);
 }
 
-/** The visible text of a finished assistant reply; undefined for any other assistant message. */
-function finishedReplyText(message: Record<string, unknown> | undefined): string | undefined {
+function finishedReplyBytes(message: Record<string, unknown> | undefined): number | undefined {
   if (
     !message ||
     message.excludeFromContext === true ||
@@ -83,35 +85,38 @@ function finishedReplyText(message: Record<string, unknown> | undefined): string
     message.stopReason === "toolUse" ||
     isStoppedPartialMessage(message) ||
     isIntermediateAssistantTranscriptMessage(message) ||
-    (Array.isArray(message.content) &&
-      !message.content.every((block) => {
-        const type = asOptionalRecord(block)?.type;
-        return (
-          isAssistantTextContentBlockType(type) ||
-          type === "thinking" ||
-          type === "reasoning" ||
-          type === "redacted_thinking"
-        );
-      }))
+    !prepareAssistantTranscriptText(message, extractAssistantPhaseText(message))?.trim()
   ) {
     return undefined;
   }
-  const text = prepareAssistantTranscriptText(message, extractAssistantPhaseText(message));
-  return text?.trim() ? text : undefined;
+  let bytes = 0;
+  const { content } = message;
+  for (const value of Array.isArray(content) ? content : [{ type: "text", text: content }]) {
+    const block = asOptionalRecord(value);
+    if (isAssistantTextContentBlockType(block?.type) && typeof block?.text === "string") {
+      bytes += Buffer.byteLength(block.text);
+    } else if (
+      block?.type !== "thinking" &&
+      block?.type !== "reasoning" &&
+      block?.type !== "redacted_thinking"
+    ) {
+      return undefined;
+    }
+  }
+  return bytes;
 }
 
-/**
- * The finished assistant replies that close the records, oldest first. Stops at any other message,
- * but skips background results that still wait for their place, because the model never sees them.
- * The records may lack message content, so readEvent supplies it. Background results placed
- * together share one entry ID, so either all of them stay or none.
- */
+export function isOmittedFromModelReplay(message: unknown): boolean {
+  return isPendingBackgroundResultMessage(message) || isExcludedFromModelReplay(message);
+}
+
 export function selectTrailingAssistantReplies(
   records: readonly unknown[],
   readEvent: (record: unknown) => unknown,
 ): unknown[] {
   const replies: SessionRecord[] = [];
   let bytes = 0;
+  let examined = 0;
   for (const value of records.toReversed()) {
     const record = value as SessionRecord | null;
     if (record?.type !== "message") {
@@ -119,15 +124,20 @@ export function selectTrailingAssistantReplies(
     }
     const message =
       replies.length < DEFAULT_REPLAY_MAX_MESSAGES &&
+      examined < MAX_TRAILING_REPLY_CANDIDATES &&
       replayableTranscriptRole(record) === "assistant"
         ? asOptionalRecord(asOptionalRecord(readEvent(record))?.message)
         : undefined;
     if (isPendingBackgroundResultMessage(message)) {
       continue;
     }
-    const text = finishedReplyText(message);
-    bytes += text ? Buffer.byteLength(text) : 0;
-    if (!text || bytes > MAX_TRAILING_REPLY_TEXT_BYTES) {
+    examined += 1;
+    if (isOmittedFromModelReplay(message)) {
+      continue;
+    }
+    const replyBytes = finishedReplyBytes(message);
+    bytes += replyBytes ?? 0;
+    if (replyBytes === undefined || bytes > MAX_TRAILING_REPLY_TEXT_BYTES) {
       return replies.slice(replies.findLastIndex((reply) => reply.id === record.id) + 1);
     }
     replies.unshift(record);

@@ -91,15 +91,8 @@ function projectLatestBoundaryWindow(
     : projected;
 }
 
-/** Reads a stored event with its message content, which reset reads leave out. */
-export type ResetEventReader = (id: string) => unknown;
+export type ResetEventReader = (id: string, placed: boolean) => unknown;
 
-/**
- * The first entry an automatic reset carries over. Scheduled results or a long tool turn can push
- * the last user message out of the recent tail, which then keeps nothing. A daily reset can fall
- * between a question and its answer, so it carries over the replies that close the chat instead.
- * The carried range brings back messages excluded from context, so closingRecords must show them.
- */
 export function selectResetTailStart(
   records: readonly unknown[],
   reason: SessionResetBoundaryReason,
@@ -115,9 +108,10 @@ export function selectResetTailStart(
       if (!readEvent) {
         return record;
       }
-      // A placed background result carries its marker's ID; its text is in the result entry.
       const resultId = readNonBlankString(asOptionalRecord(record)?.resultEntryId);
-      const event = asOptionalRecord(readEvent(resultId ?? recordId(record)!));
+      const event = asOptionalRecord(
+        readEvent(resultId ?? recordId(record)!, resultId !== undefined),
+      );
       return resultId && isPendingBackgroundResultMessage(event?.message)
         ? { ...event, message: projectPlacedBackgroundResultMessage(event.message) }
         : event;

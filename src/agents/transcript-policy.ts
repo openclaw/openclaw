@@ -132,7 +132,6 @@ export function resolveTranscriptPolicy(params: {
     }
   }
   policy.supportsTurnInstructionReferences ||= isChatCompletions;
-  // Anthropic APIs reject a history that opens with an assistant message, whoever serves them.
   policy.applyGoogleTurnOrdering ||= isAnthropicApi(params.modelApi);
   return policy;
 }

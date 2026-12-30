@@ -1,6 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
-import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import {
+  BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+  isPendingBackgroundResultMessage,
+} from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import { clearSessionProgressCardForReset } from "../../session-cards/progress-card-store.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import {
@@ -11,6 +15,7 @@ import type { SessionResetBoundaryWrite } from "./session-accessor.lifecycle-typ
 import { readActiveTranscriptCoordinate } from "./session-accessor.sqlite-history-projection.js";
 import {
   createTranscriptIdentityReader,
+  getActiveTranscriptKysely,
   readCurrentProjectionSnapshot,
 } from "./session-accessor.sqlite-projection-read.js";
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
@@ -26,7 +31,11 @@ import {
   type ResetEventReader,
 } from "./session-reset-boundary-event.js";
 import { resolveResetBoundaryHeaderCwd } from "./transcript-header.js";
-import { DEFAULT_REPLAY_MAX_MESSAGES, replayableTranscriptRole } from "./transcript-replay.js";
+import {
+  DEFAULT_REPLAY_MAX_MESSAGES,
+  isOmittedFromModelReplay,
+  replayableTranscriptRole,
+} from "./transcript-replay.js";
 import { parseSessionTranscriptTreeEntry } from "./transcript-tree.js";
 import type { InternalSessionEntry } from "./types.js";
 
@@ -61,10 +70,29 @@ function planOrdinaryResetTail(
       messages += replayableTranscriptRole(entry) ? 1 : 0;
     }
     if (endsSession || messages === DEFAULT_REPLAY_MAX_MESSAGES) {
-      return { firstKeptEntryId: selectResetTailStart(tail, reason, readEvent) };
+      let omitted = false;
+      const firstKeptEntryId = selectResetTailStart(tail, reason, (id, placed) => {
+        const event = readEvent(id, placed);
+        omitted ||= isOmittedFromModelReplay(asOptionalRecord(event)?.message);
+        return event;
+      });
+      return omitted ? undefined : { firstKeptEntryId };
     }
   }
   return undefined;
+}
+
+function readPendingResultFacts(database: OpenClawAgentDatabase, sessionId: string, seq: number) {
+  const row = executeSqliteQueryTakeFirstSync(
+    database.db,
+    getActiveTranscriptKysely(database)
+      .selectFrom("session_transcript_active_event_facts")
+      .select("dependency_navigation_json")
+      .where("session_id", "=", sessionId)
+      .where("seq", "=", seq),
+  );
+  const facts = row && asOptionalRecord(JSON.parse(row.dependency_navigation_json));
+  return isPendingBackgroundResultMessage(facts?.message) ? facts : undefined;
 }
 
 function createIndexedBoundaryEvent(
@@ -133,11 +161,13 @@ export function appendSessionResetBoundary(
     projection,
   );
   const readIdentity = createTranscriptIdentityReader(database, scope.sessionId);
-  const readEvent: ResetEventReader = (id) => {
+  const readEvent: ResetEventReader = (id, placed) => {
     const seq = readIdentity(id)?.seq;
-    return seq === undefined
-      ? undefined
-      : readTranscriptEventAtSeqInTransaction(database, scope.sessionId, seq)?.event;
+    if (seq === undefined) {
+      return undefined;
+    }
+    const pending = placed ? undefined : readPendingResultFacts(database, scope.sessionId, seq);
+    return pending ?? readTranscriptEventAtSeqInTransaction(database, scope.sessionId, seq)?.event;
   };
   const event =
     createIndexedBoundaryEvent(database, scope, boundary, readIdentity, readEvent) ??

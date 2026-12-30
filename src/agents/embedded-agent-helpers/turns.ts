@@ -6,6 +6,7 @@ import { hasRuntimeContextMarker } from "../../llm/types.js";
 import { readSessionForkSource } from "../../sessions/input-provenance.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
+import { inheritSessionHistoryPrelude } from "../../shared/session-history-prelude.js";
 import { isStoppedPartialMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { isThinkingLikeBlock } from "../thinking-block.js";
@@ -404,7 +405,7 @@ const agentMessageReplayTurnAdapter: ReplayTurnAdapter<AgentMessage, ReplayConte
   },
   mergeAssistant: (previous, current) =>
     previous.role === "assistant" && current.role === "assistant"
-      ? mergeConsecutiveAssistantTurns(previous, current)
+      ? inheritSessionHistoryPrelude(previous, mergeConsecutiveAssistantTurns(previous, current))
       : current,
   mergeUser: (previous, current) =>
     previous.role === "user" && current.role === "user"

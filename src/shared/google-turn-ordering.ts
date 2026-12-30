@@ -17,7 +17,6 @@ function sanitizeGoogleAssistantFirstOrderingWithAdapter<T extends { role?: stri
 export function sanitizeGoogleAssistantFirstOrdering(messages: AgentMessage[]): AgentMessage[] {
   return sanitizeGoogleAssistantFirstOrderingWithAdapter(messages, () => {
     const first = messages[0];
-    // Every turn adds this again. The model sees the time, so a new one would miss the prompt cache.
     const timestamp = typeof first?.timestamp === "number" ? first.timestamp : Date.now();
     return inheritSessionHistoryPrelude<AgentMessage>(first, {
       role: "user",

@@ -1,7 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { isPendingBackgroundResultMessage } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
-import type { SessionTreeEntry } from "../../../packages/agent-core/src/harness/types.js";
+import { parseSessionEntries } from "../../agents/sessions/session-manager-jsonl.js";
 import * as sqliteQueries from "../../infra/kysely-sync.js";
 import * as agentDatabase from "../../state/openclaw-agent-db.js";
 import {
@@ -18,6 +19,7 @@ import {
 } from "./session-accessor.sqlite-active-events.js";
 import * as transcriptReads from "./session-accessor.sqlite-read.js";
 import { appendSessionResetBoundary } from "./session-accessor.sqlite-reset-boundary.js";
+import * as transcriptMetadata from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.kernel.js";
 import { buildSessionResetBoundaryEvent } from "./session-reset-boundary-event.js";
@@ -443,7 +445,13 @@ const placedResults = (count: number, parentId: string) => {
   const customType = "openclaw.background-result-placement";
   return [...pending, { type: "custom", id: "placed", parentId: ids.at(-1), customType, data }];
 };
-// An entry stored beside the conversation makes the reset read the whole chat.
+const displayOnly = (count: number) =>
+  Array.from({ length: count }, (_, index) =>
+    tailMessage("g" + index, index ? "g" + (index - 1) : "question", "assistant", {
+      provider: "openclaw",
+      model: "gateway-injected",
+    }),
+  );
 const besideChat = {
   type: "custom",
   id: "beside",
@@ -504,6 +512,20 @@ it.each([
     ["n1", "n2", "n3", "n4", "n5", "n6"],
     1,
   ],
+  [
+    "display-only notices after a question",
+    "daily",
+    [...toolSteps, question, ...displayOnly(6)],
+    ["question", "g0", "g1", "g2", "g3", "g4", "g5"],
+    1,
+  ],
+  [
+    "more display-only notices than a reset examines",
+    "daily",
+    [...toolSteps, question, ...displayOnly(24)],
+    [],
+    1,
+  ],
   ["scheduled notices before an idle reset", "idle", notices, [], 0],
   [
     "a placed background result",
@@ -517,7 +539,16 @@ it.each([
   "carries over the last replies when a chat ends in %s",
   async (_name, reason, last, kept, newestEntriesFullReads) => {
     const reads = vi.spyOn(transcriptReads, "loadTranscriptEventsFromDatabase");
-    onTestFinished(() => reads.mockRestore());
+    const bodies = vi.spyOn(transcriptMetadata, "readTranscriptEventAtSeqInTransaction");
+    onTestFinished(() => {
+      reads.mockRestore();
+      bodies.mockRestore();
+    });
+    const waiting = last.some((event) => event.id === "placed")
+      ? []
+      : last.filter(
+          (event) => "message" in event && isPendingBackgroundResultMessage(event.message),
+        );
     for (const [sessionId, extra, fullReads] of [
       ["newest-entries", [], newestEntriesFullReads],
       ["whole-chat", [besideChat], 1],
@@ -539,6 +570,7 @@ it.each([
         appendTranscriptEventsInTransaction(writer, scope, events);
         reconcileSessionTranscriptIndexInTransaction(writer.db, sessionId);
         reads.mockClear();
+        bodies.mockClear();
         appendSessionResetBoundary(writer, scope, entry, {
           context: "preserve-tail",
           reason,
@@ -546,6 +578,9 @@ it.each([
           cwd: "/tmp/workspace",
         });
       }, options);
+      const read = bodies.mock.results.map((result) => Object(result.value?.event).id);
+      expect(read.filter((id) => waiting.some((event) => event.id === id))).toEqual([]);
+      expect(read.length).toBeLessThanOrEqual(48);
       expect(
         reads.mock.calls.filter((call) => call[2]?.projection === "reset-boundary"),
       ).toHaveLength(fullReads);
@@ -556,8 +591,9 @@ it.each([
         reason,
       });
       expect(Object(stored.at(-1)).firstKeptEntryId).toBe(inMemory.firstKeptEntryId);
-      // SAFETY: loadTranscriptEvents returns stored session entries after the header.
-      const entries = stored.slice(1) as SessionTreeEntry[];
+      const entries = parseSessionEntries(
+        stored.map((event) => JSON.stringify(event)).join("\n"),
+      ).filter((parsed) => parsed.type !== "session");
       const context = Array.from(iterateSessionContextEntries(entries), (item) => item.entry.id);
       expect(context, sessionId).toEqual(["boundary", ...kept]);
     }
