@@ -328,7 +328,7 @@ enum GatewayLaunchAgentManager {
                         .flatMap { $0.serviceBun.path == runtimePath ? $0 : nil }
                 }
             }
-            return await self.runDaemonCommandFailure(
+            return await self.runDaemonCommand(
                 arguments,
                 runtime: runtime,
                 serviceRuntime: runtime ?? resumedRuntime,
@@ -343,7 +343,7 @@ enum GatewayLaunchAgentManager {
         else { return GatewayHostingError(message: "Gateway service changes are disabled") }
         let label = custody.plist.deletingPathExtension().lastPathComponent
         self.logger.info("launchd disable requested via CLI for \(label)")
-        return await self.runDaemonCommandFailure(
+        return await self.runDaemonCommand(
             ["uninstall"], expectedServiceAuthority: custody, checkCurrent: checkCurrent)
     }
 
@@ -490,7 +490,7 @@ enum GatewayLaunchAgentManager {
               FileManager.default.fileExists(atPath: self.plistURL.path) == exists,
               self.launchdConfigSnapshot() == snapshot
         else { return GatewayHostingError(message: "Gateway service changed during update; retry the app update") }
-        return await self.runDaemonCommandFailure(
+        return await self.runDaemonCommand(
             self.installArguments(
                 port: port,
                 allowUnconfigured: allowUnconfigured,
@@ -624,7 +624,7 @@ enum GatewayLaunchAgentManager {
             self.logger.info("launchd restart skipped (disable marker set)")
             return nil
         }
-        return await self.runDaemonCommand(["restart"])
+        return await self.runDaemonCommand(["restart"])?.message
     }
 
     static func launchdConfigSnapshot() -> LaunchAgentPlistSnapshot? {
@@ -804,32 +804,6 @@ extension GatewayLaunchAgentManager {
     }
 
     static func runDaemonCommand(
-        _ args: [String],
-        timeout: Double = Self.startupMigrationTolerance,
-        quiet: Bool = false,
-        runtime: BundledRuntime? = nil,
-        serviceRuntime: BundledRuntime? = nil,
-        installedCLI: InstalledServiceCLI? = nil,
-        restoring: InstalledServiceCLI? = nil,
-        legacyAuthority: InstalledServiceCLI? = nil,
-        expectedServiceAuthority: ServiceAuthority? = nil,
-        checkCurrent: (@MainActor @Sendable () async throws -> Void)? = nil) async -> String?
-    {
-        let failure = await self.runDaemonCommandFailure(
-            args,
-            timeout: timeout,
-            quiet: quiet,
-            runtime: runtime,
-            serviceRuntime: serviceRuntime,
-            installedCLI: installedCLI,
-            restoring: restoring,
-            legacyAuthority: legacyAuthority,
-            expectedServiceAuthority: expectedServiceAuthority,
-            checkCurrent: checkCurrent)
-        return failure?.message
-    }
-
-    static func runDaemonCommandFailure(
         _ args: [String],
         timeout: Double = Self.startupMigrationTolerance,
         quiet: Bool = false,

@@ -204,7 +204,7 @@ extension GatewayProcessManager {
                         statusHandler: { self.appendLog("[gateway] \($0)\n") })
                     if !output.isEmpty { self.appendLog("[gateway] recovery diagnostics: \(output.suffix(4000))\n") }
                     if preservedRuntime != nil, change.previous == .service {
-                        if let error = try await GatewayLaunchAgentManager.runDaemonCommandFailure(
+                        if let error = try await GatewayLaunchAgentManager.runDaemonCommand(
                             ["start"],
                             runtime: runtime,
                             expectedServiceAuthority: change.expectedService.serviceAuthority(),

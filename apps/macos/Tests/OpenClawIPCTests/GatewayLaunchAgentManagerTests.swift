@@ -76,7 +76,7 @@ struct GatewayLaunchAgentManagerTests {
                 })
             let calls = GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot()
             if rejected {
-                #expect(error?.contains("Reinstall OpenClaw.app") == true)
+                #expect(error?.message.contains("Reinstall OpenClaw.app") == true)
                 #expect(calls.isEmpty)
                 return
             }
@@ -126,7 +126,7 @@ struct GatewayLaunchAgentManagerTests {
                 GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(false)
                 GatewayLaunchAgentManager.setTestingDaemonStatusPayload(nil)
             }
-            let error = await GatewayLaunchAgentManager.runDaemonCommandFailure(
+            let error = await GatewayLaunchAgentManager.runDaemonCommand(
                 ["install", "--force"], runtime: BundledRuntime(root: home.appendingPathComponent("runtime/build")))
             #expect(error?.message == expected)
             #expect(error?.reason == .runtimeSelectionChanged)
@@ -162,7 +162,7 @@ struct GatewayLaunchAgentManagerTests {
                 GatewayLaunchAgentManager.setTestingDaemonStatusPayload(nil)
             }
             GatewayLaunchAgentManager.clearTestingDaemonCommandCalls()
-            let error = await GatewayLaunchAgentManager.runDaemonCommandFailure(
+            let error = await GatewayLaunchAgentManager.runDaemonCommand(
                 ["install", "--force"],
                 runtime: scenario == "unfenced" ? nil :
                     BundledRuntime(root: home.appendingPathComponent("runtime/build")))
@@ -480,8 +480,8 @@ struct GatewayLaunchAgentManagerTests {
             let second = await GatewayLaunchAgentManager.runDaemonCommand(["status", "second"])
             finishFirst.open()
 
-            #expect(await first.value == "first response")
-            #expect(second == "second response")
+            #expect(await first.value?.message == "first response")
+            #expect(second?.message == "second response")
             #expect(admitted == [["status", "first"]])
             #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() == [
                 ["status", "first"], ["status", "second"],

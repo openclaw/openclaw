@@ -440,7 +440,7 @@ enum ManagedNodeGatewayMigration {
             candidate, custody: original, resolveLegacyCLI: resolveLegacyCLI, checkCurrent: checkCurrent)
         var arguments = ["install", "--port", String(candidate.port), "--runtime", "node"]
         if candidate.allowUnconfigured { arguments.append("--allow-unconfigured") }
-        if let error = try await GatewayLaunchAgentManager.runDaemonCommandFailure(
+        if let error = try await GatewayLaunchAgentManager.runDaemonCommand(
             arguments,
             timeout: self.serviceInstallTimeout,
             installedCLI: candidate.cli,
@@ -578,7 +578,7 @@ enum ManagedNodeGatewayMigration {
                 custody.original = original
                 try checkCurrent()
                 let expectedAuthority = try original.serviceAuthority()
-                let installError = await GatewayLaunchAgentManager.runDaemonCommandFailure(
+                let installError = await GatewayLaunchAgentManager.runDaemonCommand(
                     GatewayLaunchAgentManager.installArguments(
                         port: candidate.port,
                         allowUnconfigured: candidate.allowUnconfigured,
@@ -625,7 +625,7 @@ enum ManagedNodeGatewayMigration {
                 if candidate.allowUnconfigured { arguments.append("--allow-unconfigured") }
                 let expectedAuthority = try verified.serviceAuthority()
                 if let error = try await GatewayLaunchAgentManager
-                    .runDaemonCommandFailure(
+                    .runDaemonCommand(
                         arguments,
                         timeout: self.serviceInstallTimeout,
                         runtime: restorationInstaller(),

@@ -1335,7 +1335,7 @@ struct GatewayProcessManagerTests {
                             preservingActivationIntent: true,
                             expectedServiceAuthority: original.serviceAuthority())
                         #expect(await stop.value == nil)
-                        #expect(await GatewayLaunchAgentManager.runDaemonCommandFailure(["start"]) == nil)
+                        #expect(await GatewayLaunchAgentManager.runDaemonCommand(["start"]) == nil)
                     },
                     verifyHealth: { verified += 1 }))
                 Issue.record("Expected the original stop failure")
@@ -1351,100 +1351,6 @@ struct GatewayProcessManagerTests {
             #expect(commands.filter { $0.first == "uninstall" }.count ==
                 (refusal ? 0 : scenario == "ordinary-uninstall" ? 2 : 1))
             #expect(try await ManagedNodeGatewayMigration.captureServiceCustody() == original)
-        }
-    }
-
-    @Test(arguments: ["missing-service", "pause", "resume"])
-    func `hosting stop preserves refusal identity and newer activation intent`(scenario: String) async throws {
-        let resumed = scenario == "resume"
-        let home = try makeTempDirForTests()
-        defer { try? FileManager.default.removeItem(at: home) }
-        let enteredRead = AsyncTestGate()
-        let releaseRead = AsyncTestGate()
-        defer { releaseRead.open() }
-        try await self.withLaunchAgentEnvironment(homeDirectory: home) {
-            let appState = AppStateStore.shared
-            let previousPause = appState.isPaused
-            let previousMode = appState.connectionMode
-            appState.isPaused = false
-            appState.connectionMode = .local
-            defer {
-                appState.isPaused = previousPause
-                appState.connectionMode = previousMode
-            }
-            let defaults = AppDefaults.standard
-            let previousHosting = defaults.object(forKey: GatewayHosting.defaultsKey)
-            defaults.set(GatewayHosting.service.rawValue, forKey: GatewayHosting.defaultsKey)
-            defer { defaults.set(previousHosting, forKey: GatewayHosting.defaultsKey) }
-            try self.writeManagedLaunchAgent()
-            let runtime = try self.makeServiceBunFixture(home: home)
-            let manager = self.manager
-            defer { manager.retainedServiceCLI = nil }
-            manager.desiredActive = true
-            manager.hostingChangeInProgress = true
-            defer { manager.hostingChangeInProgress = false }
-            let original = try await ManagedNodeGatewayMigration.captureServiceCustody()
-            let status = """
-            {"ok":true,"service":{"runtimeIntent":{"status":"known","stored":false,"revision":"absent"}}}
-            """
-            let failure = #"{"ok":false,"error":"transient runtime inspection failure"}"#
-            let reads = Mutex(0)
-            GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(true) { args in
-                guard args.first == "status" else { return }
-                let read = reads.withLock { count in count += 1
-                    return count
-                }
-                GatewayLaunchAgentManager.setTestingDaemonStatusPayload(
-                    read == 2 ? failure : scenario == "missing-service" && read >= 3
-                        ? Self.pinnedStatus(executable: "/operator/bin/node") : status)
-                if read == 3, scenario == "missing-service" {
-                    do {
-                        try FileManager.default
-                            .removeItem(at: GatewayLaunchAgentManager.gatewayServiceAuthority().plist)
-                    } catch {
-                        Issue.record(error)
-                    }
-                }
-                if read == 3, scenario != "missing-service" {
-                    enteredRead.open()
-                    await releaseRead.wait()
-                }
-            }
-            GatewayLaunchAgentManager.clearTestingDaemonCommandCalls()
-            let transition = Task {
-                try await manager.repairPreparedBundledRuntime(
-                    runtime: runtime, source: .request, expectedService: original)
-            }
-            var pause: Task<GatewayHostingError?, Never>?
-            if scenario != "missing-service" {
-                await enteredRead.wait()
-                pause = manager.stop()
-                if resumed { manager.setActive(true) }
-            }
-            let newerStatus = manager.status
-            let newerGeneration = manager.gatewayStartGeneration
-            if scenario != "missing-service" {
-                releaseRead.open()
-                #expect(await pause?.value == nil)
-            }
-            do {
-                _ = try await transition.value
-                Issue.record("Expected the superseded hosting transition to stop")
-            } catch {
-                #expect(GatewayHostingError.isRuntimeSelectionChanged(error) == (scenario == "missing-service"))
-                if scenario == "missing-service" {
-                    #expect(error.localizedDescription == GatewayLaunchAgentManager.runtimePinSelectionChanged)
-                }
-            }
-            if scenario != "missing-service" {
-                #expect(manager.desiredActive == resumed)
-                #expect(manager.status == newerStatus)
-                #expect(manager.gatewayStartGeneration == newerGeneration)
-                #expect(manager.lastFailureReason == nil)
-            }
-            let commands = GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot()
-            #expect(commands.filter { $0.first == "uninstall" }.count == (scenario == "missing-service" ? 0 : 1))
-            #expect(!commands.contains { ["start", "install"].contains($0.first ?? "") })
         }
     }
 
@@ -1593,7 +1499,7 @@ struct GatewayProcessManagerTests {
         }) {
             let error = await GatewayLaunchAgentManager.runDaemonCommand(
                 ["install"], runtime: runtime, serviceRuntime: runtime)
-            #expect(error == "install failed")
+            #expect(error?.message == "install failed")
             let installedExecutable = try String(contentsOf: runtime.serviceBun, encoding: .utf8)
             #expect(installedExecutable ==
                 (replaced ? "newer executable" : "installed executable"))

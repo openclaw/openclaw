@@ -395,7 +395,7 @@ final class GatewayProcessManager {
                   let runtime = cli.prefix.last.flatMap(BundledRuntime.init(serviceEntrypoint:))
             else { return .skipped }
             // Restoration keeps the retained executable; only the stable path needs this build's Bun.
-            error = await GatewayLaunchAgentManager.runDaemonCommandFailure(
+            error = await GatewayLaunchAgentManager.runDaemonCommand(
                 GatewayLaunchAgentManager.installArguments(
                     port: request.port,
                     allowUnconfigured: request.allowUnconfigured,
@@ -689,7 +689,7 @@ final class GatewayProcessManager {
                             failure = nil
                         } else if custody.migrationPending {
                             self.appendLog("[gateway] Pin migration pending; runtime preserved. Run openclaw doctor.\n")
-                            failure = await GatewayLaunchAgentManager.runDaemonCommandFailure(
+                            failure = await GatewayLaunchAgentManager.runDaemonCommand(
                                 ["stop"], expectedServiceAuthority: custody.authority, checkCurrent: mutationCheck)
                         } else {
                             failure = await self.launchAgentDisableGeneration == stopGeneration
