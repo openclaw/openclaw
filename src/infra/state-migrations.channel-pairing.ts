@@ -143,7 +143,8 @@ function parseAllowFromFilename(
     return null;
   }
   const stem = filename.slice(0, -ALLOW_FROM_SUFFIX.length);
-  const targets: Array<{ channel: PairingChannel; accountId: string; inferred?: boolean }> = [];
+  const targets: Array<{ channel: PairingChannel; accountId: string }> = [];
+  let inferredChannel: PairingChannel | undefined;
   let hasAccountCollision = false;
   let hasRemovedAccount = false;
   let hasEncodedAccountMatch = false;
@@ -175,28 +176,27 @@ function parseAllowFromFilename(
       targets.push({ channel: channel as PairingChannel, accountId: matchingAccountIds[0] });
     } else if (matchingAccountIds.length > 1) {
       hasAccountCollision = true;
-    } else if (
-      accountKey === DEFAULT_ACCOUNT_ID &&
-      (CHANNEL_IDS.includes(channel) || accountIds[channel])
-    ) {
-      targets.push({
-        channel: channel as PairingChannel,
-        accountId: DEFAULT_ACCOUNT_ID,
-        inferred: !CHANNEL_IDS.includes(channel),
-      });
+    } else if (accountKey === DEFAULT_ACCOUNT_ID && CHANNEL_IDS.includes(channel)) {
+      targets.push({ channel: channel as PairingChannel, accountId: DEFAULT_ACCOUNT_ID });
     } else if (accountIds[channel]) {
       hasRemovedAccount = true;
+      if (accountKey === DEFAULT_ACCOUNT_ID) {
+        inferredChannel = channel as PairingChannel;
+      }
     }
   }
   if (hasAccountCollision || targets.length > 1) {
     return { target: null, reason: "ambiguous" };
   }
-  return targets[0]
-    ? { target: targets[0] }
-    : {
-        target: null,
-        reason: hasRemovedAccount && !hasEncodedAccountMatch ? "removed" : "unresolved",
-      };
+  if (targets[0]) {
+    return { target: targets[0] };
+  }
+  if (!hasRemovedAccount || hasEncodedAccountMatch) {
+    return { target: null, reason: "unresolved" };
+  }
+  return inferredChannel
+    ? { target: { channel: inferredChannel, accountId: DEFAULT_ACCOUNT_ID, inferred: true } }
+    : { target: null, reason: "removed" };
 }
 
 function normalizeLegacyPairingRequest(value: unknown): PairingRequest | null {

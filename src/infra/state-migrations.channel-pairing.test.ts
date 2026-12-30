@@ -241,6 +241,22 @@ it("continues past an unreadable default-account file of an external channel", a
   expect(readPairing("custom-channel", state.env).allowFrom).toEqual({ work: ["paired-user"] });
 });
 
+it("prefers an exact account over another channel's default account", async () => {
+  const state = await fixture(
+    { "telegram-business-default-allowFrom.json": ["paired-user"] },
+    accounts({ telegram: ["business-default"], "telegram-business": ["work"] }, [
+      "telegram",
+      "telegram-business",
+    ]),
+  );
+  const result = await runWithLaterRepair(state.migrate);
+  expect(result.receipts.map((receipt) => receipt.outcome)).toEqual(["completed", "completed"]);
+  expect(readPairing("telegram", state.env).allowFrom).toEqual({
+    "business-default": ["paired-user"],
+  });
+  expect(readPairing("telegram-business", state.env).allowFrom).toEqual({});
+});
+
 it("imports requests and exact scoped accounts", async () => {
   const state = await fixture(
     {
