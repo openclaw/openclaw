@@ -592,7 +592,10 @@ export async function prepareEmbeddedAttemptHistory(
           : undefined;
       let entryIds: Map<unknown, string> | undefined;
       const transcriptMaxBytes = resolveMaxActiveTranscriptBytes(attempt.config);
-      const wholeOnSwitch = sendsWholeHistoryOnSwitch(attempt.config);
+      const wholeOnSwitch =
+        compactionEnabled &&
+        attempt.trigger !== "memory" &&
+        sendsWholeHistoryOnSwitch(attempt.config);
       const cacheLifetimeMs = (history: readonly AgentMessage[]) =>
         resolveReplayCacheLifetimeMs({
           model: attempt.model,
@@ -607,10 +610,24 @@ export async function prepareEmbeddedAttemptHistory(
           : undefined;
       if (switching) {
         const selected = resolveSessionModelRef(attempt.config ?? {}, sessionEntry, sessionAgentId);
+        const served =
+          sessionKey &&
+          promptCacheKeepWarmState.served.get(
+            promptCacheKeepWarmCandidateKey(sessionAgentId, sessionKey),
+          )?.route;
+        const previous =
+          served &&
+          served.provider === switching.previous.provider &&
+          served.model === switching.previous.model
+            ? served
+            : undefined;
         modelSwitch = {
           ...switching,
-          // A fallback runs because the model before it failed.
+          ...(previous ? { previous } : {}),
+          // A fallback runs because the model before it failed. Only the account that served the
+          // chat has its cache.
           previousAvailable:
+            previous !== undefined &&
             !hasSessionActiveAutoModelFallback(sessionEntry) &&
             selected?.provider === attempt.provider &&
             selected.model === attempt.modelId,

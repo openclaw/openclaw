@@ -296,18 +296,18 @@ You can change the model during a run with `/model`, `session_status(model=...)`
 
 ### History after a switch
 
-When another model takes over, it gets the whole history, up to about 200,000 tokens. If it's longer or doesn't fit:
+When another model takes over, it gets the whole history, up to about 200,000 uncached tokens. If it's longer or doesn't fit:
 
-- **You switched models:** the previous model summarizes it at your next message, while its cache is warm.
+- **You switched models:** the previous model summarizes it at your next message, if its cache is warm.
 - **Otherwise:** the new model uses a ready summary, else the whole history if that fits, else its own summary.
 
 ### Shortened history
 
-Claude CLI, Codex, and ACP agents get a shortened view when starting a native session. Other agents get it after a switch only if you set a limit:
+Claude CLI, Codex, and ACP agents get a shortened view when starting a native session. Others get it after a switch only with a limit set or automatic compaction off:
 
 | Key                                                   | Default                                                            | Meaning                                            |
 | ----------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------- |
-| `agents.defaults.contextHandoff.windowShare`          | 8% of the new model's context window (64,000 bytes at 200k tokens) | Share of the window to use (`0 < share <= 1`).     |
+| `agents.defaults.contextHandoff.windowShare`          | 8% of the new model's context window (64,000 bytes at 200k tokens) | Share of the window (`0 < share <= 1`).            |
 | `agents.defaults.contextHandoff.maxBytes`             | Unset                                                              | Fixed limit such as `"256kb"`. `0` means no limit. |
 | `agents.defaults.compaction.maxActiveTranscriptBytes` |                                                                    | A lower value shortens the view further.           |
 

@@ -378,6 +378,10 @@ function renderOverheadTokens(historyTools: boolean): number {
   return estimateTokens((historyTools ? [...parts, RECOVERY_FOOTER] : parts).join("\n\n"));
 }
 
+function quotedText({ text, answered }: CheckpointMessage): string {
+  return answered ? `${text}\n(in reply to: ${answered})` : text;
+}
+
 function renderQuote(
   message: CheckpointMessage,
   historyTools: boolean,
@@ -390,7 +394,7 @@ function renderQuote(
       : "";
   const candidates =
     estimateTokens(message.text) <= QUOTE_MAX_TOKENS
-      ? [message.text, `${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`]
+      ? [quotedText(message), `${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`]
       : [`${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`];
   for (const candidate of candidates) {
     const rendered = render(candidate);
@@ -455,14 +459,7 @@ function renderCheckpointSummary(params: {
         const quote =
           message === opening
             ? openingQuote
-            : renderQuote(
-                message.answered
-                  ? { ...message, text: `${message.text}\n(in reply to: ${message.answered})` }
-                  : message,
-                historyTools,
-                allowance,
-                citedQuoteLines(message),
-              );
+            : renderQuote(message, historyTools, allowance, citedQuoteLines(message));
         if (quote === undefined) {
           omitted += 1;
         } else {
@@ -471,15 +468,15 @@ function renderCheckpointSummary(params: {
       }
     }
   }
-  const rendered = new Set([...quoted].map((ref) => params.messages.get(ref)!.text));
+  const rendered = new Set([...quoted].map((ref) => quotedText(params.messages.get(ref)!)));
   const recentOpening = openingCited ? undefined : openingQuote;
   if (opening && recentOpening !== undefined) {
-    rendered.add(opening.text);
+    rendered.add(quotedText(opening));
   }
   const recent: string[] = [];
   for (const message of params.index.toReversed()) {
-    if (message.origin === "User" && !rendered.has(message.text)) {
-      rendered.add(message.text);
+    if (message.origin === "User" && !rendered.has(quotedText(message))) {
+      rendered.add(quotedText(message));
       const quote = renderQuote(message, historyTools, allowance, recentQuoteLines(message));
       if (quote === undefined) {
         omitted += 1;

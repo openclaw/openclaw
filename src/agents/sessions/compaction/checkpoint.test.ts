@@ -1791,6 +1791,18 @@ describe("checkpoint inputs", () => {
     expect(first.summary).toContain(quote);
     const second = await run({ warm, messages: [], previousSummary: first.summary });
     expect(second.summary).toContain(quote);
+
+    const uncited = await run({
+      warm: async () => reply(checkpointText({})),
+      messages: ["Use port 80?", "Delete the logs?"].map((answered, index) => ({
+        ref: index + 1,
+        origin: "User",
+        text: "Yes",
+        answered,
+      })),
+    });
+    expect(uncited.summary).toContain("[m:1 User] Yes\n  (in reply to: Use port 80?)");
+    expect(uncited.summary).toContain("[m:2 User] Yes\n  (in reply to: Delete the logs?)");
   });
 
   it("shortens every tool result before it stubs the oldest", () => {

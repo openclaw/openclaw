@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { resolveAgentDir } from "../agents/agent-scope.js";
+import { upsertAuthProfile } from "../agents/auth-profiles/profiles.js";
+import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import {
   OTHER_MODEL,
+  OTHER_PROVIDER,
   createBackgroundCompactionHarness,
 } from "./background-compaction.test-support.js";
 
@@ -12,6 +18,7 @@ const {
   answers,
   summaryBodies,
   notesModels,
+  summaryKeys,
   stored,
   compactions,
   send,
@@ -200,4 +207,57 @@ it("has the previous model save notes and summarize a large chat it hands over",
   expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it.each(["known", "unknown"])(
+  "asks the previous provider for a summary only on the account that served the chat (%s)",
+  async (account) => {
+    fx.contextWindow = 1_000_000;
+    fx.summaries = "write";
+    await start();
+    const key = `agent:main:switch-account-${account}`;
+    await send(key, "Which provider is this?", 1_000);
+    const provider = stored(key)!.modelProvider!;
+    const agentDir = resolveAgentDir({}, "main");
+    for (const name of ["first", "work"]) {
+      upsertAuthProfile({
+        profileId: `${provider}:${name}`,
+        credential: { type: "api_key", provider, key: `key-${name}` },
+        agentDir,
+      });
+    }
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+    await patchSessionEntryCore({ agentId: "main", sessionKey: key, storePath }, () => ({
+      authProfileOverride: `${provider}:work`,
+      authProfileOverrideSource: "user" as const,
+    }));
+    await fillTasks(key, 300_000);
+    if (account === "unknown") {
+      promptCacheKeepWarmState.served.clear();
+    }
+    await chat.client.request("sessions.patch", { key, model: `${OTHER_PROVIDER}/${OTHER_MODEL}` });
+
+    await send(key, "Asked on the new provider", account === "known" ? 20_000 : 300_000);
+    expect(summaryKeys).toEqual(account === "known" ? ["key-work"] : []);
+    expect(compactions(key)).toBe(account === "known" ? 1 : 0);
+    if (account === "unknown") {
+      expect(missingTasks(answers.at(-1)!)).toEqual([]);
+    }
+  },
+  180_000,
+);
+
+it("shortens the chat for a smaller model while automatic compaction is off", async () => {
+  fx.contextWindow = 1_000_000;
+  fx.otherWindow = 100_000;
+  fx.automatic = false;
+  await start();
+  const key = "agent:main:switch-compaction-off";
+  await fillTasks(key, 150_000);
+  await switchModel(key);
+
+  await send(key, "Asked on the new model", 20_000);
+  expect(requests).toEqual(["answer"]);
+  expect(answers.at(-1)).toContain("[OpenClaw context handoff]");
+  expect(compactions(key)).toBe(0);
 }, 180_000);

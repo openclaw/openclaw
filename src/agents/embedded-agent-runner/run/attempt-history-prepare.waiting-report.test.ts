@@ -79,6 +79,7 @@ async function prepareRequest(
         systemPrompt: { systemPromptText: "System" },
         sessionRuntime: {
           agentSession: {
+            compactionEnabled: true,
             activeSession: {
               agent,
               get messages() {

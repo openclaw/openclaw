@@ -1455,6 +1455,7 @@ it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async
     Object.assign(fixture.input.prepared.sessionRuntime, {
       sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
     });
+    fixture.input.prepared.sessionRuntime.agentSession.compactionEnabled = true;
     Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
       capabilityToolNames: new Set(["sessions_history"]),
       replayAllowedToolNames: new Set(["sessions_history"]),

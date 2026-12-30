@@ -37,6 +37,7 @@ const CHECKPOINT = CHECKPOINT_SECTIONS.map((title) => `## ${title}\n- carried-by
 );
 
 export const OTHER_MODEL = "other-background-model";
+export const OTHER_PROVIDER = "other-background-provider";
 export const DELEGATE = "Delegate this to helpers";
 const helperTask = (index: number) => `Helper task number ${index}`;
 export const helperResult = (index: number) =>
@@ -63,6 +64,8 @@ const createDefaultFx = () => ({
   contextWindow: WINDOW,
   otherWindow: undefined as number | undefined,
   usesFallback: false,
+  /** Automatic compaction; without it nothing shortens a history before its request. */
+  automatic: true,
   primaryDown: false,
   timeoutSeconds: undefined as number | undefined,
   plugins: undefined as "memory" | undefined,
@@ -91,6 +94,7 @@ export function createBackgroundCompactionHarness() {
   const answers: string[] = [];
   const summaryBodies: string[] = [];
   const notesModels: string[] = [];
+  const summaryKeys: unknown[] = [];
   const held: Array<() => void> = [];
   const helperReplies = new Map<number, () => void>();
   const pendingEarlySummaries = new Set<Promise<unknown>>();
@@ -188,10 +192,11 @@ export function createBackgroundCompactionHarness() {
                 }
               : {}),
             models: Object.fromEntries(
-              [model.modelRef, `${model.providerId}/${OTHER_MODEL}`].map((ref) => [
-                ref,
-                { params: { cacheRetention: fx.retention, transport: "sse" } },
-              ]),
+              [
+                model.modelRef,
+                `${model.providerId}/${OTHER_MODEL}`,
+                `${OTHER_PROVIDER}/${OTHER_MODEL}`,
+              ].map((ref) => [ref, { params: { cacheRetention: fx.retention, transport: "sse" } }]),
             ),
           },
         },
@@ -208,22 +213,27 @@ export function createBackgroundCompactionHarness() {
         models: {
           mode: "replace",
           providers: {
-            [model.providerId]: {
-              ...model.config,
-              api: "anthropic-messages",
-              baseUrl: model.config.baseUrl.replace(/\/v1\/?$/u, ""),
-              models: [model.modelId, OTHER_MODEL].map((id) => ({
-                id,
-                name: id,
-                api: "anthropic-messages" as const,
-                reasoning: false,
-                input: ["text" as const],
-                contextWindow:
-                  id === OTHER_MODEL ? (fx.otherWindow ?? fx.contextWindow) : fx.contextWindow,
-                maxTokens: fx.maxTokens,
-                cost: fx.price,
-              })),
-            },
+            ...Object.fromEntries(
+              [model.providerId, OTHER_PROVIDER].map((provider) => [
+                provider,
+                {
+                  ...model.config,
+                  api: "anthropic-messages",
+                  baseUrl: model.config.baseUrl.replace(/\/v1\/?$/u, ""),
+                  models: [model.modelId, OTHER_MODEL].map((id) => ({
+                    id,
+                    name: id,
+                    api: "anthropic-messages" as const,
+                    reasoning: false,
+                    input: ["text" as const],
+                    contextWindow:
+                      id === OTHER_MODEL ? (fx.otherWindow ?? fx.contextWindow) : fx.contextWindow,
+                    maxTokens: fx.maxTokens,
+                    cost: fx.price,
+                  })),
+                },
+              ]),
+            ),
           },
         },
       };
@@ -266,6 +276,7 @@ export function createBackgroundCompactionHarness() {
       if (body.includes(SUMMARY_REQUEST)) {
         requests.push("summary");
         summaryBodies.push(body);
+        summaryKeys.push(response.req.headers["x-api-key"] ?? response.req.headers.authorization);
         if (
           fx.summaries === "fail" ||
           fx.summaries === "fail once" ||
@@ -428,7 +439,7 @@ export function createBackgroundCompactionHarness() {
     await fs.mkdir(agentDir, { recursive: true });
     await fs.writeFile(
       path.join(agentDir, "settings.json"),
-      JSON.stringify({ compaction: { keepRecentTokens: 1_000 } }),
+      JSON.stringify({ compaction: { keepRecentTokens: 1_000, enabled: fx.automatic } }),
     );
   };
 
@@ -474,6 +485,7 @@ export function createBackgroundCompactionHarness() {
     answers.length = 0;
     summaryBodies.length = 0;
     notesModels.length = 0;
+    summaryKeys.length = 0;
     compactionPhases.length = 0;
     held.length = 0;
     helperReplies.clear();
@@ -840,6 +852,7 @@ export function createBackgroundCompactionHarness() {
     answers,
     summaryBodies,
     notesModels,
+    summaryKeys,
     held,
     helperReplies,
     refused,

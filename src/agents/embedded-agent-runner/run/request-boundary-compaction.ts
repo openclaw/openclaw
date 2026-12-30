@@ -666,7 +666,11 @@ export function createRequestBoundaryCompaction(params: {
                 );
               },
             },
-            { authProfileId: undefined, previous: true, openForUsage: async () => manager },
+            {
+              authProfileId: switched.previous.authProfileId,
+              previous: true,
+              openForUsage: async () => manager,
+            },
           );
           assertActive();
         }

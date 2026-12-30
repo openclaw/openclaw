@@ -112,6 +112,7 @@ import {
   type PromptCacheKeepWarmCandidate as Candidate,
   type PromptCacheIdleCompaction,
   type BackgroundSummary,
+  type ServedRoute,
 } from "./prompt-cache-keep-warm-candidates.js";
 import type { CompactionResult } from "./runtime/index.js";
 import type { SessionForkRequester } from "./session-fork-requester.js";
@@ -187,6 +188,12 @@ type CompactingRequest = {
   /** The chat left this route for another model, which waits to read the summary. */
   previous?: true;
 };
+
+const readPreviousRoute = (compacting: CompactingRequest | undefined): ServedRoute | undefined =>
+  compacting?.previous && {
+    ...compacting.route,
+    ...(compacting.authProfileId ? { authProfileId: compacting.authProfileId } : {}),
+  };
 
 const sameRoute = (left: Route, right: Route) =>
   left.provider === right.provider && left.model === right.model;
@@ -317,7 +324,7 @@ async function readPlan(
   /** Window of the reply that just settled, when planning the summary ahead of the trigger. */
   settledWindow?: number,
   /** The route a switch leaves, which summarizes the history up to its last answer. */
-  previous?: Route,
+  previous?: ServedRoute,
 ): Promise<Plan | string> {
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
     return "archived or delivering";
@@ -350,12 +357,8 @@ async function readPlan(
       )
     : wholeBranch;
   const ahead = settledWindow !== undefined || previous !== undefined;
-  const { model } = resolveSessionForkModel({
-    cfg,
-    agentId: candidate.agentId,
-    entry,
-    turnModel: previous,
-  });
+  const model =
+    previous ?? resolveSessionForkModel({ cfg, agentId: candidate.agentId, entry }).model;
   const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
   const idleEnabled =
     !isIdleSummaryDisabled(cfg) &&
@@ -448,6 +451,7 @@ async function readPlan(
   if (!ahead && promptTokens >= maxPromptTokens) {
     return "near context limit";
   }
+  const settings = readCompactionSettings(cfg, candidate, entry.sessionId, contextWindow);
   const extraParams = resolveExtraParams({
     cfg,
     provider: route.provider,
@@ -561,7 +565,7 @@ async function readPlan(
           bytesPerToken,
         }),
       recorded: messages,
-      wholeOnSwitch: sendsWholeHistoryOnSwitch(cfg),
+      wholeOnSwitch: settings.enabled && sendsWholeHistoryOnSwitch(cfg),
       now: Date.now(),
       cacheLifetimeMs: (history) =>
         resolveReplayCacheLifetimeMs({
@@ -609,7 +613,6 @@ async function readPlan(
     (await windowCovers(contextMessages)) &&
     (sourceMessages === undefined || (await windowCovers(sourceMessages)))
   ) {
-    const settings = readCompactionSettings(cfg, candidate, entry.sessionId, contextWindow);
     const summaryTokens = compactionSummaryMaxTokens(resolved.model, settings.reserveTokens);
     compaction = settings.enabled
       ? {
@@ -839,9 +842,11 @@ async function prepareWarmFork(
   source: NonNullable<Plan["source"]>,
   route: Series["route"],
   signal: AbortSignal,
+  previous?: ServedRoute,
 ) {
   const turn = await readSessionForkTurn(source, signal);
-  const { model } = resolveSessionForkModel({ cfg, agentId, entry, turnModel: turn?.model });
+  const model =
+    previous ?? resolveSessionForkModel({ cfg, agentId, entry, turnModel: turn?.model }).model;
   if (model?.provider !== route.provider || model.model !== route.model) {
     return undefined;
   }
@@ -1639,7 +1644,7 @@ async function writeEarlySummary(
     return false;
   }
   const observed: Parameters<typeof readPlan>[5] = {};
-  const previous = compacting?.previous && compacting.route;
+  const previous = readPreviousRoute(compacting);
   const plan = await readPlan(
     cfg,
     candidate,
@@ -1674,7 +1679,7 @@ async function writeEarlySummary(
   }
   tracked.onAttempt(source.entryId);
   using preparation = state.held.prepare(key, target, source.storePath, source);
-  const fork = await prepareWarmFork(cfg, candidate, entry, source, series.route, signal);
+  const fork = await prepareWarmFork(cfg, candidate, entry, source, series.route, signal, previous);
   if (!fork) {
     return false;
   }
@@ -1806,12 +1811,9 @@ export async function startEarlySummary(
     }
   }
   const compactionCount = session.entry.compactionCount ?? 0;
-  const { model } = resolveSessionForkModel({
-    cfg,
-    agentId: candidate.agentId,
-    entry: session.entry,
-    turnModel: compacting?.previous && compacting.route,
-  });
+  const model =
+    readPreviousRoute(compacting) ??
+    resolveSessionForkModel({ cfg, agentId: candidate.agentId, entry: session.entry }).model;
   if (
     !model ||
     (compacting &&

@@ -170,7 +170,7 @@ export function hasConfiguredHandoffCap(config: OpenClawConfig | undefined): boo
   return Boolean(limits?.maxBytes || limits?.windowShare);
 }
 
-/** Without an operator's limit, a switch sends the whole history instead of a shortened view. */
+/** Without an operator's limit, a switch sends the whole history when a summary can shorten it. */
 export function sendsWholeHistoryOnSwitch(config: OpenClawConfig | undefined): boolean {
   return !hasConfiguredHandoffCap(config) && resolveMaxActiveTranscriptBytes(config) === undefined;
 }
@@ -488,7 +488,7 @@ export function nextRequestView(params: {
 
 export type ModelSwitch = {
   /** The route that answered last. */
-  previous: { provider: string; model: string };
+  previous: { provider: string; model: string; authProfileId?: string };
   /** Prompt tokens of this history that the new route still has cached. */
   cachedTokens: number;
 };
