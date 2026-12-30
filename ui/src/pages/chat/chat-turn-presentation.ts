@@ -176,13 +176,16 @@ function groupHasVisibleReplyContent(group: MessageGroup, includeText: boolean):
   return group.visibleContent === "non-text" || (includeText && group.visibleContent === "text");
 }
 
-function isFinalReplyGroup(item: TurnRenderItem): item is MessageGroup {
+function isFinalReplyGroup(
+  item: TurnRenderItem,
+  outcomeOf: (message: unknown) => unknown,
+): item is MessageGroup {
   return (
     item.kind === "group" &&
     !item.isStreaming &&
     assistantGroupCanOwnActiveRunStatus(item) &&
     assistantMessageKind(item.messages[0]?.message, item.visibleContent) !== "commentary" &&
-    !groupEndsRunInFailure(item)
+    !groupEndsRunInFailure(item, outcomeOf)
   );
 }
 
@@ -197,10 +200,17 @@ function isReplyBoundaryGroup(item: MessageGroup): boolean {
   );
 }
 
-function failedAttemptGroups(turn: TurnRenderItem[]): ReadonlySet<MessageGroup> {
+function failedAttemptGroups(
+  turn: TurnRenderItem[],
+  outcomeOf: (message: unknown) => unknown,
+): ReadonlySet<MessageGroup> {
   const groups = turn.filter((item): item is MessageGroup => item.kind === "group");
   const boundaryFailed = (group: MessageGroup) =>
-    groupEndsRunInFailure(group) ? true : isReplyBoundaryGroup(group) ? false : undefined;
+    groupEndsRunInFailure(group, outcomeOf)
+      ? true
+      : isReplyBoundaryGroup(group)
+        ? false
+        : undefined;
   const failed = new Set<MessageGroup>();
   const unresolved = new Set<MessageGroup>();
   const later = new Map<string | undefined, boolean>();
@@ -273,30 +283,6 @@ function hasWorkAuthor(turn: TurnRenderItem[], start: number, end: number): bool
     }
   }
   return foundAuthor;
-}
-
-function turnHasUnsettledCappedReply(
-  turn: TurnRenderItem[],
-  recoveredMessage?: (message: unknown) => unknown,
-): boolean {
-  return turn.some(
-    (item) =>
-      item.kind === "group" &&
-      item.messages.some(({ message }) => {
-        if (
-          !resolveCappedMessageId(message, "assistant") ||
-          asRecord(asRecord(message)?.["__openclaw"])?.reason !== "oversized" ||
-          typeof asRecord(message)?.stopReason === "string" ||
-          assistantMessageIsInterrupted(message)
-        ) {
-          return false;
-        }
-        const recovered = asRecord(recoveredMessage?.(message));
-        return (
-          !recovered || recovered.stopReason === "error" || assistantMessageIsInterrupted(recovered)
-        );
-      }),
-  );
 }
 
 function splitMixedWorkGroup(
@@ -430,6 +416,19 @@ export function collapseCompletedTurnWork(
     recoveredMessage?: (message: unknown) => unknown;
   },
 ): Array<TurnRenderItem | WorkGroupRenderItem> {
+  const outcomeOf = (message: unknown) => {
+    const record = asRecord(message);
+    if (
+      record?.role !== "assistant" ||
+      !resolveCappedMessageId(record, "assistant") ||
+      asRecord(record["__openclaw"])?.reason !== "oversized" ||
+      typeof record.stopReason === "string" ||
+      assistantMessageIsInterrupted(record)
+    ) {
+      return message;
+    }
+    return opts.recoveredMessage?.(message) ?? { ...record, stopReason: "error" };
+  };
   const [scope, agentId, kind, sessionId, ...extraParts] = normalizeLowercaseStringOrEmpty(
     opts.sessionKey,
   ).split(":");
@@ -481,11 +480,13 @@ export function collapseCompletedTurnWork(
       turn.some(
         (item) => item.kind === "stream-run" || (item.kind === "group" && item.isStreaming),
       );
-    if (isLive || turnHasUnsettledCappedReply(turn, opts.recoveredMessage)) {
+    if (isLive) {
       result.push(...turn);
       continue;
     }
-    const terminalReply = turn.findLast(isFinalReplyGroup);
+    const terminalReply = turn.findLast((item): item is MessageGroup =>
+      isFinalReplyGroup(item, outcomeOf),
+    );
     if (!terminalReply) {
       result.push(...turn);
       continue;
@@ -508,7 +509,7 @@ export function collapseCompletedTurnWork(
       lastHandoff >= 0 &&
       (lastHandoff >= finalReplyIndex ||
         !terminalReply.messages.some(({ message }) =>
-          assistantMessageCanOwnTurnActions(message, true),
+          assistantMessageCanOwnTurnActions(outcomeOf(message), true),
         ))
     ) {
       const trailing = turn.slice(finalReplyIndex + 1);
@@ -520,14 +521,14 @@ export function collapseCompletedTurnWork(
             isCollapsibleWorkGroup(item) &&
             item.runId === terminalReply.runId &&
             !groupHasFailedResult(item) &&
-            !groupEndsRunInFailure(item),
+            !groupEndsRunInFailure(item, outcomeOf),
         );
       result.push(
         ...(answerLast ? [...turn.slice(0, finalReplyIndex), ...trailing, terminalReply] : turn),
       );
       continue;
     }
-    const failedGroups = failedAttemptGroups(turn);
+    const failedGroups = failedAttemptGroups(turn, outcomeOf);
     const replyRunIds = new Set<string>();
     for (const item of turn) {
       if (item.kind === "stream-run") {
@@ -566,9 +567,9 @@ export function collapseCompletedTurnWork(
         if (item.kind !== "group" || !item.runId || answeredRuns.has(item.runId)) {
           continue;
         }
-        if (groupEndsRunInFailure(item)) {
+        if (groupEndsRunInFailure(item, outcomeOf)) {
           answeredRuns.add(item.runId);
-        } else if (isFinalReplyGroup(item)) {
+        } else if (isFinalReplyGroup(item, outcomeOf)) {
           answeredRuns.add(item.runId);
           earlierRunReplies.add(item);
         }
@@ -587,7 +588,7 @@ export function collapseCompletedTurnWork(
         group !== undefined &&
         !failedGroups.has(group) &&
         (index < finalReplyIndex ||
-          (!groupHasFailedResult(group) && !groupEndsRunInFailure(group)));
+          (!groupHasFailedResult(group) && !groupEndsRunInFailure(group, outcomeOf)));
       if (split && workAllowed && isCollapsibleWorkGroup(split.reasoning)) {
         groups.push(split.reasoning);
         if (earlierRunReplies.size > 0) {
@@ -609,7 +610,8 @@ export function collapseCompletedTurnWork(
         isCollapsibleWorkGroup(item) &&
         !earlierRunReplies.has(item) &&
         !(group && failedGroups.has(group)) &&
-        (index < finalReplyIndex || (!groupHasFailedResult(item) && !groupEndsRunInFailure(item)))
+        (index < finalReplyIndex ||
+          (!groupHasFailedResult(item) && !groupEndsRunInFailure(item, outcomeOf)))
       ) {
         groups.push(item);
         if (earlierRunReplies.size > 0) {

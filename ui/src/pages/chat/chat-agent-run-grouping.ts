@@ -354,7 +354,7 @@ export function coalesceAgentRunFrames(
     }
     const failed =
       !(item.kind === "work-group" && item.replyRunId) &&
-      chatItemGroups(item).some(groupEndsRunInFailure);
+      chatItemGroups(item).some((group) => groupEndsRunInFailure(group));
     runId = candidateRunId;
     addPart(item);
     if (failed) {

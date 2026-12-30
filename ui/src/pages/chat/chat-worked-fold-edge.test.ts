@@ -349,6 +349,72 @@ it("folds the work once an oversized reply is recovered as completed", () => {
   expect(JSON.stringify(items.find((item) => item.kind === "work-group"))).toContain("read-notes");
 });
 
+const completedRead = [
+  message("assistant", [{ type: "toolCall", id: "read-notes", name: "read", arguments: {} }], 2, {
+    ...provider,
+    runId: "done-run",
+    stopReason: "toolUse",
+  }),
+  tool("read-notes", 3, { runId: "done-run" }),
+  message("assistant", [{ type: "text", text: "First answer." }], 4, {
+    ...provider,
+    runId: "done-run",
+    stopReason: "stop",
+  }),
+];
+const oversized = { __openclaw: { id: "oversized-row", truncated: true, reason: "oversized" } };
+
+it.each([
+  ["prompt", [message("user", omitted, 1, oversized), ...completedRead]],
+  [
+    "tool result",
+    [
+      message("user", "Read the notes.", 1),
+      completedRead[0],
+      tool("read-notes", 3, { runId: "done-run", ...oversized }),
+      completedRead[2],
+    ],
+  ],
+])("folds completed work in a turn with an oversized %s", (_row, messages) => {
+  expect(collapse(messages).some((item) => item.kind === "work-group")).toBe(true);
+});
+
+it.each([
+  ["has not been recovered", undefined],
+  ["is recovered as failed", { role: "assistant", content: [fullAnswer], stopReason: "error" }],
+])("keeps an earlier completed fold while a capped follow-up %s", (_state, recovered) => {
+  const items = collapse(
+    [
+      message("user", "Read the notes.", 1),
+      ...completedRead,
+      message("assistant", omitted, 5, { ...provider, runId: "follow-up-run", ...oversized }),
+    ],
+    () => recovered,
+  );
+
+  expect(JSON.stringify(items.find((item) => item.kind === "work-group"))).toContain("read-notes");
+});
+
+it("folds a resumed oversized answer once it is recovered as completed", () => {
+  const items = groupHistory(readThenCapped(), true);
+  items.splice(-1, 0, {
+    kind: "notice",
+    key: "handoff",
+    label: "Waited",
+    timestamp: 3,
+    handoffBoundary: true,
+  } as (typeof items)[number]);
+  const collapsed = collapseCompletedTurnWork(items, {
+    sessionKey,
+    runWorking: false,
+    recoveredMessage: () => ({ role: "assistant", content: [fullAnswer], stopReason: "stop" }),
+  });
+
+  expect(JSON.stringify(collapsed.find((item) => item.kind === "work-group"))).toContain(
+    "read-notes",
+  );
+});
+
 it("partitions a retained full reply after the live expansion is gone", () => {
   const items = collapse([message("user", "Recover it.", 1), cappedReply({ stopReason: "stop" })]);
   const rows = items.flatMap((item) =>
