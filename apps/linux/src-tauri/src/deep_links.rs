@@ -435,10 +435,16 @@ fn mime_directories() -> impl Iterator<Item = (PathBuf, Option<&'static str>)> {
 
 #[cfg(target_os = "linux")]
 fn cached_handlers(dir: &Path, mime: &str) -> Option<Vec<String>> {
+    index_handlers(&dir.join("mimeinfo.cache"), mime)
+}
+
+#[cfg(target_os = "linux")]
+fn index_handlers(file: &Path, mime: &str) -> Option<Vec<String>> {
+    if !file.is_file() {
+        return None;
+    }
     let index = KeyFile::new();
-    index
-        .load_from_file(dir.join("mimeinfo.cache"), KeyFileFlags::NONE)
-        .ok()?;
+    index.load_from_file(file, KeyFileFlags::NONE).ok()?;
     Some(
         index
             .string_list("MIME Cache", mime)
@@ -610,9 +616,9 @@ fn generic_program(entry: &str) -> Option<&str> {
 }
 
 #[cfg(target_os = "linux")]
-fn generic_handler(dir: &Path, id: &str) -> std::io::Result<bool> {
+fn generic_desktop(dir: &Path, id: &str) -> std::io::Result<Option<PathBuf>> {
     if !id.ends_with(".desktop") || id.contains('/') {
-        return Ok(false);
+        return Ok(None);
     }
     // Check the same two filenames as xdg-open, including vendor/app.
     let nested = id
@@ -621,18 +627,25 @@ fn generic_handler(dir: &Path, id: &str) -> std::io::Result<bool> {
     for path in std::iter::once(dir.join(id))
         .chain(nested.map(|(prefix, file)| dir.join(prefix).join(file)))
     {
-        if !path.try_exists()? {
-            continue;
+        if path.try_exists()? {
+            return Ok(Some(path));
         }
-        let mut bytes = Vec::new();
-        if !path.is_file() || !read_desktop(&path, &mut bytes, 1024 * 1024)? {
-            return Err(std::io::Error::other("Incomplete desktop command"));
-        }
-        return Ok(generic_program(&String::from_utf8_lossy(&bytes))
-            .and_then(glib::find_program_in_path)
-            .is_some());
     }
-    Ok(false)
+    Ok(None)
+}
+
+#[cfg(target_os = "linux")]
+fn generic_handler(dir: &Path, id: &str) -> std::io::Result<bool> {
+    let Some(path) = generic_desktop(dir, id)? else {
+        return Ok(false);
+    };
+    let mut bytes = Vec::new();
+    if !path.is_file() || !read_desktop(&path, &mut bytes, 1024 * 1024)? {
+        return Err(std::io::Error::other("Incomplete desktop command"));
+    }
+    Ok(generic_program(&String::from_utf8_lossy(&bytes))
+        .and_then(glib::find_program_in_path)
+        .is_some())
 }
 
 #[cfg(target_os = "linux")]
@@ -679,13 +692,23 @@ fn literal_default(file: &Path, mime: &str, id: &str) -> bool {
 fn menu_conflict(mime: &str, conflicts: impl Fn(&str) -> bool) -> std::io::Result<bool> {
     // A user cache can mask a system default even in a session with a
     // different XDG_MENU_PREFIX. Scan menu files only before changing discovery.
-    for dir in application_directories().filter(|dir| dir.is_dir()) {
+    for (priority, dir) in application_directories()
+        .enumerate()
+        .filter(|(_, dir)| dir.is_dir())
+    {
         for item in std::fs::read_dir(dir)? {
             let item = item?;
             let name = item.file_name();
-            if name == "defaults.list" || !name.as_encoded_bytes().ends_with(b"defaults.list") {
+            let prefixed = |suffix: &str| {
+                name != suffix && name.as_encoded_bytes().ends_with(suffix.as_bytes())
+            };
+            let group = if prefixed("defaults.list") {
+                DEFAULTS
+            } else if priority != 0 && prefixed("mimeinfo.cache") {
+                "MIME Cache"
+            } else {
                 continue;
-            }
+            };
             let menu = KeyFile::new();
             // Follow defaults symlinks like xdg-mime. Defer registration
             // if the target is unreadable or a special file.
@@ -693,9 +716,13 @@ fn menu_conflict(mime: &str, conflicts: impl Fn(&str) -> bool) -> std::io::Resul
                 || menu
                     .load_from_file(item.path(), KeyFileFlags::NONE)
                     .is_err()
-                || menu
-                    .string_list(DEFAULTS, mime)
-                    .is_ok_and(|ids| ids.iter().any(|id| conflicts(id.as_str())))
+                || menu.string_list(group, mime).is_ok_and(|ids| {
+                    if group == DEFAULTS {
+                        ids.iter().any(|id| conflicts(id.as_str()))
+                    } else {
+                        ids.first().is_some_and(|id| conflicts(id.as_str()))
+                    }
+                })
             {
                 return Ok(true);
             }
@@ -881,22 +908,40 @@ fn missing_default(
 }
 
 #[cfg(target_os = "linux")]
-fn named_backup(roots: impl Iterator<Item = PathBuf>, mime: &str, id: &str, indexed: bool) -> bool {
-    if !id.ends_with(".desktop") || id.contains(['/', ';', '\\', '\n', '\r']) {
+fn named_backup(
+    roots: impl Iterator<Item = PathBuf>,
+    mime: &str,
+    id: &str,
+    indexed: bool,
+    prefix: &str,
+) -> bool {
+    if prefix.contains('/')
+        || !id.ends_with(".desktop")
+        || id.contains(['/', ';', '\\', '\n', '\r'])
+    {
         return false;
     }
-    // Generic XDG can report an offline command from the system cache.
-    // A higher desktop file shadows that ID even when GIO cannot open it.
+    // Generic XDG tries the menu index before the plain one in each root.
+    // Resolve the same filename as xdg-open, rejecting ambiguous IDs.
+    let menu = (!prefix.is_empty()).then(|| format!("{prefix}mimeinfo.cache"));
     for dir in roots {
-        let path = dir.join(id);
-        if has_other_entry(&dir, id, Some(&path)).unwrap_or(true) {
+        let Ok(path) = generic_desktop(&dir, id) else {
+            return false;
+        };
+        if has_other_entry(&dir, id, path.as_deref()).unwrap_or(true) {
             return false;
         }
-        if let Some(first) = cached_handlers(&dir, mime).and_then(|ids| ids.into_iter().next()) {
-            return first == id && backup_declares(&path, mime);
+        let leader = menu
+            .as_deref()
+            .into_iter()
+            .chain(["mimeinfo.cache"])
+            .find_map(|name| index_handlers(&dir.join(name), mime)?.into_iter().next());
+        if let Some(path) = path {
+            return leader.as_deref().map_or(!indexed, |first| first == id)
+                && backup_declares(&path, mime);
         }
-        if path.is_symlink() || path.try_exists().unwrap_or(true) {
-            return !indexed && backup_declares(&path, mime);
+        if leader.is_some() {
+            return false;
         }
     }
     false
@@ -1191,7 +1236,13 @@ fn saved_registration(
                         repair = if user_cache.first().is_some_and(|id| id == xdg) {
                             Registration::Repair
                         } else if user_cache.is_empty()
-                            && named_backup(application_directories(), mime, xdg, stale_index)
+                            && named_backup(
+                                application_directories(),
+                                mime,
+                                xdg,
+                                stale_index,
+                                &std::env::var("XDG_MENU_PREFIX").unwrap_or_default(),
+                            )
                         {
                             others.retain(|id| *id != xdg);
                             Registration::BehindBackup
@@ -1301,7 +1352,14 @@ fn saved_registration(
     }
     // A menu can still name an offline command returned by XDG. Creating
     // a user entry would take over even after the command comes back.
-    if (user_cache.is_empty() || stale_index) && menu_conflict(mime, other)? {
+    let leader = if matches!(repair, Registration::BehindBackup) {
+        xdg
+    } else {
+        generated
+    };
+    if (user_cache.is_empty() || stale_index)
+        && menu_conflict(mime, |id| !id.is_empty() && id != leader)?
+    {
         return Ok(Registration::Keep);
     }
     // Repair an indexed fallback behind offline choices. A custom or
@@ -2485,6 +2543,7 @@ mod tests {
                 mime,
                 backup,
                 true,
+                "",
             )
         };
         std::fs::write(&file, &contents).unwrap();
@@ -2501,6 +2560,29 @@ mod tests {
         .unwrap();
         assert!(!named());
         std::fs::write(&file, &contents).unwrap();
+        let vendor = system.join("vendor");
+        std::fs::create_dir(&vendor).unwrap();
+        std::fs::write(vendor.join(backup), &desktop).unwrap();
+        let nested = "vendor-backup.desktop";
+        let check = |prefix: &str| {
+            named_backup(
+                [user.clone(), system.clone()].into_iter(),
+                mime,
+                nested,
+                true,
+                prefix,
+            )
+        };
+        std::fs::write(
+            system.join("xfce-mimeinfo.cache"),
+            contents.replace(backup, nested),
+        )
+        .unwrap();
+        assert!(check("xfce-"));
+        assert!(!check(""));
+        assert!(!check("../"));
+        std::fs::write(system.join(nested), &desktop).unwrap();
+        assert!(!check("xfce-"));
         let choice = named().then_some(backup);
         update_cached_handler(
             &user.join("mimeinfo.cache"),
@@ -2538,7 +2620,7 @@ mod tests {
             format!("[Desktop Entry]\nType=Application\nExec=/offline %u\nMimeType={mime};\n");
         std::fs::write(&path, &desktop).unwrap();
         let named =
-            |mime: &str, id: &str| named_backup(std::iter::once(dir.clone()), mime, id, false);
+            |mime: &str, id: &str| named_backup(std::iter::once(dir.clone()), mime, id, false, "");
         assert!(named(mime, backup));
         assert!(!named("text/plain", backup));
         assert!(!named(mime, "../backup.desktop"));
