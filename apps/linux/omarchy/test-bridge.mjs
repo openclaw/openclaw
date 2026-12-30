@@ -216,8 +216,8 @@ class Bridge {
     });
     this.lines = createInterface({ input: this.child.stdout })[Symbol.asyncIterator]();
   }
-  async start(mode = "cli") {
-    this.spawn("dbus-run-session", ["--", peer, mode, worker]);
+  async start(mode = "cli", command = [worker]) {
+    this.spawn("dbus-run-session", ["--", peer, mode, ...command]);
     this.state = await this.receive((item) => item.op === "state");
     return this.state;
   }
@@ -366,7 +366,21 @@ test("CLI session IDs preserve explicit, inferred and ownerless keys", async (t)
 });
 test("CLI prompt preserves literal text and the new session destination", async (t) => {
   const b = new Bridge(t);
-  await b.start();
+  // Trace only the worker and its children. A second local command could run
+  // without changing the delivered text or leaving a file in the workspace.
+  await b.start("cli", [
+    "strace",
+    "-f",
+    "-qq",
+    "-z",
+    "-xx",
+    "--trace=execve,execveat",
+    "--signal=none",
+    "-o",
+    b.path("exec"),
+    "--",
+    worker,
+  ]);
   const note = "Release notes $5.md";
   const contents = "Original working copy\n";
   writeFileSync(join(b.workspace, note), contents);
@@ -387,6 +401,19 @@ test("CLI prompt preserves literal text and the new session destination", async 
   assert.equal((await b.prompt({ sessionKey: "global" })).ok, true);
   assert.equal(b.calls()[2].params.agentId, "builder");
   assert.equal(b.calls()[2].params.sessionKey, "global");
+  await b.close(5000);
+  const programs = readFileSync(b.path("exec"), "utf8").trimEnd().split("\n").map((line) => {
+    const match = /^\d+\s+execve\("((?:\\x[0-9a-f]{2})+)",/.exec(line);
+    assert.ok(match, `unexpected worker execution: ${line}`);
+    return Buffer.from(match[1].replaceAll("\\x", ""), "hex").toString();
+  });
+  // Linux starts the fixture's /usr/bin/env shebang in the same exec. The
+  // interpreter then executes our node symlink once for each recorded call.
+  const calls = [...b.calls("status"), ...b.calls()];
+  assert.deepEqual(
+    programs.sort(),
+    [worker, ...calls.flatMap(() => [b.path("openclaw"), b.path("node")])].sort(),
+  );
 });
 test("Unicode session identity survives prompt and refresh", async (t) => {
   const key = "agent:builder:café-🦞";

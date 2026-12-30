@@ -104,7 +104,7 @@ public slots:
     void Activate(const QString &, const QString &, const QString &, const QString &) { dispatch(); }
 };
 
-int launch(QCoreApplication &app, const QString &mode, const QString &workerPath) {
+int launch(QCoreApplication &app, const QString &mode, const QStringList &command) {
     auto bus = QDBusConnection::sessionBus();
     if (!bus.isConnected()) return 1;
     Desktop peer;
@@ -129,7 +129,7 @@ int launch(QCoreApplication &app, const QString &mode, const QString &workerPath
         }
         app.exit(status == QProcess::NormalExit ? code : 1);
     });
-    QTimer::singleShot(0, &app, [&] { worker.start(workerPath, {}); });
+    QTimer::singleShot(0, &app, [&] { worker.start(command.first(), command.mid(1)); });
     return app.exec();
 }
 
@@ -198,7 +198,7 @@ int main(int argc, char **argv) {
     }
     if (name == "fixture-probe") return probe(QDBusConnection::sessionBus());
     if (args.size() == 3 && args[1] == "--check-lifetime") return checkLifetime(app, args[2]);
-    if (args.size() == 3) return launch(app, args[1], args[2]);
+    if (args.size() >= 3) return launch(app, args[1], args.mid(2));
     return 1;
 }
 

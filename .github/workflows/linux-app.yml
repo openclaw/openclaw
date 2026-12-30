@@ -101,6 +101,7 @@ jobs:
             psmisc \
             python3-gi \
             qt6-base-dev \
+            strace \
             wget \
             wmctrl \
             x11-utils \
