@@ -4,9 +4,10 @@ import type { IrcAccountConfigInput } from "./config-schema.js";
 
 export type IrcChannelConfig = NonNullable<NonNullable<IrcAccountConfigInput["groups"]>[string]>;
 export type IrcNickServConfig = NonNullable<IrcAccountConfigInput["nickserv"]>;
-export type IrcAccountConfig = Omit<IrcAccountConfigInput, "groups"> & {
+export type IrcAccountConfig = Omit<IrcAccountConfigInput, "groups" | "dms"> & {
   defaultTo?: string;
   groups?: Record<string, IrcChannelConfig>;
+  dms?: Record<string, NonNullable<NonNullable<IrcAccountConfigInput["dms"]>[string]>>;
 };
 
 type IrcConfig = IrcAccountConfig & {
