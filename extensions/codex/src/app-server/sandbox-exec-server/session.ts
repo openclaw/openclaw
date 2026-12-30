@@ -555,9 +555,9 @@ export class CodexSandboxExecSession {
       if (!primary) {
         throw new Error("Missing directory identity");
       }
-      // The requested spelling already passed. If physical lookup only removed
-      // its trailing slash, keep that grant but still check the spelling for denies.
-      const sameDirectory = filePath === primary + "/";
+      const sameDirectory =
+        normalizeSandboxAbsolutePath(filePath, "fs path").replace(/\/$/, "") ===
+        normalizeSandboxAbsolutePath(primary, "fs path").replace(/\/$/, "");
       assertDirectoryReadAccess(fsSandboxPolicy, primary, sameDirectory ? "alternate" : "required");
       for (const alias of aliases) {
         assertDirectoryReadAccess(fsSandboxPolicy, alias, "alternate");

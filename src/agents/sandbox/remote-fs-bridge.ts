@@ -311,7 +311,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       ...(mode === "directory"
         ? [
             'if [ ! -d "$source_path" ]; then',
-            '  diagnostic=$(LC_ALL=C stat -L -- "$source_path/" 2>&1 >/dev/null) || case "$diagnostic" in',
+            '  diagnostic=$(file_stat -L "%d:%i" "%d:%i" "$source_path/" 2>&1 >/dev/null) || case "$diagnostic" in',
             '    *": Permission denied"|*": Operation not permitted") fatal EACCES ;;',
             '    *": No such file or directory") fatal ENOENT ;;',
             '    *": Not a directory") fatal ENOTDIR ;;',

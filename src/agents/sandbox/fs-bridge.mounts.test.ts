@@ -42,17 +42,21 @@ describe("sandbox effective filesystem mounts", () => {
   installFsBridgeTestHarness();
 
   it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
-    "distinguishes missing and non-searchable listing paths without external tools",
+    "distinguishes missing and non-searchable listing paths",
     async () => {
       await withTempDir("listing-access-", async (root) => {
         const locked = path.join(root, "locked");
         await fs.mkdir(path.join(locked, "child"), { recursive: true });
         const bridge = createSandboxFsBridge({ sandbox: mountedSandbox(root) });
         await fs.symlink("absent", path.join(root, "dangling"));
+        await fs.symlink("locked/child", path.join(root, "inaccessible"));
+        await fs.symlink("loop", path.join(root, "loop"));
         await fs.chmod(locked, 0);
         try {
           for (const [filePath, code] of [
             ["dangling/child", "ENOENT"],
+            ["inaccessible/child", "EACCES"],
+            ["loop/child", "Cannot resolve directory link"],
             ["missing", "ENOENT"],
             ["missing/child", "ENOENT"],
             ["locked", "EACCES"],
@@ -62,7 +66,13 @@ describe("sandbox effective filesystem mounts", () => {
               await promisify(execFile)(
                 "/bin/sh",
                 ["-c", getDockerScript(args), "guest", path.join(root, filePath)],
-                { env: { PATH: "" } },
+                {
+                  env: {
+                    PATH: ["missing", "locked"].includes(filePath.split("/")[0] ?? "")
+                      ? ""
+                      : "/usr/bin:/bin",
+                  },
+                },
               );
               throw new Error("Unexpected successful directory preparation");
             });

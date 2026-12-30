@@ -61,7 +61,11 @@ export const enterListingDirectory = `CDPATH= cd -P "$1" 2>/dev/null || {
       break
     fi
     if [ -L "$cursor" ]; then
-      echo ENOENT >&2
+      diagnostic=$(LC_ALL=C find "$cursor/" -prune 2>&1 >/dev/null) || case "$diagnostic" in
+        *": Permission denied"|*": Operation not permitted") echo EACCES >&2 ;;
+        *": No such file or directory") echo ENOENT >&2 ;;
+        *) echo "Cannot resolve directory link" >&2 ;;
+      esac
       break
     fi
     case "$cursor" in
