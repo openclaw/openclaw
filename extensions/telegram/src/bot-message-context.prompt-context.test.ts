@@ -631,6 +631,36 @@ describe("Telegram prompt composition", () => {
     expect(ctx?.ctxPayload.ChannelStructuredContext).toBeUndefined();
   });
 
+  it("preserves per-note forwarding evidence when Telegram batches hide attribution", async () => {
+    const ordinary = message(1, "ordinary note", { chat: groupChat });
+    const ctx = await buildTelegramMessageContextForTest({
+      cfg: { channels: { telegram: { groupPolicy: "allowlist", contextVisibility: "allowlist" } } },
+      resolveTelegramGroupConfig: () => ({
+        groupConfig: { requireMention: false, allowFrom: ["1234"] },
+      }),
+      message: ordinary,
+      allMedia: [
+        { path: "/tmp/direct.ogg", contentType: "audio/ogg", kind: "audio" },
+        { path: "/tmp/forward.ogg", contentType: "audio/ogg", kind: "audio", forwardedMedia: true },
+      ],
+      options: {
+        bufferedMessages: [
+          ordinary,
+          {
+            ...message(2, "forwarded", { chat: groupChat }),
+            forward_origin: {
+              type: "user",
+              sender_user: { id: 999, first_name: "Hidden origin", is_bot: false },
+              date: 501,
+            },
+          },
+        ],
+      },
+    });
+    expect(ctx?.ctxPayload.media?.map((fact) => fact.source)).toEqual([undefined, "quote"]);
+    expect(ctx?.ctxPayload.media?.map((fact) => fact.directUpload)).toEqual([true, undefined]);
+    expect(ctx?.ctxPayload.Body).not.toContain("Hidden origin");
+  });
   it("orders mixed forwarded media while redacting denied origins and keeping command text clean", async () => {
     const ordinary = message(1, "ordinary note", { chat: groupChat });
     const context = await buildTelegramMessageContextForTest({

@@ -20,6 +20,7 @@ import type { TelegramReplyChainEntry } from "./message-cache-codec.js";
 import type { TelegramSendChatActionHandler } from "./sendchataction-401-backoff.js";
 
 export type TelegramMediaRef = {
+  forwardedMedia?: true;
   kind: TelegramMediaKind;
   path?: string;
   contentType?: string;

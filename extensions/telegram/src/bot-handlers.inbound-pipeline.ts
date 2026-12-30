@@ -420,6 +420,7 @@ export function createTelegramInboundPipeline({
               media
                 ? {
                     path: media.path,
+                    ...(normalizedMsg.forward_origin ? { forwardedMedia: true as const } : {}),
                     contentType: media.contentType,
                     ...(media.fileName ? { fileName: media.fileName } : {}),
                     kind: media.kind,

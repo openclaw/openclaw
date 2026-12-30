@@ -36,6 +36,8 @@ const voiceNote = Buffer.concat([
 const recording = `data:audio/ogg;base64,${voiceNote.toString("base64")}`;
 
 type Options = {
+  forwarded?: boolean;
+  directUpload?: boolean;
   restoredMixed?: boolean;
   ogg?: boolean;
   /** The chat's default model; a different one is then chosen with /model. */
@@ -165,6 +167,9 @@ async function requestsFor(options: Options): Promise<string[]> {
               CommandBody: text,
               From: "telegram:123",
               To: "telegram:123",
+              ...(options.forwarded
+                ? { ForwardedFrom: "Fixture sender", ForwardedFromId: "456" }
+                : {}),
               Provider: "telegram",
               Surface: "telegram",
               OriginatingChannel: "telegram",
@@ -187,6 +192,7 @@ async function requestsFor(options: Options): Promise<string[]> {
           contentType: "audio/ogg",
           kind: "audio",
           source: options.source,
+          ...(options.directUpload ? { directUpload: true } : {}),
           // The Gateway marks stored uploads like this for image handling.
           hydrationSuppressed: true,
         };
@@ -219,7 +225,13 @@ async function requestsFor(options: Options): Promise<string[]> {
           } else if (options.quoteFirst !== undefined) {
             const quotedPath = path.join(inbound, "quoted.ogg");
             await fs.writeFile(quotedPath, Buffer.concat([voiceNote, Buffer.from("quoted")]));
-            const quoted = { ...note, path: quotedPath, source: "quote" };
+            const quoted = {
+              ...note,
+              directUpload: undefined,
+              path: quotedPath,
+              source: "quote",
+              ...(options.forwarded ? { forwardedMedia: true } : {}),
+            };
             await send(text, String(index), options.quoteFirst ? [quoted, note] : [note, quoted]);
           } else {
             await send(text, String(index), early[index] ?? []);
@@ -680,5 +692,29 @@ it.each([false, true])(
     const [request] = await requestsFor({ ogg: true, restoredMixed });
     expect(read(request!)).toBe(1);
     expect(heard(request!)).toBe(restoredMixed ? 0 : 1);
+  },
+);
+
+it.each([false, true])(
+  "checks Telegram original audio eligibility (forwarded: %s)",
+  async (forwarded) => {
+    const [request] = await requestsFor({ ogg: true, forwarded });
+    expect(read(request!)).toBe(1);
+    expect(heard(request!)).toBe(forwarded ? 0 : 1);
+  },
+);
+
+it.each(
+  [true, false].flatMap((quoteFirst) =>
+    [true, false].map((directUpload) => ({ quoteFirst, directUpload })),
+  ),
+)(
+  "checks each recording in a forwarded batch (forward first: $quoteFirst, direct evidence: $directUpload)",
+  async ({ quoteFirst, directUpload }) => {
+    const [request] = await requestsFor({ ogg: true, forwarded: true, quoteFirst, directUpload });
+    expect(request).not.toContain(
+      Buffer.concat([voiceNote, Buffer.from("quoted")]).toString("base64"),
+    );
+    expect(heard(request!)).toBe(directUpload ? 1 : 0);
   },
 );

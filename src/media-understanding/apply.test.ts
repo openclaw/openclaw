@@ -283,7 +283,7 @@ describe("applyMediaUnderstanding", () => {
         attachment(name, createSafeAudioFixtureBuffer(2048), "audio/ogg");
       const ctx = mediaCtx([
         ...(direct ? [await audio("direct.ogg")] : []),
-        { ...(await audio("forward.ogg")), source: "quote", forwardedAudio: true },
+        { ...(await audio("forward.ogg")), source: "quote", forwardedMedia: true },
         { ...(await audio("quoted.ogg")), source: "quote" },
       ]);
       Object.assign(ctx, { Provider: "voicechat", From: "channel:42", AccountId: "acc1" });
@@ -307,7 +307,7 @@ describe("applyMediaUnderstanding", () => {
 
   it("keeps forwarded words in history without echo or original audio forwarding", async () => {
     const note = await attachment("forward.ogg", createSafeAudioFixtureBuffer(2048), "audio/ogg");
-    const ctx = mediaCtx([{ ...note, source: "quote", forwardedAudio: true }]);
+    const ctx = mediaCtx([{ ...note, source: "quote", forwardedMedia: true }]);
     Object.assign(ctx, { Provider: "voicechat", From: "channel:42", AccountId: "acc1" });
     const cfg = createGroqAudioConfig({ echoTranscript: false });
     await applyAudio(ctx, async () => ({ text: "Check the booking" }), { cfg });

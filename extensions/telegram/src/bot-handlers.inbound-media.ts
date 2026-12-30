@@ -431,6 +431,7 @@ export function createTelegramInboundMedia({
           await recordMessageResolvedMedia({ msg, media, botUserId: ctx.me?.id });
           allMedia.push({
             path: media.path,
+            ...(msg.forward_origin ? { forwardedMedia: true as const } : {}),
             contentType: media.contentType,
             ...(media.fileName ? { fileName: media.fileName } : {}),
             kind: media.kind,

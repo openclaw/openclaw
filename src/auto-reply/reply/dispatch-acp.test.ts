@@ -876,8 +876,10 @@ describe("tryDispatchAcpReplyCore", () => {
     }
   });
 
-  it.each(["recorded", "tiny", "reply"])("saves ACP media (%s)", async (kind) => {
+  const mediaCases = ["recorded", "tiny", "forwarded", "reply", "mixed-forward"] as const;
+  it.each(mediaCases)("saves ACP media (%s)", async (kind) => {
     const record = kind === "recorded";
+    const forwarded = kind === "forwarded";
     const reply = kind === "reply";
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const target = {
@@ -904,17 +906,32 @@ describe("tryDispatchAcpReplyCore", () => {
         : reply
           ? "[Audio]\nTranscript:\nQuoted speech"
           : "[Audio]\nTranscript:\n[Voice note could not be transcribed because the audio attachment was too small]";
-      const media = reply
-        ? [{ path: "/tmp/photo.png", contentType: "image/png" }]
-        : [
-            {
-              path: "/tmp/voice.ogg",
-              ...(record ? { contentType: "audio/ogg", transcribed: true } : {}),
-            },
-          ];
+      const media =
+        kind === "mixed-forward"
+          ? [
+              { path: "/tmp/voice.ogg", contentType: "audio/ogg" },
+              { path: "/tmp/shared.mp4", contentType: "video/mp4", source: "quote" as const },
+            ]
+          : reply
+            ? [{ path: "/tmp/photo.png", contentType: "image/png" }]
+            : [
+                {
+                  path: "/tmp/voice.ogg",
+                  ...(forwarded ? { contentType: "audio/ogg", source: "quote" as const } : {}),
+                  ...(record ? { contentType: "audio/ogg", transcribed: true } : {}),
+                },
+              ];
       const inbound = reply
         ? [...media, { path: "/tmp/voice.ogg", contentType: "audio/ogg", source: "quote" }]
-        : media;
+        : kind === "mixed-forward"
+          ? [
+              media[0]!,
+              { ...media[1]!, forwardedMedia: true as const },
+              { path: "/tmp/quote.mp4", contentType: "video/mp4", source: "quote" as const },
+            ]
+          : forwarded
+            ? [{ ...media[0], forwardedMedia: true as const }]
+            : media;
       if (reply) {
         acpAttachmentBuffers.set("/tmp/photo.png", ACP_PNG_IMAGE_BYTES);
       }

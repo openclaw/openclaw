@@ -308,7 +308,17 @@ export async function executePreparedReplyRun(
     (replyRoute.chatType === "direct" &&
       ctx.InboundAccessAuthorized === true &&
       ctx.SenderIsSelf !== true);
-  const ctxMediaForPersistence = ctx.media ?? [];
+  const inbound = ctx.media ?? [];
+  const ctxMediaForPersistence =
+    ctx.ForwardedFrom || ctx.ForwardedFromId || ctx.ForwardedDate
+      ? inbound.map((fact) =>
+          fact.source ||
+          fact.directUpload === true ||
+          !(fact.kind === "audio" || fact.contentType?.startsWith("audio/"))
+            ? fact
+            : Object.assign({}, fact, { source: "unknown" as const }),
+        )
+      : inbound;
   const unresolvedSourceIndexes = new Set(currentTurnImages.unresolvedSourceIndexes ?? []);
   const userTurnMediaForPersistence = [...ctxMediaForPersistence, ...(opts?.media ?? [])];
   const promptMediaForRun = suppressUnresolvedPromptMedia({

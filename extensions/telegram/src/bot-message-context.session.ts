@@ -449,7 +449,15 @@ export async function buildTelegramInboundContextPayload(
     kind: media.kind,
     transcribed: index !== undefined && audioTranscribedMediaIndex === index,
   });
-  const currentMediaFacts = allMedia.map(toInboundMedia);
+  const currentMediaFacts = allMedia.map((media, index) => {
+    const fact = toInboundMedia(media, index);
+    if (media.kind === "audio" || media.contentType?.startsWith("audio/")) {
+      return media.forwardedMedia || (!hasMultiMessageBatch && msg.forward_origin)
+        ? { ...fact, source: "quote" as const, forwardedMedia: true as const }
+        : { ...fact, directUpload: true as const };
+    }
+    return fact;
+  });
   const toReplyChainMediaFact = (entry: TelegramReplyChainEntry) =>
     entry.mediaPath || entry.mediaKind || entry.mediaType
       ? {
