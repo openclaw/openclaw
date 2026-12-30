@@ -441,6 +441,125 @@
       ],
       "worked": ["call-a"],
       "inline": ["answer-a", "partial-a"]
+    },
+    {
+      "name": "contentless stopped attempt before a successful retry",
+      "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "Check the notes."}], "timestamp": 1000, "__openclaw": {"id": "m1", "seq": 1}},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "call-a", "name": "read", "arguments": {}}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "toolUse", "timestamp": 2000, "__openclaw": {"id": "m2", "seq": 2, "runId": "bad"}},
+        {"role": "toolResult", "content": [{"type": "text", "text": "output"}], "toolCallId": "call-a", "toolName": "read", "isError": false, "timestamp": 3000, "__openclaw": {"id": "m3", "seq": 3, "runId": "bad"}},
+        {"role": "assistant", "content": [], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "openclawAbort": {"aborted": true}, "stopReason": "stop", "errorMessage": "stopped-empty", "timestamp": 4000, "__openclaw": {"id": "m4", "seq": 4, "runId": "bad"}},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "retry-call", "name": "read", "arguments": {}}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "toolUse", "timestamp": 5000, "__openclaw": {"id": "m5", "seq": 5, "runId": "ok"}},
+        {"role": "toolResult", "content": [{"type": "text", "text": "output"}], "toolCallId": "retry-call", "toolName": "read", "isError": false, "timestamp": 6000, "__openclaw": {"id": "m6", "seq": 6, "runId": "ok"}},
+        {"role": "assistant", "content": [{"type": "text", "text": "done-answer"}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "phase": "final_answer", "stopReason": "stop", "timestamp": 7000, "__openclaw": {"id": "m7", "seq": 7, "runId": "ok"}}
+      ],
+      "worked": ["retry-call"],
+      "inline": ["call-a", "stopped-empty", "done-answer"]
+    },
+    {
+      "name": "contentless stopped attempt before its late tool row",
+      "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "Check the notes."}], "timestamp": 1000, "__openclaw": {"id": "m1", "seq": 1}},
+        {"role": "assistant", "content": [], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "openclawAbort": {"aborted": true}, "stopReason": "stop", "errorMessage": "stopped-empty", "timestamp": 2000, "__openclaw": {"id": "m2", "seq": 2, "runId": "bad"}},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "call-late", "name": "read", "arguments": {}}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "toolUse", "timestamp": 3000, "__openclaw": {"id": "m3", "seq": 3, "runId": "bad"}},
+        {"role": "toolResult", "content": [{"type": "text", "text": "output"}], "toolCallId": "call-late", "toolName": "read", "isError": false, "timestamp": 4000, "__openclaw": {"id": "m4", "seq": 4, "runId": "bad"}},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "retry-call", "name": "read", "arguments": {}}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "toolUse", "timestamp": 5000, "__openclaw": {"id": "m5", "seq": 5, "runId": "ok"}},
+        {"role": "toolResult", "content": [{"type": "text", "text": "output"}], "toolCallId": "retry-call", "toolName": "read", "isError": false, "timestamp": 6000, "__openclaw": {"id": "m6", "seq": 6, "runId": "ok"}},
+        {"role": "assistant", "content": [{"type": "text", "text": "done-answer"}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "phase": "final_answer", "stopReason": "stop", "timestamp": 7000, "__openclaw": {"id": "m7", "seq": 7, "runId": "ok"}}
+      ],
+      "worked": ["retry-call"],
+      "inline": ["stopped-empty", "call-late", "done-answer"]
+    },
+    {
+      "name": "contentless errored attempt before a successful retry",
+      "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "Check the notes."}], "timestamp": 1000, "__openclaw": {"id": "m1", "seq": 1}},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "call-a", "name": "read", "arguments": {}}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "toolUse", "timestamp": 2000, "__openclaw": {"id": "m2", "seq": 2, "runId": "bad"}},
+        {"role": "toolResult", "content": [{"type": "text", "text": "output"}], "toolCallId": "call-a", "toolName": "read", "isError": false, "timestamp": 3000, "__openclaw": {"id": "m3", "seq": 3, "runId": "bad"}},
+        {"role": "assistant", "content": [], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "error", "errorMessage": "errored-empty", "timestamp": 4000, "__openclaw": {"id": "m4", "seq": 4, "runId": "bad"}},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "retry-call", "name": "read", "arguments": {}}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "toolUse", "timestamp": 5000, "__openclaw": {"id": "m5", "seq": 5, "runId": "ok"}},
+        {"role": "toolResult", "content": [{"type": "text", "text": "output"}], "toolCallId": "retry-call", "toolName": "read", "isError": false, "timestamp": 6000, "__openclaw": {"id": "m6", "seq": 6, "runId": "ok"}},
+        {"role": "assistant", "content": [{"type": "text", "text": "done-answer"}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "phase": "final_answer", "stopReason": "stop", "timestamp": 7000, "__openclaw": {"id": "m7", "seq": 7, "runId": "ok"}}
+      ],
+      "worked": ["retry-call"],
+      "inline": ["call-a", "errored-empty", "done-answer"]
+    },
+    {
+      "name": "explicit final answer overrides a tool-use stop",
+      "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "Check the notes."}], "timestamp": 1000, "__openclaw": {"id": "m1", "seq": 1}},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "call-a", "name": "read", "arguments": {}}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "toolUse", "timestamp": 2000, "__openclaw": {"id": "m2", "seq": 2}},
+        {"role": "toolResult", "content": [{"type": "text", "text": "output"}], "toolCallId": "call-a", "toolName": "read", "isError": false, "timestamp": 3000, "__openclaw": {"id": "m3", "seq": 3}},
+        {"role": "assistant", "content": [{"type": "text", "text": "answer-a"}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "phase": "final_answer", "stopReason": "toolUse", "timestamp": 4000, "__openclaw": {"id": "m4", "seq": 4}}
+      ],
+      "worked": ["call-a"],
+      "inline": ["answer-a"]
+    },
+    {
+      "name": "signed commentary and final answer phases",
+      "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "Check the notes."}], "timestamp": 1000, "__openclaw": {"id": "m1", "seq": 1}},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "call-a", "name": "read", "arguments": {}}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "toolUse", "timestamp": 2000, "__openclaw": {"id": "m2", "seq": 2}},
+        {"role": "toolResult", "content": [{"type": "text", "text": "output"}], "toolCallId": "call-a", "toolName": "read", "isError": false, "timestamp": 3000, "__openclaw": {"id": "m3", "seq": 3}},
+        {"role": "assistant", "content": [{"type": "text", "text": "note-signed", "textSignature": "{\"v\": 1, \"id\": \"a\", \"phase\": \"commentary\"}"}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "stop", "timestamp": 4000, "__openclaw": {"id": "m4", "seq": 4}},
+        {"role": "assistant", "content": [{"type": "text", "text": "answer-signed", "textSignature": "{\"v\": 1, \"id\": \"b\", \"phase\": \"final_answer\"}"}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "stop", "timestamp": 5000, "__openclaw": {"id": "m5", "seq": 5}}
+      ],
+      "worked": ["call-a", "note-signed"],
+      "inline": ["answer-signed"]
+    },
+    {
+      "name": "completed nested turn with unlabelled progress paragraph",
+      "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "Check the notes."}], "timestamp": 1000, "__openclaw": {"id": "m1", "seq": 1, "runId": "r"}},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "outer", "name": "read", "arguments": {}}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "toolUse", "timestamp": 2000, "__openclaw": {"id": "m2", "seq": 2, "runId": "r"}},
+        {"role": "custom", "customType": "openclaw.nested-tool.v1", "display": true, "excludeFromContext": true, "content": [{"type": "toolCall", "id": "call-nested", "name": "knowledge_status", "arguments": {}, "parentToolCallId": "outer", "runId": "r"}, {"type": "toolResult", "role": "toolResult", "toolCallId": "call-nested", "toolName": "knowledge_status", "parentToolCallId": "outer", "runId": "r", "isError": false, "content": [{"type": "text", "text": "nested"}]}], "timestamp": 3000, "__openclaw": {"id": "m3", "seq": 3, "runId": "r"}},
+        {"role": "toolResult", "content": [{"type": "text", "text": "output"}], "toolCallId": "outer", "toolName": "read", "isError": false, "timestamp": 4000, "__openclaw": {"id": "m4", "seq": 4, "runId": "r"}},
+        {"role": "assistant", "content": [{"type": "text", "text": "note-progress"}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "timestamp": 5000, "__openclaw": {"id": "m5", "seq": 5, "runId": "r"}},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "outer-b", "name": "read", "arguments": {}}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "toolUse", "timestamp": 6000, "__openclaw": {"id": "m6", "seq": 6, "runId": "r"}},
+        {"role": "custom", "customType": "openclaw.nested-tool.v1", "display": true, "excludeFromContext": true, "content": [{"type": "toolCall", "id": "call-nested-b", "name": "knowledge_status", "arguments": {}, "parentToolCallId": "outer-b", "runId": "r"}, {"type": "toolResult", "role": "toolResult", "toolCallId": "call-nested-b", "toolName": "knowledge_status", "parentToolCallId": "outer-b", "runId": "r", "isError": false, "content": [{"type": "text", "text": "nested"}]}], "timestamp": 7000, "__openclaw": {"id": "m7", "seq": 7, "runId": "r"}},
+        {"role": "toolResult", "content": [{"type": "text", "text": "output"}], "toolCallId": "outer-b", "toolName": "read", "isError": false, "timestamp": 8000, "__openclaw": {"id": "m8", "seq": 8, "runId": "r"}},
+        {"role": "assistant", "content": [{"type": "text", "text": "answer-a"}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "phase": "final_answer", "stopReason": "stop", "timestamp": 9000, "__openclaw": {"id": "m9", "seq": 9, "runId": "r"}}
+      ],
+      "worked": ["call-nested", "call-nested-b"],
+      "inline": ["answer-a", "note-progress"],
+      "iosOnly": true,
+      "disclosures": 1
+    },
+    {
+      "name": "completed nested turn with inferred commentary",
+      "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "Check the notes."}], "timestamp": 1000, "__openclaw": {"id": "m1", "seq": 1, "runId": "r"}},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "outer", "name": "read", "arguments": {}}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "toolUse", "timestamp": 2000, "__openclaw": {"id": "m2", "seq": 2, "runId": "r"}},
+        {"role": "custom", "customType": "openclaw.nested-tool.v1", "display": true, "excludeFromContext": true, "content": [{"type": "toolCall", "id": "call-nested", "name": "knowledge_status", "arguments": {}, "parentToolCallId": "outer", "runId": "r"}, {"type": "toolResult", "role": "toolResult", "toolCallId": "call-nested", "toolName": "knowledge_status", "parentToolCallId": "outer", "runId": "r", "isError": false, "content": [{"type": "text", "text": "nested"}]}], "timestamp": 3000, "__openclaw": {"id": "m3", "seq": 3, "runId": "r"}},
+        {"role": "toolResult", "content": [{"type": "text", "text": "output"}], "toolCallId": "outer", "toolName": "read", "isError": false, "timestamp": 4000, "__openclaw": {"id": "m4", "seq": 4, "runId": "r"}},
+        {"role": "assistant", "content": [{"type": "text", "text": "note-progress"}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "toolUse", "timestamp": 5000, "__openclaw": {"id": "m5", "seq": 5, "runId": "r"}},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "outer-b", "name": "read", "arguments": {}}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "toolUse", "timestamp": 6000, "__openclaw": {"id": "m6", "seq": 6, "runId": "r"}},
+        {"role": "custom", "customType": "openclaw.nested-tool.v1", "display": true, "excludeFromContext": true, "content": [{"type": "toolCall", "id": "call-nested-b", "name": "knowledge_status", "arguments": {}, "parentToolCallId": "outer-b", "runId": "r"}, {"type": "toolResult", "role": "toolResult", "toolCallId": "call-nested-b", "toolName": "knowledge_status", "parentToolCallId": "outer-b", "runId": "r", "isError": false, "content": [{"type": "text", "text": "nested"}]}], "timestamp": 7000, "__openclaw": {"id": "m7", "seq": 7, "runId": "r"}},
+        {"role": "toolResult", "content": [{"type": "text", "text": "output"}], "toolCallId": "outer-b", "toolName": "read", "isError": false, "timestamp": 8000, "__openclaw": {"id": "m8", "seq": 8, "runId": "r"}},
+        {"role": "assistant", "content": [{"type": "text", "text": "answer-a"}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "phase": "final_answer", "stopReason": "stop", "timestamp": 9000, "__openclaw": {"id": "m9", "seq": 9, "runId": "r"}}
+      ],
+      "worked": ["call-nested", "call-nested-b"],
+      "inline": ["answer-a", "note-progress"],
+      "iosOnly": true,
+      "disclosures": 1
+    },
+    {
+      "name": "completed nested turn with explicit commentary",
+      "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "Check the notes."}], "timestamp": 1000, "__openclaw": {"id": "m1", "seq": 1, "runId": "r"}},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "outer", "name": "read", "arguments": {}}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "toolUse", "timestamp": 2000, "__openclaw": {"id": "m2", "seq": 2, "runId": "r"}},
+        {"role": "custom", "customType": "openclaw.nested-tool.v1", "display": true, "excludeFromContext": true, "content": [{"type": "toolCall", "id": "call-nested", "name": "knowledge_status", "arguments": {}, "parentToolCallId": "outer", "runId": "r"}, {"type": "toolResult", "role": "toolResult", "toolCallId": "call-nested", "toolName": "knowledge_status", "parentToolCallId": "outer", "runId": "r", "isError": false, "content": [{"type": "text", "text": "nested"}]}], "timestamp": 3000, "__openclaw": {"id": "m3", "seq": 3, "runId": "r"}},
+        {"role": "toolResult", "content": [{"type": "text", "text": "output"}], "toolCallId": "outer", "toolName": "read", "isError": false, "timestamp": 4000, "__openclaw": {"id": "m4", "seq": 4, "runId": "r"}},
+        {"role": "assistant", "content": [{"type": "text", "text": "note-progress"}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "phase": "commentary", "stopReason": "toolUse", "timestamp": 5000, "__openclaw": {"id": "m5", "seq": 5, "runId": "r"}},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "outer-b", "name": "read", "arguments": {}}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "toolUse", "timestamp": 6000, "__openclaw": {"id": "m6", "seq": 6, "runId": "r"}},
+        {"role": "custom", "customType": "openclaw.nested-tool.v1", "display": true, "excludeFromContext": true, "content": [{"type": "toolCall", "id": "call-nested-b", "name": "knowledge_status", "arguments": {}, "parentToolCallId": "outer-b", "runId": "r"}, {"type": "toolResult", "role": "toolResult", "toolCallId": "call-nested-b", "toolName": "knowledge_status", "parentToolCallId": "outer-b", "runId": "r", "isError": false, "content": [{"type": "text", "text": "nested"}]}], "timestamp": 7000, "__openclaw": {"id": "m7", "seq": 7, "runId": "r"}},
+        {"role": "toolResult", "content": [{"type": "text", "text": "output"}], "toolCallId": "outer-b", "toolName": "read", "isError": false, "timestamp": 8000, "__openclaw": {"id": "m8", "seq": 8, "runId": "r"}},
+        {"role": "assistant", "content": [{"type": "text", "text": "answer-a"}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "phase": "final_answer", "stopReason": "stop", "timestamp": 9000, "__openclaw": {"id": "m9", "seq": 9, "runId": "r"}}
+      ],
+      "worked": ["call-nested", "call-nested-b", "note-progress"],
+      "inline": ["answer-a"],
+      "iosOnly": true,
+      "disclosures": 1
     }
   ]
 }

@@ -58,10 +58,17 @@ extension OpenClawSnapshotUITests {
         ])
         let app = try XCTUnwrap(self.app)
         XCTAssertTrue(app.staticTexts["One lint check needs attention."].waitForExistence(timeout: 8))
-        self.attachScreenshot(named: "mixed-activity-summary")
-        XCTAssertTrue(app.buttons["Read 4 files, ran 3 commands"].exists)
+        let worked = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "chat-completed-work-", "Worked")).firstMatch
+        XCTAssertTrue(worked.exists)
+        worked.tap()
+        let activity = app.buttons["Read 4 files, ran 4 commands"]
+        XCTAssertTrue(activity.waitForExistence(timeout: 4))
         XCTAssertTrue(app.buttons["Started 3 subagents"].exists)
+        self.attachScreenshot(named: "mixed-activity-summary")
+        activity.tap()
         let command = app.buttons.matching(NSPredicate(format: "value CONTAINS %@", "swiftlint --strict")).firstMatch
+        XCTAssertTrue(command.waitForExistence(timeout: 4))
         XCTAssertTrue((command.value as? String)?.contains("Exit 1") == true)
     }
 
@@ -170,9 +177,7 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "running-cli-turn")
     }
 
-    /// Victor's rule: only a turn an OpenAI model answered folds into "Worked". Claude's notes between
-    /// tool calls are its reply and stay where they were said; GPT's commentary folds with its tools.
-    func testOnlyAnOpenAITurnFoldsIntoWorked() throws {
+    func testEveryFinishedTurnFoldsIntoWorked() throws {
         self.executionTimeAllowance = 60
         self.launchApp(
             for: Self.chatScreenshotTarget,
@@ -186,11 +191,24 @@ extension OpenClawSnapshotUITests {
             NSPredicate(format: "label CONTAINS %@", "check the latest build log first")).firstMatch.exists)
         let worked = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "chat-completed-work-", "Worked"))
-        XCTAssertEqual(worked.count, 1, "Only the GPT turn folds")
+        XCTAssertEqual(worked.count, 2, "Both finished turns fold")
         XCTAssertFalse(
             app.staticTexts.containing(
                 NSPredicate(format: "label CONTAINS %@", "Checking the latest build log.")).firstMatch.exists,
             "GPT's commentary sits inside Worked")
         self.attachScreenshot(named: "turn-presentation")
+    }
+
+    func testStoppedAttemptStaysInterruptedBesideItsFinishedRetry() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, appearance: "light", additionalArguments: [
+            "--openclaw-turn-presentation-fixture", "--openclaw-stopped-attempt-fixture",
+        ])
+        let app = try XCTUnwrap(self.app)
+        XCTAssertTrue(app.staticTexts["The retry finished the check."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["chat-interrupted"].exists)
+        let worked = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "chat-completed-work-", "Worked"))
+        XCTAssertEqual(worked.count, 1, "Only the retry folds")
+        self.attachScreenshot(named: "stopped-attempt")
     }
 }

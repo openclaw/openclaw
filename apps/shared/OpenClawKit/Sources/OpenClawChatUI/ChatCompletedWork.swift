@@ -406,9 +406,7 @@ extension ChatTranscriptRow {
                 answers.append((turn[cursor], cursor))
                 continue
             }
-            if source.role.lowercased() == "assistant", !source.hasWorkReplyContent,
-               !source.content.contains(where: \.isWorkContent)
-            {
+            if source.isEmptyAssistantRow {
                 continue
             }
             // Only a later answer can put a failed result inside completed work (web :420-428).
@@ -511,49 +509,62 @@ extension ChatTranscriptRow {
             in: turn, after: finalIndex ?? turn.count - 1, runID: runID, replyRuns: replyRuns)
         let answerRunID = finalIndex.flatMap { turn[$0].workMessage?.workRunID }
         let failed = Self.failedAttemptCursors(in: turn)
-        let parts = (start...end).flatMap { cursor -> [(row: Self, kind: ChatWorkPartKind)] in
+        typealias Part = (row: Self, isWork: Bool)
+        var segments: [[Part]] = [[]]
+        func bound(_ row: Self) {
+            segments += [[(row, false)], []]
+        }
+        for cursor in start...end {
             let row = turn[cursor]
-            guard let source = row.workMessage else { return [(row, .visible)] }
+            guard let source = row.workMessage else {
+                segments[segments.count - 1].append((row, false))
+                continue
+            }
             guard source.belongsToWorkRun(runID, allowUnknown: !source.isNestedToolActivity) else {
-                return [(row, .visible)]
+                bound(row)
+                continue
             }
             let standsAlone = source.standsAlone
-            if source.role.lowercased() == "assistant", !source.hasWorkReplyContent,
-               !source.content.contains(where: \.isWorkContent) { return [] }
-            if failed.contains(cursor) { return [(row, .visible)] }
+            if source.isEmptyAssistantRow { continue }
+            if failed.contains(cursor) {
+                bound(row)
+                continue
+            }
             if !standsAlone, let finalIndex, cursor < finalIndex, let answerRunID, source.workRunID == answerRunID,
                source.hasWorkReplyContent, source.foldsAsWork
             {
-                return [(row, .work)]
+                segments[segments.count - 1].append((row, true))
+                continue
             }
             let canFold = (finalIndex.map { cursor < $0 } ?? true) ||
                 (!source.hasUnresolvedWork && !source.endsRunInFailure)
-            // A standalone operation keeps its content position: narration around it still reads in order.
-            return source.workPresentationParts.map { message in
-                let kind: ChatWorkPartKind = canFold && message.isCollapsibleWork &&
-                    !(standsAlone && message.standsAlone) ? .work : .visible
-                return (.message(message), kind)
+            segments[segments.count - 1] += source.workPresentationParts.map { message in
+                (.message(message), canFold && message.isCollapsibleWork && !(standsAlone && message.standsAlone))
             }
+            if cursor == finalIndex { segments.append([]) }
         }
-        let chunks = ChatWorkChunks.project(parts, kind: { $0.kind })
-        func hasActivity(_ chunk: ChatWorkChunk<(row: Self, kind: ChatWorkPartKind)>) -> Bool {
-            chunk.isWork && chunk.parts.contains { $0.row.workMessage?.recordsWork == true }
+        func hasActivity(_ segment: [Part]) -> Bool {
+            segment.contains { $0.isWork && $0.row.workMessage?.recordsWork == true }
         }
-        // One interval can describe a single fold, never several separate work chunks.
-        let duration = chunks.lazy.filter(hasActivity).prefix(2).count == 1 && finalIndex != nil ?
+        // One interval can describe a single fold, never several separate ones.
+        let duration = segments.lazy.filter(hasActivity).prefix(2).count == 1 && finalIndex != nil ?
             runID.flatMap { runDurations[$0] } : nil
-        let projected = chunks.enumerated().flatMap { chunkIndex, chunk -> [Self] in
-            guard hasActivity(chunk) else { return chunk.parts.map(\.row) }
-            let messages = chunk.parts.compactMap(\.row.workMessage)
-            guard let last = messages.last else { return [] }
+        let projected = segments.indices.flatMap { index -> [Self] in
+            let segment = segments[index]
+            guard hasActivity(segment), let first = segment.firstIndex(where: \.isWork) else {
+                return segment.map(\.row)
+            }
+            let messages = segment.compactMap { $0.isWork ? $0.row.workMessage : nil }
+            guard let last = messages.last else { return segment.map(\.row) }
+            let visible = segment[first...].filter { !$0.isWork }.map(\.row)
             // History prepends change the first work row, but not the visible
             // boundary that follows it (including a continuing steer turn).
-            let anchor = chunks.dropFirst(chunkIndex + 1).first?.parts.first?.row.id ??
+            let anchor = visible.first?.id ?? segments[(index + 1)...].lazy.flatMap(\.self).first?.row.id ??
                 continuationID ?? last.presentationID
-            return [.completedWork(CompletedWork(
+            return segment[..<first].map(\.row) + [.completedWork(CompletedWork(
                 anchorID: anchor,
                 messages: messages,
-                durationMilliseconds: duration))]
+                durationMilliseconds: duration))] + visible
         }
         return Array(turn[..<start]) + projected + Array(turn[(end + 1)...])
     }
@@ -805,6 +816,11 @@ extension OpenClawChatMessage {
     /// same-run action card (ChatMCPConnectAction.attach uses `isCompletedReply`).
     fileprivate var isCompletedFoldReply: Bool {
         self.isCompletedReply && !self.endsRunInFailure
+    }
+
+    fileprivate var isEmptyAssistantRow: Bool {
+        self.role.lowercased() == "assistant" && !self.isInterruptedReply && !self.hasWorkReplyContent &&
+            !self.content.contains(where: \.isWorkContent)
     }
 
     fileprivate var isCollapsibleWork: Bool {

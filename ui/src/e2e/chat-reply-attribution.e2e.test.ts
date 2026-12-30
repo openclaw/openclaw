@@ -423,7 +423,7 @@ suite.define(() => {
   it.each([true, false])(
     "centers a single tool row on the avatar (reply line: %s)",
     async (shared) => {
-      const key = `agent:main:dashboard:single-tool-row-${shared}`;
+      const key = `agent:main:single-tool-row-${shared}`;
       const messages = sequence([
         ...(shared ? [message("earlier-prompt", "user", "Review the checklist.", peer)] : []),
         message("edit-prompt", "user", "Fix the rule.", {

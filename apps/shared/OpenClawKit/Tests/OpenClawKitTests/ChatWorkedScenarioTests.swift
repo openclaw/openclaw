@@ -17,6 +17,7 @@ private struct ChatWorkedScenario: Decodable, CustomTestStringConvertible {
     let swift: Outcome?
     /// Nested activity and permission cards exist only in the iOS transcript.
     let iosOnly: Bool?
+    let disclosures: Int?
 
     var testDescription: String {
         self.name
@@ -59,12 +60,15 @@ struct ChatWorkedScenarioTests {
             runWorking: false)
         var folded: [OpenClawChatMessage] = []
         var visible: [OpenClawChatMessage] = []
+        var disclosures = 0
         for row in rows {
             switch row {
             case let .message(message): visible.append(message)
             // An activity run is a plain tool log, not the Worked disclosure.
             case let .completedWork(work) where work.isActivityRun: visible += work.messages
-            case let .completedWork(work): folded += work.messages
+            case let .completedWork(work):
+                disclosures += 1
+                folded += work.messages
             default: break
             }
         }
@@ -72,6 +76,9 @@ struct ChatWorkedScenarioTests {
         let inline = String(decoding: try JSONEncoder().encode(visible), as: UTF8.self)
         let expected = scenario.swift ??
             ChatWorkedScenario.Outcome(worked: scenario.worked, inline: scenario.inline)
+        if let count = scenario.disclosures {
+            #expect(disclosures == count)
+        }
         for token in expected.worked {
             #expect(worked.contains("\"\(token)\""), "\(token) should be inside Worked")
             #expect(!inline.contains("\"\(token)\""), "\(token) should not also be inline")
