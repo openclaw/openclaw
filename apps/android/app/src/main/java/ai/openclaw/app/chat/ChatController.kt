@@ -5223,7 +5223,9 @@ class ChatController internal constructor(
                     purpose
                   }
                 val reconcileRunState = appliedPurpose != HistoryRefreshPurpose.Transcript
-                if (history.isDelta && !reconcileRunState) {
+                val list = activeHistoryReads[requestSequence]?.list
+                val replacement = list != null && history.sessionInfo?.let { list.replacesSession(list.row, it) } == true
+                if ((history.isDelta || replacement) && !reconcileRunState) {
                   appliedHistoryEntry = updateSessionFromHistory(history, requestAgentId, requestSequence, publishRunState = false, preserveSessionSettings = true)
                 }
                 val runIdsOwnedAfterRequest =
@@ -5257,7 +5259,7 @@ class ChatController internal constructor(
                       ownerAgentId = requestAgentId,
                       sequence = requestSequence,
                       publishRunState = false,
-                      includeSessionInfo = appliedPurpose == HistoryRefreshPurpose.RestoreSession,
+                      includeSessionInfo = appliedPurpose == HistoryRefreshPurpose.RestoreSession || replacement,
                       preserveSessionSettings =
                         requestSettingsGeneration != settingsPublicationGeneration.get() ||
                           pendingSettingsMutations.containsKey(sessionSettingsKey(sessionKey)),
@@ -5266,7 +5268,6 @@ class ChatController internal constructor(
                     HistoryRunSnapshot(requestSequence, snapshotRunId, history.pendingInputIds)
                 }
                 history.sessionInfo?.takeIf { it.sessionId != null }?.let { info ->
-                  val list = activeHistoryReads[requestSequence]?.list
                   if (list == null || list.acceptsHistory(info, requestSequence)) {
                     rememberSelectedManualTitle(info, sessionKey, requestAgentId)
                     activeSessionReads.forEach { read ->
