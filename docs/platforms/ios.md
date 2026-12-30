@@ -168,7 +168,7 @@ Tap the reaction pill to toggle yours, or choose **Add Reaction** from the long-
 
 The sidebar lists up to 15 recent top-level chats plus pinned chats. Recent transcripts stay readable offline.
 
-Choose **All Sessions…** for **Active**, **Snoozed**, **Automations**, or **Archived**. Automation-created sessions appear only under **Automations** and in search. To archive the open chat, choose **Chat actions** (•••) → **Archive**.
+Choose **All Sessions…** for **Active**, **Snoozed**, **Automations**, or **Archived**. Automation-created sessions appear only under **Automations** and in search. To archive the open chat after it stops, choose **Chat actions** (•••) → **Archive**.
 
 Long-press a session for these actions:
 
