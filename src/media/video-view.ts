@@ -97,6 +97,8 @@ async function decodePart(
         await run(
           [
             resolveFfmpegBin(),
+            // Stream dimensions can change after probing. Bound the decoder before scaling.
+            ...(show === "frames" ? ["-max_pixels", String(MAX_PIXELS)] : []),
             ...seek.split(" "),
             input,
             // An input-side limit would count from the first frame, not from the seek position.

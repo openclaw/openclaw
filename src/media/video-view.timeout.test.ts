@@ -44,3 +44,39 @@ it.each([undefined, 45000])(
     ]);
   },
 );
+it.each(["frames", "sound"] as const)(
+  "limits decoded pixels only for %s requests when needed",
+  async (show) => {
+    const { readVideoPart } = await import("./video-view.js");
+    run
+      .mockReset()
+      .mockResolvedValueOnce({
+        code: 0,
+        stdout: Buffer.from(
+          JSON.stringify({
+            format: { duration: "3" },
+            streams: [{ codec_type: "video", width: 100, height: 100 }, { codec_type: "audio" }],
+          }),
+        ),
+      })
+      .mockResolvedValueOnce({ code: 1 });
+    await expect(
+      readVideoPart(
+        Buffer.from("fixture"),
+        { show, start: 0, fps: 1 },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("could not be decoded");
+    const args = run.mock.calls[1]![0] as string[];
+    const input = args.indexOf("-i");
+    expect(input).toBeGreaterThan(0);
+    if (show === "frames") {
+      const limit = args.indexOf("-max_pixels");
+      expect(limit).toBeGreaterThan(0);
+      expect(limit).toBeLessThan(input);
+      expect(args[limit + 1]).toBe(String(4096 * 4096));
+    } else {
+      expect(args).not.toContain("-max_pixels");
+    }
+  },
+);
