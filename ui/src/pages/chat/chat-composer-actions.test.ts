@@ -246,7 +246,7 @@ describe("renderChatComposer controls", () => {
     },
   );
 
-  async function holdShortcutForFirstRun() {
+  async function holdShortcutForFirstRun(overrides: Partial<ChatComposerProps> = {}) {
     const selectedSession = {
       key: "main",
       kind: "direct" as const,
@@ -259,38 +259,16 @@ describe("renderChatComposer controls", () => {
       canCompose: true,
       canSend: false,
       submitPending: true,
+      ...overrides,
     });
     pressComposerEnter(container, { metaKey: true });
     const marker = () => query(container, ".agent-chat__input--submit-queued");
     await waitForSolid(() => expect(marker()).not.toBeNull());
     expect(onSend).not.toHaveBeenCalled();
-    return { container, props, selectedSession, marker, onSend };
-  }
-
-  it.each([
-    ["roster", "first", true],
-    ["projection", "first", true],
-    ["roster", undefined, false],
-    ["roster", "next", false],
-  ] as const)(
-    "rechecks a second listed run after %s arrives first (projected: %s)",
-    async (order, runId, send) => {
-      const { container, props, selectedSession, marker, onSend } = await holdShortcutForFirstRun();
-      const both = { ...selectedSession, activeRunIds: ["first", "next"] };
-      renderComposerInto(
-        container,
-        order === "roster" ? { ...props, selectedSession: both } : { ...props, runId: "first" },
-      );
-      await Promise.resolve();
-      flush();
-      expect(marker()).not.toBeNull();
-      const pending = { ...props, selectedSession: both, runId };
-      renderComposerInto(container, pending);
-      await Promise.resolve();
-      flush();
-      expect(onSend).not.toHaveBeenCalled();
+    const expectHandoff = async (next: Partial<ChatComposerProps>, send: boolean) => {
       renderComposerInto(container, {
-        ...pending,
+        ...props,
+        ...next,
         currentSessionId: selectedSession.sessionId,
         canSend: true,
         submitPending: false,
@@ -302,32 +280,75 @@ describe("renderChatComposer controls", () => {
         expect(onSend).not.toHaveBeenCalled();
         expect(textarea(container).value).toBe("Keep the same destination");
       }
+    };
+    return { container, props, selectedSession, marker, onSend, expectHandoff };
+  }
+
+  const originalFile = { id: "file", fileName: "notes.txt", mimeType: "text/plain" };
+  const otherFile = { ...originalFile, id: "other" };
+  it.each([
+    { change: "removing the file", files: [], send: false },
+    { change: "adding a file", files: [originalFile, otherFile], send: false },
+    { change: "replacing the file", files: [otherFile], send: false },
+    { change: "rerendering the same file", files: [{ ...originalFile }], send: true },
+  ])("rechecks a held shortcut after $change without editing text", async ({ files, send }) => {
+    let attachments = [originalFile];
+    const { expectHandoff } = await holdShortcutForFirstRun({
+      attachments,
+      getAttachments: () => attachments,
+    });
+    attachments = files;
+    await expectHandoff({}, send);
+  });
+
+  it.each([
+    ["roster", "first", true],
+    ["projection", "first", true],
+    ["reconnecting outbox", "first", true],
+    ["roster", undefined, false],
+    ["roster", "next", false],
+  ] as const)(
+    "rechecks a second listed run after %s arrives first (projected: %s)",
+    async (order, runId, send) => {
+      const { container, props, selectedSession, marker, onSend, expectHandoff } =
+        await holdShortcutForFirstRun();
+      const both = { ...selectedSession, activeRunIds: ["first", "next"] };
+      const firstUpdate = order === "projection" ? { runId: "first" } : { selectedSession: both };
+      renderComposerInto(container, {
+        ...props,
+        ...firstUpdate,
+        ...(order === "reconnecting outbox" ? { runId: "next", runIdFromOutbox: true } : {}),
+      });
+      await Promise.resolve();
+      flush();
+      expect(marker()).not.toBeNull();
+      const pending = { ...props, selectedSession: both, runId };
+      renderComposerInto(container, pending);
+      await Promise.resolve();
+      flush();
+      expect(onSend).not.toHaveBeenCalled();
+      await expectHandoff(pending, send);
     },
   );
 
   it.each([
-    ["history confirms the run", ["first"], "first", true],
-    ["only the roster identifies the same run", ["first"], undefined, true],
-    ["the roster lists another run", ["next"], undefined, false],
-    ["the projection lags behind the roster", ["next"], "first", false],
-    ["the roster becomes ambiguous", ["first", "next"], undefined, false],
-  ] as const)("rechecks a held shortcut when %s", async (_name, activeRunIds, runId, send) => {
-    const { container, props, selectedSession, marker, onSend } = await holdShortcutForFirstRun();
-    renderComposerInto(container, {
-      ...props,
-      canSend: true,
-      submitPending: false,
-      currentSessionId: selectedSession.sessionId,
-      runId,
-      selectedSession: { ...selectedSession, activeRunIds: [...activeRunIds] },
-    });
-    await waitForSolid(() => expect(marker()).toBeNull());
-    if (send) {
-      expect(onSend).toHaveBeenCalledExactlyOnceWith("steer", undefined);
-    } else {
-      expect(onSend).not.toHaveBeenCalled();
-      expect(textarea(container).value).toBe("Keep the same destination");
-    }
+    ["history confirms the run", ["first"], { runId: "first" }, true],
+    ["only the roster identifies the same run", ["first"], {}, true],
+    ["the roster lists another run", ["next"], {}, false],
+    ["the projection lags behind the roster", ["next"], { runId: "first" }, false],
+    ["the roster becomes ambiguous", ["first", "next"], {}, false],
+    [
+      "only the outbox projects the run",
+      ["first", "next"],
+      { runId: "first", runIdFromOutbox: true },
+      false,
+    ],
+  ] as const)("rechecks a held shortcut when %s", async (_name, activeRunIds, projection, send) => {
+    const { selectedSession, expectHandoff } = await holdShortcutForFirstRun();
+    await expectHandoff(
+      { ...projection, selectedSession: { ...selectedSession, activeRunIds: [...activeRunIds] } },
+      send,
+    );
   });
 
   it("does not revive an earlier shortcut when an edit restores the same text", async () => {

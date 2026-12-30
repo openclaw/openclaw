@@ -152,6 +152,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   readingHistory?: boolean;
   onProgressManipulate?: () => void;
   runId?: string | null;
+  runIdFromOutbox?: boolean;
   gatewayQuestionPrompts?: readonly QuestionPrompt[];
   gatewayQuestionSources?: ReadonlyMap<string, string>;
   stream: string | null;
@@ -271,6 +272,7 @@ export type QueuedComposerFollowUp = {
   mode: ChatFollowUpMode;
   draftKey: string;
   editRevision: number;
+  attachmentSignature: string;
   sessionId?: string | null;
   runId: string | null;
 };

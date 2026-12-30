@@ -1,4 +1,6 @@
 import type { ChatFollowUpMode } from "../../../app/settings.ts";
+import { chatAttachmentDraftSignature } from "../composer-draft.ts";
+import { currentAttachments } from "./chat-attachment-draft.ts";
 import {
   commitComposerDraft,
   composerDraftKey,
@@ -6,13 +8,19 @@ import {
 } from "./chat-composer-state.ts";
 import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
 
+function attachmentSignature(props: ChatComposerProps) {
+  const attachments = currentAttachments(props);
+  return attachments.length ? chatAttachmentDraftSignature("", attachments) : "";
+}
+
 function turnRunId(props: ChatComposerProps, pendingRunId?: string | null) {
   const activeRunIds = props.selectedSession?.activeRunIds;
+  const runId = props.runIdFromOutbox ? null : props.runId;
   if (!activeRunIds?.length) {
-    return props.runId ?? props.selectedSession?.lastRunId ?? null;
+    return runId ?? props.selectedSession?.lastRunId ?? null;
   }
-  if (props.runId) {
-    return activeRunIds.includes(props.runId) ? props.runId : undefined;
+  if (runId) {
+    return activeRunIds.includes(runId) ? runId : undefined;
   }
   if (activeRunIds.length === 1) {
     return activeRunIds[0];
@@ -48,6 +56,7 @@ export function createQueuedSubmit(
       (alternateFollowUpMode !== undefined &&
         followUp.draftKey === composerDraftKey(props) &&
         followUp.editRevision === state.editRevision &&
+        followUp.attachmentSignature === attachmentSignature(props) &&
         matchesTurnSession(props, followUp.sessionId) &&
         followUp.runId === turnRunId(props, followUp.runId)));
   const waiting = (draft: string) =>
@@ -71,6 +80,7 @@ export function createQueuedSubmit(
         mode,
         draftKey: composerDraftKey(props),
         editRevision: state.editRevision,
+        attachmentSignature: attachmentSignature(props),
         sessionId: props.currentSessionId || props.selectedSession?.sessionId,
         runId,
       });
