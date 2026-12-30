@@ -143,10 +143,18 @@ it(
           const frame = errorFrames[0]!;
           expect(frame.suppressErrorNotice).not.toBe(true);
           expect(String(frame.errorMessage)).toContain("configuration changed");
-          const runs = await fixture.client.request<{
-            entries: Array<{ runId?: string }>;
-          }>("cron.runs", { id: jobId, limit: 5 });
-          const runId = runs.entries.find((entry) => entry.runId)?.runId;
+          let runId: string | undefined;
+          for (let i = 0; i < 60 && !runId; i += 1) {
+            const runs = await fixture.client.request<{
+              entries: Array<{ runId?: string }>;
+            }>("cron.runs", { id: jobId, limit: 5 });
+            runId = runs.entries.find((entry) => entry.runId)?.runId;
+            if (!runId) {
+              await new Promise((resolve) => {
+                setTimeout(resolve, 250);
+              });
+            }
+          }
           expectDefined(runId, "cron run id");
           const history = await fixture.client.request<{
             messages: Array<{ role: string; content?: unknown }>;
