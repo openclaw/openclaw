@@ -162,6 +162,31 @@ const failFirstAppend = async (
   }
   return storedRow();
 };
+async function failBeforeSourceTracking(facts: MediaFact[], mixed = false) {
+  const receipt = await failFirstAppend(facts);
+  const message = parseSessionPendingInputMessage(String(receipt?.message_json));
+  const meta = message["__openclaw"];
+  assert(meta && Array.isArray(meta.media));
+  Reflect.deleteProperty(meta, "mediaSourceRecorded");
+  const verified = await identifyInboundMedia(
+    mixed ? [meta.media[0]] : meta.media,
+    path.resolve(fixture.sessionsDir(), "../../../workspace"),
+  );
+  assert(verified);
+  const identities = mixed
+    ? [verified.identities[0], { exact: meta.media[1] }]
+    : verified.identities;
+  openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
+    .db.prepare(
+      "UPDATE session_pending_inputs SET request_hash = ?, message_json = ? WHERE input_id = ?",
+    )
+    .run(
+      sourceTurnMediaRequestHash(message, identities),
+      JSON.stringify(message),
+      String(receipt?.input_id),
+    );
+}
+
 const answer = async (media?: MediaFact[]) => {
   const redelivery = attempt("ingress-attempt-2", media);
   expect(await redelivery.stage()).toBe(true);
@@ -393,19 +418,7 @@ it.each(["none", "direct", "staged", "both"])(
   async (quoted) => {
     const direct = await download("abcd", false);
     const staged = await download();
-    const receipt = await failFirstAppend([direct.fact, staged.fact]);
-    const message = parseSessionPendingInputMessage(String(receipt?.message_json));
-    const media = message["__openclaw"]?.media;
-    assert(Array.isArray(media) && media.length === 2);
-    const verified = await identifyInboundMedia([media[0]]);
-    assert(verified);
-    const legacyHash = sourceTurnMediaRequestHash(message, [
-      verified.identities[0],
-      { exact: media[1] },
-    ]);
-    openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
-      .db.prepare("UPDATE session_pending_inputs SET request_hash = ? WHERE input_id = ?")
-      .run(legacyHash, String(receipt?.input_id));
+    await failBeforeSourceTracking([direct.fact, staged.fact], true);
     const legacyReceipt = storedRow();
     const retryFacts = (second: MediaFact) =>
       [direct.fact, second].map((fact, index) =>
@@ -522,9 +535,19 @@ it("collects a reclaimed first photo and a second queued attachment in source or
   }
 });
 
-it("reclaims a restaged attachment from before quote provenance and keeps it quoted", async () => {
+it("rejects changing a current direct image to a quote before receipt retirement", async () => {
   const original = await download();
   await failFirstAppend([original.fact]);
+  const before = storedRow();
+  await expect(
+    attempt("changed-source", [{ ...original.fact, source: "quote" }]).stage(),
+  ).rejects.toThrow("idempotency key conflicts");
+  expect(storedRow()).toEqual(before);
+});
+
+it("reclaims a restaged attachment from before quote provenance and keeps it quoted", async () => {
+  const original = await download();
+  await failBeforeSourceTracking([original.fact]);
   await original.remove();
   const retry = await download();
   const redelivery = await answer([{ ...retry.fact, source: "quote" }]);
