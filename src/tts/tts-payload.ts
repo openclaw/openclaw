@@ -17,7 +17,11 @@ import { parseTtsDirectives, resolveTtsDirectiveFacts } from "./directives.js";
 import { canonicalizeSpeechProviderId, getSpeechProvider } from "./provider-registry.js";
 import { assertSpeechRuntimeAvailable, isSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { isCodeHeavySpeechText, normalizeSpeechText } from "./speech-text.js";
-import { buildTalkTtsConfig, resolveLocalTalkVoiceConfig } from "./talk-config.js";
+import {
+  buildTalkTtsConfig,
+  localVoiceCatalogSettings,
+  resolveLocalTalkVoiceConfig,
+} from "./talk-config.js";
 import { summarizeText } from "./tts-core.js";
 import { prepareTtsPreferences, type PreparedTtsPreferences } from "./tts-preferences.js";
 import {
@@ -77,9 +81,8 @@ export async function listSpeechVoices(params: {
       provider: resolvedProvider,
       persona: resolveTtsPersonaFromPrefs(config, prefs),
     });
-    const { model, modelId, baseUrl } = merged.providerConfig;
     return await resolvedProvider.listVoices({
-      providerConfig: { model, modelId, baseUrl },
+      providerConfig: localVoiceCatalogSettings(merged.providerConfig),
       timeoutMs,
     });
   }

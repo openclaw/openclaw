@@ -4,7 +4,11 @@ import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { upsertAuthProfileAsync, type OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
 import { getSpeechProvider, type SpeechSynthesisRequest } from "openclaw/plugin-sdk/speech";
 import { withServer, withTempHome } from "openclaw/plugin-sdk/test-env";
-import { synthesizeSpeech, textToSpeechTelephony } from "openclaw/plugin-sdk/tts-runtime";
+import {
+  listSpeechVoices,
+  synthesizeSpeech,
+  textToSpeechTelephony,
+} from "openclaw/plugin-sdk/tts-runtime";
 import { describe, expect, it } from "vitest";
 
 const AUDIO = Buffer.from([0x49, 0x44, 0x33, 1, 2, 3]);
@@ -218,6 +222,38 @@ function speech(cfg: OpenClawConfig) {
 }
 
 describe("ClawRouter native speech", () => {
+  it("lists local Talk voices for the selected upstream without resolving the Talk key", async () => {
+    await withFixture(async ({ cfg, catalogRequests, requests }) => {
+      expect(speech(cfg).localVoiceCatalog).toBe(true);
+      const list = (base: string, upstreamProvider?: string) =>
+        listSpeechVoices({
+          provider: "clawrouter",
+          talk: true,
+          cfg: {
+            ...cfg,
+            tts: { providers: { clawrouter: { upstreamProvider: base } } },
+            talk: {
+              provider: "clawrouter",
+              providers: {
+                clawrouter: {
+                  upstreamProvider,
+                  apiKey: { source: "env", provider: "default", id: "MISSING_ROUTER_TALK_KEY" },
+                },
+              },
+            },
+          },
+        });
+      await expect(list("gradium", "openai")).resolves.toContainEqual({
+        id: "alloy",
+        name: "alloy",
+      });
+      await expect(list("openai", "gradium")).resolves.toEqual([]);
+      await expect(list("gradium")).resolves.toEqual([]);
+      expect(catalogRequests).toEqual([]);
+      expect(requests).toEqual([]);
+    });
+  });
+
   it.each(["native", "manifest"] as const)(
     "runs a catalog-selected %s offer through actual TTS",
     async (routeKind) => {

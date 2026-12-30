@@ -90,6 +90,15 @@ export function resolveTalkSpeechProviderConfig(
   );
 }
 
+export function localVoiceCatalogSettings(config: Record<string, unknown>) {
+  return {
+    model: normalizeOptionalString(config.model),
+    modelId: normalizeOptionalString(config.modelId),
+    baseUrl: normalizeOptionalString(config.baseUrl),
+    upstreamProvider: normalizeOptionalString(config.upstreamProvider),
+  };
+}
+
 export function resolveLocalTalkVoiceConfig(
   cfg: OpenClawConfig,
   provider: SpeechProviderPlugin,
@@ -105,15 +114,14 @@ export function resolveLocalTalkVoiceConfig(
     provider,
     cfg,
   });
-  const inventory = { model: base.model, modelId: base.modelId, baseUrl: base.baseUrl };
-  const { model, modelId, baseUrl } = talk.config;
+  const inventory = localVoiceCatalogSettings(base);
+  const selected = localVoiceCatalogSettings(talk.config);
   return resolveTalkSpeechProviderConfig(provider, {
     cfg: {},
     baseTtsConfig: { providers: { [provider.id]: inventory } },
     talkProviderConfig: {
-      model,
-      modelId,
-      baseUrl: normalizeOptionalString(baseUrl) ?? normalizeOptionalString(base.baseUrl),
+      ...selected,
+      baseUrl: selected.baseUrl ?? inventory.baseUrl,
     },
     timeoutMs,
   });
