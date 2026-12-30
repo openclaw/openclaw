@@ -1217,6 +1217,31 @@ class GatewaySwitchFixture(GatewayFixture):
             if cache.read_bytes() != listed or self.chrome.command("xdg-open", "openclaw://dashboard") != "openclaw://dashboard":
                 raise RuntimeError("Moving the XFCE selection removed the existing shared route")
             expect_handler(generated.name)
+            # The middle slot matters when a router goes offline after
+            # the move. GIO must still reach this image before the tail.
+            alternate_router.write_text(direct.replace("echo router", "echo alternate"))
+            middle = (
+                f"[MIME Cache]\n{mime}={router.name};{generated.name};{alternate_router.name};\n"
+                "text/plain=editor.desktop;\n"
+            ).encode()
+            cache.write_bytes(middle)
+            os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+            outer = outer.rename(outer.with_name("Middle.AppImage"))
+            os.environ["APPIMAGE"] = str(outer)
+            app = restart_for_registration(inner)
+            expect_current_handler(outer, declaration=mime)
+            del os.environ["XDG_CURRENT_DESKTOP"]
+            if cache.read_bytes() != middle or preferences.exists() or desktop.read_bytes() != single_default:
+                raise RuntimeError("Moving the middle XFCE handler changed shared discovery")
+            for opener in (("xdg-open",), ("gio", "open")):
+                if self.chrome.command(*opener, "openclaw://dashboard") != "router openclaw://dashboard":
+                    raise RuntimeError("Moving the middle handler displaced the primary")
+            offline = router.rename(router.with_suffix(".offline"))
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("GIO skipped the moved image during an outage")
+            offline.rename(router)
+            alternate_router.unlink()
+            cache.write_bytes(listed)
             generated.unlink()
             os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
             app = restart_for_registration(inner)
@@ -1370,12 +1395,12 @@ class GatewaySwitchFixture(GatewayFixture):
         if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
             raise RuntimeError("A newly indexed router displaced the moved app")
         record("restart keeps an earlier cached command ahead of newly discovered routers")
-        # XFCE selects the app, but the shared cache prefers the router.
+        # XFCE selects the app, but the shared cache lists only the router.
         os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
         desktop = preferences.with_name("xfce-mimeapps.list")
         desktop.write_bytes(single_default)
         generated.write_text(old_entry)
-        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{router.name};{generated.name};\n")
+        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{router.name};\n")
         expect_handler(router.name)
         app = restart_for_registration()
         expect_current_handler(declaration="")
@@ -1506,7 +1531,8 @@ class GatewaySwitchFixture(GatewayFixture):
             os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
             generated.write_text(old_entry)
             if disconnected:
-                cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{router.name};{generated.name};\n")
+                inactive = f"[MIME Cache]\n{mime}=deleted.desktop;{router.name};{generated.name};\n".encode()
+                cache.write_bytes(inactive)
                 if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
                     raise RuntimeError("An offline handler still resolved")
             else:
@@ -1515,11 +1541,15 @@ class GatewaySwitchFixture(GatewayFixture):
                 cache.write_text(f"[MIME Cache]\n{mime}={router.name};\n")
                 expect_handler(launcher.name)
             app = restart_for_registration()
-            expect_current_handler(declaration="")
             if disconnected:
+                expect_current_handler()
+                if cache.read_bytes() != inactive:
+                    raise RuntimeError("Repair reordered an offline router and its existing fallback")
                 returning.symlink_to("/usr/bin/echo")
-            elif lower.read_bytes() != generic:
-                raise RuntimeError("Repair changed the lower XFCE preference")
+            else:
+                expect_current_handler(declaration="")
+                if lower.read_bytes() != generic:
+                    raise RuntimeError("Repair changed the lower XFCE preference")
             del os.environ["XDG_CURRENT_DESKTOP"]
             expect_handler(router.name)
             if desktop.read_bytes() != single_default or preferences.exists():

@@ -1200,12 +1200,11 @@ pub(crate) fn register_linux(
             ..
         }
     ) && default.is_ok();
-    // Both lookups can temporarily select a desktop-only fallback during
-    // a move. The shared index and declaration outlive that session.
-    // Without the file, only restore the slot when no other app works.
+    // Every advertised slot is a shared fallback, even behind a live
+    // router. Without the file, restore only an otherwise dead first slot.
     let shared = !removed
-        && prior_order.first() == Some(&generated)
-        && (advertises || (!installed && current.is_none()));
+        && ((cached && advertises)
+            || (!installed && current.is_none() && prior_order.first() == Some(&generated)));
     let mut defer = selection_only && !installed && !shared;
     let mut record_only = false;
     let (exec, write_launcher) = if installed {
