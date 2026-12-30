@@ -1,5 +1,6 @@
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
+import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import {
   collectProviderApiKeysForExecution,
   executeWithApiKeyRotation,
@@ -144,7 +145,10 @@ export function createAudioAuthDirResolver(
   cfg: OpenClawConfig,
   agentDir: string,
 ): ResolveAudioAuthDir | undefined {
-  if (cfg.agents?.defaults?.authInheritance?.agentId?.trim()) {
+  if (
+    cfg.agents?.defaults?.authInheritance?.agentId?.trim() ||
+    !tryResolveAmbientOwnerAgentId(cfg)
+  ) {
     return undefined;
   }
   return async (provider, profile) => {

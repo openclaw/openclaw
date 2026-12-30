@@ -130,9 +130,10 @@ describe("audio preflight attachment handoff", () => {
       expected: undefined,
     },
     { name: "no login and a chosen sharing owner", owner: "main", expected: "analyst" },
+    { name: "no login and no default agent", systemAgent: null, expected: "analyst" },
   ])(
     "picks the login folder once for an agent with $name",
-    async ({ login, profile, owner, expected }) => {
+    async ({ login, profile, owner, systemAgent = "ops", expected }) => {
       await withTestDir({ prefix: "openclaw-audio-preflight-login-" }, async (dir) => {
         const agentDir = path.join(dir, "agents", "analyst", "agent");
         const media = await audioFiles(dir, ["voice.wav"]);
@@ -154,7 +155,7 @@ describe("audio preflight attachment handoff", () => {
               agents: {
                 ownership: "explicit",
                 defaults: {
-                  systemAgent: { agentId: "ops" },
+                  ...(systemAgent ? { systemAgent: { agentId: systemAgent } } : {}),
                   ...(owner ? { authInheritance: { agentId: owner } } : {}),
                 },
                 entries: { main: {}, ops: {}, analyst: {} },
