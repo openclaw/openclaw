@@ -16,7 +16,7 @@ import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { ZipWriter } from "@zip.js/zip.js/lib/zip-core-writer.js";
-import { isAlias, isCollection, isMap, parseDocument, visit } from "yaml";
+import { Composer, CST, isAlias, isCollection, isMap, Lexer, Parser, visit } from "yaml";
 
 const allowedKeys = new Set([
   "name",
@@ -73,8 +73,8 @@ function resolveInteger(value) {
 
 function resolveBinary(value) {
   if (Buffer.byteLength(value) !== value.length) throw new Error("Invalid !!binary character");
-  // CPython 3.14 ignores interior padding and non-alphabet ASCII. Only trailing
-  // padding completes a partial quartet. Buffer.from alone silently truncates it.
+  // The legacy skills CI pinned CPython 3.14.8. Its decoder counts every data
+  // character, even after padding. Older Pythons and Buffer.from truncate there.
   const encoded = value.replace(/[^A-Za-z0-9+/=]/g, "");
   const digits = encoded.replaceAll("=", "");
   const rest = digits.length % 4;
@@ -206,10 +206,102 @@ function skillYamlTags(tags) {
   });
 }
 
-function constructFields(doc) {
+function firstQuotedScalar(source) {
+  for (const token of new Lexer().lex(source)) {
+    if (token !== CST.DOCUMENT) return token;
+  }
+  return "";
+}
+
+function physicalLength(token) {
+  return token === CST.DOCUMENT || token === CST.SCALAR || token === CST.FLOW_END
+    ? 0
+    : token.length;
+}
+
+function firstSplitQuote(source) {
+  let offset = 0;
+  let literal = false;
+  for (const token of new Lexer().lex(source)) {
+    offset += physicalLength(token);
+    // A concrete plain or block scalar follows CST.SCALAR. Its contents may
+    // start with punctuation without opening a quoted value.
+    if (
+      !literal &&
+      source[offset] === "\n" &&
+      (token[0] === '"' || token[0] === "'") &&
+      firstQuotedScalar(token + " ") !== token
+    )
+      return offset + 1;
+    literal = token === CST.SCALAR;
+  }
+  return source.length;
+}
+
+function* skillYamlTokens(source) {
+  const lexer = new Lexer();
+  const parser = new Parser();
+  let consumed = 0;
+  let fed = 0;
+  while (fed < source.length) {
+    let chunk = "";
+    let original;
+    const quote = source[consumed];
+    if (consumed < fed && (quote === '"' || quote === "'")) {
+      // The document lexer buffered a quoted scalar at the preceding newline.
+      // SafeLoader allows its next line at any indent. Root-context lexing keeps
+      // quote escaping and document boundaries in the YAML library.
+      original = firstQuotedScalar(source.slice(consumed));
+      const end = consumed + original.length;
+      if (
+        end <= fed ||
+        !original.endsWith(quote) ||
+        (end === source.length && firstQuotedScalar(original + " ") !== original)
+      ) {
+        throw new Error("Invalid YAML in frontmatter: Missing closing quote");
+      }
+      // Finish the buffered token in its original collection. The parser receives
+      // the real bytes for folding, multiline-key checks and source positions.
+      const column = consumed - source.lastIndexOf("\n", consumed - 1);
+      chunk = " ".repeat(column) + quote;
+      fed = end;
+    }
+    // Feed ordinary documents as one chunk. Line-by-line buffering would
+    // repeatedly rescan large literal blocks while waiting for their terminator.
+    const newline = fed === 0 ? firstSplitQuote(source) - 1 : source.indexOf("\n", fed);
+    const end = newline < 0 ? source.length : newline + 1;
+    chunk += source.slice(fed, end);
+    fed = end;
+    for (const token of lexer.lex(chunk, fed < source.length)) {
+      const lexeme = original ?? token;
+      original = undefined;
+      consumed += physicalLength(lexeme);
+      yield* parser.next(lexeme);
+    }
+  }
+  yield* parser.end();
+}
+
+function constructFields(doc, source) {
   const anchors = new Map();
   const merges = new Map();
   visit(doc, {
+    Pair(_position, pair, parents) {
+      const parent = parents.at(-1);
+      if (!isMap(parent) || !parent.flow || !pair.srcToken) return;
+      // SafeLoader accepts multiline explicit keys and key-only flow entries.
+      // An implicit key followed by a colon must end on the line where it began.
+      const { start, key, sep } = pair.srcToken;
+      const colon = sep?.find((token) => token.type === "map-value-ind");
+      if (
+        key &&
+        colon &&
+        !start.some((token) => token.type === "explicit-key-ind") &&
+        source.slice(key.offset, colon.offset).includes("\n")
+      ) {
+        throw new Error("Implicit mapping keys must fit on one line");
+      }
+    },
     Node(position, node, parents) {
       if (node.anchor) {
         if (anchors.has(node.anchor)) throw new Error("Duplicate anchor: " + node.anchor);
@@ -266,22 +358,32 @@ async function validate(directory) {
   if (lines[0].trim() !== "---" || end === -1) {
     throw new Error("Invalid frontmatter format");
   }
-  const doc = parseDocument(lines.slice(1, end).join("\n"), {
+  const source = lines.slice(1, end).join("\n");
+  const composer = new Composer({
     schema: "yaml-1.1",
     customTags: skillYamlTags,
     uniqueKeys: false,
+    keepSourceTokens: true,
   });
+  const documents = composer.compose(skillYamlTokens(source), true, source.length);
+  const doc = documents.next().value;
+  if (!documents.next().done) throw new Error("Invalid YAML in frontmatter: Multiple documents");
   const problem =
     doc.errors[0] ?? doc.warnings.find((warning) => warning.code === "TAG_RESOLVE_FAILED");
   if (problem) {
-    throw new Error("Invalid YAML in frontmatter: " + problem.message);
+    const before = source.slice(0, problem.pos[0]);
+    const line = before.split("\n").length;
+    const column = before.length - before.lastIndexOf("\n");
+    throw new Error(
+      `Invalid YAML in frontmatter: ${problem.message} at line ${line}, column ${column}`,
+    );
   }
   if (!isMap(doc.contents)) {
     throw new Error("Frontmatter must be a YAML dictionary");
   }
   let fields;
   try {
-    fields = constructFields(doc);
+    fields = constructFields(doc, source);
   } catch (error) {
     throw new Error("Invalid YAML in frontmatter: " + error.message, { cause: error });
   }

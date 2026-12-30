@@ -46,4 +46,6 @@ Required: `name`, `description`. Both must be YAML strings. Quote values such as
 
 If an older validator accepted an unquoted description containing `: `, quote the whole value (for example, `description: "Summarize reports: include key changes"`) or use a `|` block scalar. Validation now uses the same typed YAML rules on every machine, without the old dependency-dependent fallback.
 
+If `!!binary` metadata fails validation, encode the original bytes again with standard Base64. Older Python validators could stop decoding at the first padding and ignore trailing data.
+
 OpenClaw also supports `metadata`, `homepage`, `license`, `allowed-tools`, `user-invocable`, `disable-model-invocation`, `command-dispatch`, `command-tool`, and `command-arg-mode`. Add optional fields only when they change runtime behavior or discovery.
