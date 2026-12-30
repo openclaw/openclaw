@@ -76,6 +76,9 @@ function isUpstreamSpendDenial(code: string | undefined, message: string): boole
   try {
     const body = readRecord(JSON.parse(message.replace(/^429(?:\s+|:\s*)/, "")));
     const error = readRecord(body?.error);
+    if (typeof error?.code === "string") {
+      return UPSTREAM_SPEND_CODES.has(error.code);
+    }
     const reason = readRecord(error?.details)?.error_code;
     return reason === "credits_required" || reason === "enforced_spend_limit_reached";
   } catch {

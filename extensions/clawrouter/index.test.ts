@@ -160,6 +160,13 @@ describe("ClawRouter plugin", () => {
       errorMessage: `429 ${JSON.stringify({ error: { details: { error_code: reason } } })}`,
     });
     expect(classify(spend("enforced_spend_limit_reached"))).toBe("route_unavailable");
+    expect(
+      classify({
+        status: 429,
+        code: "429",
+        errorMessage: '429 {"error":{"code":"insufficient_quota"}}',
+      }),
+    ).toBe("route_unavailable");
     expect(classify({ status: 429, code: "project_spend_limit_exceeded" })).toBe(
       "route_unavailable",
     );
