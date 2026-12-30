@@ -173,6 +173,7 @@ export function buildAssistantText(
   body: Record<string, unknown>,
   toolOutput = "",
   activeTask = resolveActiveScenarioTask(input),
+  conversation?: ResponsesInputItem[],
 ) {
   const prompt = extractLastUserText(input);
   const imageCompletionReply = buildImageGenerationCompletionReply(input);
@@ -227,8 +228,12 @@ export function buildAssistantText(
   if (slackMpimHistoryReply !== undefined) {
     return slackMpimHistoryReply;
   }
-  if (/what was the qa canary code/i.test(prompt) && rememberedFact) {
-    return `Protocol note: the QA canary code was ${rememberedFact}.`;
+  if (/what was the qa canary code/i.test(prompt)) {
+    const fact =
+      rememberedFact ?? (conversation && extractRememberedFact(extractUserTurnTexts(conversation)));
+    if (fact) {
+      return `Protocol note: the QA canary code was ${fact}.`;
+    }
   }
   if (
     toolError &&

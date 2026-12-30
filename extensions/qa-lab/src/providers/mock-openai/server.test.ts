@@ -1573,10 +1573,30 @@ describe("qa mock openai server", () => {
       expect(await openAiReply(server, closedRoot, options("waiting"))).toBe(marker);
       expect((await readDebug(server)).toolOutputCallId).toBe(resumed.call_id);
       expect(await openAiReply(server, [resumed], withoutWait("waiting"))).toBe(marker);
-      expect(
-        findToolCall(await respondOpenAi(server, [...running, wait, rootAgain], coldRoot), "wait"),
-      ).toEqual(wait);
+      expectNoTool(await respondOpenAi(server, [...running, wait, rootAgain], coldRoot));
+      expect((await readDebug(server)).echoedWaitCallId).toBe(resumed.call_id);
       expect(await openAiReply(server, [resumed], coldRoot)).toBe(marker);
+      const warmSession = options("warm-root-retry");
+      const warm = findToolCall(await respondOpenAi(server, running, warmSession), "wait");
+      expectNoTool(await respondOpenAi(server, [...running, warm, rootAgain], warmSession));
+      expect((await readDebug(server)).echoedWaitCallId).toBe(callIdOf(warm, "wait"));
+      expect(
+        await openAiReply(server, [toolResult(callIdOf(warm, "wait"), result.output)], warmSession),
+      ).toBe(marker);
+      const stripped = options("cold-no-item");
+      expectNoTool(
+        await respondOpenAi(server, [...running, { ...wait, id: undefined }, rootAgain], stripped),
+      );
+      const recoveredWait = findToolCall(
+        await respondOpenAi(server, [rootAgain], stripped),
+        "wait",
+      );
+      expect(callIdOf(recoveredWait, "wait")).toBe(resumed.call_id);
+      const composite = (id: string) => toolResult(`${resumed.call_id}|${id}`, result.output);
+      expect(await openAiReply(server, [composite("forged")], stripped)).not.toBe(marker);
+      expect(await openAiReply(server, [composite(String(recoveredWait.id))], stripped)).toBe(
+        marker,
+      );
       expect(await openAiReply(server, closedRoot, options("closed-root"))).toBe(marker);
       expect((await readDebug(server)).toolOutputCallId).toBe(resumed.call_id);
       for (const [index, alias] of [
@@ -1734,9 +1754,10 @@ describe("qa mock openai server", () => {
       expect(findToolCall(await respondOpenAi(server, [pending], polling), "wait")).toEqual(wait);
       const done = toolResult(callIdOf(second, "wait"), result.output);
       const coldPoll = options("cold-poll-retry");
-      expect(
-        findToolCall(await respondOpenAi(server, [...chain, second, retry], coldPoll), "wait"),
-      ).toEqual(second);
+      for (const session of [coldPoll, polling]) {
+        expectNoTool(await respondOpenAi(server, [...chain, second, retry], session));
+        expect((await readDebug(server)).echoedWaitCallId).toBe(done.call_id);
+      }
       expect(await openAiReply(server, [done], coldPoll)).toBe(marker);
       const closedPoll = [...chain, second, done, retry];
       expect(await openAiReply(server, closedPoll, options("closed-poll"))).toBe(marker);
@@ -2052,6 +2073,26 @@ describe("qa mock openai server", () => {
         expect(await openAiReply(server, input, restored)).toBe(marker);
         expect(await openAiReply(server, [success], restored)).toBe(marker);
       }
+    },
+  );
+
+  it.each(["before", "after"])(
+    "recalls earlier user facts when an old read ends %s a queued question",
+    async (order) => {
+      const server = await startMockServer();
+      const read = functionCall("read", { path: "QA_MODEL_SWITCH.md" }, "old");
+      const late = toolResult("old", "QA canary code is WRONG-1. Read code: aaaaaaaa-1111");
+      const question = "What was the QA canary code?";
+      const response = await respondOpenAi(
+        server,
+        userInputs(
+          "The QA canary code is ALPHA-7. Reply exactly `OLD-REPLY`.",
+          read,
+          ...(order === "before" ? [late, question] : [question, late]),
+        ),
+      );
+      expectNoTool(response);
+      expect(outputText(response)).toBe("Protocol note: the QA canary code was ALPHA-7.");
     },
   );
 

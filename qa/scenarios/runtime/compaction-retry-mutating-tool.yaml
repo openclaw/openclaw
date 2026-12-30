@@ -184,6 +184,11 @@ flow:
                   cursor = request.cursor;
                   const parent = request.toolOutputCallId;
                   const prior = successors.get(parent);
+                  if (request.echoedWaitCallId !== undefined) {
+                    return prior !== undefined && request.echoedWaitCallId === prior.plannedToolCallId &&
+                      request.plannedToolName === undefined && request.plannedToolCallId === undefined &&
+                      request.plannedToolItemId === undefined && request.codeModeExecSurface === prior.codeModeExecSurface;
+                  }
                   if (prior) {
                     return request.plannedToolName === 'wait' &&
                       request.plannedToolCallId === prior.plannedToolCallId &&
@@ -215,7 +220,7 @@ flow:
               expr: "`expected one exhaustive successful causal continuation chain after the logical write: ${JSON.stringify(postWriteContinuations)}`"
         - set: terminalContinuations
           value:
-            expr: "postWriteContinuations.filter((request) => request.plannedToolName === undefined)"
+            expr: "postWriteContinuations.filter((request) => request.plannedToolName === undefined && request.echoedWaitCallId === undefined)"
         - assert:
             expr: "terminalContinuations.length === 1 && terminalContinuations[0] === continuationChain.terminal && String(terminalContinuations[0].toolOutput ?? '').trim().length > 0 && terminalContinuations[0].toolOutputStructuredError !== true"
             message:
@@ -236,8 +241,9 @@ flow:
                 if (!key) return false;
                 const id = continuationChain.waits[0].plannedToolArgs?.[key];
                 return typeof id === 'string' && id.length > 0 && postWriteContinuations.every((request) => {
-                  if (request.plannedToolName !== 'wait') return true;
-                  if (request.codeModeExecSurface !== surface || request.plannedToolArgs?.[key] !== id) return false;
+                  if (request.plannedToolName !== 'wait' && request.echoedWaitCallId === undefined) return true;
+                  if (request.codeModeExecSurface !== surface ||
+                    (request.plannedToolName === 'wait' && request.plannedToolArgs?.[key] !== id)) return false;
                   const output = String(request.toolOutput ?? '');
                   if (surface === 'native') return /^Script running with cell ID (\S+)/u.exec(output)?.[1] === id;
                   try {

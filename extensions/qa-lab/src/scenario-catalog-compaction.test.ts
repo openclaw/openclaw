@@ -295,6 +295,23 @@ describe("qa compaction scenario catalog", () => {
       ),
     ).toBe(false);
     const replay = { ...firstWait, toolOutputCallId: "call|item" };
+    const echoed = {
+      outcome: "success",
+      toolOutputCallId: "call|item",
+      echoedWaitCallId: "one",
+      codeModeExecSurface: "guest",
+      toolOutput: firstWait.toolOutput,
+    };
+    expect(checkChain(firstWait, echoed, secondWait, completed)).toBe(2);
+    expect(checkChain(echoed, firstWait, secondWait, completed)).toBe(false);
+    for (const change of [
+      { echoedWaitCallId: "other" },
+      { plannedToolName: "wait" },
+      { toolOutput: "aborted" },
+      { codeModeExecSurface: "native" },
+    ]) {
+      expect(checkChain(firstWait, { ...echoed, ...change }, secondWait, completed)).toBe(false);
+    }
     expect(
       checkChain(replay, secondWait, firstWait, { ...completed, toolOutputCallId: "two|item-two" }),
     ).toBe(2);

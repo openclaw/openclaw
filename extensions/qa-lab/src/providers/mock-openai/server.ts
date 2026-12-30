@@ -513,6 +513,7 @@ async function buildResponsesPayload(
   scenarioState: MockScenarioState,
   options: {
     activeTask: ReturnType<typeof resolveActiveScenarioTask>;
+    conversation?: ResponsesInputItem[];
     subagentTurn: ReturnType<typeof resolveMockSubagentTurn>;
     waitForTerminalRequesterSettled: (caseName: string, childSessionKey: string) => Promise<void>;
     requestKind: MockOpenAiRequestKind;
@@ -582,7 +583,13 @@ async function buildResponsesPayload(
       }
     }
     return buildAssistantEvents(
-      buildAssistantText(input, body, options.completion.rawToolOutput, options.activeTask),
+      buildAssistantText(
+        input,
+        body,
+        options.completion.rawToolOutput,
+        options.activeTask,
+        options.conversation,
+      ),
     );
   };
   if (options.requestKind === "compaction-summary") {
@@ -2313,6 +2320,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         const responseBody = replacement ? { ...toolDeclarationBody, input: replacement } : body;
         events = await buildResponsesPayload(responseBody, scenarioState, {
           activeTask,
+          conversation: replacement ? input : undefined,
           subagentTurn,
           waitForTerminalRequesterSettled: terminalRequesterSettleGate.waitUntilSettled,
           requestKind: replacement
@@ -2346,13 +2354,19 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         ? currentYield
         : undefined;
     rejectionAck?.recheckHeldConnection?.();
-    const replay = rejectionAck?.acknowledged
-      ? buildAssistantEvents("")
-      : plannedTool.name === "wait" && completedToolCallId
-        ? replayCodeModeWait(task, root, completedToolCallId, toolOutputCallId, plannedTool.args)
+    const replay =
+      plannedTool.name === "wait" && completedToolCallId
+        ? replayCodeModeWait(
+            task,
+            root,
+            completedToolCallId,
+            toolOutputCallId,
+            plannedTool.args,
+            input,
+          )
         : undefined;
-    if (replay) {
-      events = replay;
+    if (rejectionAck?.acknowledged || replay) {
+      events = replay?.events ?? buildAssistantEvents("");
       plannedTool = extractScenarioPlannedTool(events);
     }
     const terminalRequesterCase =
@@ -2403,6 +2417,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           ? { errorCode: failure.code }
           : {}),
       ...plan,
+      ...(replay?.echoedWaitCallId ? { echoedWaitCallId: replay.echoedWaitCallId } : {}),
       toolOutputCallId:
         (requestKind === "fixture-completion-check"
           ? extractToolOutputCallId(input.slice(0, -1))
@@ -2410,6 +2425,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       ...(toolOutputStructuredError ? { toolOutputStructuredError } : {}),
     });
     if (recorded.outcome === "success") {
+      if (replay?.wait && recorded.plannedToolItemId) {
+        replay.wait.plannedToolItemId ??= recorded.plannedToolItemId;
+      }
       if (plan.plannedToolCallId) {
         if (rejectionAck) {
           rejectionAck.acknowledged = true;

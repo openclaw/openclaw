@@ -177,6 +177,7 @@ export type MockOpenAiRequestSnapshot = QaMockRequestSnapshot & {
   errorCode?: string;
   rawByteLength: number;
   plannedToolItemId?: string;
+  echoedWaitCallId?: string;
   plannedWireToolName?: string;
   plannedExecDigest?: string;
   plannedToolArgs?: Record<string, unknown>;

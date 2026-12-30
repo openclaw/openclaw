@@ -417,6 +417,7 @@ export function replayCodeModeWait(
   completedToolCallId: string,
   receipt: string,
   args: Record<string, unknown> | undefined,
+  input: ResponsesInputItem[],
 ) {
   const parentId = baseCallId(receipt);
   const last = root && task.waits.findLast((wait) => wait.root === root);
@@ -430,7 +431,10 @@ export function replayCodeModeWait(
       baseCallId(wait.toolOutputCallId) === parentId,
   );
   if (!args || !prior?.plannedToolCallId || !isDeepStrictEqual(prior.plannedToolArgs, args)) {
-    return buildAssistantEvents("");
+    return { events: buildAssistantEvents("") };
+  }
+  if (findToolCallByCallId(input, prior.plannedToolCallId)) {
+    return { events: buildAssistantEvents(""), echoedWaitCallId: prior.plannedToolCallId };
   }
   const stream = new MockResponseStream(`resp_${prior.plannedToolCallId}`);
   stream.tool({
@@ -440,7 +444,7 @@ export function replayCodeModeWait(
     call_id: prior.plannedToolCallId,
     id: prior.plannedToolItemId ?? `fc_${prior.plannedToolCallId}`,
   });
-  return stream.complete(16);
+  return { events: stream.complete(16), wait: prior };
 }
 
 function conflictsWithToolPlan(
