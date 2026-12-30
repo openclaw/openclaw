@@ -1289,6 +1289,48 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "requires login consent independently of an executable rule and reuses only the reviewed operation",
+    async () => {
+      const cwd = fixtureDir("login-approval-");
+      const pattern = fs.realpathSync("/bin/echo");
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "on-miss", "deny", { main: { allowlist: [{ pattern }] } }),
+      );
+      const request = {
+        security: "allowlist",
+        ask: "on-miss",
+        cwd,
+        command: buildNodeShellCommand("/bin/echo ok", "linux"),
+        rawCommand: "/bin/echo ok",
+      } as const;
+      const missed = await runLocal(request);
+      expect(missed.runCommand).not.toHaveBeenCalled();
+      expectError(missed.sendInvokeResult, "login");
+      for (const approvalDecision of ["allow-once", "allow-always"] as const) {
+        const approved = await runLocal({ ...request, approvalDecision });
+        expectOk(approved.sendInvokeResult);
+        expect(runArgv(approved.runCommand)).toEqual(request.command);
+        const repeated = await runLocal(request);
+        expect(repeated.runCommand).toHaveBeenCalledTimes(
+          approvalDecision === "allow-always" ? 1 : 0,
+        );
+      }
+      for (const change of [
+        {
+          command: buildNodeShellCommand("/bin/echo changed", "linux"),
+          rawCommand: "/bin/echo changed",
+        },
+        { cwd: fixtureDir("other-cwd-") },
+        { env: { LANG: "C" } },
+        { agentId: "other" },
+      ]) {
+        expect((await runLocal({ ...request, ...change })).runCommand).not.toHaveBeenCalled();
+      }
+      expectOk((await runLocal({ ...request, command: ["/bin/echo", "ok"] })).sendInvokeResult);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "replays a script grant only through a bound Linux node shell command",
     async () => {
       const cwd = fixtureDir("node-shell-script-");

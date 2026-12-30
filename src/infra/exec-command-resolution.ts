@@ -473,11 +473,16 @@ export function matchesCwdBoundArgPattern(entry: ExecAllowlistEntry, expected: s
   );
 }
 
+export const LOGIN_APPROVAL_PREFIX = "=command:login:v1:";
+
 export function classifyExecAllowlistScope(
   entry: Pick<ExecAllowlistEntry, "pattern" | "source" | "argPattern">,
-): "command text" | "argv+cwd" | "argv" | "any args" | "inactive" {
+): "login operation" | "command text" | "argv+cwd" | "argv" | "any args" | "inactive" {
   const pattern = entry.pattern.trim();
   const generated = entry.source === "allow-always";
+  if (generated && pattern.startsWith(LOGIN_APPROVAL_PREFIX)) {
+    return "login operation";
+  }
   if (generated && (pattern.startsWith("=command:") || pattern.startsWith("=node-command:"))) {
     return "command text";
   }
@@ -625,7 +630,7 @@ export function* matchingAllowlistEntries(
   let cwdBoundHash: string | undefined;
   for (const entry of entries) {
     const pattern = entry.pattern?.trim();
-    if (!pattern) {
+    if (!pattern || pattern.startsWith(LOGIN_APPROVAL_PREFIX)) {
       continue;
     }
     const pathSelector = hasPathSelector(pattern);

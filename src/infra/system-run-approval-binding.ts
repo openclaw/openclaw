@@ -23,6 +23,7 @@ import { normalizeHostOverrideEnvVarKey } from "./host-env-security.js";
 import { resolveEnvironmentValue } from "./process-env.js";
 import {
   extractShellWrapperInlineCommand,
+  hasPosixLoginStartup,
   hasPosixShellStartupBeforeInlineCommand,
 } from "./shell-wrapper-resolution.js";
 import { extractShellCommandFromArgv } from "./system-run-command.js";
@@ -56,6 +57,12 @@ import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
 export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval script operand changed before execution";
+export const LOGIN_APPROVAL_WARNING =
+  "Review the whole login operation. Startup files and helpers, including files the agent can edit, can change the directory, environment, code, script contents and arguments. Always allow saves this exact command and initial context for this agent on this host. Future runs can execute changed code without asking.";
+export const LOGIN_APPROVAL_RECOVERY =
+  "Review this login operation interactively on the same node with the same agent, command, directory and environment. Choose Always allow here for unattended use if policy permits.";
+export const LOGIN_REVIEW_REQUIRED =
+  "This request is still pending. Review the full login startup warning and approve with a client that supports login operations.";
 export const APPROVAL_CWD_CHANGE_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind commands after cwd changes";
 export const APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE =
@@ -109,6 +116,51 @@ export function buildSystemRunApprovalEnvBinding(env: unknown): {
     envHash: entries.length === 0 ? null : sha256Hex(JSON.stringify(entries)),
     envKeys: entries.map(([key]) => key),
   };
+}
+
+export async function prepareNodeLoginOperation(params: {
+  argv: string[];
+  cwd?: string;
+  agentId?: string | null;
+  env: NodeJS.ProcessEnv;
+  overrides?: Record<string, string>;
+}) {
+  const { argv, env } = params;
+  if (!hasPosixLoginStartup(argv)) {
+    return undefined;
+  }
+  const cwd = params.cwd ?? process.cwd();
+  const execution = await resolveExternalLauncher(argv, { cwd, env, shellCommand: false });
+  const prepared = await prepareSystemRunExecutableIdentityBinding({
+    segments: [
+      {
+        argv: [execution.rawExecutable],
+        raw: execution.rawExecutable,
+        resolution: { kind: "command", execution, policy: execution },
+      },
+    ],
+    env,
+    cwd,
+    shellCommand: false,
+  });
+  if (!prepared.ok) {
+    return prepared;
+  }
+  const operation = sha256Hex(
+    JSON.stringify([
+      "node",
+      params.agentId ?? null,
+      argv,
+      cwd,
+      normalizeSystemRunEnvEntries(params.overrides),
+      prepared.binding.operands.map((operand) => [
+        operand.executable && operand.invocationPath,
+        operand.snapshot.path,
+        operand.snapshot.sha256,
+      ]),
+    ]),
+  );
+  return { ok: true as const, operation, binding: prepared.binding };
 }
 
 export function buildSystemRunApprovalBinding(params: {

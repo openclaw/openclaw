@@ -28,6 +28,7 @@ import {
 import { resolvePowerShellFileOperand } from "../infra/shell-inline-command.js";
 import {
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
+  prepareNodeLoginOperation,
   resolveMutableFileOperandSnapshot,
   revalidateApprovedMutableFileOperand,
   revalidateSystemRunMutableFileBinding,
@@ -52,6 +53,7 @@ type SystemRunPrepareEnv =
   | {
       ok: true;
       env: Record<string, string>;
+      overrides?: Record<string, string>;
     }
   | {
       ok: false;
@@ -116,6 +118,7 @@ function buildSystemRunPrepareCoverageEnv(params: {
   });
   return {
     ok: true,
+    overrides: envOverrides,
     env: sanitizeHostExecEnv({
       overrides: envOverrides,
       blockPathOverrides: true,
@@ -268,6 +271,19 @@ export async function buildSystemRunApprovalPlan(
   if (!preparedEnv.ok) {
     return preparedEnv;
   }
+  const agentId = normalizeNullableString(params.agentId);
+  const login = bindApproval
+    ? await prepareNodeLoginOperation({
+        argv: hardening.argv,
+        cwd: hardening.cwd,
+        agentId,
+        env: preparedEnv.env,
+        overrides: preparedEnv.overrides,
+      })
+    : undefined;
+  if (login && !login.ok) {
+    return login;
+  }
   const commandText = formatExecCommand(hardening.argv);
   const commandPreview =
     command.previewText && command.previewText !== commandText ? command.previewText : null;
@@ -324,7 +340,8 @@ export async function buildSystemRunApprovalPlan(
       cwd: hardening.cwd ?? null,
       commandText,
       commandPreview,
-      agentId: normalizeNullableString(params.agentId),
+      agentId,
+      ...(login ? { loginOperation: login.operation } : {}),
       sessionKey: normalizeNullableString(params.sessionKey),
       mutableFileOperand: mutableFileOperand.snapshot ?? undefined,
     },

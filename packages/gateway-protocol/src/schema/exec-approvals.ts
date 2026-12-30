@@ -264,6 +264,7 @@ export const ExecApprovalRequestParamsSchema = closedObject({
       argv: Type.Array(Type.String()),
       cwd: Type.Union([Type.String(), Type.Null()]),
       commandText: Type.String(),
+      loginOperation: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
       commandPreview: Type.Optional(Type.Union([Type.String(), Type.Null()])),
       agentId: Type.Union([Type.String(), Type.Null()]),
       sessionKey: Type.Union([Type.String(), Type.Null()]),
@@ -336,6 +337,7 @@ export const ExecApprovalRequestParamsSchema = closedObject({
 export const ExecApprovalResolveParamsSchema = closedObject({
   id: NonEmptyString,
   decision: NonEmptyString,
+  reviewedOperation: Type.Optional(Type.Literal("dynamic-login")),
   reviewer: Type.Optional(ApprovalChannelReviewerSchema),
   grantExpiresInDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 3650 })),
 });

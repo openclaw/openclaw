@@ -33,6 +33,8 @@ import {
   loadExecApprovalsReadOnlyAsync,
 } from "../../infra/exec-approvals.js";
 import {
+  LOGIN_APPROVAL_WARNING,
+  LOGIN_REVIEW_REQUIRED,
   buildSystemRunApprovalBinding,
   buildSystemRunApprovalEnvBinding,
 } from "../../infra/system-run-approval-binding.js";
@@ -200,7 +202,9 @@ export function createExecApprovalHandlers(
           return;
         }
         const envBinding = buildSystemRunApprovalEnvBinding(p.env);
-        const warningText = normalizeOptionalString(p.warningText);
+        const warningText = approvalContext.plan?.loginOperation
+          ? LOGIN_APPROVAL_WARNING
+          : normalizeOptionalString(p.warningText);
         const runtimeConfig = context.getRuntimeConfig();
         const commandHighlighting = resolveExecCommandHighlighting({
           config: runtimeConfig,
@@ -524,6 +528,14 @@ export function createExecApprovalHandlers(
         reviewer,
         exposeAmbiguousPrefixError: true,
         validateDecision: (snapshot) => {
+          if (
+            snapshot.request.systemRunPlan?.loginOperation &&
+            decision !== "deny" &&
+            (params.reviewedOperation !== "dynamic-login" ||
+              client?.internal?.approvalRuntime === true)
+          ) {
+            return { message: LOGIN_REVIEW_REQUIRED };
+          }
           const autoReviewIdentity =
             client?.internal?.approvalRuntime === true
               ? client.internal.agentRuntimeIdentity

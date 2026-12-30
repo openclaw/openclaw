@@ -17,7 +17,12 @@ import {
 } from "../infra/exec-auto-review.js";
 import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
 import { isWindowsNodePlatform } from "../infra/node-shell.js";
-import { APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE } from "../infra/system-run-approval-binding.js";
+import { hasPosixLoginStartup } from "../infra/shell-wrapper-resolution.js";
+import {
+  APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
+  LOGIN_APPROVAL_RECOVERY,
+  LOGIN_APPROVAL_WARNING,
+} from "../infra/system-run-approval-binding.js";
 import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
@@ -144,7 +149,12 @@ async function reviewNodeHostCommand(
     : reasons.includes("node-upgrade-required")
       ? "Update the node and Gateway before saving a permanent approval. Then review the command in an interactive session."
       : undefined;
-  const renewalHint = upgradeHint ? `\n${upgradeHint}` : (approvalAnalysis.renewalHint ?? "");
+  const login = !placed && !target.machine && hasPosixLoginStartup(prepared.argv);
+  const renewalHint = upgradeHint
+    ? `\n${upgradeHint}`
+    : login
+      ? `\n${LOGIN_APPROVAL_RECOVERY}`
+      : (approvalAnalysis.renewalHint ?? "");
   const approvalDecisionAsk =
     nodeApprovalPolicyKnown && nodeAsk !== undefined ? maxAsk(hostAsk, nodeAsk) : "always";
   // A placed command never reaches node system.run, which is what records an
@@ -186,6 +196,11 @@ async function reviewNodeHostCommand(
       "exec denied: host=node allowlist miss (ask=off)" + renewalHint,
     );
   }
+  if (requiresAsk && login && !prepared.plan.loginOperation) {
+    throw execHostShared.execDeniedError(
+      "Update the node and reconnect before reviewing this login operation.",
+    );
+  }
   if (requiresAsk && approvalAnalysis.unboundExecutableLookup) {
     throw execHostShared.execDeniedError(
       "exec denied: " + APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
@@ -211,7 +226,11 @@ async function reviewNodeHostCommand(
       workdir: prepared.cwd,
       host: "node",
       nodeId: target.nodeId,
-      warningText: target.machine ? `Run on SSH machine ${target.machine.name}` : upgradeHint,
+      warningText: target.machine
+        ? `Run on SSH machine ${target.machine.name}`
+        : login
+          ? [LOGIN_APPROVAL_WARNING, upgradeHint].filter(Boolean).join("\n")
+          : upgradeHint,
       trigger: params.trigger,
       toolCallId: params.toolCallId,
       security: hostSecurity,

@@ -14,6 +14,7 @@ import { maxAsk, minSecurity } from "./exec-approvals-policy.js";
 import { resolveExecApprovalsFromFileInternal } from "./exec-approvals-resolver.js";
 import {
   isGeneratedHashedArgPattern,
+  LOGIN_APPROVAL_PREFIX,
   requiresExecApprovalRenewal,
 } from "./exec-command-resolution.js";
 
@@ -151,7 +152,11 @@ function applyRecordedAllowlistMetadata(params: {
       return Object.assign({}, entry, {
         id: entry.id ?? crypto.randomUUID(),
         lastUsedAt: Date.now(),
-        lastUsedCommand: isGeneratedHashedArgPattern(entry.argPattern) ? undefined : params.command,
+        lastUsedCommand:
+          isGeneratedHashedArgPattern(entry.argPattern) ||
+          entry.pattern.startsWith(LOGIN_APPROVAL_PREFIX)
+            ? undefined
+            : params.command,
         lastResolvedPath:
           matchedPaths.get(buildAllowlistEntryMatchKey(entry)) ?? params.resolvedPath,
       });

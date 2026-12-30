@@ -19,6 +19,7 @@ import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
 import type { ExecAuthorizationPlan } from "./exec-authorization-plan.js";
 import {
   isCwdBoundHashedArgPattern,
+  LOGIN_APPROVAL_PREFIX,
   requiresExecApprovalRenewal,
 } from "./exec-command-resolution.js";
 import {
@@ -54,6 +55,26 @@ function buildDurableCommandApprovalPattern(commandText: string): string {
   return `=command:${sha256HexPrefixCore(commandText, 16)}`;
 }
 
+export function matchLoginApproval(allowlist: readonly ExecAllowlistEntry[], operation: string) {
+  const pattern = LOGIN_APPROVAL_PREFIX + operation;
+  return allowlist.find(
+    (entry) =>
+      entry.source === "allow-always" &&
+      entry.pattern === pattern &&
+      entry.argPattern === undefined &&
+      entry.commandText === undefined,
+  );
+}
+
+export function hasWholeLoginRule(matches: readonly ExecAllowlistEntry[], argv: string[]) {
+  return matches.some(
+    (entry) =>
+      !entry.source &&
+      ((entry.pattern.trim() === "*" && !entry.argPattern) ||
+        (entry.pattern === argv[0] && Boolean(entry.argPattern))),
+  );
+}
+
 function buildNodeCommandApprovalPattern(commandText: string): string {
   return `=node-command:${sha256HexPrefixCore(commandText, 16)}`;
 }
@@ -84,6 +105,7 @@ export function hasExactCommandDurableExecApproval(params: {
   return (params.allowlist ?? []).some(
     (entry) =>
       entry.source === "allow-always" &&
+      !entry.pattern.startsWith(LOGIN_APPROVAL_PREFIX) &&
       (entry.pattern === commandPattern ||
         (typeof entry.commandText === "string" && entry.commandText.trim() === normalizedCommand)),
   );
@@ -265,6 +287,7 @@ export async function resolveAllowAlwaysPersistenceDecision(
   params: Parameters<typeof resolveAllowAlwaysPatternCoverage>[0] & {
     agentId?: string | null;
     commandText?: string | null;
+    loginOperation?: string;
     authorizationPlan?: ExecAuthorizationPlan;
     runtimePayload?: boolean;
     uncertainCwd?: boolean;
@@ -298,6 +321,12 @@ export async function resolveAllowAlwaysPersistenceDecision(
     )
   ) {
     return { kind: "one-shot", reasons: ["node-upgrade-required"] };
+  }
+  if (params.loginOperation && params.agentId && !params.runtimePayload) {
+    return {
+      kind: "patterns",
+      patterns: [{ pattern: LOGIN_APPROVAL_PREFIX + params.loginOperation }],
+    };
   }
   if (params.preparedCoverage?.complete === true && params.preparedCoverage.patterns.length > 0) {
     return {

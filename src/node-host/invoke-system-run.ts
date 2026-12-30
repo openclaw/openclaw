@@ -15,6 +15,7 @@ import {
   segmentsForInspection,
 } from "../infra/command-analysis/risks.js";
 import { createDedupeCache } from "../infra/dedupe.js";
+import { hasWholeLoginRule, matchLoginApproval } from "../infra/exec-approvals-allow-always.js";
 import {
   analyzeArgvCommand,
   commitExecAuthorizationLocked,
@@ -61,6 +62,8 @@ import {
 import { buildExecRoutingEnv, SUBAGENT_EXEC_ENV_VAR } from "../infra/openclaw-exec-env.js";
 import { resolvePowerShellFileOperand } from "../infra/shell-inline-command.js";
 import {
+  LOGIN_APPROVAL_RECOVERY,
+  prepareNodeLoginOperation,
   prepareSystemRunExecutableIdentityBinding,
   prepareSystemRunMutableFileBinding,
   resolveMutableFileOperandSnapshot,
@@ -401,12 +404,34 @@ async function evaluateSystemRunPolicyPhase(
     path.win32.basename(cmdDetectionArgv[0]?.trim() ?? ""),
   );
   const cmdInvocation = cmdBase === "cmd.exe" || cmdBase === "cmd";
-  const durableApprovalSatisfied = hasDurableExecApproval({
-    analysisOk,
-    segmentAllowlistEntries,
-    allowlist: approvals.allowlist,
-    commandText: allowlistEvaluation.uncertainCwd ? undefined : parsed.commandText,
-  });
+  const login =
+    security !== "deny" &&
+    (security !== "full" || parsed.delayedApprovalPolicySnapshot || effectivePolicy.autoReview)
+      ? await prepareNodeLoginOperation({ ...parsed, overrides: parsed.envOverrides })
+      : undefined;
+  if (login && !login.ok) {
+    return parsed.deny(login.message);
+  }
+  if (
+    login &&
+    (parsed.approvalSource === "auto-review" ||
+      (parsed.delayedApprovalPolicySnapshot &&
+        parsed.approvalPlan?.loginOperation !== login.operation))
+  ) {
+    return parsed.deny("SYSTEM_RUN_DENIED: review this login operation again before running it.");
+  }
+  const savedLogin = login && matchLoginApproval(approvals.allowlist, login.operation);
+  if (login) {
+    allowlistSatisfied &&= hasWholeLoginRule(allowlistMatches, parsed.argv);
+  }
+  const durableApprovalSatisfied = login
+    ? Boolean(savedLogin)
+    : hasDurableExecApproval({
+        analysisOk,
+        segmentAllowlistEntries,
+        allowlist: approvals.allowlist,
+        commandText: allowlistEvaluation.uncertainCwd ? undefined : parsed.commandText,
+      });
   const inlineEvalExecutableTrusted =
     inlineEvalHit !== null &&
     segmentAllowlistEntries.some((entry) => entry?.source === "allow-always");
@@ -445,8 +470,9 @@ async function evaluateSystemRunPolicyPhase(
     );
   }
 
-  let executableBinding: SystemRunMutableFileBinding | undefined;
+  let executableBinding: SystemRunMutableFileBinding | undefined = login?.binding;
   if (
+    !login &&
     security !== "deny" &&
     (policy.approvedByAsk ||
       fallbackRequest ||
@@ -477,9 +503,9 @@ async function evaluateSystemRunPolicyPhase(
   }
 
   if (!policy.allowed) {
-    const autoReviewBlockedByShellStartup = inspectionSegments.some((segment) =>
-      hasPosixShellStartupBeforeInlineCommand(segment.argv),
-    );
+    const autoReviewBlockedByShellStartup =
+      Boolean(login) ||
+      inspectionSegments.some((segment) => hasPosixShellStartupBeforeInlineCommand(segment.argv));
     const autoReviewEligibility = resolveUnpinnedAutoApprovalEligibility({
       authorizationPlan: await planExecAuthorization({
         analysis: await analyzeArgvCommand({ argv: parsed.argv, cwd: parsed.cwd, env: parsed.env }),
@@ -583,6 +609,9 @@ async function evaluateSystemRunPolicyPhase(
         ? '\nA saved PowerShell -File rule may omit arguments. Check the job definition. Do not test by dropping arguments. Review the exact command on the same node with the same agent and working directory. Choose "Always allow here" when offered to restore unattended runs.'
         : execApprovalRenewalHint(approvals.allowlist);
     }
+    if (login) {
+      return parsed.deny(`${message}. ${LOGIN_APPROVAL_RECOVERY}`, policy.eventReason);
+    }
     if (
       policy.eventReason === "allowlist-miss" &&
       segments.some((segment) => segment.resolution?.shellLaunch?.loginTransport)
@@ -603,11 +632,13 @@ async function evaluateSystemRunPolicyPhase(
     durableApprovalSatisfied &&
     !policy.approvedByAsk &&
     (!policy.analysisOk || !policy.allowlistSatisfied);
-  const durableApprovalRequirement = resolveDurableExecApprovalRequirement({
-    durableApprovalRequired,
-    allowlist: approvals.allowlist,
-    commandText: parsed.commandText,
-  });
+  const durableApprovalRequirement = savedLogin
+    ? "segment-allowlist"
+    : resolveDurableExecApprovalRequirement({
+        durableApprovalRequired,
+        allowlist: approvals.allowlist,
+        commandText: parsed.commandText,
+      });
 
   const approvalContextBound = policy.approvedByAsk || fallbackRequest;
   const hardenedPaths = await hardenApprovedExecutionPaths({
@@ -633,13 +664,15 @@ async function evaluateSystemRunPolicyPhase(
     return parsed.deny(APPROVAL_CWD_DRIFT_DENIED_MESSAGE);
   }
 
-  const plannedAllowlistArgv = resolvePlannedAllowlistArgv({
-    security,
-    shellCommand: parsed.shellPayload,
-    policy,
-    segments,
-    segmentSatisfiedBy,
-  });
+  const plannedAllowlistArgv = login
+    ? undefined
+    : resolvePlannedAllowlistArgv({
+        security,
+        shellCommand: parsed.shellPayload,
+        policy,
+        segments,
+        segmentSatisfiedBy,
+      });
   if (plannedAllowlistArgv === null) {
     return parsed.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
   }
@@ -658,8 +691,13 @@ async function evaluateSystemRunPolicyPhase(
     durableApprovalRequirement,
     strictInlineEval,
     inlineEvalHit,
-    allowlistMatches,
-    allowlistAuthorizationSatisfied,
+    loginOperation: login?.operation,
+    allowlistMatches: savedLogin
+      ? [savedLogin]
+      : login && !allowlistSatisfied
+        ? []
+        : allowlistMatches,
+    allowlistAuthorizationSatisfied: login ? allowlistSatisfied : allowlistAuthorizationSatisfied,
     segments,
     segmentSatisfiedBy,
     authorizationPlan: allowlistEvaluation.authorizationPlan,
@@ -719,17 +757,19 @@ async function executeSystemRunPhase(
     await phase.deny(APPROVAL_SCRIPT_OPERAND_BINDING_DENIED_MESSAGE);
     return;
   }
-  const execArgv = await resolveSystemRunExecArgv({
-    plannedAllowlistArgv: phase.plannedAllowlistArgv,
-    argv: phase.argv,
-    security: phase.security,
-    isWindows: phase.isWindows,
-    policy: phase.policy,
-    shellCommand: phase.shellPayload,
-    segments: phase.segments,
-    segmentSatisfiedBy: phase.segmentSatisfiedBy,
-    authorizationPlan: phase.authorizationPlan,
-  });
+  const execArgv = phase.loginOperation
+    ? phase.argv
+    : await resolveSystemRunExecArgv({
+        plannedAllowlistArgv: phase.plannedAllowlistArgv,
+        argv: phase.argv,
+        security: phase.security,
+        isWindows: phase.isWindows,
+        policy: phase.policy,
+        shellCommand: phase.shellPayload,
+        segments: phase.segments,
+        segmentSatisfiedBy: phase.segmentSatisfiedBy,
+        authorizationPlan: phase.authorizationPlan,
+      });
   if (!execArgv) {
     await phase.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
     return;
@@ -825,6 +865,8 @@ async function executeSystemRunPhase(
     phase.policy.approvalDecision === "allow-always"
       ? await resolveAllowAlwaysPersistenceDecision({
           directNodeAllowlist: phase.shellPayload ? undefined : phase.approvals.allowlist,
+          agentId: phase.agentId,
+          loginOperation: phase.loginOperation,
           segments: phase.segments,
           cwd: phase.cwd,
           env: phase.env,
@@ -849,7 +891,7 @@ async function executeSystemRunPhase(
     ask: phase.ask,
     allowlistSatisfied: phase.allowlistAuthorizationSatisfied || phase.durableApprovalSatisfied,
     ...(delayedAuthorization ? { policySnapshot: phase.evaluationPolicySnapshot } : {}),
-    requireAutoAllowSkills: phase.segmentSatisfiedBy.includes("skills"),
+    requireAutoAllowSkills: !phase.loginOperation && phase.segmentSatisfiedBy.includes("skills"),
     requireExactCommandApproval: phase.durableApprovalRequirement === "exact-command",
     requireDurableAllowlistApproval: phase.durableApprovalRequirement === "segment-allowlist",
   };

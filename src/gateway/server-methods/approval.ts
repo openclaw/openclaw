@@ -17,6 +17,7 @@ import type {
 } from "../../infra/exec-approvals.js";
 import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.js";
 import type { SystemAgentApprovalRequestPayload } from "../../infra/system-agent-approvals.js";
+import { LOGIN_REVIEW_REQUIRED } from "../../infra/system-run-approval-binding.js";
 import type { OpenClawStateDatabaseOptions } from "../../state/openclaw-state-db.js";
 import { prepareApprovalChannelCustody } from "../approval-channel-custody.js";
 import { normalizeControlUiBasePath } from "../control-ui-shared.js";
@@ -415,6 +416,21 @@ export function createApprovalHandlers(
         : resolveApprovalResolver(client);
       const localResolvedBy = resolveLegacyApprovalLabel(client);
       const requestedDecision = resolveParams?.decision ?? null;
+      if (
+        record.kind === "exec" &&
+        requestedDecision &&
+        requestedDecision !== "deny" &&
+        params.execApprovalManager.getLiveSnapshot(record.id)?.request.systemRunPlan
+          ?.loginOperation &&
+        (resolveParams?.reviewedOperation !== "dynamic-login" ||
+          client?.internal?.approvalRuntime === true)
+      ) {
+        respond(false, undefined, {
+          code: ErrorCodes.INVALID_REQUEST,
+          message: LOGIN_REVIEW_REQUIRED,
+        });
+        return;
+      }
       const decisionAllowed =
         requestedDecision === "deny" ||
         (requestedDecision !== null &&

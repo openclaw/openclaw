@@ -177,6 +177,16 @@ export function hasPosixShellStartupBeforeInlineCommand(argv: string[]): boolean
   );
 }
 
+export function hasPosixLoginStartup(argv: string[]): boolean {
+  const candidate = resolveShellWrapperCandidate(argv);
+  return Boolean(
+    candidate &&
+    POSIX_SHELL_WRAPPER_CANONICAL.has(normalizeExecutableToken(candidate.token0)) &&
+    hasPosixLoginStartupBeforeInlineCommand(candidate.argv, POSIX_INLINE_COMMAND_FLAGS) &&
+    !hasPosixInteractiveStartupBeforeInlineCommand(candidate.argv, POSIX_INLINE_COMMAND_FLAGS),
+  );
+}
+
 function findShellWrapperKind(baseExecutable: string): ShellWrapperKind | null {
   if (POSIX_SHELL_WRAPPER_CANONICAL.has(baseExecutable)) {
     return "posix";
