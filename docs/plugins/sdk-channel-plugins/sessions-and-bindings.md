@@ -95,7 +95,7 @@ When you build a binding record:
   `isPluginOwnedSessionBindingRecord(...)` from `openclaw/plugin-sdk/conversation-binding-runtime`.
 - Apply `lifetime.idleTimeoutMs` and `lifetime.maxAgeMs` when `bind` receives them; `0` turns that
   limit off. Report the binding's current values in `metadata`. Declare `capabilities.durable` only
-  when bindings survive a Gateway restart. `/private` needs both.
+  when bindings survive a Gateway restart and `bind` applies `lifetime`. `/private` relies on it.
 - Keep `metadata.agentId` for agent-owned targets with an unscoped session key such as `global`.
 
 ## Native conversation forks

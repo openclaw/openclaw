@@ -30,6 +30,7 @@ import {
 } from "../../../infra/outbound/session-binding-service.js";
 import type { SessionBindingBindInput } from "../../../infra/outbound/session-binding.types.js";
 import type { ReplyPayload } from "../../types.js";
+import { isPrivateDmRoute } from "../commands-private.js";
 import type { HandleCommandsParams } from "../commands-types.js";
 import { resolveAcpCommandBindingContext } from "./context.js";
 
@@ -152,6 +153,12 @@ export async function bindSpawnedAcpSession(params: {
     const boundBy = normalizeOptionalString(existingBinding?.metadata?.boundBy) ?? "";
     if (existingBinding && boundBy && boundBy !== "system" && senderId && senderId !== boundBy) {
       return { ok: false, error: `Only ${boundBy} can rebind this ${labelNoun}.` };
+    }
+    if (isPrivateDmRoute(existingBinding)) {
+      return {
+        ok: false,
+        error: "This DM is in a private session. Send /private off first, then try again.",
+      };
     }
   }
 

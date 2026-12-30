@@ -207,7 +207,11 @@ async function deleteUnboundPrivateSession(
   }
 }
 
-async function closePrivateSession(
+export function isPrivateDmRoute(binding: SessionBindingRecord | null | undefined): boolean {
+  return Boolean(binding?.metadata?.[RETURN_BINDING] ?? binding?.metadata?.[RETURN_SESSION_KEY]);
+}
+
+export async function closePrivateSession(
   params: HandleCommandsParams,
   conversation: ConversationRef,
 ): Promise<CommandHandlerResult> {

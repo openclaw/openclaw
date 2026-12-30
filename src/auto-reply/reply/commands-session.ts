@@ -48,6 +48,7 @@ import {
   rejectNonOwnerCommand,
   rejectUnauthorizedCommand,
 } from "./command-gates.js";
+import { closePrivateSession, isPrivateDmRoute } from "./commands-private.js";
 import { handleStopCommand } from "./commands-session-abort.js";
 import {
   persistCommandSession,
@@ -363,6 +364,9 @@ export const handleSessionCommand: CommandHandler = defineAuthorizedTextCommand(
         );
       }
       if (action === SESSION_ACTION_UNBIND) {
+        if (isPrivateDmRoute(activeBinding)) {
+          return await closePrivateSession(params, bindingContext);
+        }
         const removed = await sessionBindingService.unbind({
           bindingId: activeBinding.bindingId,
           scope: activeBinding.conversation,

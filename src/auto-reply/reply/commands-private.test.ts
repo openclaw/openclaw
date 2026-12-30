@@ -30,7 +30,9 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { resolveCommandArgMenuAsync } from "../commands-registry.js";
 import { buildBuiltinChatCommands } from "../commands-registry.shared.js";
 import type { MsgContext } from "../templating.js";
+import { bindSpawnedAcpSession } from "./commands-acp/bindings.js";
 import { handlePrivateCommand } from "./commands-private.js";
+import { handleSessionCommand } from "./commands-session.js";
 import { buildCommandTestParams } from "./commands.test-harness.js";
 import { resolveSessionResetCommand } from "./session-reset-command.js";
 
@@ -420,6 +422,64 @@ it("returns a DM that was bound to another session to that session on /private o
       }),
     ]);
     expect(resetMock).not.toHaveBeenCalled();
+  });
+});
+
+it.each([
+  {
+    place: "its normal session",
+    previous: undefined,
+    reply: "Private session closed and sealed. Started a fresh normal session.",
+    resets: 1,
+  },
+  {
+    place: "the session it was bound to before",
+    previous: "agent:main:focus",
+    reply:
+      "Private session closed and sealed. This conversation is back on the session it used before /private on.",
+    resets: 0,
+  },
+])("/session unbind returns a private DM to $place", async ({ previous, reply, resets }) => {
+  await withOpenClawTestState({ label: "private-command-unbind" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    if (previous) {
+      records.push({
+        bindingId: "binding-focus",
+        targetSessionKey: previous,
+        targetKind: "session",
+        conversation: { channel, accountId: "default", conversationId: "user-1" },
+        status: "active",
+        boundAt: 1,
+      });
+    }
+    await handlePrivateCommand(params("/private on", cfg), true);
+    const unbind = params("/session unbind", cfg, { SessionKey: records[0]!.targetSessionKey });
+    expect((await handleSessionCommand(unbind, true))?.reply?.text).toBe(reply);
+    expect(records.map((record) => record.targetSessionKey)).toEqual(previous ? [previous] : []);
+    expect(resetMock).toHaveBeenCalledTimes(resets);
+  });
+});
+
+it("keeps a private DM on its private session when an ACP session asks to take it over", async () => {
+  await withOpenClawTestState({ label: "private-command-acp-bind" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    await handlePrivateCommand(params("/private on", cfg), true);
+    const privateKey = records[0]!.targetSessionKey;
+    const result = await bindSpawnedAcpSession({
+      commandParams: params("/acp spawn codex --bind here", cfg, { SessionKey: privateKey }),
+      sessionKey: "agent:codex:acp:new",
+      agentId: "codex",
+      mode: "conversation",
+    });
+    expect(result).toEqual({
+      ok: false,
+      error: "This DM is in a private session. Send /private off first, then try again.",
+    });
+    expect(records.map((record) => record.targetSessionKey)).toEqual([privateKey]);
   });
 });
 
