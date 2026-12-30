@@ -3,6 +3,8 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionsResolveResult } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { isGatewayAccessDeniedError } from "../../lib/gateway-errors.ts";
+import { isUnfinishedSubagent } from "../../lib/session-run-state.ts";
+import { childSessionListQuery } from "../../lib/sessions/child-session-data.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -37,7 +39,6 @@ type ParentScope = {
   agentId: string;
   includeDescendants: boolean;
   query: { spawnedBy: string; agentId?: string };
-  hasRecoveryCheck: (session: GatewaySessionRow, parentKey: string) => boolean;
 };
 
 export class SubagentsPanelSelection {
@@ -346,16 +347,39 @@ export class SubagentsPanelSelection {
         const firstParent =
           session.childOwnerSessionKeys &&
           (target === check.targets[0] ? anchor : target.firstParent);
-        const isRoot =
-          rootKey &&
-          (!root.agentId ||
-            root.agentId === agent ||
-            (parent === "global" &&
-              firstParent &&
-              check.session &&
-              input.hasRecoveryCheck(check.session, firstParent)));
+        if (rootKey && parent === "global") {
+          if (!root.agentId || !firstParent || !session.sessionId) {
+            continue;
+          }
+          const result = await this.sessions
+            .list({
+              ...childSessionListQuery(parent, 1),
+              agentId: root.agentId,
+              subagentView:
+                session.status === "queued" || isUnfinishedSubagent(session)
+                  ? "working"
+                  : "finished",
+              search: key,
+            })
+            .catch((error: unknown) => (isGatewayAccessDeniedError(error) ? null : undefined));
+          if (!current()) {
+            return;
+          }
+          if (
+            !result?.sessions.some(
+              (row) =>
+                row.key === key &&
+                resolveUiSessionRowAgentId(row, agentId) === agentId &&
+                row.sessionId === session.sessionId &&
+                row.lifecycleRevision === session.lifecycleRevision,
+            )
+          ) {
+            uncertain ||= result === undefined || result?.hasMore === true;
+            continue;
+          }
+        }
         if (
-          isRoot ||
+          rootKey ||
           (placed && resolveUiSessionRowAgentId(placed.session, input.agentId) === agent)
         ) {
           check.anchor = anchor;

@@ -7,7 +7,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import pMap from "p-map";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
-import { resolveRecordedRequester } from "../agents/subagents/registry/subagent-child-owner-match.js";
+import { createSubagentReadRequesterResolver } from "../agents/subagents/registry/subagent-child-owner-match.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionCache } from "../infra/gateway-work-metrics.js";
@@ -772,6 +772,9 @@ export function prepareProjectedSessionList(params: {
       ? opts.agentId?.trim().toLowerCase()
       : undefined;
   const rosterOptions = globalParent ? { ...opts, agentId: undefined } : opts;
+  const readRequester = globalParent
+    ? createSubagentReadRequesterResolver(projection.state.cfg)
+    : undefined;
   const prepared = prepareSessionRowSelection(projection, rosterOptions, {
     key: exactKey,
     candidateKeys: params.candidateKeys,
@@ -833,14 +836,12 @@ export function prepareProjectedSessionList(params: {
           if (!isSubagentSessionKey(target.key)) {
             return undefined;
           }
-          if (globalParent) {
+          if (readRequester) {
             const run = presentation.rowContext.subagentRuns.latestRunsByChildSessionKey.get(
               target.key,
             );
             const owner =
-              run?.requesterSessionKey === "global"
-                ? resolveRecordedRequester(run)
-                : target.agentId;
+              run?.requesterSessionKey === "global" ? readRequester(run) : target.agentId;
             if (owner !== globalParent) {
               return undefined;
             }

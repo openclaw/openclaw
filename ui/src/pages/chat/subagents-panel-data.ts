@@ -322,19 +322,6 @@ export class SubagentsPanelData {
         agentId: this.input.agentId,
         includeDescendants: this.input.includeDescendants === true,
         query,
-        hasRecoveryCheck: (session, parentKey) => {
-          for (const { request } of this.unresolved) {
-            if (
-              request.parentKey === parentKey &&
-              request.key === session.key &&
-              request.sessionId === session.sessionId &&
-              request.agentId === resolveUiSessionRowAgentId(session, request.agentId)
-            ) {
-              return true;
-            }
-          }
-          return false;
-        },
       },
       scope,
       this.children,
@@ -553,11 +540,11 @@ export class SubagentsPanelData {
       selected.key,
       selected.agentId,
       row.sessionId,
+      row.lifecycleRevision,
     ]);
     const version = JSON.stringify([
       owner,
       runIdentity(row),
-      row.lifecycleRevision,
       row.subagentRunState,
       row.hasActiveSubagentRun,
       row.sharingRole,

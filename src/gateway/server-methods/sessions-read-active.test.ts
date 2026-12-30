@@ -250,6 +250,43 @@ it("selects current work before pagination and represents an isolated cron run o
   });
 });
 
+it("lists a legacy global helper under the unambiguous requester without a recorded agent", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = {
+      agents: { entries: { research: {} } },
+      session: { scope: "global" },
+    };
+    setRuntimeConfigSnapshot(config);
+    const { list } = sessionReader(config);
+    const key = "agent:research:subagent:retained";
+    await upsertSessionEntryCore(
+      {
+        agentId: "research",
+        sessionKey: key,
+        storePath: resolvePhysicalSessionStorePath({ agentId: "research" }, config),
+      },
+      {
+        sessionId: "legacy-helper",
+        updatedAt: 1,
+        visibility: "shared",
+        spawnedBy: "global",
+        status: "done",
+      },
+    );
+    await addReadSubagent("legacy-run", key, "global", {
+      pauseReason: "sessions_yield",
+      endedAt: 3,
+      endedReason: "subagent-complete",
+    });
+    const result = await list({
+      spawnedBy: "global",
+      agentId: "research",
+      subagentView: "working",
+    });
+    expect(result.sessions.map((row) => row.key)).toEqual([key]);
+  });
+});
+
 it("pages working child agents ahead of newer finished sessions within the parent scope", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const config: OpenClawConfig = { agents: { entries: { main: {}, work: {} } } };

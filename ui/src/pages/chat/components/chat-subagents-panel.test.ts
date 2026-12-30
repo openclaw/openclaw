@@ -612,41 +612,46 @@ it("lets the user check again after a transient recovery inspection failure", as
   ]);
 });
 
-it.each(["account", "session"])("drops the old receipt on a change of %s", async (change) => {
-  let row = waitingChild("selected");
-  const calls: Record<string, unknown>[] = [];
-  const f = mountRows(() => [row], false, {
-    recovery: (request) => {
-      calls.push(request);
-      if (calls.length === 1) {
-        return { status: "available", actions: ["resume"], target: recoveryTarget };
-      }
-      if (request.action === "resume") {
-        return { status: "accepted", actions: [], target: recoveryTarget, operation: "takeover" };
-      }
-      return { status: "inspect-only", actions: [] };
-    },
-  });
-  await f.waitForCount(openSelector(false), 1);
-  f.find(openSelector(false))!.click();
-  await f.waitForCount(recoveryButtons, 1);
-  f.find(recoveryButtons)!.click();
-  await waitForSolid(() => expect(f.panel.textContent).toContain("wasn’t repeated"));
-  expect(calls[2]).toEqual({ ...calls[0], target: recoveryTarget, operation: "resume" });
-  f.connection.publish({ phase: "reconnecting" });
-  if (change === "session") {
-    row = { ...row, sessionId: "new-child" };
-  } else {
-    vi.spyOn(f.connection.gateway.snapshot.client!, "recoveryScope", "get").mockReturnValue(
-      "other-account",
-    );
-  }
-  f.connection.publish({ phase: "connected" });
-  await waitForSolid(() => expect(calls).toHaveLength(4));
-  await nextFrame();
-  expect(calls.slice(3)).toEqual([{ ...calls[0], sessionId: row.sessionId }]);
-  expect(f.panel.querySelector(".chat-subagents__recovery")).toBeNull();
-});
+it.each(["account", "session", "lifecycle"])(
+  "drops the old receipt on a change of %s",
+  async (change) => {
+    let row = { ...waitingChild("selected"), lifecycleRevision: "first" };
+    const calls: Record<string, unknown>[] = [];
+    const f = mountRows(() => [row], false, {
+      recovery: (request) => {
+        calls.push(request);
+        if (calls.length === 1) {
+          return { status: "available", actions: ["resume"], target: recoveryTarget };
+        }
+        if (request.action === "resume") {
+          return { status: "accepted", actions: [], target: recoveryTarget, operation: "takeover" };
+        }
+        return { status: "inspect-only", actions: [] };
+      },
+    });
+    await f.waitForCount(openSelector(false), 1);
+    f.find(openSelector(false))!.click();
+    await f.waitForCount(recoveryButtons, 1);
+    f.find(recoveryButtons)!.click();
+    await waitForSolid(() => expect(f.panel.textContent).toContain("wasn’t repeated"));
+    expect(calls[2]).toEqual({ ...calls[0], target: recoveryTarget, operation: "resume" });
+    f.connection.publish({ phase: "reconnecting" });
+    if (change === "session") {
+      row = { ...row, sessionId: "new-child" };
+    } else if (change === "lifecycle") {
+      row = { ...row, lifecycleRevision: "replacement" };
+    } else {
+      vi.spyOn(f.connection.gateway.snapshot.client!, "recoveryScope", "get").mockReturnValue(
+        "other-account",
+      );
+    }
+    f.connection.publish({ phase: "connected" });
+    await waitForSolid(() => expect(calls).toHaveLength(4));
+    await nextFrame();
+    expect(calls.slice(3)).toEqual([{ ...calls[0], sessionId: row.sessionId }]);
+    expect(f.panel.querySelector(".chat-subagents__recovery")).toBeNull();
+  },
+);
 
 it.each([
   "status first",
@@ -1102,12 +1107,14 @@ it("reconciles an off-page helper under the original global parent across agents
     (query) => (query?.spawnedBy === "global" && query.agentId === "research" ? [helper] : []),
     false,
     {
-      list: ({ subagentView }) =>
-        reconnected
-          ? subagentView === "finished"
-            ? page([finishedChild("other")], { hasMore: true, nextOffset: 1, totalCount: 20 })
-            : page([])
-          : undefined,
+      list: ({ subagentView, search, agentId }) =>
+        search === helper.key && agentId === "research"
+          ? page([done])
+          : reconnected
+            ? subagentView === "finished"
+              ? page([finishedChild("other")], { hasMore: true, nextOffset: 1, totalCount: 20 })
+              : page([])
+            : undefined,
       describe: (key) => ({ session: key === helper.key ? done : null }),
       recovery: (request) => {
         requests.push(request);
@@ -1150,6 +1157,62 @@ it("reconciles an off-page helper under the original global parent across agents
     expect.objectContaining({ key: "global", agentId: "worker" }),
   );
 });
+
+it.each(["research", "worker"])(
+  "verifies an off-page helper from the %s global roster before offering actions",
+  async (agentId) => {
+    const helper = {
+      ...finishedChild("reviewer"),
+      spawnedBy: "global",
+      childOwnerSessionKeys: ["global"],
+      lifecycleRevision: "first",
+    };
+    const recovery = vi.fn(() => ({
+      status: "available",
+      actions: ["takeover"],
+      target: recoveryTarget,
+    }));
+    const described = createDeferred();
+    const f = mountRows(() => [helper], false, {
+      list: (query) =>
+        query.search === helper.key
+          ? page(query.agentId === "research" ? [helper] : [])
+          : page([], { hasMore: true, nextOffset: 1, totalCount: 2 }),
+      describe: (key) => {
+        if (key === helper.key) {
+          described.resolve();
+        }
+        return { session: key === helper.key ? helper : null };
+      },
+      recovery,
+    });
+    f.panel.sessionKey = "global";
+    f.panel.agentId = agentId;
+    f.panel.showRequest = () => helper.key;
+    await described.promise;
+    await nextFrame();
+    if (agentId === "research") {
+      await waitForSolid(() =>
+        expect(f.find(recoveryButtons)?.textContent).toBe("Parent takeover"),
+      );
+      expect(recovery).toHaveBeenCalledWith(
+        expect.objectContaining({ key: helper.key, parentKey: "global", agentId: "worker" }),
+      );
+    } else {
+      expect(recovery).not.toHaveBeenCalled();
+      expect(f.find(recoveryButtons)).toBeNull();
+    }
+    expect(f.request).toHaveBeenCalledWith(
+      "sessions.list",
+      expect.objectContaining({
+        spawnedBy: "global",
+        agentId,
+        search: helper.key,
+        subagentView: "finished",
+      }),
+    );
+  },
+);
 
 it("does not use unverified ancestry for an off-page recovery", async () => {
   const coordinator = child("coordinator");
