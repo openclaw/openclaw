@@ -9,7 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
 type ModelRuntimeDirectiveResolution =
   | { kind: "unchanged" }
-  | { kind: "clear" }
+  | { kind: "clear"; preserveConsent?: true }
   | { kind: "set"; runtime: string; source?: "user"; replace?: true }
   | { kind: "invalid"; runtime: string; errorText: string };
 
@@ -17,8 +17,10 @@ export function resolveModelRuntimeDirective(params: {
   rawRuntime?: string;
   provider: string;
   previousProvider?: string;
+  model?: string;
+  previousModel?: string;
   cfg: OpenClawConfig;
-  sessionEntry?: Pick<SessionEntry, "agentRuntimeOverride">;
+  sessionEntry?: Pick<SessionEntry, "agentRuntimeOverride" | "agentRuntimeOverrideSource">;
 }): ModelRuntimeDirectiveResolution {
   const requestedRuntime = params.rawRuntime?.trim();
   const rawRuntime = requestedRuntime || params.sessionEntry?.agentRuntimeOverride?.trim();
@@ -32,12 +34,21 @@ export function resolveModelRuntimeDirective(params: {
   }
 
   const provider = normalizeProviderId(params.provider);
+  const providerChanged = Boolean(
+    params.previousProvider && normalizeProviderId(params.previousProvider) !== provider,
+  );
+  const modelChanged = Boolean(
+    params.previousModel && params.model && params.previousModel.trim() !== params.model.trim(),
+  );
+  if (!requestedRuntime && providerChanged) {
+    return { kind: "clear" };
+  }
   if (
     !requestedRuntime &&
-    params.previousProvider &&
-    normalizeProviderId(params.previousProvider) !== provider
+    modelChanged &&
+    params.sessionEntry?.agentRuntimeOverrideSource !== "user"
   ) {
-    return { kind: "clear" };
+    return { kind: "clear", preserveConsent: true };
   }
   const compatibleRuntime = resolveCompatibleAgentRuntimeForProvider({
     provider,

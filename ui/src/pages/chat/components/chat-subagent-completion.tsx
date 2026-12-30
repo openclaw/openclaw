@@ -19,7 +19,8 @@ export function ChatSubagentCompletion(props: {
       {(group, index) => (
         <CompletionSentence
           completions={group().entries}
-          sentenceKey={group().key}
+          sentenceKey={group().sentence}
+          times={group().times}
           failed={group().failed}
           elapsed={index() === 0 ? props.elapsed : undefined}
           onOpenSession={props.onOpenSession}
@@ -32,13 +33,18 @@ export function ChatSubagentCompletion(props: {
 function CompletionSentence(props: {
   completions: readonly SubagentCompletion[];
   sentenceKey: string;
+  times: string;
   failed: boolean;
   elapsed?: number;
   onOpenSession?: (key: string) => void;
 }) {
   const names = createMemo(() => subagentCompletionNames(props.completions));
+  const unnamed = () =>
+    props.completions.length > 1 && props.completions.some((entry) => !entry.label);
+  const helper = (index: string) => props.completions[Number(index)];
+  const label = (index: string) => helper(index)?.label ?? t("chat.toolCards.completionAgent");
   const parts = createMemo(() => {
-    if (props.completions.some((entry) => !entry.label)) {
+    if (unnamed()) {
       return [{ type: "literal", value: names() }];
     }
     return new Intl.ListFormat(getLocale(), { type: "conjunction" }).formatToParts([
@@ -54,9 +60,9 @@ function CompletionSentence(props: {
     <div class="chat-tool-msg-collapse chat-tool-msg-collapse--completion">
       <div
         class="chat-tool-msg-summary chat-tool-row chat-tool-row--subagent"
-        aria-label={t(`chat.toolCards.${props.sentenceKey}`, { names: names() })}
+        aria-label={t(`chat.toolCards.${props.sentenceKey}`, { names: names() }) + props.times}
       >
-        <Show when={props.completions.some((entry) => !entry.label)}>
+        <Show when={unnamed()}>
           <span class="chat-tool-msg-summary__icon" aria-hidden="true">
             <Icon name="bot" />
           </span>
@@ -78,13 +84,10 @@ function CompletionSentence(props: {
                     <Show
                       when={props.onOpenSession}
                       fallback={
-                        <span
-                          class="chat-tool-msg-summary__label"
-                          title={props.completions[Number(part().value)]?.label}
-                        >
+                        <span class="chat-tool-msg-summary__label" title={label(part().value)}>
                           <SubagentName
-                            name={props.completions[Number(part().value)]?.label ?? ""}
-                            sessionKey={props.completions[Number(part().value)]?.sessionKey}
+                            name={label(part().value)}
+                            sessionKey={helper(part().value)?.sessionKey}
                           />
                         </span>
                       }
@@ -92,17 +95,17 @@ function CompletionSentence(props: {
                       <button
                         type="button"
                         class="chat-tool-row__subagent-link"
-                        title={props.completions[Number(part().value)]?.label}
+                        title={label(part().value)}
                         onClick={() => {
-                          const entry = props.completions[Number(part().value)];
+                          const entry = helper(part().value);
                           if (entry) {
                             props.onOpenSession?.(entry.sessionKey);
                           }
                         }}
                       >
                         <SubagentName
-                          name={props.completions[Number(part().value)]?.label ?? ""}
-                          sessionKey={props.completions[Number(part().value)]?.sessionKey}
+                          name={label(part().value)}
+                          sessionKey={helper(part().value)?.sessionKey}
                         />
                       </button>
                     </Show>
@@ -116,6 +119,7 @@ function CompletionSentence(props: {
             style={{ "white-space": "pre" }}
           >
             {sentence()[1]}
+            {props.times}
           </span>
         </span>
         <ChatContinuationDelay elapsed={props.elapsed} />

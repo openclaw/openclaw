@@ -73,7 +73,7 @@ export function appendLegacyOwedOutputInTransaction(
     prepareCustomTranscriptReport(
       {
         customType,
-        content: `Command output recovered after restart. The original requester could not be restored, so this output was saved without starting another turn.\n\n${message.content}`,
+        content: `Command output recovered after restart. The agent didn't see this output, and no reply was started.\n\n${message.content}`,
         display: true,
         excludeFromContext: true,
         details: { inputId: row.input_id, source: "legacy-exec-output" },

@@ -49,7 +49,7 @@ import {
   createUserTurnTranscriptRecorder,
 } from "../sessions/user-turn-transcript.js";
 import {
-  restoreScheduledAutomationOperator,
+  admitPluginCommandRequester,
   type RestoredGatewayOperatorAuthority,
 } from "./operator-run-recovery.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
@@ -259,7 +259,7 @@ export async function runPluginCommandScheduledTurn(params: {
         },
       );
       assertParent();
-      restored = await restoreScheduledAutomationOperator({
+      restored = await admitPluginCommandRequester({
         agentId: params.agentId,
         source: schedule.operatorSource,
         context,

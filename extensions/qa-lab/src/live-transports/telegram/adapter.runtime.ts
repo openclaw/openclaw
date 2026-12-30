@@ -51,12 +51,16 @@ type TelegramRuntimeParticipant = {
 
 const TELEGRAM_QA_DIAGNOSTIC_COUNT_LIMIT = 9_999;
 
-type TelegramQaObserverState = {
-  filteredCount: number;
-  matchedCount: number;
-  relevantUpdateKinds: Set<"edit" | "message">;
-  updateCount: number;
-};
+function createTelegramQaObserverState(writeOffset: number | undefined) {
+  return {
+    ownUpdates: 0,
+    otherSenderUpdates: 0,
+    offRouteBotUpdates: 0,
+    matchedCount: 0,
+    relevantUpdateKinds: new Set<TelegramUserbotUpdate["kind"]>(),
+    writeOffset,
+  };
+}
 
 function renderTelegramQaDiagnosticCount(value: number) {
   return value > TELEGRAM_QA_DIAGNOSTIC_COUNT_LIMIT
@@ -64,14 +68,26 @@ function renderTelegramQaDiagnosticCount(value: number) {
     : String(value);
 }
 
-function describeTelegramQaObserverState(state: TelegramQaObserverState) {
+function describeTelegramQaObserverState(
+  state: ReturnType<typeof createTelegramQaObserverState>,
+  writes: string[] | undefined,
+) {
+  const filtered = state.ownUpdates + state.otherSenderUpdates + state.offRouteBotUpdates;
+  const recentWrites =
+    writes && state.writeOffset !== undefined && state.writeOffset <= writes.length
+      ? writes.slice(Math.max(state.writeOffset, writes.length - 4)).join(", ") || "none"
+      : "unavailable";
   const updateKinds =
     state.relevantUpdateKinds.size > 0 ? [...state.relevantUpdateKinds] : ["none"];
   return [
-    `telegram userbot updates=${renderTelegramQaDiagnosticCount(state.updateCount)}`,
-    `filtered=${renderTelegramQaDiagnosticCount(state.filteredCount)}`,
+    `telegram userbot updates=${renderTelegramQaDiagnosticCount(filtered + state.matchedCount)}`,
+    `filtered=${renderTelegramQaDiagnosticCount(filtered)}`,
     `matched=${renderTelegramQaDiagnosticCount(state.matchedCount)}`,
     `update kinds=[${updateKinds.join(",")}]`,
+    `own updates=${renderTelegramQaDiagnosticCount(state.ownUpdates)}`,
+    `other sender updates=${renderTelegramQaDiagnosticCount(state.otherSenderUpdates)}`,
+    `off-route bot updates=${renderTelegramQaDiagnosticCount(state.offRouteBotUpdates)}`,
+    `recent Bot API write statuses in proxy log=[${recentWrites}]`,
   ].join("; ");
 }
 
@@ -180,12 +196,7 @@ export async function createTelegramQaTransportAdapter(
     participantCleanupUncertain ||= errors.length > 0;
     return errors;
   };
-  const observerState: TelegramQaObserverState = {
-    filteredCount: 0,
-    matchedCount: 0,
-    relevantUpdateKinds: new Set(),
-    updateCount: 0,
-  };
+  let observerState = createTelegramQaObserverState(0);
   const accountId = options.sutAccountId?.trim() || "sut";
   const directMessageOnly = options.transportPolicy?.directMessageOnly === true;
   type Route = {
@@ -258,13 +269,17 @@ export async function createTelegramQaTransportAdapter(
       ledger.retire(observer, update.chatId, update.messageId);
       return;
     }
-    observerState.updateCount += 1;
     observerState.relevantUpdateKinds.add(update.kind);
-    if (
-      !routes.has(routeKey(observer, update.chatId, update.forumTopicId)) ||
-      update.senderId !== Number(credential.sutBotId)
-    ) {
-      observerState.filteredCount += 1;
+    if (update.senderId !== Number(credential.sutBotId)) {
+      if (String(update.senderId) === participants[observer]?.testerUserId) {
+        observerState.ownUpdates += 1;
+      } else {
+        observerState.otherSenderUpdates += 1;
+      }
+      return;
+    }
+    if (!routes.has(routeKey(observer, update.chatId, update.forumTopicId))) {
+      observerState.offRouteBotUpdates += 1;
       return;
     }
     observerState.matchedCount += 1;
@@ -395,6 +410,37 @@ export async function createTelegramQaTransportAdapter(
     throw new Error("Telegram userbot runtime did not start.");
   }
   const activeApiProxy = apiProxy;
+  const diagnosticWrites = () => {
+    try {
+      return activeApiProxy?.messageWriteStatuses();
+    } catch {
+      return undefined;
+    }
+  };
+  const diagnosticPolls = () => {
+    try {
+      return activeApiProxy?.pollingCounts();
+    } catch {
+      return undefined;
+    }
+  };
+  let pollBaseline = diagnosticPolls();
+  const describePolls = () => {
+    const baseline = pollBaseline;
+    const current = diagnosticPolls();
+    if (!baseline || !current) {
+      return "unavailable";
+    }
+    const fields = [];
+    for (const [key, start] of Object.entries(baseline)) {
+      const end = current[key];
+      if (end === undefined || end < start) {
+        return "unavailable";
+      }
+      fields.push(`${key}=${renderTelegramQaDiagnosticCount(end - start)}`);
+    }
+    return fields.join(", ");
+  };
   const activeStateRoot = stateRoot;
   let observerStopped = false;
   let apiProxyClosed = false;
@@ -405,7 +451,8 @@ export async function createTelegramQaTransportAdapter(
     requiredPluginIds: ["telegram"],
     supportedActions: [],
     assertTransportHealthy,
-    describeTransportState: () => describeTelegramQaObserverState(observerState),
+    describeTransportState: () =>
+      `${describeTelegramQaObserverState(observerState, diagnosticWrites())}; proxy getUpdates=[${describePolls()}]`,
     async sendInbound(input) {
       leasedRuntime?.heartbeat.throwIfFailed();
       let observer = participants.findIndex(
@@ -566,10 +613,8 @@ export async function createTelegramQaTransportAdapter(
         resetRoutes();
         primaryAlias = undefined;
         deferredReplies = [];
-        observerState.updateCount = 0;
-        observerState.filteredCount = 0;
-        observerState.matchedCount = 0;
-        observerState.relevantUpdateKinds.clear();
+        observerState = createTelegramQaObserverState(diagnosticWrites()?.length);
+        pollBaseline = diagnosticPolls();
       } finally {
         resetting = false;
       }

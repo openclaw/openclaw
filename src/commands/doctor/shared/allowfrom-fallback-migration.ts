@@ -78,6 +78,9 @@ function generatedSchemaAllowsGroupAllowFrom(channelName: string, path: SchemaPa
   return schema !== undefined && schemaAllowsConfigPath(schema, path);
 }
 
+export const namesGroupSender = (value: unknown) =>
+  typeof value === "number" || normalizeOptionalString(value) !== undefined;
+
 function migrateRecord(params: {
   account: ChannelRecord;
   canWriteGroupAllowFrom: boolean;
@@ -92,8 +95,7 @@ function migrateRecord(params: {
   if (
     !params.canWriteGroupAllowFrom ||
     Array.isArray(params.account.groupAllowFrom) ||
-    typeof groupAllowFrom === "number" ||
-    normalizeOptionalString(groupAllowFrom) ||
+    namesGroupSender(groupAllowFrom) ||
     params.parentHadGroupAllowFrom ||
     (params.account.groupPolicy ?? params.parent?.groupPolicy ?? params.defaultGroupPolicy) ===
       "disabled"

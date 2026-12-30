@@ -16,6 +16,7 @@ import {
 } from "../daemon/runtime-paths.js";
 import type { GatewayServiceEnvironmentValueSource } from "../daemon/service-types.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
+import { realpathOrUndefined } from "../infra/realpath-or-undefined.js";
 import type { DaemonInstallWarnFn } from "./daemon-install-runtime-warning.js";
 import type { GatewayDaemonRuntime } from "./daemon-runtime.js";
 
@@ -154,14 +155,6 @@ export function resolveDaemonRuntimeBinDir(runtimePath?: string): string[] | und
   return [path.dirname(trimmed)];
 }
 
-function safeRealpathSync(inputPath: string): string | undefined {
-  try {
-    return fs.realpathSync.native(inputPath);
-  } catch {
-    return undefined;
-  }
-}
-
 export function resolveDaemonServicePathDirs(params: {
   runtimePath?: string;
   argv?: string[];
@@ -175,13 +168,13 @@ export function resolveDaemonServicePathDirs(params: {
   const argv1 = argv[1]?.trim();
   const dirs = new Set(resolveDaemonRuntimeBinDir(params.runtimePath));
   const addDurable = (dir: string) => {
-    if (!isDisposableInstallPath(safeRealpathSync(dir) ?? path.resolve(dir))) {
+    if (!isDisposableInstallPath(realpathOrUndefined(dir) ?? path.resolve(dir))) {
       dirs.add(dir);
     }
   };
   const commandName = path.basename(argv1 ?? "");
   const durableBinDir =
-    argv1 && isDisposableInstallPath(safeRealpathSync(argv1) ?? path.resolve(argv1))
+    argv1 && isDisposableInstallPath(realpathOrUndefined(argv1) ?? path.resolve(argv1))
       ? resolveDurableServiceBinDir(env, platform, { planned: params.durableCliPlanned })
       : undefined;
   if (durableBinDir) {
@@ -198,7 +191,7 @@ export function resolveDaemonServicePathDirs(params: {
     addDurable(path.dirname(argv1));
   }
 
-  const argvRealpath = argv1 && path.isAbsolute(argv1) ? safeRealpathSync(argv1) : undefined;
+  const argvRealpath = argv1 && path.isAbsolute(argv1) ? realpathOrUndefined(argv1) : undefined;
   for (const rawSegment of (env.PATH ?? "").split(path.delimiter)) {
     const segment = rawSegment.trim();
     if (!path.isAbsolute(segment)) {
@@ -208,7 +201,7 @@ export function resolveDaemonServicePathDirs(params: {
     if (!fs.existsSync(candidate)) {
       continue;
     }
-    const candidateRealpath = safeRealpathSync(candidate);
+    const candidateRealpath = realpathOrUndefined(candidate);
     if (argvRealpath && candidateRealpath && candidateRealpath !== argvRealpath) {
       const activeRoot = resolveOpenClawPackageRootSync({ argv1: argvRealpath });
       if (

@@ -76,9 +76,9 @@ openclaw --update
 
 There is no `--verbose` flag. For Gateway verbosity, see [Gateway logging](/gateway/logging).
 
-**Older versions need confirmation.** A target that is older than the installed version,
-or whose version is unknown, asks for confirmation or needs `--yes`. `--dry-run --json`
-shows `currentVersion`, `targetVersion`, and `downgradeRisk` (`null` means unknown).
+**Older versions.** An older or unknown target needs confirmation or `--yes`. `--dry-run --json` shows `currentVersion`,
+`targetVersion`, and `downgradeRisk` (`null` means unknown). Chat, the `gateway` agent tool, and the
+Control UI refuse older npm releases; `openclaw update status` shows the command.
 
 **On a Git checkout,** `--tag v2026.12.7` selects that release tag; the `v` is optional.
 `--sha <commit>` selects an exact commit and cannot be combined with
@@ -104,7 +104,7 @@ Older versions can break configuration and cannot always read newer databases. R
 | Nix                                          | Refused. Update the flake input.                                                                                                                                                                                                    |
 | Immutable release layout                     | Needs explicit adoption first. See [Immutable release installations](#immutable-release-installations).                                                                                                                             |
 
-A skipped install exits successfully and prints what to do instead.
+A skipped install exits successfully and prints what to do.
 
 If an older updater cannot find your npm prefix, run
 `NPM_CONFIG_PREFIX="$(npm prefix -g)" openclaw update`. To update without the updater,
@@ -115,10 +115,10 @@ use the [manual procedure](/install/updating/update-methods#alternative-manual-n
 **Windows.** A Gateway task for your own account updates from a normal terminal. A task
 for another account (including SYSTEM), or one that needs the highest privileges, needs
 **Run as administrator**; otherwise you get `windows-task-elevation-required`. If the
-package folder is locked, close the processes that use it and retry.
+package folder is locked, close processes using it and retry.
 
 **Gateway stop.** `gateway-stop-unverified` means OpenClaw cannot check the service that
-runs the Gateway. Stop the Gateway yourself, then rerun the update.
+runs the Gateway. Stop it yourself, then retry.
 
 **Temp directories.** If OpenClaw warns that a temp directory is unsafe, run
 `chmod +t` on a shared one or `chmod go-w` on a private one.
@@ -131,15 +131,15 @@ service and run `openclaw doctor --fix`.
 
 ## Configuration and admission errors
 
-| Code                                        | Meaning and fix                                                                                                                                                 |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid-config`                            | The config is not valid. Fix a syntax error or a broken `$include` in the named file. For unknown keys, run `openclaw doctor --fix`, then correct what remains. |
-| `config-read-failed`                        | Config file unreadable, with a filesystem error code when known.                                                                                                |
-| `gateway-ownership-unverified`              | A Gateway is using the state. Stop it and retry.                                                                                                                |
-| `gateway-maintenance-busy`                  | Maintenance is running. Wait, or stop it.                                                                                                                       |
-| `database-schema-preflight`                 | The databases do not fit the target version. See `lastRun.origin.nextAction` in `openclaw update status --json`.                                                |
-| `database-engine-preflight`                 | You use PostgreSQL and the target does not support it. Stay on the current version, or move back to SQLite first.                                               |
-| `plugins.load.paths: plugin path not found` | Older updaters only. Restore the custom plugin directory or remove its path.                                                                                    |
+| Code                                        | Meaning and fix                                                                                                                                                                       |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid-config`                            | The config is not valid. Fix a syntax error or a broken `$include` in the named file. For unknown keys, copy the refusal's profile-aware recovery command, then correct what remains. |
+| `config-read-failed`                        | Config file unreadable, with a filesystem error code when known.                                                                                                                      |
+| `gateway-ownership-unverified`              | A Gateway is using the state. Stop it and retry.                                                                                                                                      |
+| `gateway-maintenance-busy`                  | Maintenance is running. Wait, or stop it.                                                                                                                                             |
+| `database-schema-preflight`                 | The databases do not fit the target version. See `lastRun.origin.nextAction` in `openclaw update status --json`.                                                                      |
+| `database-engine-preflight`                 | You use PostgreSQL and the target does not support it. Stay on the current version, or move back to SQLite first.                                                                     |
+| `plugins.load.paths: plugin path not found` | Older updaters only. Restore the custom plugin directory or remove its path.                                                                                                          |
 
 Settings from older versions are accepted when Doctor can migrate them.
 
@@ -314,8 +314,8 @@ the new Gateway is ready, and roll back if it is not.
 Where possible, migrations run on copies, so a failed start leaves the original databases
 unchanged. This is not a backup: create a
 [verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup)
-before a significant update. After a successful update, old recovery copies are removed
-automatically; see [`update cleanup`](/cli/update/repair-and-recovery#update-cleanup).
+before a significant update. Recovery copies can stay after an update; see
+[`update cleanup`](/cli/update/repair-and-recovery#update-cleanup).
 
 With PostgreSQL, the server needs space for both copies and the role needs `CREATE`.
 Stores too large to copy in time are migrated in place with a warning and have **no

@@ -71,6 +71,7 @@ export type ChatAttachment = {
   recordingRevision?: string;
   fileName?: string;
   sizeBytes?: number;
+  imageSize?: { width: number; height: number };
   browserAnnotation?: BrowserAnnotationAttachment;
   selectionAnnotation?: ChatSelectionAnnotation;
   workContext?: ChatWorkContext;
@@ -78,7 +79,7 @@ export type ChatAttachment = {
 
 export type DurableComposerDraftAttachment = Omit<
   ChatAttachment,
-  "id" | "dataUrl" | "previewUrl"
+  "id" | "dataUrl" | "previewUrl" | "imageSize"
 > & {
   blob: Blob;
 };
@@ -185,8 +186,11 @@ export type { ToolApprovalReview } from "../../../../src/shared/tool-approval-re
 
 export type ChatQueueDisplayItem = ChatQueueItem & {
   serverQueued?: true;
+  unconfirmed?: true;
   serverTextSlashCommand?: true;
   waitingFor?: "automation" | "background";
+  steering?: true;
+  sendNow?: true;
   removing?: boolean;
   cancelled?: true;
 };
@@ -212,7 +216,6 @@ export type ChatQueueItem = {
   widgetPrompt?: true;
   pendingRunId?: string;
   offlineTarget?: "captured" | "guarded";
-  displayTargetRunId?: string | null;
   waitingForInjection?: true;
   sendAttempts?: number;
   sendError?: string;
@@ -285,6 +288,7 @@ export type ChatItem =
       collapsedBody?: true;
       showTimestamp?: true;
       handoffBoundary?: true;
+      continuationSource?: "exec" | "restart" | "subagent";
       activityBoundary?: true;
       skillChanges?: SkillWorkshopChangeNotice;
       pluginNotice?: {
@@ -325,7 +329,6 @@ export type ChatItem =
       replyToMessage?: MessageGroup["replyToMessage"];
       replyPreviousMessageId?: string;
       runId?: string;
-      boundaryId?: string;
     }
   | {
       kind: "reading-indicator";
@@ -334,7 +337,6 @@ export type ChatItem =
       waitingOn?: "subagents";
       request?: { askedAt: number; runIds: readonly string[] };
       runId?: string;
-      boundaryId?: string;
     }
   | { kind: "question"; key: string; questionId: string; startedAt: number };
 
@@ -398,11 +400,13 @@ export function accumulatedStreamText(
 export type MessageGroup = {
   compaction?: ChatCompaction;
   startsActivityGroup?: true;
+  continuesTurn?: true;
   kind: "group";
   key: string;
   role: string;
   senderLabel?: string | null;
   senderSession?: { sessionKey?: string; agentId?: string; label?: string } | null;
+  recipientSession?: MessageGroup["senderSession"];
   sender?: SenderIdentity;
   suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];

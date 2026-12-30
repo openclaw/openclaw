@@ -806,6 +806,26 @@ describe("runSetupWizard", () => {
     },
   );
 
+  it("keeps the selected setup owner when offering memory import for an existing fleet", async () => {
+    const workspace = await makeCaseDir("fleet-memory-");
+    readConfigFileSnapshot.mockResolvedValue(
+      configSnapshot({
+        wizard: { securityAcknowledgedAt: "2026-06-30T00:00:00.000Z" },
+        agents: {
+          ownership: "explicit",
+          defaults: { workspace, systemAgent: { agentId: "ops" } },
+          entries: { ops: {}, work: {} },
+        },
+      }),
+    );
+
+    await runWizard({ workspace });
+
+    expect(runSetupMemoryImportStep).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: "ops" }),
+    );
+  });
+
   it("keeps the old workspace if creation fails after confirmation", async () => {
     const current = await makeCaseDir("fleet-current-");
     const workspace = path.join(current, "next");

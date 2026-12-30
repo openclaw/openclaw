@@ -26,8 +26,10 @@ them. Each session remembers its own layout in this browser. For shortcuts, see
 On iPad, **Panels** opens a drawer below the chat in either orientation.
 On phones, use the **Panels** button. The selected tool fills the conversation area.
 
-- **Details** shows task progress, pull requests, and automations. **Pause all**
-  pauses future runs of every automation you can manage in this session.
+- **Details** shows task progress, pull requests, and automations. On desktop,
+  **Pull requests** shows up to five entries. With nine linked requests, select
+  **Show 4 more** to see all nine or **Show less** to return to five.
+  **Pause all** pauses future runs of every automation you can manage in this session.
   **Resume** restarts only the ones you paused together, until you reload the page.
 - In **Review**, choose **Sync locally** to copy a command that mirrors the
   session's committed changes in a local checkout.
@@ -80,6 +82,8 @@ Your other draft stays in the original chat.
 
 - Drag the dock's left edge, or focus it and use the arrow keys, to resize it from
   360 to 480 pixels. On phones and iPads it opens as a full-width sheet.
+- In split view, the dock hides while a pane shows the same conversation. It returns
+  when that pane closes or shows something else.
 - When a panel leaves too little room for the page, the sidebar collapses. It
   returns when there is space, unless you collapsed it yourself.
 - With read-only access, the dock opens in view-only mode.
@@ -103,8 +107,11 @@ permissions as Home. On desktop it can dock right or bottom. Opening it replaces
 Home, Ask OpenClaw, or another conversation dock.
 
 An attached reference shows its title below your sent message, or **Context attached**
-if it has no title. Select it to inspect the context captured when you sent the message.
-In your agent's main conversation, these labels don't appear.
+if it has no title. Select it to open the original item if the plugin supports it.
+Otherwise, the label expands to show the context captured when you sent the message.
+In your agent's main conversation, only card and question references show a label.
+The page you're viewing stays hidden. If a saved reference also identifies another chat,
+**Context attached** keeps that chat's title private.
 
 ## Operator terminal
 

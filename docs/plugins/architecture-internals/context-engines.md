@@ -86,12 +86,17 @@ import {
   delegateCompactionToRuntime,
 } from "openclaw/plugin-sdk/core";
 
+// `commitAcceptedTurn` is your own helper, not part of the plugin SDK.
 export default function (api) {
   api.registerContextEngine("my-memory-engine", (ctx) => ({
     info: {
       id: "my-memory-engine",
       name: "My Memory Engine",
       ownsCompaction: false,
+      transcriptSemantics: {
+        currentTurnFence: "before-current-turn-entry-v1",
+        turnAdvancementIdempotency: "atomic-idempotent-v1",
+      },
     },
     async ingest() {
       return { ingested: true };
@@ -110,9 +115,36 @@ export default function (api) {
     async compact(params) {
       return await delegateCompactionToRuntime(params);
     },
+    async commitTurn({ advancementKey, messages }) {
+      // Resolves to { status: "committed" }, or { status: "duplicate" } for a repeated key.
+      return await commitAcceptedTurn({ advancementKey, messages });
+    },
   }));
 }
 ```
+
+`commitTurn` must store the turn and key in one atomic write. If it or either
+`transcriptSemantics` declaration is missing, durable turns use the `legacy` engine. See
+[Durable turns](/concepts/context-engine#durable-turns) for the full contract.
+
+### Recovery request boundary
+
+During forced `compact()` calls with `reason: "budget"` or `reason: "overflow"`,
+`runtimeContext.requestFromEntryId?: string` identifies the original admitted user
+transcript entry for the active request. It does not identify the latest user-role
+message, which may be an inter-session notification.
+
+If you declare `info.acceptedHostParams`, include `"runtimeContext"` to receive this
+hint. The host supplies it only when the admission matches the active agent,
+session key, session ID, and transcript store, and the entry ID is nonblank. No
+admission receipt or additional storage paths are exposed by this hint.
+
+Before using the ID as a request boundary, check that it identifies a visible
+user message in the transcript snapshot your plugin is compacting. The hint is
+optional: it can be absent when there is no matching admission, including after a
+session rotation. When compaction switches transcript targets, the hint is removed
+before follow-up maintenance. Handle absence and a failed snapshot check
+explicitly; neither provides a verified request boundary.
 
 ### Compaction progress
 

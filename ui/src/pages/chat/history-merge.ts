@@ -36,14 +36,16 @@ import { settleChatFailureEvidence } from "./chat-failure-evidence.ts";
 import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
-import { isPendingSendMessage, transcriptMessageSourceKey } from "./chat-thread-item-identity.ts";
+import { isPendingSendMessage } from "./chat-thread-item-identity.ts";
 import { steerTargetRunId } from "./stream-causal-boundary.ts";
 import type {
   ChatContextHandoff,
+  ChatRunContinuation,
   CompactionStatus,
   ProviderPolicyNotice,
 } from "./tool-stream-contract.ts";
 
+export const pendingHistoryReads = new WeakMap<object, () => Promise<unknown> | undefined>();
 const chatSessionProjections = new WeakMap<
   object,
   {
@@ -72,6 +74,7 @@ type ChatSessionProjectionOwner = ChatComposerScope &
     compactionClearTimer?: number | null;
     providerPolicyNotice?: ProviderPolicyNotice | null;
     chatContextHandoff?: ChatContextHandoff | null;
+    chatRunContinuation?: ChatRunContinuation | null;
   };
 
 function resetCompactionProjection(owner: ChatSessionProjectionOwner): void {
@@ -137,7 +140,6 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
   };
   return {
     initial: handoff,
-    activeRunId: owner.chatRunId,
     deliveredInScope,
     accept: (runIds: ReadonlySet<string>, awaitTranscriptReceipt = false) => {
       runIds.forEach((runId) => retire(runId, awaitTranscriptReceipt));
@@ -186,190 +188,6 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
       return message;
     },
   };
-}
-
-export function chatInputSuccessors<T extends object>(
-  order: readonly string[],
-  current: ReadonlyMap<string, T>,
-  identityFor: (item: T) => SessionMessageIdentity | null,
-  isPending: (key: string) => boolean,
-) {
-  const observed = new Set(order);
-  const inputPositions = new Map<string, number>();
-  const runPositions = new Map<string, number>();
-  const candidates: { key: string; index: number; saved: boolean; targetRunId?: string }[] = [];
-  const onlyPending = order.every(isPending);
-  let tailStart = -1;
-  for (const [key, item] of current) {
-    if (observed.has(key) && !isPending(key)) {
-      tailStart = candidates.length;
-    }
-    const identity = identityFor(item);
-    if (!identity || identity.isImported) {
-      continue;
-    }
-    const index = inputPositions.size;
-    if (identity.role === "assistant" && identity.runId && !runPositions.has(identity.runId)) {
-      runPositions.set(identity.runId, index);
-    }
-    if (identity.role !== "user") {
-      continue;
-    }
-    inputPositions.set(key, index);
-    if (identity.runId) {
-      runPositions.set(identity.runId, index + 1);
-    }
-    const saved = identity.id !== null || identity.sequence !== null;
-    const targetRunId = saved && "message" in item ? steerTargetRunId(item.message) : undefined;
-    if (targetRunId && !runPositions.has(targetRunId)) {
-      runPositions.set(targetRunId, index);
-    }
-    if (saved || (!observed.has(key) && identity.sendId)) {
-      candidates.push({ key, index, saved, targetRunId });
-    }
-  }
-  return (key: string, targetRunId?: string, afterKey?: string | null) => {
-    const position = order.indexOf(key);
-    if (position < 0) {
-      return undefined;
-    }
-    let target = targetRunId ? runPositions.get(targetRunId) : undefined;
-    if (target === undefined && afterKey) {
-      const after = inputPositions.get(afterKey);
-      if (after !== undefined) {
-        target = after + 1;
-      }
-    }
-    const next = order
-      .slice(position + 1)
-      .find((candidate) => (inputPositions.get(candidate) ?? -1) >= (target ?? 0));
-    if (next) {
-      const pending = isPending(next) && current.get(next);
-      if (
-        target === undefined ||
-        (pending && "message" in pending && steerTargetRunId(pending.message) === targetRunId)
-      ) {
-        return next;
-      }
-    }
-    const handoff = !current.has(key);
-    const anchored = tailStart >= 0 && (handoff || targetRunId !== undefined);
-    const limit = next ? inputPositions.get(next) : undefined;
-    return (
-      candidates.find((candidate, index) => {
-        if (targetRunId && candidate.targetRunId === targetRunId) {
-          return false;
-        }
-        if (target !== undefined) {
-          return candidate.index >= target && (limit === undefined || candidate.index < limit);
-        }
-        return (
-          !observed.has(candidate.key) &&
-          index >= tailStart &&
-          (anchored || (handoff && (onlyPending || !candidate.saved)))
-        );
-      })?.key ?? next
-    );
-  };
-}
-
-function retainChatInputOrder(
-  previous: SessionProjectionState,
-  projection: SessionProjectionState,
-  submissions: ReturnType<typeof readChatSubmissionBatch>,
-  incomingId?: string,
-): SessionProjectionState {
-  if (!projection.entries.some((entry) => entry.pending && awaitsSteerTranscript(entry.message))) {
-    return projection;
-  }
-  const position = incomingId ? submissions?.deliveredInScope(incomingId)?.requestOrder : undefined;
-  if (incomingId && position === undefined) {
-    return projection;
-  }
-  const inputs = new Map<string, SessionProjectionEntry>();
-  for (const entry of projection.entries) {
-    const key = transcriptMessageSourceKey(entry.message);
-    if (key) {
-      inputs.set(key, entry);
-    }
-  }
-  const history = previous.entries.length ? previous.entries : projection.entries;
-  const order = history.flatMap((entry) => transcriptMessageSourceKey(entry.message) ?? []);
-  if (position) {
-    const key = `send:${incomingId}`;
-    if (order.includes(key)) {
-      return projection;
-    }
-    const later = order.findIndex((candidate) => {
-      const sendId = inputs.get(candidate)?.identity?.sendId;
-      const other = sendId && submissions?.deliveredInScope(sendId)?.requestOrder;
-      return other && other.sequence > position.sequence;
-    });
-    order.splice(later < 0 ? order.length : later, 0, key);
-  }
-  const followingChatInput = chatInputSuccessors(
-    order,
-    inputs,
-    (entry) => entry.identity,
-    (key) => inputs.get(key)?.pending === true,
-  );
-  let entries: SessionProjectionEntry[] | undefined;
-  for (const key of order.toReversed()) {
-    const entry = inputs.get(key);
-    if (!entry?.pending || !awaitsSteerTranscript(entry.message)) {
-      continue;
-    }
-    const targetRunId = steerTargetRunId(entry.message);
-    const incoming = entry.pendingRunId === incomingId;
-    const retained =
-      !targetRunId && entry.pendingRunId
-        ? submissions?.deliveredInScope(entry.pendingRunId)
-        : undefined;
-    const afterKey = incoming ? position?.afterKey : retained?.requestOrder?.afterKey;
-    const after = afterKey && inputs.get(afterKey);
-    const active = submissions?.activeRunId ?? undefined;
-    let placement = targetRunId;
-    if (incoming && retained) {
-      const prompt = active ? inputs.get(`send:${active}`) : undefined;
-      const timestamp = asNullableRecord(prompt?.message)?.timestamp;
-      if (
-        !prompt?.live &&
-        typeof timestamp === "number" &&
-        timestamp < retained.message.timestamp
-      ) {
-        placement = active;
-      } else if (after) {
-        placement = steerTargetRunId(after.message) ?? after.identity?.runId ?? undefined;
-      }
-    }
-    let next = followingChatInput(key, placement, incoming ? afterKey : undefined);
-    if (
-      !next &&
-      active &&
-      retained?.pending &&
-      retained.message["__openclaw"].state === undefined
-    ) {
-      next = `send:${active}`;
-    }
-    const anchor = next && inputs.get(next);
-    if (!anchor) {
-      continue;
-    }
-    const current = entries ?? projection.entries;
-    const before = current.indexOf(anchor);
-    if (!targetRunId && after && current.indexOf(after) >= before) {
-      continue;
-    }
-    const from = current.indexOf(entry);
-    if (from > before) {
-      entries ??= projection.entries.slice();
-      entries.splice(from, 1);
-      entries.splice(before, 0, entry);
-    }
-  }
-  return entries
-    ? { ...projection, entries, messages: entries.map((entry) => entry.message) }
-    : projection;
 }
 
 function admitRetainedSubmissionProjection(
@@ -464,6 +282,7 @@ export function advanceProjectedInputLeaf(
   owner: ChatSessionProjectionOwner,
   entryId: string,
   inputIndex = owner.chatMessages.length - 1,
+  leaf = owner.chatDisplayedLeafEntryId,
 ): boolean {
   const current = chatSessionProjections.get(owner);
   const projection = current?.projection;
@@ -478,7 +297,6 @@ export function advanceProjectedInputLeaf(
   ) {
     return false;
   }
-  const leaf = owner.chatDisplayedLeafEntryId;
   const previous = readSessionMessageIdentity(owner.chatMessages[inputIndex - 1]);
   const followsLeaf =
     leaf === null
@@ -507,38 +325,8 @@ export function setActiveChatRun(owner: ChatSessionProjectionOwner, runId: strin
   if (owner.chatRunId === runId) {
     return;
   }
+  void pendingHistoryReads.get(owner)?.();
   owner.chatRunId = runId;
-  const current = chatSessionProjections.get(owner)?.projection;
-  if (!current || !owner.chatSubmissions) {
-    return;
-  }
-  const submissions = readChatSubmissionBatch(owner, current.scope);
-  let entries: SessionProjectionEntry[] | undefined;
-  for (const [index, entry] of current.entries.entries()) {
-    const id = entry.pendingRunId;
-    if (!entry.pending || !id || id === runId || !isPendingSendMessage(entry.message)) {
-      continue;
-    }
-    const submission = submissions?.deliveredInScope(id);
-    if (!submission?.pending || !submission.requestOrder || submission.requestOrder.targetRunId) {
-      continue;
-    }
-    entries ??= current.entries.slice();
-    if (submission.message["__openclaw"].state !== "sending") {
-      continue;
-    }
-    submission.requestOrder.targetRunId = runId;
-    const message = submission.message;
-    submission.message = {
-      ...message,
-      __openclaw: { ...message["__openclaw"], steerTargetRunId: runId },
-    };
-    entries[index] = { ...entry, message: submission.message };
-  }
-  if (entries) {
-    const projection = { ...current, entries, messages: entries.map((entry) => entry.message) };
-    publishChatSessionProjection(owner, retainChatInputOrder(current, projection, submissions));
-  }
 }
 
 export function setChatRunOwner(
@@ -593,6 +381,7 @@ export function publishChatSessionProjection(
       owner.chatReasoning = null;
       owner.providerPolicyNotice = null;
       owner.chatContextHandoff = null;
+      owner.chatRunContinuation = null;
     }
     if (
       sessionChanged ||
@@ -791,7 +580,7 @@ export function reconcileChatInputCustody(
         .filter((input) => input.state !== "queued" || input.queued)
         .map((input) => input.runId),
       ...receipts
-        .filter((receipt) => receipt.state === "pending" && (receipt.cancelled || receipt.queued))
+        .filter((receipt) => receipt.state === "pending" && receipt.cancelled)
         .map((receipt) => receipt.runId),
     ].filter((runId) => typeof runId === "string"),
   );
@@ -994,13 +783,7 @@ export function reduceChatSessionProjection(
   }
   projection = reduceSessionProjection(projection, { ...preparedEvent, scope });
   if (event.type === "snapshotLoaded") {
-    projection = retainChatInputOrder(
-      current,
-      admitRetainedSubmissionProjection(owner, projection),
-      submissions,
-    );
-  } else if (event.type === "sendPending" && event.runId && isPendingSendMessage(event.message)) {
-    projection = retainChatInputOrder(current, projection, submissions, event.runId);
+    projection = admitRetainedSubmissionProjection(owner, projection);
   }
   if (event.type === "sessionReset" && projection !== current) {
     submissions?.accept(
@@ -1015,6 +798,7 @@ export function reduceChatSessionProjection(
     resetCompactionProjection(owner);
     owner.providerPolicyNotice = null;
     owner.chatContextHandoff = null;
+    owner.chatRunContinuation = null;
   }
   const initialIndex = initialRunId
     ? projection.entries.findIndex((entry) => entry.pending && entry.pendingRunId === initialRunId)

@@ -20,18 +20,14 @@ import {
   type OpenClawPluginApi,
 } from "./api.js";
 import { VOICE_CALL_CLI_DESCRIPTOR } from "./cli-output-mode.js";
+import { voiceCallConfigSchema } from "./fast-context-api.js";
 import { createVoiceCallRuntime, type VoiceCallRuntime } from "./runtime-entry.js";
 import { resolveCallSessionCreation } from "./src/call-session-creation.js";
 import {
   createVoiceCallCommandService,
   VoiceCallCommandInputError,
 } from "./src/command-service.js";
-import {
-  normalizeVoiceCallConfig,
-  resolveVoiceCallConfig,
-  validateProviderConfig,
-  type VoiceCallConfig,
-} from "./src/config.js";
+import { resolveVoiceCallConfig, validateProviderConfig } from "./src/config.js";
 import { TELEPHONY_DEFAULT_TTS_TIMEOUT_MS } from "./src/telephony-tts.js";
 import { voiceCallOperationFields, VoiceCallToolSchema } from "./src/tool-schema.js";
 
@@ -45,18 +41,6 @@ type VoiceCallContinueOperationResultPayload =
   | { operationId: string; status: "pending"; pollTimeoutMs: number }
   | { operationId: string; status: "completed"; result: { success: true; transcript?: string } }
   | { operationId: string; status: "failed"; error: string };
-
-const voiceCallConfigSchema = {
-  parse(value: unknown): VoiceCallConfig {
-    const config = asOptionalRecord(value) ?? {};
-    const enabled = typeof config.enabled === "boolean" ? config.enabled : true;
-    return normalizeVoiceCallConfig({
-      ...config,
-      enabled,
-      provider: config.provider ?? (enabled ? "mock" : undefined),
-    });
-  },
-};
 
 function isCliOnlyProcess(): boolean {
   return process.env.OPENCLAW_CLI === "1" && !process.argv.slice(2).includes("gateway");
@@ -90,6 +74,25 @@ export default definePluginEntry({
 
     const runtimeCoordinator = getVoiceCallRuntimeCoordinator();
     let runtimePromise: Promise<VoiceCallRuntime> | undefined;
+    let markPublished = () => {};
+    const published = new Promise<void>((resolve) => {
+      markPublished = resolve;
+    });
+    let publicationWait: AbortController | undefined;
+    const waitForPublication = (signal: AbortSignal) =>
+      new Promise<void>((resolve, reject) => {
+        const abort = () =>
+          reject(new VoiceCallRuntimeLifecycleError("Voice call service is no longer running"));
+        if (signal.aborted) {
+          abort();
+          return;
+        }
+        signal.addEventListener("abort", abort, { once: true });
+        void published.then(() => {
+          signal.removeEventListener("abort", abort);
+          resolve();
+        });
+      });
     const runtimeRegistration: VoiceCallRuntimeRegistration = {
       ensureRuntime: async () => {
         if (!config.enabled) {
@@ -122,6 +125,9 @@ export default definePluginEntry({
             ttsRuntime: api.runtime.tts,
             deliveryRuntime: api.runtime,
             runInServiceContext: runtimeRegistration.runInServiceContext,
+            whenPublished: publicationWait
+              ? waitForPublication.bind(undefined, publicationWait.signal)
+              : undefined,
             logger: api.logger,
           });
           const runtime = await runtimePromise;
@@ -585,6 +591,8 @@ export default definePluginEntry({
       { commands: ["voicecall"], descriptors: [VOICE_CALL_CLI_DESCRIPTOR] },
     );
 
+    api.on("gateway_start", () => markPublished());
+
     api.registerService({
       id: "voicecall",
       apiVersion: 2,
@@ -596,6 +604,7 @@ export default definePluginEntry({
         const serviceContext = AsyncLocalStorage.snapshot();
         runtimeRegistration.runInServiceContext = (run) => serviceContext(run);
         runtimeRegistration.serviceHealth = ctx.serviceHealth;
+        publicationWait = new AbortController();
         runtimeCoordinator.current = runtimeRegistration;
         if (!config.enabled) {
           return;
@@ -617,8 +626,16 @@ export default definePluginEntry({
       stop: async () => {
         const pending = runtimePromise;
         runtimeRegistration.scheduler = undefined;
+        publicationWait?.abort();
+        publicationWait = undefined;
         try {
-          await (await pending)?.stop();
+          const runtime = await pending?.catch((error: unknown) => {
+            if (error instanceof VoiceCallRuntimeLifecycleError) {
+              return undefined;
+            }
+            throw error;
+          });
+          await runtime?.stop();
         } finally {
           runtimePromise = undefined;
           runtimeRegistration.runInServiceContext = undefined;

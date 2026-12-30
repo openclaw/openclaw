@@ -12,7 +12,7 @@ import {
 import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { isSessionTurnOpen } from "../../lib/session-run-state.ts";
 import {
   scopedAgentListParamsForRefreshTarget,
   visibleStoredSessionMatches,
@@ -38,7 +38,6 @@ import {
 } from "./chat-queue-pause.ts";
 import {
   clearPendingQueueItemsForRun,
-  isNonSteerableTextSlashCommand,
   readQueuedMessageById,
   updateQueuedMessage,
 } from "./chat-queue.ts";
@@ -46,7 +45,7 @@ import type { ChatHost } from "./chat-send-contract.ts";
 import { chatOutboxDrainDependencies, deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { canSendVolatileQueueItem, reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
 import {
-  chatSendDisplayTarget,
+  chatSendJoinsRun,
   hasAttemptedChatDelivery,
   queuedChatRejectionState,
   waitForQueuedChatHistory,
@@ -59,6 +58,7 @@ import {
   formatChatQueueAdmissionError,
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
+import { isNonSteerableTextSlashCommand } from "./chat-steering.ts";
 import { formatConnectError } from "./connect-error.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 import { isChatBusy, reconcileChatRunFromSessionRow } from "./run-lifecycle.ts";
@@ -80,12 +80,14 @@ const resetRetryState = (
   const retry: ChatQueueItem = {
     ...entry,
     ...(isFailedChatInput(entry)
-      ? chatSendDisplayTarget(
-          host,
-          entry.sendRunId,
-          !isNonSteerableTextSlashCommand(entry) &&
-            (entry.queueMode === "steer" || (!entry.queueMode && !entry.offlineTarget)),
-        )
+      ? {
+          waitingForInjection: chatSendJoinsRun(
+            host,
+            entry.sendRunId,
+            !isNonSteerableTextSlashCommand(entry) &&
+              (entry.queueMode === "steer" || (!entry.queueMode && !entry.offlineTarget)),
+          ),
+        }
       : {}),
     sendAttempts: attempted ? entry.sendAttempts : 0,
     sendError: entry.sendState === "failed" ? entry.sendError : undefined,
@@ -442,7 +444,7 @@ export async function reconcileStoredChatOutboxHead(
     if (backgroundRetryLeaf !== undefined && (emptyRetry || !chatOutboxRequiresIdle(item))) {
       return { status: "send", item: current, backgroundRetryLeaf };
     }
-    if (!row || row.hasActiveRun === true || isSessionRunStateActive(row)) {
+    if (!row || row.hasActiveRun === true || isSessionTurnOpen(row)) {
       return "blocked";
     }
     // Carry our accepted binding into the drain's version fence; unrelated writes still invalidate it.
@@ -481,7 +483,7 @@ export async function reconcileStoredChatOutboxHead(
         result.row.sessionId !== sessionId ||
         result.row.lastRunId !== runId ||
         result.row.hasActiveRun === true ||
-        isSessionRunStateActive(result.row)
+        isSessionTurnOpen(result.row)
       ) {
         return "blocked";
       }

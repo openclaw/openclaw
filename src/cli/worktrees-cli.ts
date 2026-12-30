@@ -19,6 +19,7 @@ import type {
 } from "../agents/worktrees/types.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime } from "../runtime.js";
 import { ExpectedCliError, throwExpectedCliError } from "./expected-cli-error.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
@@ -312,10 +313,20 @@ export function registerWorktreesCli(program: Command): void {
           async (service, guard) => {
             if (opts.ifLossless) {
               if (!ownerCleanup) {
-                const removed = await service.removeIfLossless(id, guard);
-                const cleanup = (await service.listRegistryRecords()).find(
-                  (record) => record.id === id,
-                )?.runEndCleanup;
+                let reported: ManagedWorktreeRunEndCleanup | undefined;
+                const removed = await service.removeIfLossless(id, {
+                  ...guard,
+                  onCleanup: (outcome) => {
+                    reported = outcome;
+                  },
+                });
+                const { withReportedCleanupReason } =
+                  await import("../agents/worktrees/gc-removal.js");
+                const cleanup = withReportedCleanupReason(
+                  (await service.listRegistryRecords()).find((record) => record.id === id)
+                    ?.runEndCleanup,
+                  reported,
+                );
                 return { removed, cleanup };
               }
               let cleanup: ManagedWorktreeRunEndCleanup | undefined;
@@ -352,7 +363,8 @@ export function registerWorktreesCli(program: Command): void {
         }
         if (opts.ifLossless) {
           const { removed, cleanup } = result;
-          const reason = ownerCleanup ? cleanup?.reason : undefined;
+          const reason =
+            ownerCleanup || cleanup?.outcome !== "failed" ? cleanup?.reason : undefined;
           if (opts.json) {
             defaultRuntime.writeJson({ removed, cleanup });
           } else {
@@ -497,6 +509,16 @@ export function registerWorktreesCli(program: Command): void {
           }
           const { createManagedWorktreeOwnerPolicy } =
             await import("../agents/worktrees/owner-protection.js");
+          const state = await import("../state/agent-database-admission.js");
+          state.recordAgentDatabaseAdmissions(
+            await state.evaluateAgentDatabaseAdmissions(config).catch((cause: unknown) => [
+              state.createAgentDatabaseInspectionRefusal({
+                agentId: "unknown",
+                paths: [],
+                reason: formatErrorMessage(cause),
+              }),
+            ]),
+          );
           return service.gc({
             ...guard,
             retryDeferred: opts.retryDeferred,

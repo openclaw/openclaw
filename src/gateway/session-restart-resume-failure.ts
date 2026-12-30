@@ -4,6 +4,7 @@ import type { SessionEventReceipt } from "../auto-reply/reply/session-event-cont
 import { selectRestartResumeOperatorSource } from "../config/sessions/session-restart-resume-scope.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { formatErrorMessageWithCode, readErrorName } from "../infra/errors.js";
+import type { SubsystemLogger } from "../logging/subsystem.js";
 import { normalizeConversationPeerId } from "../routing/conversation-ref.js";
 import { normalizeAccountId, parseSessionDeliveryRoute } from "../routing/session-key.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
@@ -147,7 +148,8 @@ export async function recordRestartResumeFailure(params: {
   ) {
     const text =
       "The Gateway restarted and I couldn't continue your last request. Some steps may already be done. Check them, then send your message again.";
-    const idempotencyKey = `main-session-restart-recovery:refused:${entry.sessionId}:${noteRunId}`;
+    const idempotencyKey =
+      `main-session-restart-recovery:refused:${entry.sessionId}:${noteRunId}` as const;
     const isCurrent = () => !signal.aborted;
     void noteContext?.lifecycleRuntime
       ?.sendNotice({ channel, to, accountId, threadId, text, idempotencyKey, isCurrent })
@@ -159,13 +161,21 @@ export async function acceptRestartResumeReceipt(
   receipt: SessionEventReceipt,
   sessionKey: string,
   authority: { release: () => void } | undefined,
-  log: { warn: (message: string) => void },
+  log: Pick<SubsystemLogger, "warn">,
 ): Promise<void> {
   void receipt.settled
     .then((outcome) => {
       if (outcome.status === "failed") {
         log.warn(
           `Restart resume input failed for ${sessionKey}: ${outcome.error ?? "unknown error"}`,
+          {
+            errorReason: outcome.errorReason,
+            executionStarted: outcome.executionStarted,
+            conversationResultCommitted: outcome.conversationResultCommitted,
+            deliveryAttempted: outcome.deliveryAttempted,
+            deliveryAmbiguous: outcome.deliveryAmbiguous,
+            delivered: outcome.delivered,
+          },
         );
       }
     })

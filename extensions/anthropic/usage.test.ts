@@ -151,11 +151,7 @@ it("keeps OAuth usage for a configured setup-token-shaped bearer", async () => {
 
 it("routes a stored setup-token profile to the claude.ai web session", async () => {
   const auth = await resolveAuth({ ...setupTokenProfile, env: webSessionEnv });
-  expect(auth).toEqual({
-    token: webSessionToken,
-    authProfileId: "anthropic:setup",
-    email: "setup@example.com",
-  });
+  expect(auth).toEqual({ token: webSessionToken });
 
   const fetchFn = vi.fn(async (input: string | URL | Request) =>
     requestUrl(input).pathname === "/api/organizations"
@@ -165,8 +161,9 @@ it("routes a stored setup-token profile to the claude.ai web session", async () 
   const snapshot = await fetchUsage({ ...auth, fetchFn: fetchFn as typeof fetch });
   expect(snapshot).toMatchObject({
     windows: [{ label: "5h", usedPercent: 12 }],
-    accountEmail: "setup@example.com",
+    usageSource: "provider",
   });
+  expect(snapshot.accountEmail).toBeUndefined();
   expect(fetchFn.mock.calls.map(([input]) => requestUrl(input).href)).toEqual([
     "https://claude.ai/api/organizations",
     "https://claude.ai/api/organizations/org-a/usage",
@@ -188,6 +185,8 @@ it("keeps OAuth usage for an OAuth profile whose token is also the configured be
     resolveOAuthToken: async () => oauth,
   });
   expect(result).toEqual(oauth);
+  const snapshot = await fetchUsage({ ...oauth, requiredAuthProfileId: oauth.authProfileId });
+  expect(snapshot.usageSource).not.toBe("provider");
 });
 
 it("prefers a stored Admin API key when normal API and OAuth credentials coexist", async () => {
@@ -240,6 +239,23 @@ function withNativeLogin<T>(
 }
 
 const claudeCliRoute = { configuredCliBackends: ["claude-cli"] };
+it("keeps the saved OAuth credential selected when a native login also exists", async () => {
+  const saved = { token: "stored-oauth", authProfileId: "anthropic:oauth" };
+  const options = { ...claudeCliRoute, resolveOAuthToken: async () => saved };
+  await withNativeLogin(nativeLogin, async () => {
+    expect(await resolveAuth(options)).toEqual(saved);
+    expect(await resolveAuth({ ...options, requiredAuthProfileId: saved.authProfileId })).toEqual(
+      saved,
+    );
+    expect(probeClaudeCliAuthStatus).not.toHaveBeenCalled();
+    const cli = await resolveAuth({ ...options, requiredAuthProfileId: "anthropic:claude-cli" });
+    expect(cli).toMatchObject({
+      token: nativeLogin.accessToken,
+      authProfileId: "anthropic:claude-cli",
+    });
+  });
+});
+
 const inferenceApiKey = {
   resolveApiKeyCandidatesFromConfigAndStore: async () => ["sk-ant-api03-inference"],
 };
@@ -269,6 +285,7 @@ it.each([
   const snapshot = await fetchUsage({ ...auth, fetchFn });
   expect(snapshot).toMatchObject({
     plan: "Max (20x)",
+    usageSource: "provider",
     accountEmail: "cli@example.com",
     windows: [{ label: "5h", usedPercent: 40 }],
   });

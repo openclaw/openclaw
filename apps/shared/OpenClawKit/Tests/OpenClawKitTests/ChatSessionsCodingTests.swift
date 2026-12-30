@@ -376,8 +376,15 @@ struct ChatSessionsCodingTests {
         #expect(existingRow.content.first?.text == "Previously cached answer")
         let nested = try #require(await OpenClawChatViewModel.decodeMessages([Self.nestedRaw(Self.nestedEnvelope)])
             .first)
+        var unrelatedEnvelope = Self.nestedEnvelope
+        unrelatedEnvelope["customType"] = "openclaw.nested-tool.v1 "
+        let unrelated = try #require(await OpenClawChatViewModel.decodeMessages([Self.nestedRaw(unrelatedEnvelope)])
+            .first)
+        #expect(!unrelated.isNestedToolActivity)
         await store.storeCanonicalTranscript(
             sessionKey: "main", agentID: nil, messages: existing + [nested], canonicalMessageIdempotencyKeys: [])
+        await store.storeCanonicalTranscript(
+            sessionKey: "unrelated", agentID: nil, messages: [unrelated], canonicalMessageIdempotencyKeys: [])
         try reopened.close()
 
         let cold = try OpenClawClientDatabases(directoryURL: directory)
@@ -394,10 +401,21 @@ struct ChatSessionsCodingTests {
         #expect(items.count == 1 && item.id == "nested-call" && item.name == "knowledge_status")
         #expect(item.resultText == "Nested success output")
         #expect(item.displayState == .finished && !item.isPending && !item.isError)
+        let unrelatedRows = await cold.store(gatewayID: "nested-cache").loadTranscript(sessionKey: "unrelated")
+        let restoredUnrelated = try #require(unrelatedRows.first)
+        #expect(restoredUnrelated.customType == "openclaw.nested-tool.v1 ")
+        #expect(!restoredUnrelated.isNestedToolActivity)
+        #expect(ChatToolActivity.items(message: restoredUnrelated).isEmpty)
     }
 
     @Test @MainActor func `ios nested recognition is exact and ignores unrelated custom metadata`() async throws {
-        for discriminator in [nil, "unknown", "Openclaw.nested-tool.v1", "openclaw.nested-tool.v1 ", 7] as [Any?] {
+        for (discriminator, expectedCustomType) in [
+            (nil, nil),
+            ("unknown", "unknown"),
+            ("Openclaw.nested-tool.v1", "Openclaw.nested-tool.v1"),
+            ("openclaw.nested-tool.v1 ", "openclaw.nested-tool.v1 "),
+            (7, nil),
+        ] as [(Any?, String?)] {
             var envelope = Self.nestedEnvelope
             envelope["customType"] = discriminator
             let messages = try await OpenClawChatViewModel.decodeMessages([Self.nestedRaw(envelope)])
@@ -406,7 +424,11 @@ struct ChatSessionsCodingTests {
             #expect(ChatToolActivity.items(message: message).isEmpty)
             #expect(message.content.last?.text == nil)
             let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as? [String: Any]
-            #expect(encoded?["customType"] == nil)
+            if let expectedCustomType {
+                #expect(encoded?["customType"] as? String == expectedCustomType)
+            } else {
+                #expect(encoded?["customType"] == nil)
+            }
         }
         for role in ["assistant", "system", "Custom", " custom"] {
             var envelope = Self.nestedEnvelope
@@ -624,8 +646,13 @@ struct ChatSessionsCodingTests {
         #expect(ChatTranscriptRow.collapseCompletedWork(raw, runWorking: true) == rows)
         #expect(ChatTranscriptRow.collapseCompletedWork(
             raw, runWorking: false, activeRunIDs: ["nested-run"]) == rows)
-        #expect(ChatTranscriptRow.collapseCompletedWork(Array(raw.dropLast()), runWorking: false) ==
-            Array(raw.dropLast()))
+        let unanswered = ChatTranscriptRow.collapseCompletedWork(Array(raw.dropLast()), runWorking: false)
+        guard unanswered.count == 2, case let .completedWork(log)? = unanswered.last else {
+            Issue.record("Expected the unanswered turn to keep one activity group")
+            return
+        }
+        #expect(unanswered.first == raw.first && log.isActivityRun)
+        #expect(log.messages.map(\.transcriptMessageID) == ["outer-row", "nested-row"])
     }
 
     @Test(arguments: [
@@ -658,8 +685,15 @@ struct ChatSessionsCodingTests {
             if case let .completedWork(work) = row { return work }
             return nil
         }
-        if ["foreign-final", "steer-foreign-final"].contains(scope) {
+        if scope == "steer-foreign-final" {
             #expect(groups.isEmpty && settled == raw)
+            return
+        }
+        if scope == "foreign-final" {
+            // The calls share an activity group; another run's answer does not claim them as its work.
+            #expect(groups.map(\.isActivityRun) == [true])
+            #expect(groups.first?.messages.map(\.transcriptMessageID) == ["b-work", "nested-row"])
+            #expect(settled.count == raw.count - 1 && settled.last == raw.last)
             return
         }
         if ["foreign-mixed-after", "foreign-empty-after"].contains(scope) {
@@ -842,8 +876,18 @@ struct ChatSessionsCodingTests {
         #expect(ChatTranscriptRow.collapseCompletedWork(raw, runWorking: false, activeRunIDs: [outputRun]) == raw)
         #expect(ChatTranscriptRow.collapseCompletedWork(raw, runWorking: false, searchActive: true) == raw)
         let settled = ChatTranscriptRow.collapseCompletedWork(raw, runWorking: false)
-        if ["invalid", "suffix-mismatch", "suffix-no-final", "suffix-unsupported"].contains(scope) {
+        if scope == "suffix-unsupported" {
             #expect(settled == raw)
+            return
+        }
+        if ["invalid", "suffix-mismatch", "suffix-no-final"].contains(scope) {
+            let groups = settled.compactMap { row -> ChatTranscriptRow.CompletedWork? in
+                if case let .completedWork(work) = row { return work }
+                return nil
+            }
+            #expect(groups.map(\.isActivityRun) == [true])
+            #expect(groups.first?.messages.map(\.transcriptMessageID) == ["b-work", "nested-row"])
+            #expect(settled.count == raw.count - 1 && settled.last == raw.last)
             return
         }
         let work = settled.compactMap { row -> [String]? in
@@ -1113,6 +1157,26 @@ extension ChatSessionsCodingTests {
             "content": "Checking the first request", "phase": "commentary", "timestamp": 0.5,
             "__openclaw": metadata,
         ]
+    }
+
+    @Test(arguments: ["woken", nil] as [String?]) @MainActor
+    func `the line that says what woke a reply stays while its text is shown`(textRunID: String?) {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        model.liveWake = ChatLiveWake(runID: "woken", source: "exec", at: 60000)
+        let messages = [("user", "Run the tests", 1000.0), ("assistant", "They are running.", 2000)].map {
+            OpenClawChatMessage(
+                role: $0.0, content: [.init(type: "text", text: $0.1)], timestamp: $0.2, transcriptRunID: "first")
+        }
+        let rows = ChatTranscriptPresentation.Inputs(
+            messages,
+            model: model,
+            displayOptions: .assistantTrace,
+            searchActive: false,
+            collapsesWork: true,
+            streamingTextRunID: textRunID).project().rows
+        let lines = rows.filter { if case .delegatedActivity = $0 { true } else { false } }
+        #expect(lines.count == (textRunID == nil ? 0 : 1))
     }
 
     @Test @MainActor func `streamed result keeps its own runs terminal activity`() throws {

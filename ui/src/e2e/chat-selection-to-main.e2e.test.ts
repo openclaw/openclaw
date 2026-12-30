@@ -436,8 +436,11 @@ suite.define(() => {
           await gateway.waitForRequest("sessions.reset");
           await selectedSource(page).waitFor({ state: "detached" });
           const chip = page.locator(".chat-selection-annotations__chip");
+          const openedPreview = page.locator(
+            '.chat-comment-preview .tooltip-surface[data-phase="open"]',
+          );
           await chip.hover();
-          await preview.waitFor({ state: "visible" });
+          await openedPreview.waitFor({ state: "visible" });
           expect(await preview.getByText(selectedText, { exact: true }).count()).toBe(2);
           await button(preview, "Edit comment 1").click();
           await comment.fill("Edited after history was cleared.");
@@ -446,6 +449,7 @@ suite.define(() => {
           await preview
             .getByText("Edited after history was cleared.", { exact: true })
             .waitFor({ state: "visible" });
+          await openedPreview.waitFor({ state: "visible" });
           await button(preview, "Delete comment").first().click();
           await pollText(chip).toContain("1 comment");
           await composer.fill(draft);

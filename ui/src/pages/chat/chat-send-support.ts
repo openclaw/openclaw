@@ -1,3 +1,4 @@
+import { isBangCommandInput } from "../../../../src/shared/bash-command-input.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { RetainedChatSubmission } from "../../app/chat-submissions.ts";
@@ -26,7 +27,6 @@ import { isExpiredIncognitoSession } from "./chat-history-state.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provider-review.ts";
 import {
-  isNonSteerableTextSlashCommand,
   readDeliveredQueuedChatSendForRun,
   readQueuedMessageById,
   removeDeliveredQueuedChatSendForRun,
@@ -34,6 +34,7 @@ import {
 } from "./chat-queue.ts";
 import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
+import { isNonSteerableTextSlashCommand } from "./chat-steering.ts";
 import type { ChatQueueAdmissionResult } from "./composer-queue-persistence.ts";
 import {
   admitChatSubmission,
@@ -90,7 +91,7 @@ export function acceptsChatAmbientContext(
   message: string,
   intent?: ChatQueueItem["intent"],
 ): boolean {
-  return !intent && !message.startsWith("/") && !message.startsWith("!");
+  return !intent && !message.startsWith("/") && !isBangCommandInput(message);
 }
 
 function requiresChatInputConsumption(item: ChatQueueItem): boolean {
@@ -287,7 +288,6 @@ export function retireDeliveredQueuedUserTurn(
     const submission = submissions.retain({
       kind: "delivered",
       deliveryKey,
-      requestOrder: remembered?.kind === "delivered" ? remembered.requestOrder : undefined,
       owner,
       sessionKey,
       agentId: stored.agentId,
@@ -327,9 +327,7 @@ export function retireDeliveredQueuedUserTurn(
     buildLocalUserMessage(
       {
         ...stored,
-        ...(nonSteerableCommand
-          ? { queueMode: undefined, displayTargetRunId: null, waitingForInjection: undefined }
-          : {}),
+        ...(nonSteerableCommand ? { queueMode: undefined, waitingForInjection: undefined } : {}),
         attachments,
         runId: stored.sendRunId,
       },

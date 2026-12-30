@@ -40,7 +40,7 @@ const enMcp = {
       "This deletes the server’s saved command or URL, arguments, headers, and environment. You can’t undo this.",
     statusToolsListed: "Tools listed",
     statusFailing: "Issue reported",
-    statusNoTools: "No tools",
+    statusNoTools: "No tools in this session",
     statusPending: "Not connected yet",
     pendingHint: "Connects the next time an agent uses it.",
     noToolsHint: "No tools from this server in this session. It may be failing or have none.",

@@ -11,6 +11,9 @@ export function createReplyOperationExecutionCustody() {
     }
   };
   return {
+    get completed() {
+      return completed;
+    },
     retain(this: void) {
       if (completed) {
         throw new Error("Cannot borrow execution from a completed session operation");

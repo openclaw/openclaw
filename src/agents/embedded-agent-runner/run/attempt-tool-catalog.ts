@@ -5,6 +5,7 @@ import {
   logCodeModeDiagnostic,
 } from "../../../logging/code-mode-diagnostic.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { readAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
@@ -44,8 +45,14 @@ import {
 } from "../../tool-search.js";
 import { selectAlwaysLoadedPluginToolNames } from "../../tool-surface-plan.js";
 import type { AnyAgentTool } from "../../tools/common.js";
+import { listMessageToolBriefly } from "../../tools/message-tool-listing.js";
+import { MOBILE_UI_TOOL_NAME } from "../../tools/mobile-ui-tool-name.js";
 import { log } from "../logger.js";
-import { indexSessionTools, type SessionToolDefinition } from "../session-tool-definition.js";
+import {
+  indexSessionTools,
+  sessionToolMcpIdentity,
+  type SessionToolDefinition,
+} from "../session-tool-definition.js";
 import { collectAllowedToolNames } from "../tool-name-allowlist.js";
 import type { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
@@ -60,7 +67,10 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
   attempt: EmbeddedRunAttemptParams;
   setup: EmbeddedAttemptSetup;
   preparedToolBase: PreparedToolBase;
-  bundleTools: Pick<PreparedBundleTools, "clientTools" | "uncompactedEffectiveTools">;
+  bundleTools: Pick<
+    PreparedBundleTools,
+    "clientTools" | "uncompactedEffectiveTools" | "absentMobileUiRoute"
+  >;
   abortSignal: AbortSignal;
   executeCodeModeTool: ToolSearchCatalogToolExecutor;
 }) {
@@ -113,7 +123,14 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     if (definitions) {
       names = new Set();
       let mcpNames: Set<string> | undefined;
-      for (const { name, mcpIdentity } of definitions) {
+      const identities = new Map(definitions.map((tool) => [tool.name, tool.mcpIdentity]));
+      available = indexSessionTools(tools);
+      for (const [name, identity] of readBindings?.().bindings ?? []) {
+        if (identity && available.has(identity) && !legacyRefusalAliases?.has(name)) {
+          identities.set(name, identity);
+        }
+      }
+      for (const [name, mcpIdentity] of identities) {
         if (mcpIdentity == null) {
           mcpNames ??= new Set(
             tools.filter((tool) => getPluginToolMeta(tool)?.mcp).map((tool) => tool.name),
@@ -129,10 +146,10 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       }
     } else if (catalogRef?.current && deferredBySelector) {
       const saved = readBindings?.();
-      if (saved?.bindings && !saved.requesterChanged) {
+      if (saved?.bindings) {
         names = new Set();
         for (const [name, identity] of saved.bindings) {
-          if (identity) {
+          if (identity && !(saved.requesterChanged && legacyRefusalAliases?.has(name))) {
             placeVerified(name, identity);
           }
         }
@@ -193,7 +210,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     });
     const providerTools = normalizeAgentRuntimeTools({
       runtimePlan: attempt.runtimePlan,
-      tools: compacted.tools,
+      tools: listMessageToolBriefly(
+        compacted.tools,
+        catalogRef,
+        readAdmittedRunOperatorAuthority(attempt.admittedRunContext)?.participationCeiling,
+      ),
       provider: attempt.provider,
       config: attempt.config,
       workspaceDir: input.setup.effectiveWorkspace,
@@ -384,7 +405,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       const sources = toolsIntentionallyDisabled
         ? explicitToolAllowlistSources.filter((source) => source.enforceWhenToolsDisabled === true)
         : explicitToolAllowlistSources;
-      if (sources.length === 0 || hasCallableTools) {
+      const onlyMobileUiRouteMissing =
+        !toolsIntentionallyDisabled &&
+        input.bundleTools.absentMobileUiRoute?.otherwiseCallable &&
+        (!attempt.toolExecutionAllow ||
+          createToolExecutionMatcher(attempt.toolExecutionAllow)(MOBILE_UI_TOOL_NAME));
+      if (sources.length === 0 || hasCallableTools || onlyMobileUiRouteMissing) {
         return null;
       }
       const requested = sources
@@ -489,16 +515,17 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           entries.some((entry) => entry.source === "mcp")
         ) {
           const admitted = entries.map((entry) => entry.tool);
-          const first =
+          const sized =
             toolSearchConfig.mode === "tools"
               ? selectDirectMcpToolNames(admitted, undefined)
               : new Set<string>();
-          for (const name of legacyRefusalAliases ?? []) {
-            first.delete(name);
-          }
-          const eligible = legacyRefusalAliases?.size
-            ? admitted.filter((tool) => !legacyRefusalAliases?.has(tool.name))
-            : admitted;
+          const saved = new Set(readBindings?.().bindings?.values());
+          const eligible = admitted.filter(
+            (t) => !legacyRefusalAliases?.has(t.name) || saved.has(sessionToolMcpIdentity(t) ?? ""),
+          );
+          const first = new Set(
+            eligible.map((tool) => tool.name).filter((name) => sized.has(name)),
+          );
           for (const name of selectAlwaysLoadedPluginToolNames(eligible, first)) {
             first.add(name);
           }

@@ -7,6 +7,7 @@ import {
   buildRealtimeVoiceAgentCancelProviderResult,
   buildRealtimeVoiceAgentControlSpeechMessage,
   parseRealtimeVoiceAgentControlToolArgs,
+  REALTIME_VOICE_AGENT_CHAT_STOP_MESSAGE,
   REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME,
   shouldAutoControlRealtimeVoiceAgentText,
 } from "../../../../../src/talk/agent-run-control-shared.js";
@@ -86,6 +87,8 @@ export type RealtimeTalkTransport = {
   start(): Promise<RealtimeTalkTransportStartResult>;
   activate?: () => void;
   stop(options?: RealtimeVoiceCloseOptions & { emitClosed?: boolean }): void | Promise<void>;
+  stopAnswer?: () => void;
+  markConsultsStopped?: (runId: string | null) => () => void;
   setVideoEnabled?: (enabled: boolean) => Promise<void>;
   switchCamera?: (videoDeviceId: string | undefined) => Promise<void>;
 };
@@ -383,10 +386,16 @@ export async function submitRealtimeTalkAgentControl(params: {
 export async function submitRealtimeTalkConsult(params: {
   ctx: RealtimeTalkTransportContext;
   args: unknown;
-  submit: (callId: string, result: unknown) => void | Promise<void>;
+  submit: (
+    callId: string,
+    result: unknown,
+    options?: { suppressResponse: true },
+  ) => void | Promise<void>;
   callId: string;
   relaySessionId?: string;
   submitAbortResult?: boolean;
+  onRun?: (runId: string) => void;
+  isStopped?: () => boolean;
   signal?: AbortSignal;
   detachSignal?: AbortSignal;
 }): Promise<void> {
@@ -396,16 +405,24 @@ export async function submitRealtimeTalkConsult(params: {
   let aborted = false;
   let submitted = false;
   let submissionCompleted = false;
-  const submitOnce = async (result: unknown): Promise<void> => {
+  const submitOnce = async (
+    result: unknown,
+    options?: { suppressResponse: true },
+  ): Promise<void> => {
     if (submitted) {
       return;
     }
     submitted = true;
-    await submit(callId, result);
+    await (options ? submit(callId, result, options) : submit(callId, result));
     submissionCompleted = true;
   };
   const submitAbortResult = async (): Promise<void> => {
-    if (params.submitAbortResult !== false) {
+    if (params.isStopped?.()) {
+      await submitOnce(
+        buildRealtimeVoiceAgentCancelProviderResult(REALTIME_VOICE_AGENT_CHAT_STOP_MESSAGE),
+        { suppressResponse: true },
+      );
+    } else if (params.submitAbortResult !== false) {
       await submitOnce(buildRealtimeVoiceAgentCancelProviderResult());
     }
   };
@@ -448,6 +465,7 @@ export async function submitRealtimeTalkConsult(params: {
       args,
       ...(params.relaySessionId ? { relaySessionId: params.relaySessionId } : {}),
     });
+    params.onRun?.(run.runId);
     ctx.callbacks.onConsultRun?.({ runId: run.runId, sessionKey: ctx.sessionKey });
     if (params.signal?.aborted) {
       abortRun();

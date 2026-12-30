@@ -7,7 +7,7 @@ import type {
   CronExternalStateChange,
 } from "../store/runtime-worker.types.js";
 import { CronStreamSourceRetirementError } from "../stream-schedule.js";
-import type { CronJob } from "../types.js";
+import type { CronFailureNotificationDetail, CronJob } from "../types.js";
 import { failureNotificationDeliveryFromJobState } from "./failure-alerts.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
 import { locked } from "./locked.js";
@@ -170,8 +170,9 @@ export async function recordExternalFailure(
   error: string,
   statePatch: Partial<CronJob["state"]>,
   source?: { scheduleKey: string; identity: string },
+  detail?: CronFailureNotificationDetail,
 ): Promise<void> {
-  await mutateExternalState(state, id, { kind: "failure", error, statePatch, source });
+  await mutateExternalState(state, id, { kind: "failure", error, detail, statePatch, source });
 }
 
 export async function updateExternalState(

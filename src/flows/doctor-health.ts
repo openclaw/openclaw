@@ -290,16 +290,24 @@ async function runDoctorHealthFlowWithResult(
           return undefined;
         }
       }
+      const standaloneMaintenance = maintenance && !repairMode.updateInProgress && !writeAuthority;
+      const { restoreMovedFolder } = await import("../config/sessions/foreign-agent-folder.js");
       const refreshRecoveryInventory =
-        maintenance &&
-        databasePreflight?.agentDatabaseMigrationDiscovery?.discovery.deletionJournal.status ===
-          "unavailable";
+        (standaloneMaintenance && (await restoreMovedFolder(process.env, doctorRuntime.log))) ||
+        (maintenance &&
+          databasePreflight?.agentDatabaseMigrationDiscovery?.discovery.deletionJournal.status ===
+            "unavailable");
       let schemas =
         databasePreflight && !refreshRecoveryInventory
           ? databasePreflight
           : await measure("doctor.database-preflight", () =>
               prepareDoctorDatabasePreflight(preflightOptions),
             );
+      if (standaloneMaintenance) {
+        const { ensureDoctorPostgresRetention } =
+          await import("../infra/update-doctor-migration-context.js");
+        ensureDoctorPostgresRetention(schemas.recoveryCaptureRetention ?? {});
+      }
       const { recordAgentDatabaseAdmissions } =
         await import("../state/agent-database-admission.js");
       if (options.repair !== true && options.yes !== true) {
@@ -453,9 +461,7 @@ async function runDoctorHealthFlowWithResult(
         ...recovery,
         stateDirExistedAtStart,
         gatewayMaintenanceActive: maintenance !== undefined,
-        ...(maintenance && !repairMode.updateInProgress && !writeAuthority
-          ? { afterRestartContributions: [] }
-          : {}),
+        ...(standaloneMaintenance ? { afterRestartContributions: [] } : {}),
         agentDatabaseRefusals,
         updateWarnings: normalizeUpdatePostInstallDoctorWarnings([
           ...(startupFindings.updateWarnings ?? []),

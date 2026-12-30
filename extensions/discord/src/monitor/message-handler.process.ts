@@ -766,6 +766,14 @@ async function processDiscordMessageWithHistory(
     const finalDeliveryFailed =
       (finalReceipt?.failedBeforeSend ?? 0) + (finalReceipt?.failedAfterSend ?? 0) > 0;
     await draftPreview.cleanup({ failed: finalDeliveryFailed || dispatchError });
-    await reactions.finish({ dispatchAborted, dispatchError, finalDeliveryFailed });
+    await reactions.finish({
+      dispatchAborted,
+      dispatchError,
+      finalDeliveryFailed,
+      joinedActiveRun:
+        dispatchResult?.deferredToActiveRun === "steer" &&
+        dispatchResult.sendPolicyDenied !== true &&
+        dispatchResult.sourceReplyDeliveryMode !== "message_tool_only",
+    });
   }
 }

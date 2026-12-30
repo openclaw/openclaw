@@ -1,10 +1,14 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
+import type { ScheduledOwnerSender } from "../agents/scheduled-tool-policy.js";
 import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { ScheduledRequesterCeiling } from "../gateway/scheduled-requester-ceiling.types.js";
+import type {
+  ScheduledRequesterAccess,
+  ScheduledRequesterCeiling,
+} from "../gateway/scheduled-requester-ceiling.types.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import type {
@@ -17,8 +21,13 @@ export type ScheduledExecutionContext = ScheduledExecutionFacts &
   Readonly<{
     telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
     requesterCeiling?: ScheduledRequesterCeiling;
+    requesterAccess?: ScheduledRequesterAccess;
+    ownerChecked?: boolean;
+    signedIn?: boolean;
+    requesterProfileId?: string;
     assertCurrent: () => void;
     assertOwnerCurrent?: () => void;
+    verifiedJobOwner?: boolean;
   }>;
 
 type ScheduledOccurrenceRun = {
@@ -33,6 +42,7 @@ type ScheduledOccurrenceRun = {
 
 export type MintedScheduledExecution = Readonly<{
   result: ScheduledExecutionContextResult;
+  operatorAuthority?: AdmittedRunOperatorAuthority;
   bind: (run: OperationalRunInstanceRef, assertAdmitted: () => void) => void;
   current: () => ScheduledExecutionContext | undefined;
   release: () => void;
@@ -40,12 +50,16 @@ export type MintedScheduledExecution = Readonly<{
 
 export type ScheduledOccurrence = Readonly<{
   pause?: CronParentUnavailable;
+  ownerSender?: () => ScheduledOwnerSender | undefined;
   childParent?: Readonly<{
     binding?: Readonly<{ sessionKey: string; entry: SessionEntry }>;
     sandbox?: "required";
     assertCurrent: () => void;
     signal?: AbortSignal;
   }>;
+  admitGuest?: (
+    agentId: string,
+  ) => Promise<{ authority: AdmittedRunOperatorAuthority; release: () => void } | undefined>;
   admitRequester: (
     run: Pick<ScheduledOccurrenceRun, "agentId" | "operatorAuthority">,
   ) => Promise<void>;

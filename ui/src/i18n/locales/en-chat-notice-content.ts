@@ -54,7 +54,6 @@ const catalog = {
       resendImages: "Send the missing images again.",
       helperResult: "A helper’s result couldn’t reach this chat",
       openHelper: "Open the helper’s chat in Codex to see the result.",
-      taskSaved: "Task update saved.",
       viewTaskUpdate: "View update",
       backgroundResult: "OpenClaw couldn’t deliver a background task’s result",
       restoreAccess:
@@ -65,6 +64,7 @@ const catalog = {
         "The selected model didn’t work. OpenClaw switched back to the previous model.",
       accessChanged:
         "This model doesn’t support the previous access level. OpenClaw switched to {level}.",
+      recoveredOutput: "Command output recovered after restart",
       recentLabel: "Only recent messages were available",
       recent: "Your full history is saved. Older messages weren’t included in this reply.",
       busy: "Some connected tools are busy. Try your request again in a moment.",

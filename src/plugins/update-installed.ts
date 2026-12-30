@@ -539,6 +539,7 @@ async function runInstalledPluginUpdate(
           ),
           expectedIntegrity,
           clawhubFallbackSpec: clawhubSpecs?.fallbackSpec,
+          clawhubChannelSelectedTag: clawhubSpecs?.channelSelectedTag,
           retainInstalled: canRetainInstalled ? { record, installPath } : undefined,
           acceptCodePluginUpdate:
             extensionsDir &&
@@ -648,8 +649,7 @@ async function runInstalledPluginUpdate(
           updateChannel,
           timeoutMs: params.timeoutMs,
           sourceFallbackSuffix,
-          checkNewerExactPinnedClawHubDefaultLine:
-            Boolean(trustedOfficialClawHubInstall) && recordSpec === record.spec,
+          checkNewerExactPinnedClawHubDefaultLine: recordSpec === record.spec,
         }),
       );
       completedCanonicalUpdates.add(pluginId);
@@ -724,8 +724,7 @@ async function runInstalledPluginUpdate(
         currentVersion,
         nextVersion,
         sourceFallbackSuffix,
-        checkNewerExactPinnedClawHubDefaultLine:
-          Boolean(trustedOfficialClawHubInstall) && recordSpec === record.spec,
+        checkNewerExactPinnedClawHubDefaultLine: recordSpec === record.spec,
         updateChannel,
         timeoutMs: params.timeoutMs,
       }),

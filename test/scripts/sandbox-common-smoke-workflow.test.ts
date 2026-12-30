@@ -34,15 +34,16 @@ describe("sandbox common smoke workflow", () => {
   });
 
   it("bounds Docker build and run smoke steps", () => {
-    expect(workflow).toContain(
-      "timeout --kill-after=30s 5m docker build -t openclaw-sandbox-smoke-base:trixie-slim -",
-    );
+    const smoke = readFileSync("scripts/e2e/sandbox-node-smoke.sh", "utf8");
+    expect(workflow.match(/run: bash scripts\/e2e\/sandbox-node-smoke\.sh/g)).toHaveLength(2);
+    expect(smoke).toContain('timeout --kill-after=30s 10m "$root/scripts/sandbox-image-build.sh"');
+    expect(smoke).toContain("timeout --kill-after=30s 2m docker run --rm --network none");
     expect(workflow).toContain(
       "timeout --kill-after=30s 2m docker run --rm openclaw-sandbox-common-smoke:trixie-slim",
     );
     expect(workflow).toContain("node --version");
     expect(workflow).toContain("pnpm --version");
-    expect(workflow).not.toContain("INSTALL_PNPM=0");
+    expect(workflow).toContain("INSTALL_NODE=0 INSTALL_PNPM=0");
     expect(workflow).not.toMatch(/(^|\n)\s+docker build -t openclaw-sandbox-smoke-base/u);
     expect(workflow).not.toContain(
       'u="$(docker run --rm openclaw-sandbox-common-smoke:trixie-slim',

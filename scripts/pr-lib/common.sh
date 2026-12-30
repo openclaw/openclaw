@@ -43,24 +43,16 @@ path_is_docsish() {
 }
 
 file_list_is_docsish_only() {
-  local files="$1"
-  local saw_any=false
-  local path
-  while [ -n "$files" ]; do
-    path="${files%%$'\n'*}"
-    if [ "$path" = "$files" ]; then
-      files=""
-    else
-      files="${files#*$'\n'}"
-    fi
-    [ -n "$path" ] || continue
-    saw_any=true
-    if ! path_is_docsish "$path"; then
-      return 1
-    fi
+  local IFS=$'\n' flags=$- path
+  local -a paths
+  set -f
+  # shellcheck disable=SC2206
+  paths=($1)
+  [[ $flags == *f* ]] || set +f
+  [ "${#paths[@]}" -gt 0 ] || return 1
+  for path in "${paths[@]}"; do
+    path_is_docsish "$path" || return 1
   done
-
-  [ "$saw_any" = "true" ]
 }
 
 changelog_required_for_changed_files() {

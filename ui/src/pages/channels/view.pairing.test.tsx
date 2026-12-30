@@ -46,6 +46,28 @@ function renderInto(
   return container;
 }
 
+it("counts only requests in the selected channel and account", () => {
+  const work = { ...personal, accountId: "work" };
+  const other = { ...personal, channel: "telegram" };
+  const snapshot = pairingSnapshot({
+    accounts: [personal, work, other],
+    requests: [request, { ...request, ...other, requestId: "other" }],
+  });
+  for (const [account, expected] of [
+    [personal.accountId, "1"],
+    [work.accountId, undefined],
+  ] as const) {
+    const view = renderInto(
+      createChannelsViewProps(null, snapshot, {
+        pairingChannelFilter: personal.channel,
+        pairingAccountFilter: account,
+      }),
+    );
+    expect(view.querySelectorAll(".channels-pairing-request")).toHaveLength(Number(expected ?? 0));
+    expect(view.querySelector(".settings-count")?.textContent).toBe(expected);
+  }
+});
+
 it("renders pending senders and keeps their actions current across refresh", () => {
   const onApprove = vi.fn();
   const onDismiss = vi.fn();
@@ -141,6 +163,32 @@ it("uses the channel picker and clears the account filter when the channel chang
   ).toBe("personal");
   await choosePickerValue(channel, "telegram");
   expect(onPairingFilterChange).toHaveBeenCalledWith("telegram", null);
+});
+
+it("distinguishes identical account names within the selected channel before filtering", async () => {
+  const onPairingFilterChange = vi.fn();
+  const props = createProps({ pairingChannelFilter: "whatsapp", onPairingFilterChange });
+  props.channels.pairingSnapshot = pairingSnapshot({
+    accounts: [
+      personal,
+      { ...personal, accountId: "west", accountLabel: "Support" },
+      { ...personal, accountId: "east", accountLabel: "Support" },
+      { ...personal, channel: "telegram", channelLabel: "Telegram" },
+    ],
+  });
+  const container = renderInto(props);
+  await updatePickers(container);
+  const account = container.querySelectorAll<SelectPicker>("openclaw-select-picker").item(1);
+  await openPicker(account);
+  const choices = [...account.querySelectorAll<HTMLElement>('[role="option"]')];
+  expect(choices.map((option) => option.textContent?.trim())).toEqual([
+    "All accounts",
+    "Personal",
+    "Support (west)",
+    "Support (east)",
+  ]);
+  choices.find((option) => option.textContent?.trim() === "Support (east)")!.click();
+  expect(onPairingFilterChange).toHaveBeenCalledWith("whatsapp", "east");
 });
 
 it("disables every request action while one mutation is active", () => {

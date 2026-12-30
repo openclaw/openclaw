@@ -17,9 +17,8 @@ import { steerableQueuedMessage } from "./chat-queue.ts";
 import { retryQueuedChatMessage, steerQueuedChatMessage } from "./chat-send-actions.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
-import { readPendingSendStatus } from "./chat-thread-items.ts";
+import { collectUnreadSteers, localQueueRows, splitUnreadSteers } from "./chat-unread-steers.ts";
 import { renderChatQueueSolid } from "./components/chat-composer-queue.tsx";
-import { ChatSendStatus } from "./components/chat-message-send-status-view.tsx";
 import { projectTranscriptChain } from "./components/chat-transcript-message-index.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
@@ -109,49 +108,34 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
       ),
     ).toBe(true);
     const container = document.createElement("div");
-    const recovery = document.createElement("div");
-    document.body.append(container, recovery);
+    document.body.append(container);
     let sending: Promise<void> | undefined;
     const [queueProps, setQueueProps] = createSignal<Parameters<typeof renderChatQueueSolid>[0]>({
       queue: [],
       onQueueRemove: vi.fn(),
     });
     mountSolid(() => createComponent(renderChatQueueSolid, merge(queueProps)), { container });
-    const [sendState, setSendState] = createSignal<ReturnType<typeof readPendingSendStatus>>(null);
-    mountSolid(
-      () =>
-        createComponent(ChatSendStatus, {
-          get status() {
-            return sendState();
-          },
-          actions: {
-            onRetryQueuedMessage: (id) => {
-              sending = retryQueuedChatMessage(host, id, { source: "user" });
-            },
-          },
-        }),
-      { container: recovery },
-    );
     const snapshot = () => {
       const pending = getChatPendingInputs(host);
       const inputs = pending
         ? [...pending.page.items.filter((input) => !input.queued), ...pending.queuedInputs]
         : [];
-      const display = selectChatInputDisplay(host.chatMessages, host.chatQueue, inputs);
-      let sendStatus: ReturnType<typeof readPendingSendStatus> = null;
-      const messageText = (message: unknown) => {
-        const status = readPendingSendStatus(message);
-        if (status?.id === queued.id) {
-          sendStatus = status;
-        }
-        return extractText(message);
-      };
+      const { read, unread } = splitUnreadSteers(host.chatMessages, {
+        runId: host.chatRunId,
+      });
+      const display = selectChatInputDisplay(read, host.chatQueue, inputs);
+      const steers = collectUnreadSteers(unread, display.pendingInputs, host.chatRunId);
       setQueueProps({
-        canAbort: true,
         queue: host.chatQueue,
-        displayQueue: [...buildPendingInputQueueItems(display.queuedInputs), ...display.queue],
+        displayQueue: [
+          ...buildPendingInputQueueItems([...steers, ...display.queuedInputs]),
+          ...localQueueRows(display.queue, unread),
+        ],
         onQueueSteer: (id) => {
           sending = steerQueuedChatMessage(host, id);
+        },
+        onQueueRetry: (id) => {
+          sending = retryQueuedChatMessage(host, id, { source: "user" });
         },
         onQueueRemove: vi.fn(),
       });
@@ -160,9 +144,11 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
           paneId: "queue-steer-lifecycle",
           sessionKey,
           runId: host.chatRunId,
-          messages: host.chatMessages,
+          messages: read,
           queue: host.chatQueue,
-          pendingInputs: inputs,
+          pendingInputs: inputs.filter(
+            (input) => !steers.some((steer) => steer.runId === input.runId),
+          ),
           toolMessages: host.chatToolMessages ?? [],
           streamSegments: host.chatStreamSegments ?? [],
           stream: host.chatStream,
@@ -178,14 +164,13 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
                 part.kind === "stream-run"
                   ? part.parts.flatMap((stream) => (stream.kind === "stream" ? [stream.text] : []))
                   : chatItemGroups(part).flatMap((group) =>
-                      group.messages.map(({ message }) => messageText(message)),
+                      group.messages.map(({ message }) => extractText(message)),
                     ),
               )
             : chatItemGroups(item).flatMap((group) =>
-                group.messages.map(({ message }) => messageText(message)),
+                group.messages.map(({ message }) => extractText(message)),
               ),
       );
-      setSendState(sendStatus);
       flush();
       return {
         thread,
@@ -201,8 +186,10 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
       });
       container.querySelector<HTMLButtonElement>(".chat-queue__steer")!.click();
       await requested.promise;
-      const delivered = [original.content, "Already visible output.", queued.text];
-      expect.soft(snapshot(), "request dispatch").toEqual({ thread: delivered, queue: [] });
+      expect.soft(snapshot(), "request dispatch").toEqual({
+        thread: [original.content, "Already visible output."],
+        queue: [queued.text],
+      });
       let deferred = false;
       let consumed = false;
       let continued = false;
@@ -224,15 +211,14 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         thread: [
           original.content,
           ...(prefixPersisted ? ["Already visible output."] : []),
-          ...(!deferred && steerPersisted ? [queued.text] : []),
+          ...(steerPersisted ? [queued.text] : []),
           ...(prefixPersisted
             ? continued
               ? ["Later output."]
               : []
             : [continued ? "Already visible output. Later output." : "Already visible output."]),
-          ...(!deferred && !steerPersisted ? [queued.text] : []),
         ],
-        queue: deferred && !consumed ? [queued.text] : [],
+        queue: steerPersisted || (deferred && consumed) ? [] : [queued.text],
       });
       if (ackMode === "retry") {
         ack.reject(new Error("Steer rejected"));
@@ -241,14 +227,14 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         expect
           .soft(host.chatQueue, "rejected source")
           .toMatchObject([{ id: queued.id, sendState: "failed" }]);
-        const retry = recovery.querySelector<HTMLButtonElement>(".chat-send-status__retry");
+        const retry = container.querySelector<HTMLButtonElement>(".chat-queue__retry");
         expect(retry?.textContent?.trim()).toBe("Retry");
         continueOutput();
         expect.soft(snapshot(), "output after rejected delivery").toEqual(expected());
         transport = createDeferred();
         retry!.click();
         await retryRequested.promise;
-        expect.soft(snapshot(), "retry retains original run ownership").toEqual(expected());
+        expect.soft(snapshot(), "retry waits in the list again").toEqual(expected());
       }
       (ackMode === "retry" ? retryAck : ack).resolve({
         runId: queued.sendRunId,
@@ -465,7 +451,6 @@ it("hides Steer for Gateway-queued server text slash commands while keeping earl
   mountSolid(
     () =>
       createComponent(renderChatQueueSolid, {
-        canAbort: true,
         queue: [browserHeldCommand],
         displayQueue,
         onQueueSteer: vi.fn(),

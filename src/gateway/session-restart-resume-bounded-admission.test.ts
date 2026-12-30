@@ -18,9 +18,51 @@ import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js"
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import * as completion from "./session-restart-resume-custody.js";
+import { acceptRestartResumeReceipt } from "./session-restart-resume-failure.js";
 import { resumeMarkedSessions } from "./session-restart-resume.js";
 import { pendingYieldWake } from "./session-restart-resume.lifecycle.test-support.js";
 import * as authority from "./session-sharing-authorization-async.js";
+
+it("reports execution and delivery when an accepted restart input later fails", async ({
+  signal,
+}) => {
+  const settled = createDeferredCore<Awaited<SessionEventReceipt["settled"]>>();
+  const released = createDeferredCore();
+  const warn = vi.fn();
+  await withinTest(
+    acceptRestartResumeReceipt(
+      {
+        id: "restart-input",
+        accepted: Promise.resolve({ ok: true }),
+        settled: settled.promise,
+        cancel: () => false,
+      },
+      "agent:main:restart",
+      { release: released.resolve },
+      { warn },
+    ),
+    signal,
+  );
+  expect(warn).not.toHaveBeenCalled();
+  const facts = {
+    errorReason: "rate_limit",
+    executionStarted: true,
+    conversationResultCommitted: true,
+    deliveryAttempted: true,
+    deliveryAmbiguous: true,
+    delivered: false,
+  } as const;
+  settled.resolve({
+    status: "failed",
+    ...facts,
+    error: "Reply failed",
+    summary: "Private turn text",
+  });
+  await withinTest(released.promise, signal);
+  expect(warn.mock.calls).toStrictEqual([
+    ["Restart resume input failed for agent:main:restart: Reply failed", facts],
+  ]);
+});
 
 it(
   "admits independent sessions during a stalled admission and retries only pending markers after restart",

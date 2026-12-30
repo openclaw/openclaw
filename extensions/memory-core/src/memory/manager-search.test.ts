@@ -92,6 +92,78 @@ itWithTrigramFts("counts every query word before promoting mixed-script matches"
   expect(hits.map((hit) => hit.id)).not.toContain("fewer");
 });
 
+itWithTrigramFts("finds a note with two short words behind partial matches", async () => {
+  const search = insertTrigramNotes(createKeywordSearch("trigram").db, [
+    ["private-a", "Private appointment"],
+    ["private-b", "Private appointment"],
+    ["decision", "EU and UK customs paperwork goes to Morgan."],
+  ]);
+  for (const query of ["EU UK VAT", "EU VAT"]) {
+    const hits = await search(query, 2);
+    expect(hits).toHaveLength(2);
+    expect(hits[0]).toBe("decision");
+  }
+});
+
+itWithTrigramFts("keeps notes with only short stop words behind indexed matches", async () => {
+  const search = insertTrigramNotes(createKeywordSearch("trigram").db, [
+    ["fix-a", "The fix was documented in the maintenance log."],
+    ["fix-b", "The fix was documented in the maintenance log."],
+    ["filler-a", "I do it. Ukulele."],
+    ["filler-b", "I do it. Ukulele."],
+  ]);
+  expect((await search("how do I fix it", 2)).toSorted()).toEqual(["fix-a", "fix-b"]);
+  expect((await search("how do I fix it UK", 2)).toSorted()).toEqual(["fix-a", "fix-b"]);
+  expect((await search("HOW DO I FIX IT", 2)).toSorted()).toEqual(["fix-a", "fix-b"]);
+});
+
+itWithTrigramFts.each([
+  ["42 VAT", "Private", "Room 42"],
+  [
+    "EU VAT invoice before",
+    "EU before Private Private Private",
+    "EU before Private Private Private",
+  ],
+])(
+  "recovers an exact indexed word for %s next to short-word notes",
+  async (query, partial, other) => {
+    const { db, search } = createKeywordSearch("trigram");
+    const notes = [
+      ["partial-a", partial],
+      ["partial-b", partial],
+      ["vat", "EU VAT registration was postponed after the neutral customs arbitration panel met."],
+      ["other", other],
+    ] as const;
+    for (const [id, text] of notes) {
+      insertKeywordFixture(db, { id, path: `memory/${id}.md`, text });
+    }
+    const options = { limit: 2, boostFallbackRanking: true, matchAny: true };
+    const hits = (await search(query, options)).toSorted((left, right) => right.score - left.score);
+    expect(hits.slice(0, 2).map((hit) => hit.id)).toContain("vat");
+  },
+);
+
+itWithTrigramFts(
+  "keeps a note with more short Chinese words ahead of a recovered word",
+  async () => {
+    const { db, search } = createKeywordSearch("trigram");
+    const notes = [
+      ["preorder-a", "Preorder"],
+      ["preorder-b", "Preorder"],
+      ["zh", "有虫 退款"],
+      ["order", `Order ${"other ".repeat(40)}`],
+    ] as const;
+    for (const [id, text] of notes) {
+      insertKeywordFixture(db, { id, path: `memory/${id}.md`, text });
+    }
+    const options = { limit: 2, boostFallbackRanking: true, matchAny: true };
+    const hits = (await search("有虫 退款 order", options)).toSorted(
+      (left, right) => right.score - left.score,
+    );
+    expect(hits[0]?.id).toBe("zh");
+  },
+);
+
 itWithTrigramFts("keeps the mixed-script candidate limit when adding a found note", async () => {
   const { db, search } = createKeywordSearch("trigram");
   const notes = [
@@ -333,6 +405,22 @@ it("keeps the answer inside a bounded unicode61 candidate pool", async () => {
   expect(results[0]?.textScore).toBeGreaterThan(results[1]?.textScore ?? 0);
   await expect(search(query.toUpperCase(), options)).resolves.toEqual(results);
 });
+it("distinguishes Japanese names with supplementary Han in unicode61 fallback", async () => {
+  const { db } = createKeywordSearch();
+  insertKeywordFixture(db, { id: "a", path: "memory/a.md", text: "𠮷野" });
+  insertKeywordFixture(db, { id: "b", path: "memory/b.md", text: "吉野" });
+
+  for (const [query, expected] of [
+    ["吉野の予定", "memory/b.md"],
+    ["𠮷野の予定", "memory/a.md"],
+  ] as const) {
+    const { body, path } = await searchBodyAndPath(db, query, "unicode61");
+    expect(path.rows).toEqual([]);
+    expect(body.rows.map((row) => row.path)).toEqual([expected]);
+    expect(body.rows[0]?.textScore).toBeGreaterThan(0);
+  }
+});
+
 it.each(["unicode61", "trigram"] as const)(
   "preserves AND precision and bounds %s retries",
   async (ftsTokenizer) => {
