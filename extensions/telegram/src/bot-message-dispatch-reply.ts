@@ -191,6 +191,7 @@ async function flushBufferedFinalAnswer(turn: Turn, currentPayloadVisible = fals
       settlement?.onPlatformSendDispatch,
       settlement?.assertPlatformSendAuthorized,
       settlement?.bindPendingFinalDelivery,
+      settlement?.onPlatformSendRejected,
     );
     if (settlement) {
       settlement.resolve({
@@ -480,6 +481,7 @@ async function deliverReplyWithNormalization(
       turn.bufferedFinalSettlement = {
         visibleReplySent: false,
         onPlatformSendDispatch: info.onPlatformSendDispatch,
+        onPlatformSendRejected: info.onPlatformSendRejected,
         assertPlatformSendAuthorized: info.assertPlatformSendAuthorized,
         bindPendingFinalDelivery: info.bindPendingFinalDelivery,
         resolve: settlement.resolve,
@@ -619,6 +621,7 @@ async function deliverReplyWithNormalization(
             info.onPlatformSendDispatch,
             info.assertPlatformSendAuthorized,
             info.bindPendingFinalDelivery,
+            info.onPlatformSendRejected,
           )
         : await turn.deliverLaneText({
             laneName: segment.lane,
@@ -740,6 +743,11 @@ export function handleReplyError(
     );
     if (isChannelPartialDeliveryError(err)) {
       turn.deliveryState.markDelivered();
+    } else if (
+      turn.finalHandoff !== "delivery-queue" &&
+      asOptionalRecord(err)?.deliveredInFull !== true
+    ) {
+      turn.finalReplyLost = true;
     }
   }
   if (shouldReportTelegramError(turn, err)) {

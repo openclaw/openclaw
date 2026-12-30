@@ -24,10 +24,11 @@ import { readUnsentTurnRecordings } from "../../sessions/reply-operation-steered
 import { readRecordingDestination } from "../../sessions/user-turn-transcript-admission.js";
 import { projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import {
-  assertOperatorAccessProgramAllowed,
-  assertOperatorModelAllowed,
+  assertRunAccessProgramAllowed,
+  assertRunModelAllowed,
   bindOperatorModelExecution,
   readRunExecutionGrant,
+  readRunAccessProgramPolicy,
   readRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
@@ -79,6 +80,7 @@ import {
 import { offerNativeRuntimeConsent } from "./native-consent-offer.js";
 import { preparePluginHarnessParams } from "./plugin-attempt-params.js";
 import { resolveAgentHarnessQueueInputAdapter } from "./registry.js";
+import { runWithScheduledOwnerToolPolicyRestricted } from "./scheduled-owner-tool-policy-scope.js";
 import {
   buildAgentHarnessSelectionDecision,
   resolveAgentHarnessSelectionDecision,
@@ -239,7 +241,7 @@ export async function runAgentHarnessAttempt(
     nativeSessionRuntime?.auth === "native" &&
     nativeSessionRuntime.harness.nativeModelPolicySupport === "exact";
   if (!nativeOwnsAccessProgram) {
-    assertOperatorAccessProgramAllowed(readRunOperatorAuthority(params), params.cyberAccessProgram);
+    assertRunAccessProgramAllowed(params, params.cyberAccessProgram);
   }
   let internalParams: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
     systemAgentTool?: SystemAgentToolOptions;
@@ -247,7 +249,7 @@ export async function runAgentHarnessAttempt(
   if (nativeSessionRuntime) {
     await nativeSessionRuntime.assertCurrent();
   } else {
-    assertOperatorModelAllowed(readRunOperatorAuthority(params), {
+    assertRunModelAllowed(params, {
       provider: params.provider,
       model: params.modelId,
     });
@@ -409,7 +411,7 @@ export async function runAgentHarnessAttempt(
     if (nativeSessionRuntime) {
       await nativeSessionRuntime.assertCurrent();
     } else {
-      assertOperatorModelAllowed(readRunOperatorAuthority(params), {
+      assertRunModelAllowed(params, {
         provider: params.provider,
         model: params.modelId,
       });
@@ -469,10 +471,7 @@ export async function runAgentHarnessAttempt(
           }
           attempt.hostCapabilities?.assertActive();
           if (!nativeOwnsAccessProgram) {
-            assertOperatorAccessProgramAllowed(
-              readRunOperatorAuthority(params),
-              params.cyberAccessProgram,
-            );
+            assertRunAccessProgramAllowed(params, params.cyberAccessProgram);
           }
           if (!selection.builtIn) {
             await scheduledNoticePrompt(internalParams.runId)?.();
@@ -727,7 +726,13 @@ export async function runAgentHarnessAttempt(
                         ? { ...input, toolsAllow: [] }
                         : input;
                     },
-                (prepared) => pluginAttempt.runWithHostScope(() => execute(prepared)),
+                (prepared) =>
+                  pluginAttempt.runWithHostScope(() =>
+                    runWithScheduledOwnerToolPolicyRestricted(
+                      preparedToolPolicies?.scheduledOwnerToolPolicyRestricted === true,
+                      () => execute(prepared),
+                    ),
+                  ),
               );
             },
           );
@@ -803,7 +808,7 @@ function assertHarnessModelPolicySupport(
   const authority = readRunOperatorAuthority(params);
   assertParticipationRuntime(authority?.participationCeiling, harness.id);
   const error = !isBuiltInOpenClawAgentHarness(harness)
-    ? resolveAgentHarnessOperatorPolicyError(harness, authority)
+    ? resolveAgentHarnessOperatorPolicyError(harness, readRunAccessProgramPolicy(params))
     : undefined;
   if (error) {
     throw new AgentHarnessPreflightError(error);

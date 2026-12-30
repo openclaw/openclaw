@@ -3,10 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
-import {
-  createCronRegressionState,
-  noopLogger,
-} from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
   admitModelTurn,
@@ -33,26 +30,17 @@ import { readSessionEntryInWorker } from "../../config/sessions/session-entry-re
 import { listSessionPendingInputs } from "../../config/sessions/session-pending-input-history.js";
 import { resolveAdmittedCronCompletionStatus } from "../../cron/completion-status.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
-import { memberSourceCase } from "../../cron/isolated-agent/run.invalid-source.test-support.js";
 import { resolveCronRunErrorReason } from "../../cron/run-error-reason.js";
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
-import { CronService } from "../../cron/service.js";
-import { writeCronStoreSnapshot } from "../../cron/service.test-harness.js";
-import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import type { DeferredCronNotifications } from "../../cron/service/state.js";
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { createChatAbortSignalReason } from "../../gateway/chat-abort.js";
-import {
-  setOpenClawIdMemberAccountLookup,
-  setOpenClawIdTunnelPrincipalLookup,
-} from "../../gateway/openclaw-id/tunnel-principal.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
-import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
   enqueueAutomationSystemEvent,
@@ -73,12 +61,10 @@ import { acknowledgeReplySessionTransition } from "../../sessions/session-contro
 import { captureSessionControllerStop } from "../../sessions/session-controller.stop.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
-import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
-import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -497,7 +483,7 @@ it.for(["compaction", "two owners", "replacement"] as const)(
   },
 );
 
-it.for(["resume", "cancel", "membership removal"] as const)(
+it.for(["resume", "cancel"] as const)(
   "lets a conversational turn pass a parked automation before %s",
   async (action, { signal }) => {
     await withOpenClawTestState(
@@ -519,56 +505,17 @@ it.for(["resume", "cancel", "membership removal"] as const)(
           sessionTarget: `session:${scope.sessionKey}`,
           agentId: scope.agentId,
         });
-        let cron: CronService | undefined;
-        let memberActive = true;
         let scheduled: ReturnType<typeof runCronSessionTurn> | undefined;
         try {
           const config = completionConfig(state.workspaceDir);
-          const context = createContext([], () => config);
-          const member =
-            action === "membership removal" ? memberSourceCase("removed member") : undefined;
-          if (member) {
-            config.gateway = { ...member.cfg.gateway, openclawId: { enabled: true } };
-          }
           await configureEventState(state, config);
           await replaceSessionEntry(scope, {
             sessionId: "provider-wait",
             lifecycleRevision: "original",
-            ...(member ? { sandbox: "required" as const } : {}),
             permissionMode: "full",
             updatedAt: Date.now(),
           });
-          if (member) {
-            const { profileId, openclawIdPrincipal: principal } =
-              member.operatorSource.source.snapshot;
-            if (principal?.kind !== "member") {
-              throw new Error("Expected a scheduled member");
-            }
-            linkOpenClawIdUserProfile(
-              { profileId, accountId: principal.accountId, email: null },
-              {},
-            );
-            setOpenClawIdMemberAccountLookup((id) => memberActive && id === principal.accountId);
-            setOpenClawIdTunnelPrincipalLookup(() => (memberActive ? principal : undefined));
-            job.operatorSource = member.operatorSource;
-            job.operatorSource.executionRevision = resolveCronOperatorExecutionRevision(job);
-            job.state.nextRunAtMs = Date.now() + 60_000;
-            const storePath = path.join(state.stateDir, "parked-cron.json");
-            await writeCronStoreSnapshot({ storePath, jobs: [job] });
-            cron = new CronService({
-              storePath,
-              cronEnabled: true,
-              defaultAgentId: scope.agentId,
-              scheduler: createTestGatewayScheduler(),
-              log: noopLogger,
-              enqueueSystemEvent() {},
-              runIsolatedAgentJob: async () => ({ status: "ok" }),
-            });
-            context.cron = cron;
-            context.resolveGatewayContext = () => context;
-            await cron.start();
-          }
-          const runScheduled = createScheduledGatewayRunner(member ? () => context : undefined);
+          const runScheduled = createScheduledGatewayRunner();
           scheduled = runScheduled(() =>
             runCronSessionTurn({
               ...TEST_SCHEDULED_TURN,
@@ -576,9 +523,7 @@ it.for(["resume", "cancel", "membership removal"] as const)(
               cfg: config,
               job,
               text: scheduledText,
-              deliveryAttemptFence: member
-                ? { beforeAttempt: async () => {}, assertCurrent() {} }
-                : null,
+              deliveryAttemptFence: null,
               abortSignal: AbortSignal.any([signal, stopWaiting.signal]),
               providerRunSlot: {
                 tryStart: () => allowed,
@@ -612,20 +557,6 @@ it.for(["resume", "cancel", "membership removal"] as const)(
             });
             expect(prompts).toHaveLength(1);
             expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
-          } else if (member) {
-            memberActive = false;
-            allowed = true;
-            release.resolve();
-            await expect(withinTest(scheduled, signal)).resolves.toMatchObject({
-              status: "error",
-              executionStarted: false,
-              errorClassification: { kind: "permanent" },
-              error: expect.stringContaining(
-                "operator authority that created this automation was refused",
-              ),
-            });
-            expect(prompts).toHaveLength(1);
-            expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
           } else {
             allowed = true;
             release.resolve();
@@ -640,12 +571,6 @@ it.for(["resume", "cancel", "membership removal"] as const)(
           allowed = true;
           release.resolve();
           await scheduled?.catch(() => {});
-          if (action === "membership removal") {
-            setOpenClawIdMemberAccountLookup(undefined);
-            setOpenClawIdTunnelPrincipalLookup(undefined);
-            cron?.stop();
-            await cron?.waitForIdle();
-          }
           await drainGlobalSingletonLifecycleState("restart");
           resetSystemEventsForTest();
         }

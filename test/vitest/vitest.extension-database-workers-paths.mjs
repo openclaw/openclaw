@@ -222,6 +222,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/codex/src/app-server/session-binding.test.ts",
   "extensions/codex/src/app-server/session-binding.reads.test.ts",
   "extensions/codex/src/app-server/native-subagent-submission-store.test.ts",
+  "extensions/codex/src/app-server/session-cancellation.test.ts",
   "extensions/codex/src/commands.native-subagent-retention.test.ts",
   "extensions/codex/src/command-handler-scope.worker.test.ts",
   "extensions/codex/src/commands.test.ts",

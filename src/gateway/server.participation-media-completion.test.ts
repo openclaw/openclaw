@@ -1,62 +1,22 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { getActiveMediaGenerationRunCount } from "../agents/media-generation-activity.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
+import { generatedMediaGateway, onGenerating } from "./generated-media-gateway.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import { operatorRefusalText } from "./operator-refusal.js";
 import * as operatorAdmission from "./operator-run-recovery.js";
 import { disconnectGatewayClient } from "./test-helpers.e2e.js";
 
-const image = createSolidPngBuffer(4, 4, { r: 200, g: 10, b: 10 }).toString("base64");
-const releaseImage = Symbol.for("openclaw.test.releaseGeneratedImage");
-
 type Gateway = Parameters<Parameters<typeof withInvitedGuestGateway>[1]>[0];
 
-const imageGateway: Parameters<typeof withInvitedGuestGateway>[2] = {
+const imageGateway = {
+  ...generatedMediaGateway,
   maxInvitedAccess: "send",
-  tools: {
-    allow: ["read", "image_generate"],
-    toolSearch: false,
-    codeMode: { enabled: false },
-  },
-  mediaModels: { image: { primary: "test-image/m" } },
-  setupPlugins: async (state) => {
-    await state.writeJson("test-image/package.json", {
-      name: "test-image",
-      version: "1.0.0",
-      openclaw: { extensions: ["./index.cjs"] },
-    });
-    await state.writeJson("test-image/openclaw.plugin.json", {
-      id: "test-image",
-      activation: { onStartup: true },
-      contracts: { imageGenerationProviders: ["test-image"] },
-      configSchema: { type: "object", additionalProperties: false },
-    });
-    await fs.writeFile(
-      state.statePath("test-image/index.cjs"),
-      `module.exports = { id: "test-image", register(api) {
-            api.registerImageGenerationProvider({
-              id: "test-image", defaultModel: "m", isConfigured: () => true,
-              capabilities: { generate: {}, edit: { enabled: false } },
-              async generateImage() {
-                await new Promise((finish) => globalThis[Symbol.for("${releaseImage.description}")](finish));
-                return { images: [{ buffer: Buffer.from("${image}", "base64"), mimeType: "image/png", fileName: "generated.png" }] };
-              },
-            });
-          } };`,
-    );
-    return {
-      slots: { memory: "none" },
-      allow: ["test-image"],
-      load: { paths: [state.statePath("test-image")] },
-    };
-  },
-};
+} satisfies Parameters<typeof withInvitedGuestGateway>[2];
 
 async function prepareImages(
   { sender, carol, providerReplies, state }: Gateway,
@@ -86,7 +46,7 @@ async function prepareImages(
       { signal },
     );
     const generating = createDeferred<() => void>();
-    Object.assign(globalThis, { [releaseImage]: generating.resolve });
+    onGenerating(generating.resolve);
     const started = createDeferred();
     const result = createDeferred<string>();
     let step = direct ? 2 : 0;
@@ -218,7 +178,7 @@ it.for([
       },
       {
         ...imageGateway,
-        tools: { ...imageGateway?.tools, allow: ["read", "image_generate", "gateway"] },
+        tools: { ...imageGateway.tools, allow: ["read", "image_generate", "gateway"] },
         carolRole: "administrator",
         invitedScopes: ["operator.admin"],
       },

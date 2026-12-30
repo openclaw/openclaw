@@ -21,7 +21,7 @@ Automations run inside the Gateway, so the Gateway must be running for schedules
 - A job targeting `session:<key>` waits until that conversation is idle.
 - Up to eight jobs run at once, or up to 16 if at least 1 GiB of memory is free. More due jobs wait. A provider rate limit or overload can lower the limit for that provider's jobs until it recovers.
 - A job that cannot start yet retries after 30 seconds, then at growing intervals up to five minutes. The Automations page shows the reason and next retry, and warns after five attempts.
-- An automation uses the current Gateway access of the person who requested it. If its owner no longer exists, it does not run.
+- An automation runs as its owner, whoever edits it or starts it. Each run uses the access the owner had when they last changed its task, limited by their current role. If the owner no longer exists, it does not run. See [Who a job runs as](#who-a-job-runs-as).
 
 **While running**
 
@@ -42,7 +42,7 @@ If you drive `openclaw agent` from system cron or another external scheduler, ad
 <AccordionGroup>
   <Accordion title="Isolated run hardening">
     - Browser tabs, processes, and MCP servers opened by an isolated run are closed when it ends.
-    - An isolated run waits for its spawned subagents. It receives a background command's result only through `sessions_yield`. Read commands still running at the end with `process log`; `deleteAfterRun` stops them. After the run ends, new turns on its session are refused with `cron run has ended; inspect the result in its run record`.
+    - An isolated run waits for its spawned subagents. It receives a background command's result only through `sessions_yield`. Read commands still running at the end with `process log`; `deleteAfterRun` stops them. If the run times out, the Gateway also tries to stop its commands. The timeout is recorded without waiting long for that stop, and a stop that can't be confirmed can leave a command running. Before retrying work that writes, check the automation chat's [Processes](/gateway/background-process) panel and the destination itself. After the run ends, new turns on its session are refused with `cron run has ended; inspect the result in its run record`.
     - An isolated run can read the scheduler status, its own job, and its own history, and can remove only its own job.
     - If the first result is only an interim status such as `on it`, OpenClaw asks once more for the real result. Usage totals include both prompts.
     - A denied command (`SYSTEM_RUN_DENIED` or `INVALID_REQUEST`) or an agent failure with no reply is reported as a failed run.
@@ -68,6 +68,23 @@ If you drive `openclaw agent` from system cron or another external scheduler, ad
 
   </Accordion>
 </AccordionGroup>
+
+## Who a job runs as
+
+A job belongs to the person who created it, and runs as them. It does not store their sign-in, so signing out, removing a device, or changing the Gateway token or password does not stop it.
+
+Each run checks the owner's current sign-in, role, and access-policy plugin:
+
+- If the owner's role allows less than before, the next run has less access too.
+- Without roles, a job keeps its access even if you change or remove its owner's `gateway.auth.identityScopes` entry later. Its access changes only when its owner changes the task itself (its prompt, tools, or command) or takes over the job; it then gets the access they are signed in with. A new schedule or description, or turning the job on or off, changes nothing. To stop it for certain, turn it off or delete it. With [roles](/concepts/multi-user), access is checked at every run.
+- If the owner can no longer sign in, the run is skipped and the job stays on. It works again when their sign-in returns.
+- If the owner can sign in but their role no longer includes `operator.write`, jobs that run commands or scripts on the host are switched off. Turn them on again after restoring access.
+- To stop a person's jobs, lower their role, delete their profile, or disable the jobs. Removing only their device is not enough.
+- If a role limits which models a person may use, that also applies to the jobs they saved while signed in. To choose an allowed model, use `--model`.
+
+People [invited to a session](/gateway/operator-scopes#invited-participation) can schedule messages to the agent and change their own jobs if their role allows it. Those jobs stay within the limits of the invitation and do not run after it ends.
+
+After an upgrade, existing jobs keep running. Only jobs with no known owner, or guest jobs whose saved limits cannot be read, are switched off and show the reason. An administrator can review the job, select an **Owner**, and turn it on.
 
 ## Suggested reminders
 

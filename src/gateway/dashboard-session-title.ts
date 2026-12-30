@@ -104,7 +104,7 @@ class SessionTitleBudget {
   }
 }
 
-export function sessionTitleWaitMs(cfg: OpenClawConfig, defaultWaitMs: number): number {
+function sessionTitleWaitMs(cfg: OpenClawConfig, defaultWaitMs: number): number {
   const configured = resolveTimeoutMs("session-title", 0, cfg);
   return configured ? (addTimerTimeoutGraceMs(configured) ?? configured) : defaultWaitMs;
 }
