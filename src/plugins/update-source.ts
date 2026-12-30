@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { isDefaultClawHubBaseUrl } from "../infra/clawhub-client.js";
 import type { ClawHubTrustErrorCode } from "../infra/clawhub-install-trust.js";
 import {
   fetchClawHubPackageDetail,
@@ -355,7 +356,9 @@ export async function resolveNewerExactPinnedClawHubDefaultLine(params: {
     !parsed.version ||
     !exactVersion ||
     !probeClawHubVersion ||
-    probeClawHubVersion !== exactVersion
+    probeClawHubVersion !== exactVersion ||
+    !isDefaultClawHubBaseUrl(params.baseUrl) ||
+    !isDefaultClawHubBaseUrl()
   ) {
     return undefined;
   }

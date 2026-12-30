@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { operatorRefusalGuidance } from "../../../../src/gateway/operator-refusal.ts";
+import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import { t } from "../../i18n/index.ts";
-import { coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
+import { chatItemGroups, coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
 import {
   buildPendingInputItems,
   buildPendingInputQueueItems,
 } from "./chat-pending-input-presentation.ts";
+import { subagentCompletionText } from "./chat-spawned-subagent.ts";
 import { projectChatSystemNotice } from "./chat-system-notice.ts";
 // @vitest-environment node
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
@@ -141,9 +143,7 @@ describe("system notices through pending-to-history promotion", () => {
           { kind: "notice", text, timestamp: 1000 },
           { kind: "group", role: "assistant", messages: [{ message: after }] },
         ];
-        expect(items).toMatchObject(
-          stage === 1 ? canonicalOrder : [canonicalOrder[0], canonicalOrder[2], canonicalOrder[1]],
-        );
+        expect(items).toMatchObject(canonicalOrder);
         const notice = items.find((item) => item.kind === "notice");
         if (notice?.kind !== "notice") {
           throw new Error("Expected one system notice");
@@ -153,7 +153,7 @@ describe("system notices through pending-to-history promotion", () => {
         const framed = coalesceAgentRunFrames(items);
         expect(framed).toContain(notice);
         expect(framed.filter((item) => item.kind === "agent-run-frame")).toMatchObject([
-          { runId: "run", boundaryId: "send:run", parts: [items[stage === 1 ? 2 : 1]] },
+          { runId: "run", boundaryId: "send:run", parts: [items[2]] },
         ]);
         expect(notice.boundaryId).toBe(stage === 1 ? "send:run" : undefined);
       }
@@ -527,6 +527,66 @@ describe("server notices without a dedicated renderer", () => {
       timestamp: 3000,
       ...fields,
     },
+  });
+
+  it("joins helper updates into one row per name", () => {
+    const update = (index: number, details: Record<string, unknown>) => ({
+      ...custom("subagent-completion-notice", { content: "Task update saved.", details }).message,
+      timestamp: 3000 + index,
+      __openclaw: { id: `update-${index}`, seq: index + 1 },
+    });
+    const rowTexts = (groups: ReturnType<typeof chatItemGroups>) =>
+      groups.flatMap((group) =>
+        group.messages.map(({ message }) =>
+          subagentCompletionText(messageSubagentCompletions(message)),
+        ),
+      );
+    const helper = (runId: string, label: string, outcome?: "failed") => ({
+      waiting: false,
+      completions: [{ runId, sessionKey: `agent:main:subagent:${label}`, label, outcome }],
+    });
+    const groups = render(
+      [
+        update(0, helper("one", "parser", "failed")),
+        update(2, helper("two", "parser", "failed")),
+        update(3, helper("three", "parser", "failed")),
+        update(4, helper("three", "parser", "failed")),
+        update(5, helper("four", "docs", "failed")),
+        update(6, helper("five", "docs")),
+      ],
+      [],
+    ).flatMap((item) => chatItemGroups(item));
+    expect(rowTexts(groups)).toEqual(["docs finished\nparser failed 3 times\ndocs failed"]);
+
+    const older = { waiting: false, childSessionKey: "agent:main:subagent:older" };
+    const olderRows = render([update(0, older), update(1, older)], []);
+    expect(rowTexts(olderRows.flatMap((item) => chatItemGroups(item)))).toEqual([
+      "An agent sent an update 2 times",
+    ]);
+
+    const searched = render(
+      [update(0, helper("one", "parser", "failed")), update(1, helper("two", "docs"))],
+      [],
+      "parser failed",
+    );
+    expect(rowTexts(searched.flatMap((item) => chatItemGroups(item)))).toEqual(["parser failed"]);
+
+    const withoutTools = buildCachedChatItems(
+      createProps({
+        paneId: "no-tools",
+        messages: [update(0, helper("one", "parser", "failed"))],
+        showToolCalls: false,
+      }),
+    );
+    expect(rowTexts(withoutTools.flatMap((item) => chatItemGroups(item)))).toEqual([
+      "parser failed",
+    ]);
+
+    const [unknown] = render([update(0, { waiting: false })], []);
+    expect(unknown).toMatchObject({ kind: "notice", text: "An agent sent an update" });
+
+    const [waiting] = render([update(0, { waiting: true })], []);
+    expect(waiting).toMatchObject({ kind: "notice", text: "A task needs your input." });
   });
 
   it("keeps unknown text visible without a sender or heading", () => {

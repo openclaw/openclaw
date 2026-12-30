@@ -1,6 +1,7 @@
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { acquireWithWait } from "../../infra/acquire-with-wait.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { withStateMaintenanceWait } from "../../infra/gateway-state-owner-cold-admission.js";
 import { isStateDatabaseMaintenanceContention } from "../../infra/gateway-state-owner-record.js";
 import { resolveUpdateInstallRoot } from "../../infra/update-install-root.js";
 import type { PluginCohortRecoveryPair } from "../../infra/update-plugin-cohort-schema.js";
@@ -94,8 +95,10 @@ export function createUpdateCommandExecutionGuards(
     if (phase !== "restore") {
       assertForwardCurrent();
     }
-    executor?.assertCurrent();
-    assertInvocation(phase);
+    withStateMaintenanceWait(() => {
+      executor?.assertCurrent();
+      assertInvocation(phase);
+    }, 0);
   };
   const waitForCurrent = async () => {
     const deadline = run?.deadline;
@@ -193,7 +196,7 @@ export function createUpdateCommandExecutionGuards(
       stateHandedOff = true;
     },
     admitExecutor: (acquired: UpdateRecoveryFence) => {
-      assertInvocation();
+      withStateMaintenanceWait(assertInvocation, 0);
       if (!run || (executor && acquired !== executor)) {
         throw new UpdateRequesterRevokedError();
       }
@@ -217,7 +220,7 @@ export function createUpdateCommandExecutionGuards(
       ) {
         throw new UpdateRequesterRevokedError();
       }
-      assertInvocation(undefined, true);
+      withStateMaintenanceWait(() => assertInvocation(undefined, true), 0);
     },
   };
 }

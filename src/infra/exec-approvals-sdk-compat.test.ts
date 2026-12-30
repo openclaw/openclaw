@@ -72,7 +72,7 @@ it.each(readers)(
 );
 
 it.skipIf(process.platform === "win32")(
-  "reuses a stored v1 grant only in its approved directory",
+  "retains a stored v1 grant without authorizing execution on POSIX",
   async () => {
     const grant = {
       pattern: "**/pwd",
@@ -88,17 +88,14 @@ it.skipIf(process.platform === "win32")(
     const saved = await loadExecApprovalsReadOnlyAsync();
     const allowlist = saved.agents?.main?.allowlist ?? [];
     expect(allowlist).toMatchObject([grant]);
-    for (const [cwd, expected] of [
-      ["/tmp", true],
-      ["/", false],
-    ] as const) {
+    for (const cwd of ["/tmp", "/"]) {
       const result = await evaluateShellAllowlistWithAuthorization({
         command: "/bin/pwd",
         cwd,
         allowlist,
         safeBins: new Set(),
       });
-      expect(result.allowlistSatisfied).toBe(expected);
+      expect(result.allowlistSatisfied).toBe(false);
     }
   },
 );
@@ -133,7 +130,7 @@ it.skipIf(process.platform === "win32")(
     const beforeRenewal = await saveAndReload(
       "sha256:cwd-argv:v1:e0f90ea073a80ae009aa4e171b3ca30362c579794f696ec1b4c627d36afc970a",
     );
-    expect(await beforeRenewal("/workspace/project/build")).toBe(true);
+    expect(await beforeRenewal("/workspace/project/build")).toBe(false);
     expect(await beforeRenewal(cwd)).toBe(false);
     const afterRenewal = await saveAndReload(buildCwdBoundHashedArgPattern(["/bin/pwd"], cwd));
     expect(await afterRenewal(cwd)).toBe(true);
