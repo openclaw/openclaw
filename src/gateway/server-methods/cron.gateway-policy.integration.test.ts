@@ -2004,7 +2004,7 @@ it("stops a Shared enqueue on request cancellation or a changed stored owner", a
     let enqueued = 0;
     enqueue.mockImplementation(async (_id, _mode, options) => {
       if (cancellation.signal.aborted) {
-        await cron.update(job.id, { ownerProfileId });
+        await cron.update(job.id, { ownerProfileId }, { saver: { profileId: ownerProfileId } });
       } else {
         cancellation.abort(new TypeError("Request cancelled"));
       }

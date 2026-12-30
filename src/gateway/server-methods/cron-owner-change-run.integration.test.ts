@@ -219,7 +219,6 @@ const waitingFor = (owner: string) => (job: CronStoredJob) => {
   job.enabled = false;
   job.ownerProfileId = owner;
   job.ownerTransferPending = true;
-  delete job.accessSource;
 };
 
 it.each([

@@ -201,16 +201,21 @@ export function readOperatorRefusalCause(
   if (!text) {
     return undefined;
   }
-  if (!text.startsWith(legacyOperatorRefusalPrefix) && !text.startsWith(operatorRefusalPrefix)) {
+  const isLegacy = text.startsWith(legacyOperatorRefusalPrefix);
+  if (!isLegacy && !text.startsWith(operatorRefusalPrefix)) {
     return undefined;
   }
-  return Object.keys(refusalCauses).find(
-    (cause): cause is OperatorRefusalCause =>
-      isOperatorRefusalCause(cause) &&
-      [operatorRefusalGuidance(cause), legacyRefusalGuidance[cause]].some(
-        (guidance) => guidance && text.endsWith(`. ${guidance}`),
-      ),
-  );
+  return Object.keys(refusalCauses).find((cause): cause is OperatorRefusalCause => {
+    if (!isOperatorRefusalCause(cause)) {
+      return false;
+    }
+    const legacy = legacyRefusalGuidance[cause];
+    const current = operatorRefusalGuidance(cause);
+    const accepted = cause.startsWith("automation-owner-")
+      ? [current, legacy]
+      : [(isLegacy ? legacy : undefined) ?? current];
+    return accepted.some((guidance) => guidance && text.endsWith(`. ${guidance}`));
+  });
 }
 
 // Cron incident and streak hashes persisted the original wording. Keep their preimage without

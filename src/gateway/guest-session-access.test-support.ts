@@ -398,6 +398,11 @@ async function startInvitedGuestGateway(
           "saved automation",
         );
         job.ownerProfileId = carol.id;
+        job.sourceConversation = {
+          sessionKey,
+          sessionId: entry.sessionId,
+          lifecycleRevision: entry.lifecycleRevision,
+        };
         job.createdActor = { type: "human", source: "profile", id: carol.id };
         job.owner = { agentId: "main", sessionKey };
         job.scopeLimit = invitedScopes;

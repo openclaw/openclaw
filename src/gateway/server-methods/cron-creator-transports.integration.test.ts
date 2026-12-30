@@ -489,7 +489,7 @@ it("edits the requester’s personal automations from any conversation without b
       },
       { client: pageAdmin, context: fixture.context },
     ),
-  ).rejects.toThrow("take ownership of it on the Automations page");
+  ).rejects.toThrow("take it over on the Automations page");
   expect((await fixture.read()).filter((job) => job.declarationKey === "alice-page")).toEqual([
     alicePageDeclared,
   ]);
@@ -522,7 +522,7 @@ it("edits the requester’s personal automations from any conversation without b
     { state: { triggerState: { seen: "Admin's value" } } },
   ]) {
     await expect(ask(bob, { action: "update", job }, admin), JSON.stringify(job)).rejects.toThrow(
-      "take ownership of it on the Automations page",
+      "take it over on the Automations page",
     );
   }
   expect(await stored()).toMatchObject({
