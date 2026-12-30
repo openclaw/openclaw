@@ -906,6 +906,58 @@ describe("remote sandbox fs bridge", () => {
     },
   );
 
+  it
+    .runIf(process.platform === "linux")
+    .each(["separate", "overlap", "symlink", "guest-alias"] as const)(
+    "checks inaccessible %s agent roots during listing",
+    async (layout) => {
+      const fixture = await createFixture();
+      await fixture.put("reports/note", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      if (layout === "symlink") {
+        await fs.symlink(fixture.workspaceDir, agentHost);
+      } else {
+        await fs.mkdir(agentHost);
+      }
+      const agent = layout === "overlap" ? fixture.root : path.join(fixture.root, "agent-remote");
+      if (layout === "guest-alias") {
+        await fs.symlink(fixture.workspaceDir, agent);
+      }
+      if (layout === "separate") {
+        await fs.mkdir(agent);
+      }
+      const { runtime } = createLocalRemoteRuntime({
+        remoteWorkspaceDir: fixture.workspaceDir,
+        remoteAgentWorkspaceDir: agent,
+      });
+      const original = runtime.runRemoteShellScript;
+      runtime.runRemoteShellScript = async (command) =>
+        original({
+          ...command,
+          script: `stat() { if [ "$4" = "${agent}" ]; then echo "Permission denied" >&2; return 1; fi; command stat "$@"; }\n${command.script}`,
+        });
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      const listing = bridge.prepareDirectoryListing!({ filePath: "reports" });
+      if (layout === "separate") {
+        await expect((await listing).readEntries()).resolves.toEqual([
+          { name: "note", isFile: true, isDirectory: false },
+        ]);
+      } else {
+        await expect(listing).rejects.toThrow("could not verify");
+      }
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "reports", recursive: true }),
+      ).rejects.toThrow("could not verify");
+    },
+  );
+
   it.runIf(process.platform === "linux")(
     "ignores inaccessible unrelated remote mount roots",
     async () => {

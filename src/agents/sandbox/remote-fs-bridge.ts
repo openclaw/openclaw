@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import {
   GUEST_FILESYSTEM_CREATE_EXISTS_EXIT_CODE,
@@ -188,8 +189,36 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
             .filter(Boolean),
         )
       : undefined;
+    const workspaceRoots = mounts.filter(
+      (mount) => mount.source === "workspace" || mount.source === "agent",
+    );
+    let separateRoots = false;
+    if (
+      mode === "directory" &&
+      workspaceRoots.length === 2 &&
+      sourceMount &&
+      workspaceRoots.includes(sourceMount)
+    ) {
+      const [workspace, agent] = workspaceRoots;
+      if (
+        workspace &&
+        agent &&
+        !isPathInsideContainerRoot(workspace.containerRoot, agent.containerRoot) &&
+        !isPathInsideContainerRoot(agent.containerRoot, workspace.containerRoot)
+      ) {
+        const [left, right] = await Promise.all(
+          [workspace, agent].map((mount) => realpath(mount.localRoot).catch(() => undefined)),
+        );
+        if (left && right) {
+          const relative = path.relative(left, right);
+          separateRoots =
+            relative.startsWith(`..${path.sep}`) &&
+            path.relative(right, left).startsWith(`..${path.sep}`);
+        }
+      }
+    }
     const mountMayAlias = (mount: RemoteMountInfo): boolean => {
-      if (mount.source === "workspace" || mount.source === "agent") {
+      if (!separateRoots && (mount.source === "workspace" || mount.source === "agent")) {
         return true;
       }
       if (isPathInsideContainerRoot(mount.containerRoot, target.containerPath)) {
@@ -314,9 +343,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       'anchor_status=$(path_status "$anchor")',
       'rel_missing_raw=$(relative_path_s "$anchor" "$probe_canon") || identity_fatal',
       "rel_missing=${rel_missing_raw%.}",
-      // Copy is confined to the requested mount. For listings, a different
-      // exposed mount can own the target. Only verified projections below
-      // may supply a primary path when the requested root does not contain it.
       'if rel_selected_raw=$(relative_path_s "$selected_canon" "$probe_canon"); then',
       "rel_selected=${rel_selected_raw%.}",
       'selected_dir_raw=$(join_s "$selected_root" "$rel_selected")',
@@ -341,12 +367,25 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       "while [ $# -gt 0 ]; do",
       '  root="$1"',
       '  may_alias="$2"',
+      ...(mode === "directory"
+        ? ['  if relative_path_s "$root" "$probe_canon" >/dev/null; then may_alias=1; fi']
+        : []),
       "  shift 2",
       '  root_status=$(path_status "$root")',
       '  case "$root_status" in',
       "    missing) continue ;;",
       "    error)",
       '      if [ "$may_alias" = "1" ]; then identity_fatal; fi',
+      ...(mode === "directory"
+        ? [
+            '      ancestor="$probe_canon"',
+            "      while true; do",
+            '        if [ "$root" -ef "$ancestor" ]; then identity_fatal; fi',
+            '        if [ "$ancestor" = "/" ]; then break; fi',
+            "        ancestor=${ancestor%/*}; ancestor=${ancestor:-/}",
+            "      done",
+          ]
+        : []),
       "      continue ;;",
       "    ok:*)",
       "      root_id=${root_status#ok:}",

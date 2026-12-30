@@ -42,6 +42,27 @@ describe("sandbox effective filesystem mounts", () => {
   installFsBridgeTestHarness();
 
   it.runIf(process.platform !== "win32")(
+    "filters protected guest names on a differently named host bind",
+    async () => {
+      await withTempDir("guest-keys-", async (root) => {
+        const workspace = path.join(root, "workspace");
+        const backing = path.join(root, "ordinary");
+        await fs.mkdir(workspace);
+        await fs.mkdir(backing);
+        const bridge = createSandboxFsBridge({
+          sandbox: mountedSandbox(workspace, { binds: [`${backing}:/workspace/openclaw-id:ro`] }),
+        });
+        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/openclaw-id\n"));
+        const listing = await bridge.prepareDirectoryListing!({ filePath: "openclaw-id" });
+        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("fgateway.key\0fstatus.json\0"));
+        await expect(listing.readEntries()).resolves.toEqual([
+          { name: "status.json", isFile: true, isDirectory: false },
+        ]);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "filters OpenClaw ID keys in the mounted directory reached by an alias",
     async () => {
       await withTempDir("openclaw-id-mount-", async (root) => {

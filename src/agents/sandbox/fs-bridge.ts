@@ -156,7 +156,7 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
           run: (command) => this.sandbox.backend.runShellCommand(command),
           requestedPath,
           guestPath,
-          identityPaths: [canonicalHostPath],
+          identityPaths: new Set([canonicalHostPath, guestPath, ...policyPaths]),
           signal: params.signal,
         }).catch(rethrowListingFailure),
     };
