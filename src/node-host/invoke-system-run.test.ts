@@ -30,13 +30,14 @@ import * as commandResolution from "../infra/exec-command-resolution.js";
 import { requestExecHostViaSocket, type ExecHostResponse } from "../infra/exec-host.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
+import * as windowsInstallRoots from "../infra/windows-install-roots.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { withRestoredMocks } from "../test-utils/vitest-spies.js";
+import { withMockedPlatform, withRestoredMocks } from "../test-utils/vitest-spies.js";
 import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
 import { handleSystemRunInvoke } from "./invoke-system-run.js";
 import {
@@ -1566,6 +1567,77 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       expectError(changed.sendInvokeResult, "script operand changed before execution");
     },
   );
+
+  it("rechecks the Windows PowerShell console file and script before launch", async () => {
+    await withMockedPlatform("win32", async () => {
+      const cwd = fixtureDir("powershell-console-");
+      const receiver = executable(cwd, "powershell");
+      const launcher = executable(cwd, "env");
+      const script = path.join(cwd, "report.ps1");
+      const consoleFile = path.join(cwd, "weekly report.psc1");
+      fs.writeFileSync(script, "report");
+      fs.writeFileSync(consoleFile, "weekly");
+      using installed = vi.spyOn(windowsInstallRoots, "getWindowsPowerShellExePath");
+      installed.mockReturnValue(receiver);
+      const command = [
+        launcher,
+        "--",
+        receiver,
+        "-PSConsoleFile",
+        consoleFile,
+        "-NoProfile",
+        "-File",
+        script,
+        "",
+      ];
+      const prepared = await prepareCwd(command, cwd);
+      requireApprovalPlan(prepared);
+      expect(prepared.plan.mutableFileOperand).toMatchObject({ argvIndex: 7, path: script });
+      for (const option of ["-PSConsoleFile", "-SettingsFile", "-ConfigurationFile"]) {
+        const duplicate = [receiver, option, consoleFile, ...command.slice(3)];
+        expect((await prepareCwd(duplicate, cwd)).ok, option).toBe(false);
+      }
+      const request = { cwd, security: "allowlist", ask: "on-miss" } as const;
+      const approved = { ...request, preparedPlan: prepared.plan, approved: true };
+      expect(runArgv((await runLocal(approved)).runCommand)).toEqual(command);
+      const stale = await runLocal({
+        ...approved,
+        preparedPlan: { ...prepared.plan, mutableFileOperand: undefined },
+      });
+      expect(stale.runCommand).not.toHaveBeenCalled();
+      expectError(stale.sendInvokeResult, "missing script operand binding");
+      for (const file of [script, consoleFile, receiver, launcher]) {
+        const saved = fs.readFileSync(file);
+        fs.writeFileSync(file, "updated");
+        const changed = await runLocal(approved);
+        expect(changed.runCommand, file).not.toHaveBeenCalled();
+        expectError(changed.sendInvokeResult, "script operand changed");
+        fs.writeFileSync(file, saved);
+      }
+      const pattern = createExactCommandPattern(prepared.plan.commandText);
+      approvalsStore.saveExecApprovals(
+        allowlistPolicy({
+          agents: {
+            main: { allowlist: [{ pattern, source: "allow-always" }] },
+          },
+        }),
+      );
+      expect(runArgv((await runLocal({ ...request, command })).runCommand)).toEqual(command);
+      const changed = await runLocal({
+        ...request,
+        command,
+        commitExecAuthorization: async (input) => {
+          const assertCurrent = await commitExecAuthorizationLocked(input);
+          fs.writeFileSync(consoleFile, "updated");
+          return assertCurrent;
+        },
+      });
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "script operand changed");
+      installed.mockReturnValue(path.join(cwd, "other", "powershell.exe"));
+      expect((await prepareCwd(command, cwd)).ok).toBe(false);
+    });
+  });
 
   it("revalidates approved script operands after authorization commit", async () => {
     const tmp = fixtureDir("openclaw-approval-script-post-commit-drift-");

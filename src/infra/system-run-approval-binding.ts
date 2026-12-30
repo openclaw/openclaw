@@ -51,6 +51,7 @@ import {
   hasPosixShellStartupEnvironment,
   isAmbiguousShellScriptPath,
 } from "./system-run-shell-file-operand.js";
+import { getWindowsPowerShellExePath } from "./windows-install-roots.js";
 import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
 export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
@@ -284,12 +285,36 @@ export async function resolveMutableFileOperandSnapshot(params: {
     };
   }
   const file = await snapshotFileOperandAtPath({ argvIndex: target.argvIndex, filePath });
-  if (!file.ok || !target.powerShellFile || params.separateExecutableBinding) {
+  if (!file.ok || !target.powerShellFile) {
+    return file;
+  }
+  if (params.separateExecutableBinding && !target.consoleFile) {
     return file;
   }
   const { segments } = await analyzeArgvCommand(params);
-  if (!segments[0]?.resolution?.execution.resolvedRealPath) {
+  const receiver = segments[0]?.resolution?.execution.resolvedRealPath;
+  if (!receiver) {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
+  if (target.consoleFile) {
+    if (receiver.toLowerCase() !== getWindowsPowerShellExePath().toLowerCase()) {
+      return {
+        ok: false,
+        message:
+          "SYSTEM_RUN_DENIED: use the installed Windows PowerShell executable with -PSConsoleFile",
+      };
+    }
+    const consoleFile = await snapshotFileOperandAtPath({
+      argvIndex: target.consoleFile.argvIndex,
+      filePath: path.resolve(params.cwd ?? process.cwd(), target.consoleFile.token),
+    });
+    if (!consoleFile.ok) {
+      return consoleFile;
+    }
+    file.snapshot.sha256 = sha256Hex(JSON.stringify([file.snapshot.sha256, consoleFile.snapshot]));
+    if (params.separateExecutableBinding) {
+      return file;
+    }
   }
   const launch = await prepareSystemRunExecutableIdentityBinding({
     segments,

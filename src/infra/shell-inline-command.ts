@@ -304,12 +304,12 @@ function scanPowerShell(argv: readonly string[], platform?: string) {
   const ambiguous = { kind: "ambiguous" } as const;
   let profilesDisabled = false;
   let startup = false;
-  let startupFile = false;
+  let startupFile: { index: number; token: string } | "unbound" | undefined;
   for (let i = 1; i < argv.length; i++) {
     const arg = argv[i] ?? "";
     const key = powerShellSwitchKey(arg);
     const explicit = key !== undefined && POWERSHELL_FILE.has(key);
-    const noProfile = profilesDisabled && !startup && !startupFile;
+    const noProfile = profilesDisabled && !startup && startupFile === undefined;
     if (explicit || key === undefined || /[^a-z0-9?]/u.test(key)) {
       const index = explicit ? i + 1 : i;
       const token = argv[index];
@@ -346,8 +346,12 @@ function scanPowerShell(argv: readonly string[], platform?: string) {
       POWERSHELL_STARTUP_FILES.has(key) ||
       (legacy && (key === "psconsolefile" || key === "pscf"))
     ) {
-      startupFile = true;
       i++;
+      const token = argv[i];
+      startupFile =
+        key === "psconsolefile" && startupFile === undefined && token && token !== "-"
+          ? { index: i, token }
+          : "unbound";
     } else if (
       POWERSHELL_STARTUP_OPTIONS.has(key) ||
       (legacy && POWERSHELL_LEGACY_VERSION.has(key))

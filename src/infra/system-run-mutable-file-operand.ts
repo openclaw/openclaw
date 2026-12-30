@@ -702,7 +702,13 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   parsedPayload?: boolean;
   expansions?: ReadonlySet<number>;
 }): Promise<
-  | { ok: true; argvIndex: number | null; programFile?: string; powerShellFile?: string }
+  | {
+      ok: true;
+      argvIndex: number | null;
+      programFile?: string;
+      powerShellFile?: string;
+      consoleFile?: { argvIndex: number; token: string };
+    }
   | SystemRunBindingFailure
 > {
   const unwrapped = unwrapArgvForMutableOperand(params.argv);
@@ -748,25 +754,32 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
   const powerShell = resolvePowerShellInvocation(unwrapped.argv);
-  if (powerShell?.kind === "file" && powerShell.startupFile) {
-    return {
-      ok: false,
-      message:
-        "SYSTEM_RUN_DENIED: approval cannot bind PowerShell startup files. If the script can run without them, omit the startup file option and retry with -NoProfile -File.",
-    };
-  }
   if (powerShell?.kind === "ambiguous") {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind PowerShell startup",
     };
   }
-  if (powerShell?.kind === "file" && !unwrapped.opaqueMultiplexerSeen) {
-    return {
-      ok: true,
-      argvIndex: unwrapped.baseIndex + powerShell.index,
-      powerShellFile: powerShell.token,
-    };
+  if (powerShell?.kind === "file") {
+    const { startupFile } = powerShell;
+    if (typeof startupFile === "string" || (startupFile && unwrapped.opaqueMultiplexerSeen)) {
+      return {
+        ok: false,
+        message:
+          "SYSTEM_RUN_DENIED: approval cannot bind PowerShell startup files. If the script can run without them, omit the startup file option and retry with -NoProfile -File.",
+      };
+    }
+    if (!unwrapped.opaqueMultiplexerSeen) {
+      return {
+        ok: true,
+        argvIndex: unwrapped.baseIndex + powerShell.index,
+        powerShellFile: powerShell.token,
+        consoleFile: startupFile && {
+          argvIndex: unwrapped.baseIndex + startupFile.index,
+          token: startupFile.token,
+        },
+      };
+    }
   }
   const mawk =
     executable === "mawk"
