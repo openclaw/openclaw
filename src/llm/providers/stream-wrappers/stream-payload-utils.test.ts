@@ -1,7 +1,11 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
-import { streamWithPayloadPatch, wrapProviderPayloadHook } from "./stream-payload-utils.js";
+import {
+  streamWithPayloadPatch,
+  streamWithPayloadPolicy,
+  wrapProviderPayloadHook,
+} from "./stream-payload-utils.js";
 
 const model = {
   api: "openai-responses",
@@ -19,6 +23,30 @@ function invokePatch(underlying: StreamFn, options: Parameters<StreamFn>[2] = {}
 }
 
 describe("streamWithPayloadPatch", () => {
+  it("skips copy tracking when no provider reconciles replacements", async () => {
+    const body = { messages: [], reasoning_effort: null };
+    let result: unknown;
+    await streamWithPayloadPolicy(
+      (wireModel, _context, options) => {
+        result = options?.onPayload?.(body, wireModel);
+        return createAssistantMessageEventStream();
+      },
+      model,
+      { messages: [] },
+      { onPayload: () => ({ ...body, tool_choice: "required" }) },
+      (payload) => {
+        delete payload.tool_choice;
+      },
+      undefined,
+      {
+        observe: () => {
+          throw new Error("unexpected history snapshot");
+        },
+      },
+    );
+    expect(await result).toEqual(body);
+  });
+
   it.each(["undefined", "null", "same"] as const)(
     "respects payload replacement when a hook edits in place and returns %s",
     async (kind) => {

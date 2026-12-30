@@ -47,6 +47,7 @@ type TrackedAssistantRun = {
 export class ChatLog extends Container {
   private readonly maxComponents: number;
   private readonly imageRenderer?: TuiImageRenderer;
+  private failures = new Map<string, RepeatableSystemMessage>();
   private tools = new Map<string, TrackedTool>();
   private assistantRuns = new Map<string, TrackedAssistantRun>();
   private userComponents = new Map<string, MarkdownMessageComponent>();
@@ -96,7 +97,7 @@ export class ChatLog extends Container {
         return;
       }
       this.removeChild(oldest);
-      for (const entries of [this.tools, this.pendingUsers]) {
+      for (const entries of [this.tools, this.pendingUsers, this.failures]) {
         for (const [id, entry] of entries) {
           if (entry.component === oldest) {
             entries.delete(id);
@@ -142,6 +143,7 @@ export class ChatLog extends Container {
   clearAll() {
     this.dispose();
     this.clear();
+    this.failures.clear();
     this.tools.clear();
     this.assistantRuns.clear();
     this.userComponents.clear();
@@ -195,6 +197,23 @@ export class ChatLog extends Container {
     const message = this.createSystemMessage(text);
     this.append(message.component);
     this.repeatableSystemMessage = opts?.coalesceConsecutive ? message : null;
+  }
+
+  addFailure(text: string, runId?: string) {
+    const message = this.createSystemMessage(text);
+    this.appendNonSystem(message.component);
+    if (runId) {
+      this.failures.set(runId, message);
+    }
+  }
+
+  showFailureHint(runId: string, hint?: string) {
+    const failure = this.failures.get(runId);
+    if (failure && hint && hint !== failure.baseText && hint !== "run aborted") {
+      const detail = hint.replace(/^run error: /u, "");
+      failure.textNode.setText(this.formatSystemText(`${failure.baseText} ${detail}`));
+    }
+    return Boolean(failure);
   }
 
   addPendingSystem(runId: string, text: string) {

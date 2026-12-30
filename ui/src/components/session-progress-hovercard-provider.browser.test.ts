@@ -19,6 +19,8 @@ function fixture(markdown: string) {
     async focus() {
       h.trigger.blur();
       h.trigger.focus();
+      expect(document.activeElement).toBe(h.trigger);
+      vi.advanceTimersByTime(0);
       await drainTurn();
     },
   };

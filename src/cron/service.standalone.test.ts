@@ -25,32 +25,14 @@ const parent = {
   lifecycleRevision: "creator-lifecycle",
 };
 
-const source: NonNullable<CronStoredJob["operatorSource"]>["source"] = {
-  kind: "gateway",
-  version: 1,
-  agentId: "main",
-  sourceRunId: "independent-ownership-capture",
-  snapshot: {
-    profileId: "profile-1",
-    scopes: ["operator.write"],
-    assignedRole: null,
-    githubLogin: null,
-    grant: null,
-    aliasBindingIds: [],
-    authPolicy: {
-      generation: "",
-      grantGeneration: "generation",
-      role: "operator",
-      authMethod: "token",
-    },
-    controlUiAdmin: false,
-    localOperator: false,
-    sourceIngress: "control-ui",
-  },
-};
 const createdActor = { type: "human", source: "profile", id: "profile-1" } as const;
 
-const makeStandalone = { storedOwnerProfileId: createdActor.id, ownerProfileId: createdActor.id };
+const saver = { profileId: createdActor.id, unsigned: false, scopeLimit: ["operator.write"] };
+const makeStandalone = {
+  storedOwnerProfileId: createdActor.id,
+  ownerProfileId: createdActor.id,
+  executionRevision: "unreviewed",
+};
 
 const agentTurn = {
   kind: "agentTurn",
@@ -67,6 +49,7 @@ async function createLinkedJob(
   delivery: CronDelivery,
   enabled: boolean,
   payload: CronStoredJob["payload"] = agentTurn,
+  toolsAllowExecTarget?: CronStoredJob["toolsAllowExecTarget"],
 ) {
   const { storePath } = await makeStorePath();
   const service = new CronService(cronTestDeps({ storePath, cronEnabled: false, log: logger }));
@@ -91,7 +74,8 @@ async function createLinkedJob(
         ownerSessionKey: parent.sessionKey,
         ownerAccountId: "creator-account",
       },
-      operatorSource: { ...source, sourceRunId: "creator-run" },
+      saver,
+      toolsAllowExecTarget,
       toolsAllowProvenance: {
         version: 1,
         source: "authenticated-requester",
@@ -135,10 +119,8 @@ it.each([
       id,
       {},
       {
-        makeStandalone,
-        operatorSource: source,
-        operatorSourceCaptured: true,
-        operatorSourceExecutionRevision: revision,
+        makeStandalone: { ...makeStandalone, executionRevision: revision },
+        saver,
       },
     );
 
@@ -167,8 +149,10 @@ it.each([
       sessionTarget: "isolated",
       delivery,
       payload,
-      operatorSource: { source, executionRevision: revision },
+      accessSource: { kind: "gateway" },
+      scopeLimit: saver.scopeLimit,
     });
+    expect(saved.accessSource?.unsigned).toBeUndefined();
     expect(saved.state).toEqual(previous.state);
     expect(saved).not.toHaveProperty("sourceConversation");
     expect(saved).not.toHaveProperty("sessionKey");
@@ -178,7 +162,7 @@ it.each([
     expect(saved).not.toHaveProperty("toolsAllowProvenance");
     expect(resolveScheduledPrincipal(saved, { trigger: "cron", agentId: "main" })).toEqual({
       kind: "operator",
-      basis: "operator-source",
+      basis: "unlinked-legacy",
     });
   },
 );
@@ -190,25 +174,56 @@ it("leaves a linked job untouched when detachment has no matching owner authoriz
   applyStandaloneCronJob(proposal);
   const revision = resolveCronOperatorExecutionRevision(proposal);
 
-  for (const [operatorSource, operatorSourceExecutionRevision] of [
+  for (const [authorization, executionRevision] of [
     [undefined, revision],
-    [{ ...source, snapshot: { ...source.snapshot, profileId: "different-owner" } }, revision],
-    [source, resolveCronOperatorExecutionRevision(previous)],
+    [{ ...saver, profileId: "different-owner" }, revision],
+    [{ ...saver, unsigned: true }, revision],
+    [saver, resolveCronOperatorExecutionRevision(previous)],
   ] as const) {
     await expect(
       service.update(
         id,
         {},
         {
-          makeStandalone,
-          operatorSource,
-          operatorSourceCaptured: true,
-          operatorSourceExecutionRevision,
+          makeStandalone: { ...makeStandalone, executionRevision },
+          saver: authorization,
         },
       ),
     ).rejects.toThrow("fresh independent authorization from its current owner");
     expect(await read()).toEqual(previous);
   }
+});
+
+it("keeps a conversation-pinned execution target on the linked job", async () => {
+  const target = { version: 1, host: "gateway", ask: "always" } as const;
+  const { service, id, read } = await createLinkedJob(
+    { mode: "none" },
+    true,
+    { ...agentTurn, toolsAllow: ["exec"] },
+    target,
+  );
+  const previous = await read();
+  expect(previous.toolsAllowExecTarget).toEqual(target);
+  const grant = expectDefined(previous.toolsAllowExecTargetRequirement, "target requirement");
+  expect(grant.recoveryRequired).not.toBe(true);
+  expect.soft(canOfferStandalone(previous)).toBe(false);
+  expect
+    .soft(canOfferStandalone({ ...previous, toolsAllowExecTargetRequirement: undefined }))
+    .toBe(false);
+  expect.soft(canOfferStandalone({ ...previous, toolsAllowExecTarget: undefined })).toBe(false);
+  expect
+    .soft(
+      canOfferStandalone({
+        ...previous,
+        toolsAllowExecTarget: undefined,
+        toolsAllowExecTargetRequirement: { version: 1, recoveryRequired: true },
+      }),
+    )
+    .toBe(false);
+  await expect(service.update(id, {}, { makeStandalone })).rejects.toThrow(
+    "restricted execution authority",
+  );
+  expect(await read()).toEqual(previous);
 });
 
 it("refuses to detach an implicit chat announcement", async () => {

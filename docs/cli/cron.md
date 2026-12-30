@@ -128,13 +128,18 @@ openclaw automations get <jobId>
 openclaw automations edit <jobId> --standalone --expected-config-revision <configRevision>
 ```
 
+| Option                                  | Use                                                                                             |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `--standalone`                          | Create an independent job or detach an existing job as its owner.                               |
+| `--expected-config-revision <revision>` | Required with `edit --standalone`. Pass the `configRevision` you reviewed in `automations get`. |
+
 Sign in as the job's owner. Review the prompt or script, allowed tools, paths, and delivery in the output of `get`. Pass the `configRevision` from that same output. If the job changes, review it again before retrying. This authorizes execution under your account in the agent's workspace, without the conversation's workspace, memory, or grants. Paths in the prompt or script are not rewritten.
 
 Use a time-based script or agent turn and choose no delivery, a webhook, or an explicit external channel, account (`--account`), and recipient. For new jobs, omit `--session-key`. Detach an existing `current` or `isolated` job separately from other edits, between runs. Its ID, run history, schedule, delivery, and enabled state stay the same. A paused job stays paused until you run `openclaw automations enable <jobId>`.
 
 Automatic repair requests no longer go to the original conversation. For separate failure alerts, use a webhook or set the external channel, recipient, and sending account (`--failure-alert-account-id`). Specify any required thread explicitly before detaching.
 
-Jobs with a pending owner transfer, a separate app grant, or an account binding that cannot be carried over stay unchanged. Create a new standalone job for those cases.
+Jobs with a pending owner transfer, a pinned execution target, a separate app grant, or an account binding that cannot be carried over stay unchanged. Create a new standalone job for those cases.
 
 ### Binding older jobs to their conversation
 
@@ -160,6 +165,8 @@ Removing a job cancels its active run. Run history is kept. If session cleanup f
 | `--delivery-target owner`        | Send to the owner's direct messages. Not with `--to`, `--thread-id`, or `--webhook`.                    |
 | `--direct-policy <allow\|block>` | Allow direct messages. Default: `allow`.                                                                |
 | `--best-effort-deliver`          | Do not fail the job when delivery fails. `--no-best-effort-deliver` turns this off.                     |
+
+A main-chat reminder (`--system-event`) can still reply to the last chat saved for that session, even with `--webhook`. To skip automatic chat replies, use `--message` with `--session isolated` and `--no-deliver`.
 
 If you do not set a destination, the result goes to the conversation that created the job. A job created in a terminal needs a chat, a webhook, or `--no-deliver`. If that conversation is deleted, delivery fails; set a destination or create the job again.
 
@@ -298,7 +305,7 @@ The limit is 256 KiB. **Do not store secrets in it**, because it is sent to the 
 openclaw automations edit <job-id> --announce --channel slack --to "channel:C1234567890"
 openclaw automations edit <job-id> --announce --channel telegram --to "-1001234567890" --thread-id 42
 
-# Send to a webhook, or stop sending
+# Send an agent job to a webhook or turn off automatic delivery
 openclaw automations edit <job-id> --webhook "https://example.invalid/openclaw/cron"
 openclaw automations edit <job-id> --no-deliver
 

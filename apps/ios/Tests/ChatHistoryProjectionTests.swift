@@ -126,7 +126,7 @@ final class ChatHistoryProjectionTests: XCTestCase {
         let placements = ChatForwardedRuns.placements(in: messages.map(ChatTranscriptRow.message))
         XCTAssertEqual(
             messages.map { placements[$0.presentationID]?.showsSource },
-            [true, false, false, nil, nil, nil, nil])
+            [true, false, false, true, true, nil, nil])
     }
 
     func testForwardedMessageFoldsOnlyWhenItHidesSeveralLines() {
@@ -405,6 +405,61 @@ final class ChatHistoryProjectionTests: XCTestCase {
         edited = original
         edited.content.append(.init(type: "image"))
         XCTAssertFalse(ChatHistoricalTextRowInputs.accepts(edited))
+    }
+
+    func testReturningToCLIRunKeepsSavedNotesOutOfLiveReply() async throws {
+        let history = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(#"""
+        {"sessionKey":"main","messages":[
+          {"role":"user","content":"Check the trip"},
+          {"role":"assistant","content":[{"type":"text","text":"Checking trains. "}],
+           "__openclaw":{"runId":"route","importedFrom":"claude-cli"}},
+          {"role":"assistant","content":[{"type":"toolCall","id":"map","name":"read"}]},
+          {"role":"assistant","content":"Reading the map","__openclaw":{"runId":"route","importedFrom":"claude-cli"}}
+        ],"inFlightRun":{"runId":"route","text":"","textFromMessage":[1,3]}}
+        """#.utf8))
+        let text = "Checking trains. \n\nReading the map\n\nArriving at noon"
+        let decoded = await OpenClawChatViewModel.decodeMessages(history.messages ?? [])
+        enum HistoryArrival: CaseIterable { case cached, beforeReply, afterReply, afterTools, partialCache }
+        for arrival in HistoryArrival.allCases {
+            let model = self.model()
+            defer { model.detachTransport() }
+            if arrival == .cached { model.paintCachedTranscript(decoded, session: model.currentSessionSnapshot()) }
+            if arrival == .partialCache {
+                model.paintCachedTranscript(Array(decoded.prefix(2)), session: model.currentSessionSnapshot())
+            }
+            let request = model.beginHistoryRequest()
+            if arrival == .beforeReply {
+                model.applyInFlightRunSnapshot(history, for: request)
+            } else {
+                model.handleTransportEvent(.chat(.init(
+                    runId: "route", sessionKey: "main", state: "delta",
+                    message: .init(["role": "assistant", "content": text]), errorMessage: nil)))
+                if arrival == .cached { XCTAssertEqual(model.streamingAssistantText, "Arriving at noon") }
+            }
+            model.handleTransportEvent(.agent(.init(runId: "route", seq: 5, stream: "assistant", ts: 5, data: [
+                "itemId": .init("cli-assistant:route"), "text": .init(text),
+            ])))
+            if arrival == .afterTools || arrival == .partialCache {
+                model.handleTransportEvent(.agent(.init(runId: "route", seq: 6, stream: "tool", ts: 6, data: [
+                    "phase": .init("start"), "name": .init("read"), "toolCallId": .init("schedule"),
+                ])))
+                model.handleTransportEvent(.agent(.init(runId: "route", seq: 7, stream: "assistant", ts: 7, data: [
+                    "itemId": .init("cli-assistant:route"), "text": .init(text + "\n\nChecking fares"),
+                ])))
+                model.handleTransportEvent(.agent(.init(runId: "route", seq: 8, stream: "tool", ts: 8, data: [
+                    "phase": .init("start"), "name": .init("read"), "toolCallId": .init("fares"),
+                ])))
+                XCTAssertTrue(model.applyHistoryPayload(
+                    history, for: request, preservingOptimisticLocalMessages: false, decodedMessages: decoded))
+                XCTAssertEqual(
+                    model.transcriptMessages.filter { $0.role == "assistant" }.map(\.rawText).filter { !$0.isEmpty },
+                    ["Checking trains.", "Reading the map", "Arriving at noon", "Checking fares"])
+                continue
+            }
+            if arrival == .afterReply { model.applyInFlightRunSnapshot(history, for: request) }
+            model.flushPendingStreamingAssistantDisplay()
+            XCTAssertEqual(model.displayedStreamingAssistantText, "Arriving at noon")
+        }
     }
 
     func testStreamingWordsStayInTailUntilToolSealsNarration() throws {

@@ -18,19 +18,8 @@ function isExternalAnnounce(route: { channel?: string; to?: string; accountId?: 
 }
 
 function standaloneParent(job: CronStoredJob) {
-  const source = job.operatorSource?.source;
-  const sourceSession = source?.kind !== "gateway" ? source : undefined;
-  const parent =
-    job.sourceConversation ??
-    (sourceSession && {
-      sessionKey: sourceSession.sessionKey,
-      ...(sourceSession.sessionId ? { sessionId: sourceSession.sessionId } : {}),
-      ...(sourceSession.lifecycleRevision
-        ? { lifecycleRevision: sourceSession.lifecycleRevision }
-        : {}),
-    });
-  if (parent) {
-    return parent;
+  if (job.sourceConversation) {
+    return job.sourceConversation;
   }
   const sessionKey =
     (job.scheduledToolPolicy?.mode === "account"
@@ -51,11 +40,12 @@ function supportsStandaloneRun(job: Pick<CronStoredJob, "payload" | "schedule" |
 
 function hasRestrictedAuthority(job: CronStoredJob): boolean {
   return Boolean(
-    job.operatorSource?.source.snapshot.participationCeiling ||
+    job.guestLimit ||
     job.runtimeAuthority ||
     job.runtimeAuthorityRecoveryRequired ||
     job.inferenceBinding ||
-    job.toolsAllowExecTargetRequirement?.recoveryRequired,
+    job.toolsAllowExecTarget ||
+    job.toolsAllowExecTargetRequirement,
   );
 }
 
@@ -168,6 +158,5 @@ export function applyStandaloneCronJob(
   delete job.sourceConversation;
   delete job.skillLibrarySelections;
   delete job.scheduledToolPolicy;
-  delete job.operatorSource;
   delete job.toolsAllowProvenance;
 }

@@ -1,6 +1,6 @@
 import type { CronRuntimeAuthority } from "../runtime-authority.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
-import type { CronAddOptions } from "../service/job-options.types.js";
+import type { CronAddOptions, CronSaver } from "../service/job-options.types.js";
 import type { CronNotificationIntent } from "../service/notification-intents.js";
 import type { CronUpdateOptions } from "../service/state.js";
 import type { CronCreatorChannelCheck } from "../tools-allow.js";
@@ -13,16 +13,13 @@ type CronJobMutationOptions = Pick<
   | "pluginCommand"
   | "pluginCommandSourceDigest"
   | "streamSandbox"
-  | "streamOperatorSource"
   | "enabledExplicit"
   | "keepDeclarationFor"
   | "systemOwned"
   | "createdActor"
   | "inferenceBinding"
   | "sourceConversation"
-  | "operatorSource"
-  | "directGatewayCapture"
-  | "operatorSourceExecutionRevision"
+  | "saver"
   | "skillLibrarySelections"
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
@@ -33,9 +30,7 @@ type CronJobMutationOptions = Pick<
   watchedCommandExited?: true;
   offerOwnerProfileId?: string | null;
   expectedOfferedOwner?: string;
-  requireOwnerReauthorization?: true;
   reauthorizeOpenClawId?: true;
-  operatorSourceCaptured?: true;
   adoptPersonalOwner?: CronStoredJob["owner"];
   declaredAlert?: Pick<CronStoredJob, "failureAlert" | "delivery">;
   captured: boolean;
@@ -45,9 +40,7 @@ type CronJobMutationOptions = Pick<
 export type CronReauthorization = {
   id: string;
   revision: string;
-  operatorSource: NonNullable<CronStoredJob["operatorSource"]>["source"];
-  operatorSourceExecutionRevision: string;
-  streamOperatorSource?: CronStoredJob["streamOperatorSource"];
+  saver: CronSaver;
   sourceConversation?: CronStoredJob["sourceConversation"];
 };
 

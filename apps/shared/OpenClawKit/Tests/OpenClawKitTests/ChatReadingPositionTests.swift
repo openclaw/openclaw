@@ -843,6 +843,23 @@ struct ChatReadingPositionTests {
             ChatReadingWrite(y: holdsParagraph ? 620 : 600, reason: .anchor))
     }
 
+    @Test(arguments: [false, true])
+    func `a lone Working row does not take the reader to the end`(holdsParagraph: Bool) {
+        var policy = ChatReadingPolicy()
+        let key: ChatReadingRowKey = holdsParagraph ? .answerBlock(run: "run", block: "paragraph") : .answer("run")
+        let geometry = Self.geometry(offset: 1000, content: 3000)
+        var reading = Self.row(key, y: holdsParagraph ? 1100 : 900)
+        if holdsParagraph { reading.answerTop = 900 }
+        policy.readerSettled(geometry, topRow: reading)
+        var working = Self.row(.answer("run"), y: 2950, height: 44)
+        working.showsOnlyWorking = true
+        #expect(Self.layout(&policy, geometry, rows: [working], top: working) == nil)
+        #expect(policy.anchor?.key == key)
+        let final = Self.row(key, y: holdsParagraph ? 720 : 520)
+        #expect(Self.layout(&policy, Self.geometry(offset: 1000, content: 2620), rows: [final]) ==
+            ChatReadingWrite(y: 620, reason: .anchor))
+    }
+
     @Test func `rows changing during the reader's fling are left to List`() {
         var policy = ChatReadingPolicy()
         policy.readerSettled(

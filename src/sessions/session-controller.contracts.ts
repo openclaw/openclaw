@@ -524,6 +524,8 @@ export type SessionControllerInput = {
   sourceAdapter?: SessionControllerSourceAdapter;
   /** A person wrote this input, so it runs before waiting results and automation. */
   fromPerson?: boolean;
+  /** The chat still waits for a result of its own, so its last message has not come yet. */
+  chatAwaitsResult?: () => boolean;
   /** Its turn was already put back once before it started. */
   putBack?: boolean;
   readonly continuationCaller?: Readonly<{
@@ -547,6 +549,7 @@ export type SessionControllerInput = {
     settle(accepted: boolean): void;
     readonly withdrawal: AbortController;
     admitted?: boolean;
+    submitted?: boolean;
     accepted?: boolean;
   };
   steerOutcome?: Extract<ChatSteerResult, { status: "queued" }>;
@@ -557,6 +560,7 @@ export type SessionControllerInput = {
   steer?: {
     timing?: ReplyBackendQueueMessageOptions["steeringTiming"];
     requestedAtSequence?: number;
+    allowPendingUserInputAnswer?: false;
     waitsForAutomation?: () => boolean;
     retry: (
       target: ReplyMessageInjectionTarget,
@@ -600,8 +604,18 @@ export function isWaitingForegroundDirectTurn(input: SessionControllerInput): bo
   );
 }
 
+export function waitsForChatResult(input: SessionControllerInput): boolean {
+  return (
+    (input.policy.mode === "followup" || input.policy.mode === "collect") &&
+    input.steer?.requestedAtSequence === undefined &&
+    input.chatAwaitsResult?.() === true
+  );
+}
+
+/** A held message lets others pass, the awaited result above all. */
 export function holdsSessionControllerTurnOrder(input: SessionControllerInput): boolean {
   return (
+    !(input.phase === "waiting" && input.custody.enqueued && waitsForChatResult(input)) &&
     (input.phase !== "replying" || input.retirementRequested === true) &&
     !input.claim?.operation?.admissionRetired
   );
@@ -763,6 +777,8 @@ export type ReplyOperationRunState = {
   replyCompletion?: ReplyCompletion;
   sessionEventDelivery?: false;
   admission?: ReplyOperationAdmissionSnapshot;
+  settleCollaborativeSteeringRefusal?: () => Promise<string>;
+  collaborativeSteeringRefusalNotice?: string;
   followupQueueDisposition?: FollowupQueueDisposition;
   /** Queued behind an operation the watchdog stopped, with no forced cleanup left to retire it. */
   queuedBehindStuckRun?: true;
