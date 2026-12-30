@@ -911,7 +911,7 @@ type WrapperCleanupProof =
       provider?: "blacksmith-testbox" | "aws";
     }
   | { kind: "readiness" }
-  | { kind: "drainInterrupt"; denyGroup?: boolean }
+  | { kind: "drainInterrupt"; denyGroup?: boolean; failed?: boolean }
   | { kind: "preparation"; cleanupFails?: boolean }
   | { kind: "prepared" }
   | { kind: "stdin"; target: "macos" | "capsule" }
@@ -1008,7 +1008,8 @@ async function runWrapperCleanupProof(
   const lateWriter = outcome === "late";
   const signalExit = outcome === "signalExit";
   const ownerExit = outcome === "ownerExit";
-  const failedWriter = outcome === "failed";
+  const failedWriter =
+    outcome === "failed" || (proof.kind === "drainInterrupt" && proof.failed === true);
   const checkoutMissing = outcome === "checkoutMissing";
   const restoreCheckout = proof.kind === "escaped" && proof.restoreCheckout;
   const receiptFailure = proof.kind === "escaped" && proof.receiptFailure;
@@ -7452,6 +7453,7 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
           },
           { kind: "drainInterrupt" as const },
           { kind: "drainInterrupt" as const, denyGroup: true },
+          { kind: "drainInterrupt" as const, failed: true },
           { kind: "escaped" as const, outcome: "signalExit" as const },
           { kind: "escaped" as const, outcome: "ownerExit" as const },
           { kind: "escaped" as const, outcome: "failed" as const },
