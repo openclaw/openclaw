@@ -1,20 +1,19 @@
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveTelegramInlineButtonsScope } from "../inline-buttons.js";
+import { buildTelegramMiniAppUrl } from "./command.js";
 import { telegramMiniAppIssuer } from "./launch-ticket.js";
 import { isTelegramMiniAppOwner } from "./owner.js";
-import {
-  resolveTelegramMiniAppUrls,
-  telegramMiniAppLaunchUrl,
-  telegramPortalControlUiUrl,
-} from "./url.js";
+import { resolveTelegramMiniAppUrls, telegramPortalControlUiUrl } from "./url.js";
 
 export async function resolveTelegramPortalLink(params: {
   cfg: OpenClawConfig;
   accountId: string;
   chatId: string;
   portalId: string;
-}): Promise<{ url: string; webApp: boolean } | undefined> {
+}): Promise<
+  { url: string; webApp: true; signInUrl: string } | { url: string; webApp: false } | undefined
+> {
   const { cfg, chatId: userId, portalId } = params;
   if (
     cfg.gateway?.controlUi?.enabled === false ||
@@ -27,6 +26,7 @@ export async function resolveTelegramPortalLink(params: {
   if (!urls) {
     return undefined;
   }
+  const signInUrl = telegramPortalControlUiUrl(urls.controlUiUrl, portalId);
   const accountId = normalizeAccountId(params.accountId);
   const issue = telegramMiniAppIssuer.tryGetRuntime();
   const scope = resolveTelegramInlineButtonsScope({ cfg, accountId });
@@ -36,14 +36,8 @@ export async function resolveTelegramPortalLink(params: {
     scope !== "group" &&
     (await isTelegramMiniAppOwner({ cfg, accountId, userId }))
   ) {
-    return {
-      url: telegramMiniAppLaunchUrl(
-        urls.pageUrl,
-        accountId,
-        issue({ accountId, userId, portalId }),
-      ),
-      webApp: true,
-    };
+    const url = buildTelegramMiniAppUrl({ issue, accountId, userId, portalId }, urls.pageUrl);
+    return { url, webApp: true, signInUrl };
   }
-  return { url: telegramPortalControlUiUrl(urls.controlUiUrl, portalId), webApp: false };
+  return { url: signInUrl, webApp: false };
 }

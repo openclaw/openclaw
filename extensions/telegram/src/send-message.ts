@@ -391,7 +391,7 @@ export async function sendMessageTelegram(
         } else {
           const delivery = await sender.sendMedia({
             sender: mediaSender,
-            documentSender,
+            documentSender: preview ? undefined : documentSender,
             requestParams: mediaParams,
             plainCaption: htmlCaption ? plainCaption : undefined,
           });

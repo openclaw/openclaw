@@ -94,6 +94,7 @@ export async function prepareTelegramPreview3d(
   if (buttonsAllowed && link) {
     buttons.push([
       { text: "Open 3D", ...(link.webApp ? { web_app: { url: link.url } } : { url: link.url }) },
+      ...(link.webApp ? [{ text: "Sign in to Control UI", url: link.signInUrl }] : []),
     ]);
   } else {
     hint =

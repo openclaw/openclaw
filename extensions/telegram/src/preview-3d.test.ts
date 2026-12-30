@@ -19,7 +19,8 @@ const params = {
 
 describe("Telegram 3D preview", () => {
   it("uses the owner Mini App only on its button and omits unavailable views", async () => {
-    vi.mocked(resolveTelegramPortalLink).mockResolvedValueOnce({ url, webApp: true });
+    const signInUrl = "https://gateway.example/portals?portal=p4321&view=expanded";
+    vi.mocked(resolveTelegramPortalLink).mockResolvedValueOnce({ url, webApp: true, signInUrl });
     const result = await prepareTelegramPreview3d({
       ...params,
       cfg: {},
@@ -39,7 +40,10 @@ describe("Telegram 3D preview", () => {
           { text: "Front", callback_data: "oc3d~front" },
           { text: "Top", callback_data: "oc3d~top" },
         ],
-        [{ text: "Open 3D", web_app: { url } }],
+        [
+          { text: "Open 3D", web_app: { url } },
+          { text: "Sign in to Control UI", url: signInUrl },
+        ],
       ],
     });
   });

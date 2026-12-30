@@ -13,13 +13,6 @@ export const TELEGRAM_MINIAPP_PATH_PREFIX = "/__openclaw_tg_miniapp/";
 export const TELEGRAM_MINIAPP_URL_ERROR =
   "Mini App needs an HTTPS gateway URL. Configure an allowed HTTPS `gateway.publicOrigin` or Tailscale Serve/Funnel, then retry /controlui.";
 
-export function telegramMiniAppLaunchUrl(pageUrl: string, accountId: string, launchTicket: string) {
-  const url = new URL(pageUrl);
-  url.searchParams.set("accountId", accountId);
-  url.hash = new URLSearchParams({ launchTicket }).toString();
-  return url.toString();
-}
-
 export function telegramPortalControlUiUrl(controlUiUrl: string, portalId: string) {
   const url = new URL(controlUiUrl);
   url.pathname = `${url.pathname.replace(/\/+$/, "")}/portals`;

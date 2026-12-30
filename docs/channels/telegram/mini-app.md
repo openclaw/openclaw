@@ -17,6 +17,12 @@ The Control UI Mini App opens the full [OpenClaw Control UI](/web/control-ui) as
 
 `/dashboard` creates or updates a session dashboard on Telegram, as it does on other channels. Use `/controlui` to open OpenClaw’s Control UI.
 
+To view one running [Portal](/gateway/portals) without loading the Control UI, send `/controlui portal <id>` in the same DM. For example, send `/controlui portal p3000` and tap **Open Portal** to view `p3000`. Use the ID returned when the Portal opened, not a URL. The button works once for five minutes and only for the Telegram owner who requested it.
+
+The Portal needs a separate HTTPS origin reachable from your device. If the view stays blank or shows a browser error, tap the help bar above it, then **Open Portal**. This opens the same Portal directly in the current window, so apps that block embedding can still work. The app may start a separate session.
+
+If the link expires or the Portal restarts, check that it is running and send `/controlui portal <id>` again for a fresh button. The Mini App never opens the dashboard as a fallback.
+
 Requirements:
 
 - An HTTPS `gateway.publicOrigin`, or `gateway.tailscale.mode: "serve"` or `"funnel"`, for the published Mini App URL.
@@ -28,7 +34,7 @@ If `/controlui` replies with `Restricted to the bot owner`, ask your OpenClaw ad
 
 ## Open a 3D preview
 
-In an owner DM, tap **Open 3D** on a [3D preview](/channels/telegram/media#3d-previews) to open that [Portal](/gateway/portals) expanded in the Control UI. The Mini App uses the same owner check as `/controlui`. Its single-use button expires after five minutes. If it expires, run `/controlui` and select the viewer under **Portals**.
+In an owner DM, tap **Open 3D** on a [3D preview](/channels/telegram/media#3d-previews) to open only that [Portal](/gateway/portals), without loading the Control UI. The same owner and HTTPS requirements apply as for `/controlui portal <id>`. The button works once for five minutes. If your viewer cannot open inside Telegram, choose **Sign in to Control UI** instead. The sign-in link selects the same Portal without a launch ticket. If it expires, request a fresh preview or send `/controlui portal <id>` for the running viewer.
 
 Other DMs and DMs with inline buttons disabled can receive a regular HTTPS Control UI link instead. It requires the usual Control UI access and contains no launch ticket or Portal credentials. Groups receive neither link. Your device still needs network access to the Portal.
 

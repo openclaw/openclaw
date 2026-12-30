@@ -335,13 +335,13 @@ export function createTelegramPreparedSender(config: {
     try {
       delivery = await sendCaptioned(params, sender);
     } catch (error) {
-      if (sender.label !== "photo" || !isTelegramPhotoLimitError(error)) {
+      if (!params.documentSender || sender.label !== "photo" || !isTelegramPhotoLimitError(error)) {
         throw error;
       }
       logVerbose(
         `telegram sendPhoto exceeded photo limits; retrying as document: ${formatErrorMessage(error)}`,
       );
-      sender = params.documentSender ?? sender;
+      sender = params.documentSender;
       delivery = await sendCaptioned(params, sender);
     }
     return {
