@@ -262,7 +262,7 @@ function broadcastSessionsChanged(
   if (!query) {
     context.broadcastToConnIds(
       "sessions.changed",
-      { ...eventPayload, ...inputs },
+      { ...eventPayload, ...(inputs ? { inputIdsIncomplete: true } : {}) },
       connIds,
       broadcastOptions,
     );
@@ -288,7 +288,8 @@ function broadcastSessionsChanged(
   const sessionRow = matchesChangedSession(payload, currentRow?.sessionId) ? currentRow : null;
   const staleInputs =
     inputs?.inputIds &&
-    ((mode !== "caller-prepared" && inputGeneration !== preparedRow?.generation) ||
+    (!preparedRow ||
+      (mode !== "caller-prepared" && inputGeneration !== preparedRow.generation) ||
       (currentRow && !sessionRow));
   const activeRunState =
     sessionRow && preparedRow && (sessionRow.key !== "global" || routingAgentId !== undefined)
@@ -519,7 +520,7 @@ export function emitSessionsChanged(
   ) {
     return;
   }
-  const inputs = payload.sessionKey
+  let inputs = payload.sessionKey
     ? sessionEventInputs({ reason: payload.reason, inputIds, inputIdsIncomplete })
     : undefined;
   if (options.preparedPublication && payload.sessionKey) {
@@ -537,6 +538,9 @@ export function emitSessionsChanged(
     inputs?.inputIds && query
       ? (incognito ? incognito.record : projection?.capture(query))?.generation
       : undefined;
+  if (inputs && inputGeneration === undefined) {
+    inputs = { inputIdsIncomplete: true };
+  }
   const change: SessionChange = { payload, scope, incognito, inputs, inputGeneration };
   const publicationKey = sessionChangeKey(cfg, payload, scope);
   const owner = ownerFor(context);

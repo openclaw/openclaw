@@ -4,6 +4,10 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
+import {
+  bindGatewayContextResolver,
+  getGatewayContextResolver,
+} from "../plugins/runtime/gateway-context-binding.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -18,6 +22,7 @@ import {
   replyMessageInjectionTargetOwner,
 } from "./session-controller.contracts.js";
 import { logSessionControllerPhase } from "./session-controller.diagnostics.js";
+import { getSessionControllerSourceIdentity } from "./session-controller.identity.js";
 import {
   isCurrentSessionControllerOperation,
   isReplyOperationAbortable,
@@ -125,11 +130,15 @@ export function notifySessionControllerInputQueued(input: SessionControllerInput
   ) {
     return;
   }
+  const inputOwner = input.inputEchoId ? getSessionControllerSourceIdentity(input) : undefined;
+  if (inputOwner) {
+    bindGatewayContextResolver(inputOwner, getGatewayContextResolver(input));
+  }
   emitSessionLifecycleEvent({
     sessionKey: input.mailbox.key,
     agentId: input.target?.agentId,
     reason: "agent.input.queued",
-    ...(input.inputEchoId ? { inputIds: [input.inputEchoId] } : {}),
+    ...(input.inputEchoId ? { inputIds: [input.inputEchoId], inputOwner } : {}),
     scope: "runtime",
   });
 }

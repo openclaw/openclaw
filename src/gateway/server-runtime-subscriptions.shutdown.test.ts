@@ -18,6 +18,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
 import { createMainThreadStallMonitor } from "../infra/main-thread-stall.js";
+import { bindGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { readGlobalSingleton } from "../shared/global-singleton.js";
@@ -35,6 +36,7 @@ import {
 } from "./session-activity-summaries.test-support.js";
 import * as sessionObserverModel from "./session-observer-model.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
+import { createRpcSourceForTest, enqueueRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
 const runtimeConfigState = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 // mock-isolation: Subscription and transcript readers share the fixture config without live file I/O.
@@ -89,57 +91,79 @@ it("attributes detached lifecycle and transcript fan-out to session-event public
   }
 });
 
-it.each(["reset", "replacement", "missing row", "missing projection"])(
-  "publishes only current queue evidence across lazy delivery: %s",
-  async (change) => {
-    const params = createSubscriptionTestFixture().createParams();
-    const sessionKey = "agent:main:queued";
-    const entry = { sessionId: "original", updatedAt: 1 };
-    const rows =
-      change === "missing projection"
-        ? undefined
-        : createSessionRowProjectionFixture({
-            cfg: {},
-            store: change === "missing row" ? {} : { [sessionKey]: entry },
-          });
-    params.getSessionRowProjection = () => rows;
-    params.sessionEventSubscribers.subscribe("viewer");
-    const subscriptions = startGatewayEventSubscriptions(params);
-    const queued = (id: string) =>
-      emitSessionLifecycleEvent({
+it.each([
+  "reset",
+  "replacement",
+  "missing row",
+  "missing projection",
+  "other Gateway",
+  "other store",
+  "other session",
+])("publishes only current queue evidence across lazy delivery: %s", async (change) => {
+  const params = createSubscriptionTestFixture().createParams();
+  const sessionKey = "agent:main:queued";
+  const storePath = "/synthetic/queued.sqlite";
+  const resolveGateway = () => undefined;
+  params.resolveGatewayContext = resolveGateway;
+  const entry = { sessionId: "original", updatedAt: 1 };
+  const rows =
+    change === "missing projection"
+      ? undefined
+      : createSessionRowProjectionFixture({
+          cfg: {},
+          storePath,
+          store: change === "missing row" ? {} : { [sessionKey]: entry },
+        });
+  params.getSessionRowProjection = () => rows;
+  params.sessionEventSubscribers.subscribe("viewer");
+  const subscriptions = startGatewayEventSubscriptions(params);
+  const current = "00000000-0000-4000-8000-000000000002";
+  const queued = (id: string, sessionId: string) => {
+    const foreign = id !== current;
+    const { input } = createRpcSourceForTest(
+      {},
+      {
         sessionKey,
         agentId: "main",
-        reason: "agent.input.queued",
-        inputIds: [id],
-        scope: "runtime",
-      });
-    const current = "00000000-0000-4000-8000-000000000002";
-    try {
-      queued("00000000-0000-4000-8000-000000000001");
-      if (rows) {
-        rows.setEntry(sessionKey, {
-          sessionId: change === "replacement" ? "new" : entry.sessionId,
-          lifecycleRevision: "next",
-          updatedAt: 2,
-        });
-        queued(current);
+        sessionId,
+        storePath: foreign && change === "other store" ? "/synthetic/other.sqlite" : storePath,
+      },
+    );
+    bindGatewayContextResolver(
+      input,
+      foreign && change === "other Gateway" ? () => undefined : resolveGateway,
+    );
+    input.inputEchoId = id;
+    expect(enqueueRpcSourceForTest(input)).toBe(true);
+  };
+  try {
+    queued(
+      "00000000-0000-4000-8000-000000000001",
+      change === "other session" ? "other" : entry.sessionId,
+    );
+    if (rows) {
+      const sessionId = change === "replacement" ? "new" : entry.sessionId;
+      if (!change.startsWith("other")) {
+        rows.setEntry(sessionKey, { sessionId, lifecycleRevision: "next", updatedAt: 2 });
       }
-    } finally {
-      await subscriptions.agentUnsub();
-      heartbeatNotifications.onEvent = () => {};
-      subscriptions.transcriptUnsub();
-      subscriptions.lifecycleUnsub();
-      rows?.dispose();
+      queued(current, sessionId);
     }
-    const notices = vi.mocked(params.broadcastToConnIds).mock.calls.map(([, payload]) => payload);
-    if (change === "missing projection") {
-      expect(notices).toMatchObject([{ reason: "agent.input.queued", inputIdsIncomplete: true }]);
-      expect(notices[0]).not.toHaveProperty("inputIds");
-    } else {
-      expect(notices).toMatchObject([{ reason: "agent.input.queued", inputIds: [current] }]);
-    }
-  },
-);
+  } finally {
+    await subscriptions.agentUnsub();
+    heartbeatNotifications.onEvent = () => {};
+    subscriptions.transcriptUnsub();
+    subscriptions.lifecycleUnsub();
+    rows?.dispose();
+  }
+  const notices = vi.mocked(params.broadcastToConnIds).mock.calls.map(([, payload]) => payload);
+  expect(notices[0]).not.toHaveProperty("inputOwner");
+  if (change === "missing projection") {
+    expect(notices).toMatchObject([{ reason: "agent.input.queued", inputIdsIncomplete: true }]);
+    expect(notices[0]).not.toHaveProperty("inputIds");
+  } else {
+    expect(notices).toMatchObject([{ reason: "agent.input.queued", inputIds: [current] }]);
+  }
+});
 
 it("coalesces background process changes without invalidating session rows and stops on disposal", async () => {
   const listeners = readGlobalSingleton(Symbol.for("openclaw.internalSessionTranscriptListeners"));

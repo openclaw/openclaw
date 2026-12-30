@@ -78,11 +78,12 @@ function createContext(
       return { rowContext: { projectedAgentRuns: buildProjectedAgentRunIndex() } };
     },
     ensureMaterialized: async () => {},
-    capture: () => undefined,
+    capture: ({ key }: { key: string }) => ({ generation: key }),
     withPreparedExactRows: async (_queries: unknown, consume: (read: unknown) => unknown) =>
       consume(projection),
     describe: ({ key, agentId }: { key: string; agentId: string }) => ({
       key,
+      generation: key,
       storeTarget: {
         storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
       },
@@ -269,6 +270,25 @@ describe("sessions.changed coalescing", () => {
       expect(delivered[1]).not.toHaveProperty("inputIds");
     },
   );
+
+  it("invalidates staged sends without echoing unverified IDs when the projection is absent", async () => {
+    const context = createContext();
+    bindSessionRowProjection(context, () => undefined);
+    for (const id of ids.slice(0, 3)) {
+      emitSessionsChanged(context, {
+        sessionKey: "agent:main:chat",
+        reason: "send",
+        inputIds: [id],
+      });
+    }
+    await flushPendingSessionsChangedEvents(context);
+    const delivered = broadcasts(context).map(([, payload]) => payload);
+    expect(delivered).toHaveLength(2);
+    for (const payload of delivered) {
+      expect(payload).toMatchObject({ reason: "send", inputIdsIncomplete: true });
+      expect(payload).not.toHaveProperty("inputIds");
+    }
+  });
 
   it("does not publish earlier sends under a reset session at the same key", async () => {
     const sessionKey = "agent:main:chat";

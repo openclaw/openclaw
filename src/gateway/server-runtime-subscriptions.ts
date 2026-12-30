@@ -95,7 +95,10 @@ import {
   type IncognitoEventOwner,
 } from "./session-row-projection-access.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
-import { captureRuntimeSessionTarget } from "./session-runtime-scope.js";
+import {
+  captureGatewayScopeMatcher,
+  captureRuntimeSessionTarget,
+} from "./session-runtime-scope.js";
 
 function matchesAgentSession(
   event: { sessionId?: string } | undefined,
@@ -772,14 +775,28 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     const incognito = query ? captureIncognitoEventOwner(cfg, projection, query) : undefined;
     let delivery = event;
     let isDeliveryCurrent: (() => boolean) | undefined;
-    if (event.inputIds && !incognito) {
-      const readGeneration = () => query && projection?.capture(query)?.generation;
-      const generation = readGeneration();
-      if (generation === undefined) {
+    if (event.inputIds) {
+      const owner = event.inputOwner;
+      if (owner && !captureGatewayScopeMatcher(params.resolveGatewayContext)(owner)) {
+        return;
+      }
+      const captured = incognito ? incognito.record : query && projection?.capture(query);
+      if (
+        owner &&
+        captured &&
+        (owner.storePath !== captured.storeTarget.storePath ||
+          owner.sessionId !== captured.entry?.sessionId)
+      ) {
+        return;
+      }
+      if (!captured) {
         delivery = { ...event, inputIds: undefined };
       }
-      isDeliveryCurrent = () =>
-        projection === params.getSessionRowProjection?.() && readGeneration() === generation;
+      if (!incognito) {
+        isDeliveryCurrent = () =>
+          projection === params.getSessionRowProjection?.() &&
+          (!query || projection?.capture(query)?.generation === captured?.generation);
+      }
     }
     const dispatch = runWithoutSessionActorStorage(() =>
       dispatchEventHandler<SessionLifecycleEvent>({
