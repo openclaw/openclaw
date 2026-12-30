@@ -52,6 +52,7 @@ it.each([
     false,
     "route_unavailable",
   ],
+  ["model policy", 403, "model_not_allowed", "Denied", false, "route_unavailable"],
   ["router budget", 402, "budget_exhausted", "proxy key budget is exhausted", true, "billing"],
   ["router authentication", 401, "invalid_api_key", "Invalid API key", true, "auth"],
 ] as const)(
@@ -88,12 +89,14 @@ it.each([
               authorizations.push(request.headers.authorization);
               const primary = request.url?.endsWith("/messages");
               if (reject && (disabled || primary)) {
-                reply.writeHead(status, { "content-type": "application/json" });
-                const body =
-                  status === 402
-                    ? { error: { code, message } }
-                    : { type: "error", error: { type: code, code, message } };
-                reply.end(JSON.stringify(body));
+                const native = status === 402 || status === 403;
+                const type = status === 402 ? "billing_error" : "permission_error";
+                reply.writeHead(status, {
+                  "content-type": "application/json",
+                  ...(native ? { "x-clawrouter-error-code": code } : {}),
+                });
+                const error = native ? { type, message } : { type: code, code, message };
+                reply.end(JSON.stringify({ type: "error", error }));
                 return;
               }
               const response = providerResponse({
