@@ -10,7 +10,7 @@ import { sliceUtf16Safe, truncateUtf16Safe } from "openclaw/plugin-sdk/text-util
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { ClawdbotConfig } from "../runtime-api.js";
 import { waitForAbortableDelay } from "./async.js";
-import { createFeishuClient, requestFeishuWithDeadline, withFeishuHttpDeadline } from "./client.js";
+import { createFeishuClient, requestFeishuWithDeadline } from "./client.js";
 import {
   encodeQuery,
   formatFeishuApiError,
@@ -144,7 +144,6 @@ type CommentContentContext = {
     fileToken: string;
   };
   client: FeishuRequestClient;
-  timeoutMs: number;
   wikiCache: Map<
     string,
     Promise<{
@@ -175,10 +174,8 @@ async function resolveParsedCommentContent(
       }
       let pending = params.wikiCache.get(link.wikiNodeToken);
       if (!pending) {
-        const token = link.wikiNodeToken;
-        pending = withFeishuHttpDeadline(params.timeoutMs, () =>
-          params.client.wiki.space.getNode({ params: { token } }),
-        )
+        pending = params.client.wiki.space
+          .getNode({ params: { token: link.wikiNodeToken } })
           .then((response) => {
             if (response.code !== 0) {
               params.logger?.(
@@ -508,7 +505,6 @@ export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEv
       botOpenIds,
       currentDocument,
       client,
-      timeoutMs,
       wikiCache,
       logger,
       accountId,

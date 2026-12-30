@@ -641,6 +641,7 @@ export function registerFeishuDriveTools(api: OpenClawPluginApi) {
               );
             } finally {
               void cleanupAmbientCommentTypingReaction({
+                cfg,
                 client,
                 deliveryContext: ctx.deliveryContext,
               });

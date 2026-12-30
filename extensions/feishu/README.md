@@ -20,14 +20,14 @@ download chunks.
 
 | Key (prefix each with `plugin.feishu.`) | Default (ms) | What it limits                                                                                             |
 | --------------------------------------- | -----------: | ---------------------------------------------------------------------------------------------------------- |
-| `http`                                  |        30000 | Ordinary API calls, including Drive tools, comment typing reactions, and streaming-card requests           |
+| `http`                                  |        30000 | HTTP fallback, Drive requests, comment typing reactions, and streaming-card requests                       |
 | `probe`                                 |        10000 | Bot identity check when the caller supplies no budget                                                      |
 | `startup-probe`                         |        30000 | Monitor startup and background identity checks                                                             |
 | `ai-agent-registration`                 |        10000 | Background AI-agent registration request                                                                   |
 | `app-registration`                      |        10000 | Each setup registration or owner lookup request; polling cannot exceed the provider’s device-code lifetime |
 | `bot-name`                              |         1500 | Sender bot name lookup                                                                                     |
 | `reaction-verify`                       |         1500 | Each message or chat lookup used to verify a reaction                                                      |
-| `comment-verify`                        |         3000 | Each Drive comment verification request                                                                    |
+| `comment-verify`                        |         3000 | Each Drive metadata, comment, or reply page request                                                        |
 | `media-http`                            |       120000 | Each media upload or resource download request                                                             |
 | `media-chunk-idle`                      |       120000 | Wait for the next inbound media chunk                                                                      |
 | `media-duration-probe`                  |         5000 | Media duration lookup with ffprobe                                                                         |
@@ -38,9 +38,11 @@ download chunks.
 | `chat-task`                             |       300000 | Wait before releasing a per-chat queue slot; releasing the slot does not cancel its running task           |
 | `webhook-drain`                         |         5000 | Wait on shutdown for pending webhook responses before closing them                                         |
 
-An explicit caller budget takes precedence. For ordinary HTTP and media transfer,
-an existing `OPENCLAW_FEISHU_HTTP_TIMEOUT_MS` or account `httpTimeoutMs` setting
-takes precedence over the corresponding map default. Neither changes WebSocket
-endpoint discovery: use `plugin.feishu.websocket.discovery` to override the SDK’s
-15-second deadline.
+An explicit caller budget takes precedence. Wiki links in Drive comments use the
+ordinary HTTP timeout, not `comment-verify`. For ordinary HTTP, an existing
+`OPENCLAW_FEISHU_HTTP_TIMEOUT_MS` or account `httpTimeoutMs` setting takes precedence
+over `plugin.feishu.http`. Comment typing requests use `plugin.feishu.http` directly
+(30 seconds by default). Media transfers keep their separate 120-second default.
+Neither changes WebSocket endpoint discovery: use `plugin.feishu.websocket.discovery`
+to override the SDK’s 15-second deadline.
 `OPENCLAW_FEISHU_STARTUP_PROBE_TIMEOUT_MS` still overrides `startup-probe`.

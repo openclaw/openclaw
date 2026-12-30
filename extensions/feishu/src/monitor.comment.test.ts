@@ -1,3 +1,4 @@
+import { defaultHttpInstance } from "@larksuiteoapi/node-sdk";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createNonExitingRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -225,6 +226,95 @@ describe("resolveDriveCommentEventTurn", () => {
     );
     expect(wikiGetNode).toHaveBeenCalledWith({ params: { token: TEST_WIKI_TOKEN } });
   });
+
+  it.each([
+    ["saved long HTTP", 10_000, {}, 3_000, 3_000, 10_000],
+    ["saved short HTTP", 500, { "plugin.feishu.comment-verify": 8_000 }, 500, 8_000, 500],
+    [
+      "mapped HTTP",
+      undefined,
+      { "plugin.feishu.http": 9_000, "plugin.feishu.comment-verify": 750 },
+      750,
+      750,
+      9_000,
+    ],
+    ["default HTTP", undefined, { "plugin.feishu.comment-verify": 45_000 }, 30_000, 45_000, 30_000],
+  ] as const)(
+    "preserves the wiki lookup allowance independently of comment verification: %s",
+    async (_name, httpTimeoutMs, timeouts, coldMs, verifyMs, wikiMs) => {
+      vi.useFakeTimers();
+      const { createFeishuClient } =
+        await vi.importActual<typeof import("./client.js")>("./client.js");
+      createFeishuClientMock.mockImplementationOnce(createFeishuClient);
+      const drive = makeOpenApiClient({
+        batchReplies: [],
+        repliesSequence: [
+          [reply(ROOT_REPLY_ID, [{ type: "docs_link", docs_link: { url: wikiUrl } }])],
+        ],
+      });
+      const tokenPath = "/open-apis/auth/v3/tenant_access_token/internal";
+      const wikiPath = "/open-apis/wiki/v2/spaces/get_node";
+      const commentsPath = `/open-apis/drive/v1/files/${TEST_DOC_TOKEN}/comments`;
+      const requests: [string, number | undefined][] = [];
+      const { defaults } = defaultHttpInstance;
+      const adapter = defaults.adapter;
+      defaults.adapter = async (config) => {
+        const { pathname, search } = new URL(config.url!);
+        requests.push([pathname, config.timeout]);
+        let data: unknown;
+        if (pathname === tokenPath) {
+          data = { code: 0, tenant_access_token: "fixture-token", expire: 7200 };
+        } else if (pathname === wikiPath && config.params?.token === TEST_WIKI_TOKEN) {
+          const latency = httpTimeoutMs === 500 ? 100 : 5_000;
+          if (config.timeout && config.timeout < latency) {
+            throw new Error("wiki response exceeded HTTP timeout");
+          }
+          data = { code: 0, data: { node: { obj_type: "sheet", obj_token: "fixture-sheet" } } };
+        } else {
+          data = await drive.request({
+            method: config.method === "get" ? "GET" : "POST",
+            url: pathname + search,
+            data: config.data,
+          });
+        }
+        return { config, data, headers: {}, status: 200, statusText: "OK" };
+      };
+      try {
+        vi.stubEnv("OPENCLAW_FEISHU_HTTP_TIMEOUT_MS", undefined);
+        vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
+        const turn = await resolveDriveCommentEventTurn({
+          cfg: {
+            timeouts,
+            channels: {
+              feishu: {
+                appId: `cli_comment_${wikiMs}`,
+                appSecret: "fixture-placeholder", // pragma: allowlist secret
+                accounts: { default: { httpTimeoutMs } },
+              },
+            },
+          },
+          accountId: "default",
+          event: makeDriveCommentEvent(),
+        });
+        expect(
+          new Set(requests.filter(([path]) => path === tokenPath).map(([, ms]) => ms)),
+        ).toEqual(new Set([coldMs]));
+        expect.soft(Object.fromEntries(requests.filter(([path]) => path !== tokenPath))).toEqual({
+          "/open-apis/drive/v1/metas/batch_query": verifyMs,
+          [`${commentsPath}/batch_query`]: verifyMs,
+          [`${commentsPath}/${COMMENT_ID}/replies`]: verifyMs,
+          [wikiPath]: wikiMs,
+        });
+        expectPrompt(
+          turn,
+          `wiki_node_token=${TEST_WIKI_TOKEN} resolved_type=sheet resolved_token=fixture-sheet`,
+        );
+      } finally {
+        defaults.adapter = adapter;
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("builds a whole-comment timeline and highlights the nearest bot-authored follow-up", async () => {
     const current = timedReply(ROOT_REPLY_ID, "请帮我总结这个文档", 1775531531, USER_ID);

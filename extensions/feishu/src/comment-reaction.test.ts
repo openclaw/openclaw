@@ -36,18 +36,19 @@ describe("createCommentTypingReactionLifecycle", () => {
     request.mockResolvedValue({ code: 0, data: {} });
   });
 
-  function createTypingReactionLifecycle(...args: [replyId?: string]) {
+  function createTypingReactionLifecycle(cfg: ClawdbotConfig, replyId?: string) {
     return createCommentTypingReactionLifecycle({
-      cfg: {} as ClawdbotConfig,
+      cfg,
       fileToken: "doc_token_1",
       fileType: "docx",
-      replyId: args.length === 0 ? "reply_1" : args[0],
+      replyId,
       runtime: { log: vi.fn() } as never,
     });
   }
 
-  const cleanupAmbientReply = () =>
+  const cleanupAmbientReply = (cfg: ClawdbotConfig) =>
     cleanupAmbientCommentTypingReaction({
+      cfg,
       client: { request } as never,
       deliveryContext: {
         channel: "feishu",
@@ -57,7 +58,7 @@ describe("createCommentTypingReactionLifecycle", () => {
     });
 
   it("skips requests when reply_id is missing", async () => {
-    const lifecycle = createTypingReactionLifecycle(undefined);
+    const lifecycle = createTypingReactionLifecycle({});
 
     await lifecycle.start();
     await lifecycle.cleanup();
@@ -65,18 +66,32 @@ describe("createCommentTypingReactionLifecycle", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it("shares cleanup state so ambient cleanup and finally cleanup do not delete twice", async () => {
-    const lifecycle = createTypingReactionLifecycle();
-
-    await lifecycle.start();
-    await cleanupAmbientReply();
-    await lifecycle.cleanup();
-
-    expect(request).toHaveBeenCalledTimes(2);
-    expect(request).toHaveBeenNthCalledWith(2, {
-      method: "POST",
-      url: "/open-apis/drive/v2/files/doc_token_1/comments/reaction?file_type=docx",
-      data: { action: "delete", reply_id: "reply_1", reaction_type: "Typing" },
-    });
-  });
+  it.each([
+    ["ambient", undefined, 30_000],
+    ["ambient", 1_500, 1_500],
+    ["lifecycle", 45_000, 45_000],
+    ["lifecycle", 250, 250],
+  ] as const)(
+    "uses one add and one %s cleanup with HTTP setting %s",
+    async (cleanup, setting, expected) => {
+      const cfg: ClawdbotConfig = {
+        timeouts: setting === undefined ? undefined : { "plugin.feishu.http": setting },
+      };
+      const lifecycle = createTypingReactionLifecycle(cfg, "reply_1");
+      await lifecycle.start();
+      if (cleanup === "ambient") {
+        await cleanupAmbientReply(cfg);
+      }
+      await lifecycle.cleanup();
+      expect(request).toHaveBeenCalledTimes(2);
+      for (const [index, action] of ["add", "delete"].entries()) {
+        expect(request).toHaveBeenNthCalledWith(index + 1, {
+          method: "POST",
+          url: "/open-apis/drive/v2/files/doc_token_1/comments/reaction?file_type=docx",
+          data: { action, reply_id: "reply_1", reaction_type: "Typing" },
+          timeout: expected,
+        });
+      }
+    },
+  );
 });

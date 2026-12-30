@@ -37,6 +37,7 @@ export async function sendCommentThreadReply(params: {
   } finally {
     if (replyId) {
       void cleanupAmbientCommentTypingReaction({
+        cfg: params.cfg,
         client,
         deliveryContext: {
           channel: "feishu",
