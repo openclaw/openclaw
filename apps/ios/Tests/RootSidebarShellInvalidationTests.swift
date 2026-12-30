@@ -259,7 +259,8 @@ struct RootSidebarShellInvalidationTests {
             try await Task.sleep(for: .milliseconds(50))
             let offset = card.transform.tx * (isRightToLeft ? -1 : 1)
             #expect(isPresented ? open.contains(offset) : offset == 0)
-            #expect(card.layer.animationKeys()?.isEmpty == false)
+            let visible = try #require(card.layer.presentation()).affineTransform().tx * (isRightToLeft ? -1 : 1)
+            #expect(visible > 0 && visible < open.lowerBound, "\(visible)")
             #expect(presentation.isSettledPresented != isPresented)
 
             try await Task.sleep(for: .seconds(1))
@@ -270,7 +271,6 @@ struct RootSidebarShellInvalidationTests {
         #expect(positions.leading.allSatisfy { $0 == 0 || open.contains(abs($0)) }, "\(positions.leading)")
     }
 
-    /// The chat stays covered, and skips work, until the drawer settles.
     @Test func `a drawer that fades with Reduce Motion still settles`() async throws {
         let presentation = RootSidebarPresentation(isPresented: false)
         let host = UIHostingController(rootView: SlideHarness(
@@ -287,7 +287,6 @@ struct RootSidebarShellInvalidationTests {
         }
     }
 
-    /// Grabbing a sliding card must not jump it to where the slide would have ended.
     @Test(arguments: [false, true])
     func `a pan takes the card from where it is and stops at its ends`(slidesLeft: Bool) async throws {
         let sign: CGFloat = slidesLeft ? -1 : 1
@@ -332,7 +331,61 @@ struct RootSidebarShellInvalidationTests {
         #expect(!presentation.isTracking)
     }
 
-    /// A slide that Reduce Motion cuts short has no landing left to settle the drawer.
+    @Test(arguments: [true, false])
+    func `a pan released at its end settles without another slide`(isPresented: Bool) async throws {
+        let presentation = RootSidebarPresentation(isPresented: !isPresented)
+        let motion = RootSidebarCardMotion()
+        let host = UIViewController()
+        host.view.addSubview(motion.containerView)
+        let window = try Self.present(host)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        motion.containerView.frame = window.bounds
+        let layout = RootSidebarCardMotion.Layout(
+            openOffset: 316, animates: true, slidesLeft: false, hasVerticalToolbar: false)
+        motion.update(presentation: presentation, isPresented: !isPresented, layout: layout, animated: false)
+
+        motion.track(dragOffset: isPresented ? 316 : -316)
+        presentation.isPresented = isPresented
+        motion.endTracking(isPresented: isPresented, velocity: 0)
+        #expect((motion.containerView.subviews.last?.layer.animationKeys() ?? []).isEmpty)
+        try await Task.sleep(for: .milliseconds(100))
+
+        #expect(presentation.isSettledPresented == isPresented)
+        #expect(!presentation.isTracking)
+    }
+
+    @Test func `the corners square off while the card closes`() throws {
+        let presentation = RootSidebarPresentation(isPresented: true)
+        let motion = RootSidebarCardMotion()
+        let host = UIViewController()
+        host.view.addSubview(motion.containerView)
+        let window = try Self.present(host)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        motion.containerView.frame = window.bounds
+        let layout = RootSidebarCardMotion.Layout(
+            openOffset: 316, animates: true, slidesLeft: false, hasVerticalToolbar: false)
+        motion.update(presentation: presentation, isPresented: true, layout: layout, animated: false)
+        CATransaction.flush()
+
+        presentation.isPresented = false
+        motion.update(presentation: presentation, isPresented: false, layout: layout, animated: true)
+
+        let clip = try #require(motion.containerView.subviews.last?.subviews.first(where: \.clipsToBounds)?.layer)
+        let corners = try #require(clip.animationKeys()?.compactMap { clip.animation(forKey: $0) }
+            .compactMap { $0 as? CAKeyframeAnimation }.first)
+        let radii = try #require(corners.values as? [CGFloat])
+        #expect(clip.cornerRadius == 0)
+        #expect(radii.first == RootSidebarCardMotion.cornerRadius)
+        #expect(zip(radii, radii.dropFirst()).allSatisfy { $0 >= $1 && $0 - $1 < 8 })
+        #expect(try #require(radii.last) < 0.5)
+    }
+
     @Test(arguments: [true, false])
     func `turning on Reduce Motion during a slide settles the drawer`(isPresented: Bool) async throws {
         let presentation = RootSidebarPresentation(isPresented: !isPresented)

@@ -281,7 +281,8 @@ final class RootSidebarCardMotion {
 
     func endTracking(isPresented: Bool, velocity: CGFloat) {
         guard self.isTracking else { return }
-        if self.layout?.animates == true {
+        let hasArrived = self.mirrored(self.translation) == self.restingOffset(isPresented)
+        if self.layout?.animates == true, !hasArrived {
             self.isTracking = false
             self.presentation?.isTracking = false
             self.slide(to: isPresented, releaseVelocity: velocity)
@@ -342,6 +343,8 @@ final class RootSidebarCardMotion {
         self.animate(self.strokeView, "opacity", from.edge, to.edge, spring)
         if isPresented {
             self.growCorners()
+        } else {
+            self.squareCorners(from: from.progress, spring: spring)
         }
         CATransaction.commit()
         self.slideInterval = ChatScrollSignpost.beginSidebarDrawer()
@@ -351,9 +354,6 @@ final class RootSidebarCardMotion {
         guard generation == self.slideGeneration else { return }
         self.slideInterval?.end()
         self.slideInterval = nil
-        if !self.isPresented {
-            self.setCornerRadius(0)
-        }
         self.settle()
     }
 
@@ -446,6 +446,27 @@ final class RootSidebarCardMotion {
         animation.toValue = Self.cornerRadius
         animation.duration = Self.response / 3
         animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        self.clipView.layer.add(animation, forKey: Self.cornersKey)
+        self.strokeView.layer.add(animation, forKey: Self.cornersKey)
+    }
+
+    /// Squares the corners over the last third of a close, as a drag does. The values follow the critically
+    /// damped slide, so the sidebar never shows through a round corner that then disappears in one frame.
+    private func squareCorners(from progress: CGFloat, spring: Spring) {
+        let current = self.clipView.layer.presentation()?.cornerRadius ?? self.clipView.layer.cornerRadius
+        self.setCornerRadius(0)
+        guard current > 0, progress > 0,
+              let slide = self.cardView.layer.animation(forKey: Self.slideKey)
+        else { return }
+        let frequency = spring.stiffness.squareRoot()
+        let steps = 60
+        let animation = CAKeyframeAnimation(keyPath: "cornerRadius")
+        animation.values = (0...steps).map { step in
+            let time = CGFloat(slide.duration) * CGFloat(step) / CGFloat(steps)
+            let remaining = progress * (1 + (frequency - spring.initialVelocity) * time) * exp(-frequency * time)
+            return current * min(1, 3 * remaining) / min(1, 3 * progress)
+        }
+        animation.duration = slide.duration
         self.clipView.layer.add(animation, forKey: Self.cornersKey)
         self.strokeView.layer.add(animation, forKey: Self.cornersKey)
     }
