@@ -214,6 +214,7 @@ suite.define(() => {
       await waitForChatScrollIdle(page);
       const anchor = thread.locator(".chat-bubble").filter({ hasText: "Retained message 0." });
       await expect.poll(() => anchor.isVisible()).toBe(true);
+      await thread.focus();
       await page.keyboard.press("Home");
       await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
       const count = () => historyMessageCount(pane);
@@ -346,8 +347,14 @@ suite.define(() => {
         await thread.getByText(/^Transcript entry 1800\./).waitFor();
         await waitForChatScrollIdle(page);
         await gateway.deferNext("chat.history");
-        await thread.hover();
-        await page.mouse.wheel(0, -1_000_000);
+        if (manual) {
+          await thread.evaluate((element) => {
+            element.scrollTop = 0;
+          });
+        } else {
+          await thread.hover();
+          await page.mouse.wheel(0, -1_000_000);
+        }
         await waitForRequests(gateway, "chat.history", 1);
         if (manual) {
           await gateway.rejectDeferred("chat.history", {
@@ -460,7 +467,7 @@ suite.define(() => {
           const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
           await thread.getByText("Initial streamed output.", { exact: false }).waitFor();
           const tailHeight = await thread
-            .locator(".chat-virtual-row:not([data-prepared-row])")
+            .locator(".chat-virtual-row")
             .last()
             .evaluate((element) => element.getBoundingClientRect().height);
           await thread.hover();

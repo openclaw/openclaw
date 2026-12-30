@@ -4,7 +4,11 @@ import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
-import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
+import {
+  captureOwnedTranscriptWriteAssertion,
+  withOwnedSessionTranscriptWriterFence,
+} from "../../config/sessions/transcript-write-context.js";
 import type { ContextEngineSessionTarget } from "../../context-engine/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
@@ -20,12 +24,18 @@ import { createPreparedEmbeddedAgentSettingsManager } from "../agent-project-set
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
 import { resolveThinkingRetry } from "../embedded-agent-helpers/thinking.js";
 import { supportsModelTools } from "../model-tool-support.js";
+import {
+  promptCacheKeepWarmCandidateKey,
+  promptCacheKeepWarmState,
+} from "../prompt-cache-keep-warm-candidates.js";
 import { registerProviderStreamForModel } from "../provider-stream.js";
 import { resolveAgentRunSessionTarget } from "../run-session-target.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 import {
   agentSessionAutomaticCompaction,
   agentSessionSetContextReplacementHook,
+  recordBilledReplies,
+  type BilledReply,
 } from "../sessions/agent-session-compaction.js";
 import type { AgentSession } from "../sessions/agent-session.js";
 import { CheckpointSummaryError } from "../sessions/compaction/checkpoint.js";
@@ -36,7 +46,7 @@ import { createAgentSession } from "../sessions/sdk.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { setSessionModelUsageSink } from "../sessions/session-model-usage.js";
-import { normalizeUsage, type UsageLike } from "../usage.js";
+import { isBilledUsage, normalizeUsage, type UsageLike } from "../usage.js";
 import { resolveCompactionFailure } from "./compact-reasons.js";
 import {
   estimateTokensAfterCompaction,
@@ -62,6 +72,51 @@ import { readSessionSentTools } from "./session-prompt-state.js";
 import { collectRegisteredToolNames, toSessionToolAllowlist } from "./tool-name-allowlist.js";
 import { prepareEmbeddedThinking } from "./utils.js";
 import { flushPendingToolResultsAfterIdle } from "./wait-for-idle-before-flush.js";
+
+type TakeSummaryParams = Parameters<
+  typeof import("../prompt-cache-keep-warm.js").takeCompactionSummary
+>[0];
+
+async function takePreparedSummary(
+  params: Omit<TakeSummaryParams, "write">,
+  write: false | { authProfileId: string | undefined; openForUsage: () => Promise<SessionManager> },
+) {
+  const billed: BilledReply[] = [];
+  try {
+    const { takeCompactionSummary } = await import("../prompt-cache-keep-warm.js");
+    return await runWithoutOwnedSessionTranscriptWrites(() =>
+      takeCompactionSummary({
+        ...params,
+        ...(write
+          ? {
+              write: {
+                authProfileId: write.authProfileId,
+                onUsage: (usage) => {
+                  if (isBilledUsage(usage)) {
+                    billed.push({ usage, ...params.route, timestamp: Date.now() });
+                  }
+                },
+              },
+            }
+          : {}),
+      }),
+    );
+  } catch (error) {
+    params.signal.throwIfAborted();
+    log.warn(`[compaction] no prepared summary: ${formatErrorMessage(error)}`);
+    return undefined;
+  } finally {
+    if (write && billed.length > 0) {
+      try {
+        await runWithoutOwnedSessionTranscriptWrites(async () =>
+          recordBilledReplies(await write.openForUsage(), billed),
+        );
+      } catch (error) {
+        log.warn(`[compaction] summary usage was not recorded: ${formatErrorMessage(error)}`);
+      }
+    }
+  }
+}
 
 export async function executePreparedCompactionSession(runtime: PreparedCompactionRuntime) {
   const {
@@ -125,6 +180,29 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     const assertActive =
       memoryTranscript?.assertActive ?? captureOwnedTranscriptWriteAssertion(sessionTarget);
     assertActive();
+    const summaryOwner = { ...sessionTarget, agentId: sessionTarget.agentId ?? sessionAgentId };
+    const sessionLimits = resolveEmbeddedSessionContextLimits({ contextTokenBudget });
+    // What a summary cost is recorded after a stop too, as long as this run still owns the chat.
+    const usageTarget = withOwnedSessionTranscriptWriterFence(sessionTarget);
+    // A custom instruction needs its own summary, and a repeated overflow a smaller one.
+    let prepared =
+      params.customInstructions || memoryTranscript || accountingRecorder?.minimumTail
+        ? undefined
+        : await takePreparedSummary(
+            {
+              candidate: summaryOwner,
+              route: { provider, model: modelId },
+              signal: params.abortSignal ?? new AbortController().signal,
+              timeoutMs: compactionTimeoutMs,
+              onProgress: () => params.compactionTimeoutReset?.(),
+            },
+            trigger === "manual" && {
+              // The profile that the compaction resolved, which can differ from the requested one.
+              authProfileId: params.authProfileId ? runtime.apiKeyInfo.profileId : undefined,
+              openForUsage: () => SessionManager.openAsync(usageTarget, undefined, sessionLimits),
+            },
+          );
+    assertActive();
     const transcriptPolicy = runtimePlan.transcript.resolvePolicy(runtimePlanModelContext);
     const settingsManager = createPreparedEmbeddedAgentSettingsManager({
       agentId: sessionAgentId,
@@ -157,7 +235,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
         (await SessionManager.openAsync(
           sessionTarget,
           undefined,
-          resolveEmbeddedSessionContextLimits({ contextTokenBudget }),
+          sessionLimits,
           params.abortSignal,
         )),
       {
@@ -291,6 +369,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           compactionTimeoutMs,
           refreshCompactionWatchdogs,
           session?.agent.transport,
+          settingsManager.getProviderRetrySettings().timeoutMs,
         );
         diagnosticOwner = diagnostics.owner;
         streamSession.agent.streamFn = diagnostics.streamFn;
@@ -359,13 +438,15 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           const outcome = await compactWithSafetyTimeout(
             async (_signal, resetTimeout) => {
               resetCompactionTimeout = resetTimeout;
-              if (trigger === "manual") {
+              if (trigger === "manual" && !prepared) {
                 return {
                   status: "completed" as const,
                   result: await activeSession.compact(params.customInstructions),
                 };
               }
-              return activeSession[agentSessionAutomaticCompaction](
+              const precomputed = prepared;
+              prepared = undefined;
+              const work = await activeSession[agentSessionAutomaticCompaction](
                 params.customInstructions,
                 accountingRecorder?.pendingRequestState ??
                   (trigger === "overflow" ? ("unresolved" as const) : undefined),
@@ -375,8 +456,17 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
                   requestFromEntryId: accountingRecorder?.requestFromEntryId,
                   pendingUserEntryId: accountingRecorder?.pendingUserEntryId,
                   ...(accountingRecorder?.minimumTail ? { minimumTail: true } : {}),
+                  ...(precomputed ? { precomputed } : {}),
                 },
               );
+              if (precomputed && work.status === "completed") {
+                const { agentId, sessionKey } = summaryOwner;
+                promptCacheKeepWarmState.held.discard(
+                  promptCacheKeepWarmCandidateKey(agentId, sessionKey),
+                  precomputed,
+                );
+              }
+              return work;
             },
             compactionTimeoutMs,
             {

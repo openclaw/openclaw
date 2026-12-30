@@ -244,6 +244,8 @@ export type DeliverOutboundPayloadsCoreParams = OutboundChannelContext & {
   transcriptStateDir?: string;
   transcriptExpectedGeneration?: { sessionKey?: string };
   transcriptProvenance?: BackgroundSessionResultProvenance;
+  /** @internal */
+  transcriptDisplayOnly?: true;
   onTranscriptDiagnostic?: (message: string) => void;
   assertTranscriptCurrent?: () => void;
 };

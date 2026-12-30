@@ -10,7 +10,10 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 
 export type MemoryIndexIdentityState =
-  | Exclude<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "openclaw" }>
+  | Exclude<HostMemoryIndexIdentityState, { status: "mismatched" }>
+  | (Extract<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "configuration" }> & {
+      sourceSwitch?: true;
+    })
   | (Extract<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "openclaw" }> & {
       versionOrder: "older" | "newer";
     });
@@ -214,6 +217,7 @@ type MemoryIndexIdentityParams = {
   chunkOverlap: number;
   vectorReady: boolean;
   hasIndexedChunks?: boolean;
+  hasIndexedSessions?: boolean;
   ftsTokenizer: string;
 };
 
@@ -286,6 +290,29 @@ function resolveConfigurationIndexIdentityState(
   }
   const contentIdentity = resolveContentScopeIdentityState(params, meta);
   if (contentIdentity.status !== "valid") {
+    if (contentIdentity.code === "sources") {
+      const saved = normalizeMetaSources(meta);
+      const previous = resolveConfigurationIndexIdentityState(
+        { ...params, configuredSources: saved },
+        meta,
+      );
+      if (saved.includes("memory") && params.configuredSources.includes("memory")) {
+        return previous.status === "valid" || isScopeOnlyMismatch(previous)
+          ? previous
+          : contentIdentity;
+      }
+      const held =
+        params.hasIndexedSessions === undefined
+          ? saved
+          : [
+              ...saved.filter((source) => source !== "sessions"),
+              ...(params.hasIndexedSessions ? (["sessions"] as const) : []),
+            ];
+      const overlap = held.some((source) => params.configuredSources.includes(source));
+      return previous.status === "valid" && !overlap
+        ? { ...contentIdentity, sourceSwitch: true }
+        : contentIdentity;
+    }
     return contentIdentity.code === "scope" &&
       meta.scopeHash &&
       resolveConfigurationIndexIdentityState(
@@ -331,6 +358,7 @@ export function canRepairIndexConfiguration(
     identity.status === "mismatched" &&
     identity.owner === "configuration" &&
     (identity.code === "scope" ||
+      identity.sourceSwitch === true ||
       (identity.code === "vector_dims" && meta?.vectorDims !== undefined))
   );
 }

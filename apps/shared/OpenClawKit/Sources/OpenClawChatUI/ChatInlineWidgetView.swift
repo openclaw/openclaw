@@ -300,6 +300,7 @@ struct ChatInlineWidgetView: View {
     @Environment(\.chatArtifactStage) private var sharedStage
     @State private var ownStage = OpenClawChatArtifactStage(coversChat: true)
     @State private var presentation = ChatInlineWidgetPresentation()
+    @ScaledMetric(relativeTo: .body) private var stagedHeight: CGFloat = 60
 
     private var stage: OpenClawChatArtifactStage {
         self.sharedStage ?? self.ownStage
@@ -307,6 +308,15 @@ struct ChatInlineWidgetView: View {
 
     private var isStaged: Bool {
         self.stage.artifact?.widgetID == self.widgetID
+    }
+
+    private var widgetHeight: CGFloat {
+        let height = self.preview.inlineWidgetHeight
+        return self.isStaged && !self.stage.coversChat ? min(self.stagedHeight, height) : height
+    }
+    #else
+    private var widgetHeight: CGFloat {
+        self.preview.inlineWidgetHeight
     }
     #endif
 
@@ -491,22 +501,29 @@ struct ChatInlineWidgetView: View {
 
     private var stagedPlaceholder: some View {
         Button(action: self.stage.reveal) {
-            VStack(spacing: 6) {
+            HStack(spacing: 12) {
                 Image(systemName: "rectangle.split.2x1")
                     .font(OpenClawChatTypography.body)
+                    .foregroundStyle(OpenClawChatTheme.muted)
                     .accessibilityHidden(true)
-                if let widgetTitle {
-                    Text(verbatim: widgetTitle)
+                VStack(alignment: .leading, spacing: 2) {
+                    if let widgetTitle {
+                        Text(verbatim: widgetTitle)
+                            .font(OpenClawChatTypography.footnote)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(OpenClawChatTheme.assistantText)
+                            .lineLimit(1)
+                    }
+                    Text("Already open")
                         .font(OpenClawChatTypography.footnote)
-                        .fontWeight(.semibold)
+                        .foregroundStyle(OpenClawChatTheme.muted)
                         .lineLimit(1)
                 }
-                Text("Already open")
-                    .font(OpenClawChatTypography.footnote)
+                Spacer(minLength: 0)
             }
-            .foregroundStyle(OpenClawChatTheme.muted)
-            .padding(12)
+            .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -536,7 +553,7 @@ struct ChatInlineWidgetView: View {
                 resource.tlsFingerprintSHA256 ?? "",
                 self.preview.sandbox ?? "",
             ].joined(separator: "\u{0}"))
-            .frame(height: self.preview.inlineWidgetHeight)
+            .frame(height: self.widgetHeight)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)

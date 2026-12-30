@@ -8,11 +8,12 @@ import { tempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { createSandboxTestContext } from "openclaw/plugin-sdk/test-fixtures";
 import { expect, it, onTestFinished } from "vitest";
 import mxc from "../../extensions/mxc/index.js";
+import { parsePermissiveBooleanToken } from "../../scripts/lib/arg-utils.mts";
 import { preparePluginToolExecutionCapabilities } from "../../src/agents/plugin-tool-execution.js";
 import { requireSandboxBackendFactory } from "../../src/agents/sandbox/backend.js";
 import { resolveSandboxConfigForAgent } from "../../src/agents/sandbox/config.js";
 
-it.runIf(process.env.OPENCLAW_E2E_MXC === "1")(
+it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC) === true)(
   "delivers literal arguments and stdin through the Windows MXC plugin command",
   async () => {
     expect(process.platform).toBe("win32");

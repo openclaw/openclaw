@@ -3220,6 +3220,10 @@ class NodeRuntime internal constructor(
     if (value) {
       refreshNodePermissionSurface()
       refreshVoiceWakeCapabilitySurfaceIfChanged()
+      if (visibilityChanged) {
+        operatorSession.checkConnectionOnForeground()
+        nodeSession.checkConnectionOnForeground()
+      }
       reconnectPreferredGatewayOnForeground(waitForDiscovery = visibilityChanged)
       scope.launch {
         refreshExecApprovalsFromGateway()

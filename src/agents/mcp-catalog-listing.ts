@@ -51,7 +51,10 @@ async function collectMcpPaginatedItems<T>(
     throw abortError(signal, params.label);
   }
   const deadlineAtMs = performance.now() + timeoutMs;
-  const timeoutError = new Error(`${params.label} timed out after ${timeoutMs}ms`);
+  const timeoutError = new DOMException(
+    `${params.label} timed out after ${timeoutMs}ms`,
+    "TimeoutError",
+  );
   const deadlineTimer = setTimeout(() => deadlineController.abort(timeoutError), timeoutMs);
   deadlineTimer.unref();
   const assertActive = () => {

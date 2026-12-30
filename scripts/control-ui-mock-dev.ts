@@ -80,6 +80,10 @@ import {
   pluginLifecycleMockInitScript,
 } from "./control-ui-mock-plugins.ts";
 import { createControlUiPreviewInitScript } from "./control-ui-mock-preview.ts";
+import {
+  configureRemoteAccessScenario,
+  remoteAccessMockInitScript,
+} from "./control-ui-mock-remote-access.ts";
 import { buildSearchMocks } from "./control-ui-mock-search.ts";
 import {
   createSessionDesignPortalFixturePlugin,
@@ -115,6 +119,7 @@ const FIXTURES = [
   "meetings",
   "plugins-dense",
   "reactions",
+  "remote-access",
   "session-design",
   "sessions-hub",
   "sidebar-roster",
@@ -3392,6 +3397,9 @@ async function createChatPickerScenario(
     workspace: "/Users/demo/Projects/openclaw",
     workspaceGit: true,
   };
+  if (fixture === "remote-access") {
+    configureRemoteAccessScenario(scenario);
+  }
   if (fixture === "sidebar-roster") {
     scenario.methodResponses = {
       ...scenario.methodResponses,
@@ -3709,6 +3717,7 @@ async function createMockGatewayPlugin(
           )
         : "") +
       (fixture === "backgrounds" ? backgroundMockInitScript() : "") +
+      (fixture === "remote-access" ? remoteAccessMockInitScript() : "") +
       (fixture === "workboard" || fixture === "workboard-states"
         ? `(() => { const __name = (target) => target; (${installWorkboardBoardMock.toString()})(${JSON.stringify(buildWorkboardMocks(Date.now(), MOCK_ACTOR_PETER, fixture === "workboard-states"))}); })();`
         : ""),

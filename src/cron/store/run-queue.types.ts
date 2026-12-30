@@ -14,6 +14,7 @@ export type CronQueuedRun = {
   job: CronStoredJob;
   runReceipt: CronRunReceiptHandle;
   migrationPending?: boolean;
+  releasedRetryAtMs?: number;
 };
 export type CronSkippedRequest = {
   job?: CronJob;

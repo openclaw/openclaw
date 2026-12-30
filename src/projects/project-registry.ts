@@ -15,6 +15,7 @@ import {
   registerPreparedProjectRegistry,
 } from "./project-registration.js";
 import type {
+  ProjectCheckoutAcquisition,
   ProjectRegistryIdentity,
   ProjectRegistryInsert,
   ProjectRegistryRecord,
@@ -136,7 +137,7 @@ type ProjectRegistrySelection = {
       assertCheckoutCurrent: () => void;
       signal: AbortSignal;
     }) => T | Promise<T>,
-    acquisition?: { waitMs?: number },
+    acquisition?: ProjectCheckoutAcquisition,
   ) => Promise<T>;
   withRollback: <T>(run: (assertCurrent: () => void) => Promise<T>) => Promise<T>;
 };
@@ -180,9 +181,9 @@ export async function selectStoredProjectRegistry(
         return await withProjectCheckoutLifecycle(
           repoRoot,
           {
+            ...acquisitionOptions,
             context,
             signal: acquisition.signal,
-            waitMs: acquisitionOptions?.waitMs,
           },
           async (lease) => {
             signal?.removeEventListener("abort", abortAcquisition);

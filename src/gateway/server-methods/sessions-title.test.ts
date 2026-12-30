@@ -181,7 +181,8 @@ describe("sessions.title.prepare", () => {
       model: "title-test/primary",
     };
     const client = connectedClient(ownerId);
-    const running = prepare(params, cfg, client).then(
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const running = prepare(params, { ...cfg, timeouts: { "session-title": 1_000 } }, client).then(
       (respond) => ({ respond }),
       (error: unknown) => ({ error }),
     );
@@ -189,12 +190,14 @@ describe("sessions.title.prepare", () => {
       await entered.promise;
       params.message = "Replacement title request";
       params.model = "title-test/blocked";
+      vi.advanceTimersByTime(300);
       resume.resolve();
       const result = await running;
       expect(result).toHaveProperty("respond");
       expect(mocks.runIsolatedCompletion).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           prompt: expect.stringContaining("Original title request"),
+          timeoutMs: 700,
         }),
       );
       expect(releases).toHaveLength(1);
@@ -203,7 +206,54 @@ describe("sessions.title.prepare", () => {
       resume.resolve();
       await running;
       spy.mockRestore();
+      vi.useRealTimers();
     }
+  });
+
+  it("returns at the configured deadline and releases a late operator profile", async ({
+    signal,
+  }) => {
+    const entered = createTestCheckpoint();
+    const resume = createDeferredCore();
+    const released = vi.fn();
+    const original = profileReader.prepareUserProfileIdentity;
+    const spy = vi
+      .spyOn(profileReader, "prepareUserProfileIdentity")
+      .mockImplementation(async (...args) => {
+        const prepared = await original(...args);
+        entered.resolve();
+        await resume.promise;
+        return {
+          ...prepared,
+          release() {
+            released();
+            prepared.release();
+          },
+        };
+      });
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const settled = vi.fn();
+    const running = prepare(
+      { agentId: "main", message: "Title after account setup", model: "title-test/primary" },
+      { ...cfg, timeouts: { "session-title": 1_000 } },
+      connectedClient(ownerId),
+    ).then(settled);
+    try {
+      await entered.waitBefore(running, "Title settled before operator preparation", signal);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledExactlyOnceWith([[true, { title: null }]]);
+    } finally {
+      resume.resolve();
+      await running;
+      await vi.advanceTimersByTimeAsync(0);
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+    expect(released).toHaveBeenCalledOnce();
+    expect(mocks.runIsolatedCompletion).not.toHaveBeenCalled();
+    expect(settled).toHaveBeenCalledOnce();
   });
 
   const withoutInference = [

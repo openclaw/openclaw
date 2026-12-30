@@ -5,6 +5,7 @@ import type { ChatAttachment, ChatQueueItem, HumanMention } from "../../lib/chat
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import type { SenderIdentity } from "../../lib/chat/sender-label.ts";
 import { hasVideoMediaFileExtension } from "../../lib/media-file-extension.ts";
+import { payloads } from "./attachment-payload-lifecycle.ts";
 import {
   getChatAttachmentDataUrl,
   getChatAttachmentPreviewUrl,
@@ -97,6 +98,7 @@ export function buildLocalUserMessage(
     if (attachment.mimeType.startsWith("image/")) {
       content.push({
         type: "image",
+        ...(payloads.get(attachment.id)?.imageSize ?? attachment.imageSize),
         url: previewUrl,
         ...(attachment.fileName ? { fileName: attachment.fileName } : {}),
         source: { type: "url", url: previewUrl },

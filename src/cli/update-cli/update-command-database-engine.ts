@@ -40,7 +40,7 @@ export async function withUpdateDatabaseEngine<T>(
     if (opts?.dryRun) {
       return await run(false, readFailed ? undefined : snapshot);
     }
-    throw createUpdateConfigFailure(snapshot);
+    throw createUpdateConfigFailure(snapshot, undefined, configEnv);
   }
   return await withConfiguredUpdateDatabaseEngine(snapshot.sourceConfig, configEnv, () =>
     run(true),
@@ -56,7 +56,7 @@ export async function withGatewayRecoveryDatabase<T>(
     true,
   );
   if (readFailed || sourceInvalid) {
-    throw createUpdateConfigFailure(snapshot);
+    throw createUpdateConfigFailure(snapshot, undefined, configEnv);
   }
   return await withScopedDatabaseEngine(snapshot.sourceConfig, configEnv, run);
 }
@@ -94,7 +94,7 @@ export async function withUpdateFinishDatabaseEngines<T>(
   const { configEnv, snapshot, readFailed, sourceInvalid } =
     await readUpdateDatabaseEngineConfig(env);
   if (readFailed || sourceInvalid) {
-    throw createUpdateConfigFailure(snapshot);
+    throw createUpdateConfigFailure(snapshot, undefined, configEnv);
   }
   const config = snapshot.sourceConfig;
   const { resolveDatabaseFamilyEngines } = await import("../../infra/database-engine/registry.js");

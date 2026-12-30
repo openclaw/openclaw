@@ -23,6 +23,7 @@ export function readCompactionOutputLimit(
   return {
     contextWindow,
     replyTokens: asPositiveFiniteNumber(maxTokens),
+    replyUnverified: maxTokens === null,
     outputClamp,
     omitsResponseFormat,
     additionalInputTokens:

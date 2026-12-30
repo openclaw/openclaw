@@ -110,10 +110,6 @@ function readUserText(message: Extract<AgentMessage, { role: "user" }>): string 
 export async function evaluateAttemptDecisionToolPrefilter(
   params: EvaluateAttemptDecisionToolPrefilterParams,
 ): Promise<DecisionPrefilterResult> {
-  const skip = (): DecisionPrefilterResult => ({
-    shouldPruneTools: false,
-    status: "skipped",
-  });
   params.signal.throwIfAborted();
   params.assertActive();
   const readConfig = createRuntimeConfigReader(params.config);
@@ -123,11 +119,11 @@ export async function evaluateAttemptDecisionToolPrefilter(
     params.supportsTurnScopedToolRestrictions !== true ||
     !isDecisionAssistanceEligible(config, params.agentId)
   ) {
-    return skip();
+    return "skipped";
   }
   const userMessage = params.userMessage?.trim();
   if (!userMessage || /\bdecision_evaluate\b/i.test(userMessage)) {
-    return skip();
+    return "skipped";
   }
   const messages = params.messages ?? [];
   const currentInputExcluded = params.currentInputExcluded;
@@ -137,18 +133,18 @@ export async function evaluateAttemptDecisionToolPrefilter(
     toolPayloadsOmitted: false,
   };
   if (currentInputExcluded) {
-    return skip();
+    return "skipped";
   }
   if (userMessage.length > MAX_DECISION_CONTEXT_CHARS) {
-    return skip();
+    return "skipped";
   }
   if (detectImageReferences(userMessage).length > 0) {
-    return skip();
+    return "skipped";
   }
   const latestRequest = stripUserEnvelopeForDisplay(userMessage).trim();
   facts.contextChars = latestRequest.length;
   if (!latestRequest) {
-    return skip();
+    return "skipped";
   }
   const recentConversation: Exchange[] = [];
   const pending: AgentMessage[] = [];
@@ -231,7 +227,7 @@ export async function evaluateAttemptDecisionToolPrefilter(
       facts.contextChars + size > MAX_DECISION_CONTEXT_CHARS
     ) {
       if (recentConversation.length === 0) {
-        return skip();
+        return "skipped";
       }
       facts.olderContextOmitted = true;
       break;
@@ -259,7 +255,7 @@ export async function evaluateAttemptDecisionToolPrefilter(
         (reply.role === "assistant" && reply.stopReason === "toolUse"),
     )
   ) {
-    return skip();
+    return "skipped";
   }
   facts.olderContextOmitted ||= incompleteHistory;
   const promptBuildFields = params.promptBuildFields;
@@ -267,7 +263,7 @@ export async function evaluateAttemptDecisionToolPrefilter(
     ? Object.values(promptBuildFields).reduce((total, value) => total + (value?.length ?? 0), 0)
     : 0;
   if (facts.contextChars + promptBuildChars > MAX_DECISION_TEXT_CHARS) {
-    return skip();
+    return "skipped";
   }
   const selection = resolveDecisionModelSetting(config, params.agentId);
   const isCurrent = () => {

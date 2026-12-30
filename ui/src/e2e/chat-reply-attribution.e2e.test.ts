@@ -495,9 +495,7 @@ suite.define(() => {
           } else {
             await page.setViewportSize({ width: 390, height: 844 });
             await page.reload();
-            const toolRow = page.locator(
-              ".chat-virtual-row:not([data-prepared-row]) .chat-tool-row",
-            );
+            const toolRow = page.locator(".chat-virtual-row .chat-tool-row");
             await expect
               .poll(() =>
                 toolRow.evaluateAll(([tool]) => {

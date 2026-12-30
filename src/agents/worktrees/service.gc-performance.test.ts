@@ -877,6 +877,8 @@ describe("worktree Git maintenance", () => {
 
       const other = await addPackGroup(repo, ["other-a", "other-b"], !promisor);
       objects.push(...other.objects);
+      using retirementClock = vi.spyOn(performance, "now");
+      retirementClock.mockReturnValue(0);
       clock.mockReturnValue(now + WORKTREE_GC_INTERVAL_MS);
       await timer.advanceTo(WORKTREE_GC_INTERVAL_MS);
       await timer.advanceBy(0);
@@ -1009,7 +1011,10 @@ describe("worktree Git maintenance", () => {
       [ordinary, promisor].map(({ packs }) => packs.map((stem) => `${stem}.pack`).toSorted()),
     );
     expect(await packNames(repo)).toEqual(original);
-    await maintain({ retryDeferred: true });
+    using retirementClock = vi.spyOn(performance, "now");
+    retirementClock.mockReturnValue(0);
+    const retried = await maintenancePass(maintain, { retryDeferred: true });
+    expect(retried.issues).toEqual([]);
     expect(await packNames(repo)).toHaveLength(2);
     expect(await objectTypes(repo, [...ordinary.objects, ...promisor.objects])).toBe(
       "blob\nblob\nblob\nblob",
