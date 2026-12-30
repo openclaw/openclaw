@@ -133,6 +133,10 @@ For profileless Models activation, a harness with `authBootstrap: "harness"` can
 
 Confirm live access to the selected model without running a turn; a cached or bundled catalog is not enough. Recheck `assertCurrent()` before native I/O and after awaits, and close connections in `finally`. Credential-backed routes and harnesses without the hook use the normal inference probe.
 
+### Scheduled app access account
+
+A harness that saves app access for an automation (`runtimeAuthority`) can implement `resolveScheduledAuthProfileId(authority): Promise<string | undefined>`. Return the OpenClaw auth profile the access was approved for. Return `undefined` when the access isn't tied to one profile or can't be read; don't throw. Core uses the answer to run the automation on its owner's personal account, and to let only the owner or an administrator start it manually.
+
 ### Bound native session ownership
 
 The optional `resolveSessionRuntimeOwnership({ config, agentId, sessionId, sessionKey, storePath, readPreviousSessionId, assertCurrent })` callback reports who owns a private native binding. `sessionId` and `assertCurrent` are required. Core calls it only on the exact pinned harness. Return synchronously:

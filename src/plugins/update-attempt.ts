@@ -50,7 +50,7 @@ function formatNewerExactPinnedClawHubDefaultLineMessage(params: {
   return (
     `${params.pluginId} is pinned to ${params.recordedSpec} (installed ${params.currentVersion}); ` +
     `ClawHub ${params.newer.registryLine} resolves to ${params.newer.version}. ` +
-    `Pass \`openclaw plugins install clawhub:${params.newer.packageName}${selector} --force\` to replace this version pin.`
+    `Pass \`openclaw plugins install clawhub:${params.newer.packageName}${selector} --force --no-enable\` to replace this version pin.`
   );
 }
 

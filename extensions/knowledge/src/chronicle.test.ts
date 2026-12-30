@@ -27,8 +27,7 @@ async function fixture() {
   const base = tempDirs.make("knowledge-chronicle-");
 
   const f = await storeFixture(base, { policy: { writesEnabled: true, operatorRead: true } });
-  const owner = toolContext(f.api),
-    operator = operatorContext(f.api, ["operator.read"]);
+  const owner = toolContext(f.api);
   const service = createKnowledgeService(f.api);
   const artifact = "Source says the review occurred and the task was accepted.\n";
   const evidence = [
@@ -39,8 +38,9 @@ async function fixture() {
       end_line: 1,
     },
   ];
+  const sourcedPartitions = new Set<string>();
   async function put(
-    id: any,
+    id: string,
     metadata: { kind?: string; type?: string; [field: string]: unknown } = {},
     partition = "private",
     body = "Launch review evidence",
@@ -57,8 +57,11 @@ async function fixture() {
             : type === "person"
               ? "people"
               : "notes";
-    await mkdir(path.join(f.root, partition, "artifacts"), { recursive: true });
-    await writeFile(path.join(f.root, partition, "artifacts/source.txt"), artifact);
+    if (!sourcedPartitions.has(partition)) {
+      await mkdir(path.join(f.root, partition, "artifacts"), { recursive: true });
+      await writeFile(path.join(f.root, partition, "artifacts/source.txt"), artifact);
+      sourcedPartitions.add(partition);
+    }
     const m = {
       format: "knowledge-record-v1",
       id,
@@ -89,8 +92,21 @@ async function fixture() {
     await writeFile(file, "---\n" + stringify(m) + "---\n" + body);
     return file;
   }
-  return { ...f, owner, operator, service, put, evidence };
+  return { ...f, owner, service, put, evidence };
 }
+
+async function conversationFixture() {
+  const f = await fixture();
+  const sessionId = randomUUID();
+  const group = toolContext(f.api, "main", {
+    kind: "conversation",
+    agentId: "main",
+    sessionKey: "agent:main:group",
+    sessionId,
+  });
+  return { f, group, partition: "conversations/" + sessionId };
+}
+
 const ids = (r: any) => r.items.map((x: any) => x.record.id);
 const event = (occurred_at: any, more = {}) => ({ kind: "claim", occurred_at, ...more });
 
@@ -458,9 +474,7 @@ it("group source derives an entity Timeline from relationship notes and sourced 
 });
 
 it("scope, withdrawn dependencies, fixture exclusion and historical eligibility precede counts", async () => {
-  const f = await fixture(),
-    sessionId = randomUUID(),
-    partition = "conversations/" + sessionId;
+  const { f, group, partition } = await conversationFixture();
   await f.put("event_private", event("2020-05-10"));
   await f.put("event_shared", event("2020-05-10"), partition);
   await f.put("event_fixture", event("2020-05-10", { record_class: "fixture" }), partition);
@@ -472,12 +486,6 @@ it("scope, withdrawn dependencies, fixture exclusion and historical eligibility 
   );
   await f.put("withdrawn_page", { lifecycle: "withdrawn" }, partition);
   await f.put("event_hidden", event("2020-05-10", { dependencies: ["withdrawn_page"] }), partition);
-  const group = toolContext(f.api, "main", {
-    kind: "conversation",
-    agentId: "main",
-    sessionKey: "agent:main:group",
-    sessionId,
-  });
   await f.service.timeline({}, f.owner);
   const result = await f.service.timeline({}, group);
   expect(ids(result)).toStrictEqual(["event_shared"]);
@@ -527,7 +535,10 @@ it("normal publication is visible without a watcher and UI/tool contracts agree"
     f.owner,
   );
   const a = await f.service.chronicle_day({ date: "2020-05-10" }, f.owner);
-  const b = await f.service.chronicle_day({ date: "2020-05-10" }, f.operator);
+  const b = await f.service.chronicle_day(
+    { date: "2020-05-10" },
+    operatorContext(f.api, ["operator.read"]),
+  );
   expect(ids(a)).toStrictEqual([receipt.id]);
   expect(ids(a)).toStrictEqual(ids(b));
   expect(a.snapshot).toBe(b.snapshot);
@@ -535,22 +546,11 @@ it("normal publication is visible without a watcher and UI/tool contracts agree"
 });
 
 it("partial projection recovery rebuilds every scope, not just the first reader", async () => {
-  const f = await fixture(),
-    sessionId = randomUUID();
+  const { f, group, partition } = await conversationFixture();
   await f.put("person_private", { type: "person" });
   await f.put("event_private", event("2020-01-01", { entities: ["person_private"] }));
-  await f.put("person_shared", { type: "person" }, "conversations/" + sessionId);
-  await f.put(
-    "event_shared",
-    event("2020-01-01", { entities: ["person_shared"] }),
-    "conversations/" + sessionId,
-  );
-  const group = toolContext(f.api, "main", {
-    kind: "conversation",
-    agentId: "main",
-    sessionKey: "agent:main:group",
-    sessionId,
-  });
+  await f.put("person_shared", { type: "person" }, partition);
+  await f.put("event_shared", event("2020-01-01", { entities: ["person_shared"] }), partition);
   expect((await f.service.timeline({ entity: "person_private" }, f.owner)).total).toBe(1);
   expect((await f.service.timeline({ entity: "person_shared" }, group)).total).toBe(1);
   const db = new DatabaseSync(f.config.statePath);
@@ -598,7 +598,10 @@ it("high precision storage dates remain queryable and equivalent source instants
     tool: { ...f.owner.tool, sessionId, sessionKey },
   };
   const last = await f.service.chronicle_last_seen({ entity: "meeting_offset" }, caller);
-  const activity = await f.service.session_activity({ sessionId, sessionKey }, f.operator);
+  const activity = await f.service.session_activity(
+    { sessionId, sessionKey },
+    operatorContext(f.api, ["operator.read"]),
+  );
   expect(activity.items[0]!.operation).toBe("chronicleLastSeen");
   expect(activity.items[0]!.id).toBe("event_offset");
   expect(returnedRecords(last)).toStrictEqual([

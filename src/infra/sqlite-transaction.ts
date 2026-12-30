@@ -588,16 +588,6 @@ export function runSqliteWorkerTransactionSync<T, CommitResult = void>(
   operation: SynchronousSqliteCallback<T>,
   options?: SqliteWorkerTransactionOptions<CommitResult>,
 ): T {
-  if (isPostgresSqlConnection(context.database)) {
-    context.admit("transaction");
-    return context.database.runTransaction(operation, {
-      ...options,
-      withCommit(commit) {
-        context.admit("commit");
-        return options?.withCommit ? options.withCommit(commit) : commit();
-      },
-    });
-  }
   assertTransactionUsable(context.database);
   context.admit("transaction");
   return runSqliteImmediateTransactionSync(context.database, operation, {

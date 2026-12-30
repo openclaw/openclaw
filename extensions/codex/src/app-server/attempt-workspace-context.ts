@@ -93,15 +93,15 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
   const executionWorkspace = params.executionWorkspace ?? params.resolvedWorkspace;
   const inheritsAgentWorkspace = executionWorkspace !== params.resolvedWorkspace;
   const injectOpenClawContext = shouldIncludeAgentHarnessRuntimeContext(params.params);
-  const restrictedProjectDocNeedsOpenClawCarrier =
-    params.params.pluginHarnessToolPolicyRestricted === true &&
+  const projectDocNeedsOpenClawCarrier =
+    params.nativeFileTools.length === 0 &&
     !params.params.disableTools &&
     !isMessageOnlyCodexSourceReply(params.params) &&
     params.params.bootstrapContextMode !== "lightweight";
   const includeAgentWorkspaceInstructions =
     injectOpenClawContext &&
     !params.ringZeroActive &&
-    (inheritsAgentWorkspace || restrictedProjectDocNeedsOpenClawCarrier);
+    (inheritsAgentWorkspace || projectDocNeedsOpenClawCarrier);
   // Turns that leave out the workspace AGENTS.md leave out the shared one too.
   const includeSharedAgents =
     injectOpenClawContext &&

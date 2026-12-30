@@ -7,7 +7,7 @@ export function resolveOncharPrefixes(prefixes: string[] | undefined): string[] 
   return cleaned.length > 0 ? cleaned : DEFAULT_ONCHAR_PREFIXES;
 }
 
-export function stripOncharPrefix(
+function stripOncharPrefix(
   text: string,
   prefixes: string[],
 ): { triggered: boolean; stripped: string } {
@@ -24,4 +24,15 @@ export function stripOncharPrefix(
     }
   }
   return { triggered: false, stripped: text };
+}
+
+export function stripBatchedOncharPrefixes(
+  texts: string[],
+  prefixes: string[],
+): { triggered: boolean; stripped: string } {
+  const results = texts.filter(Boolean).map((text) => stripOncharPrefix(text, prefixes));
+  return {
+    triggered: results.some((result) => result.triggered),
+    stripped: results.map((result) => result.stripped).join("\n"),
+  };
 }

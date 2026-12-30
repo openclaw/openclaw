@@ -61,6 +61,17 @@ describe("executeProviderOperationWithRetry", () => {
     expect(operation).toHaveBeenCalledOnce();
   });
 
+  it("does not repeat a request that used its whole header timeout", async () => {
+    const timeout = Object.assign(new Error("Model response headers timed out after 2000ms"), {
+      code: Symbol.for("openclaw.provider_headers_timeout"),
+    });
+    const operation = rejecting(timeout);
+    await expect(executeProviderOperationWithRetry({ ...defaults, operation })).rejects.toBe(
+      timeout,
+    );
+    expect(operation).toHaveBeenCalledOnce();
+  });
+
   it("does not retry create operations by default", async () => {
     const operation = rejecting(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
     await expect(run(operation, { stage: "create", retry: undefined })).rejects.toThrow("EPIPE");

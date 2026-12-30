@@ -1,17 +1,23 @@
 import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "../../infra/kysely-sync.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronDeliveryMode } from "../delivery-defaults.js";
+import { parseAbsoluteTimeMs } from "../parse.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import {
   CRON_ADMISSION_DEFERRED_RECEIPT_ERROR,
   isDeferredCronAdmission,
 } from "../service/admission-deferred.js";
 import {
+  failureNotificationDeliveryFromJobState,
   finalizeCronFailureNotifications,
   resolveFailureAlert,
 } from "../service/failure-alerts.js";
@@ -25,22 +31,58 @@ import type { CronJobPolicyContext } from "../service/state.js";
 import { resolveCronJobTimeoutMs } from "../service/timeout-policy.js";
 import { applyOutcomeToAuthoritativeJob } from "../service/timer-outcomes.js";
 import { isDetachedCronSessionTarget } from "../session-target.js";
+import type { CronJob } from "../types.js";
 import { recordCronRunInDatabase, recordSettledCronUsageInDatabase } from "./run-history.kernel.js";
 import {
   hasCronRunDeliveryStartedInDatabase,
   resolveCompletedCronDeliveryInDatabase,
 } from "./run-receipt-delivery.js";
 import type { CronRunReceiptDatabase } from "./run-receipt-read.js";
-import { finishCronRunReceiptInDatabase } from "./run-receipt-store.js";
+import {
+  CRON_RUN_RECEIPT_TERMINAL_RETENTION,
+  finishCronRunReceiptInDatabase,
+} from "./run-receipt-store.js";
 import { isCronRunTriggerStateRetiredInDatabase } from "./run-receipt-trigger-state.js";
 import { cronRunResultHistory } from "./run-result.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
 import { mutateCronRuntimeRowsInDatabase } from "./runtime-rows.kernel.js";
 import type {
+  CronRunEventPlan,
   CronRuntimeMutationContracts,
   CronRuntimeWorkerOperations,
 } from "./runtime-worker.types.js";
 import { settleCronStartupBatchInWorker } from "./scheduler-actor.worker.js";
+
+export function countOneShotFailedAttemptsInDatabase(params: {
+  database: Parameters<typeof finishCronRunReceiptInDatabase>[0]["database"];
+  storeKey: string;
+  job: CronJob;
+  receiptId?: string;
+}): number | undefined {
+  const { job } = params;
+  const scheduledAtMs = job.schedule.kind === "at" ? parseAbsoluteTimeMs(job.schedule.at) : null;
+  if (scheduledAtMs === null) {
+    return undefined;
+  }
+  let select = getNodeSqliteKysely<CronRunReceiptDatabase>(params.database)
+    .selectFrom("cron_run_receipts")
+    .select(["status", "started_at_ms"])
+    .where("store_key", "=", params.storeKey)
+    .where("job_id", "=", job.id)
+    .where("status", "!=", "running");
+  if (params.receiptId !== undefined) {
+    select = select.where("receipt_id", "!=", params.receiptId);
+  }
+  const rows = executeSqliteQuerySync(params.database, select).rows;
+  const failures = rows.filter((row) => row.status === "error");
+  const reachesScheduledTime =
+    rows.length < CRON_RUN_RECEIPT_TERMINAL_RETENTION - 1 ||
+    rows.some((row) => row.started_at_ms < scheduledAtMs);
+  if (!reachesScheduledTime || failures.length < (job.state.consecutiveErrors ?? 0)) {
+    return undefined;
+  }
+  return failures.filter((row) => row.started_at_ms >= scheduledAtMs).length;
+}
 
 export function finalizeCronRunsInWorker(
   database: OpenClawStateDatabase,
@@ -70,6 +112,7 @@ export function finalizeCronRunsInWorker(
               resolveUserTimezone: () => policy.userTimezone,
               log: createCronMutationLogger(outcome.logs),
             },
+            failureAlertTargetMatches: policy.failureAlertTargetMatches,
           };
           for (const [outcomeIndex, completed] of policy.outcomes.entries()) {
             const receipt = completed.runReceipt;
@@ -209,8 +252,7 @@ export function finalizeCronRunsInWorker(
                   alertConfig: resolveFailureAlert(state, storedJob, completed.delivery?.resolved),
                   result: { ...completed, hadPotentialSideEffects: true },
                   completionStatus: completed.completionStatus,
-                  previousAlertNotDelivered:
-                    storedJob.state.lastFailureNotificationDeliveryStatus === "not-delivered",
+                  previousAlert: failureNotificationDeliveryFromJobState(storedJob),
                   deferredNotifications: outcome.notifications,
                 });
                 outcome.upsertedJobs.push(storedJob);
@@ -266,6 +308,16 @@ export function finalizeCronRunsInWorker(
                     );
                   }
                 }
+                const releasedRetryAtMs = completed.request?.releasedRetryAtMs;
+                if (
+                  releasedRetryAtMs !== undefined &&
+                  !isJobEnabled(currentJob) &&
+                  currentJob.state.nextRunAtMs === undefined &&
+                  currentJob.state.forcePreservedNextRunAtMs === undefined &&
+                  receipt?.configRevision === resolveCronJobConfigRevision(currentJob)
+                ) {
+                  currentJob.state.forcePreservedNextRunAtMs = releasedRetryAtMs;
+                }
                 delete currentJob.state.queuedAtMs;
                 delete currentJob.state.runningAtMs;
                 delete currentJob.state.runningReceiptId;
@@ -297,7 +349,7 @@ export function finalizeCronRunsInWorker(
                   completed.deliveryState?.delivered === true,
                 )
               : undefined;
-            const eventPlan = { outcomeIndex, job };
+            const eventPlan: CronRunEventPlan = { outcomeIndex, job };
             const checkAt = job.state.nextRunAtMs;
             let triggeredCronRetryAfterMs: number | undefined;
             if (
@@ -379,6 +431,12 @@ export function finalizeCronRunsInWorker(
                 deferredNotifications: currentJob && ownsRunningMarker ? outcome.notifications : [],
                 triggerStateRetired,
                 primaryDelivery,
+                oneShotFailedAttempts: countOneShotFailedAttemptsInDatabase({
+                  database: db,
+                  storeKey: input.storeKey,
+                  job,
+                  receiptId: receipt?.receiptId,
+                }),
                 triggeredCronRetryAfterMs,
               },
             );
@@ -407,6 +465,8 @@ export function finalizeCronRunsInWorker(
                 }
                 outcome.upsertedJobs.push(job);
               }
+            } else {
+              delete eventPlan.renewalOutcomeId;
             }
             const skippedOutsideActiveHours =
               !completed.request &&

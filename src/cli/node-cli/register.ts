@@ -3,6 +3,7 @@ import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import { publicKeyRawBase64UrlFromPem } from "../../infra/device-identity.js";
+import { resolveEnvironmentValue } from "../../infra/process-env.js";
 import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { defaultRuntime, writeRuntimeJson } from "../../runtime.js";
@@ -28,6 +29,7 @@ function addNodeGatewayOptions(command: Command): Command {
 
 export function registerNodeCli(program: Command) {
   const shell = getProgramContext(program)?.runtimeRecoveryEnv ?? process.env;
+  const shellUseSystemCa = resolveEnvironmentValue(shell, "NODE_USE_SYSTEM_CA");
   const node = addNodeCommandOptions(
     program.command("node").description("Run and manage the headless node host service"),
   ).addHelpText(
@@ -65,6 +67,8 @@ export function registerNodeCli(program: Command) {
         const { runNodeJoin } = await import("../../node-host/openclaw-id-join.js");
         await runNodeJoin(link, {
           shellProxyUrl: shell.OPENCLAW_PROXY_URL,
+          shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
+          shellUseSystemCa,
           service: opts.service,
           discoveryUrl: opts.discoveryUrl,
           displayName: opts.displayName,
@@ -239,6 +243,8 @@ export function registerNodeCli(program: Command) {
       await runNodeDaemonInstall({
         ...opts,
         shellProxyUrl: shell.OPENCLAW_PROXY_URL,
+        shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
+        shellUseSystemCa,
         commands: opts.commands ?? inheritOptionFromParent<string[]>(command, "commands"),
         allCommands: opts.allCommands ?? inheritOptionFromParent<boolean>(command, "allCommands"),
       });

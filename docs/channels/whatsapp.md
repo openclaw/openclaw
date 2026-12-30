@@ -250,6 +250,7 @@ Safeguards skip read receipts, suppress native self-mention triggers, and add an
 
 - **Quoted replies** add a block from `[Replying to <sender> id:<stanzaId>]` to `[/Replying]`. `ReplyToId`, `ReplyToBody`, and `ReplyToSender` are set when available. Quoted downloadable media is exposed as `MediaPath`/`MediaType`.
 - **Media-only messages** become `<media:image>`, `<media:video>`, `<media:audio>`, `<media:document>`, or `<media:sticker>`.
+- **Forwarded messages** are marked as forwarded for the agent. WhatsApp does not say who wrote them. Slash commands inside forwarded text do not run.
 - **Locations** render as coordinates. Location labels, contact cards, and ad details appear as fenced untrusted metadata.
 - **Read receipts** are sent for accepted messages. Turn them off with `channels.whatsapp.sendReadReceipts: false` or `channels.whatsapp.accounts.<id>.sendReadReceipts`.
 
@@ -317,6 +318,8 @@ If the original message is no longer cached, the reply sends unquoted.
 ```
 
 The default scope is `"group-mentions"`; in a group with `always` activation it acks every message.
+
+With the default scope and `messages.ackReaction` set, a message that joins a running task gets 👍 if it has no ack or status reaction from OpenClaw. This includes DMs, but not broadcasts or chats where the agent replies only through the message tool. Any other scope, or `reactionLevel: "off"`, turns it off.
 
 ### Lifecycle status reactions
 

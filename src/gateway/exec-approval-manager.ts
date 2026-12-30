@@ -37,6 +37,7 @@ import {
   prepareExecApprovalStandingGrant,
   projectRepairedApprovalResolution,
 } from "./exec-approval-results.js";
+import { acceptRemoteApprovalRequester } from "./operator-approval-requester.js";
 import {
   consumeOperatorApprovalAllowOnce,
   forceDenyOperatorApproval,
@@ -145,6 +146,7 @@ export class ExecApprovalManager<
         }
         throw new Error(`approval id '${record.id}' already resolved`);
       }
+      acceptRemoteApprovalRequester(record);
       const promise = this.registerEntry(record);
       for (const signal of record.approvalSignals ?? []) {
         if (signal.aborted) {

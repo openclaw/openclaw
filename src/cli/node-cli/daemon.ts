@@ -1,7 +1,10 @@
 import path from "node:path";
 import { isStandaloneRuntimeExecutable } from "../../../cli-invocation.mjs";
 import { colorize } from "../../../packages/terminal-core/src/theme.js";
-import { resolveRetainedNodeExtraCaCerts } from "../../bootstrap/node-startup-env.js";
+import {
+  anchorShellNodeExtraCaCerts,
+  resolveRetainedNodeExtraCaCerts,
+} from "../../bootstrap/node-startup-env.js";
 import {
   resolveDaemonInstallPlanInputs,
   resolveDaemonRuntimeBinDir,
@@ -102,6 +105,8 @@ type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] 
   allCommands?: boolean;
   authFromEnv?: boolean;
   shellProxyUrl?: string;
+  shellExtraCaCerts?: string;
+  shellUseSystemCa?: string;
   runtime?: string;
   runtimePath?: string;
   expectedRuntimePin?: string;
@@ -619,7 +624,10 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     warn,
     title: "Node daemon runtime",
   });
-  const shellCaEnv = omitProcessLocalServiceEnv(process.env);
+  const shellCaEnv = anchorShellNodeExtraCaCerts(
+    omitProcessLocalServiceEnv(process.env),
+    opts.shellExtraCaCerts,
+  );
   const installedEnv = omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {});
   const relative = relativeConfigPath(installEnv);
   const configFromDotEnv =
@@ -645,15 +653,23 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     currentProxyUrl === freshShellEnv.OPENCLAW_PROXY_URL;
   const keepProxyFile = systemd && proxyFromFile && currentProxyUrl === undefined;
   const proxyUrl = currentProxyUrl ?? savedProxy;
+  const currentSystemCa = resolveEnvironmentValue(shellCaEnv, "NODE_USE_SYSTEM_CA");
+  const systemCaChoice = systemd
+    ? (omitProcessLocalServiceEnv({ NODE_USE_SYSTEM_CA: opts.shellUseSystemCa })
+        .NODE_USE_SYSTEM_CA ?? resolveEnvironmentValue(installedEnv, "NODE_USE_SYSTEM_CA"))
+    : undefined;
+  const systemCa = systemd
+    ? ((currentSystemCa !== undefined && !/[\r\n]/.test(currentSystemCa)
+        ? currentSystemCa
+        : undefined) ?? systemCaChoice)
+    : (currentSystemCa ?? resolveEnvironmentValue(installedEnv, "NODE_USE_SYSTEM_CA"));
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
       OPENCLAW_CONFIG_PATH: pinConfig ? shellConfig : installEnv.OPENCLAW_CONFIG_PATH,
       OPENCLAW_PROXY_URL: keepProxyFile || proxyFromDotEnv ? undefined : proxyUrl,
       NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
-      NODE_USE_SYSTEM_CA:
-        resolveEnvironmentValue(shellCaEnv, "NODE_USE_SYSTEM_CA") ??
-        resolveEnvironmentValue(installedEnv, "NODE_USE_SYSTEM_CA"),
+      NODE_USE_SYSTEM_CA: systemCa,
       ...(wrapperPath ? { OPENCLAW_WRAPPER: programArguments[0] } : {}),
     },
     execPath: restoreServiceCli?.executable,
@@ -775,6 +791,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             workingDirectory,
             environment,
             environmentValueSources: {
+              ...(systemCaChoice !== undefined && systemCa?.trim()
+                ? { NODE_USE_SYSTEM_CA: "inline" }
+                : {}),
               ...Object.fromEntries(installedCaSources),
               ...((explicitProxy || proxyFromDotEnv) && !keepProxyFile
                 ? { OPENCLAW_PROXY_URL: proxyFromFile ? "file" : "inline" }

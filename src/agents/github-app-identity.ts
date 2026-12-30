@@ -47,14 +47,6 @@ type PreparedAppCredential = {
   account: GitHubToolAccount;
   expiresAtMs: number;
   verifiedUntil: number;
-  facts: {
-    appId: number;
-    installationId: number;
-    accountId: number;
-    repositories: { id: number; fullName: string }[];
-    permissions: Record<string, "read" | "write">;
-    suspended: false;
-  };
 };
 type AppMetadata = Pick<PreparedAppCredential, "account" | "expiresAtMs" | "verifiedUntil">;
 const installationMetadata = new WeakMap<
@@ -299,16 +291,6 @@ export async function prepareAppGitHubIdentity(
           expiresAtMs,
           verifiedUntil: Math.min(verificationStartedAt + 300_000, expiresAtMs),
           account: { accountId: bot.id, login: bot.login, avatarUrl: bot.avatar_url },
-          facts: {
-            appId: app.id,
-            installationId: installation.id,
-            accountId: installation.account.id,
-            repositories: installationSnapshot.app.repositories.filter((repo) =>
-              repositories.some((requested) => requested.id === repo.id),
-            ),
-            permissions: requestedPermissions,
-            suspended: false,
-          },
         };
         installationMetadata.set(selection, {
           snapshot: installationSnapshot,
