@@ -1737,8 +1737,9 @@ it("checks the owner and host approval on each reset review item", async () => {
         "transferBlockedBySuspension",
         true,
       );
-      expect((await call(admin, "cron.get", { id: old.id }))[1]).not.toHaveProperty(
+      expect((await call(admin, "cron.get", { id: old.id }))[1]).toHaveProperty(
         "transferBlockedBySuspension",
+        true,
       );
       await expect(rpc(admin, blocked)).rejects.toThrow("Turn all back on");
       expect(await readJobs()).toEqual(before);
@@ -2204,7 +2205,7 @@ it.each([
     extra: { openClawIdSuspension: { wasEnabled: true } },
     says: { transferBlockedBySuspension: true },
   },
-])("tells an administrator before the click whether they can take over $name", (entry) => {
+])("tells an administrator before the click whether they can take over $name", async (entry) => {
   const job = { ...createCronJob({ ownerProfileId: "alex" }), ...entry.extra } as CronStoredJob;
   const seenBy = (scopes: string[]) =>
     cronViewerAccess(
@@ -2212,8 +2213,10 @@ it.each([
       { ...job },
       job,
     );
-  expect(seenBy(["operator.admin"])).toEqual({ canManage: true, ...entry.says });
-  expect(seenBy(["operator.write"])).toEqual({ canManage: false });
+  await withSharedOwner(async () => {
+    expect(seenBy(["operator.admin"])).toEqual({ canManage: true, ...entry.says });
+    expect(seenBy(["operator.write"])).toEqual({ canManage: false });
+  });
 });
 
 it.each(["ownerless", "someone else's"])(
