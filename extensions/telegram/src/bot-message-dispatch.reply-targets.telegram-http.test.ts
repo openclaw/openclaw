@@ -619,75 +619,81 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
     { scope: "dm", chatId: 123, reply: "block" },
     { scope: "forum", chatId: -1001, reply: "native-quote final" },
     { scope: "dm", chatId: 123, reply: "native-quote final" },
-  ] as const)(
-    "caches a $scope topic $reply with Telegram's topic",
-    async ({ scope, chatId, reply }) => {
-      await withOpenClawTestState({ prefix: `telegram-${scope}-topic-reply-` }, async (state) => {
-        const storePath = path.join(state.stateDir, "sessions.json");
-        const context = createContext();
-        Object.assign(context, {
-          chatId,
-          isGroup: scope === "forum",
-          isForum: scope === "forum",
-          replyThreadId: 77,
-          threadSpec: { scope, id: 77 },
-        });
-        const chat =
-          scope === "forum"
-            ? ({ id: chatId, type: "supergroup", title: "Forum", is_forum: true } as const)
-            : ({ id: chatId, type: "private", first_name: "Fixture" } as const);
-        context.msg = { ...context.msg, chat, message_thread_id: 77, is_topic_message: true };
-        const target = `telegram:${chatId}:topic:77`;
-        Object.assign(context.ctxPayload, {
-          ChatType: scope === "forum" ? "group" : "direct",
-          To: target,
-          OriginatingTo: target,
-          MessageThreadId: 77,
-          ...(reply === "block"
-            ? {}
-            : {
-                ReplyToId: "9001",
-                ReplyToBody: "Selected text.",
-                ReplyToQuoteText: "Selected text.",
-                ReplyToIsQuote: true,
-              }),
-        });
-        const text = reply === "block" ? "The topic block." : "The quoted final.";
-        await dispatchProgressTurn(
-          async (options) => {
-            if (reply === "block") {
-              await options?.onBlockReply?.({ text });
-            }
-          },
-          {
-            mode: "off",
-            toolProgress: false,
-            context,
-            ...(reply === "block" ? {} : { replyToMode: "first" as const }),
-            finalReply:
-              reply === "block"
-                ? { text: "Done." }
-                : { text, replyToId: String(context.msg.message_id) },
-            cfg: {
-              session: { store: storePath },
-              messages: { groupChat: { visibleReplies: "automatic" } },
-            },
-          },
-        );
-        const [messageId] = [...visibleMessages].find(([, sent]) => sent === text) ?? [];
-        const cache = createTelegramMessageCache({
-          scope: resolveTelegramMessageCacheScope(storePath),
-        });
-        const node = await cache.get({
-          accountId: "default",
-          chatId,
-          messageId: String(messageId),
-        });
-        expect(node?.body).toBe(text);
-        expect(resolveProviderObservedTelegramThreadSpec(node)).toEqual({ scope, id: 77 });
-      });
+    {
+      scope: "dm",
+      chatId: 123,
+      reply: "block",
+      text: "Read [docs](https://example.com/guide)",
+      body: "Read docs (https://example.com/guide)",
     },
-  );
+  ] as const)("caches a $scope topic $reply with Telegram's topic", async (row) => {
+    const { scope, chatId, reply } = row;
+    await withOpenClawTestState({ prefix: `telegram-${scope}-topic-reply-` }, async (state) => {
+      const storePath = path.join(state.stateDir, "sessions.json");
+      const context = createContext();
+      Object.assign(context, {
+        chatId,
+        isGroup: scope === "forum",
+        isForum: scope === "forum",
+        replyThreadId: 77,
+        threadSpec: { scope, id: 77 },
+      });
+      const chat =
+        scope === "forum"
+          ? ({ id: chatId, type: "supergroup", title: "Forum", is_forum: true } as const)
+          : ({ id: chatId, type: "private", first_name: "Fixture" } as const);
+      context.msg = { ...context.msg, chat, message_thread_id: 77, is_topic_message: true };
+      const target = `telegram:${chatId}:topic:77`;
+      Object.assign(context.ctxPayload, {
+        ChatType: scope === "forum" ? "group" : "direct",
+        To: target,
+        OriginatingTo: target,
+        MessageThreadId: 77,
+        ...(reply === "block"
+          ? {}
+          : {
+              ReplyToId: "9001",
+              ReplyToBody: "Selected text.",
+              ReplyToQuoteText: "Selected text.",
+              ReplyToIsQuote: true,
+            }),
+      });
+      const text =
+        "text" in row ? row.text : reply === "block" ? "The topic block." : "The quoted final.";
+      await dispatchProgressTurn(
+        async (options) => {
+          if (reply === "block") {
+            await options?.onBlockReply?.({ text });
+          }
+        },
+        {
+          mode: "off",
+          toolProgress: false,
+          context,
+          ...(reply === "block" ? {} : { replyToMode: "first" as const }),
+          finalReply:
+            reply === "block"
+              ? { text: "Done." }
+              : { text, replyToId: String(context.msg.message_id) },
+          cfg: {
+            session: { store: storePath },
+            messages: { groupChat: { visibleReplies: "automatic" } },
+          },
+        },
+      );
+      const [messageId] = [...visibleMessages].find(([, sent]) => sent !== "Done.") ?? [];
+      const cache = createTelegramMessageCache({
+        scope: resolveTelegramMessageCacheScope(storePath),
+      });
+      const node = await cache.get({
+        accountId: "default",
+        chatId,
+        messageId: String(messageId),
+      });
+      expect(node?.body).toBe("body" in row ? row.body : text);
+      expect(resolveProviderObservedTelegramThreadSpec(node)).toEqual({ scope, id: 77 });
+    });
+  });
 
   it("keeps accepted quoted delivery visible when history finalization fails", async () => {
     await withOpenClawTestState({ prefix: "telegram-history-failure-" }, async (state) => {
