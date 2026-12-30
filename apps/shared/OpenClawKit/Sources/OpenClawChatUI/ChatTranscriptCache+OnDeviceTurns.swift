@@ -90,7 +90,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                     SELECT delivery_session_key, agent_id, text, reply_to_id, created_at FROM outbox_commands
                     WHERE gateway_id = ? AND client_uuid = ? AND status = 'queued' AND attempt_version = 1
                       AND retry_count = 0 AND had_unacknowledged_send = 0 AND last_error = ''
-                      AND attachment_bytes = 0
+                      AND attachment_bytes = 0 AND new_chat_settings_json IS NULL
                     """,
                     arguments: [gatewayID, id]),
                     hold.take(id, gatewayID: gatewayID)

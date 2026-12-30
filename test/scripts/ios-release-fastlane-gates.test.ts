@@ -77,6 +77,79 @@ function swiftFunctionBody(source: string, name: string): string {
 }
 
 describe("iOS Fastlane release upload gates", () => {
+  it.each([
+    {
+      states: { "2026.7.31": "IN_BETA_TESTING", "2026.7.50": "WAITING_FOR_BETA_REVIEW" },
+      plan: { appStoreVersion: "2026.7.31", buildNumber: 2, decision: "resume-testflight" },
+      log: "Open TestFlight versions: 2026.7.50 WAITING_FOR_BETA_REVIEW, 2026.7.31 IN_BETA_TESTING",
+    },
+    {
+      states: {},
+      plan: { appStoreVersion: "2026.7.50", buildNumber: 2, decision: "retry-upload" },
+      log: "\n::warning::App Store Connect returned no TestFlight review states for 2026.7.50, 2026.7.31.",
+    },
+  ])("plans TestFlight from the review states $states", ({ states, plan, log }) => {
+    const source = String.raw`
+require "json"
+require "open3"
+require "tempfile"
+$LOADED_FEATURES << "fastlane_core/build_watcher.rb"
+module FastlaneCore
+  module UI
+    def self.message(text); warn text; end
+  end
+end
+module UI
+  def self.user_error!(message); raise message; end
+end
+def default_platform(*); end
+def desc(*); end
+def platform(*); yield; end
+def lane(*); end
+alias private_lane lane
+load ARGV.fetch(0)
+Detail = Struct.new(:external_build_state)
+Build = Struct.new(:app_version, :processing_state, :expired, :build_beta_detail)
+Upload = Struct.new(:cf_build_short_version_string, :cf_build_version, :state)
+Version = Struct.new(:id, :version_string)
+module Spaceship
+  module ConnectAPI
+    module Platform
+      IOS = "IOS"
+    end
+    class Build
+      def self.all(version:, **)
+        state = JSON.parse(ENV.fetch("BETA_STATES"))[version]
+        state ? [::Build.new(version, "VALID", false, Detail.new(state))] : []
+      end
+    end
+  end
+end
+App = Struct.new(:id) do
+  def get_app_store_versions(**); [Version.new("public", "2026.7.20")]; end
+end
+def app_store_connect_target_app; App.new("app"); end
+def app_store_version_state(_version); "READY_FOR_DISTRIBUTION"; end
+def selected_app_store_build(_version); Struct.new(:id, :version).new("public-build", "1"); end
+def app_store_build_uploads(**)
+  %w[2026.7.50 2026.7.31 2026.7.20].map { |version| Upload.new(version, "1", { "state" => "COMPLETE" }) }
+end
+def preflight_testflight!(**); :group; end
+def testflight_plan_facts(**); {}; end
+def read_ios_version_metadata(**); { version: "2026.7.5" }; end
+def release_source_clean?; true; end
+def release_git_sha; "source"; end
+puts JSON.generate(resolve_ios_release_plan!(destination: "testflight"))
+`;
+    const result = spawnSync("ruby", ["-e", source, fastfilePath], {
+      encoding: "utf8",
+      env: { ...process.env, BETA_STATES: JSON.stringify(states), GITHUB_ACTIONS: "true" },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject(plan);
+    expect(result.stderr).toContain(log);
+  });
+
   it("recovers notes and build selection on the registered stage lane without uploading again", () => {
     const source = String.raw`
 require "json"

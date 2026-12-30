@@ -241,8 +241,14 @@ extension OpenClawClientDatabases {
         }
     }
 
+    static func registerOutboxNewChatMigration(_ migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("client-state-outbox-new-chat-v14") { db in
+            try db.execute(sql: "ALTER TABLE outbox_commands ADD COLUMN new_chat_settings_json TEXT")
+        }
+    }
+
     static func registerOnDeviceTurnsMigration(_ migrator: inout DatabaseMigrator) {
-        migrator.registerMigration("client-state-on-device-turns-v13") { db in
+        migrator.registerMigration("client-state-on-device-turns-v15") { db in
             try db.execute(sql: """
             CREATE TABLE on_device_turns(
                 gateway_id TEXT NOT NULL,

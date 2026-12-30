@@ -113,7 +113,6 @@ const runtimeOnlyUnitFiles = new Set([
   "src/plugins/update.test.ts",
   "src/state/memory-startup-admission.test.ts",
   "src/status/status-text.test.ts",
-  "src/update/prepare-failure.test.ts",
   "test/canonical-descendant.integration.test.ts",
   "test/codex-account-usage.integration.test.ts",
   "test/codex-settled-turn-finalization.integration.test.ts",

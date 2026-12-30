@@ -16,7 +16,7 @@ import {
 import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
 import { copyPluginToolMeta } from "../plugins/tool-metadata.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
-import { fixtureCatalog } from "./agent-bundle-mcp-fixture.test-support.js";
+import { catalogTool, fixtureCatalog } from "./agent-bundle-mcp-fixture.test-support.js";
 import {
   buildBundleMcpToolsFromCatalog,
   materializeBundleMcpToolsForRun,
@@ -61,35 +61,36 @@ import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
+function catalogHarness(targets: AnyAgentTool[]) {
+  const h = createCodeModeHarness();
+  applyCodeModeCatalog({ ...h.ctx, tools: [...h.tools, ...targets] });
+  return h;
+}
+
 function harness(targets: AnyAgentTool[]) {
-  const h = createCatalogCodeModeHarness(targets);
+  const { ctx, config, tools } = catalogHarness(targets);
   return {
-    ...h,
+    ctx,
+    config,
     async run(code: string) {
-      let result = await h.execute(code, "mcp");
+      let result = await tools[0]!.execute("mcp", { code });
       for (let i = 0; i < 8 && resultDetails(result).status === "waiting"; i++) {
-        result = await h.tools[1]!.execute("mcp-wait", { runId: resultDetails(result).runId });
+        result = await tools[1]!.execute("mcp-wait", { runId: resultDetails(result).runId });
       }
       return result;
     },
   };
 }
 
-function materializedMcpTool(params: Parameters<typeof mcpTool>[0]) {
+function materializedMcpTool(serverName: string, toolName: string, description?: string) {
   return mcpTool({
-    ...params,
+    name: `${serverName}__${toolName}`,
+    serverName,
+    toolName,
+    ...(description === undefined ? {} : { description }),
     execute: vi.fn(async (_id, input) =>
       projectMcpCallToolResult({
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({
-              serverName: params.serverName,
-              toolName: params.toolName,
-              input,
-            }),
-          },
-        ],
+        content: [{ type: "text", text: JSON.stringify({ serverName, toolName, input }) }],
       }),
     ),
   });
@@ -160,7 +161,7 @@ describe("Code Mode MCP namespace", () => {
 
   it("keeps the prepared MCP namespace across execs of a narrowed catalog", async () => {
     using renderFiles = vi.spyOn(mcpApi, "createMcpApiVirtualFiles");
-    const { ctx } = createCatalogCodeModeHarness([
+    const { ctx } = catalogHarness([
       mcpTool({ name: "narrowed__lookup", serverName: "narrowed", toolName: "lookup" }),
       mcpTool({ name: "narrowed__hidden", serverName: "narrowed", toolName: "hidden" }),
     ]);
@@ -196,7 +197,7 @@ describe("Code Mode MCP namespace", () => {
         toolName: "lookup",
         parameters: schema.schema as AnyAgentTool["parameters"],
       });
-      const { ctx, catalogRef, tools } = createCatalogCodeModeHarness([
+      const { ctx, catalogRef, tools } = catalogHarness([
         pluginTool("fixture_plugin", pluginDescription),
         mcp,
       ]);
@@ -224,7 +225,6 @@ describe("Code Mode MCP namespace", () => {
     const refreshedMcp = prepare("Second plugin description", "id");
     expect(same.prompt).toBe(first.prompt);
     expect(same.tools).toBe(first.tools);
-    expect(differentPlugin.namespace.apiFiles).toEqual(first.namespace.apiFiles);
     expect(differentPlugin.namespace).toBe(first.namespace);
     expect(same.directNamespace).toBe(first.namespace);
     const header = (run: typeof first) =>
@@ -270,13 +270,7 @@ describe("Code Mode MCP namespace", () => {
           prompts: { listChanged: true },
         },
       },
-      tools: ["structured_result", "resolved_failure"].map((toolName) => ({
-        serverName: "docs",
-        safeServerName: "docs",
-        toolName,
-        inputSchema: { type: "object", properties: {} },
-        fallbackDescription: toolName,
-      })),
+      tools: ["structured_result", "resolved_failure"].map((name) => catalogTool("docs", name)),
     };
     const publicUtilityResults = {
       resources_list: {
@@ -504,11 +498,7 @@ describe("Code Mode MCP namespace", () => {
   it.each([["constructor", "prototype", "constructor2", "prototype2"]])(
     "escapes reserved MCP paths: %s.%s",
     async (serverName, toolName, serverIdentifier, toolIdentifier) => {
-      const target = materializedMcpTool({
-        name: `${serverName}__${toolName}`,
-        serverName,
-        toolName,
-      });
+      const target = materializedMcpTool(serverName, toolName);
       const result = resultDetails(
         await harness([target]).run(`
       return { value: await MCP.${serverIdentifier}.${toolIdentifier}({ value: "safe" }),
@@ -720,10 +710,7 @@ MCP.fixture.nested({ values: [{ topic: 42 }] });`;
 });
 
 it("keeps MCP server identifiers when a colliding server becomes unavailable", () => {
-  const { ctx, catalogRef } = createCatalogCodeModeHarness([
-    invoiceTool("list"),
-    invoiceTool("details"),
-  ]);
+  const { ctx, catalogRef } = catalogHarness([invoiceTool("list"), invoiceTool("details")]);
   const [gateway, local] = catalogRef.current!.entries;
   const node = {
     ...local!,
@@ -738,12 +725,14 @@ it("keeps MCP server identifiers when a colliding server becomes unavailable", (
   expect(render()).not.toContain("MCP");
 });
 
+const invoiceDescription = `Find overdue invoices. ${"Remote description. ".repeat(50)}`;
+
 function invoiceTool(toolName: string) {
   return mcpTool({
     name: `accounting__${toolName}`,
     serverName: "accounting",
     toolName,
-    description: `Find overdue invoices. ${"Remote description. ".repeat(50)}`,
+    description: invoiceDescription,
     parameters: {
       type: "object",
       properties: { currency: { type: "string", default: "EUR" } },
@@ -758,10 +747,10 @@ function invoiceTool(toolName: string) {
 }
 
 describe.each(["interactive", "headless"])("Code Mode %s MCP discovery", (mode) => {
-  function discovery(targets: AnyAgentTool[]) {
-    const h = createCatalogCodeModeHarness(targets);
-    return (code: string) =>
-      mode === "headless" ? runCodeModeScriptHeadless({ ctx: h.ctx, code }) : h.complete(code);
+  function discovery({ ctx, tools }: ReturnType<typeof createCodeModeHarness>, code: string) {
+    return mode === "headless"
+      ? runCodeModeScriptHeadless({ ctx, code })
+      : runUntilCompleted({ execTool: tools[0]!, waitTool: tools[1]!, code });
   }
 
   it.each([false, true])(
@@ -783,7 +772,9 @@ describe.each(["interactive", "headless"])("Code Mode %s MCP discovery", (mode) 
           projectMcpCallToolResult({ content: [{ type: "text", text: "result" }] }),
         ),
       });
-      const result = await discovery([target])(`
+      const result = await discovery(
+        catalogHarness([target]),
+        `
       const [tool] = await catalog.search("MCP.research.search", { limit: 1 });
       const described = await tool.describe();
       const apiFile = await API.read(tool.apiPath);
@@ -796,7 +787,8 @@ describe.each(["interactive", "headless"])("Code Mode %s MCP discovery", (mode) 
         header: described.header,
         apiFile: apiFile.content,
       };
-    `);
+    `,
+      );
       const excerpt = truncated ? expect.stringMatching(/\.\.\.$/u) : instructions;
       const hint =
         "Call handle.describe() before invocation to load the complete server instructions.";
@@ -816,14 +808,14 @@ describe.each(["interactive", "headless"])("Code Mode %s MCP discovery", (mode) 
   );
 
   it("finds native and MCP capabilities by intent and calls the correct colliding namespace", async () => {
-    const { config, catalogRef, ctx, tools } = createCodeModeHarness();
+    const h = createCodeModeHarness();
     const native = pluginTool("invoices", "Find overdue invoices locally");
     const targets = [invoiceTool("listInvoices"), invoiceTool("list_invoices")];
     const denied = invoiceTool("delete_invoices");
     applyCodeModeCatalog({
-      tools: filterToolsByPolicy([...tools, native, ...targets, denied], { deny: [denied.name] }),
-      config,
-      catalogRef,
+      tools: filterToolsByPolicy([...h.tools, native, ...targets, denied], { deny: [denied.name] }),
+      config: h.config,
+      catalogRef: h.catalogRef,
     });
     const code = `
       const matches = await catalog.search("overdue invoices", { limit: 10 });
@@ -852,10 +844,7 @@ describe.each(["interactive", "headless"])("Code Mode %s MCP discovery", (mode) 
         result,
       };
     `;
-    const result =
-      mode === "headless"
-        ? await runCodeModeScriptHeadless({ ctx, code })
-        : await runUntilCompleted({ execTool: tools[0]!, waitTool: tools[1]!, code });
+    const result = await discovery(h, code);
     expect(result).toMatchObject({
       status: "completed",
       value: {
@@ -934,18 +923,8 @@ it("keeps closed-world MCP discovery clean and marks declarations with other sou
 
 it("finds MCP tools by a Chinese word inside a longer phrase", async () => {
   const h = harness([
-    materializedMcpTool({
-      name: "netdisk__quota",
-      serverName: "netdisk",
-      toolName: "quota",
-      description: "百度网盘容量配额(查询)",
-    }),
-    materializedMcpTool({
-      name: "weather__forecast",
-      serverName: "weather",
-      toolName: "forecast",
-      description: "查询天气预报",
-    }),
+    materializedMcpTool("netdisk", "quota", "百度网盘容量配额(查询)"),
+    materializedMcpTool("weather", "forecast", "查询天气预报"),
   ]);
 
   const result = await h.run(`

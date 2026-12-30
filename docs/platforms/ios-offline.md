@@ -8,12 +8,11 @@ title: "Offline chat on iPhone and iPad"
 
 The [iOS app](/platforms/ios) keeps working in chats you opened before when it loses the connection to the Gateway.
 Each chat keeps its newest 200 messages for reading offline. Scroll up while connected to load older ones.
-If you open the app while a Gateway saved with `https` or `wss` is unreachable, the chat can stay locked until it
-reconnects.
 
 ## Send later
 
-Messages you send while disconnected show **Queued**. The app holds up to 50 per Gateway, sends them in order on
+Messages you send while disconnected wait above the message box, marked **Queued**. When more than one is waiting, tap
+the stack to see them all. The app holds up to 50 per Gateway, sends them in order on
 reconnect, and stops trying after 48 hours. **Forget** and **Reset Onboarding** clear the queue and the offline cache.
 
 ## Answer on the device
@@ -21,7 +20,7 @@ reconnect, and stops trying after 48 hours. **Forget** and **Reset Onboarding** 
 Apple Intelligence can answer a queued text message on the iPhone or iPad. This is off by default.
 
 1. Turn on **Settings → Chat → Answer on this iPhone**.
-2. While you are offline, tap **Answer on this iPhone** under a queued message.
+2. While you are offline, tap **Answer on this iPhone** next to a queued message.
 
 A finished answer is marked **Answered on this iPhone** and takes the message out of the queue. The question and answer
 stay on the device: the Gateway, your agent, and your other devices never get them, even after you reconnect. Follow-up

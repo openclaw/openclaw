@@ -992,4 +992,75 @@ describe("chat page retained sessions", () => {
       }
     },
   );
+
+  describe("while the previous chat covers a switch", () => {
+    async function startSwitch(first = "agent:main:a") {
+      const frames = stubFrames();
+      registerTestCleanup(() => void vi.restoreAllMocks());
+      const { page, paneFor } = await mountRetainedPage(first, "agent:main:a");
+      const pane = (key: string, settled: boolean) =>
+        Object.assign(expectDefined(paneFor(key), key), { transcriptSettled: settled });
+      const step = () => {
+        const pending = [...frames.values()];
+        frames.clear();
+        pending.forEach((frame) => frame(16));
+      };
+      const source = pane("agent:main:a", true);
+      window.dispatchEvent(navigationIntent("agent:main:b", "chat"));
+      await showSession(page, "agent:main:b");
+      const incoming = pane("agent:main:b", false);
+      step();
+      const covered = () => source.hasAttribute("data-outgoing");
+      expect(covered()).toBe(true);
+      expect(source.hasAttribute("inert")).toBe(true);
+      expect(incoming.hasAttribute("inert")).toBe(false);
+      return { page, pane, step, incoming, covered };
+    }
+
+    it.each([
+      ["types", () => new KeyboardEvent("keydown", { key: "h", bubbles: true })],
+      ["tabs", () => new KeyboardEvent("keydown", { key: "Tab", bubbles: true })],
+      ["presses the chat", () => new MouseEvent("click", { bubbles: true })],
+      ["goes back", () => new PopStateEvent("popstate", { bubbles: true })],
+    ])("shows the picked chat as soon as someone %s", async (_action, input) => {
+      const { incoming, covered } = await startSwitch();
+      incoming.dispatchEvent(input());
+      expect(covered()).toBe(false);
+    });
+
+    it("reveals the picked chat on Escape without stopping its reply", async () => {
+      const { incoming, covered } = await startSwitch();
+      const onKey = vi.fn();
+      incoming.addEventListener("keydown", onKey);
+      const press = () => incoming.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      press();
+      expect(covered()).toBe(false);
+      expect(onKey).not.toHaveBeenCalled();
+      press();
+      expect(onKey).toHaveBeenCalledOnce();
+    });
+
+    it("stays covered while someone uses another split", async () => {
+      const { page, step, incoming, covered } = await startSwitch();
+      page.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(covered()).toBe(true);
+      incoming.transcriptSettled = true;
+      step();
+      expect(covered()).toBe(false);
+    });
+
+    it("waits for the last chat picked, not one that finishes loading first", async () => {
+      const { page, pane, step, incoming, covered } = await startSwitch("agent:main:c");
+      const last = pane("agent:main:c", false);
+      window.dispatchEvent(navigationIntent("agent:main:c", "chat"));
+      incoming.transcriptSettled = true;
+      step();
+      expect(covered()).toBe(true);
+      await showSession(page, "agent:main:c");
+      last.transcriptSettled = true;
+      step();
+      expect(covered()).toBe(false);
+      expectPresentation(last, { visible: true, presented: true, active: true, inert: false });
+    });
+  });
 });

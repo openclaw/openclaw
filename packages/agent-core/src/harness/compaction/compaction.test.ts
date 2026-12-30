@@ -328,6 +328,86 @@ describe("session-entry compaction budgeting", () => {
     }
   });
 
+  it("keeps the existing cutoff when a background result precedes the tool group", () => {
+    const result = Object.assign(
+      assistant("Report ready.", { provider: "openclaw", model: "automation-result" }),
+      {
+        excludeFromContext: true,
+        openclawModelPlacement: "pending" as const,
+      },
+    );
+    const entries: SessionTreeEntry[] = [
+      userEntry("Read the report.", 0),
+      createMessageEntry(result, 1),
+      {
+        type: "custom",
+        id: "entry-2",
+        parentId: "entry-1",
+        timestamp: new Date(3).toISOString(),
+        customType: "openclaw.background-result-placement",
+        data: { afterEntryId: "entry-0", resultEntryIds: ["entry-1"] },
+      },
+      {
+        type: "model_change",
+        id: "entry-3",
+        parentId: "entry-2",
+        timestamp: new Date(4).toISOString(),
+        provider: "test",
+        modelId: "current",
+      },
+      createMessageEntry(assistant([toolCall("read")], { stopReason: "toolUse" }), 4),
+      createMessageEntry(toolResult("r".repeat(2_000), { toolCallId: "read" }), 5),
+      assistantEntry("Done.", 6),
+    ];
+    const cut = findCutPoint(entries, 0, entries.length, 100, {
+      budget: { maxTokens: 1_000, reserveTokens: 50, estimateTokens },
+    });
+    expect(entries[cut.firstKeptEntryIndex]?.id).toBe("entry-6");
+  });
+
+  it("can summarize a retained tool exchange when only metadata precedes it", () => {
+    const entries = [
+      userEntry("Read the report.", 0),
+      {
+        type: "custom" as const,
+        id: "entry-1",
+        parentId: "entry-0",
+        timestamp: new Date(2).toISOString(),
+        customType: "openclaw.cache-ttl",
+        data: {},
+      },
+      createMessageEntry(assistant([toolCall("read")], { stopReason: "toolUse" }), 2),
+      createMessageEntry(toolResult("record ".repeat(400), { toolCallId: "read" }), 3),
+      compactionEntry(4, "Earlier work.", "entry-1"),
+      assistantEntry("Done.", 5),
+    ];
+    const result = prepareCompaction(
+      entries,
+      { enabled: true, reserveTokens: 0, keepRecentTokens: 100 },
+      undefined,
+      { budget: { maxTokens: 1_400, reserveTokens: 50, estimateTokens } },
+    );
+    expect(result).toMatchObject({ ok: true, value: { firstKeptEntryId: "entry-5" } });
+  });
+
+  it("keeps a minimum-tail recovery minimal after a reset with retained history", () => {
+    const entries = [
+      userEntry("older notes ".repeat(20), 0),
+      resetEntry(1, "entry-0"),
+      userEntry("Find the reference.", 2),
+      createMessageEntry(assistant([toolCall("read")], { stopReason: "toolUse" }), 3),
+      createMessageEntry(toolResult("record ".repeat(400), { toolCallId: "read" }), 4),
+      assistantEntry("Done.", 5),
+    ];
+    const result = prepareCompaction(
+      entries,
+      { enabled: true, reserveTokens: 0, keepRecentTokens: 0 },
+      undefined,
+      { budget: { maxTokens: 1_400, reserveTokens: 50, estimateTokens } },
+    );
+    expect(result).toMatchObject({ ok: true, value: { firstKeptEntryId: "entry-5" } });
+  });
+
   it("moves the cut earlier when a reset kept-tail prelude consumes the compaction budget", () => {
     const largePrelude = "kept context ".repeat(4_000);
     const buildEntries = (firstKeptEntryId?: string): SessionTreeEntry[] => [

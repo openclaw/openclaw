@@ -1,9 +1,46 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   resolveRealtimeVoiceAgentConsultTools,
+  resolveRealtimeVoiceSessionPolicy,
   type RealtimeVoiceAgentConsultToolPolicy,
   type RealtimeVoiceTool,
 } from "openclaw/plugin-sdk/realtime-voice";
 import type { InternalRealtimeVoiceProviderCapabilities } from "openclaw/plugin-sdk/realtime-voice-provider";
+
+export function resolveVoiceCallSessionPolicy(
+  cfg: OpenClawConfig,
+  agentId: string,
+  realtime: { toolPolicy: RealtimeVoiceAgentConsultToolPolicy; consultPolicy: string },
+  capabilities: InternalRealtimeVoiceProviderCapabilities | undefined,
+  hasOpening: boolean,
+) {
+  const policy = resolveRealtimeVoiceSessionPolicy({
+    isAgentProxy: false,
+    capabilities,
+    configuredToolPolicy: realtime.toolPolicy,
+    configuredConsultPolicy: realtime.consultPolicy === "always" ? "always" : "auto",
+    requireWakeName: undefined,
+    configuredWakeNames: undefined,
+    cfg,
+    agentId,
+  });
+  const unavailableReason = realtimeConversationUnavailableReason(
+    capabilities,
+    hasOpening,
+    policy.consultPolicy,
+  );
+  return {
+    ...policy,
+    unavailableReason,
+    canConsult:
+      !unavailableReason &&
+      policy.toolPolicy !== "none" &&
+      capabilities?.supportsAgentConsult !== false &&
+      (policy.handlesAgentConsult ||
+        policy.consultPolicy === "always" ||
+        capabilities?.supportsToolCalls !== false),
+  };
+}
 
 export function realtimeConversationUnavailableReason(
   capabilities: InternalRealtimeVoiceProviderCapabilities | undefined,

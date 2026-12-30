@@ -6,7 +6,8 @@ struct ChatUserSendPresentation {
     enum Phase: Equatable {
         /// Leaving the device (saved, sending, or waiting for history to confirm it): dimmed, no time.
         case sending
-        /// Saved but held behind a running reply or a closed connection: dimmed, "Queued".
+        /// Saved but held behind a running reply or a closed connection. It waits above the composer, not in
+        /// the transcript (`ChatQueuedMessagesStrip`).
         case queued
         /// This device's model is writing the answer; the message is not on its way anywhere.
         case answeringOnDevice
@@ -18,12 +19,7 @@ struct ChatUserSendPresentation {
 
     let phase: Phase
     let actions: ChatOutboxMessageActions?
-    var answerOnDevice: (title: String, start: @MainActor () -> Void)?
-    var onDeviceNote: String?
-
-    var identity: [String] {
-        ["\(self.phase)", self.answerOnDevice?.title ?? "", self.onDeviceNote ?? ""]
-    }
+    private(set) var dropped: ChatDroppedInput?
 
     init(phase: Phase) {
         self.phase = phase
@@ -32,12 +28,7 @@ struct ChatUserSendPresentation {
 
     /// Nil once the outbox has confirmed the message (or never held it).
     @MainActor
-    init?(
-        message: OpenClawChatMessage,
-        viewModel: OpenClawChatViewModel,
-        agentName: String? = nil,
-        onEdit: @escaping () -> Void = {})
-    {
+    init?(message: OpenClawChatMessage, viewModel: OpenClawChatViewModel, onEdit: @escaping () -> Void = {}) {
         if viewModel.optimisticSendMessageID == message.id {
             // Shown at the Send tap while the send is checked, prepared and saved.
             self.phase = message.content.contains(where: \.isInlineAttachment) ? .uploading : .sending
@@ -50,11 +41,10 @@ struct ChatUserSendPresentation {
             self.actions = nil
             return
         }
-        let pending: Phase = viewModel.outboxSendContextByMessageID[message.id]?
-            .waitsForReply == true ? .queued : .sending
+        let pending: Phase = viewModel.messageQueue.holds(message.id) ? .queued : .sending
         switch state {
         case .queued:
-            self.phase = viewModel.healthOK ? pending : .queued
+            self.phase = pending
         case .sending:
             self.phase = viewModel.healthOK && message.content.contains(where: \.isInlineAttachment)
                 ? .uploading : pending
@@ -63,11 +53,10 @@ struct ChatUserSendPresentation {
         case let .failed(reason):
             self.phase = reason == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
                 ? .deliveryUnknown : .notSent
+            self.dropped = ChatDroppedInput(error: reason)
         }
         self.actions = state.isFailed ? ChatOutboxMessageActions(
             viewModel: viewModel, messageID: message.id, state: state, onEdit: onEdit) : nil
-        self.answerOnDevice = viewModel.answerOnDeviceAction(message.id)
-        self.onDeviceNote = viewModel.onDeviceRefusalNote(message.id, agentName: agentName)
     }
 
     @MainActor
@@ -99,19 +88,16 @@ struct ChatUserSendPresentation {
 /// Only actionable delivery states need a line below the bubble.
 struct ChatUserMessageStatus: View {
     let send: ChatUserSendPresentation
-    /// The next message carries the "Queued" label for this one too.
-    private let queueContinues: Bool
 
     static var queuedLabel: Text {
         Text("Queued")
     }
 
     init?(send: ChatUserSendPresentation?, queueContinues: Bool = false) {
+        if queueContinues, send?.phase == .queued { return nil }
         guard let send, send.phase != .sending, send.phase != .uploading, send.phase != .answeringOnDevice
         else { return nil }
-        if queueContinues, send.phase == .queued, send.answerOnDevice == nil, send.onDeviceNote == nil { return nil }
         self.send = send
-        self.queueContinues = queueContinues
     }
 
     var body: some View {
@@ -119,26 +105,9 @@ struct ChatUserMessageStatus: View {
         case .sending, .uploading, .answeringOnDevice:
             EmptyView()
         case .queued:
-            HStack(spacing: 0) {
-                if !self.queueContinues {
-                    Self.queuedLabel
-                        .foregroundStyle(.secondary)
-                    if self.send.onDeviceNote != nil || self.send.answerOnDevice != nil {
-                        Text(verbatim: " · ")
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                    }
-                }
-                if let note = self.send.onDeviceNote {
-                    Text(verbatim: note)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("chat-on-device-note")
-                } else if let answer = self.send.answerOnDevice {
-                    ChatOnDeviceLineButton(title: answer.title, action: answer.start)
-                        .accessibilityIdentifier("chat-answer-on-device")
-                }
-            }
-            .font(OpenClawChatTypography.footnote)
+            Self.queuedLabel
+                .font(OpenClawChatTypography.footnote)
+                .foregroundStyle(.secondary)
         case .notSent, .deliveryUnknown:
             Menu {
                 self.send.actions
@@ -146,7 +115,10 @@ struct ChatUserMessageStatus: View {
                 HStack(spacing: 5) {
                     Image(systemName: "exclamationmark.circle")
                         .accessibilityHidden(true)
-                    if self.send.phase == .notSent {
+                    if let dropped = self.send.dropped {
+                        Text(dropped.title)
+                            .multilineTextAlignment(.trailing)
+                    } else if self.send.phase == .notSent {
                         Text("Not sent")
                     } else {
                         Text("May not have sent")

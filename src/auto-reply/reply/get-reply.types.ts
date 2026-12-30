@@ -55,6 +55,7 @@ export type ReplyRunVerbosity = {
 };
 
 type InternalReplySessionOptions = {
+  questionPromptsHidden?: boolean;
   turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"] & {
     readQueuedEdit?: () => Promise<string | undefined>;
     queuedThreadStarter?: QueuedThreadStarter;
@@ -110,6 +111,7 @@ type InternalReplySessionOptions = {
   bindSessionCreation?: SessionEventExecution["bindSessionCreation"];
   onDatabaseRegistration?: AgentDatabaseRequestExecutionSource["onRegistryChange"];
   onSessionCreated?: (created: SessionEntryCreationCommit) => void;
+  adoptConcurrentSessionCreation?: () => Promise<void>;
 
   onRawLlmResponse?: (response: string) => void;
   onSessionPrepared?: (binding: ReplySessionBinding) => void;

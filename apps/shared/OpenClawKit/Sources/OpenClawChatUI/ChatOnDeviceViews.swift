@@ -14,13 +14,47 @@ struct ChatOnDeviceLineButton: View {
     var body: some View {
         Button(action: self.action) {
             Text(verbatim: self.title)
-                .font(OpenClawChatTypography.footnoteSemiBold)
+                .fontWeight(.semibold)
                 .foregroundStyle(.primary)
                 .padding(.vertical, 14)
                 .contentShape(Rectangle())
                 .padding(.vertical, -14)
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Beside or under a queued message: the offer to answer it on this device, or why it waits for the agent.
+struct ChatOnDeviceQueuedLine: View {
+    let viewModel: OpenClawChatViewModel
+    let messageID: UUID
+    let agentName: String?
+    var followsCaption = false
+    var onAnswer: () -> Void = {}
+
+    var body: some View {
+        if let note = self.viewModel.onDeviceRefusalNote(self.messageID, agentName: self.agentName) {
+            self.separator
+            Text(verbatim: note)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("chat-on-device-note")
+        } else if let answer = self.viewModel.answerOnDeviceAction(self.messageID) {
+            self.separator
+            ChatOnDeviceLineButton(title: answer.title) {
+                answer.start()
+                self.onAnswer()
+            }
+            .accessibilityIdentifier("chat-answer-on-device")
+        }
+    }
+
+    @ViewBuilder
+    private var separator: some View {
+        if self.followsCaption {
+            Text(verbatim: " · ")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
     }
 }
 

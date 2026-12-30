@@ -104,11 +104,14 @@ struct ChatActivityDock: View {
         let (status, draftPill) = self.viewModel.composerStatuses
         let hasPills = draftPill != nil || !pills.isEmpty || self.viewModel.replyTarget != nil
         let sharesRow = hasPills && draftPill == nil && self.panels?.panel != .effort
+        let queueBelow = !self.viewModel.messageQueue.held.isEmpty
+        let cardBelow = self.approvalShown || queueBelow
+        let approvalGap = queueBelow ? ChatStatusStripMetrics.cardGap : ChatStatusStripMetrics.composerGap
         ChatStatusStripView(
             viewModel: self.viewModel,
             spaceBelow: hasPills
                 ? ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.dockTop - ChatActivityPillMetrics.hitOutset
-                : self.approvalShown ? ChatStatusStripMetrics.cardGap : ChatStatusStripMetrics.composerGap,
+                : cardBelow ? ChatStatusStripMetrics.cardGap : ChatStatusStripMetrics.composerGap,
             showsCompactStatus: !sharesRow)
             .chatColumn(margin: self.column.composerMargin)
             .modifier(ChatComposerReplacementStrip(viewModel: self.viewModel))
@@ -167,7 +170,7 @@ struct ChatActivityDock: View {
                 // The card has no top inset; only the composer supplies its own spacing.
                 .padding(
                     .bottom,
-                    self.approvalShown
+                    cardBelow
                         ? ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.hitOutset
                         : ChatActivityPillMetrics.dockBottom)
         }
@@ -175,7 +178,7 @@ struct ChatActivityDock: View {
             .chatColumn(margin: self.column.composerMargin)
             .modifier(ChatComposerPanelsYield())
             .onGeometryChange(for: Bool.self) { $0.size.height > 0 } action: { self.approvalShown = $0 }
-            .padding(.bottom, self.approvalShown ? ChatStatusStripMetrics.composerGap : 0)
+            .padding(.bottom, self.approvalShown ? approvalGap : 0)
             .sheet(item: self.$sheet, onDismiss: self.openSelectedChild) { sheet in
                 ChatActivitySheetView(
                     viewModel: self.viewModel,

@@ -49,7 +49,19 @@ The voice model gets two built-in tools: `openclaw_agent_consult` asks your agen
 current information, or tool work, and `openclaw_end_call` hangs up. GPT-Live uses native delegation
 to the agent instead; it does not support custom `realtime.tools`.
 
-The caller cannot interrupt the opening greeting. After it finishes, normal interruption works.
+Callers cannot interrupt the opening greeting. Most models signal when the response ends.
+Voice Call then waits for the remaining audio to play before it accepts caller input again.
+
+With continuous audio, including GPT-Live, Voice Call waits for 1.5 seconds of quiet
+after sending the last audible greeting frame to the carrier. It then sends up to
+the last 1.5 seconds of caller audio to the model, even if the caller has stopped
+speaking. If the greeting resumes during that pause, Voice Call discards the
+overlapping audio. If the stream starts with silence and stays silent, the wait
+ends after 5 seconds.
+
+When the provider sends caller audio at playback speed, the idle timer allows
+time for the buffered answer and any words queued behind it. Silence alone
+doesn't restart the timer.
 
 ### GPT-Live
 

@@ -189,6 +189,7 @@ struct ChatOnDeviceAnswersTests {
         let question = try await chat.queue("Tell me a story")
         chat.model.answerOnDevice(question)
         await gate.waitUntilStarted()
+        #expect(!chat.model.messageQueue.holds(question))
 
         chat.answers.stop()
         await gate.release()
@@ -198,6 +199,7 @@ struct ChatOnDeviceAnswersTests {
         #expect(await chat.store.loadCommands().map(\.status) == [.queued])
         #expect(try #require(await chat.store.loadOnDeviceTurns(sessionKey: "agent:main:main")).isEmpty)
         #expect(chat.model.canAnswerOnDevice(question))
+        #expect(chat.model.messageQueue.holds(question))
     }
 
     @Test func `a connection that returns mid-answer sends the later message only after it`() async throws {
@@ -206,12 +208,13 @@ struct ChatOnDeviceAnswersTests {
         let question = try await chat.queue("Answer here")
         chat.model.answerOnDevice(question)
         await gate.waitUntilStarted()
-        _ = try await chat.queue("For the agent")
+        let later = try await chat.queue("For the agent")
 
         try await chat.reconnect()
         await chat.model.outboxFlushTask?.value
         #expect(await chat.sent.isEmpty)
         #expect(chat.answers.liveText == "Part")
+        #expect(chat.model.messageQueue.held.map(\.id) == [later])
 
         await gate.release()
         try await chat.settled()

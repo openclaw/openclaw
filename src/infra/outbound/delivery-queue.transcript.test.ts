@@ -89,6 +89,7 @@ describe("delivery-queue confirmed transcript recovery", () => {
   it.each([
     ["sent", false],
     ["sent", true],
+    ["notice", false],
     ["reconciled", false],
     ["unresolved", false],
     ["rejected", false],
@@ -111,6 +112,7 @@ describe("delivery-queue confirmed transcript recovery", () => {
             channel: "telegram",
             to: "group:-100123",
             session: { agentId: "main", key: "agent:main:background-job" },
+            transcriptDisplayOnly: state === "notice" ? true : undefined,
             sessionGeneration:
               state === "stale-generation" || state === "other-generation"
                 ? chatRef({
@@ -232,6 +234,7 @@ describe("delivery-queue confirmed transcript recovery", () => {
         const confirmed = state !== "unresolved" && state !== "rejected";
         const projected =
           state === "sent" ||
+          state === "notice" ||
           state === "reconciled" ||
           state === "other-generation" ||
           state === "stale-generation";
@@ -259,6 +262,7 @@ describe("delivery-queue confirmed transcript recovery", () => {
                   role: "assistant",
                   provider: "openclaw",
                   model: "automation-result",
+                  ...(state === "notice" ? { excludeFromContext: true } : {}),
                   content: [{ type: "text", text: payload.text }],
                 }),
               ]
