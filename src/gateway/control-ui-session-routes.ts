@@ -166,7 +166,7 @@ export function createControlUiSessionRoutes(options: {
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("X-Robots-Tag", "noindex, nofollow");
         res.setHeader("Content-Security-Policy", PUBLIC_SESSION_CONTENT_SECURITY_POLICY);
-        const unavailable = async (status: 404 | 429 | 503, retryAfterSeconds = 1) => {
+        const unavailable = (status: 404 | 429 | 503, retryAfterSeconds = 1) => {
           if (isCard) {
             return card.fallback().then(() => true as const);
           }
@@ -177,12 +177,12 @@ export function createControlUiSessionRoutes(options: {
                 ? "Too many public session requests. Please retry later."
                 : "This public session is temporarily unavailable. Please retry.";
           res.statusCode = status;
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          res.setHeader("Content-Length", Buffer.byteLength(body));
           if (status === 429 || status === 503) {
             res.setHeader("Retry-After", String(retryAfterSeconds));
           }
-          await (
-            await (publicSessionModule ??= import("./control-ui-public-session.runtime.js"))
-          ).sendControlUiPublicText({ req, res, body });
+          res.end(req.method === "HEAD" ? undefined : body);
           return true as const;
         };
         const playerAsset = parsePublicSessionPlayerAssetUrl(url, basePath);

@@ -38,11 +38,7 @@ import {
 } from "./control-ui-session-entry-path.js";
 import { resolveControlUiSessionPath } from "./control-ui-session-path-resolve.js";
 import { resolveControlUiShareOrigin } from "./control-ui-share.js";
-import {
-  encodeControlUiHtmlBody,
-  setControlUiHtmlEncodingHeaders,
-  type ControlUiHtmlEncodingResult,
-} from "./control-ui-static.js";
+import { encodeControlUiHtmlBody, setControlUiHtmlEncodingHeaders } from "./control-ui-static.js";
 import { matchesHttpIfNoneMatch } from "./http-conditional.js";
 import type { GatewayAttributedIngress } from "./ingress-attribution.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
@@ -191,22 +187,6 @@ export async function servePublicSessionRepresentation(params: {
     await unavailable(result.value);
   }
   return true;
-}
-
-export async function sendControlUiPublicText(params: {
-  req: IncomingMessage;
-  res: ServerResponse;
-  body: string;
-}): Promise<void> {
-  const { req, res, body } = params;
-  const encoded: ControlUiHtmlEncodingResult = await encodeControlUiHtmlBody(req, body, {
-    allowIdentityFallback: true,
-  });
-  const payload = encoded.kind === "encoded" ? encoded.body : body;
-  res.setHeader("Content-Type", "text/plain; charset=utf-8");
-  res.setHeader("Content-Length", Buffer.byteLength(payload));
-  setControlUiHtmlEncodingHeaders(res, encoded.kind === "encoded" ? encoded.encoding : "identity");
-  res.end(req.method === "HEAD" ? undefined : payload);
 }
 
 export async function serveControlUiPublicChat(params: {

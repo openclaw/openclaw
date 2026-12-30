@@ -664,7 +664,6 @@ describe("anonymous public session HTTP boundary", () => {
     expect(revoked.getBody()).toBe("This public session is unavailable.");
     expect(revoked.getBody()).not.toContain("The public viewer is ready");
     expect(responseHeader(revoked, "Content-Encoding")).toBeUndefined();
-    expect(responseHeader(revoked, "Vary")).toBe("Accept-Encoding");
   });
 
   it("serves a public transcript when its subagent completes during the read", async () => {
