@@ -1,0 +1,126 @@
+diff --git a/src/gateway/server.e2e-ws-harness.ts b/src/gateway/server.e2e-ws-harness.ts
+--- a/src/gateway/server.e2e-ws-harness.ts
++++ b/src/gateway/server.e2e-ws-harness.ts
+@@ -38,0 +39,3 @@
++        process.env.QA_CHAT_STATE_039_AUTH
++          ? { auth: { mode: "token", token: process.env.QA_CHAT_STATE_039_AUTH }, bind: "loopback", controlUiEnabled: false }
++          :
+diff --git a/src/gateway/server.sessions.store-rpc.test.ts b/src/gateway/server.sessions.store-rpc.test.ts
+--- a/src/gateway/server.sessions.store-rpc.test.ts
++++ b/src/gateway/server.sessions.store-rpc.test.ts
+@@ -592,0 +593,115 @@
++
++test("chat-state-039 correlates three unkeyed public writes with finals and transcript rows", async () => {
++  const { isRecord } = await import("@openclaw/normalization-core/record-coerce");
++  function record(value: unknown) {
++    if (!isRecord(value)) {
++      throw new Error("missing observation record");
++    }
++    return value;
++  }
++  function textOf(message: unknown) {
++    const { role, content } = record(message);
++    expect(role).toBe("assistant");
++    expect(content).toHaveLength(1);
++    const part = record(Array.isArray(content) ? content[0] : undefined);
++    expect(part.type).toBe("text");
++    const text = part.text;
++    if (text !== "A" && text !== "B") {
++      throw new Error("unexpected fixture message");
++    }
++    return { role, content: [{ type: part.type, text }] };
++  }
++  function connection(hello: unknown) {
++    const frame = record(hello);
++    expect(frame.type).toBe("hello-ok");
++    const method = record(frame.auth).method;
++    expect(method).toBe("token");
++    const id = record(frame.server).connId;
++    expect(typeof id).toBe("string");
++    return { id, method };
++  }
++
++  const { storePath } = await createSessionStoreDir();
++  const sessionKey = "agent:main:chat-state-039";
++  const sessionId = "00000000-0000-4000-8000-000000000039";
++  await writeSessionStore({ entries: { [sessionKey]: { sessionId, updatedAt: 1 } } });
++  await seedLinearTranscript({ contents: ["baseline"], sessionId, sessionKey, storePath });
++  const readRows = () => loadTranscriptRows({ storePath, sessionKey, sessionId });
++  const before = await readRows();
++  expect(before.at(-1)).toMatchObject({ type: "message", message: { role: "user" } });
++
++  const token = process.env.QA_CHAT_STATE_039_AUTH;
++  if (!token) {
++    throw new Error("synthetic fixture authentication not configured");
++  }
++  const writer = await openClient({ token });
++  try {
++    const observer = await openClient({ token, includeSessionMessageBodies: true });
++    try {
++      const connections = [connection(writer.hello), connection(observer.hello)];
++      expect(connections[0].id).not.toBe(connections[1].id);
++      const finals: Array<{
++        event: string; state: string; key: string; seq: unknown; runId: unknown; message: ReturnType<typeof textOf>;
++      }> = [];
++      observer.ws.on("message", (data) => {
++        const frame = record(JSON.parse(data.toString()));
++        if (frame.type !== "event" || frame.event !== "chat") {
++          return;
++        }
++        const payload = record(frame.payload);
++        if (payload.state === "final" && payload.sessionKey === sessionKey) {
++          expect(finals.length).toBeLessThan(3);
++          finals.push({
++            event: frame.event, state: payload.state, key: payload.sessionKey,
++            seq: payload.seq, runId: payload.runId, message: textOf(payload.message),
++          });
++        }
++      });
++      const ack = await rpcReq(observer.ws, "sessions.messages.subscribe", { key: sessionKey });
++      expect(ack).toMatchObject({ ok: true, payload: { subscribed: true, key: sessionKey } });
++      expect(finals).toHaveLength(0);
++
++      const messages = ["A", "A", "B"];
++      const writes: Array<{ ok: boolean; accepted: unknown; requestId: string; messageId: string; text: string }> = [];
++      for (const text of messages) {
++        const res = await rpcReq(writer.ws, "chat.inject", { sessionKey, message: text });
++        expect(res).toMatchObject({ ok: true, payload: { ok: true } });
++        const messageId = res.payload?.messageId;
++        if (typeof messageId !== "string" || !messageId) {
++          throw new Error("missing public write receipt");
++        }
++        writes.push({ ok: res.ok, accepted: res.payload?.ok, requestId: res.id, messageId, text });
++      }
++      expect(new Set(writes.map((w) => w.requestId)).size).toBe(3);
++      expect(new Set(writes.map((w) => w.messageId)).size).toBe(3);
++      await vi.waitFor(() => expect(finals).toHaveLength(3), { timeout: 5000 });
++      const end = await rpcReq(observer.ws, "sessions.messages.unsubscribe", { key: sessionKey });
++      expect(end).toMatchObject({ ok: true, payload: { subscribed: false, key: sessionKey } });
++      expect(finals).toEqual(writes.map((w) => ({
++        event: "chat", state: "final", key: sessionKey, seq: 0, runId: `inject-${w.messageId}`,
++        message: { role: "assistant", content: [{ type: "text", text: w.text }] },
++      })));
++
++      const after = await readRows();
++      expect(after.slice(0, before.length)).toEqual(before);
++      const rows = after.slice(before.length).map((row) => {
++        const { type, id, message } = record(row);
++        expect(type).toBe("message");
++        return { type, id, message: textOf(message) };
++      });
++      expect(rows).toEqual(writes.map((w) => ({
++        type: "message", id: w.messageId, message: { role: "assistant", content: [{ type: "text", text: w.text }] },
++      })));
++      await fs.writeFile("/evidence/observations.json", JSON.stringify({
++        connections, writes, finals, rows,
++        subscribe: { requestId: ack.id, ok: ack.ok, subscribed: ack.payload?.subscribed, key: ack.payload?.key },
++        unsubscribe: { requestId: end.id, ok: end.ok, subscribed: end.payload?.subscribed, key: end.payload?.key },
++        before: before.length, after: after.length,
++      }), { flag: "wx" });
++    } finally {
++      observer.ws.close();
++    }
++  } finally {
++    writer.ws.close();
++  }
++});

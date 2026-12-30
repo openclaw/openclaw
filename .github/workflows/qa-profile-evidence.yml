@@ -120,23 +120,25 @@ jobs:
     name: Authorize workflow actor
     timeout-minutes: 2
     runs-on: &linux_runner_ubuntu >-
-      ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
+      ${{ inputs.qa_profile != 'chat-state-039' && inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
       toJSON(inputs.runner_group), toJSON('ubuntu-24.04'))) || ('ubuntu-24.04') }}
     outputs:
       authorized: ${{ steps.permission.outputs.authorized }}
+      deadline: ${{ steps.permission.outputs.deadline }}
     steps:
       - name: Require maintainer-level repository access
         id: permission
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           CHECK_PROFILE: ${{ inputs.qa_profile }}
+          CHECK_WORKFLOW_SHA: ${{ github.workflow_sha }}
           CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
           JOB_CONTEXT: ${{ toJSON(job) }}
         with:
           script: |
             const job = JSON.parse(process.env.JOB_CONTEXT ?? "{}");
             const callerWorkflowRef = process.env.CALLER_WORKFLOW_REF ?? "";
-            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor","chaos-claw-evidence","chaos-claw-combined","chaos-claw-cursor","chaos-claw-viewer"].includes(process.env.CHECK_PROFILE) &&
+            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor","chaos-claw-evidence","chaos-claw-combined","chaos-claw-cursor","chaos-claw-viewer","chat-state-039"].includes(process.env.CHECK_PROFILE) &&
                 (context.eventName !== "workflow_dispatch" ||
                  context.ref !== "refs/heads/validation/chaos-claw-healthy-abe3dc4a" ||
                  callerWorkflowRef !== "openclaw/openclaw/.github/workflows/qa-profile-evidence.yml@" + context.ref ||
@@ -176,6 +178,44 @@ jobs:
             });
             const permission = data.permission;
             core.info(`Actor ${context.actor} permission: ${permission}`);
+            if (process.env.CHECK_PROFILE === "chat-state-039") {
+              const branch = "validation/chaos-claw-healthy-abe3dc4a";
+              const file = ".github/workflows/qa-profile-evidence.yml";
+              const parent = "f17a40770f2479a20a7fe8452dad1b3546a6e3c6";
+              const inputs = context.payload.inputs ?? {};
+              if (!allowed.has(permission) || context.eventName !== "workflow_dispatch" ||
+                  owner !== "openclaw" || repo !== "openclaw" || context.ref !== "refs/heads/" + branch ||
+                  callerWorkflowRef !== "openclaw/openclaw/" + file + "@" + context.ref ||
+                  process.env.CHECK_WORKFLOW_SHA !== context.sha || process.env.GITHUB_RUN_ATTEMPT !== "1" ||
+                  inputs.ref !== context.sha || inputs.expected_sha !== context.sha || inputs.trusted_ref !== parent ||
+                  String(inputs.allow_failures) !== "false" || inputs.journal_xz) {
+                return core.setFailed("039 requires a direct, exact-SHA, first-attempt maintainer dispatch.");
+              }
+              for (const ref of [context.sha, parent]) {
+                const { data } = await github.rest.repos.getCommit({ owner, repo, ref });
+                if (data.sha !== ref || data.commit.verification?.verified !== true ||
+                    data.commit.verification.reason !== "valid" ||
+                    (ref === context.sha && (data.parents.length !== 1 || data.parents[0].sha !== parent))) {
+                  return core.setFailed("039 requires the verified signed checkpoint and its one signed child.");
+                }
+              }
+              const url = new URL("https://api.github.com/repos/openclaw/openclaw/actions/workflows/qa-profile-evidence.yml/runs");
+              url.search = new URLSearchParams({ branch, event: "workflow_dispatch", head_sha: context.sha, per_page: "2" }).toString();
+              const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10000) });
+              if (!response.ok) return core.setFailed("039 could not establish the first public dispatch.");
+              const list = await response.json();
+              const run = list.workflow_runs?.[0];
+              if (list.total_count !== 1 || list.workflow_runs?.length !== 1 || run?.id !== context.runId ||
+                  run.run_attempt !== 1 || run.head_sha !== context.sha || run.path !== file ||
+                  run.display_title !== "QA Profile Evidence chat-state-039 " + context.sha) {
+                return core.setFailed("039 is not the unique visible dispatch at this SHA.");
+              }
+              const created = Date.parse(run.created_at);
+              if (!Number.isFinite(created) || created > Date.now() || Date.now() >= created + 30 * 60000) {
+                return core.setFailed("039 dispatch window has expired.");
+              }
+              core.setOutput("deadline", String(Math.floor(created / 1000) + 1800));
+            }
             core.setOutput("authorized", allowed.has(permission) ? "true" : "false");
             if (!allowed.has(permission)) {
               core.notice(
@@ -3023,10 +3063,71 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  chat_state_039:
+    name: Observe three public chat.inject writes
+    needs: authorize_actor
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chat-state-039' &&
+      needs.authorize_actor.outputs.authorized == 'true' && needs.authorize_actor.outputs.deadline != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 28
+    env:
+      DEADLINE: ${{ needs.authorize_actor.outputs.deadline }}
+    steps:
+      - name: Check remaining dispatch window
+        env:
+          HOSTED_KIND: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
+          (( $(date -u +%s) < DEADLINE - 120 ))
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify signed child scope
+        working-directory: harness
+        run: |
+          set -euo pipefail
+          parent=f17a40770f2479a20a7fe8452dad1b3546a6e3c6
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
+          files=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/chat-state-039-{run.sh,verify.py} scripts/qa/chaos-claw/chat-state-039.patch)
+          for file in "${files[@]}"; do test -f "$file" && test ! -L "$file" || exit 1; done
+          git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${files[@]}" | LC_ALL=C sort)
+          sha256sum -c --strict --status <<'SHA256'
+          3d0311e5874309808a548957a405ca1ef74dfd7e3bd4fd97ad6835fd73b55382  scripts/qa/chaos-claw/chat-state-039-run.sh
+          76e9b455a6c37951fec11eabaee72904fb71cb0d5b6f57f47a29c9fff6c857d0  scripts/qa/chaos-claw/chat-state-039-verify.py
+          56f91dd14cb238c9c2be638de956358a9d785fc7dec5e3751e7d82b7f6eb4d72  scripts/qa/chaos-claw/chat-state-039.patch
+          SHA256
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: b74d23f2ad61390eb4c42a1c26bdc5d1b244cbc0
+          path: source
+          persist-credentials: false
+      - name: Run the exact stock-suite addition once on isolated loopback
+        run: bash harness/scripts/qa/chaos-claw/chat-state-039-run.sh
+      - name: Independently verify the reporter, public receipts, observer finals and stored rows
+        run: python3 -I -S -B harness/scripts/qa/chaos-claw/chat-state-039-verify.py
+      - name: Retain only the bounded verified receipt
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chat-state-039-${{ github.sha }}-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/chat-state-039/receipt.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Confirm the dispatch evidence window did not expire
+        run: test "$(date -u +%s)" -lt "$DEADLINE"
+
   validate_selected_ref:
     name: Validate selected ref
     needs: authorize_actor
-    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor' && inputs.qa_profile != 'chaos-claw-evidence' && inputs.qa_profile != 'chaos-claw-combined' && inputs.qa_profile != 'chaos-claw-cursor' && inputs.qa_profile != 'chaos-claw-viewer'
+    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor' && inputs.qa_profile != 'chaos-claw-evidence' && inputs.qa_profile != 'chaos-claw-combined' && inputs.qa_profile != 'chaos-claw-cursor' && inputs.qa_profile != 'chaos-claw-viewer' && inputs.qa_profile != 'chat-state-039'
     runs-on: *linux_runner_ubuntu
     outputs:
       protocol_base_revision: ${{ steps.validate.outputs.protocol_base_revision }}
