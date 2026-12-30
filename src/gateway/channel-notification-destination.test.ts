@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   send: vi.fn(),
   resolveDirectTarget: vi.fn(),
   normalizeTarget: vi.fn((_raw: string): string | undefined => undefined),
+  resolveOutboundSessionRoute: vi.fn(),
   describeDirectSendFailure: vi.fn((_params: { error: unknown }): string | undefined => undefined),
   links: new Map<string, Array<{ channelId: string; accountId: string; senderId: string }>>(),
   linkOwners: new Map<string, string | undefined>(),
@@ -35,6 +36,7 @@ vi.mock("../channels/plugins/index.js", () => ({
     messaging: {
       resolveDirectTarget: mocks.resolveDirectTarget,
       normalizeTarget: mocks.normalizeTarget,
+      resolveOutboundSessionRoute: mocks.resolveOutboundSessionRoute,
       describeDirectSendFailure: mocks.describeDirectSendFailure,
     },
   }),
@@ -210,6 +212,7 @@ describe("channel notification destination", () => {
     mocks.residentEntry = undefined;
     mocks.nativeRoute.mockReturnValue(false);
     mocks.normalizeTarget.mockReturnValue(undefined);
+    mocks.resolveOutboundSessionRoute.mockResolvedValue(null);
     mocks.describeDirectSendFailure.mockReturnValue(undefined);
     mocks.approvalVisible.mockReturnValue(true);
     mocks.send.mockResolvedValue({ status: "sent", results: [], receipt: {} });
@@ -1090,6 +1093,162 @@ describe("channel notification destination", () => {
     enable("alice", [[SLACK, { enabled: true }]]);
     await deliver({ ...intent, replyOrigins: undefined });
     expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it("deduplicates Slack DM channel receipts against linked user targets while retaining thread matching", async () => {
+    link("alice", SLACK, TELEGRAM);
+    enable("alice", [
+      [
+        SLACK,
+        { enabled: true, categories: { scheduledTaskFinished: true }, detailLevel: "identified" },
+      ],
+      [TELEGRAM, { enabled: true, categories: { scheduledTaskFinished: true } }],
+    ]);
+    mocks.normalizeTarget.mockImplementation((raw: string) => {
+      const trimmed = raw.trim();
+      if (/^team:/i.test(trimmed)) {
+        return trimmed.toLowerCase();
+      }
+      if (/^user:/i.test(trimmed)) {
+        return `user:${trimmed.slice(5).toLowerCase()}`;
+      }
+      if (/^channel:/i.test(trimmed)) {
+        return `channel:${trimmed.slice(8).toLowerCase()}`;
+      }
+      if (/^[UW][A-Z0-9]+$/.test(trimmed)) {
+        return `user:${trimmed.toLowerCase()}`;
+      }
+      return `channel:${trimmed.toLowerCase()}`;
+    });
+    mocks.resolveOutboundSessionRoute.mockImplementation(
+      async ({ target, threadId }: { target: string; threadId?: string | number | null }) => {
+        const normalizedThread =
+          threadId === undefined || threadId === null ? undefined : String(threadId);
+        const directRoute = (peerId: string, to: string) => ({
+          sessionKey: `agent:research:slack:direct:${peerId.toLowerCase()}`,
+          baseSessionKey: `agent:research:slack:direct:${peerId.toLowerCase()}`,
+          chatType: "direct" as const,
+          peer: { kind: "direct" as const, id: peerId },
+          from: `slack:${peerId}`,
+          to,
+          ...(normalizedThread ? { threadId: normalizedThread } : {}),
+        });
+        const map: Record<string, ReturnType<typeof directRoute> | null> = {
+          D123: directRoute("U1", "user:U1"),
+          "channel:D123": directRoute("U1", "user:U1"),
+          "user:U1": directRoute("U1", "user:U1"),
+          "team:T1:user:U1": directRoute("team:T1:user:U1", "team:T1:user:U1"),
+          "team:T2:channel:D123": directRoute("team:T2:user:U1", "team:T2:user:U1"),
+          D999: directRoute("U9", "user:U9"),
+          D0NOUSER: null,
+        };
+        if (target === "C123") {
+          return {
+            sessionKey: "agent:research:slack:channel:c123",
+            baseSessionKey: "agent:research:slack:channel:c123",
+            chatType: "channel" as const,
+            peer: { kind: "channel" as const, id: "C123" },
+            from: "slack:channel:C123",
+            to: "channel:C123",
+            ...(normalizedThread ? { threadId: normalizedThread } : {}),
+          };
+        }
+        return map[target] ?? null;
+      },
+    );
+    const intent: NotificationIntent = {
+      category: "scheduled-task-finished",
+      title: "Automation finished",
+      body: "Check Automations in OpenClaw.",
+      identifiedBody: "Daily Briefing finished. Check Automations in OpenClaw.",
+      tag: "openclaw-cron-finished-slack-dm-1",
+      path: "automations?job=daily&run=run-1",
+      agentId: "research",
+      sessionKeys: ["agent:research:main"],
+      requiredScopes: ["operator.read"],
+      urgency: "normal",
+      canReceive: () => true,
+    };
+
+    await deliver({
+      ...intent,
+      replyOrigins: [{ channel: "slack", accountId: "work", to: "D123" }],
+    });
+    expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["telegram"]);
+    expect(mocks.resolveOutboundSessionRoute).toHaveBeenCalledWith({
+      cfg,
+      agentId: "research",
+      accountId: "work",
+      target: "D123",
+    });
+
+    mocks.send.mockClear();
+    mocks.resolveOutboundSessionRoute.mockClear();
+    await deliver({
+      ...intent,
+      replyOrigins: [
+        { channel: "slack", accountId: "work", to: "D123", threadId: "1712345678.000100" },
+      ],
+    });
+    expect(
+      mocks.send.mock.calls
+        .map(([call]) => call.channel)
+        .toSorted((left, right) => left.localeCompare(right)),
+    ).toEqual(["slack", "telegram"]);
+    expect(mocks.resolveOutboundSessionRoute).not.toHaveBeenCalled();
+
+    mocks.send.mockClear();
+    mocks.resolveDirectTarget.mockImplementation(({ senderId }: { senderId: string }) =>
+      senderId === "U1"
+        ? { kind: "direct", to: "user:U1", threadId: "1712345678.000100" }
+        : { kind: "direct", to: `user:${senderId}` },
+    );
+    await deliver({
+      ...intent,
+      replyOrigins: [
+        { channel: "slack", accountId: "work", to: "D123", threadId: "1712345678.000100" },
+      ],
+    });
+    expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["telegram"]);
+
+    mocks.resolveDirectTarget.mockImplementation(({ senderId }: { senderId: string }) => ({
+      kind: "direct",
+      to: `user:${senderId}`,
+    }));
+    for (const nonMatchingTo of ["D999", "C123", "D0NOUSER"]) {
+      mocks.send.mockClear();
+      await deliver({
+        ...intent,
+        replyOrigins: [{ channel: "slack", accountId: "work", to: nonMatchingTo }],
+      });
+      expect(
+        mocks.send.mock.calls
+          .map(([call]) => call.channel)
+          .toSorted((left, right) => left.localeCompare(right)),
+      ).toEqual(["slack", "telegram"]);
+    }
+
+    mocks.resolveDirectTarget.mockImplementation(({ senderId }: { senderId: string }) => ({
+      kind: "direct",
+      to: senderId.startsWith("team:") ? senderId : `team:T1:user:${senderId}`,
+    }));
+    mocks.send.mockClear();
+    await deliver({
+      ...intent,
+      replyOrigins: [{ channel: "slack", accountId: "work", to: "D123" }],
+    });
+    expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["telegram"]);
+
+    mocks.send.mockClear();
+    await deliver({
+      ...intent,
+      replyOrigins: [{ channel: "slack", accountId: "work", to: "team:T2:channel:D123" }],
+    });
+    expect(
+      mocks.send.mock.calls
+        .map(([call]) => call.channel)
+        .toSorted((left, right) => left.localeCompare(right)),
+    ).toEqual(["slack", "telegram"]);
   });
 
   it("routes retired deleted isolated one-shots to automations activity and keeps surviving shared chats linked", async () => {

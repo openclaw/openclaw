@@ -425,8 +425,6 @@ export async function finalizeCompletedCronRunOutcomes(
             eventContext = {
               ...eventContext,
               completionNotification: {
-                ...(outcome.summary !== undefined ? { summary: outcome.summary } : {}),
-                ...(outcome.replyDisposition ? { replyDisposition: outcome.replyDisposition } : {}),
                 ...(outcome.hasFinalOutput !== undefined
                   ? { hasFinalOutput: outcome.hasFinalOutput }
                   : {}),

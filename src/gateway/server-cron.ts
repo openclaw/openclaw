@@ -202,8 +202,6 @@ function buildCronNotificationFacts(
     jobDeleted?: true;
     quietTrigger?: boolean;
     completionNotification?: {
-      summary?: string;
-      replyDisposition?: "visible" | "silent" | "empty";
       hasFinalOutput?: boolean;
       finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
       finalDeliveredRoutes?: readonly CronDeliveryTraceMessageTarget[];
@@ -224,37 +222,10 @@ function buildCronNotificationFacts(
     return { runNotStarted: true };
   }
   const completion = eventContext?.completionNotification;
-  if (completion?.hasFinalOutput === false) {
+  if (completion?.hasFinalOutput !== true) {
     return { suppressed: true };
   }
   const replyOrigins = confirmedCronReplyOrigins(evt, completion);
-  let hasOutput: true | undefined;
-  if (completion?.hasFinalOutput === true) {
-    hasOutput = true;
-  } else {
-    if (completion?.replyDisposition === "silent" && replyOrigins.length === 0) {
-      return { suppressed: true };
-    }
-    const rawSummary = completion ? completion.summary : evt.summary;
-    const progressOnlyMessageTool =
-      completion?.finalMessageToolSentTo !== undefined &&
-      completion.finalMessageToolSentTo.length === 0 &&
-      (evt.delivery?.messageToolSentTo?.length ?? 0) > 0 &&
-      evt.delivery?.fallbackUsed !== true;
-    if (
-      (completion?.replyDisposition !== "empty" &&
-        normalizeCronCompletionText(rawSummary) !== undefined) ||
-      replyOrigins.length > 0 ||
-      (!progressOnlyMessageTool &&
-        !completion &&
-        (evt.delivered === true || evt.deliveryStatus === "delivered"))
-    ) {
-      hasOutput = true;
-    }
-  }
-  if (!hasOutput) {
-    return { suppressed: true };
-  }
   return {
     hasOutput: true,
     ...(jobDeleted ? { jobDeleted: true } : {}),

@@ -2548,6 +2548,7 @@ describe("buildGatewayCronService", () => {
           status: "ok",
           summary: "Daily briefing ready.",
           delivered: true,
+          hasFinalOutput: true,
           delivery: {
             resolved: {
               channel: "telegram",
@@ -2579,6 +2580,7 @@ describe("buildGatewayCronService", () => {
           status: "ok",
           summary: "Internal-only digest.",
           delivered: false,
+          hasFinalOutput: true,
           delivery: {
             resolved: {
               channel: "telegram",
@@ -2650,6 +2652,7 @@ describe("buildGatewayCronService", () => {
           status: "ok",
           summary: "Reminder delivered.",
           delivered: false,
+          hasFinalOutput: true,
         });
         await state.cron.run(oneShotJob.id, "force");
 
@@ -2729,6 +2732,40 @@ describe("buildGatewayCronService", () => {
           finalMessageToolSentTo: [],
         });
         await state.cron.run(progressOnlyDeliveredJob.id, "force");
+
+        const missingFinalOutputFact = await addAgentTurnJob(
+          state,
+          "missing-final-output-fact",
+          "check",
+          {
+            agentId: "main",
+            deleteAfterRun: false,
+            delivery: { mode: "none" },
+          },
+        );
+        mocks.runAgent.mockResolvedValueOnce({
+          status: "ok",
+          summary: "Output without scheduler final-output fact.",
+          delivered: true,
+          delivery: {
+            resolved: {
+              channel: "telegram",
+              accountId: "default",
+              to: "42",
+              source: "explicit",
+              ok: true,
+            },
+            receipts: [
+              {
+                channel: "telegram",
+                accountId: "default",
+                to: "42",
+                messageId: "msg-missing-fact",
+              },
+            ],
+          },
+        });
+        await state.cron.run(missingFinalOutputFact.id, "force");
       },
       {
         broadcast: (event, payload, opts) => {
@@ -2744,7 +2781,7 @@ describe("buildGatewayCronService", () => {
         entry.payload !== null &&
         (entry.payload as { action?: string }).action === "finished",
     );
-    expect(finished).toHaveLength(11);
+    expect(finished).toHaveLength(12);
     expect(finished[0]?.payload).not.toHaveProperty("summary");
     expect(finished[0]?.opts).toMatchObject({
       cronNotification: {
@@ -2803,6 +2840,15 @@ describe("buildGatewayCronService", () => {
     expect(finished[10]?.opts).toMatchObject({
       cronNotification: { suppressed: true },
     });
+    expect(finished[11]?.opts).toMatchObject({
+      cronNotification: { suppressed: true },
+    });
+    expect(
+      (finished[11]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
+    ).not.toHaveProperty("hasOutput");
+    expect(
+      (finished[11]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
+    ).not.toHaveProperty("replyOrigins");
   });
 
   it("keeps restart-resume history bookkeeping out of cronNotification eligibility", async () => {
@@ -2936,6 +2982,7 @@ describe("buildGatewayCronService", () => {
         status: "ok",
         summary: "Final briefing delivered to Slack.",
         delivered: true,
+        hasFinalOutput: true,
         deliveryAttempted: true,
         delivery: {
           intended: { channel: "slack", accountId: "work", to: "U1", source: "explicit" },
@@ -2963,6 +3010,7 @@ describe("buildGatewayCronService", () => {
         status: "ok",
         summary: "Final summary ready in Automations.",
         delivered: false,
+        hasFinalOutput: true,
         deliveryAttempted: false,
         delivery: {
           intended: { channel: "last", to: null, source: "last" },

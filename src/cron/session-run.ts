@@ -446,7 +446,7 @@ export async function runCronSessionTurn(
       (hasFinalMessageToolReport ||
         (finalSuppressionReason === undefined &&
           ((finalDeliveredRoutes?.length ?? 0) > 0 ||
-            conversationDelivered ||
+            result.conversationResultCommitted === true ||
             normalizeCronCompletionText(result.summary) !== undefined)));
     return {
       ...result.automationResult,

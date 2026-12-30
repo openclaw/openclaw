@@ -558,6 +558,60 @@ describe("scheduled session execution custody", () => {
     expect(onExecutionStarted).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    {
+      label: "committed media-only reply with delivery mode none",
+      outcome: {
+        status: "completed" as const,
+        executionStarted: true,
+        delivered: false,
+        conversationResultCommitted: true as const,
+      },
+      expected: {
+        status: "ok",
+        hasFinalOutput: true,
+        delivered: false,
+        deliveryAttempted: false,
+      },
+    },
+    {
+      label: "empty completed turn with no committed conversation result",
+      outcome: {
+        status: "completed" as const,
+        executionStarted: true,
+        delivered: false,
+      },
+      expected: {
+        status: "ok",
+        hasFinalOutput: false,
+        delivered: false,
+        deliveryAttempted: false,
+      },
+    },
+    {
+      label: "no_change outcome even when a conversation note was committed",
+      outcome: {
+        status: "completed" as const,
+        executionStarted: true,
+        delivered: false,
+        conversationResultCommitted: true as const,
+        automationResult: { result: { outcome: "no_change" as const } },
+      },
+      expected: {
+        status: "ok",
+        hasFinalOutput: false,
+        delivered: false,
+        deliveryAttempted: false,
+      },
+    },
+  ])(
+    "computes hasFinalOutput for $label without altering delivery status",
+    async ({ outcome, expected }) => {
+      fixture.enqueue.mockReturnValue(receipt(Promise.resolve(outcome)));
+      await expect(runCronSessionTurn(input())).resolves.toMatchObject(expected);
+    },
+  );
+
   it.each(["failed", "cancelled"] as const)("records controller %s as error", async (status) => {
     fixture.enqueue.mockReturnValue(
       receipt(Promise.resolve({ status, executionStarted: false, delivered: false })),
