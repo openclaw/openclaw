@@ -102,7 +102,12 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
         phase: item.phase,
       };
     } else if (item && isResponsesToolCallOutput(item)) {
-      yield { role: "toolResult", text: extractAllToolOutputText([item]), direct: true };
+      yield {
+        role: "toolResult",
+        text: extractAllToolOutputText([item]),
+        direct: true,
+        callId: readToolOutputCallId(item),
+      };
     }
   }
 }

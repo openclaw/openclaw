@@ -180,8 +180,13 @@ function scenarioInstruction(text: string) {
   return text.trim().replace(/^\[System\]\s*/u, "");
 }
 
-function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
+function projectedToolResult(text: string) {
+  return /^tool result(?:: ([^\n]+?))? \(([^)]+)\)\n([\s\S]*)$/u.exec(text);
+}
+
+function priorReadCodes(history: ReturnType<typeof scenarioHistory>, findPlan?: FindMockToolPlan) {
   let firstAnswer: string[] = [];
+  const owned: string[] = [];
   const receipts: string[] = [];
   for (const turn of history) {
     if (turn.role === "user") {
@@ -191,25 +196,37 @@ function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
       if (!classifyScenarioContinuation(scenarioInstruction(turn.text))) {
         firstAnswer = [];
         receipts.length = 0;
+        owned.length = 0;
       }
     } else if (turn.role === "assistant" && !("leadsToolCall" in turn && turn.leadsToolCall)) {
       const { read, mentioned } = modelSwitchAnswerCodes(turn);
       const answer = read.length ? read : mentioned;
       if (answer.length) {
         firstAnswer = answer.reverse();
+        receipts.length = 0;
+        owned.length = 0;
       }
     } else if (turn.role === "toolResult") {
+      const callId = "callId" in turn ? turn.callId : projectedToolResult(turn.text)?.[1];
+      const plan = callId ? findPlan?.(callId) : undefined;
+      if (
+        plan &&
+        (plan.plannedToolName !== "read" || plan.plannedToolArgs?.path !== "QA_MODEL_SWITCH.md")
+      ) {
+        continue;
+      }
       for (const match of [...turn.text.matchAll(/Read code: ([a-f0-9-]+)/gu)].toReversed()) {
         if (match[1]) {
-          receipts.push(match[1]);
+          (plan ? owned : receipts).push(match[1]);
         }
       }
     }
   }
+  const candidates = owned.length ? owned : receipts;
   if (firstAnswer.length === 0) {
-    return receipts;
+    return candidates;
   }
-  const confirmed = firstAnswer.filter((code) => receipts.includes(code));
+  const confirmed = candidates.filter((code) => firstAnswer.includes(code));
   return confirmed.length ? confirmed : firstAnswer;
 }
 
@@ -256,8 +273,7 @@ export function resolveActiveScenarioTask(
             text,
           ));
     } else if (role === "toolResult" && !("direct" in turn)) {
-      const receipt = /^tool result(?:: ([^\n]+?))? \(([^)]+)\)\n([\s\S]*)$/u.exec(text);
-      const [, callId, name, output] = receipt ?? [];
+      const [, callId, name, output] = projectedToolResult(text) ?? [];
       imageHandled ||= name === "image_generate" && !imageGenerationFailed(output ?? "");
       if (
         !pastReadRetry &&
@@ -280,7 +296,7 @@ export function resolveActiveScenarioTask(
       if (!continuation) {
         const seededRead = text.includes("QA_MODEL_SWITCH.md");
         const handoff = /tool continuity check/i.test(text);
-        const previous = seededRead || handoff ? priorReadCodes(history) : undefined;
+        const previous = seededRead || handoff ? priorReadCodes(history, findPlan) : undefined;
         const requiredCode = handoff ? previous?.[0] : undefined;
         return {
           prompt: text,

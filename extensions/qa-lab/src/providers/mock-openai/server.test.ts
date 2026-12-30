@@ -4368,13 +4368,21 @@ describe("qa mock openai server", () => {
       const previous = "Read code: " + oldCode;
       const request =
         mode === "wire"
-          ? userInputs(first, restart, toolResult("primary", previous), final(report), alternate)
+          ? userInputs(
+              first,
+              restart,
+              toolResult("other", `Read code: ${newCode}`),
+              toolResult("primary", previous),
+              final(report),
+              alternate,
+            )
           : userInputs(
               project(
                 "[user]\n" +
                   first +
                   "\n\n[user]\n" +
                   restart +
+                  `\n\n[toolResult]\ntool result: other (read)\nRead code: ${newCode}` +
                   "\n\n[toolResult]\ntool result: primary (read)\n" +
                   previous +
                   "\n\n[assistant]\n" +
@@ -4388,6 +4396,27 @@ describe("qa mock openai server", () => {
       expect(reported).toContain(oldCode);
       expect(reported).toContain("cccccccc-3333");
       expect(reported).not.toContain(newCode);
+      const owned = findToolCall(await respondOpenAi(server, first, options), "read");
+      const ownedId = callIdOf(owned, "read");
+      const noise = "Read code: " + newCode;
+      const reversed =
+        mode === "wire"
+          ? userInputs(
+              first,
+              toolResult(ownedId, previous),
+              toolResult("other", noise),
+              final(report),
+              alternate,
+            )
+          : userInputs(
+              project(
+                `[user]\n${first}\n\n[toolResult]\ntool result: ${ownedId} (read)\n${previous}\n\n[toolResult]\ntool result: other (read)\n${noise}\n\n[assistant]\n${report}`,
+                alternate,
+              ),
+            );
+      const reread = findToolCall(await respondOpenAi(server, reversed, options), "read");
+      const again = toolResult(callIdOf(reread, "read"), "Read code: cccccccc-3333");
+      expect(await openAiReply(server, [...reversed, reread, again], options)).toBe(reported);
       const withRunId = `${primary} Run ID: ${newCode}.`;
       const runOnly = retained(withRunId);
       findToolCall(await respondOpenAi(server, runOnly, options), "read");
