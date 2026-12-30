@@ -5,12 +5,16 @@ import {
   isReasoningOnlyLengthAssistantTurn,
 } from "@openclaw/ai/internal/shared";
 import { REPETITIVE_OUTPUT_STOPPED_TEXT } from "../../../../packages/agent-core/src/errors.js";
-import { isSyntheticMissingToolResult } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import {
+  createToolCallOccurrenceQueue,
+  isSyntheticMissingToolResult,
+} from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE,
   OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE,
   REPETITIVE_OUTPUT_ERROR_CODE,
+  type ToolResultMessage,
 } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import {
@@ -293,7 +297,12 @@ function resolveReasoningOnlyRetryInstruction(params: IncompleteTurnRecoveryPara
     : null;
 }
 
-type SettledToolCall = { id: string | null; name: string | null };
+type SettledToolCall = {
+  id: string | null;
+  name: string | null;
+  result?: ToolResultMessage;
+  metadata?: EmbeddedRunAttemptResult["toolMetas"][number];
+};
 
 function readSettledToolCalls(
   message: EmbeddedRunAttemptResult["currentAttemptAssistant"] | null | undefined,
@@ -418,26 +427,49 @@ export function resolveSettledToolBatchEvidence(
     assistant = candidate?.role === "assistant" ? candidate : undefined;
   }
   const requestedToolCalls = readSettledToolCalls(assistant);
-  const settledToolResults = new Map(
-    (assistantIndex >= 0 ? snapshot.slice(assistantIndex + 1) : []).flatMap((message) => {
-      return message.role === "toolResult" &&
-        typeof message.toolCallId === "string" &&
-        typeof message.toolName === "string" &&
-        !isSyntheticMissingToolResult(message)
-        ? [[message.toolCallId, message] as const]
-        : [];
-    }),
-  );
+  const pending = createToolCallOccurrenceQueue<SettledToolCall>();
+  for (const call of requestedToolCalls) {
+    if (call.id && call.name) {
+      pending.add(call.id, call);
+    }
+  }
+  for (let i = assistantIndex + 1; pending.size > 0 && i < snapshot.length; i++) {
+    const message = snapshot[i];
+    if (
+      !message ||
+      message.role === "assistant" ||
+      (message.role === "user" && !(run && isSteeredInputForRun(message, run)))
+    ) {
+      break;
+    }
+    if (message.role === "toolResult" && !isSyntheticMissingToolResult(message)) {
+      const call = pending.claim(message.toolCallId);
+      if (call && call.name === message.toolName) {
+        call.result = message;
+      }
+    }
+  }
+  pending.clear();
+  for (const call of requestedToolCalls.toReversed()) {
+    if (call.result) {
+      pending.add(call.result.toolCallId, call);
+    }
+  }
+  for (let i = attempt.toolMetas.length - 1; pending.size > 0 && i >= 0; i--) {
+    const metadata = attempt.toolMetas[i];
+    if (!metadata?.toolCallId) {
+      continue;
+    }
+    const call = pending.claim(metadata.toolCallId);
+    if (call && call.name === metadata.toolName) {
+      call.metadata = metadata;
+    }
+  }
   const allToolCallsRecorded =
     requestedToolCalls.length > 0 &&
-    new Set(requestedToolCalls.map(({ id }) => id)).size === requestedToolCalls.length &&
     requestedToolCalls.every(
-      ({ id, name }) =>
-        id !== null &&
-        name !== null &&
-        settledToolResults.get(id)?.toolName === name &&
-        (assistantIndex > latestSteer ||
-          attempt.toolMetas.some((entry) => entry.toolCallId === id && entry.toolName === name)),
+      ({ result, metadata }) =>
+        result !== undefined && (assistantIndex > latestSteer || metadata !== undefined),
     );
   const allToolsProvenSettled =
     allToolCallsRecorded &&
@@ -452,9 +484,7 @@ export function resolveSettledToolBatchEvidence(
       ),
     );
   const failedToolNames = new Set(
-    requestedToolCalls.flatMap(({ id, name }) =>
-      id !== null && name !== null && settledToolResults.get(id)?.isError === true ? [name] : [],
-    ),
+    requestedToolCalls.flatMap(({ result }) => (result?.isError === true ? [result.toolName] : [])),
   );
   const hasStaleToolError = Boolean(
     attempt.lastToolError &&
@@ -476,12 +506,9 @@ export function resolveSettledToolBatchEvidence(
     (hasRecordedCollectorResult(attempt.toolMetas) ||
       (failedToolNames.size === 0 &&
         !hasUnsettledToolError &&
-        requestedToolCalls.every(({ id, name }) => {
-          const metadata = attempt.toolMetas.findLast(
-            (entry) => entry.toolCallId === id && entry.toolName === name,
-          );
-          return metadata?.terminate === true && metadata.isError !== true;
-        })));
+        requestedToolCalls.every(
+          ({ metadata }) => metadata?.terminate === true && metadata.isError !== true,
+        )));
   return {
     assistant,
     allToolCallsRecorded,
@@ -494,10 +521,8 @@ export function resolveSettledToolBatchEvidence(
     terminatedAtPendingYield:
       intentionalTermination &&
       requestedToolCalls.some(
-        ({ id, name }) =>
-          id !== null &&
-          name === "sessions_yield" &&
-          isResumingAlreadyPendingSessionsYieldResult(name, settledToolResults.get(id)),
+        ({ name, result }) =>
+          name === "sessions_yield" && isResumingAlreadyPendingSessionsYieldResult(name, result),
       ),
   };
 }

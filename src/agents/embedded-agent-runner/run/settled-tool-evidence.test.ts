@@ -283,6 +283,56 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
     expect(continuation(attempt)).toBeNull();
   });
 
+  it.each([
+    { failed: false, terminate: false },
+    { failed: true, terminate: false },
+    { failed: false, terminate: true },
+  ])(
+    "answers after two writes with the same call ID (first failed=$failed, last terminal=$terminate)",
+    ({ failed, terminate }) => {
+      const attempt = makeAttempt({
+        ...settledBatch(["shared", "write", failed], ["shared", "write"]),
+        toolMetas: [
+          { toolName: "write", toolCallId: "shared", isError: failed },
+          { toolName: "write", toolCallId: "shared", terminate },
+        ],
+      });
+      expect(continuation(attempt)).toEqual({
+        instruction: failed ? `${CONTINUATION} ${TOOL_FAILURE_INSTRUCTION}` : CONTINUATION,
+        disableTools: true,
+      });
+    },
+  );
+
+  it.each([
+    ["missing", []],
+    ["wrong name", [makeTextToolResult("shared", "read", "", false, 2)]],
+    [
+      "next batch",
+      [toolAssistant(["shared", "write"]), makeTextToolResult("shared", "write", "", false, 2)],
+    ],
+    [
+      "next input",
+      [
+        { role: "user", content: "Next", timestamp: 1 },
+        makeTextToolResult("shared", "write", "", false, 2),
+      ],
+    ],
+  ] satisfies [string, EmbeddedRunAttemptResult["messagesSnapshot"]][])(
+    "does not reuse a result for a repeated write ID (%s)",
+    (_, tail) => {
+      const batch = settledBatch(["shared", "write"], ["shared", "write"]);
+      const attempt = makeAttempt({
+        ...batch,
+        messagesSnapshot: [...batch.messagesSnapshot.slice(0, 2), ...tail],
+      });
+      expect(resolveSettledToolBatchEvidence(attempt, { midTurn: true }).allToolCallsRecorded).toBe(
+        false,
+      );
+      expect(continuation(attempt)).toBeNull();
+    },
+  );
+
   it("does not use a settled prior-turn batch to authorize idle-timeout finalization", () => {
     const instruction = continuation(makeSettledIdleWriteAttempt({ stalePriorTurn: true }), {
       timedOut: true,
