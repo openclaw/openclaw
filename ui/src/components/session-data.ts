@@ -35,7 +35,10 @@ import {
   SessionCatalogLiveState,
   sessionCatalogListClient,
 } from "./app-sidebar-session-catalog-live.ts";
-import type { SidebarSessionMutationScope } from "./app-sidebar-session-types.ts";
+import {
+  sessionCatalogHostKey,
+  type SidebarSessionMutationScope,
+} from "./app-sidebar-session-types.ts";
 import { createPanelRefreshStatus, type PanelRefreshStatus } from "./panel-refresh-status-state.ts";
 import {
   selectSessionCatalogProfileRelation,
@@ -166,7 +169,11 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private presentationScope: readonly unknown[];
   readonly sessionCatalogLive = new SessionCatalogLiveState();
   sessionScopeGeneration = 0;
-  private catalogViewerKey: string | undefined;
+  private catalogViewer?: {
+    presentation: number;
+    profile: string | null | undefined;
+    account: string | null | undefined;
+  };
   private catalogRelationKey: string | undefined;
   get sessionCatalogProfileRelation(): SessionCatalogProfileRelation | undefined {
     return selectSessionCatalogProfileRelation(
@@ -495,16 +502,19 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       resolveSessionCatalogAgentId(this) ??
       (context.gateway.snapshot.phase !== "connected" ? this.sessionCatalogAgentId : null);
     const { gateway } = context;
-    const presentation =
-      gateway.snapshot.phase === "connected" ? gatewayPresentationScope(gateway) : undefined;
-    const viewerKey = presentation
-      ? JSON.stringify({
-          presentation: presentation.key,
-          viewer: presentation.displayUser?.id,
-          profile: gateway.snapshot.hello?.auth?.profileActivityViewerId,
-        })
-      : this.catalogViewerKey;
-    const viewerChanged = viewerKey !== this.catalogViewerKey;
+    let viewerChanged = false;
+    if (gateway.snapshot.phase === "connected") {
+      const previous = this.catalogViewer;
+      const { key, displayUser } = gatewayPresentationScope(gateway);
+      const profile = gateway.snapshot.hello?.auth?.profileActivityViewerId;
+      const account = gateway.snapshot.selfUser === null ? null : displayUser?.id;
+      const firstHydration = previous?.account === undefined && typeof account === "string";
+      viewerChanged =
+        previous?.presentation !== key ||
+        previous.profile !== profile ||
+        (previous.account !== account && !firstHydration);
+      this.catalogViewer = { presentation: key, profile, account };
+    }
     const relationKey = JSON.stringify(this.sessionCatalogProfileRelation);
     const relationChanged = relationKey !== this.catalogRelationKey;
     if (
@@ -527,7 +537,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       normalizeAgentId(this.sessionsAgentId) === nextAgentId &&
       this.sessionsResult === context.sessions.presentation.result;
 
-    this.catalogViewerKey = viewerKey;
     this.catalogRelationKey = relationKey;
     this.sessionScopeAgentId = nextAgentId;
     this.sessionCatalogAgentId = nextCatalogAgentId;
@@ -685,6 +694,17 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.gatewayConnected = connected;
     this.presenceInstanceId = client?.instanceId;
     if (!connected) {
+      if (this.catalogViewer?.account === undefined && !this.catalogViewer?.profile) {
+        this.sessionCatalogs = this.sessionCatalogs.filter((catalog) => {
+          if (!catalog.shareRoute) {
+            return true;
+          }
+          for (const host of catalog.hosts) {
+            this.sessionCatalogPageDepths.delete(sessionCatalogHostKey(catalog.id, host.hostId));
+          }
+          return false;
+        });
+      }
       this.presencePayload = undefined;
     } else if (clientChanged || connectionChanged) {
       const presence = readPresenceEntries(gateway.snapshot.hello?.snapshot);

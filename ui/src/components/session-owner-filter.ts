@@ -165,14 +165,17 @@ export function createSessionOwnerFilterQuery(
     };
   },
 ) {
-  let previous: string | undefined;
+  let previous: { audience: string; scope: string | null } | undefined;
   createEffect(
     () => {
       const host = getHost();
       const query = host.sidebarSessionOwnerFilter();
       return {
         host,
-        current: JSON.stringify([query.ownerId, query.involvingMe, filter.read().scope]),
+        current: {
+          audience: JSON.stringify([query.ownerId, query.involvingMe]),
+          scope: filter.read().scope,
+        },
       };
     },
     ({ host, current }) => {
@@ -183,11 +186,14 @@ export function createSessionOwnerFilterQuery(
       }
       const prior = previous;
       previous = current;
-      if (prior !== current) {
+      const audienceChanged = prior?.audience !== current.audience;
+      if (audienceChanged || prior?.scope !== current.scope) {
         if (prior) {
           host.sessionData.resetSessionList();
           host.sessionData.synchronizeSessionScope();
-          void host.sessionData.refreshSessionCatalogs();
+          if (audienceChanged || prior.scope !== null) {
+            void host.sessionData.refreshSessionCatalogs();
+          }
         }
         void (userIntent
           ? host.sessionData.refreshSidebarSessions()

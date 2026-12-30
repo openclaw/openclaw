@@ -127,53 +127,119 @@ it("keeps the expanded catalog through same-account reconnect and rehydration", 
   expect(request).toHaveBeenCalledTimes(2);
 });
 
-it.each(["account", "profile"])(
-  "retires expanded shares and progress when the same client changes %s",
-  async (change) => {
-    const late = createDeferred<ReturnType<typeof sharedPage>>();
-    const replacement = createDeferred<ReturnType<typeof sharedPage>>();
-    const request = createGatewayRequestMock()
-      .mockResolvedValueOnce(sharedPage("old", "more"))
-      .mockResolvedValueOnce(sharedPage("deep"))
-      .mockReturnValueOnce(late.promise)
-      .mockReturnValueOnce(replacement.promise);
-    const { owner, gateway } = await mountTab(request);
-    await owner.loadMoreSessionCatalog("beam");
-    expectRows(owner, ["old", "deep"]);
-    const previous = owner.refreshSessionCatalogs();
-    const progressId = (request.mock.calls[2]![1] as { progressId: string }).progressId;
-    const hello = gateway.gateway.snapshot.hello!;
-    storeSidebarSessionOwnerFilter(gateway.gateway.connection.gatewayUrl, "next", {
-      ownerId: null,
-      involvingMe: false,
-    });
-    gateway.publish(
-      change === "account"
-        ? { selfUser: { id: "next", name: "Next" } }
-        : { hello: { ...hello, auth: { ...hello.auth!, profileActivityViewerId: "next" } } },
-    );
-    expect(owner.sessionCatalogs).toEqual([]);
-    expect(owner.sessionCatalogPageDepths.size).toBe(0);
-    const current = owner.refreshSessionCatalogs();
-    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-    try {
-      replacement.resolve(sharedPage("current", "next"));
-      await current;
-      late.resolve(sharedPage("late"));
-      await previous;
-      gateway.publishEvent("sessions.catalog.host", {
-        agentId: "main",
-        progressId,
-        catalog: sharedPage("stale").catalogs[0],
-      });
-      await vi.advanceTimersByTimeAsync(0);
-      expectRows(owner, ["current"]);
-      expect(request).toHaveBeenCalledTimes(4);
-    } finally {
-      visibility.mockRestore();
+it("accepts the initial catalog read when the first account resolves", async () => {
+  const page = createDeferred<ReturnType<typeof sharedPage>>();
+  const request = createGatewayRequestMock().mockReturnValueOnce(page.promise);
+  const { owner, gateway } = await mountTab(request);
+  expect(request).toHaveBeenCalledTimes(1);
+  storeSidebarSessionOwnerFilter(gateway.gateway.connection.gatewayUrl, "reader", {
+    ownerId: null,
+    involvingMe: false,
+  });
+  gateway.publish({ selfUser: { id: "reader", name: "Reader" } });
+  page.resolve(sharedPage("first"));
+  await vi.advanceTimersByTimeAsync(0);
+  expectRows(owner, ["first"]);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the expanded catalog and pending page on first account hydration", async () => {
+  const page = createDeferred<ReturnType<typeof sharedPage>>();
+  const request = createGatewayRequestMock()
+    .mockResolvedValueOnce(sharedPage("head", "more"))
+    .mockResolvedValueOnce(sharedPage("deep", "last"))
+    .mockReturnValueOnce(page.promise);
+  const { owner, gateway } = await mountTab(request);
+  await owner.loadMoreSessionCatalog("beam");
+  expectRows(owner, ["head", "deep"]);
+  const depths = new Map(owner.sessionCatalogPageDepths);
+  expect(depths.size).toBe(1);
+  const generation = owner.sessionScopeGeneration;
+  const pending = owner.loadMoreSessionCatalog("beam");
+  expect(request).toHaveBeenCalledTimes(3);
+  storeSidebarSessionOwnerFilter(gateway.gateway.connection.gatewayUrl, "reader", {
+    ownerId: null,
+    involvingMe: false,
+  });
+  gateway.publish({ selfUser: { id: "reader", name: "Reader" } });
+  expect(owner.sessionScopeGeneration).toBe(generation);
+  expect(owner.sessionCatalogPageDepths).toEqual(depths);
+  expectRows(owner, ["head", "deep"]);
+  page.resolve(sharedPage("last"));
+  await pending;
+  expectRows(owner, ["head", "deep", "last"]);
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  "account",
+  "profile",
+  "removal",
+  "reconnect",
+  "unresolved removal",
+  "unresolved reconnect",
+])("retires expanded shares and progress when the same client changes %s", async (change) => {
+  const late = createDeferred<ReturnType<typeof sharedPage>>();
+  const replacement = createDeferred<ReturnType<typeof sharedPage>>();
+  const request = createGatewayRequestMock()
+    .mockResolvedValueOnce(sharedPage("old", "more"))
+    .mockResolvedValueOnce(sharedPage("deep"))
+    .mockReturnValueOnce(late.promise)
+    .mockReturnValueOnce(replacement.promise);
+  const { owner, gateway } = await mountTab(
+    request,
+    change.startsWith("unresolved") ? undefined : { id: "first", name: "First" },
+  );
+  await owner.loadMoreSessionCatalog("beam");
+  expectRows(owner, ["old", "deep"]);
+  const previous = owner.refreshSessionCatalogs();
+  const progressId = (request.mock.calls[2]![1] as { progressId: string }).progressId;
+  const hello = gateway.gateway.snapshot.hello!;
+  storeSidebarSessionOwnerFilter(gateway.gateway.connection.gatewayUrl, "next", {
+    ownerId: null,
+    involvingMe: false,
+  });
+  if (change === "reconnect" || change === "unresolved reconnect") {
+    gateway.publish({ phase: "reconnecting", hello: null, selfUser: undefined });
+    gateway.publish({ phase: "connected", hello });
+    owner.synchronizeSessionScope();
+    if (change === "reconnect") {
+      expectRows(owner, ["old", "deep"]);
+    } else {
+      expect(owner.sessionCatalogs).toEqual([]);
+      expect(owner.sessionCatalogPageDepths.size).toBe(0);
     }
-  },
-);
+  }
+  if (change === "profile") {
+    gateway.publish({
+      hello: { ...hello, auth: { ...hello.auth!, profileActivityViewerId: "next" } },
+    });
+  } else if (change === "removal" || change === "unresolved removal") {
+    gateway.publish({ selfUser: null });
+  } else {
+    gateway.publish({ selfUser: { id: "next", name: "Next" } });
+  }
+  expect(owner.sessionCatalogs).toEqual([]);
+  expect(owner.sessionCatalogPageDepths.size).toBe(0);
+  const current = owner.refreshSessionCatalogs();
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  try {
+    replacement.resolve(sharedPage("current", "next"));
+    await current;
+    late.resolve(sharedPage("late"));
+    await previous;
+    gateway.publishEvent("sessions.catalog.host", {
+      agentId: "main",
+      progressId,
+      catalog: sharedPage("stale").catalogs[0],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expectRows(owner, ["current"]);
+    expect(request).toHaveBeenCalledTimes(4);
+  } finally {
+    visibility.mockRestore();
+  }
+});
 
 it("withdraws fresh rows and rejects a superseded refresh and its progressive publication", async () => {
   const oldRead = createDeferred<ReturnType<typeof fresh>>();
