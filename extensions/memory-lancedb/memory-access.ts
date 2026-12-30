@@ -30,7 +30,6 @@ export function resolveStoredMemoryDenial(
   return ownerOnly ? resolveSessionMemoryDenial(audience, agentId) : undefined;
 }
 
-// Worded here, not by the host: hosts this plugin supports have no refusal text for stored memories.
 export function storedMemoriesRefusal(action: string) {
   return textResult(
     `OpenClaw did not ${action}. Stored memories belong to the agent's owner, and this turn did not come from the owner in a direct chat with this agent. Ask the owner to do it there.`,

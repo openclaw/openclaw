@@ -72,8 +72,6 @@ const allowRecall = {
 const isRefused = (result: { details?: { reason?: unknown } }) =>
   result.details?.reason === "owner_private_memory";
 
-// `ownerOnly` is the plugin config the plugin registered with. `live` is what the runtime
-// config reports afterwards, before the plugin reload that a config change starts.
 function registerMemoryPlugin(params: { ownerOnly?: boolean; live?: () => boolean | undefined }) {
   const pluginConfig = {
     embedding: { provider: "openai", model: "synthetic-test-embedding", dimensions: 3 },
@@ -92,7 +90,6 @@ function registerMemoryPlugin(params: { ownerOnly?: boolean; live?: () => boolea
   };
   memoryPlugin.register(createTestPluginApi({ pluginConfig, config, runtime, on, registerTool }));
   return {
-    // The host prepares a turn's tools by calling each factory with the turn's audience.
     prepareTool: (name: string, audience: unknown) =>
       registerTool.mock.calls.find(([, options]) => options?.name === name)?.[0]?.({
         agentId: "main",
@@ -103,7 +100,6 @@ function registerMemoryPlugin(params: { ownerOnly?: boolean; live?: () => boolea
   };
 }
 
-// One turn: prepare its memory tools, then call both and run automatic recall.
 async function runTurn(
   plugin: ReturnType<typeof registerMemoryPlugin>,
   audience: unknown,
@@ -177,7 +173,6 @@ describe("stored memory access by session audience", () => {
     expect(turn.summary).toEqual(row.expected);
   });
 
-  // Hosts this plugin supports have no refusal text for stored memories.
   test.each([
     { tool: "memory_recall", params: { query: "synthetic query" }, action: "search" },
     { tool: "memory_forget", params: { query: "synthetic query" }, action: "delete" },
@@ -197,8 +192,6 @@ describe("stored memory access by session audience", () => {
     });
   });
 
-  // A config change reaches the next turn through the plugin reload it starts. A turn whose
-  // tools are already prepared keeps the rule it was prepared with.
   test.each([
     { change: "turned on", registered: false, live: true, expected: allowed },
     { change: "turned off", registered: true, live: false, expected: refused },

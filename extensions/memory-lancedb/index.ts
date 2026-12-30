@@ -141,8 +141,6 @@ export default definePluginEntry({
     const resolvedDbPath = resolveMemoryDbPath(cfg.dbPath, api.resolvePath);
     const { model, dimensions } = cfg.embedding;
     const disabledHookCfg = { ...cfg, autoCapture: false, autoRecall: false };
-    // Bound at registration, never read live: changing it reloads this plugin, so a turn
-    // keeps the rule its tools were prepared with and the next turn gets the new one.
     const { ownerOnly } = cfg;
 
     const vectorDim = dimensions ?? vectorDimsForModel(model);
@@ -273,8 +271,6 @@ export default definePluginEntry({
           if (!agentId) {
             return null;
           }
-          // The host calls this once per turn with the memory audience it minted when it
-          // admitted the turn. Stored-memory access is decided here; tools only consume it.
           const denial = resolveStoredMemoryDenial(ctx.memoryAudience, agentId, ownerOnly);
           return { name, ...create(ctx, agentId, denial) };
         },
@@ -530,7 +526,6 @@ export default definePluginEntry({
         if (!agentId || !event.prompt || event.prompt.length < 5) {
           return undefined;
         }
-        // The same two turn-fixed inputs the turn's memory tools decided from.
         const denial = resolveStoredMemoryDenial(ctx.memoryAudience, agentId, ownerOnly);
         if (denial) {
           api.logger.debug?.(`memory-lancedb: auto-recall skipped: ${denial}`);
