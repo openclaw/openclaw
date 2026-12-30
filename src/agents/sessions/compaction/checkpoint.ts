@@ -15,14 +15,12 @@ import {
   type ProviderStreamOptions,
 } from "@openclaw/ai/provider-types";
 import type {
-  AssistantHistoryMessage,
   AssistantMessage,
   Message,
   Model,
   SimpleStreamOptions,
   StreamFn,
   Tool,
-  ToolResultMessage,
 } from "@openclaw/llm-core";
 import { hasRuntimeContextMarker } from "@openclaw/llm-core";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
@@ -51,11 +49,9 @@ import {
 import {
   collectToolPairingMessageFact,
   isPlaceholderToolResult,
-  isSyntheticMissingToolResult,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
-import { isSilentReplyText } from "../../../auto-reply/tokens.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   isImageMediaFact,
@@ -68,10 +64,6 @@ import {
   extractObservedOverflowTokenCount,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { dropOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
-import {
-  hasExplicitMessageRoute,
-  pluginEnvelopeHas,
-} from "../../embedded-agent-message-envelope.js";
 import { stripThinkingBlocksFromMessage } from "../../embedded-agent-runner/thinking-replay.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
@@ -126,9 +118,6 @@ const CONTINUATION = "  ";
 const QUOTE_MAX_TOKENS = 2_000;
 const QUOTES_MAX_TOKENS = 16_000;
 const QUOTE_HEAD_CHARS = 300;
-/** A reply this short can mean nothing without the message it answers. */
-const SHORT_REPLY_CHARS = 200;
-const ANSWERED_TAIL_CHARS = 600;
 
 const CITABLE_ORIGINS: Record<string, true> = { User: true, "Inter-session input": true };
 const ORIGIN_PATTERN = "User|Inter-session input";
@@ -136,14 +125,7 @@ const REF_PATTERN = /\[m:(\d+)\]/g;
 const QUOTE_START = new RegExp(`^${QUOTE_PREFIX}\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`, "s");
 const RECENT_START = new RegExp(`^\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`, "s");
 
-export type CheckpointMessage = {
-  ref: number;
-  origin: string;
-  text: string;
-  entryId?: string;
-  /** End of the assistant message that a short user reply answers. */
-  answered?: string;
-};
+export type CheckpointMessage = { ref: number; origin: string; text: string; entryId?: string };
 
 export type CheckpointSource = {
   messages: CheckpointMessage[];
@@ -167,39 +149,6 @@ export type CheckpointRequest = (
   onProgress?: () => void,
 ) => Promise<CheckpointReply>;
 
-/** What the assistant told the user in this message: its text, or what it sent to this chat. */
-function readAssistantReply(
-  message: AssistantHistoryMessage,
-  results: readonly ToolResultMessage[],
-): string {
-  const sent = (Array.isArray(message.content) ? message.content : []).flatMap((block) => {
-    if (block.type !== "toolCall" || block.name !== "message") {
-      return [];
-    }
-    const { action, message: text } = block.arguments;
-    const result = results.find((candidate) => candidate.toolCallId === block.id);
-    const delivered =
-      result !== undefined &&
-      !result.isError &&
-      !isSyntheticMissingToolResult(result) &&
-      block.arguments.dryRun !== true &&
-      !(["dryRun", "nonDelivery", "failure", "noOp"] as const).some((signal) =>
-        pluginEnvelopeHas(result, signal),
-      );
-    return delivered &&
-      action === "send" &&
-      !hasExplicitMessageRoute(block.arguments) &&
-      block.arguments.threadId === undefined &&
-      typeof text === "string"
-      ? [text]
-      : [];
-  });
-  const text = extractCompactionMessageText(
-    sent.length > 0 ? { ...message, content: [{ type: "text", text: sent.join("\n") }] } : message,
-  ).trim();
-  return isSilentReplyText(text) ? "" : text;
-}
-
 export function collectCheckpointMessages(
   pathEntries: readonly { id: string }[],
   preparation: Pick<CompactionPreparation, "messagesToSummarize" | "turnPrefixMessages">,
@@ -207,23 +156,7 @@ export function collectCheckpointMessages(
 ): CheckpointMessage[] {
   const position = new Map(pathEntries.map((entry, index) => [entry.id, index + 1]));
   const messages: CheckpointMessage[] = [];
-  const history = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages];
-  let answered = "";
-  for (const [index, message] of history.entries()) {
-    if (message.role === "assistant") {
-      // Providers may reuse a call id, so a call's result is looked up before the next reply.
-      const results: ToolResultMessage[] = [];
-      for (let at = index + 1; at < history.length; at++) {
-        const later = history[at]!;
-        if (later.role === "assistant") {
-          break;
-        }
-        if (later.role === "toolResult") {
-          results.push(later);
-        }
-      }
-      answered = readAssistantReply(message, results) || answered;
-    }
+  for (const message of [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]) {
     if (message.role !== "user") {
       continue;
     }
@@ -232,17 +165,8 @@ export function collectCheckpointMessages(
     const ref = entry ? position.get(entry.id) : undefined;
     const text = extractCompactionMessageText(message);
     if (ref !== undefined && text && CITABLE_ORIGINS[origin]) {
-      messages.push({
-        ref,
-        origin,
-        text,
-        entryId: entry!.id,
-        ...(origin === "User" && answered && text.length <= SHORT_REPLY_CHARS
-          ? { answered: sliceUtf16Safe(answered, -ANSWERED_TAIL_CHARS) }
-          : {}),
-      });
+      messages.push({ ref, origin, text, entryId: entry!.id });
     }
-    answered = "";
   }
   return messages;
 }
@@ -354,7 +278,6 @@ function buildCheckpointInstruction(params: {
       "- The state after the final reply wins: when a later message finishes, changes or cancels something, record only the latest state.",
       "- Pending asks: every request that is not fully answered or done yet, each citing its message as [m:<n>].",
       "- Constraints: every rule, preference or limit stated in the conversation, each citing its message as [m:<n>].",
-      "- When the user accepts a proposal, record the proposal. Do not work out a narrower or wider scope than the words say.",
       "- Cite only references listed in the message index. The exact text of each cited message is appended after your reply, so do not quote it.",
       "- Exact identifiers: copy file paths, commands, URLs, IDs, names, numbers and error messages character for character.",
       "- Unverified: claims, guesses and results that nobody checked.",
@@ -431,10 +354,6 @@ function renderOverheadTokens(historyTools: boolean): number {
   return estimateTokens((historyTools ? [...parts, RECOVERY_FOOTER] : parts).join("\n\n"));
 }
 
-function quotedText({ text, answered }: CheckpointMessage): string {
-  return answered ? `${text}\n(in reply to: ${answered})` : text;
-}
-
 function renderQuote(
   message: CheckpointMessage,
   historyTools: boolean,
@@ -447,7 +366,7 @@ function renderQuote(
       : "";
   const candidates =
     estimateTokens(message.text) <= QUOTE_MAX_TOKENS
-      ? [quotedText(message), `${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`]
+      ? [message.text, `${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`]
       : [`${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`];
   for (const candidate of candidates) {
     const rendered = render(candidate);
@@ -521,15 +440,15 @@ function renderCheckpointSummary(params: {
       }
     }
   }
-  const rendered = new Set([...quoted].map((ref) => quotedText(params.messages.get(ref)!)));
+  const rendered = new Set([...quoted].map((ref) => params.messages.get(ref)!.text));
   const recentOpening = openingCited ? undefined : openingQuote;
   if (opening && recentOpening !== undefined) {
-    rendered.add(quotedText(opening));
+    rendered.add(opening.text);
   }
   const recent: string[] = [];
   for (const message of params.index.toReversed()) {
-    if (message.origin === "User" && !rendered.has(quotedText(message))) {
-      rendered.add(quotedText(message));
+    if (message.origin === "User" && !rendered.has(message.text)) {
+      rendered.add(message.text);
       const quote = renderQuote(message, historyTools, allowance, recentQuoteLines(message));
       if (quote === undefined) {
         omitted += 1;

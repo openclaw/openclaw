@@ -1,13 +1,13 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { readStringValue } from "@openclaw/normalization-core/string-coerce";
+import { hasNonEmptyString, readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { isSyntheticMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.types.js";
 import type { ToolResultMessage } from "../llm/types.js";
 import {
   pluginBroadcastHasDelivery,
+  pluginEnvelopeHas,
   readEmbeddedMessageDeliveryFact,
 } from "./embedded-agent-message-delivery.js";
-import { hasExplicitMessageRoute, pluginEnvelopeHas } from "./embedded-agent-message-envelope.js";
 import { normalizeMessageDeliveryStatus } from "./embedded-agent-messaging-status.js";
 import {
   isMessageToolConversationCreateActionName,
@@ -18,6 +18,7 @@ import {
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { isToolResultError, readToolResultDetails } from "./tool-result-error.js";
 
+const EXPLICIT_MESSAGE_ROUTE_KEYS = ["channel", "target", "to", "channelId", "provider"];
 type ToolCallSiblingScope = {
   assistantMessage?: { content?: readonly unknown[] } | null;
   toolCallId?: string;
@@ -56,6 +57,13 @@ export function resolveMessageToolSourceReplyFinal(
 
 function resultConfirmsCurrentSourceRoute(value: unknown): boolean {
   return asOptionalRecord(asOptionalRecord(value)?.details)?.sourceReplyRoute === "current-source";
+}
+
+function hasExplicitMessageRoute(args: Record<string, unknown>): boolean {
+  return (
+    EXPLICIT_MESSAGE_ROUTE_KEYS.some((key) => hasNonEmptyString(args[key])) ||
+    (Array.isArray(args.targets) && args.targets.some((value) => hasNonEmptyString(value)))
+  );
 }
 
 function isMessageToolSourceReplyActionName(action: unknown): boolean {

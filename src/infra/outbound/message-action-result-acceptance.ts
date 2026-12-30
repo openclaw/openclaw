@@ -1,9 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  pluginEnvelopeHas,
   projectEmbeddedMessageDeliveryFact,
   projectPluginMessageDeliveryFact,
 } from "../../agents/embedded-agent-message-delivery.js";
-import { pluginEnvelopeHas } from "../../agents/embedded-agent-message-envelope.js";
 import { isMessagingToolDeliveryAction } from "../../agents/embedded-agent-messaging.js";
 import { throwIfAborted } from "./abort.js";
 import {
