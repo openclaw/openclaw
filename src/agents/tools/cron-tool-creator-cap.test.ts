@@ -132,6 +132,21 @@ describe("cron tool creator cap", () => {
     expect(patch.payload).toMatchObject({ kind: "script", toolsAllow: ["read", "notes__read"] });
   });
 
+  it("rejects a missing native tool before planning an owner renewal", () => {
+    const renewal = {
+      creatorToolAllowlist: ["read", "exec"],
+      creatorAuthorityComplete: false,
+      refreshCreatorAuthority: true,
+    };
+    const plan = (toolsAllow: string[]) =>
+      planCronJobUpdatePatch({ ...renewal, patch: { payload: { toolsAllow } } });
+
+    expect(() => plan(["read", "exec", "process"])).toThrow(
+      'Requested automation tool "process" cannot be carried',
+    );
+    expect(plan(["process", "calendar__search"])).toEqual({ kind: "needs-creator-authority" });
+  });
+
   it("rejects unavailable explicit updates without changing the caller's patch", () => {
     const input = {
       payload: { kind: "agentTurn", toolsAllow: ["read", "exec"] },
