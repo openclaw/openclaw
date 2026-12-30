@@ -394,11 +394,14 @@ function redirectedLoginCommand(words: string[]): string[] | null {
       return argv;
     }
     let index = env.commandIndex;
-    while (/^[A-Za-z_]\w*\+?=/u.test(argv[index] ?? "")) {
-      const keyValue = argv[index++];
+    while (index < argv.length) {
+      const keyValue = argv[index] ?? "";
       if (isEnvAssignmentToken(keyValue)) {
         assignments.push(keyValue);
+      } else if (!/^[A-Za-z_]\w*\+=/u.test(keyValue)) {
+        break;
       }
+      index++;
     }
     child = argv.slice(index);
   }
