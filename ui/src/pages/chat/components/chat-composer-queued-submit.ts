@@ -8,9 +8,42 @@ import {
 } from "./chat-composer-state.ts";
 import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
 
-function attachmentSignature(props: ChatComposerProps) {
-  const attachments = currentAttachments(props);
-  return attachments.length ? chatAttachmentDraftSignature("", attachments) : "";
+function pendingReadCount(props: ChatComposerProps) {
+  return props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0;
+}
+
+function draftContext(props: ChatComposerProps, selectedIds?: readonly string[]) {
+  const pending = props.attachmentReads?.unreadyEntries ?? [];
+  if (
+    pending.length !== pendingReadCount(props) ||
+    pending.some((entry) => entry.state === "error")
+  ) {
+    return undefined;
+  }
+  const preparingIds = selectedIds ?? pending.map(({ attachment }) => attachment.id);
+  const unmatched = new Set(preparingIds);
+  for (const { attachment } of pending) {
+    if (!unmatched.delete(attachment.id)) {
+      return undefined;
+    }
+  }
+  const alreadyReady = [];
+  for (const attachment of currentAttachments(props)) {
+    if (!unmatched.delete(attachment.id)) {
+      alreadyReady.push(attachment);
+    }
+  }
+  if (unmatched.size) {
+    return undefined;
+  }
+  const reply = props.getReplyTarget ? props.getReplyTarget() : props.replyTarget;
+  return {
+    preparingIds,
+    contextSignature:
+      alreadyReady.length || reply
+        ? chatAttachmentDraftSignature("", alreadyReady, undefined, undefined, reply)
+        : "",
+  };
 }
 
 function turnRunId(props: ChatComposerProps, pendingRunId?: string | null) {
@@ -56,11 +89,14 @@ export function createQueuedSubmit(
       (alternateFollowUpMode !== undefined &&
         followUp.draftKey === composerDraftKey(props) &&
         followUp.editRevision === state.editRevision &&
-        followUp.attachmentSignature === attachmentSignature(props) &&
+        followUp.contextSignature ===
+          draftContext(props, followUp.preparingIds)?.contextSignature &&
         matchesTurnSession(props, followUp.sessionId) &&
         followUp.runId === turnRunId(props, followUp.runId)));
   const waiting = (draft: string) =>
-    props.submitPending && (followUp !== undefined || !canSubmitDraft(draft));
+    followUp
+      ? props.submitPending || pendingReadCount(props) > 0
+      : props.submitPending && !canSubmitDraft(draft);
   const submitQueued = matches(visibleDraft);
   return {
     submitQueued,
@@ -72,7 +108,8 @@ export function createQueuedSubmit(
         return;
       }
       const runId = turnRunId(props);
-      if (runId === undefined) {
+      const context = draftContext(props);
+      if (runId === undefined || !context) {
         queueComposerSubmit(state, null);
         return;
       }
@@ -80,7 +117,7 @@ export function createQueuedSubmit(
         mode,
         draftKey: composerDraftKey(props),
         editRevision: state.editRevision,
-        attachmentSignature: attachmentSignature(props),
+        ...context,
         sessionId: props.currentSessionId || props.selectedSession?.sessionId,
         runId,
       });

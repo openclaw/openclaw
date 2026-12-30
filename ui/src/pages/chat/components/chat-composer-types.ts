@@ -192,6 +192,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   attachmentReadRevision?: number;
   getPendingAttachmentReads?: () => number;
   replyTarget?: ChatReplyTarget | null;
+  getReplyTarget?: () => ChatReplyTarget | null;
   userId?: ReplyAuthorProps["userId"];
   userName?: ReplyAuthorProps["userName"];
   assistantAvatar?: ReplyAuthorProps["assistantAvatar"];
@@ -272,7 +273,8 @@ export type QueuedComposerFollowUp = {
   mode: ChatFollowUpMode;
   draftKey: string;
   editRevision: number;
-  attachmentSignature: string;
+  contextSignature: string;
+  preparingIds: readonly string[];
   sessionId?: string | null;
   runId: string | null;
 };

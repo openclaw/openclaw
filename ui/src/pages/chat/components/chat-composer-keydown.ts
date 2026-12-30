@@ -198,8 +198,14 @@ export function createComposerKeyDownHandler({
         event.preventDefault();
         return;
       }
+      const followUpModeOverride =
+        (event.metaKey || event.ctrlKey) && !event.altKey ? alternateFollowUpMode : undefined;
       const attachments = props.getAttachments?.() ?? props.attachments ?? [];
-      const hasComposedContent = Boolean(target.value.trim() || attachments.length);
+      const hasComposedContent = Boolean(
+        target.value.trim() ||
+        attachments.length ||
+        (followUpModeOverride && props.submitPending && props.attachmentReads?.pendingReads),
+      );
       if (!hasComposedContent) {
         const queued =
           props.connected && props.canSend && !props.submitDisabledReason && props.onQueueSteer
@@ -220,8 +226,6 @@ export function createComposerKeyDownHandler({
         return;
       }
       event.preventDefault();
-      const followUpModeOverride =
-        (event.metaKey || event.ctrlKey) && !event.altKey ? alternateFollowUpMode : undefined;
       if (ready) {
         submitDraft(target.value, event, followUpModeOverride);
       } else {

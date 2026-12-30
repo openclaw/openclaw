@@ -301,6 +301,91 @@ describe("renderChatComposer controls", () => {
     await expectHandoff({}, send);
   });
 
+  const reply = { messageId: "message", sourceMessageId: "entry", text: "Earlier question" };
+  it.each([
+    { change: "dismissed", next: null, send: false },
+    { change: "switched", next: { ...reply, sourceMessageId: "another" }, send: false },
+    { change: "redrawn", next: { ...reply }, send: true },
+  ])("rechecks a $change reply before a held shortcut sends", async ({ next, send }) => {
+    let target: typeof reply | null = reply;
+    const { expectHandoff } = await holdShortcutForFirstRun({
+      replyTarget: reply,
+      getReplyTarget: () => target,
+    });
+    target = next;
+    await expectHandoff({}, send);
+  });
+
+  it.each([
+    { outcome: "ready first", send: true },
+    { outcome: "route first", send: true },
+    { outcome: "attachment only", send: true },
+    { outcome: "same names, reverse completion", send: true },
+    { outcome: "cancelled", send: false },
+    { outcome: "failed", send: false },
+    { outcome: "replaced with the same name", send: false },
+  ])("revalidates a shortcut held during file preparation: $outcome", async ({ outcome, send }) => {
+    const readers: FileReader[] = [];
+    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (this: FileReader) {
+      readers.push(this);
+    });
+    const finish = (index: number) => {
+      const reader = readers[index]!;
+      Object.defineProperty(reader, "result", { value: "data:text/plain;base64,YQ==" });
+      reader.dispatchEvent(new Event("load"));
+    };
+    const upload = createAttachmentDraft({
+      maxBytes: 1024,
+      maxImageBytes: 1024,
+      maxBatchBytes: 2048,
+    });
+    onTestFinished(upload.dispose);
+    const pick = () =>
+      appendChatAttachmentFiles(
+        [new File(["a"], "same.txt", { type: "text/plain" })],
+        upload.props,
+      );
+    pick();
+    const pair = outcome === "same names, reverse completion";
+    if (pair) {
+      pick();
+    }
+    const { container, props, selectedSession, marker, onSend, expectHandoff } =
+      await holdShortcutForFirstRun({
+        ...upload.props,
+        ...(outcome === "attachment only" ? { draft: "" } : {}),
+        getPendingAttachmentReads: () => upload.reads.pendingReads,
+      });
+    if (outcome === "route first" || pair) {
+      renderComposerInto(container, {
+        ...props,
+        currentSessionId: selectedSession.sessionId,
+        canSend: true,
+        submitPending: false,
+      });
+      if (pair) {
+        finish(1);
+      }
+      await Promise.resolve();
+      flush();
+      expect(marker()).not.toBeNull();
+      expect(onSend).not.toHaveBeenCalled();
+    }
+    if (outcome === "failed") {
+      readers[0]!.dispatchEvent(new Event("error"));
+    } else if (outcome === "cancelled" || outcome === "replaced with the same name") {
+      upload.reads.remove(upload.reads.project([])[0]!);
+      if (outcome === "replaced with the same name") {
+        pick();
+        finish(1);
+      }
+    } else {
+      finish(0);
+    }
+    expect(upload.reads.pendingReads).toBe(0);
+    await expectHandoff({ attachmentReadRevision: upload.reads.revision }, send);
+  });
+
   it.each([
     ["roster", "first", true],
     ["projection", "first", true],

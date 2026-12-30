@@ -735,6 +735,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           : this.openSessionCompanion(state, "", `${message}\n\n`);
       },
       replyTarget: state.chatReplyTarget ?? null,
+      getReplyTarget: () => state.chatReplyTarget ?? null,
       onClearReply: () => setReply(null),
       onSetReply: sessionDisabledBanner ? undefined : setReply,
       replyMessageAccess: catalogKey ? undefined : this.currentReplyMessageAccess(state.sessionKey),

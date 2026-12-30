@@ -71,6 +71,10 @@ export class ChatAttachmentReadLifecycle {
     return this.controller.signal;
   }
 
+  get unreadyEntries(): readonly ChatAttachmentRead[] {
+    return this.entries.filter((entry) => entry.state !== "ready");
+  }
+
   get videoPreparationStatus(): { message: string; busy: boolean } | undefined {
     if (this.entries.some((entry) => entry.preparation === "offer")) {
       return { message: t("chat.attachments.compressionRequired"), busy: false };
