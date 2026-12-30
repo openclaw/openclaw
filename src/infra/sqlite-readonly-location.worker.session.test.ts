@@ -61,7 +61,7 @@ beforeEach(() => {
   owners.inspection.mockImplementation((run: () => unknown) => run());
 });
 
-async function openSession(ready = true) {
+async function openSession(ready = true, typed = true) {
   const events = new EventEmitter();
   const disconnected = once(events, "disconnect");
   const retired = once(events, "retired");
@@ -74,6 +74,7 @@ async function openSession(ready = true) {
       "--openclaw-sqlite-readonly-child",
       "session",
       ...(ready ? [SQLITE_READONLY_SESSION_READY_ARG] : []),
+      ...(typed ? ["--openclaw-sqlite-readonly-typed-failures"] : []),
     ],
     exitCode: undefined,
     exit: vi.fn(() => {
@@ -397,3 +398,40 @@ it.each(["capacity", "contention", "allocation-refusal"] as const)(
     expect(isPrivateDirectoryCreationRefused(failure)).toBe(kind === "allocation-refusal");
   },
 );
+
+it("preserves the released session failure envelope without opt-in", async () => {
+  const { SqliteSnapshotCapacityError } = await import("./sqlite-snapshot-capacity-error.js");
+  owners.prepareCopy.mockImplementationOnce(() => {
+    throw new SqliteSnapshotCapacityError("full");
+  });
+  const session = await openSession(true, false);
+  session.events.emit("message", { id: 1, args: ["sync", "/db"] });
+  const [reply] = await session.sent;
+  expect(reply).toEqual({
+    id: 1,
+    result: { ok: false, message: "SQLite snapshot capacity unavailable: full" },
+  });
+  await session.disconnected;
+});
+
+it("preserves released session allocation refusal and contention together", async () => {
+  const { markPrivateDirectoryCreationRefused } = await import("./private-directory-creation.js");
+  const error = Object.assign(new Error("busy"), { errcode: 5 });
+  markPrivateDirectoryCreationRefused(error);
+  owners.createToken.mockImplementationOnce(() => {
+    throw error;
+  });
+  const session = await openSession(true, false);
+  session.events.emit("message", { id: 1, args: ["staging-create", "/private"] });
+  const [reply] = await session.sent;
+  expect(reply).toEqual({
+    id: 1,
+    result: {
+      ok: false,
+      message:
+        "Retryable SQLite inspection contention: SQLite snapshot directory creation refused: busy (errcode=5)",
+    },
+  });
+  session.events.emit("message", "close");
+  await session.disconnected;
+});
