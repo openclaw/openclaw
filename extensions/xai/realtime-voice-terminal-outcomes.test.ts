@@ -441,3 +441,72 @@ it("keeps a completed item before a different unkeyed final", async () => {
     { speaker: "assistant", text: "First. Second.", final: true },
   ]);
 });
+it.each([
+  ["Second.", "First. Second."],
+  ["First. ", "First. "],
+  ["First. Second.", "First. Second."],
+])("reconciles unkeyed terminal text %s", async (text, expected) => {
+  const result = await captureRealtimeOutcome(
+    [
+      { type: "response.output_text.done", item_id: "a", text: "First. " },
+      terminal("completed", {
+        output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }],
+      }),
+    ],
+    { onIncompleteTranscript: vi.fn(), observeItem: true },
+  );
+  expect(result.transcripts.filter((t) => t.final)).toEqual([
+    { speaker: "assistant", text: expected, final: true },
+  ]);
+});
+it.each([
+  {
+    name: "interleaved IDs",
+    early: [],
+    output: [
+      ["", "One. "],
+      ["b", "Two. "],
+      ["", "Three."],
+    ],
+    expected: "One. Two. Three.",
+  },
+  {
+    name: "partial terminal repeat",
+    early: [
+      ["a", "One. "],
+      ["b", "Two."],
+    ],
+    output: [["", "Two."]],
+    expected: "One. Two.",
+  },
+  {
+    name: "new terminal-only item",
+    early: [["a", "One. "]],
+    output: [["b", "Two."]],
+    expected: "One. Two.",
+  },
+])("reconciles mixed output: $name", async ({ early, output, expected }) => {
+  const result = await captureRealtimeOutcome(
+    [
+      ...early.map(([id, text]) => ({ type: "response.output_text.done", item_id: id, text })),
+      terminal("completed", {
+        output: output.map(([id, text]) => ({
+          type: "message",
+          role: "assistant",
+          ...(id ? { id } : {}),
+          content: [{ type: "output_text", text }],
+        })),
+      }),
+    ],
+    { onIncompleteTranscript: vi.fn(), observeItem: true },
+  );
+  expect(result.transcripts.filter((t) => t.final)).toEqual([
+    { speaker: "assistant", text: expected, final: true },
+  ]);
+  expect(
+    result.callbackOrder
+      .filter((v) => v.startsWith("item:"))
+      .map((v) => v.slice(5))
+      .join(""),
+  ).toBe(expected);
+});

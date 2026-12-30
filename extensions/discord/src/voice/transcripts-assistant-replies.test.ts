@@ -83,9 +83,11 @@ defineDiscordVoiceTests((harness) => {
   const controlText = "Cancelled the active OpenClaw run.";
   it.each([
     ["Thursday at two. ", "Thursday at two."],
-    ["Thursday at 2. ", "Thursday at two."],
-    ["Thursday at 2. ", "I heard " + controlText + " earlier."],
+    ["Thursday at 2. ", "Thursday at two.", "revised"],
+    ["Thursday at 2. ", "I said " + controlText, "unkeyed"],
+    ["Thursday at 2. ", "I heard " + controlText + " earlier.", "revised"],
     ["Thursday at 2. ", "Thursday at two. See you.", "middle"],
+    ["Thursday at two. ", "Thursday at two. See you.", "normalized"],
     ["Thursday at 2. ", "Thursday at two. I said " + controlText, "legitimate"],
   ] as const)(
     "keeps audible words when a later item repeats a control acknowledgement (%s -> %s)",
@@ -117,10 +119,22 @@ defineDiscordVoiceTests((harness) => {
       const plays = player.play.mock.calls.length;
       provider.audioSink.sendAudio(Buffer.alloc(96000, 1));
       await vi.waitFor(() => expect(player.play.mock.calls.length).toBeGreaterThan(plays));
-      if (revision) {
+      if (revision === "unkeyed") {
+        provider.onAssistantTranscriptItem?.(item);
+        provider.onAssistantTranscriptItem?.(controlText);
+        provider.onTranscript?.("assistant", confirmed, true);
+      } else if (revision) {
         provider.onAssistantTranscriptItem?.(item, "a");
         provider.onAssistantTranscriptItem?.(controlText, "b");
-        if (revision === "middle") {
+        if (revision === "revised") {
+          provider.onAssistantTranscriptItem?.(confirmed + " ", "a");
+          provider.onTranscript?.("assistant", confirmed + " " + controlText, true);
+        } else if (revision === "normalized") {
+          const revised = controlText.toUpperCase().replaceAll(" ", "  ");
+          provider.onAssistantTranscriptItem?.(revised, "b");
+          provider.onAssistantTranscriptItem?.("See you.", "c");
+          provider.onTranscript?.("assistant", item + revised + "See you.", true);
+        } else if (revision === "middle") {
           provider.onAssistantTranscriptItem?.("See you.", "c");
           provider.onAssistantTranscriptItem?.("Thursday at two. ", "a");
           provider.onTranscript?.(
@@ -418,6 +432,51 @@ defineDiscordVoiceTests((harness) => {
       "Both answers.",
     ]);
   });
+
+  it.each([true, false])(
+    "binds the unfinished second input after standalone cancellation: %s",
+    async (cancel) => {
+      const f = await fixture();
+      transcribeAudioFileMock.mockResolvedValue(unavailable);
+      await startTranscripts(f.manager, f.sink);
+      await f.audio(OWNER, 1);
+      const provider = lastRealtimeBridgeParams();
+      provider.onEvent?.({ direction: "server", type: "response.created", responseId: "first" });
+      if (cancel) {
+        provider.onEvent?.({
+          direction: "server",
+          type: "response.cancelled",
+          responseId: "first",
+        });
+      }
+      const previous = f.streams.get(OWNER);
+      const calls = harness.realtimeSessionMock.sendAudio.mock.calls.length;
+      const receiving = f.begin(OWNER);
+      await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+      const stream = f.streams.get(OWNER)!;
+      try {
+        stream.write(Buffer.alloc(96000, 2));
+        await vi.waitFor(() =>
+          expect(harness.realtimeSessionMock.sendAudio.mock.calls.length).toBeGreaterThan(calls),
+        );
+        if (cancel) {
+          provider.onEvent?.({
+            direction: "server",
+            type: "response.created",
+            responseId: "second",
+          });
+        }
+        provider.onTranscript?.("assistant", "Reply.", true);
+        provider.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+      } finally {
+        stream.end();
+        await receiving;
+        await f.entry.processingQueue;
+        await stopTranscripts();
+      }
+      expect(f.sink.mock.calls.map(([row]) => row.text)).toEqual(cancel ? [] : ["Reply."]);
+    },
+  );
 
   it("binds the question at response creation before later speech starts", async () => {
     const f = await fixture();

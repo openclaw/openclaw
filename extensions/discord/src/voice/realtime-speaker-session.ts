@@ -22,7 +22,7 @@ import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { DiscordVoiceIngressContext } from "./ingress.js";
 import { formatRealtimeInfoLog } from "./log-preview.js";
 import { DiscordRealtimeConsults, type AgentProxyConsultState } from "./realtime-consults.js";
-import { DiscordRealtimePlayback } from "./realtime-playback.js";
+import { DiscordRealtimePlayback, normalizeControlSpeechText } from "./realtime-playback.js";
 import type { DiscordRealtimePlayer } from "./realtime-player.js";
 import {
   DiscordRealtimeRecording,
@@ -274,7 +274,9 @@ export class DiscordRealtimeSpeakerSession {
         const previous = id && playbackItems.find((item) => item.id === id);
         if (previous) {
           if (previous.text !== text) {
-            previous.suppressed = false;
+            previous.suppressed =
+              previous.suppressed &&
+              normalizeControlSpeechText(previous.text) === normalizeControlSpeechText(text);
             previous.text = text;
           }
           return;
@@ -308,12 +310,6 @@ export class DiscordRealtimeSpeakerSession {
               .filter((item) => !item.suppressed)
               .map((item) => item.text)
               .join("");
-          } else {
-            // A revised answer can still end in an unchanged, suppressed acknowledgement.
-            const last = items.at(-1);
-            if (items.length > 1 && last?.suppressed && !last.id && text.endsWith(last.text)) {
-              recorded = text.slice(0, -last.text.length);
-            }
           }
           if (
             !this.playback.isDiscardedUnheard() &&

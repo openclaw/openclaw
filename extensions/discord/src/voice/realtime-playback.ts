@@ -58,7 +58,7 @@ type RealtimeExactSpeechState =
       direct?: { clock: BigInt64Array; epoch: bigint };
     };
 
-function normalizeControlSpeechText(text: string): string {
+export function normalizeControlSpeechText(text: string): string {
   return text.toLowerCase().replace(/\s+/g, " ").trim();
 }
 

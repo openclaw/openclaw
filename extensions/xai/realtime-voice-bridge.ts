@@ -508,11 +508,11 @@ export class XaiRealtimeVoiceBridge
             const messages = output.filter(
               (item) => item.type === "message" && item.role === "assistant",
             );
-            const keyed =
-              this.config.onIncompleteTranscript &&
-              !this.assistantTranscript.has("") &&
-              messages.every((item) => typeof item.id === "string" && item.id);
-            let terminalTranscript = "";
+            const items = new Map<string | symbol, string>(
+              this.config.onIncompleteTranscript ? this.assistantTranscript : undefined,
+            );
+            const buffered = Array.from(items.values()).join("");
+            const unmatched = new Map(items);
             for (const item of messages) {
               const text = (Array.isArray(item.content) ? item.content.filter(isRecord) : [])
                 .map((part) =>
@@ -523,19 +523,43 @@ export class XaiRealtimeVoiceBridge
                       : "",
                 )
                 .join("");
-              if (keyed && typeof item.id === "string") {
-                if (text) {
-                  const previous = this.assistantTranscript.get(item.id);
-                  if (previous && previous !== text && outcome.status === "completed") {
-                    this.config.onAssistantTranscriptItem?.(text, item.id);
-                  }
-                  this.assistantTranscript.set(item.id, text);
-                }
-              } else {
-                terminalTranscript += text;
+              if (!text) {
+                continue;
               }
+              const id = typeof item.id === "string" && item.id ? item.id : undefined;
+              let confirmed = text;
+              if (!id && unmatched.size) {
+                // Match each earlier item at most once. A snapshot can also cover the entire prefix.
+                if (buffered && text.startsWith(buffered)) {
+                  confirmed = text.slice(buffered.length);
+                  unmatched.clear();
+                } else {
+                  const match = Array.from(unmatched).find(([, value]) => value === text);
+                  if (match) {
+                    unmatched.delete(match[0]);
+                    continue;
+                  }
+                }
+              }
+              if (!confirmed) {
+                continue;
+              }
+              const key =
+                this.config.onIncompleteTranscript && id ? id : Symbol("unkeyed transcript item");
+              unmatched.delete(key);
+              if (
+                this.config.onIncompleteTranscript &&
+                items.get(key) !== confirmed &&
+                outcome.status === "completed"
+              ) {
+                this.config.onAssistantTranscriptItem?.(confirmed, id);
+              }
+              items.set(key, confirmed);
             }
-            this.flushAssistantTranscript(terminalTranscript, outcome.status !== "completed");
+            this.flushAssistantTranscript(
+              Array.from(items.values()).join(""),
+              outcome.status !== "completed",
+            );
           }
           if (this.outputResponse) {
             this.outputResponse.ended = true;
