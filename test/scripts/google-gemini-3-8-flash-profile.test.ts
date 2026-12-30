@@ -120,14 +120,26 @@ it.each(flashes)("selects the exact embedded Google $modelId leaf", (flash) => {
   }
 });
 
-it.each(flashes)("declines stale or unsupported defaults and honors $modelId policy", (entry) => {
+it.each(flashes)("honors supported $modelId defaults and preserves fallbacks", (entry) => {
   const { query, model, candidate } = prepareFlash(entry);
   const preparedModelProfile = prepareThinkingProfileFixture({
     ...candidate,
     runtime: "embedded",
     level: "high",
   });
-  expect(resolveThinkingSelection({ ...query, catalog: [model], preparedModelProfile })).toEqual({
+  const input = { ...query, catalog: [model], preparedModelProfile };
+  expect(resolveThinkingSelection(input)).toEqual({
+    level: "high",
+    requestedLevel: "high",
+    supported: true,
+    requestedProfileDefault: true,
+  });
+  expect(
+    resolveThinkingSelection({
+      ...input,
+      catalog: [{ ...model, thinkingLevelMap: { ...model.thinkingLevelMap, high: null } }],
+    }),
+  ).toEqual({
     level: "medium",
     requestedLevel: "medium",
     supported: true,

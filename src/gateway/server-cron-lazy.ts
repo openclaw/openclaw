@@ -203,9 +203,9 @@ export function createLazyGatewayCronState(
     acceptsScriptPayload(job, script) {
       return loaded?.cron.acceptsScriptPayload(job, script) ?? false;
     },
-    async stopOpenClawIdRuns(lineage) {
+    async stopOpenClawIdRuns() {
       return loaded && !stopped && !closed
-        ? runWithInstallation(() => loaded?.cron.stopOpenClawIdRuns?.(lineage))
+        ? runWithInstallation(() => loaded?.cron.stopOpenClawIdRuns?.())
         : undefined;
     },
     async suspendOpenClawIdJobs(lineage, assertCurrent) {
@@ -219,8 +219,8 @@ export function createLazyGatewayCronState(
         current.cron.suspendOpenClawIdJobs!(captured, assertCurrent),
       );
     },
-    openClawIdResetImpact(lineage) {
-      return loaded?.cron.openClawIdResetImpact?.(lineage) ?? null;
+    openClawIdResetImpact() {
+      return loaded?.cron.openClawIdResetImpact?.() ?? null;
     },
     getLoadedJobs() {
       return loaded?.cron.getLoadedJobs();

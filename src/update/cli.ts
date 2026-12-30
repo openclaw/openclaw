@@ -4,6 +4,7 @@ import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { recordCliGatewayRunFailure } from "../cli/failure-output.js";
+import { isOtherShellPackage } from "../cli/profile-launcher.js";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import { runWithSignalExitAbort } from "../cli/signal-exit-barrier.js";
 import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
@@ -214,8 +215,12 @@ async function delegateInstalledPackageUpdate(
     notice(
       `The managed Gateway is newer than this installed package. It was not downgraded. To try switching to ${frontend.version}, run: ${formatCliCommand(`openclaw update --tag ${frontend.version}`)}`,
     );
+  } else if (action && !installedTarget && !sameBuild) {
+    notice(
+      `CLI and active release have different or unknown builds. Run: ${formatCliCommand("openclaw update")}`,
+    );
   }
-  if (sameBuild || order === -1) {
+  if ((sameBuild || order === -1) && !(action && isOtherShellPackage(opts.runningRoot))) {
     await markForwarding(opts.runningRoot, launcher).catch((error: unknown) =>
       notice(
         `The installed CLI could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
@@ -223,11 +228,6 @@ async function delegateInstalledPackageUpdate(
     );
   }
   if (action && !installedTarget) {
-    if (!sameBuild && order !== -1) {
-      notice(
-        `CLI and active release have different or unknown builds. Run: ${formatCliCommand("openclaw update")}`,
-      );
-    }
     return false;
   }
   if (installedTarget) {

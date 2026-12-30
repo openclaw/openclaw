@@ -217,6 +217,27 @@ struct ChatDelegatedActivityTests {
         #expect(lines.map(\.kind) == [.resumed(yieldedAt: 2000, resumedAt: 62000)])
     }
 
+    @Test(arguments: ["", #","continuation":{"source":"exec"}"#])
+    func `a woken run that waits again without a word shows only what woke it`(mark: String) throws {
+        let messages = try Self.messages(#"""
+        [
+          {"role":"user","timestamp":1000,"content":"Build and report","__openclaw":{"runId":"run-1"}},
+          {"role":"assistant","timestamp":2000,"content":"The build is running.","__openclaw":{"runId":"run-1"}},
+          {"role":"assistant","timestamp":62000,"stopReason":"toolUse","__openclaw":{"runId":"run-2"\#(mark)},
+           "content":[{"type":"toolCall","id":"y1","name":"sessions_yield","arguments":{}}]},
+          {"role":"toolResult","toolCallId":"y1","toolName":"sessions_yield","timestamp":63000,"content":"Yielded.",
+           "details":{"status":"yielded"},"__openclaw":{"runId":"run-2"}}
+        ]
+        """#)
+        let lines = Self.activities(ChatDelegatedActivity.inserting(
+            in: ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(
+                in: messages.flatMap(\.ingestedMessages))),
+            liveWake: ChatLiveWake(runID: "run-2", source: "exec", at: 60000),
+            isWakeRunning: true,
+            isVisible: { !$0.hasConfirmedSessionsYield }))
+        #expect(lines.map(\.kind) == [.wake("exec")])
+    }
+
     @Test func `a woken run that waits again is resumed by the next run only`() throws {
         let messages = try Self.messages(#"""
         [

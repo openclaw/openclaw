@@ -1442,6 +1442,7 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         let state: String
         let cancelled: Bool?
         let queued: Bool?
+        let endCause: String?
     }
 
     private struct PendingInputs: Codable, Sendable {
@@ -1452,12 +1453,14 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
     private var inputReceipts: [PendingInput]?
 
     /// Display pages can omit older pending inputs. Exact receipts cover the requested outbox IDs.
-    var cancelledInputRunIDs: Set<String> {
-        var ids = Set((self.pendingInputs?.items ?? []).compactMap { $0.state == "cancelled" ? $0.runId : nil })
-        ids.formUnion((self.inputReceipts ?? []).compactMap {
-            $0.state == "pending" && $0.cancelled == true ? $0.runId : nil
-        })
-        return ids
+    var cancelledInputs: [String: ChatDroppedInput?] {
+        let shown = (self.pendingInputs?.items ?? []).filter { $0.state == "cancelled" }
+        let receipts = (self.inputReceipts ?? []).filter { $0.state == "pending" && $0.cancelled == true }
+        return Dictionary(
+            (shown + receipts).compactMap { item in
+                item.runId.map { ($0, item.endCause.flatMap(ChatDroppedInput.init(rawValue:))) }
+            },
+            uniquingKeysWith: { first, second in first ?? second })
     }
 
     /// Inputs the Gateway queued for a later turn, whatever queue mode they were sent with. A pending input

@@ -215,6 +215,7 @@ const enNewSessionSetup = {
     concurrentSessionsValue: "{used} of {total} session slots in use",
     autoDeviceChoose: "Any available device",
     manageCloudWorkers: "Manage cloud workers",
+    suggestedBackends: "Available to set up",
     persistentEnvironmentHint: "Reusable device",
     disposableEnvironmentHint: "Disposable device",
     sessionHostingAction: "Session hosting is disabled. Run these commands on the paired device:",

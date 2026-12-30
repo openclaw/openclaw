@@ -80,12 +80,15 @@ export async function listWorkerProfilesWithMachines(context: GatewayRequestCont
   );
 }
 
-export async function requireActiveCloudProfile(context: GatewayRequestContext) {
+export async function requireActiveWorkerProfile(
+  context: GatewayRequestContext,
+  profileId: string,
+) {
   const summaries = await listWorkerProfilesWithMachines(context);
-  const profile = summaries.find((summary) => summary.id === "cloud");
+  const profile = summaries.find((summary) => summary.id === profileId);
   if (!profile) {
     throw new Error(
-      "The cloud worker profile is saved but is not active on this Gateway. Wait for the Gateway to restart, then retry; if it does not restart, restart it manually.",
+      `The ${profileId} cloud worker profile is saved but is not active on this Gateway. Wait for the Gateway to restart, then retry; if it does not restart, restart it manually.`,
     );
   }
   return profile;

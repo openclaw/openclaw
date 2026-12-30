@@ -193,6 +193,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   getPendingAttachmentReads?: () => number;
   replyTarget?: ChatReplyTarget | null;
   getReplyTarget?: () => ChatReplyTarget | null;
+  channelAvatar?: import("../../../lib/chat/channel-sender-avatar.ts").ChannelSenderAvatarSource;
   userId?: ReplyAuthorProps["userId"];
   userName?: ReplyAuthorProps["userName"];
   assistantAvatar?: ReplyAuthorProps["assistantAvatar"];
