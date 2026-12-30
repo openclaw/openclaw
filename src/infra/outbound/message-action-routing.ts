@@ -222,7 +222,7 @@ export async function prepareMessageRoute(params: {
   if (
     channel === "telegram" &&
     input.telegramPostingRestrictions?.length &&
-    (action === "send" || action === "poll" || action === "sticker")
+    (action === "send" || action === "poll" || action === "sticker" || action === "dice")
   ) {
     accountId ??= resolveChannelDefaultAccountId({ plugin: channelPlugin, cfg });
     const sender = normalizeAccountId(accountId);

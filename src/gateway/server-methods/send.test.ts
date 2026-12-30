@@ -927,6 +927,41 @@ describe("gateway send conversation ownership", () => {
     expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
   });
 
+  it.each(["send", "dice"] as const)(
+    "refuses a %s action for an agent outside the caller's role",
+    async (action) =>
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const profile = ensureProfileForEmail("restricted-action@example.test");
+        using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+        const cfg = {
+          gateway: gatewayWithRole("guest", {
+            sessions: { others: "none" as const },
+            agents: [],
+            scopes: ["operator.write"],
+          }),
+        } satisfies OpenClawConfig;
+        setRuntimeConfigSnapshot(cfg);
+        registerMessageActionPlugin({ action });
+        const client = {
+          authenticatedUserProfile: gatewayProfile(
+            profile.id,
+            profile.displayName,
+            profile.updatedAt,
+          ),
+          connect: { scopes: ["operator.write"] },
+        };
+
+        const { respond } = await runMessageActionRequest(
+          { channel: "telegram", action, params: { to: "chat-123", message: "hello" } },
+          client,
+          makeContext(() => cfg),
+        );
+
+        expectFailure(respond, { code: ErrorCodes.FORBIDDEN });
+        expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
+      }),
+  );
+
   registerMessageActionProvenanceTests({
     mocks,
     registerMessageActionPlugin,
