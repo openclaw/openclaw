@@ -1416,6 +1416,16 @@ span.new-session-page__select {
   margin-top: auto;
 }
 
+@media (pointer: coarse) and (orientation: landscape) {
+  :root[data-shell-keyboard] .new-session-page__scroll {
+    padding-block: 0;
+  }
+
+  :root[data-shell-keyboard] .new-session-page .agent-chat__welcome-secondary {
+    display: none;
+  }
+}
+
 @container new-session (max-width: 932px) and (max-height: 500px) {
   .new-session-page .agent-chat__welcome {
     flex-shrink: 1;
