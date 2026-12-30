@@ -695,7 +695,7 @@ export function handleReplyError(
     );
     if (isChannelPartialDeliveryError(err)) {
       turn.deliveryState.markDelivered();
-    } else if (turn.finalHandoff !== "delivery-queue") {
+    } else if (asOptionalRecord(err)?.deliveredInFull !== true) {
       turn.finalReplyLost = true;
     }
   }
