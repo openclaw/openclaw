@@ -178,8 +178,11 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
     );
   }
   let releaseReservation: (() => void) | undefined;
-  createEffect(
+  const panelShown = createMemo(
     () => props.layout.open === true && props.visualPresentation?.isPresented() !== false,
+  );
+  createEffect(
+    () => panelShown(),
     (shown) => {
       if (!shown) {
         releaseReservation?.();
@@ -187,17 +190,16 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
       }
     },
   );
+  const restoredLayout = createMemo(() => {
+    const width = props.preferredWidth;
+    const [first] = props.layout.columns;
+    return width && first ? { ...props.layout, columns: [{ ...first, width }] } : props.layout;
+  });
   onSettled(() => {
     if (props.visualPresentation?.isPresented() === false) {
       return undefined;
     }
-    const width = props.preferredWidth;
-    const [first] = props.layout.columns;
-    releaseReservation = reserveRestoredChatPanel(
-      elements,
-      width && first ? { ...props.layout, columns: [{ ...first, width }] } : props.layout,
-      props.presentation,
-    );
+    releaseReservation = reserveRestoredChatPanel(elements, restoredLayout(), props.presentation);
     return () => releaseReservation?.();
   });
   function RegionRuntime() {
