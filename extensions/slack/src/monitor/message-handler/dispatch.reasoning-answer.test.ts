@@ -44,21 +44,23 @@ const toolStarts = (count: number, pad = "") =>
     toolStart({ command: `pnpm test --filter case-${index}${pad}` }, { itemId: `tool-${index}` }),
   );
 
-it.each(["1. Parent @here\n   - Child\n2. Next", "Before\n\n- Parent\n  - Child\n\nAfter"])(
-  "finishes list answer %j inside the live card as one message",
-  async (text) => {
-    await dispatchCardsScenario({ events: toolStarts(1), finalPayload: { text } });
+it.each([
+  ["1. Parent @here\n   - Child\n2. Next", true],
+  ["Before\n\n- Parent\n  1. Child\n     - Deep\n  2. Next", true],
+  ["# Plan\n\n- Parent\n  - Child\n\n| a | b |\n|---|---|\n| 1 | 2 |", false],
+  ["3. First\n4. Second", false],
+  ["1. First\n\nText\n\n2. Second", false],
+])("finishes list answer %j inside the live card (blocks: %s)", async (text, usesBlocks) => {
+  await dispatchCardsScenario({ events: toolStarts(1), finalPayload: { text } });
 
-    expect(deliverRepliesMock).not.toHaveBeenCalled();
-    expect(startSlackStreamMock).toHaveBeenCalledOnce();
-    const answers = collectNativeStreamTimeline().filter(({ params }) => params.textBlocks);
-    expect(answers).toHaveLength(1);
-    expect(answers[0]?.params).toMatchObject({
-      text: `\n${text}`,
-      textBlocks: markdownToSlackMessages(text, Number.POSITIVE_INFINITY)[0]?.blocks,
-    });
-  },
-);
+  expect(deliverRepliesMock).not.toHaveBeenCalled();
+  expect(startSlackStreamMock).toHaveBeenCalledOnce();
+  const answers = collectNativeStreamTimeline().filter(({ params }) => params.text === `\n${text}`);
+  expect(answers).toHaveLength(1);
+  expect(answers[0]?.params.textBlocks).toEqual(
+    usesBlocks ? markdownToSlackMessages(text, Number.POSITIVE_INFINITY)[0]?.blocks : undefined,
+  );
+});
 
 it("keeps an intermediate list in the native stream ahead of the final answer", async () => {
   const text = "- Check staging";

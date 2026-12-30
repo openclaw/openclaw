@@ -296,6 +296,23 @@ export function projectSlackNativeListText(
   return projection;
 }
 
+export function hasResumedSlackListNumbering(blocks: readonly KnownBlock[]): boolean {
+  return blocks.some(
+    (block) =>
+      block.type === "rich_text" &&
+      block.elements.some((element, index) => {
+        const previous = block.elements[index - 1];
+        return (
+          element.type === "rich_text_list" &&
+          element.style === "ordered" &&
+          Boolean(element.offset) &&
+          previous?.type === "rich_text_list" &&
+          (previous.indent ?? 0) > (element.indent ?? 0)
+        );
+      }),
+  );
+}
+
 export function renderSlackMarkdownLists(
   ir: MarkdownIR,
   renderMrkdwn: (source: MarkdownIR, start: number, end: number) => string,

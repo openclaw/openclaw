@@ -9,6 +9,7 @@ import { trackSlackDraftMessage } from "../../draft-message-boundaries.js";
 import { formatSlackError, getSlackWebApiErrorData } from "../../errors.js";
 import { markdownToSlackMessages } from "../../format.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES } from "../../limits.js";
+import { hasResumedSlackListNumbering } from "../../markdown-lists.js";
 import { emitSlackMessageSentHooks } from "../../message-sent-hook.js";
 import { isSlackUnansweredTitle } from "../../progress-blocks.js";
 import {
@@ -542,10 +543,12 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     }
     const hookContent = resolveSendableOutboundReplyParts(params.payload).trimmedText;
     const text = params.streamText ?? hookContent;
-    const textBlocks =
+    const listBlocks =
       params.kind === "final"
         ? markdownToSlackMessages(text, Number.POSITIVE_INFINITY, markdownOptions)[0]?.blocks
         : undefined;
+    const textBlocks =
+      listBlocks && hasResumedSlackListNumbering(listBlocks) ? listBlocks : undefined;
     const deliveryKey = buildSlackEventDeliveryKey(
       { ...params, threadTs, textOverride: text },
       prepareSlackReply(params.payload, markdownOptions),
