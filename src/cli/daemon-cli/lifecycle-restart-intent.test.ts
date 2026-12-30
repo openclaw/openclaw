@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { GatewayService } from "../../daemon/service.js";
+import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
 import { GatewayRestartPreparationError } from "../../infra/restart-intent-error.js";
 
 const write = vi.hoisted(() => vi.fn());
@@ -25,10 +25,10 @@ const readRuntime = vi.fn();
 const prepare = () =>
   createServiceRestartIntent({
     serviceNoun: "Gateway",
-    service: {
+    service: createMockGatewayService({
       readRuntime,
       readCommand: async () => ({ programArguments: ["openclaw", "gateway"] }),
-    } as unknown as GatewayService,
+    }),
   }).prepare();
 
 beforeEach(() => {
