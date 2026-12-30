@@ -13,6 +13,8 @@ const SIDEBAR_MAIN_MIN_WIDTH_PX = 312;
 export const SIDEBAR_NARROW_BREAKPOINT_PX = 680;
 const SIDEBAR_DIVIDER_WIDTH_PX = 12;
 const SIDEBAR_STACKED_MAIN_MIN_HEIGHT_PX = 200;
+const SIDEBAR_STACKED_HEADER_HEIGHT_PX = 44;
+const SIDEBAR_STACKED_MAX_HEIGHT_RATIO = 0.6;
 
 export function clampWidth(width: number): number {
   return Math.min(SIDEBAR_MAX_WIDTH_PX, Math.max(SIDEBAR_MIN_WIDTH_PX, width));
@@ -79,6 +81,12 @@ export function fitSidebarLayout(
     : { ...layout, columns: [{ ...column, width }] };
 }
 
+function stackedBodiesFit(savedHeight: number, paneHeight: number): boolean {
+  const bodies = paneHeight - 2 * SIDEBAR_STACKED_HEADER_HEIGHT_PX - SIDEBAR_DIVIDER_WIDTH_PX;
+  const panel = Math.min(clampHeight(savedHeight), bodies * SIDEBAR_STACKED_MAX_HEIGHT_RATIO);
+  return panel >= SIDEBAR_MIN_HEIGHT_PX && bodies - panel >= SIDEBAR_STACKED_MAIN_MIN_HEIGHT_PX;
+}
+
 export function stackSidebarLayout(
   layout: SidebarLayout,
   paneWidth: number,
@@ -92,8 +100,7 @@ export function stackSidebarLayout(
     !column ||
     layout.expanded ||
     dock === "bottom" ||
-    paneHeight <
-      SIDEBAR_MIN_HEIGHT_PX + SIDEBAR_DIVIDER_WIDTH_PX + SIDEBAR_STACKED_MAIN_MIN_HEIGHT_PX ||
+    !stackedBodiesFit(column.height, paneHeight) ||
     !Number.isFinite(paneWidth) ||
     paneWidth <= 0 ||
     (!conversationInMain && sidebarActivePanel(layout)?.slot !== "conversation")
@@ -142,7 +149,8 @@ export function sidebarConversationProjection(
   presentation: "desktop" | "mobile" | undefined,
   paneHeight?: number,
 ): ((paneWidth: number) => number | null) | null {
-  const layout = presented.stackedFrom ? { ...presented, dock: presented.stackedFrom } : presented;
+  const { stackedFrom, ...unstacked } = presented;
+  const layout = stackedFrom ? { ...unstacked, dock: stackedFrom } : presented;
   const conversationInMain = (sidebarMainPanel(layout)?.slot ?? "conversation") === "conversation";
   if (
     presentation === "mobile" ||

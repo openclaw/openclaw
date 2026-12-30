@@ -44,6 +44,11 @@ const geometry = (page: Page) =>
         pane: Math.round(region.getBoundingClientRect().width),
         conversation: Math.round(chat.width),
         panelHeight: Math.round(panel.height),
+        conversationHeight: Math.round(chat.height),
+        regionHeight: Math.round(region.getBoundingClientRect().height),
+        headers: [
+          ...region.querySelectorAll('[data-region-header="side"], .sidebar-region__header'),
+        ].map((header) => Math.round(header.getBoundingClientRect().height)),
         arrangement: panel.top >= chat.bottom ? "stacked" : "beside",
       };
     });
@@ -117,6 +122,52 @@ suite.define(() => {
 
         await page.setViewportSize({ width: 1120, height: 900 });
         await expect.poll(async () => (await geometry(page)).arrangement).toBe("stacked");
+      },
+    );
+  });
+
+  it("refits Sessions when only the height changes and keeps both bodies usable", async () => {
+    const keys = [KEY, "agent:main:neighbor"];
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1300, height: 400 } },
+      async ({ page }) => {
+        await seedChatSettings(page, suite.server.baseUrl, {
+          navWidth: 400,
+          sidebarSessionLayouts: {
+            [KEY]: { ...savedPanel, columns: [{ ...savedPanel.columns[0]!, width: 260 }] },
+          },
+          chatSplitLayout: splitColumns(
+            keys.map((key) => ({ key })),
+            0,
+          ),
+        });
+        await installMockGateway(page, {
+          sessionKey: KEY,
+          sessions: keys.map((key) => ({ key, label: key, kind: "direct", updatedAt: 1 })),
+          featureMethods: ["chat.metadata", "chat.startup", "chat.history", "chat.send"],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, KEY));
+        const collapsed = () =>
+          page
+            .locator(".shell")
+            .evaluate((shell) => shell.classList.contains("shell--nav-collapsed"));
+        await expect.poll(async () => (await geometry(page)).arrangement).toBe("beside");
+        await expect.poll(collapsed).toBe(true);
+
+        await page.setViewportSize({ width: 1300, height: 900 });
+        await expect.poll(collapsed).toBe(false);
+        await expect.poll(async () => (await geometry(page)).arrangement).toBe("stacked");
+
+        for (const height of [430, 560, 600, 610, 660, 720]) {
+          await page.setViewportSize({ width: 1300, height });
+          await page.waitForTimeout(500);
+          const measured = await geometry(page);
+          if (measured.arrangement === "stacked") {
+            expect(measured.panelHeight).toBeGreaterThanOrEqual(220);
+            expect(measured.conversationHeight).toBeGreaterThanOrEqual(200);
+          }
+          console.log("GEOMETRY", height, JSON.stringify(measured), await collapsed());
+        }
       },
     );
   });

@@ -50,6 +50,25 @@ describe("narrow pane stacking", () => {
     expect(stackSidebarLayout(saved, 570, undefined, 600).dock).toBe("bottom");
   });
 
+  it("projects each candidate width from the saved dock of a stacked layout", () => {
+    const stacked = stackSidebarLayout(layout("conversation", 430), 390);
+    const conversation = sidebarConversationProjection(stacked, "desktop")!;
+    expect(conversation(390)).toBe(390);
+    expect(conversation(586)).toBe(312);
+  });
+
+  it.each([
+    [360, 432, undefined],
+    [360, 599, undefined],
+    [360, 600, "bottom"],
+    [220, 519, undefined],
+    [220, 520, "bottom"],
+  ])("stacks a %i px panel in a %i px cell only when both bodies fit", (saved, cell, dock) => {
+    const panel = layout("conversation", 430);
+    panel.columns[0]!.height = saved;
+    expect(stackSidebarLayout(panel, 560, undefined, cell).dock).toBe(dock);
+  });
+
   it("projects the width the conversation really gets while stacked", () => {
     const conversation = sidebarConversationProjection(layout("conversation", 430), "desktop")!;
     expect(conversation(411)).toBe(411);

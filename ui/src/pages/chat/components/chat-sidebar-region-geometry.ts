@@ -83,7 +83,7 @@ function readChatPanelReservation(
   const pane = splitPaneProjection(region);
   return {
     paneWidth: pane.paneWidth,
-    paneKey: `${presentation}:${pane.key}`,
+    paneKey: `${presentation}:${pane.key}:${region.clientHeight}`,
     conversationWidth,
     key: layout,
   };

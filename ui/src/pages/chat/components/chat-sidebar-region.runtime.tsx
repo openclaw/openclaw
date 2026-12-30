@@ -8,6 +8,7 @@ import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { observeResize } from "../../../lib/reactive/observers.ts";
 import { defineSolidBridge } from "../../../lib/solid-bridge.ts";
 import { createTabFocus } from "../../../lib/tabs.ts";
 import { sidebarPanelDefinitions } from "../chat-pane-embedded-panels.ts";
@@ -597,6 +598,7 @@ function Region(props: RegionProps, host: RegionElement) {
       listen(shell, PANEL_HOSTED_TABS_CHANGE_EVENT, refreshHostedTabs),
       listen(shell, "transitionend", onTransition),
       listen(shell, "transitioncancel", onTransition),
+      observeResize([shell], () => geometry.schedule()),
     ];
     stopHostedTabs = () => stops.forEach((stop) => stop());
   }
