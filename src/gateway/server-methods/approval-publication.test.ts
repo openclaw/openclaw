@@ -38,3 +38,38 @@ describe("publishAppliedApprovalResolution for OpenClaw changes", () => {
     },
   );
 });
+
+describe("publishAppliedApprovalResolution terminal status", () => {
+  it.each(["exec", "plugin"] as const)(
+    "carries the expired terminal status for %s approvals",
+    async (kind) => {
+      const handleResolved = vi.fn(async () => {});
+      await publishAppliedApprovalResolution({
+        record: {
+          id: `${kind}:1`,
+          kind,
+          status: "expired",
+          decision: "deny",
+          resolvedAtMs: 2,
+        } as unknown as PublishParams["record"],
+        liveRecord: { request: {}, resolvedBy: null } as unknown as PublishParams["liveRecord"],
+        context: {
+          broadcast: vi.fn(),
+          broadcastToConnIds: vi.fn(),
+          approvalEvents: { publishResolved: vi.fn() },
+        } as unknown as PublishParams["context"],
+        forwarder: (kind === "exec"
+          ? { handleResolved }
+          : { handlePluginApprovalResolved: handleResolved }) as unknown as ExecApprovalForwarder,
+      });
+      expect(handleResolved).toHaveBeenCalledTimes(1);
+      expect(handleResolved).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: `${kind}:1`,
+          decision: "deny",
+          terminalStatus: "expired",
+        }),
+      );
+    },
+  );
+});

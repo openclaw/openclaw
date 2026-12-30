@@ -223,7 +223,11 @@ async function deliverToTargets(params: {
 
 function createApprovalHandlers<
   TRequest extends ApprovalRequestInput,
-  TResolved extends { id: string; request?: ApprovalRouteRequest | null },
+  TResolved extends {
+    id: string;
+    request?: ApprovalRouteRequest | null;
+    terminalStatus?: "expired" | "cancelled";
+  },
 >(
   params: {
     strategy: ApprovalStrategy<TRequest, TResolved>;
@@ -492,6 +496,9 @@ function createApprovalHandlers<
       return;
     }
     if (!params.strategy.liveOriginOnly) {
+      if (resolved.terminalStatus === "expired") {
+        return;
+      }
       await deliverResolved(resolved);
     }
   };

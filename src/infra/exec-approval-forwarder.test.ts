@@ -703,6 +703,43 @@ describe("exec approval forwarder", () => {
     },
   );
 
+  it.each(["timer-first", "gateway-first"] as const)(
+    "reports an expired forwarded approval once when the Gateway publishes it %s",
+    async (order) => {
+      vi.useFakeTimers();
+      const texts: string[] = [];
+      const deliver = vi.fn(async (params: { payloads?: Array<{ text?: string }> }) => {
+        texts.push(params.payloads?.[0]?.text ?? "");
+        return [];
+      });
+      const { forwarder } = createForwarder({ cfg: TARGETS_CFG, deliver });
+      await expect(forwarder.handleRequested(baseRequest)).resolves.toBe(true);
+      await flushPendingDelivery();
+      expect(texts).toHaveLength(1);
+
+      if (order === "timer-first") {
+        await vi.advanceTimersByTimeAsync(baseRequest.expiresAtMs - 1000);
+        await flushPendingDelivery();
+        expect(texts).toHaveLength(2);
+        expect(texts[1]).toMatch(/expired/i);
+      }
+
+      await forwarder.handleResolved({
+        id: baseRequest.id,
+        decision: "deny",
+        ts: baseRequest.expiresAtMs,
+        request: baseRequest.request,
+        terminalStatus: "expired",
+      });
+      await vi.advanceTimersByTimeAsync(baseRequest.expiresAtMs - 1000);
+      await flushPendingDelivery();
+
+      expect(texts).toHaveLength(2);
+      expect(texts.filter((text) => /expired/i.test(text))).toHaveLength(1);
+      expect(texts.some((text) => /denied/i.test(text))).toBe(false);
+    },
+  );
+
   describe("expiry delivery error handling (#83106)", () => {
     afterEach(() => {
       mockLogError.mockClear();
