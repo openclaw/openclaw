@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   createPromotedPlainTextToolCallEvents,
-  findEnclosingTextToolCallName,
+  findUnfinishedTextToolCallName,
   normalizePlainTextToolCallStreamEvents,
   parseStandalonePlainTextToolCallBlocks,
   projectScrubbedPlainTextToolCallMessage,
@@ -29,7 +29,10 @@ function wrapStreamPromoteStandaloneTextToolCalls(
   stream: AssistantStream,
   context: Parameters<StreamFn>[1],
   allowedToolNames: Set<string>,
-  onResult?: (scrubbedEndingToolName: string | undefined) => void,
+  onResult?: (
+    scrubbedEndingToolName: string | undefined,
+    unfinishedToolName: string | undefined,
+  ) => void,
   guard?: ToolCallGuard,
 ): AssistantStream {
   const resolveToolName = (name: string) => {
@@ -72,9 +75,7 @@ function wrapStreamPromoteStandaloneTextToolCalls(
           .exec(scrubbed.endingCall)
           ?.slice(1)
           .find(Boolean))
-      : scrubbed
-        ? undefined
-        : findEnclosingTextToolCallName(params.message, matcher, resolveProtectedRanges);
+      : undefined;
     if (scrubbed) {
       return { kind: "scrubbed", ...scrubbed };
     }
@@ -118,7 +119,10 @@ function wrapStreamPromoteStandaloneTextToolCalls(
       allowPromotion: STANDALONE_TEXT_TOOL_CALL_PROMOTION_STOP_REASONS.has(message.stopReason),
       message,
     });
-    onResult?.(scrubbedEndingToolName);
+    onResult?.(
+      scrubbedEndingToolName,
+      findUnfinishedTextToolCallName(message, matcher, resolveProtectedRanges),
+    );
     return (normalized?.message ?? message) as Awaited<ReturnType<typeof originalResult>>;
   };
 
@@ -165,7 +169,10 @@ function wrapStreamPromoteStandaloneTextToolCalls(
 export function wrapStreamFnPromoteStandaloneTextToolCalls(
   baseFn: StreamFn,
   allowedToolNames?: Set<string>,
-  onResult?: (scrubbedEndingToolName: string | undefined) => void,
+  onResult?: (
+    scrubbedEndingToolName: string | undefined,
+    unfinishedToolName: string | undefined,
+  ) => void,
   guard?: ToolCallGuard,
 ): StreamFn {
   if (!allowedToolNames || allowedToolNames.size === 0) {

@@ -2,12 +2,16 @@ import { extractBalancedJsonPrefix } from "@openclaw/normalization-core";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as readTrimmedString } from "@openclaw/normalization-core/string-coerce";
-import type {
-  PlainTextToolCallNameMatcher,
-  PlainTextToolCallProtectedRangeResolver,
+import {
+  isOffsetInProtectedRanges,
+  type PlainTextToolCallNameMatcher,
+  type PlainTextToolCallProtectedRangeResolver,
 } from "./contracts.js";
 import { parseStandalonePlainTextToolCallBlocks } from "./payload.js";
-import { findEnclosingTextToolCallName } from "./stream-normalizer-snapshot.js";
+import {
+  createCandidateScanView,
+  extractStandaloneCandidate,
+} from "./stream-normalizer-snapshot.js";
 
 type ToolCallShapedTextDetection = {
   kind: "json_tool_call" | "xml_tool_call" | "bracketed_tool_call" | "react_action";
@@ -157,7 +161,7 @@ function detectXmlToolCall(
   if (!/<\s*tool_call\b/i.test(text)) {
     const toolName =
       hasToolName &&
-      findEnclosingTextToolCallName(
+      findUnfinishedTextToolCallName(
         { content: text },
         { hasExactName: hasToolName, hasNamePrefix: () => false },
         resolveProtectedRanges,
@@ -252,6 +256,69 @@ export function detectToolCallShapedText(
     detectJsonToolCall(trimmed) ??
     detectReactAction(trimmed)
   );
+}
+
+export function findUnfinishedTextToolCallName(
+  message: unknown,
+  matcher: PlainTextToolCallNameMatcher,
+  resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver,
+): string | undefined {
+  const candidate = extractStandaloneCandidate(message);
+  if (!candidate || candidate.text.length > MAX_ATTEMPT_CHARS) {
+    return undefined;
+  }
+  const { text } = candidate;
+  const closers = Array.from(
+    text.matchAll(/^[^\S\n]*<\/parameter>[^\S\n]*\n[^\S\n]*<\/function>/gim),
+  );
+  const close = closers.pop();
+  if (
+    !close ||
+    text
+      .slice(close.index + close[0].length)
+      .replace(/<\/?tool_calls?>/gi, "")
+      .trim()
+  ) {
+    return undefined;
+  }
+  const protectedRanges = resolveProtectedRanges?.(text) ?? [];
+  if (isOffsetInProtectedRanges(close.index, protectedRanges)) {
+    return undefined;
+  }
+  const view = createCandidateScanView(candidate, resolveProtectedRanges);
+  const lastClose =
+    closers.findLast((match) => !isOffsetInProtectedRanges(match.index, protectedRanges))?.index ??
+    0;
+  const names = new Set<string>();
+  let open = false;
+  for (const opener of text.matchAll(
+    /^([^\S\n]*)<function=([^<>\s]+)>|<function=([^<>\s]+)>[^\S\n]*\n/gim,
+  )) {
+    const name = opener[2] ?? opener[3] ?? "";
+    if (names.size > 1 || (open && names.has(name)) || !matcher.hasExactName(name)) {
+      continue;
+    }
+    const start = opener.index + (opener[1]?.length ?? 0);
+    const scan = view.scan(start, matcher);
+    if (!scan?.matches.xmlish || scan.xmlish.kind === "prefix") {
+      continue;
+    }
+    const { xmlish } = scan;
+    const call = xmlish.kind === "complete" ? xmlish : xmlish.candidate;
+    if (!call?.parameters.length || (xmlish.kind === "invalid" && start < lastClose)) {
+      continue;
+    }
+    names.add(name);
+    open ||=
+      xmlish.kind === "invalid"
+        ? opener[1] !== undefined
+        : !text
+            .slice(xmlish.end, close.index + close[0].length)
+            .replace(/<\/(?:parameter|function)>/gi, "")
+            .trim();
+  }
+  const [name] = names;
+  return open && names.size === 1 ? name : undefined;
 }
 
 function unwrapToolCallTag(text: string): string | undefined {

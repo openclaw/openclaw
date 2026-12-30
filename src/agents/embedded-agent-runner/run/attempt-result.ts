@@ -316,12 +316,11 @@ export function completeEmbeddedAttemptResult(
         (tagged.endsWith("</tool_call>") ||
           !tagged.slice(tagged.lastIndexOf("<tool_call>")).includes("</tool_call>")) &&
         /^<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:/.exec(tagged);
-      const allowed = resolveToolCallName(
-        name ?? (taggedCall ? taggedCall[1]! : ""),
-        allowedToolNames,
-        undefined,
-        true,
-      );
+      const resolveAllowed = (candidate = "") =>
+        resolveToolCallName(candidate, allowedToolNames, undefined, true);
+      const allowed =
+        resolveAllowed(name ?? (taggedCall ? taggedCall[1] : undefined)) ??
+        resolveAllowed(input.preparedStreamRuntime.lastReplyUnfinishedToolName?.());
       if (allowed) {
         textToolCall = { name: allowed };
       }

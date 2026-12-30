@@ -170,87 +170,7 @@ it.each([
   ["a wrapped call alone", `<tool_call>\n${readCall}\n</tool_call>`, true],
   ["prose before a bare call", `Let me check.\n${readCall}`, true],
   ["prose before a bracket call", 'Let me check.\n[tool:read]\n{"path":"notes.txt"}', true],
-  [
-    "a call whose argument ends in adjacent quoted closing tags",
-    "Let me check.\n<function=read>\n<parameter=path>\nnotes.txt <function=x></parameter></function>\n</parameter>\n</function>\n</tool_call>",
-    true,
-  ],
-  [
-    "a call whose argument holds another offered call",
-    "Let me check.\n<function=read>\n<parameter=path>\nold </parameter> then </function> seen\n<function=write>\n<parameter=content>\nquoted </parameter></function> copy\n</parameter>\n</function>",
-    true,
-  ],
-  [
-    "a call whose argument holds another offered call through the end",
-    "Let me check.\n<function=read>\n<parameter=path>\nold </parameter> then\n<function=write>\n<parameter=content>\nquoted\n</parameter>\n</function>\n<tool_call>\n</tool_call>",
-    true,
-  ],
-  [
-    "a call whose argument quotes spread call tags",
-    "Let me check.\n\n<function=read>\n<parameter=path>\nnotes <function=x> then </parameter> and </function> seen\n</parameter>\n</function>\n</tool_call>",
-    true,
-  ],
-  [
-    "a quoting call before an empty wrapper pair",
-    "<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>\n<tool_call>\n</tool_call>",
-    true,
-  ],
-  [
-    "a call that quotes a complete offered call mid-line",
-    "<function=read>\n<parameter=path>\nnotes </parameter> then </function> and <function=write>\n<parameter=content>\nseen\n</parameter>\n</function>",
-    true,
-  ],
-  [
-    "an unknown opener before the call",
-    "<function=NO_REPLY>\n<parameter=x>\nquiet\n<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
-    true,
-  ],
-  [
-    "a quoting call before prose",
-    "<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>\nThat is what it printed.",
-    false,
-  ],
-  [
-    "a quoting call in an open fence",
-    "Example:\n```xml\n<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
-    false,
-  ],
-  [
-    "a quoting call to an unknown tool",
-    "<function=other>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
-    false,
-  ],
-  [
-    "a wrapped call before an empty wrapper pair",
-    `Let me check.\n<tool_call>\n${readCall}\n</tool_call>\n<tool_call>\n</tool_call>`,
-    true,
-  ],
   ["prose after the call", `Example:\n${readCall}\nThat is all.`, false],
-  [
-    "a mixed-layout call before prose that lists closing tags",
-    "Example:\n<function=read>\n<parameter=path>\nnotes.txt</parameter></function>\nThe closing tags are\n</parameter>\n</function>",
-    false,
-  ],
-  [
-    "a completed call before prose and a broken call",
-    `Example:\n${readCall}\nIt broke like this:\n<function=write>\n<parameter=content>\nold </parameter> then\n</parameter>\n</function>`,
-    false,
-  ],
-  [
-    "a mixed-layout call before fenced closing tags",
-    "Example:\n<function=read>\n<parameter=path>\nnotes.txt</parameter></function>\nIt ends with:\n```xml\n</parameter>\n</function>",
-    false,
-  ],
-  [
-    "prose after the call that lists closing tags",
-    `Example:\n${readCall}\nThe closing tags are\n</parameter>\n</function>`,
-    false,
-  ],
-  [
-    "prose after a call closed on one line with its wrapper",
-    `Example:\n<tool_call>\n${readCall}</tool_call>\nThe closing tags are\n</parameter>\n</function>`,
-    false,
-  ],
   ["an unfinished call", "Let me check.\n<function=read>\n<parameter=path>\nnotes.txt", true],
   ["a fenced example", `Example:\n\`\`\`xml\n${readCall}\n\`\`\``, false],
   ["a promoted standalone call", readCall, false],
@@ -260,13 +180,103 @@ it.each([
   const message = assistantMessage([{ type: "text", text }]);
   const wrapped = wrapStreamFnPromoteStandaloneTextToolCalls(
     (() => ({ result: async () => message, async *[Symbol.asyncIterator]() {} })) as never,
-    new Set(["read", "write"]),
+    new Set(["read"]),
     onResult,
   );
   const stream = await wrapped({} as never, {} as never, {} as never);
   const result = record(await stream.result(), "result message");
-  expect(onResult.mock.calls).toEqual([[expected ? "read" : undefined]]);
+  expect(onResult.mock.calls.map(([scrubbed]) => scrubbed)).toEqual([
+    expected ? "read" : undefined,
+  ]);
   if (expected) {
     expect(JSON.stringify(result.content)).not.toContain("notes.txt");
   }
 });
+
+it.each([
+  [
+    "a call that quotes spread tags",
+    "Let me check.\n\n<function=read>\n<parameter=path>\nnotes <function=x> then </parameter> and </function> seen\n</parameter>\n</function>\n</tool_call>",
+    "read",
+  ],
+  [
+    "a call that quotes its closing tags last",
+    "<function=read>\n<parameter=path>\nnotes </parameter></function>\n</parameter>\n</function>",
+    "read",
+  ],
+  [
+    "a call before an empty wrapper pair",
+    "<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>\n<tool_call>\n</tool_call>",
+    "read",
+  ],
+  [
+    "a call that quotes an unavailable tool's call",
+    "<function=read>\n<parameter=path>\nnotes </parameter> then <function=NO_REPLY>\n<parameter=x>\nseen\n</parameter>\n</function>",
+    "read",
+  ],
+  [
+    "an unavailable opener before the call",
+    "<function=NO_REPLY>\n<parameter=x>\nquiet\n<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
+    "read",
+  ],
+  [
+    "an inline tag mention before the call",
+    "The token <function=read> is a header.\n<function=write>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
+    "write",
+  ],
+  [
+    "a closed malformed example before the call",
+    "<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>\nI'll save the note now.\n<function=write>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
+    "write",
+  ],
+  [
+    "a malformed example before a final call to another tool",
+    '<function=read>\n<parameter=path>\nold </parameter> then\n\nI\'ll save the note now.\n[tool:write]\n{"path":"notes.md"}',
+    undefined,
+  ],
+  [
+    "a call that quotes another available tool's call",
+    "<function=read>\n<parameter=path>\nold </parameter> then\n<function=write>\n<parameter=path>\nquoted </parameter></function> copy\n</parameter>\n</function>",
+    undefined,
+  ],
+  [
+    "a malformed example before prose that names the closing tags",
+    "<function=read>\n<parameter=path>\nold </parameter> then\n\nIt has to end with </parameter></function>",
+    undefined,
+  ],
+  [
+    "a finished call before prose that lists the closing tags",
+    "<function=read>\n<parameter=path>\nnotes</parameter></function>\nThe closing tags are\n</parameter>\n</function>",
+    undefined,
+  ],
+  [
+    "a call before prose",
+    "<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>\nThat is what it printed.",
+    undefined,
+  ],
+  [
+    "a call in an open fence",
+    "Example:\n```xml\n<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
+    undefined,
+  ],
+  [
+    "a call to an unavailable tool",
+    "<function=other>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
+    undefined,
+  ],
+] as const)(
+  "reports the only call still open at the end of a reply: %s",
+  async (_name, text, expected) => {
+    const onResult = vi.fn();
+    const wrapped = wrapStreamFnPromoteStandaloneTextToolCalls(
+      (() => ({
+        result: async () => assistantMessage([{ type: "text", text }]),
+        async *[Symbol.asyncIterator]() {},
+      })) as never,
+      new Set(["read", "write"]),
+      onResult,
+    );
+    await (await wrapped({} as never, {} as never, {} as never)).result();
+    expect(onResult.mock.calls[0]?.[1]).toBe(expected);
+  },
+);
