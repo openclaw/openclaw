@@ -546,6 +546,31 @@ describe.each([
       },
     );
 
+    it("rechecks the caller's remaining time after a delayed budget reply", async () => {
+      const consumed = vi.fn();
+      let now = process.hrtime.bigint();
+      vi.spyOn(process.hrtime, "bigint").mockImplementation(() => now);
+      vi.mocked(channel.request)
+        .mockImplementationOnce(async () => {
+          now += 200_000_000n;
+          return { input: 100_000_000n, consumed };
+        })
+        .mockResolvedValueOnce({ input: 90_000_000n, consumed });
+      const pending = () => {
+        throw new StateDatabaseAdmissionPendingError(request.databasePath, "Schema lease pending");
+      };
+      freshAdmission.mockImplementationOnce(pending).mockImplementationOnce(pending);
+
+      const reply = await mock.handler(
+        { ...request, command, checkFreshAdmission: true, cliAdmissionDeadlineNs: "host" },
+        channel,
+      );
+
+      expect(reply).toMatchObject({ ok: true, type: command.type });
+      expect(freshAdmission).toHaveBeenCalledTimes(3);
+      expect(consumed).toHaveBeenCalledTimes(2);
+    });
+
     it("checks the filesystem policy once while loading a registered handler", async () => {
       const filesystem = await import("../infra/sqlite-wal-filesystem.js");
       const { stateReadRegistry } = await import("./openclaw-state-read-operation-registry.js");

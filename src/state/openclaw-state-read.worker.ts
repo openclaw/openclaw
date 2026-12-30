@@ -6,6 +6,7 @@ import {
   getDatabaseEngineSelection,
   withDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
+import { StateDatabaseAdmissionPendingError } from "../infra/gateway-state-owner-errors.js";
 import { withStateDatabaseColdAdmission } from "../infra/gateway-state-owner.js";
 import { bunSqliteNativeCleanupPending } from "../infra/node-sqlite.js";
 import { commitPostgresReadSnapshot } from "../infra/postgres-sync/transaction.js";
@@ -154,36 +155,47 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
     const executeRead = async (): Promise<OpenClawStateReadReply> => {
       const quarantineStorePath = resolveQuarantineStorePath(input.context.environment);
       if (input.checkFreshAdmission) {
-        let deadline = input.cliAdmissionDeadlineNs;
-        if (deadline === "host") {
-          if (!channel) {
-            throw new Error("Missing CLI admission budget channel");
-          }
-          const requestedAt = process.hrtime.bigint();
-          const response = await channel.request(CLI_ADMISSION_BUDGET_REQUEST);
-          response.consumed();
-          if (typeof response.input !== "bigint") {
-            throw new Error("Invalid CLI admission budget");
-          }
-          deadline = requestedAt + response.input;
-        }
-        withStateDatabaseColdAdmission(
-          {
-            databasePath: input.databasePath,
-            busyTimeoutMs: remainingStateReadAdmissionMs(deadline),
-          },
-          () =>
-            openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(
-              input.databasePath,
-              input.context.environment,
-              (error) => {
-                nativeCleanupFailure = {
-                  error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),
-                };
+        const checkFresh = () =>
+          openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(
+            input.databasePath,
+            input.context.environment,
+            (error) => {
+              nativeCleanupFailure = {
+                error: encodeOpenClawStateWorkerError(error, { includeOrdinary: true }),
+              };
+            },
+            true,
+          );
+        const deadline = input.cliAdmissionDeadlineNs;
+        let retryUntil = deadline === "host" ? 0n : deadline;
+        for (;;) {
+          try {
+            withStateDatabaseColdAdmission(
+              {
+                databasePath: input.databasePath,
+                busyTimeoutMs: remainingStateReadAdmissionMs(retryUntil),
               },
-              true,
-            ),
-        );
+              checkFresh,
+            );
+            break;
+          } catch (error) {
+            if (
+              deadline !== "host" ||
+              !channel ||
+              !(error instanceof StateDatabaseAdmissionPendingError) ||
+              error.databasePath !== input.databasePath
+            ) {
+              throw error;
+            }
+            const requestedAt = process.hrtime.bigint();
+            const response = await channel.request(CLI_ADMISSION_BUDGET_REQUEST);
+            response.consumed();
+            if (typeof response.input !== "bigint" || response.input <= 0n) {
+              throw error;
+            }
+            retryUntil = requestedAt + response.input;
+          }
+        }
       }
       const { command } = input;
       if (command.type === "admit") {
