@@ -41,6 +41,7 @@ import {
   formatShellApproval,
   prepareShellReceiver,
   prepareSystemRunMutableFileBinding,
+  SHELL_ALLOWLIST_MISS_GUIDANCE,
   type SystemRunMutableFileBinding,
 } from "../infra/system-run-approval-binding.js";
 import { captureApprovedCwdSnapshot } from "../infra/system-run-cwd-binding.js";
@@ -398,10 +399,16 @@ export async function processGatewayAllowlist(
     requiresHeredocApproval ||
     requiresInlineEvalApproval ||
     requiresOpaqueProgramApproval;
+  const allowlistMissHint =
+    hasAllowlistMiss && !receiverAllowed && hostAsk !== "always"
+      ? SHELL_ALLOWLIST_MISS_GUIDANCE
+      : undefined;
   const denyHeadlessApproval = (): ProcessGatewayAllowlistResult => {
-    const text = params.approvalFollowupText
-      ? `${params.approvalFollowupText}\nCommand: ${params.command}`
-      : buildNonInteractiveApprovalDeniedText(params.command);
+    const text = buildNonInteractiveApprovalDeniedText(
+      params.command,
+      allowlistMissHint,
+      params.approvalFollowupText,
+    );
     return {
       deniedResult: buildExecApprovalDeniedToolResult(text, params.workdir, "approval_required"),
     };
@@ -489,7 +496,7 @@ export async function processGatewayAllowlist(
       consumeGrant = undefined;
     }
     if (consumeGrant) {
-      const consume = consumeGrant.consume;
+      const { consume, validateStartup } = consumeGrant;
       const emitGrantEvent = (approved: boolean, reason: string) =>
         emitApprovalEvent({
           action: approved ? "exec.approval.approved" : "exec.approval.denied",
@@ -498,40 +505,43 @@ export async function processGatewayAllowlist(
           reason,
           decision: "standing-grant",
         });
-      return {
-        shellConfig,
-        execCommandOverride: enforcedCommand,
-        assertCurrent: consumeGrant.assertCurrent,
-        initiateSpawn: consumeGrant.initiateSpawn,
-        releaseSpawn: consumeGrant.releaseSpawn,
-        revalidateBeforeExecution: async () => {
-          const denied = await revalidateShell();
-          if (denied) {
-            return denied;
-          }
-          let grantUse: Awaited<ReturnType<typeof consume>> | undefined;
-          try {
-            grantUse = await consume(params.signal);
-          } catch {
-            grantUse = undefined;
-          }
-          const grant = grantUse?.outcome === "consumed" ? grantUse.grant : undefined;
-          if (grant && (grant.expiresAtMs === null || grant.expiresAtMs > Date.now())) {
+      const checkGrant = async (stage: "startup" | "command") => {
+        const denied = await revalidateShell();
+        if (denied) {
+          return denied;
+        }
+        let grantUse: Awaited<ReturnType<typeof consume>> | undefined;
+        try {
+          grantUse = await (stage === "startup" ? validateStartup : consume)(params.signal);
+        } catch {
+          grantUse = undefined;
+        }
+        const grant = grantUse?.outcome === "consumed" ? grantUse.grant : undefined;
+        if (grant && (grant.expiresAtMs === null || grant.expiresAtMs > Date.now())) {
+          if (stage === "command") {
             emitGrantEvent(
               true,
               `standing-grant grant=${grant.grantId} approval=${grant.mintedByApprovalId}`,
             );
-            return undefined;
           }
-          const reason = grant ? "expired" : (grantUse?.outcome ?? "grant-store-unavailable");
-          emitGrantEvent(false, `standing-grant-invalidated ${reason}`);
-          return buildGatewayExecApprovalDeniedToolResult({
-            policyDenied: grantUse !== undefined,
-            deniedReason: `standing grant no longer valid (${reason}); the next occurrence will prompt for approval again`,
-            command: params.command,
-            cwd: params.workdir,
-          });
-        },
+          return undefined;
+        }
+        const reason = grant ? "expired" : (grantUse?.outcome ?? "grant-store-unavailable");
+        emitGrantEvent(false, `standing-grant-invalidated ${reason}`);
+        return buildGatewayExecApprovalDeniedToolResult({
+          policyDenied: grantUse !== undefined,
+          deniedReason: `standing grant no longer valid (${reason}); the next occurrence will prompt for approval again`,
+          command: params.command,
+          cwd: params.workdir,
+        });
+      };
+      return {
+        shellConfig: shellConfig && { ...shellConfig, beforeSnapshot: () => checkGrant("startup") },
+        execCommandOverride: enforcedCommand,
+        assertCurrent: consumeGrant.assertCurrent,
+        initiateSpawn: consumeGrant.initiateSpawn,
+        releaseSpawn: consumeGrant.releaseSpawn,
+        revalidateBeforeExecution: () => checkGrant("command"),
       };
     }
   }
@@ -862,6 +872,7 @@ export async function processGatewayAllowlist(
         });
         throw execDeniedError(
           buildHeadlessExecApprovalDeniedMessage({
+            allowlistMissHint,
             trigger: params.trigger,
             host: "gateway",
             security: hostSecurity,
@@ -1245,9 +1256,9 @@ export async function processGatewayAllowlist(
   }
 
   if (hasAllowlistMiss) {
-    if (!receiverAllowed) {
+    if (allowlistMissHint) {
       throw execDeniedError(
-        "exec denied: allowlist miss for the configured shell. Approve the shell and command or request one-time approval.",
+        `exec denied: allowlist miss for the configured shell. ${allowlistMissHint}`,
       );
     }
     throw execDeniedError(buildGatewayExecAllowlistDeniedMessage(allowlistEval));

@@ -331,7 +331,8 @@ async function runNativeCron(approval: Awaited<ReturnType<typeof runCron>>) {
   try {
     const run = await runExecFixture({
       command: grantCommand,
-      execCommand: approval.execCommandOverride ?? grantCommand,
+      execCommand: approval.execCommandOverride,
+      shellConfig: approval.shellConfig,
       workdir,
       env: {
         PATH: process.env.PATH ?? "",
@@ -495,17 +496,58 @@ const replaceShellRules = (allowlist: typeof shellRules) =>
     update: { kind: "replace", file: { version: 1, agents: { main: { allowlist } } } },
   });
 
+async function prepareStartupShell() {
+  const shell = path.join(workdir, "bash");
+  fs.writeFileSync(shell, '#!/bin/sh\necho started >> shell-starts\nexec /bin/bash "$@"\n', {
+    mode: 0o755,
+  });
+  vi.stubEnv("HOME", workdir);
+  vi.stubEnv("SHELL", shell);
+  vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "1");
+  shellRules.push({ pattern: shell });
+  await replaceShellRules(shellRules);
+}
+
+it
+  .skipIf(process.platform === "win32")
+  .each(["shell rule", "standing grant", "shell rule after capture"])(
+  "does not start a scheduled shell after revoking the %s",
+  async (permission) => {
+    await prepareCronRun();
+    await prepareStartupShell();
+    const approval = await runCron();
+    expectApproved(approval);
+    const starts = path.join(workdir, "shell-starts");
+    if (permission === "shell rule after capture") {
+      const shell = approval.shellConfig!;
+      const check = shell.beforeSnapshot!;
+      shell.beforeSnapshot = async () => {
+        if (fs.existsSync(starts)) {
+          await replaceShellRules([]);
+        }
+        return check();
+      };
+    } else if (permission === "shell rule") {
+      await replaceShellRules([]);
+    } else {
+      const [grant] = await listCronStandingGrants();
+      await revokeCronStandingGrant({ grantId: grant!.grantId, revokedBy: "operator" });
+    }
+    await expectNativeDenied(runNativeCron(approval), "standing grant no longer valid");
+    await expectNoNativeEffects(0);
+    if (permission === "shell rule after capture") {
+      expect(fs.readFileSync(starts, "utf8")).toBe("started\n");
+    } else {
+      expect(fs.existsSync(starts)).toBe(false);
+    }
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "preserves private shell startup for a standing grant without an enforced command",
   async () => {
-    const shell = path.join(workdir, "bash");
-    fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/bash "$@"\n', { mode: 0o755 });
+    await prepareStartupShell();
     fs.writeFileSync(path.join(workdir, ".bashrc"), "ls() { printf 'INITIALIZED\\n'; }\n");
-    vi.stubEnv("HOME", workdir);
-    vi.stubEnv("SHELL", shell);
-    vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "1");
-    shellRules.push({ pattern: shell });
-    await replaceShellRules(shellRules);
     allowlistSegment.argv = ["ls"];
     await prepareCronRun(true, null, undefined, "ls");
     const result = await createCronExecTool().execute(

@@ -335,7 +335,11 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     const review = reviewer();
     const input = { command: "/bin/ls" };
     setPolicy("allowlist", true);
-    await tool(review).execute("child", input);
+    const denied = await tool(review).execute("child", input);
+    expect(denied.details).toMatchObject({
+      failureKind: "approval_required",
+      aggregated: expect.stringContaining("No rule matches the selected shell"),
+    });
     expect(review).not.toHaveBeenCalled();
     expect(boundary.spawn).not.toHaveBeenCalled();
 
@@ -965,6 +969,37 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     vi.stubEnv("SHELL", bash);
     return bash;
   }
+
+  it("identifies a missing shell rule for a headless command and keeps custom follow-up", async () => {
+    const shell = selectPrivateBash();
+    setPolicy("allowlist", true);
+    const exec = createExecTool({
+      agentId: "main",
+      host: "gateway",
+      security: "allowlist",
+      ask: "on-miss",
+      cwd: root,
+      nonInteractiveApproval: true,
+      approvalFollowupText: "Report to collector",
+    });
+    const input = { command: "/bin/ls" };
+    const denied = await exec.execute("headless", input);
+    expect(denied.details).toMatchObject({ failureKind: "approval_required" });
+    expect(denied.content[0]).toMatchObject({
+      text: expect.stringMatching(
+        /Report to collector[\s\S]*matching shell rule[\s\S]*Command: \/bin\/ls/,
+      ),
+    });
+    expect(boundary.spawn).not.toHaveBeenCalled();
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "allowlist", ask: "on-miss" },
+      agents: { main: { allowlist: [{ pattern: "/bin/ls" }, { pattern: shell }] } },
+    });
+    expect((await exec.execute("restored", input)).details.status).toBe("completed");
+    expect(boundary.spawn).toHaveBeenCalledOnce();
+    expect(callGatewayTool).not.toHaveBeenCalled();
+  });
 
   it("preserves startup for a saved exact command with a matching private shell", async () => {
     const shell = selectPrivateBash();

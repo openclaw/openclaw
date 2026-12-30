@@ -624,21 +624,22 @@ async function evaluateSystemRunPolicyPhase(
 
   if (!policy.allowed) {
     const message = autoReviewDeferredMessage ?? policy.errorMessage;
-    if (policy.eventReason === "allowlist-miss") {
-      const guidance: string[] = [];
-      if (segments.some((segment) => segment.resolution?.shellLaunch?.loginTransport)) {
-        guidance.push(
-          "Login startup can change directories. Verify absolute paths for the launcher and script or run directly with an explicit working directory.",
-        );
-      }
-      if (!receiverAllowed) {
-        guidance.push(SHELL_ALLOWLIST_MISS_GUIDANCE);
-      }
-      if (guidance.length) {
-        return parsed.deny(`${message}. ${guidance.join(" ")}`, policy.eventReason);
-      }
+    const guidance: string[] = [];
+    if (
+      policy.eventReason === "allowlist-miss" &&
+      segments.some((segment) => segment.resolution?.shellLaunch?.loginTransport)
+    ) {
+      guidance.push(
+        "Login startup can change directories. Verify absolute paths for the launcher and script or run directly with an explicit working directory.",
+      );
     }
-    return parsed.deny(message, policy.eventReason);
+    if (!receiverAllowed && security === "allowlist" && ask !== "always") {
+      guidance.push(SHELL_ALLOWLIST_MISS_GUIDANCE);
+    }
+    return parsed.deny(
+      guidance.length ? `${message}. ${guidance.join(" ")}` : message,
+      policy.eventReason,
+    );
   }
 
   if (policy.shellWrapperBlocked && !policy.approvedByAsk && !durableApprovalSatisfied) {

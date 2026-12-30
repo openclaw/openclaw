@@ -72,14 +72,17 @@ export async function prepareHostExecSpawn(params: {
         env[pathKey] = shellPath;
       }
     }
-    if (params.execCommand === undefined) {
-      const denied = await params.shellConfig?.beforeSnapshot?.();
-      if (denied) {
-        throw new ExecProcessPreflightError(denied);
-      }
-    }
+    const beforeSnapshot = params.shellConfig?.beforeSnapshot;
     const commandWithShellSnapshot = await maybeWrapCommandWithShellSnapshot({
       enabled: params.execCommand === undefined,
+      beforeSpawn:
+        beforeSnapshot &&
+        (async () => {
+          const denied = await beforeSnapshot();
+          if (denied) {
+            throw new ExecProcessPreflightError(denied);
+          }
+        }),
       command: withShellPath(command, env, pathPrepend),
       shell: params.shellConfig?.invocationPath ?? shell,
       shellArgs,

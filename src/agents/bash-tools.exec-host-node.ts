@@ -157,6 +157,10 @@ async function reviewNodeHostCommand(
   const effectiveSecurity =
     nodeSecurity === undefined ? hostSecurity : minSecurity(hostSecurity, nodeSecurity);
   const effectiveAsk = nodeAsk === undefined ? hostAsk : maxAsk(hostAsk, nodeAsk);
+  const allowlistMissHint =
+    effectiveSecurity === "allowlist" && effectiveAsk !== "always"
+      ? approvalAnalysis.allowlistMissHint
+      : undefined;
   if (effectiveSecurity === "deny") {
     throw execHostShared.execDeniedError("exec denied: host=node security=deny");
   }
@@ -176,9 +180,7 @@ async function reviewNodeHostCommand(
   ) {
     const message = "exec denied: host=node allowlist miss (ask=off)";
     throw execHostShared.execDeniedError(
-      approvalAnalysis.allowlistMissHint
-        ? `${message}. ${approvalAnalysis.allowlistMissHint}`
-        : message,
+      allowlistMissHint ? `${message}. ${allowlistMissHint}` : message,
     );
   }
   if (requiresAsk && approvalAnalysis.approvalBindingError) {
@@ -186,7 +188,7 @@ async function reviewNodeHostCommand(
   }
   const denyNonInteractiveApproval = () =>
     buildExecApprovalDeniedToolResult(
-      buildNonInteractiveApprovalDeniedText(params.command),
+      buildNonInteractiveApprovalDeniedText(params.command, allowlistMissHint),
       prepared.cwd,
       "approval_required",
     );
@@ -436,6 +438,7 @@ async function reviewNodeHostCommand(
         if (inlineDecision.deniedReason || !inlineDecision.approvedByAsk) {
           throw execHostShared.execDeniedError(
             execHostShared.buildHeadlessExecApprovalDeniedMessage({
+              allowlistMissHint,
               trigger: params.trigger,
               host: "node",
               security: currentFallback?.hostSecurity ?? hostSecurity,

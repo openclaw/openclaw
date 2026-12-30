@@ -1280,6 +1280,11 @@ it("keeps the standard shell grant through env only for the requested invocation
   await expect(execute({ security: "allowlist" })).rejects.toThrow(
     /allowlist miss .*selected shell/,
   );
+  const denied = await executeWithApproval({ nonInteractiveApproval: true });
+  expect(denied.details).toMatchObject({
+    failureKind: "approval_required",
+    aggregated: expect.stringContaining("No rule matches the selected shell"),
+  });
   expect(invokeCount).toBe(1);
   expect(calledRpc("exec.approval.request")).toBe(false);
 });

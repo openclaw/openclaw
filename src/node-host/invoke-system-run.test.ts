@@ -903,6 +903,12 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         expectError(denied.sendInvokeResult, "one-time approval");
         expectError(denied.sendInvokeResult, "matching shell rule");
         expect(denied.runCommand).not.toHaveBeenCalled();
+        const prompt = await runLocal({ command, cwd, security: "allowlist", ask: "on-miss" });
+        expectError(
+          prompt.sendInvokeResult,
+          "approval required. No rule matches the selected shell",
+        );
+        expect(prompt.runCommand).not.toHaveBeenCalled();
         const accepted = await invoke(planned);
         expect(runArgv(accepted.runCommand)).toEqual(planned);
         const revoked = await invoke(

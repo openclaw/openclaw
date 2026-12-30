@@ -1,6 +1,7 @@
 import { buildCronExecOperationBinding } from "../gateway/operator-approval-standing-grants.js";
 import type {
   ConsumeCronStandingGrantResult,
+  CronStandingGrantLookupInput,
   CronStandingGrantRecord,
 } from "../gateway/operator-approval-standing-grants.types.js";
 import {
@@ -56,15 +57,16 @@ export async function prepareCronStandingGrantConsumption(
     authority.assertCurrent();
     policy.assertCurrent();
   };
+  const validate = (expectedGrant?: CronStandingGrantLookupInput["expectedGrant"]) =>
+    validateCronStandingGrant({
+      ...lookup,
+      expectedGrant,
+      databaseOptions: { path: context.admission.databasePath, env: context.environment },
+      assertCurrent: assertOccurrence,
+    });
   let initial: ConsumeCronStandingGrantResult;
   try {
     assertOccurrence();
-    const validate = () =>
-      validateCronStandingGrant({
-        ...lookup,
-        databaseOptions: { path: context.admission.databasePath, env: context.environment },
-        assertCurrent: assertOccurrence,
-      });
     initial = await validate();
     if (initial.outcome === "no-grant" && params.legacyScratchRequestedEnv) {
       const legacyBinding = buildCronExecOperationBinding({
@@ -118,6 +120,12 @@ export async function prepareCronStandingGrantConsumption(
   return {
     assertCurrent,
     releaseSpawn,
+    async validateStartup(this: void, signal?: AbortSignal) {
+      const result = await validate(expectedGrant);
+      assertOccurrence();
+      signal?.throwIfAborted();
+      return result;
+    },
     initiateSpawn<T>(this: void, launch: () => T, settlement?: Promise<unknown>): T {
       assertCurrent();
       try {
