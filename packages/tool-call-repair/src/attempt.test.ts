@@ -199,14 +199,34 @@ it.each([
   ["text after it", `${open}\nThat is all.`, []],
   ["a closing pair in prose", `${write}\nIt ends with </parameter></function>`, []],
   ["an open code fence", `\`\`\`xml\n${open}`, []],
-  [
-    "a header whose parameter is in code",
-    `<function=read>\n\n    <parameter=x>\n\nIt ends with:${close}`,
-    [],
-  ],
   ["a header without a parameter", `<function=read>\nIt ends with:${close}`, []],
   ["a reply over the size limit", `${"x".repeat(256_000)}\n${open}`, []],
   ["more than 16 openers", `${`${write}\n`.repeat(16)}${open}`, []],
 ])("finds the calls still open at the end: %s", (_name, content, expected) => {
   expect(findOpenTextToolCallNames({ content }, findMarkdownCodeRegions)).toEqual(expected);
+});
+
+const parts = [
+  "<function=read>",
+  "<parameter=x>",
+  "x",
+  "</parameter>",
+  "</function>",
+  "</tool_call>",
+];
+it.each(
+  parts.flatMap(
+    (part, index) =>
+      [
+        [part, "plain", index, part],
+        [part, "fenced", index, `\`\`\`xml\n${part}\n\`\`\``],
+        [part, "indented", index, `\n    ${part}\n`],
+        [part, "inline", index, `\`${part}\``],
+      ] as const,
+  ),
+)("reads %s only outside code: %s", (part, layout, index, code) => {
+  const content = parts.with(index, code).join("\n");
+  expect(findOpenTextToolCallNames({ content }, findMarkdownCodeRegions)).toEqual(
+    part === "x" || layout === "plain" ? ["read"] : [],
+  );
 });

@@ -2,10 +2,9 @@ import { extractBalancedJsonPrefix } from "@openclaw/normalization-core";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as readTrimmedString } from "@openclaw/normalization-core/string-coerce";
-import {
-  isOffsetInProtectedRanges,
-  type PlainTextToolCallNameMatcher,
-  type PlainTextToolCallProtectedRangeResolver,
+import type {
+  PlainTextToolCallNameMatcher,
+  PlainTextToolCallProtectedRangeResolver,
 } from "./contracts.js";
 import { parseStandalonePlainTextToolCallBlocks } from "./payload.js";
 import { extractStandaloneCandidate } from "./stream-normalizer-snapshot.js";
@@ -257,7 +256,8 @@ export function findOpenTextToolCallNames(
     return [];
   }
   const ranges = (resolveProtectedRanges?.(text) ?? []).toSorted((a, b) => a.start - b.start);
-  if (isOffsetInProtectedRanges(close.index + close[1].length, ranges)) {
+  const endingStart = close.index + close[1].length;
+  if (ranges.some((range) => range.end > endingStart)) {
     return [];
   }
   let nextRange = 0;
