@@ -163,6 +163,7 @@ export type UsageCostWorkerResult =
       remainingFiles?: UsageCostPendingFile[];
       missingTranscripts?: string[];
       archiveSources?: Map<string, string>;
+      missingArchivePaths?: Set<string>;
       disappearedDuringScan?: string[];
       forkRecount?: string[];
       unreadableSelectors?: string[];

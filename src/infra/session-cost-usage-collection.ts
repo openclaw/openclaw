@@ -40,6 +40,7 @@ type UsageArchiveScope = {
 export type UsageCostCollectionAccess = {
   archiveScope?: UsageArchiveScope;
   deferredArchives?: ReadonlyMap<string, string>;
+  missingArchivePaths?: Set<string>;
   env?: NodeJS.ProcessEnv;
   listSqliteMetadataStores: (storePath: string) => readonly string[];
   resolveSqliteStorePath: (agentId: string, storePath: string) => string;
@@ -548,6 +549,13 @@ export async function resolveUsageCostTranscriptFiles(
   const resolved = new Map(candidates.map((file, index) => [file, files[index]]));
   return sessionFiles.map((file) => {
     const previous = deferred.get(file);
+    if (previous) {
+      for (const candidate of [file, previous]) {
+        if (!resolved.get(candidate)) {
+          access.missingArchivePaths?.add(candidate);
+        }
+      }
+    }
     return resolved.get(file) ?? (previous ? resolved.get(previous) : undefined);
   });
 }

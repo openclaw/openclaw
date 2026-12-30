@@ -1456,9 +1456,21 @@ describe("usage archive identity", () => {
     ]);
   });
 
-  it.each(["selector", "winner", "primary", "both", "damaged", "queued", "busy"] as const)(
+  const retentionChanges = [
+    "selector",
+    "winner",
+    "primary",
+    "both",
+    "damaged",
+    "queued selector",
+    "queued winner",
+    "discovered",
+    "busy",
+  ] as const;
+  it.each(retentionChanges)(
     "resumes a deferred archive after retention changes (%s)",
     async (change) => {
+      const lostWinner = change === "winner" || change === "queued winner";
       const fixtures = new Map<
         string,
         { sourcePath: string; rollupId: string; manager: SessionManager }
@@ -1475,45 +1487,83 @@ describe("usage archive identity", () => {
           "selected archive",
         ).filePath;
         fixtures.set(sessionFile, { sourcePath, rollupId, manager });
+        if (change === "discovered") {
+          await fs.rm(sourcePath);
+        }
       }
       const sessionFiles = [...fixtures.keys()];
       const worker = await import("./session-cost-usage-worker-runtime.js");
       const run = worker.runUsageCostWorker;
       let selector = "";
-      const spy = vi
-        .spyOn(worker, "runUsageCostWorker")
-        .mockImplementationOnce(async (prepared, operation, wait) => {
-          if (operation.kind !== "refresh") {
-            throw new Error("Expected a targeted refresh");
+      let firstBatch = sessionFiles;
+      const spy = vi.spyOn(worker, "runUsageCostWorker");
+      if (change === "discovered") {
+        spy.mockImplementationOnce(async (...args) => {
+          const summary = await run(...args);
+          if (summary.kind !== "summary") {
+            throw new Error("Expected archive discovery");
           }
-          const result = await run(prepared, { ...operation, maxFiles: 1 }, wait);
-          if (result.kind !== "refresh" || result.remainingFiles?.length !== 1) {
-            throw new Error("Expected one deferred archive");
+          expect(summary.staleSessionFiles.toSorted()).toEqual(sessionFiles.toSorted());
+          firstBatch = summary.staleSessionFiles.slice();
+          for (const { manager, sourcePath } of fixtures.values()) {
+            expect(
+              await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 1000 }),
+            ).toBe(sourcePath);
           }
-          const item = result.remainingFiles[0]!;
-          selector = item.sessionFile;
-          const { sourcePath, rollupId, manager } = expectDefined(
-            fixtures.get(selector),
-            "requested archive",
-          );
-          expect(item).toMatchObject({ rollupId, sourcePath });
-          await fs.rm(change === "winner" ? sourcePath : selector);
-          if (change === "both") {
-            await fs.rm(sourcePath);
-          } else if (change === "damaged") {
-            await fs.writeFile(sourcePath, "not a zstd frame");
-          } else if (change === "primary") {
-            manager.appendMessage(assistant(13));
-            await fs.writeFile(
-              path.join(state.sessionsDir(), manager.getSessionId() + ".jsonl"),
-              serialize(manager),
-            );
-          }
-          return result;
+          return summary;
         });
+      }
+      spy.mockImplementationOnce(async (prepared, operation, wait) => {
+        if (operation.kind !== "refresh") {
+          throw new Error("Expected a targeted refresh");
+        }
+        const result = await run(prepared, { ...operation, maxFiles: 1 }, wait);
+        if (result.kind !== "refresh" || result.remainingFiles?.length !== 1) {
+          throw new Error("Expected one deferred archive");
+        }
+        const item = result.remainingFiles[0]!;
+        selector = item.sessionFile;
+        const { sourcePath, rollupId, manager } = expectDefined(
+          fixtures.get(selector),
+          "requested archive",
+        );
+        expect(item).toMatchObject({ rollupId, sourcePath });
+        await fs.rm(lostWinner ? sourcePath : selector);
+        if (change === "both") {
+          await fs.rm(sourcePath);
+        } else if (change === "damaged") {
+          await fs.writeFile(sourcePath, "not a zstd frame");
+        } else if (change === "primary") {
+          manager.appendMessage(assistant(13));
+          await fs.writeFile(
+            path.join(state.sessionsDir(), manager.getSessionId() + ".jsonl"),
+            serialize(manager),
+          );
+        }
+        return result;
+      });
       const read = () =>
         loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false });
-      if (change === "queued") {
+      if (change === "queued selector" || change === "queued winner") {
+        const reads: ReturnType<typeof cachedSessions>[] = [];
+        spy.mockImplementationOnce((prepared, operation, wait) => {
+          const { sourcePath, manager } = expectDefined(fixtures.get(selector), "deferred archive");
+          expect(operation).toMatchObject({
+            kind: "refresh",
+            sessionFiles: [selector],
+            deferredArchives: new Map([[selector, sourcePath]]),
+          });
+          for (const sessionFile of [selector, sourcePath]) {
+            reads.push(
+              cachedSessions({
+                ...main,
+                sessions: [{ sessionId: manager.getSessionId(), sessionFile }],
+                requestRefresh: false,
+              }),
+            );
+          }
+          return run(prepared, operation, wait);
+        });
         await withWork(async (work) => {
           const report = await work.track(() => {
             requestCostUsageCacheRefresh({
@@ -1524,8 +1574,22 @@ describe("usage archive identity", () => {
             });
             return read();
           });
-          expect(report.totals.totalTokens).toBe(92);
+          const totalTokens = lostWinner ? 17 : 46;
+          const current = { summaries: [{ totalTokens }], cacheStatus: { status: "fresh" } };
+          const missing = { summaries: [null], cacheStatus: { status: "partial" } };
+          expect(await Promise.all(reads)).toMatchObject(
+            lostWinner ? [current, missing] : [missing, current],
+          );
+          expect(report.totals.totalTokens).toBe(46 + totalTokens);
           expect(report.cacheStatus?.status).not.toBe("partial");
+        });
+      } else if (change === "discovered") {
+        await withWork(async (work) => {
+          const result = await work.track(() =>
+            loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: true }),
+          );
+          expect(result.totals.totalTokens).toBe(92);
+          expect(result.cacheStatus?.status).toBe("fresh");
         });
       } else if (change === "busy") {
         spy.mockImplementationOnce(async (...args) => {
@@ -1571,10 +1635,10 @@ describe("usage archive identity", () => {
       }
       expect(
         spy.mock.calls.flatMap(([, op]) => (op.kind === "refresh" ? [op.sessionFiles] : [])),
-      ).toEqual([sessionFiles, [selector]]);
+      ).toEqual([firstBatch, [selector]]);
       if (change !== "both" && change !== "damaged" && change !== "busy") {
         expect(readRollups("main")).toHaveLength(2);
-        const tokens = change === "winner" ? 17 : change === "primary" ? 59 : 46;
+        const tokens = lostWinner ? 17 : change === "primary" ? 59 : 46;
         await expect(read()).resolves.toMatchObject({ totals: { totalTokens: 46 + tokens } });
       }
     },

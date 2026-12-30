@@ -130,6 +130,7 @@ type UsageCostRefreshBatch = Map<string, UsageCostRefreshWindow | null | undefin
 type UsageCostPublicationSources = {
   unreadable?: Set<string>;
   archives?: ReadonlyMap<string, string>;
+  missingPaths?: ReadonlySet<string>;
 };
 
 type UsageCostRefreshState = {
@@ -323,9 +324,17 @@ function hasUsagePublication(state: UsageCostRefreshState, file: string) {
 async function flushPendingUsageCostRefresh(
   prepared: PreparedUsageCostWorker,
   losses: ReturnType<typeof collectMissingTranscripts>,
-  sessionFiles?: string[],
-  maxPublicationWaitMs = Infinity,
-  coverage: "pending" | "include-full" = "include-full",
+  {
+    sessionFiles,
+    repairFiles,
+    maxPublicationWaitMs = Infinity,
+    coverage = "include-full",
+  }: {
+    sessionFiles?: string[];
+    repairFiles?: string[];
+    maxPublicationWaitMs?: number;
+    coverage?: "pending" | "include-full";
+  } = {},
 ): Promise<void> {
   const signal = prepared.reportSignal ?? getAsyncWorkSignal();
   signal?.throwIfAborted();
@@ -338,7 +347,8 @@ async function flushPendingUsageCostRefresh(
     key,
     losses.archives,
   );
-  const selectors = sessionFiles && new Set(sessionFiles);
+  const requestedPaths = sessionFiles && new Set(sessionFiles);
+  const selectors = repairFiles ? new Set(repairFiles) : requestedPaths;
   const pending = new Map<UsageCostPublication, AbortSignal | undefined>();
   const lost = losses.missing;
   const missingArchivePaths = new Set<string>();
@@ -375,11 +385,17 @@ async function flushPendingUsageCostRefresh(
   function recordLoss(
     files: string[],
     source: UsageCostRefreshState,
-    { unreadable, archives: selected }: UsageCostPublicationSources,
+    { unreadable, archives: selected, missingPaths }: UsageCostPublicationSources,
   ) {
     linkArchives(selected);
+    for (const absent of missingPaths ?? []) {
+      if (requestedPaths?.has(absent)) {
+        missingArchivePaths.add(absent);
+        lost.set(absent, lost.get(absent) ?? "missing");
+      }
+    }
     for (const file of files) {
-      if (selectors?.has(file) && archives.has(file) && !unreadable?.has(file)) {
+      if (requestedPaths?.has(file) && archives.has(file) && !unreadable?.has(file)) {
         missingArchivePaths.add(file);
       }
       for (const name of aliases(file)) {
@@ -709,7 +725,11 @@ export async function runUsageReportAfterRefresh<
     }
     return result;
   };
-  await flushPendingUsageCostRefresh(prepared, losses, params.sessionFiles, remaining(), "pending");
+  await flushPendingUsageCostRefresh(prepared, losses, {
+    sessionFiles: params.sessionFiles,
+    maxPublicationWaitMs: remaining(),
+    coverage: "pending",
+  });
   const first = await read(true);
   const refresh = request(first);
   if (!refresh) {
@@ -717,7 +737,11 @@ export async function runUsageReportAfterRefresh<
   }
   if (first.staleSessionFiles.length) {
     onInterim?.(first);
-    await flushPendingUsageCostRefresh(prepared, losses, first.staleSessionFiles, remaining());
+    await flushPendingUsageCostRefresh(prepared, losses, {
+      sessionFiles: params.sessionFiles,
+      repairFiles: first.staleSessionFiles,
+      maxPublicationWaitMs: remaining(),
+    });
   } else if (prepared.memory && params.publicationDeadline !== undefined && refresh.completion) {
     const failure = await waitForUsageCostPublication(refresh.completion, remaining(), signal);
     if (failure) {
@@ -777,12 +801,10 @@ export async function loadCapturedSessionCostSummariesFromCache(
   const { databasePath, storePath } = prepared.location;
   const losses = collectMissingTranscripts();
   const { missing } = losses;
-  await flushPendingUsageCostRefresh(
-    prepared,
-    losses,
-    params.sessions.map((session) => session.sessionFile),
-    params.maxPublicationWaitMs,
-  );
+  await flushPendingUsageCostRefresh(prepared, losses, {
+    sessionFiles: params.sessions.map((session) => session.sessionFile),
+    maxPublicationWaitMs: params.maxPublicationWaitMs,
+  });
   const pricingFingerprint = await resolveUsageCostPricingFingerprint(
     prepared.config,
     prepared.agentDir,
@@ -1288,8 +1310,9 @@ async function runQueuedUsageCostRefresh(
               missing.push(...files);
               state.fullRefreshRequested = true;
             },
-            onArchiveSources: (archives) => {
+            onArchiveSources: (archives, missingPaths) => {
               sources.archives = archives;
+              sources.missingPaths = missingPaths;
             },
             onUnreadableTranscripts: (files, selectors = files) => {
               if (files.length) {
@@ -1341,7 +1364,7 @@ async function runQueuedUsageCostRefresh(
           if (signal?.aborted) {
             return;
           }
-          if (missing.length > 0) {
+          if (missing.length > 0 || sources.missingPaths?.size) {
             for (const record of state.lossReaders) {
               record(missing, state, sources);
             }

@@ -471,10 +471,12 @@ export async function executeUsageCostWorker(
   }
   const decodeEnvelope = (row: SessionCostUsageRollupRow) =>
     decodeUsageCostRollupEnvelope(row.valueJson, operation.pricingFingerprint);
+  const missingArchivePaths = new Set<string>();
   const selectedFiles = operation.sessionFiles
     ? await resolveUsageCostTranscriptFiles(operation.sessionFiles, {
         ...access,
         deferredArchives: operation.deferredArchives,
+        missingArchivePaths,
       })
     : [];
 
@@ -1464,7 +1466,8 @@ export async function executeUsageCostWorker(
     changed,
     ...(disappearedDuringScan.size ? { disappearedDuringScan: [...disappearedDuringScan] } : {}),
     ...(missingTranscripts.length ? { missingTranscripts } : {}),
-    ...(archiveSources.size ? { archiveSources } : {}),
+    ...(archiveSources.size || missingArchivePaths.size ? { archiveSources } : {}),
+    ...(missingArchivePaths.size ? { missingArchivePaths } : {}),
     ...(unreadableSelectors.length ? { unreadableSelectors } : {}),
     ...(unreadable.size
       ? {
