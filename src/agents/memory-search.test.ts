@@ -563,7 +563,6 @@ describe("memory search config", () => {
   });
 
   it("keeps inherited memory media policy out of provider-only text embeddings", () => {
-    const multimodal = { enabled: true, modalities: ["image"] as const };
     const cfg = asConfig({
       memory: {
         search: {
@@ -571,7 +570,7 @@ describe("memory search config", () => {
           model: "bge-m3",
           outputDimensionality: 4,
           remote: { baseUrl: "https://agent.example/v1", apiKey: "agent-owner-key" },
-          multimodal: { ...multimodal, allowPartial: false },
+          multimodal: { enabled: true, modalities: ["image"], allowPartial: false },
         },
       },
       models: {
@@ -1123,6 +1122,68 @@ describe("memory search config", () => {
       model: "global-gemini-embed",
       outputDimensionality: 7,
     });
+  });
+
+  it("withholds an agent's router-bound credentials when a separate provider route changes the destination", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "router",
+          model: "router-model",
+          remote: {
+            baseUrl: "https://router.example/v1",
+            apiKey: "router-owned-key",
+            headers: { "X-Router": "owner" },
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: {
+                provider: "box",
+                model: "box-owned-model",
+                remote: {
+                  apiKey: "agent-router-key",
+                  headers: { "X-Agent": "router-bound" },
+                },
+              },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          router: {
+            api: "openai-completions",
+            baseUrl: "https://router.example/v1",
+            models: [],
+          },
+          box: {
+            api: "openai-completions",
+            baseUrl: "https://box.example/v1",
+            apiKey: "box-owned-key",
+            models: [],
+          },
+        },
+      },
+    });
+
+    const normal = resolveMemorySearchConfig(cfg, "main");
+    expect(normal?.remote).toMatchObject({
+      baseUrl: "https://router.example/v1",
+      apiKey: "agent-router-key",
+      headers: { "X-Agent": "router-bound" },
+    });
+
+    const providerOnly = resolveMemorySearchConfigForProvider(cfg, "main", "box");
+    expect(providerOnly).toMatchObject({ provider: "box", model: "box-owned-model" });
+    expect(providerOnly?.remote?.baseUrl).toBeUndefined();
+    expect(providerOnly?.remote?.apiKey).toBeUndefined();
+    expect(providerOnly?.remote?.headers).toBeUndefined();
   });
 
   it("does not merge case-distinct global provider defaults into the requested provider route", () => {

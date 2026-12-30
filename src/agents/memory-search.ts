@@ -326,6 +326,7 @@ function produceMemorySearchConfig(
   options?: {
     scopeInheritedCredentialsToDestination?: boolean;
     skipIndexMediaChecks?: boolean;
+    withholdRemoteCredentials?: boolean;
   },
 ) {
   const indexConfig = resolveMemorySearchIndexConfig(cfg, agentId);
@@ -402,8 +403,12 @@ function produceMemorySearchConfig(
   const remote = includeRemote
     ? {
         baseUrl: overrideRemote?.baseUrl ?? inheritedRemote?.baseUrl,
-        apiKey: overrideRemote?.apiKey ?? inheritedRemote?.apiKey,
-        headers: overrideRemote?.headers ?? inheritedRemote?.headers,
+        apiKey: options?.withholdRemoteCredentials
+          ? undefined
+          : (overrideRemote?.apiKey ?? inheritedRemote?.apiKey),
+        headers: options?.withholdRemoteCredentials
+          ? undefined
+          : (overrideRemote?.headers ?? inheritedRemote?.headers),
         batch: {
           enabled: overrideRemote?.batch?.enabled ?? defaultRemote?.batch?.enabled ?? false,
           wait: true,
@@ -506,6 +511,7 @@ export function resolveMemorySearchConfigForProvider(
     return null;
   }
   const defaultProvider = resolveMemorySearchProviderId(defaults?.provider);
+  const savedRouterBaseUrl = normalizeOptionalString(defaults?.remote?.baseUrl);
   const usesSeparateProviderDefaults =
     overrides?.provider !== undefined && !sameProviderRoute(memoryProvider, defaultProvider, cfg);
   const keepsInheritedSharedRouter =
@@ -513,14 +519,27 @@ export function resolveMemorySearchConfigForProvider(
     getConfiguredMemoryEmbeddingProvider(defaultProvider, cfg)?.id !==
       OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID &&
     overrides?.remote?.baseUrl === undefined &&
-    normalizeOptionalString(defaults?.remote?.baseUrl) !== undefined;
-  const memoryConfig =
-    usesSeparateProviderDefaults && !keepsInheritedSharedRouter
-      ? stripProviderScopedMemoryDefaults(cfg)
-      : cfg;
+    savedRouterBaseUrl !== undefined;
+  const stripsProviderDefaults = usesSeparateProviderDefaults && !keepsInheritedSharedRouter;
+  const savedDestination = resolveEmbeddingRouteDestination(
+    savedRouterBaseUrl,
+    requestedAdapter?.id,
+  );
+  const providerOnlyDestination = resolveEmbeddingRouteDestination(
+    resolveConfiguredProviderBaseUrl(memoryProvider, cfg),
+    requestedAdapter?.id,
+  );
+  const withholdRemoteCredentials =
+    stripsProviderDefaults &&
+    overrides?.remote !== undefined &&
+    overrides.remote.baseUrl === undefined &&
+    savedRouterBaseUrl !== undefined &&
+    (savedDestination === undefined || savedDestination !== providerOnlyDestination);
+  const memoryConfig = stripsProviderDefaults ? stripProviderScopedMemoryDefaults(cfg) : cfg;
   const inheritedModel = produceMemorySearchConfig(memoryConfig, agentId, {
     scopeInheritedCredentialsToDestination: true,
     skipIndexMediaChecks: true,
+    withholdRemoteCredentials,
   });
   if (!inheritedModel) {
     return null;

@@ -594,6 +594,143 @@ it("retains the agent's inherited shared router for provider-only embeddings", a
   }
 });
 
+it("withholds router-bound agent credentials when provider-only embeddings target a separate provider", async () => {
+  type RecordedRequest = {
+    url?: string;
+    authorization?: string;
+    routerHeader?: string | string[];
+    providerHeader?: string | string[];
+  };
+  const routerRequests: RecordedRequest[] = [];
+  const boxRequests: RecordedRequest[] = [];
+  const createRecorder = (target: RecordedRequest[]) =>
+    createServer((request, response) => {
+      void readRequestText(request)
+        .then(() => {
+          target.push({
+            url: request.url,
+            authorization: request.headers.authorization,
+            routerHeader: request.headers["x-router-route"],
+            providerHeader: request.headers["x-provider-route"],
+          });
+          respondJson(response, { data: [{ index: 0, embedding: [1, 0, 0, 0] }] });
+        })
+        .catch((error: unknown) =>
+          response.destroy(error instanceof Error ? error : new Error(String(error))),
+        );
+    });
+  const routerFixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () => createRecorder(routerRequests),
+  });
+  try {
+    const boxFixture = await reserveTestPortListener({
+      offsets: [0],
+      createListener: () => createRecorder(boxRequests),
+    });
+    try {
+      const routerBaseUrl = `http://127.0.0.1:${routerFixture.claim.port}/v1`;
+      const boxBaseUrl = `http://127.0.0.1:${boxFixture.claim.port}/v1`;
+      await withOpenClawTestState({ label: "embedding-router-boundary" }, async (state) => {
+        await state.writeConfig({
+          agents: {
+            ownership: "explicit",
+            entries: {
+              main: {
+                memory: {
+                  search: {
+                    provider: "box",
+                    model: "box-owned-model",
+                    outputDimensionality: 4,
+                    remote: {
+                      apiKey: "synthetic-agent-router-key",
+                      headers: { "x-router-route": "agent-router" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          memory: {
+            search: {
+              enabled: true,
+              provider: "router",
+              model: "router-model",
+              remote: {
+                baseUrl: routerBaseUrl,
+                apiKey: "synthetic-router-key",
+                headers: { "x-router-route": "router" },
+              },
+            },
+          },
+          models: {
+            providers: {
+              router: {
+                api: "openai-completions",
+                baseUrl: routerBaseUrl,
+                models: [],
+              },
+              box: {
+                api: "openai-completions",
+                baseUrl: boxBaseUrl,
+                apiKey: "synthetic-box-key",
+                headers: { "x-provider-route": "box" },
+                models: [],
+              },
+            },
+          },
+          plugins: { enabled: false },
+        });
+        const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+        vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+        vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+          throw new Error(`exit ${code}`);
+        });
+        const argv = "infer embedding create --agent main --provider box --text hello --json".split(
+          " ",
+        );
+        const program = new Command();
+        await registerCapabilityCli(program, ["node", "openclaw", ...argv]);
+        await program.parseAsync(argv, { from: "user" });
+        expect(output).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            ok: true,
+            provider: "openai-compatible",
+            model: "box-owned-model",
+            outputs: [{ text: "hello", embedding: [1, 0, 0, 0], dimensions: 4 }],
+          }),
+          2,
+        );
+        expect(routerRequests).toEqual([]);
+        expect(boxRequests).toEqual([
+          {
+            url: "/v1/embeddings",
+            authorization: "Bearer synthetic-box-key",
+            routerHeader: undefined,
+            providerHeader: "box",
+          },
+        ]);
+      });
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      boxFixture.listener.closeAllConnections();
+      try {
+        await boxFixture.releaseListener();
+      } finally {
+        await boxFixture.claim.release();
+      }
+    }
+  } finally {
+    routerFixture.listener.closeAllConnections();
+    try {
+      await routerFixture.releaseListener();
+    } finally {
+      await routerFixture.claim.release();
+    }
+  }
+});
+
 it("uses the explicit core provider id with a case-variant saved memory provider", async () => {
   const requests: Array<{ url?: string; authorization?: string; body: unknown }> = [];
   const fixture = await reserveTestPortListener({
