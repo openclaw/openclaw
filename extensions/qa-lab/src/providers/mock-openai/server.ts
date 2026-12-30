@@ -102,6 +102,8 @@ import {
   QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE,
   QA_SKILL_WORKSHOP_GIF_PROMPT_RE,
   QA_SKILL_WORKSHOP_REVIEW_PROMPT_RE,
+  QA_FAILED_READ_PROMPT_RE,
+  QA_MISSING_READ_PATH,
   QA_RELEASE_AUDIT_PROMPT_RE,
   QA_TOOL_SEARCH_FAILURE_PROMPT_RE,
   QA_MCP_CODE_MODE_PROMPT_RE,
@@ -372,16 +374,31 @@ const PERSONAL_TASK = {
   requestPath: "PERSONAL_TASK_LEDGER.md",
 };
 
-function requestedReadPath(prompt: string) {
-  const fixture = [...PERSONAL_FOLLOWTHROUGH_FIXTURES, REPO_FOLLOWTHROUGH, PERSONAL_TASK].find(
-    (entry) => entry.prompt.test(prompt),
-  );
-  return (
-    fixture?.requestPath ??
-    (/tool continuity check|\b(read|inspect|repo|docs|scenario|kickoff)\b/i.test(prompt)
-      ? readTargetFromPrompt(prompt)
-      : undefined)
-  );
+const RELEASE_AUDIT = {
+  prompt: QA_RELEASE_AUDIT_PROMPT_RE,
+  requestPath: "audit-fixture/README.md",
+};
+
+function requestedReadPath(
+  prompt: string,
+  provider: ReturnType<typeof resolveMockProviderVariant>,
+) {
+  const fixture = [
+    { prompt: QA_FAILED_READ_PROMPT_RE, requestPath: QA_MISSING_READ_PATH },
+    RELEASE_AUDIT,
+    ...PERSONAL_FOLLOWTHROUGH_FIXTURES,
+    REPO_FOLLOWTHROUGH,
+    PERSONAL_TASK,
+  ].find((entry) => entry.prompt.test(prompt));
+  if (fixture) {
+    return fixture.requestPath;
+  }
+  if (/(worked, failed, blocked|worked\/failed\/blocked|source and docs)/i.test(prompt)) {
+    return sourceDiscoveryReadPathForProvider(provider);
+  }
+  return /tool continuity check|\b(read|inspect|repo|docs|scenario|kickoff)\b/i.test(prompt)
+    ? readTargetFromPrompt(prompt)
+    : undefined;
 }
 
 function requestedSearchTool(prompt: string) {
@@ -407,7 +424,7 @@ function toolSearchQueries(targetTool: string) {
   };
 }
 
-function matchesRequestedCall(prompt: string, plan: MockToolPlan) {
+function matchesRequestedCall(prompt: string, plan: MockToolPlan, model: string) {
   const search = requestedSearchTool(prompt);
   if (search) {
     return plan.plannedToolName === "tool_search"
@@ -418,7 +435,7 @@ function matchesRequestedCall(prompt: string, plan: MockToolPlan) {
   return (
     plan.plannedToolName === "read" &&
     typeof plan.plannedToolArgs?.path === "string" &&
-    plan.plannedToolArgs.path === requestedReadPath(prompt)
+    plan.plannedToolArgs.path === requestedReadPath(prompt, resolveMockProviderVariant(model))
   );
 }
 
@@ -1454,9 +1471,9 @@ async function buildResponsesPayload(
       ].join("\n"),
     });
   }
-  if (QA_RELEASE_AUDIT_PROMPT_RE.test(prompt)) {
+  if (RELEASE_AUDIT.prompt.test(prompt)) {
     if (!hasCompletedToolOutput) {
-      return buildToolCallEventsWithArgs("read", { path: "audit-fixture/README.md" });
+      return buildToolCallEventsWithArgs("read", { path: RELEASE_AUDIT.requestPath });
     }
     if (/Release readiness task|current checklist/i.test(toolOutput)) {
       return buildToolCallEventsWithArgs("read", {
@@ -1737,7 +1754,7 @@ async function buildResponsesPayload(
   const readPrompt = options.activeTask.prompt ?? currentPrompt;
   const readPath =
     !options.activeTask.readAnswered && !hasCompletedToolOutput
-      ? requestedReadPath(readPrompt)
+      ? requestedReadPath(readPrompt, providerVariant)
       : undefined;
   if (readPath && /tool continuity check/i.test(readPrompt)) {
     return buildToolCallEventsWithArgs("read", { path: readPath });
@@ -1818,14 +1835,6 @@ async function buildResponsesPayload(
     if (taskEvidenceText.includes("# Personal task ledger")) {
       return buildToolCallEventsWithArgs("read", { path: "FOLLOWTHROUGH_NOTE.md" });
     }
-  }
-  if (
-    /(worked, failed, blocked|worked\/failed\/blocked|source and docs)/i.test(prompt) &&
-    !hasCompletedToolOutput
-  ) {
-    return buildToolCallEventsWithArgs("read", {
-      path: sourceDiscoveryReadPathForProvider(providerVariant),
-    });
   }
   if (readPath) {
     return buildToolCallEventsWithArgs("read", { path: readPath });
@@ -1939,10 +1948,12 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       activeTask.userItem &&
       !activeTask.readAnswered &&
       !completion.conflictingEcho &&
-      (codeModeControlJson?.status !== "waiting" || completion.pendingWait) &&
+      (codeModeControlJson?.status !== "waiting" ||
+        (completion.pendingWait &&
+          (!prior.started || (prior.write && prior.compactionRetry === "active")))) &&
       rootCallId === undefined &&
       echoedPlan &&
-      matchesRequestedCall(taskPrompt, echoedPlan);
+      matchesRequestedCall(taskPrompt, echoedPlan, model);
     const replacesUnanchoredCall =
       activeTask.beforeUnanchoredReceipt &&
       ((prior.write !== undefined && !compactionTask) ||

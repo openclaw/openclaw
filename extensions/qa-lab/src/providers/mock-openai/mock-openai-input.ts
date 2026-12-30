@@ -537,7 +537,9 @@ export function readToolTurn(input: ResponsesInputItem[], findPlan?: FindMockToo
   const start = taskTurnStart(input, end);
   const lastId = readToolOutputCallId(output);
   const call = start > 0 && findToolCallByCallId(input, lastId);
-  if ((!call || input.lastIndexOf(call) >= start) && !findPlan?.(lastId)?.retired) {
+  const lastPlan = findPlan?.(lastId);
+  const unanchored = start > 0 && !call && lastPlan !== undefined && !lastPlan.retired;
+  if (!unanchored && (!call || input.lastIndexOf(call) >= start) && !lastPlan?.retired) {
     return { output };
   }
 
@@ -557,13 +559,19 @@ export function readToolTurn(input: ResponsesInputItem[], findPlan?: FindMockToo
     } else if (isResponsesToolCallOutput(item)) {
       const id = readToolOutputCallId(item);
       const plan = findPlan?.(id);
-      const owner = calls.get(baseCallId(id));
+      const base = baseCallId(id);
+      if (unanchored && (plan || (id !== base && findPlan?.(base)))) {
+        continue;
+      }
+      const owner = calls.get(base);
       if (plan ? !plan.retired : owner && matchesMockCall(id, owner.call_id, owner.id)) {
         current = item;
       }
     }
   }
-  return current ? { output: current } : { output, activeCall };
+  return current
+    ? { output: current }
+    : { output, activeCall: unanchored ? undefined : activeCall };
 }
 
 export function findCurrentToolOutput(input: ResponsesInputItem[]) {

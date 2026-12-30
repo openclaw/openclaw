@@ -1985,7 +1985,7 @@ describe("qa mock openai server", () => {
     },
   );
 
-  it.each(["direct", "resume", "between", "catalog", "restored"])(
+  it.each(["direct", "resume", "between", "catalog", "restored", "late", "late resume"])(
     "retains a replacement's paired read while retiring the pending write (%s)",
     async (mode) => {
       const server = await startMockServer();
@@ -2001,10 +2001,16 @@ describe("qa mock openai server", () => {
       if (mode === "resume" || mode === "between") {
         input.splice(mode === "between" ? 2 : 3, 0, ...userInputs("Continue after compaction."));
       }
+      const late = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
+      if (mode.startsWith("late")) {
+        input.push(late);
+        if (mode === "late resume") {
+          input.push(...userInputs("Continue after compaction."));
+        }
+      }
       const result = await respondOpenAi(server, input, options);
       expectNoTool(result);
       expect(outputText(result)).toContain("bbbbbbbb-2222");
-      const late = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
       for (const replay of [[late], userInputs(compactionPrompt, write, late)]) {
         const after = await respondOpenAi(server, replay, options);
         expectNoTool(after);
@@ -2650,7 +2656,7 @@ describe("qa mock openai server", () => {
       const poll = findToolCall(await respondOpenAi(server, running, options("source")), "wait");
       const next = toolResult(callIdOf(poll, "wait"), output);
       const marker = "Protocol note: replay unsafe after write.";
-      for (const mode of ["exec", "poll", "failed", "mismatch"]) {
+      for (const mode of ["exec", "poll", "exec late", "poll late", "failed", "mismatch"]) {
         const target = options(mode);
         const direct = { client_metadata: target.client_metadata };
         const write = findToolCall(await respondOpenAi(server, compactionPrompt, direct), "write");
@@ -2664,13 +2670,76 @@ describe("qa mock openai server", () => {
           expect(await openAiReply(server, [late], direct)).toBe(marker);
           continue;
         }
-        const resumed =
-          mode === "poll" ? userInputs(...running, poll, next, stalledResume) : running;
+        const polled = mode.startsWith("poll");
+        const resumed = polled ? userInputs(...running, poll, next, stalledResume) : [...running];
+        if (mode.endsWith("late")) {
+          resumed.push(late);
+        }
         const wait = findToolCall(await respondOpenAi(server, resumed, target), "wait");
         expect(callArgs(wait)).toEqual(native ? { cell_id: "read-1" } : { runId: "read-1" });
-        const step = mode === "poll" ? next : pending;
+        const step = polled ? next : pending;
         expect(findToolCall(await respondOpenAi(server, [step], target), "wait")).toEqual(wait);
         expect(await openAiReply(server, [late], direct)).not.toBe(marker);
+      }
+    },
+  );
+
+  it.each(["guest", "native"])(
+    "matches the pending %s replacement to the requested fixture",
+    async (surface) => {
+      const server = await startMockServer();
+      const native = surface === "native";
+      const options = (session_id: string) => ({
+        tools: native ? NATIVE_CODE_MODE_TOOLS : CODE_MODE_TOOLS,
+        client_metadata: { session_id },
+      });
+      const prompt = "Failed tool terminal recovery QA check: read the missing file.";
+      const missing = "ENOENT: qa-failed-terminal-missing-file.txt";
+      const pending = native
+        ? "Script running with cell ID cell-1\nOutput:\n"
+        : JSON.stringify({ status: "waiting", runId: "cell-1" });
+      for (const [task, source] of [
+        [prompt, prompt],
+        [prompt, "Read QA_KICKOFF_TASK.md first."],
+        [
+          "Release readiness audit for the small project",
+          "Release readiness audit for the small project",
+        ],
+        ["Read source and docs", "Read source and docs"],
+      ] as const) {
+        const exec = outputItem(await respondOpenAi(server, source, options("source-" + source)));
+        const id = callIdOf(exec, "exec");
+        const receipt = native
+          ? { type: "custom_tool_call_output", call_id: id, output: pending }
+          : toolResult(id, pending);
+        const target = options("target-" + source);
+        const direct = { client_metadata: target.client_metadata };
+        const write = findToolCall(await respondOpenAi(server, compactionPrompt, direct), "write");
+        const late = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
+        const response = await respondOpenAi(server, userInputs(task, exec, receipt), target);
+        if (task !== source) {
+          expectNoTool(response);
+          expect(await openAiReply(server, [late], direct)).toBe(
+            "Protocol note: replay unsafe after write.",
+          );
+          continue;
+        }
+        const poll = findToolCall(response, "wait");
+        expect(callArgs(poll)).toEqual(native ? { cell_id: "cell-1" } : { runId: "cell-1" });
+        if (task === prompt) {
+          const result = toolResult(
+            callIdOf(poll, "wait"),
+            native
+              ? "Script failed\nWall time: 0.1 seconds\nOutput:\nScript error: " + missing
+              : JSON.stringify({ status: "failed", error: missing }),
+          );
+          expect(await openAiReply(server, userInputs(task, result), target)).toBe(
+            "The requested file could not be read: ENOENT. QA-FAILED-TOOL-FINALIZED-OK",
+          );
+        }
+        expect(await openAiReply(server, [late], direct)).not.toBe(
+          "Protocol note: replay unsafe after write.",
+        );
       }
     },
   );

@@ -378,6 +378,7 @@ export const QA_SUBAGENT_TERMINAL_METADATA_SENTINEL = "QA-SUBAGENT-TERMINAL-INTE
 export const QA_NATIVE_STOP_DELAY_PROMPT_RE =
   /subagent recovery worker native command target proof\.\s*wait until stopped\./i;
 export const QA_NATIVE_STOP_DELAY_MS = 180_000;
+export const QA_FAILED_READ_PROMPT_RE = /failed tool terminal recovery qa check/i;
 export const QA_MISSING_READ_PATH = "qa-failed-terminal-missing-file.txt";
 export const QA_IMAGE_GENERATION_SUCCESS =
   "Protocol note: generated the QA lighthouse image successfully.";

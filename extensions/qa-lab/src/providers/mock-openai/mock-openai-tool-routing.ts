@@ -11,6 +11,7 @@ import {
   matchesMockCall,
   type ResponsesInputItem,
   type StreamEvent,
+  QA_FAILED_READ_PROMPT_RE,
   QA_MISSING_READ_PATH,
   parseJsonObjectBody,
 } from "./mock-openai-contracts.js";
@@ -367,7 +368,7 @@ export function buildFailedReadScenarioEvents(
   projectedReadError: string | null | undefined,
   completion: ReturnType<typeof readScenarioToolCompletion>,
 ) {
-  if (!/failed tool terminal recovery qa check/i.test(task)) {
+  if (!QA_FAILED_READ_PROMPT_RE.test(task)) {
     return undefined;
   }
   let error = projectedReadError;

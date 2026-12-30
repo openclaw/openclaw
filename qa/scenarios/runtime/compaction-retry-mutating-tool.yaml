@@ -252,9 +252,8 @@ flow:
               writeWireToolName !== 'exec' || (() => {
                 const request = terminalContinuations[0];
                 const output = String(request.toolOutput ?? '');
-                if (request.codeModeExecSurface !== writeRequest.codeModeExecSurface) return false;
-                if (request.codeModeExecSurface === 'native') return output.startsWith('Script completed\n');
-                if (request.codeModeExecSurface !== 'guest') return false;
+                if (writeRequest.codeModeExecSurface === 'native') return output.startsWith('Script completed\n');
+                if (writeRequest.codeModeExecSurface !== 'guest') return false;
                 try {
                   const receipt = JSON.parse(output);
                   if (receipt?.error !== undefined || receipt?.isError === true || receipt?.is_error === true) return false;

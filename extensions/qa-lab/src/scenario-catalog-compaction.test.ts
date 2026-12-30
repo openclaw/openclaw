@@ -328,7 +328,7 @@ describe("qa compaction scenario catalog", () => {
     expect(waits("native", { cell_id: "" })).toBe(false);
     expect(waits("native", { cell_id: "other" })).toBe(false);
 
-    const accepts = (surface: string, output: string, planned = surface) =>
+    const accepts = (surface: string | undefined, output: string, planned = surface) =>
       runInNewContext(terminal, {
         writeWireToolName: "exec",
         writeRequest: { codeModeExecSurface: planned },
@@ -337,6 +337,14 @@ describe("qa compaction scenario catalog", () => {
     const created = { changed: true, created: true };
     const wrapped = { status: "completed", replaySafe: false, value: created };
     expect(accepts("native", "Script completed\nOutput:")).toBe(true);
+    for (const [planned, output] of [
+      ["guest", JSON.stringify(wrapped)],
+      ["native", "Script completed\nOutput:\n"],
+    ] as const) {
+      expect(accepts(undefined, output, planned)).toBe(true);
+      expect(accepts(planned === "native" ? "guest" : "native", output, planned)).toBe(true);
+      expect(accepts(undefined, output)).toBe(false);
+    }
     expect(accepts("native", "Script terminated\n")).toBe(false);
     expect(accepts("native", JSON.stringify(created))).toBe(false);
     expect(accepts("guest", JSON.stringify(created))).toBe(true);
