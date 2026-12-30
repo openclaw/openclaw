@@ -108,13 +108,13 @@ const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> =
     "The device worker requires an update before it can host sessions. On the device, stop the node, run `openclaw update`, then start the node again, even if the update fails. If the update succeeds but the device is still refused, this Gateway may need a newer release than the device's update channel offers.",
   "runner-offline": formatRunFailurePresentationText(RUNNER_OFFLINE_PRESENTATION),
   [AcpRuntimeError.toolOwnershipChanged]:
-    "The local agent session's tool binding changed before this turn could run. Try your message again, or start a new conversation with /new if it keeps happening.",
+    "The local agent session's tool binding changed before this turn could run. Start a new conversation with /new, then send your message again.",
   [ACPX_STALE_HANDLE]:
     "The saved local agent session was replaced before this turn could run. Check recent messages and try again, or start a new conversation with /new.",
   [AcpRuntimeError.generationSuperseded]:
     "The local agent session was reset while this turn was starting. Check recent messages and try again.",
   [AcpRuntimeError.processLeaseConflict]:
-    "Another active session or gateway currently owns this local agent process. Wait a moment and try again, or start a new conversation with /new if it keeps happening.",
+    "OpenClaw could not confirm that it owns the local agent process saved for this conversation, so this turn was not run. Restart OpenClaw, then send your message again. If it is still refused, start a new conversation with /new.",
   [AcpRuntimeError.sessionChangedBeforeSend]:
     "This conversation changed before your message was sent. Check recent messages, then try again.",
 };

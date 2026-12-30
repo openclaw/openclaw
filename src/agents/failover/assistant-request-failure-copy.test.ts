@@ -376,6 +376,18 @@ describe("renderAssistantRequestFailureCopy", () => {
     }
   });
 
+  it("orders ACP tool binding and process lease guidance by what clears them", () => {
+    const toolBinding = renderRuntimeCoordinationFailureCopy(AcpRuntimeError.toolOwnershipChanged);
+    expect(toolBinding).toContain("Start a new conversation with /new, then send");
+    expect(toolBinding).not.toMatch(/try your message again/iu);
+    const lease = renderRuntimeCoordinationFailureCopy(AcpRuntimeError.processLeaseConflict);
+    expect(lease).toContain("could not confirm that it owns the local agent process");
+    expect(lease).toMatch(
+      /Restart OpenClaw, then send.*If it is still refused, start a new conversation with \/new/u,
+    );
+    expect(lease).not.toMatch(/wait|currently owns|another/iu);
+  });
+
   it("gives recovery guidance after a tool-result request is rejected", () => {
     const detail = "A maximum of 4 blocks with cache_control may be provided. Found 5.";
     const errorBody = JSON.stringify({

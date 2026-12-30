@@ -190,7 +190,7 @@ it.each([
   [
     AcpRuntimeError.processLeaseConflict,
     "ACPX process lease lease-canary-987654 belongs to another gateway",
-    "currently owns this local agent process",
+    "could not confirm that it owns the local agent process",
   ],
   [
     AcpRuntimeError.sessionChangedBeforeSend,
