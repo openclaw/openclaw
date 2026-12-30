@@ -168,7 +168,11 @@ describe("coalesceAgentRunFrames", () => {
   });
 
   it.each([
-    { label: "continues the turn above", reply: {}, frames: [["run-2", "run-3"]] },
+    {
+      label: "continues the turn of the question it answers",
+      reply: { openclawDelivery: { replyToId: "user:second" } },
+      frames: [["run-2", "run-3"]],
+    },
     {
       label: "gets its own frame when it answers an earlier question",
       reply: { openclawDelivery: { replyToId: "user:first" } },

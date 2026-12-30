@@ -17,6 +17,7 @@ import {
 export type AgentEventTestHarnessOptions = {
   now?: number;
   resolveSessionKeyForRun?: (runId: string, options?: { agentId?: string }) => string | undefined;
+  resolveChatRunSource?: AgentEventHandlerOptions["resolveChatRunSource"];
   lifecycleErrorRetryGraceMs?: number;
   delegateChatError?: AgentEventHandlerOptions["delegateChatError"];
   settleTrackedTerminal?: AgentEventHandlerOptions["settleTrackedTerminal"];
@@ -103,6 +104,7 @@ export function createAgentEventTestHarness(params?: AgentEventTestHarnessOption
     updateRunToolErrorSummary: params?.updateRunToolErrorSummary,
     resolveSessionActiveRunState: params?.resolveSessionActiveRunState,
     getSessionRowProjection: params?.getSessionRowProjection,
+    resolveChatRunSource: params?.resolveChatRunSource,
   });
 
   return {

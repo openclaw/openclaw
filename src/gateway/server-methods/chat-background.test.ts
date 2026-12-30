@@ -6,8 +6,8 @@ import {
 import { createEmbeddedRunHandle } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createAgentEventTestHarness } from "../server-chat.agent-events.test-harness.js";
 import { withGatewaySessionEntry } from "../session-utils-store.js";
-import { canClientMoveChatRun } from "./chat-background.js";
 import { seedHistorySession } from "./chat-history-fixtures.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { chatRpc } from "./chat-rpc-fixture.test-support.js";
@@ -55,8 +55,15 @@ it("moves only the starter's workflow command and shows the action only to them"
       source.input.claim?.operation,
     );
     try {
-      expect(canClientMoveChatRun(source, owner)).toBe(true);
-      expect(canClientMoveChatRun(source, other)).toBe(false);
+      const events = createAgentEventTestHarness({ resolveChatRunSource: () => source });
+      events.register("agent-run", scope.sessionKey, runId);
+      await events.emit("agent-run", "run_status", { phase: "running_tool" });
+      const broadcast = events.agent().at(-1)?.[2];
+      const projectFor = broadcast?.prepareSessionProjection?.();
+      const offered = (client: typeof owner) =>
+        projectFor?.(client)?.payload?.data?.canMoveToBackground;
+      expect([offered(owner), offered(other)]).toEqual([true, false]);
+      await events.handler.dispose();
 
       const readOnly = { ...owner, connect: { ...owner.connect, scopes: ["operator.read"] } };
       expect((await chatRpc(context, readOnly, "chat.background", params))[0]).toBe(false);

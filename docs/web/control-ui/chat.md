@@ -533,14 +533,14 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 ## Stop and abort
 
 - **Stop** and `/stop` end the current turn and its sub-agents. Your draft and queued messages are kept. Plain text `stop` is a normal message.
-- **Run in background** beside a workflow skill’s command frees the chat; the workflow resumes when it ends, replying to your question. Stop it from **Details**.
+- **Run in background** beside a workflow skill’s command frees the chat; its answer links to your question. Stop it in **Details**.
 - You can stop your own work from any device. Owning or joining a conversation doesn't let you stop someone else's work.
 - **Queue paused** covers this pane’s unsent messages (**Resume** or **Clear paused**). Accepted messages can run.
 - If Stop could not end every sub-agent, check `/subagents list`. See [Sub-agent stopping](/tools/subagents#stopping).
 
 ### Follow-ups while the agent is working
 
-- **Queue** waits for the final reply, including command and sub-agent results. While a [question](/tools/ask-user) is open, messages use **Steer** instead.
+- **Queue** waits for the final reply, including command and sub-agent results. With Queue, messages sent during an open [question](/tools/ask-user) use **Steer** instead.
 - **Steer** gives the agent your message after its current step. Until then, it waits above the composer as **Steering…**.
 
 Set the default in **Settings → Appearance → Chat → Follow-ups while the agent is working**.

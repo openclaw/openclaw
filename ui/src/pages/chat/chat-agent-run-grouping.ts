@@ -8,6 +8,7 @@ import {
   groupEndsRunInFailure,
   hasTerminalRunOutcome,
 } from "./chat-assistant-reply.ts";
+import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import {
   chatItemStartsDisplayTurn,
@@ -150,9 +151,15 @@ export function agentRunFrameActiveStatusParts(
     : undefined;
 }
 
-function repliesToEarlierMessage(item: AgentRunFrameInput): boolean {
+function repliesToEarlierMessage(
+  item: AgentRunFrameInput,
+  turnMessageId: string | undefined,
+): boolean {
   return chatItemGroups(item).some((group) =>
-    group.messages.some(({ message }) => normalizeMessage(message).replyTarget?.kind === "id"),
+    group.messages.some(({ message }) => {
+      const target = normalizeMessage(message).replyTarget;
+      return target?.kind === "id" && target.id !== turnMessageId;
+    }),
   );
 }
 
@@ -195,6 +202,7 @@ export function coalesceAgentRunFrames(
   let resuming = false;
   let afterHandoff = false;
   let wake: FrameWake | undefined;
+  let turnMessageId: string | undefined;
   let wakes = new Map<AgentRunFramePart, FrameWake>();
   const addPart = (item: AgentRunFramePart) => {
     const last = parts.at(-1);
@@ -306,6 +314,9 @@ export function coalesceAgentRunFrames(
       presentationBoundaryKey = boundaryGroup.key;
       segmentId = undefined;
       const nextBoundaryId = groupBoundaryId(boundaryGroup);
+      if (boundaryGroup.role === "user") {
+        turnMessageId = persistedMessageEntryId(boundaryGroup.messages[0]?.message) ?? undefined;
+      }
       if (
         boundaryGroup.role === "user" ||
         hasForwardedSource(boundaryGroup) ||
@@ -327,7 +338,12 @@ export function coalesceAgentRunFrames(
       addPart(item);
       continue;
     }
-    if (resuming && candidateRunId && candidateRunId !== runId && repliesToEarlierMessage(item)) {
+    if (
+      resuming &&
+      candidateRunId &&
+      candidateRunId !== runId &&
+      repliesToEarlierMessage(item, turnMessageId)
+    ) {
       flush();
       afterHandoff = false;
     }

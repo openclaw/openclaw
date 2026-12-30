@@ -11,6 +11,7 @@ import {
 } from "../../sessions/session-controller.identity.js";
 import {
   getRpcSourceForGateway,
+  getRpcSourceIdentity,
   isRpcSourceActive,
 } from "../../sessions/session-controller.rpc-sources.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.types.js";
@@ -31,6 +32,7 @@ import {
   getChatRunAbortAuthority,
   resolveChatAbortRequester,
 } from "./chat-abort-authorization.js";
+import { resolveAuthenticatedPersonalGatewayProfileId } from "./gateway-personal-caller.js";
 import { respondError } from "./response.js";
 import type { GatewayClient, GatewayRequestHandler } from "./types.js";
 
@@ -54,14 +56,41 @@ function commandBackgroundFor(source: RpcSourceRef | undefined) {
     : undefined;
 }
 
+function clientRequester(source: RpcSourceRef, client: GatewayClient | null) {
+  const requester = resolveChatAbortRequester(client);
+  const profileId = resolveAuthenticatedPersonalGatewayProfileId(client);
+  const { agentId, sessionKey, sessionId } = getRpcSourceIdentity(source);
+  return profileId && agentId && sessionId
+    ? {
+        ...requester,
+        personalAuthority: {
+          profileId,
+          target: { agentId, sessionKey, sessionId },
+          assertCurrent: () => {},
+        },
+      }
+    : requester;
+}
+
 export function canClientMoveChatRun(source: RpcSourceRef, client: GatewayClient | null) {
   const scopes = client?.connect.scopes ?? [];
-  return (
-    commandBackgroundFor(source)?.available() === true &&
-    (authorizeOperatorScopesForMethod(METHOD, scopes).allowed ||
-      requiresSessionParticipation(METHOD, scopes, undefined)) &&
-    canRequesterAbortChatRun(getChatRunAbortAuthority(source), resolveChatAbortRequester(client))
-  );
+  if (
+    commandBackgroundFor(source)?.available() !== true ||
+    !(
+      authorizeOperatorScopesForMethod(METHOD, scopes).allowed ||
+      requiresSessionParticipation(METHOD, scopes, undefined)
+    )
+  ) {
+    return false;
+  }
+  try {
+    return canRequesterAbortChatRun(
+      getChatRunAbortAuthority(source),
+      clientRequester(source, client),
+    );
+  } catch {
+    return false;
+  }
 }
 
 export const handleChatBackground: GatewayRequestHandler = async (options) => {
