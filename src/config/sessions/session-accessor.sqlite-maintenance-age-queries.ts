@@ -102,8 +102,55 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
     .whereRef("pending.session_key", "=", "age_rows.session_key")
     .where("archived_at", "is", null)
     .selectAll("age_rows");
+  const pageSize = 64;
+  function* readPages<Row>(read: (previous: Row | undefined) => IterableIterator<Row>) {
+    let previous: Row | undefined;
+    while (true) {
+      let count = 0;
+      for (const row of read(previous)) {
+        previous = row;
+        count++;
+        yield row;
+      }
+      if (count < pageSize) {
+        return;
+      }
+    }
+  }
+
   function activityQueries(kind: "dashboard" | "cron") {
     const rows = namespaceRows(kind);
+    if (postgres && kind === "cron") {
+      // The two branches are disjoint, so the session key alone is a stable cursor.
+      const cron = db.selectFrom(rows.unionAll(uncertified).as("cron_rows")).selectAll();
+      const prepare = (bounded: boolean) =>
+        prepareSqliteQueryIterator<{ maximum?: number; previous?: ActivityRow }, ActivityRow>(
+          database,
+          (parameter) =>
+            cron
+              .$if(bounded, (query) =>
+                query.where(
+                  "updated_at",
+                  "<",
+                  parameter(({ maximum }) => maximum ?? null),
+                ),
+              )
+              .where(
+                "session_key",
+                ">",
+                parameter(({ previous }) => previous?.session_key ?? ""),
+              )
+              .orderBy("session_key", "asc")
+              .limit(pageSize),
+        );
+      const all = prepare(false);
+      const before = prepare(true);
+      return {
+        all: () => readPages<ActivityRow>((previous) => all({ previous })),
+        before: (maximum: number) =>
+          readPages<ActivityRow>((previous) => before({ maximum, previous })),
+      };
+    }
     return {
       all: prepareSqliteQueryIterator(database, () => rows.unionAll(uncertified)),
       before: prepareSqliteQueryIterator<number, ActivityRow>(database, (parameter) => {
@@ -115,7 +162,6 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
     };
   }
   type AgeRow = Pick<ActivityRow, "session_key" | "updated_at">;
-  const pageSize = 64;
   const after = prepareSqliteQueryIterator<{ minimum: number; previous?: AgeRow }, AgeRow>(
     database,
     (parameter) => {
@@ -147,20 +193,7 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
 
   return {
     after: postgres
-      ? function* (minimum: number) {
-          let previous: AgeRow | undefined;
-          while (true) {
-            let count = 0;
-            for (const row of after({ minimum, previous })) {
-              previous = row;
-              count++;
-              yield row;
-            }
-            if (count < pageSize) {
-              return;
-            }
-          }
-        }
+      ? (minimum: number) => readPages<AgeRow>((previous) => after({ minimum, previous }))
       : (minimum: number) => after({ minimum }),
     activity: prepareSqliteQueryIterator(database, () => ordered.selectAll("age_rows")),
     activityBefore: prepareSqliteQueryIterator<number, ActivityRow>(database, (parameter) =>
