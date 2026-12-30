@@ -10,7 +10,7 @@ export const SESSIONS_HISTORY_TOOL_DISPLAY_SUMMARY = "Read sanitized session his
 export const SESSIONS_SEARCH_TOOL_DISPLAY_SUMMARY = "Search past chats.";
 export const SESSIONS_SEND_TOOL_DISPLAY_SUMMARY = "Run same-Gateway session/agent.";
 export const SESSIONS_SEND_RESULT_GUIDANCE =
-  'Accepted results report target admission as `targetDisposition: "queued"` or `"steered"`; `delivery.status` is only later reply delivery state, and neither proves target completion.';
+  'Report a queued turn only on `status: "accepted"` with `targetDisposition: "queued"`. A runId alone can accompany an error. `"steered"` joins a run. `delivery.status` tracks reply delivery, not completion.';
 export const SESSIONS_SPAWN_TOOL_DISPLAY_SUMMARY =
   "Spawn hidden subagent (ephemeral) or visible work session (durable).";
 export const SESSIONS_SPAWN_SUBAGENT_TOOL_DISPLAY_SUMMARY = "Spawn subagent session.";
@@ -73,7 +73,7 @@ export function describeSessionsListTool(
       ? "Embedded inventory has no personal pin state. To list your pins, use a signed-in Gateway chat."
       : "pinned selects the signed-in requester's sidebar; omitted pin state is unknown.",
     "Metadata-only by default. limit defaults to 100; larger requests stay valid but limitApplied never exceeds 200. count is this page, not an inventory total. Continue with nextOffset and identical filters while hasMore; truncationReason names a scan/byte budget. Pages are live: deduplicate by agentId/key/sessionId or restart for a fresh inventory. archived=all includes active and archived rows.",
-    "Preview recent messages inline via includeLastMessage/messageLimit; includeDerivedTitles adds derived titles. enrichmentOmitted means previews exceeded the byte budget; read history separately.",
+    "Preview recent messages inline via includeLastMessage/messageLimit (up to 20 per session); includeDerivedTitles adds derived titles. enrichmentOmitted means previews exceeded the byte budget; read history separately.",
     "hasBoard reports saved dashboard presence without content; omitted means unknown, not empty. Use before history/send target selection.",
     "Never loop-poll sessions_list for children; check status only on demand, debug, or intervention.",
     ...(options?.sessionLinkBase ? [describeSessionLinkRule(options.sessionLinkBase)] : []),
@@ -105,7 +105,10 @@ export function describeSessionsSendTool(options?: { allowThreadTargets?: boolea
     "A session identifies model context, not an external address. A send does not wait for a reply unless you set timeoutSeconds above 0. A peer session's reply comes back only inline, within that wait; otherwise nothing is sent back, so read it later with sessions_history. Your own child's result and a self-send's result still arrive once. Continue with another sessions_send; post to channels with message.",
     SESSIONS_SEND_RESULT_GUIDANCE,
     "Omit mode to automatically continue your paused native child task; returns runId/taskRunId with task-owned completion instead of an inline wait. A timeoutSeconds:0 send to a busy session joins its active run at the next step, under that run's own permissions, without a separate completion notice; use mode:followup when the work needs its own separate turn. A waiting peer send (timeoutSeconds above 0) starts a separate turn. As a supervised child, a send to the parent that receives your final result starts no parent turn and gets no reply: it joins the parent's active run or is recorded in its history for the parent's next turn. A send to your own busy child steers its active run instead of queueing a turn for after it ends. An idle recipient or a default self-send starts a new turn; timeoutSeconds bounds waiting for the separately admitted turn’s reply. mode:notify queues ephemeral context for the next turn without waking or starting work (bounded process memory, not a durable inbox). mode:steer joins an active run that accepts the input; otherwise it starts a new turn as a zero-wait followup, and targetDisposition reports which happened. mode:followup always starts a separate turn and preserves its independent reply; it does not resume a paused task. mode:resume requires a paused native child task and rejects positive timeoutSeconds.",
-    `${options?.allowThreadTargets ? "" : "Thread chats rejected: target parent channel. "}Missing configured-agent main created. status "no_reply" is terminal, so do not wait for another reply.`,
+    ...(options?.allowThreadTargets
+      ? []
+      : ["Thread chats rejected. Continue in the original thread."]),
+    'Missing configured-agent main created. status "no_reply" is terminal, so do not wait for another reply.',
     "A timeoutSeconds:0 send that starts a new turn for your existing native child gives this turn a completion to await with sessions_yield, even while queued.",
   ].join(" ");
 }
@@ -140,7 +143,13 @@ export function describeSessionsSpawnTool(options?: {
     const limits = delegation
       ? `Inherits this conversation's sandbox and permission limits. ${grant}`
       : "Inherits this conversation's sandbox and permission mode. Normal delegation rules apply to tools. This is not a supervised child or transcript fork.";
-    return `Create a persistent visible session only for user-requested independent sessions, tasks, or standalone recurring automations. Ordinary helper delegation and unrequested follow-ups do not authorize creation. For standalone recurring automation, create an idle named session, then schedule against its returned sessionKey. Omit message for idle; supply it to start work. ${limits} Returns sessionKey, sessionId, runStarted and, when available, runId or runError. Startup failure leaves the session available. No child completion event or yield expectation.`;
+    const reach =
+      options.spawnRestricted ||
+      options.sessionToolsVisibility === "tree" ||
+      options.sessionToolsVisibility === "self"
+        ? " Your session tools may not reach it afterwards, so put the whole brief in message."
+        : "";
+    return `Create a persistent visible session only for user-requested independent sessions, tasks, or standalone recurring automations. Ordinary helper delegation and unrequested follow-ups do not authorize creation. For standalone recurring automation, create an idle named session, then schedule against its returned sessionKey. Omit message for idle; supply it to start work. ${limits} Returns sessionKey, sessionId, runStarted and, when available, runId or runError. Startup failure leaves the session available. The session is top-level: this conversation is not its parent, it stays open if this conversation is archived or deleted, and nothing reports back. After a deletion it can no longer exchange messages with other sessions.${reach}`;
   }
   const visibilityLine = options?.sessionToolsVisibility
     ? `Session listing/addressing obeys \`tools.sessions.visibility\` (${options.sessionToolsVisibility}: ${describeSessionVisibilityScope(options.sessionToolsVisibility, { spawnRestricted: options.spawnRestricted })}).`
@@ -189,8 +198,11 @@ export function describeSessionStatusTool(): string {
   ].join(" ");
 }
 
+const DESKTOP_REQUIRED_ACTION_GUIDANCE =
+  "For a manual step on an observed desktop, set requiredAction.desktop.source to that exact host, nodeId, or environmentId. After ready_to_verify, call computer take_control on the same source and freshly verify it; never switch desktops. Use target=gateway for host, target=node plus node for paired nodes, or environmentId for attached environments.";
+
 export function describeRequiredHumanActionTool(callableName: string): string {
-  return `Use ${callableName} with \`requiredAction\` for a necessary step only the user can complete while the run waits, such as signing in. Verify the result before resuming dependent work.`;
+  return `Use ${callableName} with \`requiredAction\` for a necessary step only the user can complete while the run waits, such as signing in. Verify the result before resuming dependent work. ${DESKTOP_REQUIRED_ACTION_GUIDANCE}`;
 }
 
 export function describeAskUserTool(): string {

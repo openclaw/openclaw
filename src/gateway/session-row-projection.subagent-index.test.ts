@@ -377,7 +377,8 @@ it.each([
       }
       keys.forEach((key) => snapshot(key));
       if (publication.startsWith("keyed")) {
-        expect(childLinks).toHaveBeenCalledTimes(swarmOnly ? 0 : 2);
+        // Only the new owner projects its child; the emptied previous owner has nothing to project.
+        expect(childLinks).toHaveBeenCalledTimes(swarmOnly ? 0 : 1);
       }
       if (swarmOnly) {
         expect(initialDisclosure).toBeDefined();

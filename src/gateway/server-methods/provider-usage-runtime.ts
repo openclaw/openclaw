@@ -15,6 +15,7 @@ import { resolveLegacyInheritedAuthAgentId } from "../../agents/legacy-inherited
 import { resolveEnvApiKey } from "../../agents/model-auth-env.js";
 import { resolveUsableCustomProviderApiKey } from "../../agents/model-auth.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
 import type { UsageProviderId } from "../../infra/provider-usage.types.js";
 import { listProviderUsagePluginDescriptors } from "../../plugins/provider-runtime.js";
 import { getActivePluginRegistryVersion } from "../../plugins/runtime.js";
@@ -27,6 +28,7 @@ type ProviderUsageRuntimeSnapshot = {
   configRef: OpenClawConfig;
   credentialKey: string;
   providerIds: UsageProviderId[];
+  accountProviders: ReadonlyMap<string, UsageProviderId>;
   store: AuthProfileStore;
 };
 
@@ -41,6 +43,29 @@ function sortedRecordEntries<T>(value: Record<string, T> | undefined) {
   return Object.entries(value ?? {}).toSorted(([left], [right]) => left.localeCompare(right));
 }
 
+export function publicUsageError(error: string): string {
+  switch (error) {
+    case "Timeout":
+    case "No usage data":
+    case "Token expired":
+    case "sign-in expired":
+    case "not signed in":
+      return error;
+    default:
+      return /(?:^|\()(HTTP [45]\d\d)(?::|\)$|$)/.exec(error)?.[1] ?? "Usage unavailable";
+  }
+}
+
+export function fingerprintUsageProfile(
+  profileId: string,
+  credential: AuthProfileStore["profiles"][string],
+): string | undefined {
+  return (
+    fingerprintAuthProfileCredential({ profileId, credential }) ??
+    fingerprintAuthProfileOwnerShape({ profileId, credential })
+  );
+}
+
 function fingerprintProviderUsageCredentials(params: {
   cfg: OpenClawConfig;
   directApiKeys: ReadonlyMap<string, ResolvedDirectApiKey>;
@@ -48,9 +73,7 @@ function fingerprintProviderUsageCredentials(params: {
   store: AuthProfileStore;
 }): string {
   const profiles = sortedRecordEntries(params.store.profiles).map(([profileId, credential]) => {
-    const fingerprint =
-      fingerprintAuthProfileCredential({ profileId, credential }) ??
-      fingerprintAuthProfileOwnerShape({ profileId, credential });
+    const fingerprint = fingerprintUsageProfile(profileId, credential);
     return fingerprint ?? `${profileId}:${credential.type}:${credential.provider}`;
   });
   const direct = [...params.directApiKeys]
@@ -122,6 +145,19 @@ export async function getProviderUsageRuntimeSnapshot(params: {
     }));
   const descriptors = listProviderUsagePluginDescriptors({ config: configRef, env: process.env });
   const providerIds = descriptors.map((descriptor) => descriptor.provider);
+  const accountProviders = new Map<string, UsageProviderId>();
+  for (const [profileId, credential] of Object.entries(store.profiles)) {
+    if (credential.setup?.replacement) {
+      continue;
+    }
+    const provider = resolveUsageProviderId(credential.provider, {
+      credentialType: credential.type,
+    });
+    const descriptor = descriptors.find((item) => item.provider === provider);
+    if (descriptor?.profileTypes?.includes(credential.type)) {
+      accountProviders.set(profileId, descriptor.provider);
+    }
+  }
   const directApiKeys = resolveDirectApiKeys(configRef, providerIds);
   current = {
     agentDir,
@@ -134,6 +170,7 @@ export async function getProviderUsageRuntimeSnapshot(params: {
       store,
     }),
     providerIds,
+    accountProviders,
     store,
     authStoreGeneration: getRuntimeAuthProfileStoreSnapshotRevision(agentDir),
     pluginRegistryGeneration,

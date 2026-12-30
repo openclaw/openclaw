@@ -31,6 +31,7 @@ import { create as createSessionRow, selectionRow } from "./session-row-projecti
 import { createSessionRowProjection } from "./session-row-projection.js";
 import { holdSubagentExecution } from "./session-row-projection.read-fixture.test-support.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
+import { selectMatchingSessionRows } from "./session-row-scope.js";
 import { createSessionRowSelection } from "./session-row-selection.js";
 import {
   filterAndSortSessionEntries,
@@ -64,6 +65,62 @@ beforeEach(() => {
 
 afterEach(() => {
   resetPluginRuntimeStateForTest();
+});
+
+it("returns broad selections in insertion order without looking up each row again", () => {
+  const first = { agentId: "main", storeTarget: { agentId: "main", storePath: "primary" } };
+  const second = { agentId: "other", storeTarget: { agentId: "other", storePath: "secondary" } };
+  const rows = new Map([
+    ["z", first],
+    ["a", second],
+  ]);
+  const params = {
+    rows,
+    indexes: {
+      byKey: new Map([["key:one", new Set(["z"])]]),
+      byStore: new Map([["secondary", new Set(["a"])]]),
+      byAgent: new Map([["main", new Set(["z"])]]),
+    },
+    scope: undefined,
+  };
+  using get = vi.spyOn(rows, "get");
+  const all = selectMatchingSessionRows(params, {});
+  expect(all).toEqual([first, second]);
+  expect(get).not.toHaveBeenCalled();
+  all.reverse();
+  expect(selectMatchingSessionRows(params, {})).toEqual([first, second]);
+  expect(selectMatchingSessionRows(params, { key: "one" })).toEqual([first]);
+  expect(selectMatchingSessionRows(params, { storePath: "secondary" })).toEqual([second]);
+  expect(selectMatchingSessionRows(params, { agentId: "main" })).toEqual([first]);
+  expect(selectMatchingSessionRows(params, { key: "missing" })).toEqual([]);
+});
+
+it("keeps configured session selection consistent with legacy agent ID normalization", () => {
+  const agentId = `_${"a".repeat(62)}-`;
+  const storePath = "/synthetic/configured.sqlite";
+  const agents = new Set(["main", agentId]);
+  const selection = createSessionRowSelection(
+    { acp: { allowedAgents: [`${agentId}b`] } },
+    {
+      path: storePath,
+      paths: new Map([[storePath, 0]]),
+      configuredAgentIds: agents,
+      ownerAgentIds: agents,
+    },
+    false,
+    () => buildSessionListRowMetadataContext({ now: 1 }),
+  );
+  for (const key of [`agent:${agentId}:main`, "agent:MAIN:main"]) {
+    const entry = { sessionId: key, updatedAt: 1 };
+    selection.add({
+      ...createSessionRow(
+        { key, agentId: "main", storeTarget: { agentId: "main", storePath } },
+        entry,
+      ),
+      entry,
+    });
+  }
+  expect([...selection.read().entries(false)].map(([key]) => key)).toEqual(["agent:MAIN:main"]);
 });
 
 it("selects canonical participant involvement without reading display fields", () => {

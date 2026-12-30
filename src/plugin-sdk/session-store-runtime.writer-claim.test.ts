@@ -8,6 +8,8 @@ import {
   projectPluginSessionEntryPatch,
 } from "./session-store-runtime-internal.js";
 import {
+  applySessionEntryPatch,
+  getSessionEntryAsync,
   patchSessionEntry,
   upsertSessionEntry,
   type SessionEntry,
@@ -82,6 +84,36 @@ describe("plugin session writer claim projection", () => {
         publicShare: { ...publicShare, sessionId: "session-2", id: "c".repeat(48) },
       });
       expect(loadSessionEntry(scope)?.publicShare).toBeUndefined();
+    },
+  );
+
+  it.each(["patch", "apply", "upsert"] as const)(
+    "lets plugins read a session's creator but not write it through %s",
+    async (method) => {
+      const storePath = path.join(sessionDirs.make(), "sessions.json");
+      const creator = (sessionKey: string) => ({
+        sessionKey,
+        sessionId: "creator",
+        requesterSenderIsOwner: true,
+        spawnDepth: 0,
+      });
+      const recorded = creator("agent:main:creator");
+      const base = { sessionId: "session-1", updatedAt: 1 };
+      const created = { sessionKey: "agent:main:created", storePath };
+      await replaceSessionEntry(created, { ...base, $creatorSession: recorded });
+      const entry = { ...base, model: "gpt-5.6", $creatorSession: creator("agent:main:claimed") };
+      for (const scope of [created, { sessionKey: "agent:main:inserted", storePath }]) {
+        if (method === "upsert") {
+          await upsertSessionEntry({ ...scope, entry });
+        } else if (method === "apply") {
+          await applySessionEntryPatch({ ...scope, fallbackEntry: entry, patch: entry });
+        } else {
+          await patchSessionEntry({ ...scope, fallbackEntry: entry, update: () => entry });
+        }
+        const stored = await getSessionEntryAsync(scope);
+        expect(stored?.model).toBe("gpt-5.6");
+        expect(stored?.$creatorSession).toEqual(scope === created ? recorded : undefined);
+      }
     },
   );
 

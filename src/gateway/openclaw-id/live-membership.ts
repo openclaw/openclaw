@@ -153,7 +153,8 @@ export function createLiveMembership(owner: {
   ) => Promise<void>;
   source?: ClientRecoveryTrustSource;
   profiles: OpenClawIdMemberProfiles;
-  onReduced?: (profileId: string) => Promise<void>;
+  /** A removal passes the grants that remain. A person can hold another one of them. */
+  onReduced?: (profileId: string, activeGrantIds?: ReadonlySet<string>) => Promise<void>;
 }) {
   const registered = registrationForRun(owner.source);
   async function state(guard: () => void) {
@@ -642,7 +643,10 @@ export function createLiveMembership(owner: {
           changedRoles,
         );
         if (removedProfile) {
-          await owner.onReduced?.(removedProfile);
+          await owner.onReduced?.(
+            removedProfile,
+            new Set(subjects.map((s) => s.registration.grantId)),
+          );
         }
         return { ok: true };
       });

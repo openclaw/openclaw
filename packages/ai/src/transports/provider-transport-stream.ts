@@ -1,5 +1,9 @@
 import type { Api, Model, SimpleStreamOptions, StreamFn } from "@openclaw/llm-core";
 import { getAiTransportHost } from "../host.js";
+import {
+  ANTHROPIC_MESSAGES_API,
+  MANAGED_ANTHROPIC_MESSAGES_API,
+} from "./anthropic-messages-api.js";
 import { resolveAnthropicTransportOptions } from "./anthropic-transport-options.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import { resolveOpenAICompletionsCompat } from "./openai-completions-compat.js";
@@ -19,7 +23,7 @@ import { resolveOpencodeSessionHeaders } from "./session-affinity.js";
 
 const SIMPLE_TRANSPORT_API_ALIAS: Record<string, Api> = {
   "openai-completions": "openclaw-openai-completions-transport",
-  "anthropic-messages": "openclaw-anthropic-messages-transport",
+  [ANTHROPIC_MESSAGES_API]: MANAGED_ANTHROPIC_MESSAGES_API,
   "google-generative-ai": "openclaw-google-generative-ai-transport",
 };
 
@@ -70,11 +74,18 @@ type OutputOptions = Pick<
   hasTools?: boolean;
   extraBody?: Readonly<Record<string, unknown>>;
 };
+/** Only this window is enforced by the encoder. A wrapper may require a smaller one. */
+export type TransportOutputClamp = Readonly<{
+  contextWindow: number;
+  minimumTokens: number;
+  fixedTokens?: number;
+}>;
 type OutputLimit =
   | number
   | {
       maxTokens: number | null | undefined;
       contextWindow?: number;
+      outputClamp?: TransportOutputClamp;
       omitsResponseFormat?: boolean;
       additionalInput?: unknown;
     }
@@ -99,13 +110,19 @@ export function resolveWrappedOutputReservation(
     const resolved = await wrapper?.(model, options, limit);
     if (limit && typeof limit === "object" && limit.contextWindow !== undefined) {
       if (resolved && typeof resolved === "object") {
-        return {
+        const result = {
           ...resolved,
           contextWindow: Math.min(
             limit.contextWindow,
             resolved.contextWindow ?? limit.contextWindow,
           ),
         };
+        // A wrapper can spread the base reservation and then replace its cap.
+        // The original encoder bound no longer describes that payload.
+        if (result.maxTokens !== limit.maxTokens && result.outputClamp === limit.outputClamp) {
+          delete result.outputClamp;
+        }
+        return result;
       }
       return { maxTokens: resolved, contextWindow: limit.contextWindow };
     }

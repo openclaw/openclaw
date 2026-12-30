@@ -20,16 +20,19 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
+import { holdNextCronCreatorRead } from "../../cron/creator-channel.test-support.js";
 import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.js";
 import { cronJobDefinitionFromReadView, cronJobReadView } from "../../cron/job-read-view.js";
 import { buildCronCommandBody } from "../../cron/run-prompt.js";
 import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
-import type { CronAddOptions } from "../../cron/service/state.js";
+import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import type { CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
@@ -37,8 +40,10 @@ import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { withTimeout } from "../../infra/fs-safe.js";
 import { createPluginRuntimeCapabilityLease } from "../../plugins/capability-lease.js";
 import { createPluginServiceCronGetter } from "../../plugins/service-cron.js";
+import { recordAgentDatabaseAdmissions } from "../../state/agent-database-admission.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
@@ -47,6 +52,7 @@ import {
 } from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import { captureGatewayAuthPolicy } from "../auth-policy.js";
@@ -56,7 +62,7 @@ import {
   mintCronCreatorAuthorityGrant,
   revokeCronCreatorAuthorityRunScope,
 } from "../cron-creator-authority-grant.js";
-import { restoreCronOperatorSource } from "../cron-operator-source.js";
+import { admitCronHostRun } from "../cron-owner-admission.js";
 import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import { cronListShareKey } from "../methods/read-share-keys.js";
 import { setOpenClawIdOwnerAccountResolver } from "../openclaw-id/owner-account.js";
@@ -68,6 +74,7 @@ import {
 import { readOperatorRefusalCause, refuseMissingCronPinnedAccount } from "../operator-refusal.js";
 import { pairedOperator, recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { buildGatewayCronService } from "../server-cron.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
@@ -895,7 +902,6 @@ it.each([true, false])("transfers an automation without changing enabled=%s", as
             enabled: true,
           });
           expect(offered?.state.nextRunAtMs).toBe(prior?.state.nextRunAtMs);
-          expect(offered?.operatorSource).toEqual(prior?.operatorSource);
           const revision = resolveCronJobConfigRevision(offered!);
           expectDenied(await update(bob, { name: "Not the owner yet" }), "Automation not found");
           expectDenied(await update(bob, { ownerProfileId: bobId }), "Automation not found");
@@ -959,15 +965,11 @@ it.each([true, false])("transfers an automation without changing enabled=%s", as
           await expect(accept()).resolves.toMatchObject({ ownerProfileId: bobId, enabled: true });
           const saved = (await fixture.readJobs()).jobs.find((j) => j.id === job.id);
           expect(saved?.state.nextRunAtMs).toBe(prior?.state.nextRunAtMs);
-          expect(saved?.operatorSource?.source.snapshot.profileId).toBe(bobId);
-          expect(saved?.useTransferredOwnerAccount).toBe(true);
-          expect(saved?.ownerTransferPending).toBeUndefined();
           expect(saved?.pendingOwnerProfileId).toBeUndefined();
         } else {
           expect((await fixture.readJobs()).jobs.find((j) => j.id === job.id)).toMatchObject({
             ownerProfileId: bobId,
             enabled: false,
-            ownerTransferPending: true,
           });
         }
         expect(cron.getJob(job.id)).toMatchObject({
@@ -1001,9 +1003,9 @@ const principal = {
 const profileActor = (id: string) => ({ type: "human", source: "profile", id }) as const;
 const profileWriter = (profileName: string) =>
   createOperatorClient({ profileName, scopes: ["operator.write"] });
-const ownedBy = (id: string, operatorSource: NonNullable<CronAddOptions["operatorSource"]>) => ({
+const ownedBy = (id: string) => ({
   createdActor: profileActor(id),
-  operatorSource,
+  saver: { profileId: id, accessSource: { kind: "openclaw-id" as const } },
 });
 
 async function withSharedOwner(
@@ -1015,7 +1017,6 @@ async function withSharedOwner(
       writer: GatewayClient;
       shared: GatewayClient;
       enqueue: MockInstance<CronService["enqueueRun"]>;
-      source: NonNullable<CronAddOptions["operatorSource"]>;
       call: (
         client: GatewayClient,
         method: string,
@@ -1039,7 +1040,7 @@ async function withSharedOwner(
       );
       const device = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
       try {
-        const { client: admin, snapshot } = await recoveryFixture(state.stateDir, owner.id, {
+        const { client: admin } = await recoveryFixture(state.stateDir, owner.id, {
           context,
           config: { gateway: { openclawId: { enabled: true } } },
           openclawIdPrincipal: ownerPrincipal,
@@ -1081,7 +1082,6 @@ async function withSharedOwner(
           writer,
           shared,
           enqueue,
-          source: { version: 1, kind: "gateway", agentId: "main", sourceRunId: "prior", snapshot },
           call: (client, method, params) =>
             fixture.invoke(method, params, undefined, undefined, client),
           rpc: (client, params) =>
@@ -1122,9 +1122,9 @@ it.each([
     },
   ],
 ] as const)(
-  "keeps the original device for a passive %s %s rename with delivery %j",
+  "keeps the task unchanged by a passive %s %s rename with delivery %j",
   async (kind, payload, delivery) => {
-    await withSharedOwner(async ({ cron, writer, rpc, context, source, readJobs }) => {
+    await withSharedOwner(async ({ cron, writer, rpc, readJobs }) => {
       const second = { ...principal, peerKey: `iroh:${"ac".repeat(32)}` };
       const editor = { ...writer, internal: { ...writer.internal, openclawIdPrincipal: second } };
       const lookup = (key: string) => (key === second.peerKey ? second : undefined);
@@ -1149,17 +1149,9 @@ it.each([
                 ? { kind, command: ["fixture"] }
                 : { kind, command: "fixture" },
         },
-        ownedBy("gateway-owner", source),
+        ownedBy("gateway-owner"),
       );
       const current = () => expectDefined(cron.getJob(id), "scheduled job");
-      const admit = () =>
-        restoreCronOperatorSource({
-          job: current(),
-          context,
-          executionHost: "gateway",
-          deliveryAttemptFence: null,
-          sourceGuard: () => {},
-        });
       const prompt = (job: CronStoredJob) =>
         buildCronCommandBody({
           job,
@@ -1175,20 +1167,19 @@ it.each([
           timeLine: "now",
         }).commandBody;
       const before = current();
-      const original = expectDefined(before.operatorSource, "original source");
-      expectDefined(await admit(), "original admission").release();
       await rpc(editor, { id, patch: { name: "New name" } });
       const saved = expectDefined((await readJobs()).jobs[0], "renamed job");
       expect(saved.displayName ?? saved.name).toBe("New name");
-      expect(saved.operatorSource?.source).toEqual(original.source);
+      expect(saved.ownerProfileId).toBe("gateway-owner");
       if (kind === "command") {
         expect(saved.name).toBe("New name");
-        expect(saved.operatorSource?.executionRevision).not.toBe(original.executionRevision);
       } else {
         expect(before.delivery).toEqual(delivery);
         expect.soft(saved.delivery).toEqual(before.delivery);
         expect.soft(prompt(saved)).toBe(prompt(before));
-        expect.soft(saved.operatorSource?.executionRevision).toBe(original.executionRevision);
+        expect
+          .soft(resolveCronOperatorExecutionRevision(saved))
+          .toBe(resolveCronOperatorExecutionRevision(before));
         expect.soft(saved.name).toBe(before.name);
         expect(saved.payload).toEqual(before.payload);
         expect(saved.scheduledToolPolicy).toEqual(before.scheduledToolPolicy);
@@ -1202,11 +1193,7 @@ it.each([
         expect(cleared.displayName).toBeUndefined();
         expect(prompt(cleared)).toBe(prompt(before));
         expect.soft(cleared.delivery).toEqual(before.delivery);
-        expect(cleared.operatorSource).toEqual(original);
       }
-      expectDefined(await admit(), "renamed admission").release();
-      setOpenClawIdTunnelPrincipalLookup(lookup);
-      await expect(admit().then((grant) => grant?.release())).rejects.toThrow();
     });
   },
 );
@@ -1214,7 +1201,7 @@ it.each([
 it.each(["agentTurn", "systemEvent"] as const)(
   "distinguishes passive labels from explicit %s watcher definition edits",
   async (kind) => {
-    await withSharedOwner(async ({ cron, rpc, writer, admin, source, readJobs }) => {
+    await withSharedOwner(async ({ cron, rpc, writer, admin, readJobs }) => {
       const { id, name } = await cron.add(
         {
           ...jobInput,
@@ -1224,7 +1211,7 @@ it.each(["agentTurn", "systemEvent"] as const)(
             ? { sessionTarget: "main" as const, payload: { kind, text: "Fixture" } }
             : {}),
         },
-        ownedBy("gateway-owner", source),
+        ownedBy("gateway-owner"),
       );
       const before = await readJobs();
       for (const displayName of ["Different", null]) {
@@ -1237,7 +1224,6 @@ it.each(["agentTurn", "systemEvent"] as const)(
       expect(cron.getJob(id)).toMatchObject({ name, displayName: "Label" });
       await rpc(writer, { id, patch: { name, displayName: null } });
       expect(cron.getJob(id)?.displayName).toBeUndefined();
-      expect(cron.getJob(id)?.operatorSource).toEqual(before.jobs[0]?.operatorSource);
       await rpc(admin, { id, patch: { name: "New name", displayName: "Different" } });
       expect((await readJobs()).jobs[0]).toMatchObject({
         name: "New name",
@@ -1247,41 +1233,31 @@ it.each(["agentTurn", "systemEvent"] as const)(
   },
 );
 
-it("rejects a passive rename racing an administrator's command change", async () => {
-  await withSharedOwner(async ({ cron, writer, admin, rpc, source }) => {
+it("keeps an administrator's command change when a passive rename races it", async () => {
+  await withSharedOwner(async ({ cron, writer, admin, rpc }) => {
     const replacement = { ...principal, peerKey: `iroh:${"ac".repeat(32)}` };
     const editor = { ...admin, internal: { ...admin.internal, openclawIdPrincipal: replacement } };
     setOpenClawIdTunnelPrincipalLookup((key) =>
       key === principal.peerKey ? principal : key === replacement.peerKey ? replacement : undefined,
     );
-    const { id } = await cron.add(
-      { ...commandJob, enabled: true },
-      ownedBy("gateway-owner", source),
-    );
+    const { id } = await cron.add({ ...commandJob, enabled: true }, ownedBy("gateway-owner"));
     const patch = { payload: { kind: "command", argv: ["different"] } };
     await expect(rpc(writer, { id, patch })).rejects.toThrow("operator.admin");
     const update = cron.updateWithPrecondition.bind(cron);
     vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce(async (...args) => {
       await rpc(editor, { id, patch });
       expect(cron.getJob(id)).toMatchObject(patch);
-      await rpc(editor, { id, patch: { payload: commandJob.payload } });
       return update(...args);
     });
-    await expect(rpc(writer, { id, patch: { name: "Outdated" } })).rejects.toThrow(
-      "loaded version",
-    );
-    expect(cron.getJob(id)).toMatchObject({
-      payload: commandJob.payload,
-      name: commandJob.name,
-      operatorSource: { source: { snapshot: { openclawIdPrincipal: replacement } } },
-    });
+    await rpc(writer, { id, patch: { name: "Renamed" } });
+    expect(cron.getJob(id)).toMatchObject({ ...patch, name: "Renamed" });
   });
 });
 
 it.each(["personal", "Shared"] as const)(
   "reports a suspended offer from a %s owner only while it matches",
   async (kind) => {
-    await withSharedOwner(async ({ cron, writer, source, invoke, call, context, readJobs }) => {
+    await withSharedOwner(async ({ cron, writer, invoke, call, context, readJobs }) => {
       const sender = kind === "Shared" ? writer : profileWriter("alex");
       const recipient = profileWriter("sam");
       const ownerProfileId = expectDefined(sender.authenticatedUserProfile, "sender").profileId;
@@ -1289,6 +1265,11 @@ it.each(["personal", "Shared"] as const)(
         recipient.authenticatedUserProfile,
         "recipient",
       ).profileId;
+      await linkCanonicalOpenClawIdUserProfile({
+        profileId: ownerProfileId,
+        accountId: "acct-sender",
+        email: "sender@example.test",
+      });
       const sessionKey = "agent:main:main";
       const { id } = await cron.add(
         {
@@ -1298,11 +1279,7 @@ it.each(["personal", "Shared"] as const)(
           payload: { kind: "agentTurn", message: "Read notes", toolsAllow: ["read"] },
         },
         {
-          operatorSource: {
-            ...source,
-            snapshot: { ...source.snapshot, profileId: ownerProfileId },
-          },
-          createdActor: profileActor(ownerProfileId),
+          ...ownedBy(ownerProfileId),
           scheduledToolPolicy: createAccountCronScheduledToolPolicy({
             ownerSessionKey: sessionKey,
             ownerAccountId: "work",
@@ -1351,7 +1328,7 @@ it.each(["personal", "Shared"] as const)(
         };
         expectDenied(
           await call(client, "cron.update", { id, expectedConfigRevision, patch }),
-          "Reauthorize",
+          "Turn all back on",
         );
       }
       const compact = await call(sender, "cron.list", { includeDisabled: true, compact: true });
@@ -1389,14 +1366,13 @@ function resetOwnerFixture() {
     ...principal,
     authority: { ...previous, generation: "current", grantId: "active" },
   };
-  const retired = { ...current, authority: { ...previous, grantId: "retired" } };
-  return { previous, current, retired };
+  return { previous, current };
 }
 
 it("restores paused and enabled main events with their reviewed delivery after reset", async () => {
-  const { previous, current, retired } = resetOwnerFixture();
+  const { previous, current } = resetOwnerFixture();
   await withSharedOwner(
-    async ({ cron, admin, context, source, readJobs, enqueueSystemEvent }) => {
+    async ({ cron, admin, context, readJobs, enqueueSystemEvent }) => {
       const add = (enabled: boolean, delivery?: CronJobCreate["delivery"]) =>
         cron.add(
           {
@@ -1406,13 +1382,7 @@ it("restores paused and enabled main events with their reviewed delivery after r
             sessionTarget: "main",
             payload: { kind: "systemEvent", text: "Check the report" },
           },
-          {
-            createdActor: profileActor("gateway-owner"),
-            operatorSource: {
-              ...source,
-              snapshot: { ...source.snapshot, openclawIdPrincipal: retired },
-            },
-          },
+          ownedBy("gateway-owner"),
         );
       const events = [
         await add(false, jobInput.delivery),
@@ -1461,10 +1431,6 @@ it("restores paused and enabled main events with their reviewed delivery after r
         expect.soft(saved.enabled).toBe(event.enabled);
         expect.soft(saved.delivery).toEqual(event.delivery);
         expect.soft(saved.openClawIdSuspension).toBeUndefined();
-        expect.soft(saved.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(current);
-        expect
-          .soft(saved.operatorSource?.executionRevision)
-          .toBe(event.operatorSource?.executionRevision);
         expect(saved.state.lastRunAtMs).toBeUndefined();
       }
       expect(enqueueSystemEvent).not.toHaveBeenCalled();
@@ -1474,46 +1440,289 @@ it("restores paused and enabled main events with their reviewed delivery after r
   );
 });
 
-it("checks the Shared owner generation and host approval on each reset review item", async () => {
-  const { previous, current, retired } = resetOwnerFixture();
+it.each(["removed", "refused"] as const)(
+  "keeps inventory and recovery available when another agent is %s",
+  async (reason) => {
+    const { previous, current } = resetOwnerFixture();
+    await withSharedOwner(
+      async ({ cron, admin, context, scheduler, readJobs }) => {
+        const { id } = await cron.add(
+          {
+            ...jobInput,
+            enabled: true,
+            sessionTarget: "main",
+            payload: { kind: "systemEvent", text: "Check the report" },
+          },
+          {
+            ...ownedBy("gateway-owner"),
+          },
+        );
+        await cron.suspendOpenClawIdJobs(previous, () => {});
+        const store = await readJobs();
+        const suspended = expectDefined(
+          store.jobs.find((job) => job.id === id),
+          "suspended job",
+        );
+        const jobs = [{ id, revision: resolveCronJobConfigRevision(suspended) }];
+        cron.stop();
+
+        const cfg: OpenClawConfig = {
+          cron: { enabled: false },
+          agents: {
+            defaults: { systemAgent: { agentId: "main" } },
+            entries: { main: {}, ops: {} },
+          },
+        };
+        setRuntimeConfigSnapshot(cfg);
+        for (const agentId of ["main", "ops"]) {
+          const sessionKey = `agent:${agentId}:fork:report`;
+          replaceSessionEntrySync(
+            { agentId, sessionKey, storePath: resolveSessionStorePathCore(undefined, { agentId }) },
+            {
+              sessionId: `report-${agentId}`,
+              updatedAt: Date.now(),
+              delivery: normalizeSessionDeliveryState({
+                context: { channel: "telegram", to: "recipient", accountId: "work" },
+              }),
+              forkSource: {
+                sessionKey: `agent:${agentId}:telegram:group:dev`,
+                sessionId: `source-${agentId}`,
+                conversationScope: { channel: "telegram", kind: "group", id: "dev" },
+              },
+            },
+          );
+          const job: CronStoredJob = {
+            ...createCronJob({
+              id: agentId,
+              enabled: false,
+              agentId,
+              owner: { agentId, sessionKey, accountId: "work" },
+              sessionTarget: `session:${sessionKey}`,
+              payload: { kind: "agentTurn", message: "Review", toolsAllow: ["read"] },
+            }),
+            scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+              ownerSessionKey: sessionKey,
+              ownerAccountId: "work",
+            }),
+            toolsAllowProvenance: {
+              version: 1,
+              source: "authenticated-requester",
+              callerOrigin: { kind: "local" },
+            },
+          };
+          store.jobs.push(job);
+          if (agentId === "ops") {
+            store.jobs.push({
+              ...job,
+              id: "script",
+              sessionTarget: "isolated",
+              payload: { kind: "script", script: "return {};", toolsAllow: ["read"] },
+            });
+          }
+        }
+        await saveCronStore(context.cronStorePath, store);
+        const gateway = buildGatewayCronService({
+          cfg,
+          deps: {},
+          scheduler,
+          storePath: context.cronStorePath,
+          broadcast: vi.fn(),
+        });
+        const request = (method: string, params = {}) =>
+          dispatchGatewayRequestInProcess(method, params, {
+            client: admin,
+            context: { ...context, cron: gateway.cron },
+            hasCurrentClientAuthority: () => true,
+          });
+        const page = () =>
+          request("cron.list", { includeDisabled: true, includeDeliveryPreviews: false });
+        try {
+          expect(await request("cron.status")).toMatchObject({
+            jobs: 4,
+            reauthorizationRequired: 1,
+          });
+          if (reason === "removed") {
+            setRuntimeConfigSnapshot({ ...cfg, agents: { entries: { main: {} } } });
+          } else {
+            recordAgentDatabaseAdmissions([
+              {
+                agentId: "ops",
+                code: "agent-database-inspection-pending",
+                paths: [],
+                reason: "Pending inspection",
+                repairHint: "Wait for preparation",
+              },
+            ]);
+          }
+          expect(await request("cron.status")).toMatchObject({
+            jobs: 4,
+            reauthorizationRequired: 3,
+          });
+          expect(await page()).toMatchObject({
+            jobs: expect.arrayContaining([
+              expect.objectContaining({ id: "main", reauthorizationRequired: false }),
+              expect.objectContaining({ id: "ops", reauthorizationRequired: true }),
+              expect.objectContaining({ id: "script", reauthorizationRequired: true }),
+            ]),
+          });
+          expect(await request("cron.get", { id: "ops" })).toMatchObject({
+            reauthorizationRequired: true,
+          });
+          expect(await request("cron.listSuspended")).toMatchObject({ jobs });
+          expect(await request("cron.reauthorize", { jobs })).toEqual({
+            restored: [{ id, enabled: true }],
+            skipped: [],
+          });
+          expect(await request("cron.status")).toMatchObject({ reauthorizationRequired: 2 });
+          recordAgentDatabaseAdmissions([]);
+          setRuntimeConfigSnapshot(cfg);
+          expect(await request("cron.status")).toMatchObject({ reauthorizationRequired: 0 });
+          expect((await readJobs()).jobs.find((job) => job.id === id)).toMatchObject({
+            enabled: true,
+          });
+        } finally {
+          recordAgentDatabaseAdmissions([]);
+          await gateway.cron.stopAndDrain?.();
+        }
+      },
+      0,
+      current,
+    );
+  },
+);
+
+it("restores only reviewed scripts with an available creator room after reset", async ({
+  signal,
+}) => {
+  const { previous, current } = resetOwnerFixture();
   await withSharedOwner(
-    async ({ cron, writer, admin, source, call, readJobs, stateDir, context, rpc }) => {
+    async ({ cron, admin, context, readJobs }) => {
+      const add = (sessionKey: string, enabled = true) =>
+        cron.add(
+          {
+            ...jobInput,
+            enabled,
+            owner: { agentId: "main", sessionKey, accountId: "work" },
+            payload: { kind: "script", script: "return {};", toolsAllow: ["read"] },
+          },
+          {
+            ...ownedBy("gateway-owner"),
+            scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+              ownerSessionKey: sessionKey,
+              ownerAccountId: "work",
+            }),
+          },
+        );
+      const sessionKey = "agent:main:fork:recorded";
+      replaceSessionEntrySync(
+        {
+          sessionKey,
+          agentId: "main",
+          storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+        },
+        {
+          sessionId: "fork-session",
+          updatedAt: Date.now(),
+          forkSource: {
+            sessionKey: "agent:main:telegram:group:dev",
+            sessionId: "source-session",
+            conversationScope: { channel: "telegram", kind: "group", id: "dev" },
+          },
+        },
+      );
+      const ready = await add(sessionKey);
+      const missing = await add("agent:main:fork:missing");
+      const paused = await add("agent:main:fork:paused", false);
+      const changed = await add(sessionKey);
+      const racing = await add(sessionKey);
+      await cron.suspendOpenClawIdJobs(previous, () => {});
+      const before = (await readJobs()).jobs;
+      const jobs = before.map((job) => ({
+        id: job.id,
+        revision: job.id === changed.id ? "stale" : resolveCronJobConfigRevision(job),
+      }));
+      const held = holdNextCronCreatorRead();
+      const restore = dispatchGatewayRequestInProcess(
+        "cron.reauthorize",
+        { jobs },
+        { client: admin, context, hasCurrentClientAuthority: () => true },
+      );
+      const renamed = structuredClone(before);
+      expectDefined(
+        renamed.find((job) => job.id === racing.id),
+        "reviewed script",
+      ).name = "Edited during recovery";
+      try {
+        await held.waitFor(restore, signal);
+        await saveCronStore(context.cronStorePath, { version: 1, jobs: renamed });
+        await expect(
+          withTimeout(cron.readJob(racing.id), 5_000, { message: "Blocked read during recovery" }),
+        ).resolves.toMatchObject({ name: "Edited during recovery" });
+      } finally {
+        held.release();
+        await restore;
+      }
+      expect(await restore).toEqual({
+        restored: [
+          { id: ready.id, enabled: true },
+          { id: paused.id, enabled: false },
+        ],
+        skipped: expect.arrayContaining([
+          { id: missing.id, reason: "approval-required" },
+          { id: changed.id, reason: "changed" },
+          { id: racing.id, reason: "changed" },
+        ]),
+      });
+      cron.stop();
+      const after = (await readJobs()).jobs;
+      for (const { id, enabled, scheduledToolPolicy } of [ready, paused]) {
+        const saved = after.find((job) => job.id === id);
+        expect(saved).toMatchObject({ enabled, scheduledToolPolicy });
+        expect(saved?.openClawIdSuspension).toBeUndefined();
+        expect(saved?.ownerProfileId).toBe("gateway-owner");
+      }
+      for (const { id } of [missing, changed, racing]) {
+        expect(after.find((job) => job.id === id)).toEqual(renamed.find((job) => job.id === id));
+      }
+    },
+    0,
+    current,
+  );
+});
+
+it("checks the owner and host approval on each reset review item", async () => {
+  const { previous, current } = resetOwnerFixture();
+  await withSharedOwner(
+    async ({ cron, writer, admin, call, readJobs, stateDir, context, rpc }) => {
       const alex = profileWriter("alex");
       const profileId = expectDefined(alex.authenticatedUserProfile, "profile").profileId;
-      const addPrevious = (id: string, input: CronJobCreate) =>
-        cron.add(input, {
-          createdActor: profileActor(id),
-          operatorSource: {
-            ...source,
-            snapshot: {
-              ...source.snapshot,
-              profileId: id,
-              openclawIdPrincipal: retired,
-            },
-          },
-        });
+      await linkCanonicalOpenClawIdUserProfile({
+        profileId,
+        accountId: "acct-alex",
+        email: "alex@example.test",
+      });
+      const addPrevious = (id: string, input: CronJobCreate) => cron.add(input, ownedBy(id));
       const old = await addPrevious("gateway-owner", jobInput);
       const ordinary = await addPrevious(profileId, jobInput);
       await cron.update(ordinary.id, {}, { offerOwnerProfileId: "gateway-owner" });
       const host = await addPrevious(profileId, commandJob);
-      const active = await cron.add(jobInput, ownedBy("gateway-owner", source));
-      const initial = await readJobs();
+      const active = await cron.add(jobInput, ownedBy("gateway-owner"));
       expect((await call(writer, "cron.get", { id: active.id }))[1]).toMatchObject({
         canManage: true,
       });
       const edit = { id: old.id, patch: { name: "Changed" } };
-      expect((await call(writer, "cron.update", edit))[0]).toBe(false);
-      expect(await readJobs()).toEqual(initial);
       await cron.suspendOpenClawIdJobs(previous, () => {});
       const before = await readJobs();
       const jobs = before.jobs
         .filter((job) => job.openClawIdSuspension)
         .map((job) => ({ id: job.id, revision: resolveCronJobConfigRevision(job) }));
       expect((await call(admin, "cron.listSuspended", {}))[1]).toMatchObject({
-        jobs: [{ id: old.id }],
+        jobs: [{ id: old.id }, { id: active.id }],
       });
-      expect((await call(writer, "cron.listSuspended", {}))[1]).toEqual({ jobs: [] });
-      expectDenied(await call(admin, "cron.update", edit), "Reauthorize");
+      expect((await call(writer, "cron.listSuspended", {}))[1]).toMatchObject({
+        jobs: [{ id: old.id }, { id: active.id }],
+      });
+      expectDenied(await call(admin, "cron.update", edit), "Turn all back on");
       const blocked = await expectSharedOfferAccess(context, admin, ordinary.id, false);
       expect((await call(admin, "cron.get", { id: ordinary.id }))[1]).toHaveProperty(
         "transferBlockedBySuspension",
@@ -1522,7 +1731,7 @@ it("checks the Shared owner generation and host approval on each reset review it
       expect((await call(admin, "cron.get", { id: old.id }))[1]).not.toHaveProperty(
         "transferBlockedBySuspension",
       );
-      await expect(rpc(admin, blocked)).rejects.toThrow("Reauthorize");
+      await expect(rpc(admin, blocked)).rejects.toThrow("Turn all back on");
       expect(await readJobs()).toEqual(before);
       const { client } = await recoveryFixture(stateDir, profileId, {
         context,
@@ -1543,8 +1752,6 @@ it("checks the Shared owner generation and host approval on each reset review it
         configRevision: revision,
         payload: { kind: "command" },
       });
-      expect((await call(client, "cron.reauthorize", { jobs }))[1]).toMatchObject({ restored: [] });
-      expect(await readJobs()).toEqual(before);
       const result = await dispatchGatewayRequestInProcess(
         "cron.reauthorize",
         { jobs },
@@ -1558,6 +1765,7 @@ it("checks the Shared owner generation and host approval on each reset review it
         restored: [{ id: ordinary.id, enabled: false }],
         skipped: expect.arrayContaining([
           { id: old.id, reason: "unavailable" },
+          { id: active.id, reason: "unavailable" },
           { id: host.id, reason: "approval-required" },
         ]),
       });
@@ -1570,11 +1778,7 @@ it("checks the Shared owner generation and host approval on each reset review it
         "restored",
       );
       expect(restored).not.toHaveProperty("openClawIdSuspension");
-      expect(restored.operatorSource?.source.snapshot).toMatchObject({
-        profileId,
-        scopes: ["operator.write"],
-      });
-      expect(restored.operatorSource?.source.snapshot.openclawIdPrincipal).toBeUndefined();
+      expect(restored.ownerProfileId).toBe(profileId);
       const accept = await expectSharedOfferAccess(context, admin, ordinary.id, true);
       expect((await call(admin, "cron.get", { id: ordinary.id }))[1]).not.toHaveProperty(
         "transferBlockedBySuspension",
@@ -1693,14 +1897,13 @@ it.each(["on-exit", "stream"] as const)(
         expect.soft(saved.scheduledToolPolicy).toBeUndefined();
         expect.soft(resolveCronRunToolsAllow(saved)).toEqual(["read"]);
         expect.soft(resolveCronLegacyPinnedProfileId(saved, "openai")).toBe("openai:work");
-        expect.soft(saved.operatorSource).toEqual(before.operatorSource);
       }
     });
   },
 );
 
 it("distinguishes exhausted host stream activation from a passive edit", async () => {
-  await withSharedOwner(async ({ cron, rpc, writer, admin, source, readJobs }) => {
+  await withSharedOwner(async ({ cron, rpc, writer, admin, readJobs }) => {
     const id = "gateway-owner";
     const stream = await cron.add(
       {
@@ -1709,7 +1912,7 @@ it("distinguishes exhausted host stream activation from a passive edit", async (
         schedule: { kind: "stream", command: ["fixture"] },
         state: { streamRestartExhausted: true },
       },
-      ownedBy(id, source),
+      ownedBy(id),
     );
     const enable = { id: stream.id, patch: { enabled: true } };
     const before = await readJobs();
@@ -1724,7 +1927,6 @@ it("distinguishes exhausted host stream activation from a passive edit", async (
     await rpc(admin, enable);
     const recovered = (await readJobs()).jobs[0];
     expect(recovered?.state.streamRestartExhausted).toBeUndefined();
-    expect(recovered?.streamOperatorSource).toBeDefined();
   });
 });
 
@@ -1750,8 +1952,8 @@ it("allows effective on-exit retention defaults without allowing retention chang
 });
 
 it("uses the admitted Shared owner for direct mutations and verifies each new request", async () => {
-  await withSharedOwner(async ({ cron, writer, source, call, enqueue, readJobs }) => {
-    const job = await cron.add(jobInput, ownedBy("gateway-owner", source));
+  await withSharedOwner(async ({ cron, writer, call, enqueue, readJobs }) => {
+    const job = await cron.add(jobInput, ownedBy("gateway-owner"));
     const request = (method: string, params = {}) =>
       call(writer, method, { id: job.id, ...params });
     const read = cron.readJob.bind(cron);
@@ -1786,8 +1988,8 @@ it("uses the admitted Shared owner for direct mutations and verifies each new re
 });
 
 it("stops a Shared enqueue on request cancellation or a changed stored owner", async () => {
-  await withSharedOwner(async ({ cron, writer, source, invoke, enqueue, readJobs }) => {
-    const job = await cron.add(jobInput, ownedBy("gateway-owner", source));
+  await withSharedOwner(async ({ cron, writer, invoke, enqueue, readJobs }) => {
+    const job = await cron.add(jobInput, ownedBy("gateway-owner"));
     const cancellation = new AbortController();
     const other = profileWriter("other");
     const ownerProfileId = expectDefined(other.authenticatedUserProfile, "new owner").profileId;
@@ -1812,9 +2014,9 @@ it("stops a Shared enqueue on request cancellation or a changed stored owner", a
 });
 
 it("verifies the personal turn's owner device before delegated edits and runs", async () => {
-  await withSharedOwner(async ({ cron, source, invoke, readJobs, enqueue }) => {
+  await withSharedOwner(async ({ cron, invoke, readJobs, enqueue }) => {
     const id = "gateway-owner";
-    const job = await cron.add(jobInput, ownedBy(id, source));
+    const job = await cron.add(jobInput, ownedBy(id));
     let revoke = false;
     let enqueued = 0;
     enqueue.mockImplementation(async (_id, _mode, options) => {
@@ -1888,12 +2090,6 @@ it("verifies the personal turn's owner device before delegated edits and runs", 
     for (const method of ["cron.run", "cron.update"]) {
       expect((await call(method))[0], method).toBe(false);
     }
-    const other = {
-      ...principal,
-      authority: { clawId: "other", rootPub: "unrelated", listedSeq: 1 },
-    };
-    setOpenClawIdTunnelPrincipalLookup(() => other);
-    expect((await call("cron.run", other))[0]).toBe(false);
     expect(enqueue).not.toHaveBeenCalled();
     expect(await readJobs()).toEqual(before);
     setOpenClawIdTunnelPrincipalLookup(() => principal);
@@ -1912,8 +2108,42 @@ it("verifies the personal turn's owner device before delegated edits and runs", 
   }, 2);
 });
 
+it.each([true, false])(
+  "preserves Shared-owner edit policy with OpenClaw ID disabled (enabled=%s)",
+  async (enabled) => {
+    await withSharedOwner(async ({ cron, context, tokenAdmin, call, readJobs }) => {
+      const alice = profileWriter("alice");
+      const owner = expectDefined(alice.authenticatedUserProfile, "owner").profileId;
+      const job = await cron.add({ ...jobInput, enabled }, ownedBy(owner));
+      const before = await readJobs();
+      vi.spyOn(context, "getRuntimeConfig").mockReturnValue({});
+      const patch = { payload: { kind: "agentTurn", message: "Write a summary" } };
+      const edit = (fields: Record<string, unknown>) =>
+        call(tokenAdmin, "cron.update", { id: job.id, patch: { ...patch, ...fields } });
+
+      const rewrite = await edit({});
+      const transfer = await edit({ ownerProfileId: "gateway-owner" });
+      if (enabled) {
+        expectDenied(rewrite, "Shared owner cannot take ownership to change what it does");
+        expectDenied(transfer, "Select an available personal profile instead of Shared owner.");
+        expect(rewrite[2]?.code).toBe("INVALID_REQUEST");
+        expect(transfer[2]?.code).toBe("INVALID_REQUEST");
+      } else {
+        for (const reply of [rewrite, transfer]) {
+          expect(reply[0]).toBe(false);
+          expect(reply[2]?.code).toBe("FORBIDDEN");
+          expect(readOperatorRefusalCause(reply[2]?.message)).toBe(
+            "automation-shared-owner-required",
+          );
+        }
+      }
+      expect(await readJobs()).toEqual(before);
+    });
+  },
+);
+
 it("checks OpenClaw ID before offering an active job to Shared owner and permits cancellation when disabled", async () => {
-  await withSharedOwner(async ({ cron, context, call, readJobs }) => {
+  await withSharedOwner(async ({ cron, context, tokenAdmin, call, readJobs }) => {
     const alice = profileWriter("alice");
     const id = expectDefined(alice.authenticatedUserProfile, "owner").profileId;
     const job = await cron.add({ ...jobInput, enabled: true }, { createdActor: profileActor(id) });
@@ -1929,6 +2159,12 @@ it("checks OpenClaw ID before offering an active job to Shared owner and permits
     expect(eligible[0], eligible[2]?.message).toBe(true);
     expect((await readJobs()).jobs[0]?.pendingOwnerProfileId).toBe("gateway-owner");
     expectDenied(await offer("gateway-owner"), "wait for the recipient");
+    const rewrite = await call(tokenAdmin, "cron.update", {
+      id: job.id,
+      patch: { payload: { kind: "agentTurn", message: "Write a summary" } },
+    });
+    expectDenied(rewrite, "This transfer offer is pending.");
+    expect(rewrite[2]?.code).toBe("INVALID_REQUEST");
     const cancel = await offer(id);
     expect(cancel[0], cancel[2]?.message).toBe(true);
     const saved = (await readJobs()).jobs[0];
@@ -1949,10 +2185,10 @@ it("checks OpenClaw ID before offering an active job to Shared owner and permits
 });
 
 it("checks paused Shared destinations at read and commit without requiring the sender to take ownership", async () => {
-  await withSharedOwner(async ({ cron, context, call, readJobs, source }) => {
+  await withSharedOwner(async ({ cron, context, call, readJobs }) => {
     const alice = profileWriter("alice");
     const id = expectDefined(alice.authenticatedUserProfile, "owner").profileId;
-    const job = await cron.add(jobInput, ownedBy(id, source));
+    const job = await cron.add(jobInput, ownedBy(id));
     const transfer = () =>
       call(alice, "cron.update", {
         id: job.id,
@@ -2004,10 +2240,8 @@ it("checks paused Shared destinations at read and commit without requiring the s
       id: job.id,
       ownerProfileId: "gateway-owner",
       enabled: false,
-      ownerTransferPending: true,
       schedule: job.schedule,
     });
-    expect(saved.operatorSource).toBeUndefined();
     expect(saved.pendingOwnerProfileId).toBeUndefined();
     expect(saved.state.nextRunAtMs).toBeUndefined();
   });
@@ -2145,6 +2379,29 @@ async function expectSharedOfferAccess(
   return { id, expectedConfigRevision: configRevision, patch: { ownerProfileId: "gateway-owner" } };
 }
 
+it("edits an isolated prompt without adopting another agent's reporting chat", async () => {
+  await withSharedOwner(async ({ cron, context, tokenAdmin, rpc, readJobs }) => {
+    const cfg = { ...context.getRuntimeConfig(), agents: { entries: { main: {}, worker: {} } } };
+    context.getRuntimeConfig = () => cfg;
+    const sessionKey = "agent:main:discord:channel:999";
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey },
+      { sessionId: "reporting-chat", updatedAt: Date.now() },
+    );
+    const { id } = await cron.add({ ...jobInput, agentId: "worker", sessionKey });
+    const payload = { kind: "agentTurn", message: "Updated review" };
+    await rpc(tokenAdmin, { id, patch: { payload } });
+    const [saved] = (await readJobs()).jobs;
+    expect(saved).toMatchObject({
+      id,
+      agentId: "worker",
+      sessionKey,
+      payload: { ...payload, toolsAllow: [] },
+    });
+    expect(saved?.sourceConversation).toBeUndefined();
+  });
+});
+
 it("offers an ownerless automation to the verified Shared recipient", async () => {
   await withSharedOwner(async ({ cron, admin, tokenAdmin, rpc, context }) => {
     const job = await cron.add({ ...jobInput, enabled: true });
@@ -2168,7 +2425,6 @@ it("offers an ownerless automation to the verified Shared recipient", async () =
       enabled: true,
       state: job.state,
     });
-    expect(saved?.operatorSource?.source.snapshot.profileId).toBe("gateway-owner");
   });
 });
 
@@ -2262,8 +2518,8 @@ it("projects a pending Shared offer for the current browser after each cached re
 });
 
 it("projects management for each viewer after sharing the full automation list", async () => {
-  await withSharedOwner(async ({ writer, shared, source, cron, context, call, readJobs }) => {
-    const job = await cron.add(jobInput, ownedBy("gateway-owner", source));
+  await withSharedOwner(async ({ writer, shared, cron, context, call, readJobs }) => {
+    const job = await cron.add(jobInput, ownedBy("gateway-owner"));
     const list = vi.spyOn(cron, "listPage");
     for (const previews of [true, false]) {
       const clients = previews ? [writer, shared] : [shared, writer];
@@ -2271,7 +2527,6 @@ it("projects management for each viewer after sharing the full automation list",
         const expected = { id: job.id, canManage: client === writer };
         const page = await sharedCronList(context, client, previews);
         expect(page).toMatchObject({ jobs: [expected] });
-        expect(page).not.toHaveProperty("jobs.0.operatorSource");
         expect(page).not.toHaveProperty("jobs.0.canAcceptTransfer");
         const get = await call(client, "cron.get", { id: job.id });
         expect(get[1]).toMatchObject(expected);
@@ -2286,16 +2541,15 @@ it("projects management for each viewer after sharing the full automation list",
       call(client, "cron.update", { id: job.id, patch: { description: "Edited" } });
     expect((await edit(shared))[0]).toBe(false);
     const before = await readJobs();
-    for (const authority of [
-      undefined,
-      { clawId: "schedule", rootPub: "other", listedSeq: 1 },
-      { v: 2, clawId: "schedule", generation: "current", grantId: "active" },
-    ] as const) {
-      const device = { ...principal, authority };
-      setOpenClawIdTunnelPrincipalLookup((key) => (key === device.peerKey ? device : undefined));
-      const client = { ...writer, internal: { ...writer.internal, openclawIdPrincipal: device } };
-      expect((await edit(client))[0]).toBe(false);
-    }
+    const unverified = { ...principal, authority: undefined };
+    setOpenClawIdTunnelPrincipalLookup((key) =>
+      key === unverified.peerKey ? unverified : undefined,
+    );
+    expect(
+      (
+        await edit({ ...writer, internal: { ...writer.internal, openclawIdPrincipal: unverified } })
+      )[0],
+    ).toBe(false);
     expect(await readJobs()).toEqual(before);
     const replacement = { ...principal, peerKey: `iroh:${"ac".repeat(32)}` };
     const replacementClient = {
@@ -2313,8 +2567,8 @@ it("projects management for each viewer after sharing the full automation list",
 });
 
 it("keeps account failures distinct from permission refusals on update and run", async () => {
-  await withSharedOwner(async ({ cron, admin, rpc, call, enqueue, source }) => {
-    const { id } = await cron.add(jobInput, ownedBy("gateway-owner", source));
+  await withSharedOwner(async ({ cron, admin, rpc, call, enqueue }) => {
+    const { id } = await cron.add(jobInput, ownedBy("gateway-owner"));
     const failure = refuseMissingCronPinnedAccount(new Error("missing account"));
     vi.spyOn(cron, "updateWithPrecondition").mockRejectedValueOnce(failure);
     enqueue.mockRejectedValueOnce(failure);
@@ -2387,7 +2641,7 @@ it.each([
 ] as const)(
   "preserves main system event settings through a Shared offer with %j and %j",
   async (schedule, delivery) => {
-    await withSharedOwner(async ({ admin, source, cron, rpc, readJobs }) => {
+    await withSharedOwner(async ({ admin, cron, rpc, readJobs }) => {
       const owner = profileWriter("alex");
       const ownerId = expectDefined(owner.authenticatedUserProfile, "owner").profileId;
       const job = await cron.add(
@@ -2400,7 +2654,7 @@ it.each([
           sessionTarget: "main",
           payload: { kind: "systemEvent", text: "Check the report" },
         },
-        ownedBy(ownerId, source),
+        ownedBy(ownerId),
       );
       const id = job.id;
       const destination = { ownerProfileId: "gateway-owner" };
@@ -2446,7 +2700,6 @@ it.each([
       const offered = await read();
       expect(offered.ownerProfileId).toBe(ownerId);
       expect(offered.pendingOwnerProfileId).toBe(destination.ownerProfileId);
-      expect(offered.operatorSource).toEqual(job.operatorSource);
       expect(offered.systemEventAccount).toBe("session");
       expect(offered.failureAlert).toBe(false);
       await rpc(admin, {
@@ -2458,162 +2711,150 @@ it.each([
       expect(accepted.ownerProfileId).toBe(destination.ownerProfileId);
       expect(accepted.pendingOwnerProfileId).toBeUndefined();
       expect(accepted.systemEventAccount).toBeUndefined();
-      expect(accepted.operatorSource?.source).not.toEqual(source);
-      expect(accepted.operatorSource?.source.snapshot).toMatchObject({
-        profileId: destination.ownerProfileId,
-        openclawIdPrincipal: principal,
-      });
+      expect(accepted.useTransferredOwnerAccount).toBe(true);
     });
   },
 );
 
 it.each(["enabled", "admin", "paused", "save"] as const)(
-  "requires deliberate Shared owner transfer with a fresh source (%s)",
+  "requires deliberate Shared owner transfer with acceptance (%s)",
   async (mode) => {
-    await withSharedOwner(
-      async ({ admin, writer, tokenAdmin, source, cron, rpc, readJobs, call }) => {
-        const alice = profileWriter("alex");
-        const aliceId = expectDefined(alice.authenticatedUserProfile, "owner").profileId;
-        const job = await cron.add(
-          { ...jobInput, enabled: mode !== "save" },
-          {
-            createdActor: profileActor(aliceId),
-            ...(mode === "enabled" || mode === "admin" ? { operatorSource: source } : {}),
-          },
-        );
-        const { id } = job;
-        const edit = async (patch: CronJobPatch) => {
-          const response = await call(alice, "cron.update", { id, patch });
-          expect(response[0], response[2]?.message).toBe(true);
-        };
-        const destination = { ownerProfileId: "gateway-owner" };
-        const saved = () => expectDefined(cron.getJob(id), "saved");
-        if (mode !== "save") {
-          if (mode === "admin") {
-            await rpc(admin, {
-              id,
-              expectedConfigRevision: resolveCronJobConfigRevision(job),
-              patch: {
-                ...destination,
-                payload: job.payload,
-                name: job.name,
-                enabled: true,
-              },
-            });
-          } else {
-            await edit(destination);
-          }
-          expect(saved()).toMatchObject({
-            ownerProfileId: aliceId,
-            pendingOwnerProfileId: "gateway-owner",
-            enabled: true,
+    await withSharedOwner(async ({ admin, writer, tokenAdmin, cron, rpc, readJobs, call }) => {
+      const alice = profileWriter("alex");
+      const aliceId = expectDefined(alice.authenticatedUserProfile, "owner").profileId;
+      const job = await cron.add(
+        { ...jobInput, enabled: mode !== "save" },
+        {
+          createdActor: profileActor(aliceId),
+          ...(mode === "enabled" || mode === "admin" ? ownedBy(aliceId) : {}),
+        },
+      );
+      const { id } = job;
+      const edit = async (patch: CronJobPatch) => {
+        const response = await call(alice, "cron.update", { id, patch });
+        expect(response[0], response[2]?.message).toBe(true);
+      };
+      const destination = { ownerProfileId: "gateway-owner" };
+      const saved = () => expectDefined(cron.getJob(id), "saved");
+      if (mode !== "save") {
+        if (mode === "admin") {
+          await rpc(admin, {
+            id,
+            expectedConfigRevision: resolveCronJobConfigRevision(job),
+            patch: {
+              ...destination,
+              payload: job.payload,
+              name: job.name,
+              enabled: true,
+            },
           });
-          expect(saved().operatorSource).toEqual(job.operatorSource);
-          expect(saved().state.nextRunAtMs).toBe(job.state.nextRunAtMs);
-          if (mode === "paused") {
-            await edit({ enabled: false });
-          }
+        } else {
+          await edit(destination);
         }
-        const revision = resolveCronJobConfigRevision(saved());
-        const request = { id, expectedConfigRevision: revision, patch: destination };
-        const full = {
-          ...request,
-          patch: { ...destination, name: job.name, payload: job.payload, enabled: true },
-        };
-        await expect(rpc(writer, request)).rejects.toThrow();
-        if (mode === "save") {
-          const before = await readJobs();
-          await expect(rpc(tokenAdmin, request)).rejects.toThrow("save its full settings");
-          const denied = await call(tokenAdmin, "cron.update", full);
-          expectDenied(denied, "OpenClaw ID owner");
-          expect(denied[2]?.message).toContain("Select an available personal profile");
-          expect(denied[2]?.code).toBe("FORBIDDEN");
-          expect(readOperatorRefusalCause(denied[2]?.message)).toBe(
-            "automation-shared-owner-required",
-          );
-          await expect(rpc(admin, request)).rejects.toThrow("save its full settings");
+        expect(saved()).toMatchObject({
+          ownerProfileId: aliceId,
+          pendingOwnerProfileId: "gateway-owner",
+          enabled: true,
+        });
+        expect(saved().state.nextRunAtMs).toBe(job.state.nextRunAtMs);
+        if (mode === "paused") {
+          await edit({ enabled: false });
+        }
+      }
+      const revision = resolveCronJobConfigRevision(saved());
+      const request = { id, expectedConfigRevision: revision, patch: destination };
+      const full = {
+        ...request,
+        patch: { ...destination, name: job.name, payload: job.payload, enabled: true },
+      };
+      await expect(rpc(writer, request)).rejects.toThrow();
+      if (mode === "save") {
+        const before = await readJobs();
+        await expect(rpc(tokenAdmin, request)).rejects.toThrow("save its full settings");
+        const denied = await call(tokenAdmin, "cron.update", full);
+        expectDenied(denied, "OpenClaw ID owner");
+        expect(denied[2]?.message).toContain("Select an available personal profile");
+        expect(denied[2]?.code).toBe("FORBIDDEN");
+        expect(readOperatorRefusalCause(denied[2]?.message)).toBe(
+          "automation-shared-owner-required",
+        );
+        await expect(rpc(admin, request)).rejects.toThrow("save its full settings");
+        const update = cron.updateWithPrecondition.bind(cron);
+        vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce((...args) => {
+          setOpenClawIdTunnelPrincipalLookup(undefined);
+          return update(...args);
+        });
+        expect(await readJobs()).toEqual(before);
+        await expect(rpc(admin, full)).resolves.toMatchObject({ enabled: false, ...destination });
+      } else {
+        const before = await readJobs();
+        const denied = await call(tokenAdmin, "cron.update", request);
+        expectDenied(denied, "OpenClaw ID owner");
+        expect(denied[2]?.message).toContain(
+          "Ask that administrator to open this automation and accept the transfer.",
+        );
+        expect(denied[2]?.code).toBe("FORBIDDEN");
+        expect(readOperatorRefusalCause(denied[2]?.message)).toBe(
+          "automation-shared-acceptance-required",
+        );
+        await expect(
+          rpc(tokenAdmin, { ...request, expectedConfigRevision: "changed" }),
+        ).rejects.toMatchObject({
+          gatewayCode: "INVALID_REQUEST",
+          details: { code: "CRON_JOB_CHANGED" },
+        });
+        expect(await readJobs()).toEqual(before);
+        await expect(
+          rpc(admin, { ...request, expectedConfigRevision: "changed" }),
+        ).rejects.toThrow();
+        await expect(rpc(admin, full)).rejects.toThrow();
+        expect(saved().ownerProfileId).toBe(aliceId);
+        if (mode === "admin") {
+          await edit({ ownerProfileId: aliceId });
+          await expect(rpc(admin, request)).rejects.toThrow("start a new transfer offer");
+          await expect(rpc(tokenAdmin, request)).rejects.toThrow("start a new transfer offer");
+          expect(saved().pendingOwnerProfileId).toBeUndefined();
+          await rpc(admin, full);
           const update = cron.updateWithPrecondition.bind(cron);
-          vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce((...args) => {
+          vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce(async (...args) => {
             setOpenClawIdTunnelPrincipalLookup(undefined);
             return update(...args);
           });
-          expect(await readJobs()).toEqual(before);
-          await expect(rpc(admin, full)).resolves.toMatchObject({ enabled: false, ...destination });
-        } else {
-          const before = await readJobs();
-          const denied = await call(tokenAdmin, "cron.update", request);
-          expectDenied(denied, "OpenClaw ID owner");
-          expect(denied[2]?.message).toContain(
-            "Ask that administrator to open this automation and accept the transfer.",
-          );
-          expect(denied[2]?.code).toBe("FORBIDDEN");
-          expect(readOperatorRefusalCause(denied[2]?.message)).toBe(
-            "automation-shared-acceptance-required",
-          );
-          await expect(
-            rpc(tokenAdmin, { ...request, expectedConfigRevision: "changed" }),
-          ).rejects.toMatchObject({
-            gatewayCode: "INVALID_REQUEST",
-            details: { code: "CRON_JOB_CHANGED" },
-          });
-          expect(await readJobs()).toEqual(before);
-          await expect(
-            rpc(admin, { ...request, expectedConfigRevision: "changed" }),
-          ).rejects.toThrow();
-          await expect(rpc(admin, full)).rejects.toThrow();
-          expect(saved().ownerProfileId).toBe(aliceId);
-          if (mode === "admin") {
-            await edit({ ownerProfileId: aliceId });
-            await expect(rpc(admin, request)).rejects.toThrow("start a new transfer offer");
-            await expect(rpc(tokenAdmin, request)).rejects.toThrow("start a new transfer offer");
-            expect(saved().pendingOwnerProfileId).toBeUndefined();
-            await rpc(admin, full);
-            const update = cron.updateWithPrecondition.bind(cron);
-            vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce(async (...args) => {
-              setOpenClawIdTunnelPrincipalLookup(undefined);
-              return update(...args);
-            });
-          }
-          if (mode === "paused") {
-            expectDenied(await call(alice, "cron.update", full), "wait for the recipient");
-            const renewOffer = async () => {
-              await edit({ enabled: true });
-              await edit(destination);
-              await edit({ enabled: false });
-              expect(resolveCronJobConfigRevision(saved())).toBe(revision);
-            };
-            await edit({ ownerProfileId: aliceId });
-            await expect(rpc(admin, request)).rejects.toThrow("save its full settings");
-            await expect(rpc(tokenAdmin, request)).rejects.toThrow("save its full settings");
-            await renewOffer();
-            const update = cron.updateWithPrecondition.bind(cron);
-            vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce(async (...args) => {
-              await edit({ ownerProfileId: aliceId });
-              return update(...args);
-            });
-            await expect(rpc(admin, request)).rejects.toThrow();
-            expect(saved().ownerProfileId).toBe(aliceId);
-            await renewOffer();
-          }
-          await expect(rpc(admin, request)).resolves.toMatchObject(destination);
         }
-        const persisted = expectDefined((await readJobs()).jobs[0], "persisted");
-        expect(persisted).toMatchObject({
-          id,
-          ...destination,
-          enabled: mode === "enabled" || mode === "admin",
-          operatorSource: {
-            source: { snapshot: { profileId: "gateway-owner", openclawIdPrincipal: principal } },
-          },
-        });
-        expect(persisted.pendingOwnerProfileId).toBeUndefined();
-        expect(persisted.ownerTransferPending).toBeUndefined();
-        expect(persisted.operatorSource?.source).not.toEqual(source);
-        expect(persisted.state.nextRunAtMs).toBe(
-          mode === "enabled" || mode === "admin" ? job.state.nextRunAtMs : undefined,
-        );
-      },
-    );
+        if (mode === "paused") {
+          expectDenied(await call(alice, "cron.update", full), "wait for the recipient");
+          const renewOffer = async () => {
+            await edit({ enabled: true });
+            await edit(destination);
+            await edit({ enabled: false });
+            expect(resolveCronJobConfigRevision(saved())).toBe(revision);
+          };
+          await edit({ ownerProfileId: aliceId });
+          await expect(rpc(admin, request)).rejects.toThrow("save its full settings");
+          await expect(rpc(tokenAdmin, request)).rejects.toThrow("save its full settings");
+          await renewOffer();
+          const update = cron.updateWithPrecondition.bind(cron);
+          vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce(async (...args) => {
+            await edit({ ownerProfileId: aliceId });
+            return update(...args);
+          });
+          await expect(rpc(admin, request)).rejects.toThrow();
+          expect(saved().ownerProfileId).toBe(aliceId);
+          await renewOffer();
+        }
+        await expect(rpc(admin, request)).resolves.toMatchObject(destination);
+      }
+      const persisted = expectDefined((await readJobs()).jobs[0], "persisted");
+      expect(persisted).toMatchObject({
+        id,
+        ...destination,
+        enabled: mode === "enabled" || mode === "admin",
+      });
+      expect(persisted.pendingOwnerProfileId).toBeUndefined();
+      expect(persisted.state.nextRunAtMs).toBe(
+        mode === "enabled" || mode === "admin" ? job.state.nextRunAtMs : undefined,
+      );
+    });
   },
 );
 
@@ -2632,33 +2873,21 @@ it("rechecks the requester's sandbox requirement at a scheduled host start", asy
         state.path("cron", "jobs.json"),
       );
       try {
-        const { snapshot } = await recoveryFixture(state.stateDir, profileId, {
+        await recoveryFixture(state.stateDir, profileId, {
           config,
           context,
           scopes: ["operator.read", "operator.write"],
         });
         const saved = await cron.add(
           { ...commandJob, enabled: true },
-          {
-            operatorSource: {
-              version: 1,
-              kind: "gateway",
-              agentId: "main",
-              sourceRunId: "creation",
-              snapshot,
-            },
-          },
+          { saver: { profileId, scopeLimit: ["operator.write"] } },
         );
         const job = expectDefined(cron.getJob(saved.id), "scheduled command");
-        const admit = () =>
-          restoreCronOperatorSource({
-            job,
-            context,
-            executionHost: "gateway",
-            deliveryAttemptFence: null,
-            sourceGuard: () => {},
-          });
-        expectDefined(await admit(), "original admission").release();
+        const admit = () => admitCronHostRun({ job, context });
+        expect(await admit()).toMatchObject({
+          profileId,
+          scopes: ["operator.read", "operator.write"],
+        });
         await setCanonicalUserProfileRole(profileId, "write");
         await expect(admit()).rejects.toThrow(/sandbox/);
         expect(commandRunner).not.toHaveBeenCalled();

@@ -28,6 +28,14 @@ const store = vi.hoisted(() => ({
 }));
 vi.mock("../server-methods/personal-profile-authorization.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../server-methods/personal-profile-authorization.js")>()),
+  currentPersonalProfileClient: (opts: {
+    client: { connect: { scopes: string[] }; roleLowered?: boolean };
+  }) => {
+    if (opts.client.roleLowered) {
+      throw new Error("Personal profile requires current operator.admin permission.");
+    }
+    return opts.client;
+  },
   preparePersonalProfileAction: vi.fn(
     async (
       opts: {
@@ -190,6 +198,7 @@ const service = {
   unavailableV2Status: async () => undefined,
   protocolStatus: async () => ({ protocol: { active: "v1", offered: "v1" }, upgrade: null }),
   pendingSetup: () => null,
+  unknownCommands: vi.fn(async () => ({ count: 2, endedAccess: "g1" })),
 };
 const logGateway = { info: vi.fn(), warn: vi.fn() };
 
@@ -468,10 +477,12 @@ describe("Turn on remote access over a personal sign-in", () => {
       remoteAccessSetup: "personal_admin",
       pendingSetup: null,
       publication: { state: "failed", code: "needs_link_code" },
+      unknownCommands: { count: 2 },
     });
     const graham = await call("openclawId.status", member(), {});
     expect(graham).toMatchObject({ ok: true, payload: { remoteAccessSetup: null } });
     expect(graham.payload).not.toHaveProperty("publication");
+    expect(graham.payload).not.toHaveProperty("unknownCommands");
     expect(await call("openclawId.status", loopback(), {})).toMatchObject({
       payload: { remoteAccessSetup: "local" },
     });

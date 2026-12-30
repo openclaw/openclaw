@@ -832,7 +832,7 @@ const reviewedOperations = new Map([
         tier: "T3",
         operations: ["clearSqliteSessionEntryPreservingWindows"],
         evidence:
-          "Only deleteSessionEntryRows calls this clearer. Its callers are the worker/maintenance lifecycle projection, reclamation, agent-purge and maintenance-finalization kernels, plus resetSessionStore from cleanup-utils.ts offline reset.",
+          "deleteSessionEntryRows and detachDeletedSessionStateInTransaction call this clearer. Their callers are the worker/maintenance lifecycle projection, reclamation, agent-purge and maintenance-finalization kernels, plus resetSessionStore from cleanup-utils.ts offline reset.",
       },
     ],
   ],
@@ -848,6 +848,17 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/config/sessions/session-accessor.sqlite-model-context.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["readSessionForkTurnEntries"],
+        evidence:
+          "Only session-history-read-operation.worker.ts calls this ancestor walk, for a fork whose bounded context no longer holds the turn's input.",
+      },
+    ],
+  ],
+  [
     "src/config/sessions/session-accessor.sqlite-active-events.ts",
     [
       {
@@ -855,8 +866,9 @@ const reviewedOperations = new Map([
         operations: [
           "readSessionTranscriptVisibleMessageDeltaCore",
           "resolveVisibleDeltaRange",
+          "readTouchedFilesVisibleDeltaPage",
           "readVisibleDeltaMetadata",
-          "readVisibleDeltaPayload",
+          "readVisibleDeltaPayloadRows",
         ],
         evidence:
           "Visible delta has only session-history-read-operation.worker.ts and the registered execution-worker visibleDelta operation as callers; the accessor reexport adds no native value caller. Its private range, metadata, and payload helpers are called only by the visible delta core.",
@@ -909,9 +921,36 @@ const reviewedOperations = new Map([
     [
       {
         tier: "W",
+        operations: [
+          "readIndexedTranscriptHeader",
+          "readIndexedTranscriptReport",
+          "readIndexedCustomBranchSequences",
+        ],
+        evidence:
+          "Three worker paths reach readIndexedTranscriptReport (session-accessor.sqlite-transcript-reports.worker.ts, session-cold-storage-read.worker.ts, and legacy owed output recovery through session-pending-input-legacy-output.kernel.ts). readIndexedCustomBranchSequences is called only by readSessionTranscriptMaintenance in session-transcript-hydration-read.worker.ts, and readIndexedTranscriptHeader is shared exclusively by those two indexed readers.",
+      },
+      {
+        tier: "W",
         operations: ["readTranscriptReportEvent"],
         evidence:
           "The report kernel calls this reader only through prepareTranscriptReportSelection and appendAbortedSessionTranscriptPartialInTransaction, invoked by session-accessor.sqlite-transcript-reports.worker.ts. The other caller is readSessionTranscriptMaintenance, invoked only by session-transcript-hydration-read.worker.ts. The host report facade uses only prepareCustomTranscriptReport serialization.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-transcript-report-runs.ts",
+    [
+      {
+        tier: "W",
+        operations: ["readTranscriptReportRunCoverage"],
+        evidence:
+          "Only readIndexedTranscriptReport in session-transcript-report-read.ts reads report run coverage, and its three callers are worker paths: session-accessor.sqlite-transcript-reports.worker.ts, session-cold-storage-read.worker.ts, and legacy owed output recovery through session-pending-input-legacy-output.kernel.ts.",
+      },
+      {
+        tier: "W",
+        operations: ["writeTranscriptReportRunsInTransaction"],
+        evidence:
+          "Only the custom report commit in session-accessor.sqlite-transcript-reports.worker.ts records report run IDs, inside its commit transaction.",
       },
     ],
   ],
@@ -1680,6 +1719,38 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/config/sessions/session-deleted-state.kernel.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["detachDeletedSessionStateInTransaction"],
+        evidence:
+          "Only deleteSqliteSessionStateRows calls this detacher, under the reclamation kernel's worker or maintenance custody.",
+      },
+      {
+        tier: "T3",
+        operations: [
+          "selectDeletedSessionState",
+          "deleteDetachedSessionStateUnitInTransaction",
+          "deleteDetachedSessionStateUnitInTransaction.affected",
+        ],
+        evidence:
+          "session.deletedState.sweep runs this unit in the agent execution worker. The only other caller is finishDeletedSessionState's native branch, which requires maintenance custody.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-deleted-state.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["finishDeletedSessionState.run"],
+        evidence:
+          "The worker branch returns before this transaction. execution-scope.ts limits unsupported execution to maintenance or worker-native cleanup; incognito deletion returns through the memory path before cleanup.",
+      },
+    ],
+  ],
+  [
     "src/config/sessions/session-transcript-projection-writer.ts",
     [
       {
@@ -1948,6 +2019,17 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/gateway/session-group-membership.read.ts",
+    [
+      {
+        tier: "W",
+        operations: ["readSessionGroupMembership"],
+        evidence:
+          "Runtime callers are session-group-catalog.kernel.ts in the shared-state worker and openclaw-state-read-handlers.ts in the read worker; other callers are tests.",
+      },
+    ],
+  ],
+  [
     "src/gateway/session-group-catalog.kernel.ts",
     [
       {
@@ -2159,9 +2241,11 @@ const reviewedOperations = new Map([
           "deleteCronJobRowInDatabase",
           "revokeCronJobStandingGrants",
           "readMaximumRetainedGrantDefinitionGeneration",
+          "rebindRunReceipts",
+          "rebindStandingGrants",
         ],
         evidence:
-          "Cron worker kernels or Doctor legacy-repair.ts:395 transactionHooks / store-repair.ts:178 / doctor-heartbeat-task-migration.ts:261,308. Retained grant generations are read by worker upsert or resolveCronJobGrantDefinitionGenerationFloor for commands/doctor/cron/store-repair.ts only.",
+          "rebindStandingGrants runs only inside upsertCronJobRow; rebindRunReceipts runs there, in run-recovery.worker.ts:31 and in run-receipt-delivery.ts, reached through delivery-queue.worker.ts. Cron worker kernels or Doctor legacy-repair.ts:395 transactionHooks / store-repair.ts:178 / doctor-heartbeat-task-migration.ts:261,308. Retained grant generations are read by worker upsert or resolveCronJobGrantDefinitionGenerationFloor for commands/doctor/cron/store-repair.ts only.",
       },
       {
         tier: "W",
@@ -3679,8 +3763,10 @@ const workerModules = new Set([
   "src/config/sessions/session-message-cut-in-place.kernel.ts",
   "src/config/sessions/session-transcript-active-path-repoint.ts",
   "src/config/sessions/session-transcript-replay.kernel.ts",
+  "src/config/sessions/session-transcript-maintenance-read.ts",
   "src/plugins/installed-plugin-snapshot-candidates.kernel.ts",
   "src/config/sessions/session-accessor.sqlite-compaction.ts",
+  "src/config/sessions/session-accessor.sqlite-parent-fork-read.ts",
   "src/agents/sandbox/persistent-exec-store.kernel.ts",
   "src/state/openclaw-agent-execution-maintenance.ts",
   "src/config/sessions/session-accessor.sqlite-entry-identity.ts",
@@ -3746,6 +3832,7 @@ const workerModules = new Set([
 
   "extensions/knowledge/src/identity-store.ts",
   "extensions/knowledge/src/recent-activity.ts",
+  "extensions/knowledge/src/recent-index.ts",
   "extensions/knowledge/src/registry-schema.ts",
   "extensions/knowledge/src/retrieval.ts",
   "extensions/knowledge/src/storage-base.ts",

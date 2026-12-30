@@ -13,11 +13,8 @@ import {
 import { resolvePersonalCronProfileId } from "../../cron/personal-management.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
-import { isDashboardSessionKey, isSubagentSessionKey } from "../../sessions/session-key-utils.js";
-import {
-  recordCronDashboardReadOrigin,
-  revokeCronCreatorAuthorityRunScope,
-} from "../cron-creator-authority-grant.js";
+import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
+import { revokeCronCreatorAuthorityRunScope } from "../cron-creator-authority-grant.js";
 import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-grant.types.js";
 import type { AgentRunRequest } from "./agent-request-types.js";
 import type { GatewayClient } from "./shared-types.js";
@@ -27,6 +24,7 @@ export type GatewayCronCreatorAuthorityAdmission = Readonly<{
   callerOrigin: { kind: "local" } | { kind: "unknown" };
   managementEntitlement?: CronCreatorAuthorityCapability["managementEntitlement"];
   personalProfileId?: string;
+  personalScopes?: readonly string[];
   personalEditsOnly?: true;
   callerScopedCreation?: true;
   isCurrent?: () => boolean;
@@ -270,38 +268,6 @@ export function resolveGatewayChatCronCreatorAuthorityAdmission(
     },
     params.isUncontrolledDashboardChild === true,
   );
-}
-
-export function createGatewayChatCronCreatorAuthority(params: GatewayChatUserTurn) {
-  const authority = resolveGatewayChatCronCreatorAuthorityAdmission(params);
-  if (!authority) {
-    return undefined;
-  }
-  const scope = createCronCreatorAuthorityCapability(
-    authority.runId,
-    authority.callerOrigin,
-    authority.managementEntitlement,
-    authority.isCurrent,
-    undefined,
-    authority.callerScopedCreation,
-    authority,
-  );
-  const operator = params.operatorAuthority;
-  if (
-    scope &&
-    operator?.clientId === "cli" &&
-    operator.device &&
-    !operator.ingress &&
-    !operator.participationCeiling &&
-    params.client?.internal?.authenticatedOperator &&
-    !params.client.internal.isLocalClient &&
-    !params.isIncognito &&
-    isDashboardSessionKey(params.resolvedSessionKey) &&
-    isDirectGatewayChatUserTurn(params)
-  ) {
-    recordCronDashboardReadOrigin(scope, "cli");
-  }
-  return scope;
 }
 
 export function resolveGatewayTemplateSetupCronAuthorityAdmission(

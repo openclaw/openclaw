@@ -80,6 +80,14 @@ import type { SqliteArchiveMutationRequest } from "./session-cold-storage-worker
 import type { SessionColdSource } from "./session-cold-storage.types.js";
 import { transcriptEventJsonSql } from "./transcript-payload-read.js";
 
+type ArchiveWorkerData = (
+  | SqliteArchiveOneShotWorkerData
+  | { operation: "archive-session"; env: NodeJS.ProcessEnv }
+  | { operation: "canonical-validation-pool" }
+  | { operation: "maintenance-size"; input: SessionTranscriptMaintenanceSizingInput }
+  | { operation: "reclaim"; databaseOptions: SqliteSessionReclamationPlan["databaseOptions"] }
+) & { databaseEngineSelection?: DatabaseEngineSelection };
+
 type TranscriptArchiveDatabase = Pick<
   OpenClawAgentKyselyDatabase,
   "session_transcript_archives" | "transcript_events"
@@ -509,10 +517,9 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
     );
   });
 } else if (isRecord(workerData) && workerData.type === "sqlite-transcript-archive-v2") {
-  // SAFETY: The paired archive owner captures this immutable private boot selection.
-  const { databaseEngineSelection } = workerData as {
-    databaseEngineSelection?: DatabaseEngineSelection;
-  };
+  // SAFETY: The paired archive owners construct the private boot payload for each operation.
+  const data = workerData as ArchiveWorkerData;
+  const { databaseEngineSelection } = data;
   if (databaseEngineSelection) {
     installDatabaseEngineSelection(databaseEngineSelection);
   }
@@ -522,7 +529,7 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
   const workerPort = parentPort;
   const run = async (port: MessagePort) => {
     routeLogsToStderr();
-    const operation = workerData.operation;
+    const operation = data.operation;
     if (operation === "canonical-validation-pool") {
       const { serveWorkerTasks } = await import("../../infra/worker-task-server.js");
       const { runReclamationWorkerPort } =
@@ -560,15 +567,8 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
         }
       });
     } else if (operation === "archive-session") {
-      // SAFETY: the parent captures the state root before entering the scoped FIFO.
-      const data = workerData as { env: NodeJS.ProcessEnv };
       await runArchiveSession(port, data.env);
     } else if (operation === "materialize") {
-      // SAFETY: the paired archive owner constructs this private typed boot payload.
-      const data = workerData as Extract<
-        SqliteArchiveOneShotWorkerData,
-        { operation: "materialize" }
-      >;
       for await (const result of materializeTranscriptArchiveBatch(data.plans)) {
         port.postMessage(
           { type: "done", results: [result] } satisfies TranscriptArchiveWorkerMessage,
@@ -577,8 +577,6 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
       }
       port.close();
     } else if (operation === "publish") {
-      // SAFETY: the paired archive owner constructs this private typed boot payload.
-      const data = workerData as Extract<SqliteArchiveOneShotWorkerData, { operation: "publish" }>;
       const results = data.plans.map((plan) => publishTranscriptArchiveInWorker(plan));
       port.postMessage(
         { type: "published", results } satisfies TranscriptArchivePublishWorkerMessage,
@@ -592,10 +590,6 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
         await import("./legacy-worker-prompt.js");
       const { appendSqliteTranscriptSnapshotDigestRow, createEmptySqliteTranscriptSnapshotDigest } =
         await import("./session-accessor.sqlite-read.js");
-      const data = workerData as Extract<
-        SqliteArchiveOneShotWorkerData,
-        { operation: "legacy-worker-prompts" }
-      >;
       const { snapshot, sourceStorePath } = data;
       if (snapshot) {
         assertDatabasePathIdentity(snapshot.canonicalPath, snapshot);
@@ -642,11 +636,6 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
         await import("../../infra/node-sqlite.js");
       const { embedSessionColdArchivesInSnapshotInWorker } =
         await import("./session-cold-storage-backup.worker.js");
-      // SAFETY: the snapshot owner retains this private file until the worker joins.
-      const data = workerData as Extract<
-        SqliteArchiveOneShotWorkerData,
-        { operation: "cold-embed-snapshot" }
-      >;
       {
         using database = openNodeSqliteDatabase(resolveExistingSqliteFileUri(data.snapshotPath));
         await embedSessionColdArchivesInSnapshotInWorker({
@@ -660,8 +649,7 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
     } else if (operation === "maintenance-size") {
       const { readSessionTranscriptJsonlBytesInDatabase } =
         await import("./session-accessor.sqlite-maintenance-store.js");
-      // SAFETY: the maintenance owner constructs this private worker payload.
-      const { input } = workerData as { input: SessionTranscriptMaintenanceSizingInput };
+      const { input } = data;
       const opened = withFreshOpenClawAgentDatabaseReadOnly(
         (database) => readSessionTranscriptJsonlBytesInDatabase(database, input.sessionIds),
         input,
@@ -676,19 +664,14 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
     } else if (operation === "reclaim") {
       const { runReclamationWorkerPort } =
         await import("./session-accessor.sqlite-mutation-worker.runtime.js");
-      await runReclamationWorkerPort(
-        port,
-        // SAFETY: the parent creates these cloneable boot options from its typed plan.
-        (workerData as { databaseOptions: SqliteSessionReclamationPlan["databaseOptions"] })
-          .databaseOptions,
-      );
+      await runReclamationWorkerPort(port, data.databaseOptions);
     } else {
       throw new Error("SQLite transcript archive worker requires a supported operation");
     }
   };
   const admissionPort = workerData.databaseAdmissionPort;
   const memorySamples =
-    workerData.operation === "canonical-validation-pool"
+    data.operation === "canonical-validation-pool"
       ? undefined
       : serveWorkerMemorySamples(workerPort);
   try {

@@ -201,6 +201,7 @@ export type PreparedModelRuntimeRefreshOptions = {
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   isPublicationCurrent?: () => boolean;
   joinSupersedingPublication?: boolean;
+  retryRetiredPluginGeneration?: boolean;
   agentIds?: ReadonlySet<string>;
   preservePluginGenerations?: boolean;
   retainNativeInventory?: boolean;
@@ -281,6 +282,7 @@ export type PreparedModelRuntimeOwner = {
     error: Error;
     scheduledAttempted: boolean;
     retryAfter: number;
+    thawEpoch?: number;
     replacementGateId?: PreparedModelRuntimeReplacementGateId;
     pending?: Promise<void>;
   };
