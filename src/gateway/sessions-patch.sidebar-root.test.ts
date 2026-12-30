@@ -45,12 +45,12 @@ describe("persistent sidebar roots", () => {
     expect(promoted).toMatchObject({ ...lineage, sessionId: "child", sidebarRoot: true });
     expect(promoted.$sidebarParentKey).toBeUndefined();
   });
-  test("grouping releases a chat from its creation parent but not from another thread", async () => {
+  test("grouping without a session ID keeps the saved placement under the creation parent", async () => {
     const category = "Projects";
     const nested = child({ $sidebarParentKey: parent });
     const grouped = expectPatchOk(await nested.patch({ category, expectedSessionId: undefined }));
-    expect(grouped).toMatchObject({ ...lineage, category, sidebarRoot: true });
-    expect(grouped.$sidebarParentKey).toBeUndefined();
+    expect(grouped).toMatchObject({ ...lineage, category, $sidebarParentKey: parent });
+    expect(grouped.sidebarRoot).toBeUndefined();
     const moved = child({ $sidebarParentKey: "agent:main:dashboard:second" });
     expectPatchError(await moved.patch({ category }), "Chat placement changed");
   });

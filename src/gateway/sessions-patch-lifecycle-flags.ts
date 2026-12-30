@@ -113,12 +113,12 @@ export function applySessionPatchLifecycleFlags(params: {
       delete next.sidebarRoot;
     }
   }
-  if (typeof patch.category === "string" && next.$sidebarParentKey) {
-    if (next.$sidebarParentKey !== next.parentSessionKey) {
-      return invalid("Chat placement changed. Refresh before moving it to a group.").error;
-    }
-    next.sidebarRoot = true;
-    delete next.$sidebarParentKey;
+  if (
+    typeof patch.category === "string" &&
+    next.$sidebarParentKey &&
+    next.$sidebarParentKey !== next.parentSessionKey
+  ) {
+    return invalid("Chat placement changed. Refresh before moving it to a group.").error;
   }
   if ("archived" in patch) {
     if (patch.archived === true) {

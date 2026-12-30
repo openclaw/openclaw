@@ -60,7 +60,7 @@ export async function publishSessionPatchEffects(params: {
         reason: "patch",
         ...(target.fullPatch.model !== undefined ||
         target.fullPatch.agentRuntime !== undefined ||
-        target.initialEntry?.$sidebarParentKey !== entry.$sidebarParentKey ||
+        target.fullPatch.sidebarParentKey !== undefined ||
         target.fullPatch.sidebarRoot !== undefined ||
         (entry.$sidebarParentKey && target.fullPatch.archived !== undefined)
           ? { catalogChanged: true }
