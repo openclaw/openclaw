@@ -1,4 +1,3 @@
-// Resource ceiling assertions for Docker E2E stats output.
 import fs from "node:fs";
 import { reportLimitViolations } from "../../../lib/check-limits.mts";
 
@@ -152,8 +151,6 @@ await scanStatsFileLines(statsFile, (line) => {
   }
   const observedMemoryMiB = parseMemoryMiB(parsed.MemUsage);
   const observedCpuPercent = parseCpuPercent(parsed.CPUPerc);
-  // Docker can emit 0B / 0B after the target container exits; it proves
-  // lifecycle timing, not resource usage. Keep the real captured samples.
   if (isTerminalZeroMemorySample(parsed.MemUsage)) {
     return;
   }

@@ -44,7 +44,6 @@ export class NodeHostStatsCheckpoints {
     if (!hostStats || !persist || !pairingGeneration || checkpoint.pending) {
       return;
     }
-    // Enter the existing pairing FIFO synchronously in the Gateway owner's context.
     const pending = this.runInOwnerContext(async () => {
       try {
         if (

@@ -17,7 +17,7 @@ scenario:
     - The reset command prefix is removed before model dispatch.
     - The visible channel reply contains the requested marker.
   docsRefs:
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/reference/session-management-compaction.md
   codeRefs:
     - src/auto-reply/reply/session-reset-command.ts

@@ -13,8 +13,8 @@ if (!port) {
 }
 const options: DiscordAudioWorkerOptions = workerData;
 const media = new DiscordAudioWorker(options, (event: DiscordAudioEvent) => {
-  // libopus returns a fresh PCM allocation, independent of its reusable WASM heap.
-  port.postMessage(event, event.type === "capture-frame" ? [event.frame.pcm.buffer] : []);
+  const frame = event.type === "capture-frame" && event.frame;
+  port.postMessage(event, frame ? [frame.pcm.buffer, frame.packet.buffer] : []);
   if (event.type === "stopped") {
     port.close();
   }

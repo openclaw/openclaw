@@ -178,8 +178,6 @@ async function nextGuardedHttpEvent(
     iterator = (await wrap(source))[Symbol.asyncIterator]();
     return await iterator.next();
   } finally {
-    // First-event return is fire-and-forget; idle timeout can leave next() pending.
-    // Abort the native read and join the source itself before server/state disposal.
     controller.abort();
     await withTestTimeout(
       Promise.all([iterator?.return?.(), source.return(undefined)]),

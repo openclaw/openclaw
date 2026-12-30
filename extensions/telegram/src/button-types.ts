@@ -65,7 +65,6 @@ export type TelegramDroppedControl = {
 
 export type TelegramButtonBuildOptions = {
   allowWebAppButtons?: boolean;
-  /** Native disabled buttons; older clients show the whole message as unsupported. */
   supportsDisabled?: boolean;
   onDroppedControl?: (control: TelegramDroppedControl) => void;
   questionOptionIndices?: AskUserQuestionOptionIndices;
@@ -120,8 +119,6 @@ function toTelegramInlineButton(
   if (!action) {
     return recordDroppedControl(button, options, "invalid_action");
   }
-  // A disabled control never produces a callback or launch: it renders as a native
-  // disabled button where supported, otherwise as fallback label text.
   if (button.disabled === true) {
     return options?.supportsDisabled === true
       ? { text: button.label, disabled: {}, style }
@@ -162,7 +159,6 @@ function toTelegramInlineButton(
     if (optionIndex === undefined) {
       return recordDroppedControl(button, options, "question_context_unavailable");
     }
-    // Presentation order is not authoritative; only Gateway-owned option order can choose an index.
     return callbackButton(
       buildTelegramQuestionCallbackData({ questionId: action.questionId, optionIndex }),
     );
@@ -173,16 +169,11 @@ function toTelegramInlineButton(
     const nativeCallbackData = nativeCandidate
       ? sanitizeTelegramCallbackData(nativeCandidate)
       : undefined;
-    // Historical approval commands may consume the full callback budget. Preserve
-    // their authorized raw-command path when tgcmd: is the only overflow.
     const callbackData =
       nativeCallbackData ??
       (parseExecApprovalCommandText(command) ? sanitizeTelegramCallbackData(command) : undefined);
     return callbackButton(callbackData, "invalid_action", nativeCandidate);
   }
-  // Agent-authored values carry their own mark and travel raw. Reserve the full
-  // approval prefix, including malformed values, so legacy plugin callbacks
-  // cannot be consumed by the approval handler.
   const normalizedCallbackValue = action.value.trim();
   const needsOpaqueEnvelope =
     !agentControlText(normalizedCallbackValue) &&
@@ -244,7 +235,6 @@ export function buildTelegramPresentationButtons(
   return rows.length > 0 ? rows : undefined;
 }
 
-/** Resolve Telegram inline buttons, preserving explicit and legacy button precedence. */
 export function resolveTelegramInlineButtons(
   params: {
     buttons?: TelegramInlineButtons;

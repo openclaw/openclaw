@@ -19,7 +19,6 @@ import { steerSessionControllerOperation } from "../../sessions/session-controll
 import { getActiveNativeAttempt, type EmbeddedAgentQueueHandle as RunHandle } from "./run-state.js";
 import { attachActiveEmbeddedRun, detachActiveEmbeddedRun } from "./runs.js";
 const fixtureOperations = new Set<ReplyOperation>();
-/** Native boundary fixtures explicitly reserve their logical turn before publication. */
 export function registerTestEmbeddedRun(
   ...args: [
     ...Parameters<typeof attachActiveEmbeddedRun>,
@@ -87,14 +86,12 @@ export function registerTestEmbeddedRun(
     );
     return operation;
   } finally {
-    // A rejected registration may retire only the reservation made by this call.
     if (created && getActiveNativeAttempt(sessionId) !== handle) {
       fixtureOperations.delete(operation);
       operation.complete();
     }
   }
 }
-/** Steers a session's active turn the way in-process callers do: through its controller. */
 export function steerTestSessionTurn(
   sessionId: string,
   text: string,
@@ -120,7 +117,6 @@ export function clearTestEmbeddedRun(...args: Parameters<typeof detachActiveEmbe
 export function createEmbeddedRunHandle(
   overrides: {
     abort?: RunHandle["abort"];
-    /** Expose guarded V2 injection over queueMessage, as host-authority runtimes do. */
     guarded?: boolean;
     isAbortable?: boolean;
     isCompacting?: boolean;

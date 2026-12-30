@@ -1,23 +1,3 @@
-/**
- * Session-owner exclusion: real Control UI capability, synthetic list transport.
- * Frozen base/candidate bundle recipe: ./session-owner-exclusion-measure.md.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-owner-exclusion-measure.ts \
- *   --module .local/session-owner-exclusion/base-owner.mjs --iterations 3000 --output .local/base.json
- * Repeat with the candidate module, interleaving five pairs; add --allocations
- * for separate Inspector passes including collected objects (16 KiB sampling).
- * --module must export createSessionCapability; omission uses current source.
- *
- * A 25,000-row synthetic inventory supplies two 200-row windows: a primary roster
- * and another owner's filtered roster. Every operation updates a held nonowner
- * row and advances the existing coordinator six virtual seconds. Warmup and final
- * assertions are excluded. Acceptance: fewer owner-list requests, identical held
- * membership and updated primary facts, lower total CPU/allocation without moving
- * request timing. Report start/end host load; discard pairs above the lane limit.
- *
- * CPU/allocation include the existing synthetic list fixture's selection,
- * projection, serialization accounting and retained request diagnostics. These
- * are client-plus-fixture costs, not database/server/network/render measurements.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";

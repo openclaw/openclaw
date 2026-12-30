@@ -20,7 +20,7 @@ export async function expectFiles(root: string, files: Record<string, string>) {
 }
 
 export async function runPluginMigrations(
-  pluginId: "discord" | "telegram",
+  pluginId: string,
   input: Parameters<PluginDoctorStateMigration["detectLegacyState"]>[0],
 ) {
   const { stateMigrations } = coercePluginDoctorContractModule(

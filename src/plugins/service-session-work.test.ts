@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
   readError: undefined as Error | undefined,
   allowTool: true,
   recoverable: true,
+  authority: {} as Record<string, unknown>,
   snapshotScopes: ["operator.write"] as string[],
   restoredBy: [] as string[],
   release: vi.fn(),
@@ -45,6 +46,7 @@ vi.mock("../gateway/operator-invocation-authority.js", () => ({
   captureAmbientGatewayOperatorAuthority: async () => ({
     authority: {
       assertCurrent: state.assertCurrent,
+      ...state.authority,
       ...(state.recoverable ? { recoverySnapshot: { scopes: state.snapshotScopes } } : {}),
     },
     release: state.release,
@@ -154,7 +156,7 @@ function fixture() {
     isStopping: () => false,
     resolveGatewayContext: () => context,
   });
-  return { service, lease, signal };
+  return { service, lease };
 }
 const input = {
   id: "job",
@@ -170,6 +172,7 @@ beforeEach(() => {
   state.readError = undefined;
   state.allowTool = true;
   state.recoverable = true;
+  state.authority = {};
   state.snapshotScopes = ["operator.write"];
   state.restoredBy = [];
   state.target.lifecycleRevision = "1";
@@ -281,6 +284,24 @@ it("does not enter work without a recoverable original source", async () => {
   const work = vi.fn();
   await expect(service.run("job", work)).resolves.toMatchObject({ status: "unavailable" });
   expect(work).not.toHaveBeenCalled();
+});
+it.each([
+  { origin: "operator.cron", saved: false },
+  { origin: undefined, saved: true },
+])("saves v2 authority with origin $origin for ordinary recovery: $saved", async (row) => {
+  const { service } = fixture();
+  state.authority = {
+    originStartGrant: row.origin,
+    openclawIdPrincipal: {
+      kind: "owner",
+      peerKey: "iroh:owner",
+      authority: { v: 2, clawId: "claw", generation: "g1", grantId: "owner" },
+    },
+  };
+  await expect(service.admit(input)).resolves.toMatchObject({ recoverable: row.saved });
+  const work = vi.fn(async () => "done");
+  await service.run("job", work);
+  expect(work).toHaveBeenCalledTimes(row.saved ? 1 : 0);
 });
 it("refuses a replaced conversation without entering work", async () => {
   const { service } = fixture();

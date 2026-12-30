@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import { registerSandboxBackend } from "./backend.js";
 import * as custody from "./context-custody.test-support.js";
 
@@ -118,7 +119,7 @@ it("rejects released hosted custody before ordinary sandbox backend provisioning
   const root = roots.make("sandbox-owner-lifetime-");
   await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
     const owner = custody.acquireOwner(root);
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const resume = createDeferred();
     registry.readRegisteredSandboxRuntimeIds.mockImplementationOnce(async () => {
       entered.resolve();
@@ -141,11 +142,7 @@ it("rejects released hosted custody before ordinary sandbox backend provisioning
     const sessionKey = "agent:main:subagent:owner-lifetime";
     const preparation = custody.prepareContext(config, sessionKey, path.join(root, "workspace"));
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        preparation,
-        "Preparation skipped registry lookup",
-      );
+      await entered.waitBefore(preparation, "Preparation skipped registry lookup");
       owner.release();
       resume.resolve();
       const result = await preparation.catch((error: unknown) => error);

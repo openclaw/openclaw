@@ -6,7 +6,6 @@ import type { SessionHistoryReadOperationRequest } from "./session-history-read-
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type { SessionTranscriptWorkerValues } from "./session-transcript-worker.types.js";
 
-/** Load dependencies before the owner enters its synchronous, admitted read scope. */
 export function prepareSessionHistoryReadOperation<
   Request extends SessionHistoryReadOperationRequest,
 >(
@@ -77,6 +76,19 @@ async function prepareHistoryRead(
       const { readAgentToolUsageImportInWorker } = await import("./tool-usage-read.worker.js");
       return () => readAgentToolUsageImportInWorker(request);
     }
+    case "trajectory-log-source": {
+      const { readTrajectoryLogSource } =
+        await import("../../trajectory/runtime-log-source.worker.js");
+      const read = await prepareDatabaseRead(
+        { ...request.database, env: request.env },
+        ({ db }) => readTrajectoryLogSource(db, request.sessionId),
+        () => {
+          throw new Error("Trajectory database is unavailable");
+        },
+        { snapshot: true },
+      );
+      return () => ({ kind: request.kind, source: read() });
+    }
     case "trajectory-events": {
       const { loadSqliteTrajectoryRuntimeEventRowsSync } =
         await import("../../trajectory/runtime-store.sqlite.js");
@@ -88,26 +100,6 @@ async function prepareHistoryRead(
           storePath: request.database.path,
         }).map((row) => row.event),
       });
-    }
-    case "trajectory-retention": {
-      const [{ assertOpenClawAgentDatabaseIdentity }, { prepareTrajectoryRuntimeRetention }] =
-        await Promise.all([
-          import("../../state/openclaw-agent-db-identity.js"),
-          import("../../trajectory/runtime-retention.sqlite.js"),
-        ]);
-      const read = await prepareDatabaseRead(
-        { ...request.database, env: request.env },
-        (database) => {
-          assertOpenClawAgentDatabaseIdentity(database, request.expectedIdentity);
-          const plan = prepareTrajectoryRuntimeRetention(database.db, request.input, request.now);
-          assertOpenClawAgentDatabaseIdentity(database, request.expectedIdentity);
-          return plan;
-        },
-        (reason) => {
-          throw new Error(`Trajectory retention cannot read its database: ${reason}`);
-        },
-      );
-      return () => ({ kind: request.kind, plan: read() });
     }
     case "session-memory-capture": {
       const { readSessionMemoryCapture } =
@@ -134,15 +126,33 @@ async function prepareHistoryRead(
       return () => ({ kind: request.kind, result: read() });
     }
     case "transcript-raw-delta": {
-      const { readTranscriptRawDeltaInDatabase } =
-        await import("./session-accessor.sqlite-delta.js");
-      const read = await prepareDatabaseRead(
-        { ...request.database, env: request.scope.env },
-        (database) => readTranscriptRawDeltaInDatabase(database, request.resolved, request.limits),
-        () => ({ kind: "missing" as const }),
-        { snapshot: true, admission: request.admission },
-      );
-      return () => ({ kind: request.kind, result: read() });
+      const [{ readWorkerTranscriptRawDelta }, { retainOpenClawAgentDatabaseReadOnly }] =
+        await Promise.all([
+          import("./session-accessor.sqlite-delta.js"),
+          import("../../state/openclaw-agent-db-readonly.js"),
+        ]);
+      return () =>
+        runWithSessionTranscriptReadFence(request.admission, () => {
+          const retained = retainOpenClawAgentDatabaseReadOnly({
+            ...request.database,
+            env: request.scope.env,
+          });
+          if (!retained.found) {
+            return { kind: request.kind, result: { kind: "missing" as const } };
+          }
+          try {
+            return {
+              kind: request.kind,
+              result: readWorkerTranscriptRawDelta(
+                retained.database,
+                request.resolved,
+                request.limits,
+              ),
+            };
+          } finally {
+            retained.claim.release();
+          }
+        });
     }
     case "transcript-replay-groups": {
       const { readSessionTranscriptReplayGroupsCore } =
@@ -171,17 +181,17 @@ async function prepareHistoryRead(
     case "board-widget-document": {
       const [
         { withScopedOpenClawAgentDatabaseReadOnly },
-        { runSqliteReadSnapshotSync },
+        { runOwnedReadSnapshotSync },
         { readBoardSnapshotWithHtmlViewMetadata, readBoardWidgetDocument },
       ] = await Promise.all([
         import("../../state/openclaw-agent-db-readonly-scope.js"),
-        import("../../infra/sqlite-transaction.js"),
+        import("../../infra/database-engine/owned-read-snapshot.js"),
         import("../../boards/sqlite-board-store.kernel.js"),
       ]);
       return () => {
         const read = withScopedOpenClawAgentDatabaseReadOnly(
           (database) =>
-            runSqliteReadSnapshotSync(database.db, () =>
+            runOwnedReadSnapshotSync(database.db, () =>
               request.kind === "board-snapshot"
                 ? {
                     kind: request.kind,
@@ -301,6 +311,30 @@ async function prepareHistoryRead(
           }),
         }));
     }
+    case "session-search-titles": {
+      const [{ readSessionTitleFieldsFromTranscript }, { deriveGoalSessionTitle }] =
+        await Promise.all([
+          import("../../gateway/session-transcript-title-reader.worker.js"),
+          import("../../gateway/derive-goal-session-title.js"),
+        ]);
+      const { agentId, path: storePath } = request.database;
+      const env = cloneEnvWithPlatformSemantics(request.env);
+      return () => ({
+        kind: request.kind,
+        titles: request.sessions.map(({ sessionKey, sessionId }) =>
+          deriveGoalSessionTitle(
+            readSessionTitleFieldsFromTranscript({
+              agentId,
+              storePath,
+              env,
+              sessionKey,
+              sessionId,
+              sessionEntry: { sessionId },
+            }).firstUserMessage,
+          ),
+        ),
+      });
+    }
     case "session-preview": {
       const { readSessionPreviewItemsReadOnly } =
         await import("../../gateway/session-transcript-preview-reader.js");
@@ -350,12 +384,33 @@ async function prepareHistoryRead(
         });
     }
     case "model-context": {
-      const { readSessionTranscriptModelContext } =
+      const { readSessionTranscriptModelContext, readSessionForkTurnEntries } =
         await import("./session-accessor.sqlite-model-context.js");
-      return () =>
-        runWithSessionTranscriptReadFence(request.admission, () =>
-          readSessionTranscriptModelContext(request.target, request.through, request.limits),
+      const { findSessionForkTurn } = await import("../../agents/session-fork-requester.js");
+      const { target, through, limits, forkRead } = request;
+      const kind = forkRead && !limits ? "fork" : "model";
+      const prepare = forkRead
+        ? (await import("../../agents/sessions/session-fork-context.js")).prepareSessionForkContext
+        : undefined;
+      return () => {
+        const context = runWithSessionTranscriptReadFence(request.admission, () =>
+          readSessionTranscriptModelContext(target, through, limits, kind),
         );
+        if (prepare && forkRead) {
+          context.forkFacts = prepare(context.events, forkRead);
+          if (forkRead === "turn" && through) {
+            context.forkFacts.turn ??= findSessionForkTurn(readSessionForkTurnEntries(through));
+          }
+          if (
+            forkRead === "turn" ||
+            forkRead === "latest-message" ||
+            context.forkFacts.historyFits === false
+          ) {
+            context.events = [];
+          }
+        }
+        return context;
+      };
     }
     case "transcript-watermark": {
       const { readSessionTranscriptWatermark } =

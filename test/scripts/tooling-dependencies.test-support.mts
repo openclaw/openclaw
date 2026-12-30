@@ -1,54 +1,22 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
-export function installLineCapToolingFixture(checkout: string) {
-  // Copy the actual entry/import closure: symlinking it would use the installed checkout's loader.
-  for (const name of [
-    "tsx.mjs",
-    "check-line-cap-ratchet.mts",
-    "windows-cmd-helpers.mjs",
-    "lib/check-limits.mts",
-    "lib/release-context.mjs",
-    "lib/release-version.mjs",
-    "lib/direct-run.mjs",
-    "lib/local-check-runtime.mts",
-    "lib/managed-child-process.mts",
-    "lib/managed-cleanup-handoff.mts",
-    "lib/shrink-ratchet.mts",
-    "lib/tooling-dependencies.mjs",
-    "lib/tsx-cli-shim.mjs",
-    "lib/vitest-resource-ownership.mts",
-    "lib/windows-taskkill.mjs",
-    ...(existsSync(resolve("scripts/check-line-cap-ratchet.mjs"))
-      ? ["check-line-cap-ratchet.mjs"]
-      : []),
-  ]) {
-    const target = join(checkout, "scripts", name);
-    mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(resolve("scripts", name), target);
-  }
-  copyFileSync(resolve("package.json"), join(checkout, "package.json"));
-  const origin = execFileSync("git", ["remote", "get-url", "origin"], {
-    encoding: "utf8",
-  }).trim();
-  execFileSync("git", ["config", "remote.origin.url", origin], { cwd: checkout });
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    NODE_OPTIONS: "",
-    NODE_PATH: "",
-    GITHUB_ACTIONS: "",
-    OPENCLAW_PR_TOOLING_ROOT: process.cwd(),
-  };
-  for (const name of [
-    "PNPM_CONFIG_MODULES_DIR",
-    "pnpm_config_modules_dir",
-    "npm_config_modules_dir",
-    "OPENCLAW_PR_GIT",
-  ]) {
-    delete env[name];
-  }
-  return { env };
+export function mockDependencyInstallCapacity(root: string, available = 16 * 1024 ** 3) {
+  const source = `
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { relative, isAbsolute } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const root = fs.realpathSync(${JSON.stringify(root)});
+fs.statfsSync = (target) => {
+  const path = relative(root, fs.realpathSync(target));
+  assert.ok(!isAbsolute(path) && path !== ".." && !path.startsWith("../"));
+  return { bsize: 1n, bavail: BigInt(${available}) };
+};
+syncBuiltinESMExports();
+`;
+  return `--import=${JSON.stringify("data:text/javascript," + encodeURIComponent(source))}`;
 }
 
 export function createToolingDependencyFixture(root: string, staleAncestor = false) {
@@ -56,6 +24,11 @@ export function createToolingDependencyFixture(root: string, staleAncestor = fal
   const tooling = join(root, "tooling #root");
   const lib = join(checkout, "scripts", "lib");
   mkdirSync(lib, { recursive: true });
+  mkdirSync(join(checkout, "scripts/pr-lib"));
+  copyFileSync(
+    resolve("scripts/pr-lib/materialize-dependencies.mjs"),
+    join(checkout, "scripts/pr-lib/materialize-dependencies.mjs"),
+  );
   for (const directory of [checkout, tooling]) {
     for (const args of [
       ["init", "--quiet", directory],
@@ -106,7 +79,6 @@ export function createToolingDependencyFixture(root: string, staleAncestor = fal
     writeFileSync(join(directory, "index.mjs"), source);
     return directory;
   }
-  // Exercise the preload contract without installing a compiler in the fixture.
   writePackage("tsx", 'process.env.TOOLING_FIXTURE_PRELOADED = "1";');
   const packageRoot = writePackage(
     "fixture-pkg",
@@ -140,6 +112,7 @@ console.log("qualified bootstrap OK");
   );
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    FORCE_COLOR: undefined,
     NODE_OPTIONS: "",
     NODE_PATH: "",
     OPENCLAW_PR_TOOLING_ROOT: tooling,
@@ -158,8 +131,8 @@ console.log("qualified bootstrap OK");
     tooling,
     env,
     writePackage,
-    run: (entrypoint = "crabbox-wrapper.mjs") =>
-      spawnSync(process.execPath, [join(checkout, "scripts", entrypoint), "--help"], {
+    run: (entrypoint = "crabbox-wrapper.mjs", target = checkout) =>
+      spawnSync(process.execPath, [join(target, "scripts", entrypoint), "--help"], {
         cwd: root,
         env,
         encoding: "utf8",

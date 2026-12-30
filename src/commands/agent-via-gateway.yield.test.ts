@@ -63,7 +63,7 @@ function lifecycle(runId: string, sessionKey: string, phase: string) {
   return { event: "agent", payload: { runId, sessionKey, stream: "lifecycle", data: { phase } } };
 }
 
-function chatFinal(runId: string, sessionKey: string, text: string, extra = {}) {
+function chatFinal(runId: string, sessionKey: string, text: string) {
   return {
     event: "chat",
     payload: {
@@ -71,50 +71,57 @@ function chatFinal(runId: string, sessionKey: string, text: string, extra = {}) 
       sessionKey,
       state: "final",
       message: { role: "assistant", content: [{ type: "text", text }] },
-      ...extra,
     },
   };
 }
 
-/**
- * The agent connection streams `events`, answers the yielded turn, then streams `later`
- * once `armed` holds. The CLI must still be waiting at that point.
- */
+type RunOutcomes = Record<string, Record<string, unknown>>;
+
 function mockYieldedGatewayTurn(
   events: unknown[],
+  runs: RunOutcomes,
   later: unknown[] = [],
   armed = () => expect(runtime.log).toHaveBeenCalledWith("Checking with a helper."),
 ) {
+  const request = vi.fn(async (method: string, params: { runId: string }) => {
+    expect(method).toBe("agent.wait");
+    return (
+      runs[params.runId] ??
+      (params.runId === "turn-1"
+        ? { runId: "turn-1", status: "ok", yielded: true }
+        : { runId: params.runId, status: "timeout" })
+    );
+  });
   callGateway.mockImplementationOnce(async (value: unknown) => {
-    const request = value as {
+    const call = value as {
       onAccepted?: (payload: unknown) => void;
       onEvent?: (event: unknown) => void;
       onResponse?: (request: unknown, signal: AbortSignal, result: unknown) => Promise<void>;
     };
-    request.onAccepted?.({ status: "accepted", runId: "turn-1", sessionKey: "agent:main:main" });
+    call.onAccepted?.({ status: "accepted", runId: "turn-1", sessionKey: "agent:main:main" });
     for (const event of events) {
-      request.onEvent?.(event);
+      call.onEvent?.(event);
     }
     let settled = false;
     const waiting = Promise.resolve(
-      request.onResponse?.(vi.fn(), new AbortController().signal, yieldedTurn),
+      call.onResponse?.(request, new AbortController().signal, yieldedTurn),
     ).finally(() => {
       settled = true;
     });
     if (later.length) {
       await vi.waitFor(armed);
-      // One zero-length timer turn: a zero deadline (the --timeout 0 bug) would fire first.
       await new Promise((resolve) => {
         setTimeout(resolve, 0);
       });
       expect(settled).toBe(false);
     }
     for (const event of later) {
-      request.onEvent?.(event);
+      call.onEvent?.(event);
     }
     await waiting;
     return yieldedTurn;
   });
+  return request;
 }
 
 it("prints only its accepted run's Gateway warnings on stderr without changing the JSON reply", async () => {
@@ -144,20 +151,35 @@ it("prints only its accepted run's Gateway warnings on stderr without changing t
 
 it("prints a yielded turn's acknowledgment, then the reply its subagents settle", async () => {
   const main = "agent:main:main";
-  mockYieldedGatewayTurn([
-    // An earlier run in the session and the child's own reply are not the follow-up.
-    lifecycle("other-run", main, "start"),
-    chatFinal("other-run", main, "unrelated"),
-    chatFinal("child-1", "agent:main:subagent:c1", "323"),
-    lifecycle("child-1", "agent:main:subagent:c1", "end"),
-    lifecycle("settle-1", main, "start"),
-    chatFinal("settle-1", main, "Waiting on more.", { yielded: true, stopReason: "end_turn" }),
-    lifecycle("settle-2", main, "start"),
-    chatFinal("settle-2", main, "The helper says 17 × 19 = 323."),
-  ]);
+  const request = mockYieldedGatewayTurn(
+    [
+      lifecycle("other-run", main, "start"),
+      chatFinal("other-run", main, "unrelated"),
+      { event: "chat", payload: { runId: "other-run", sessionKey: main, state: "aborted" } },
+      lifecycle("other-run", main, "end"),
+      lifecycle("child-1", "agent:main:subagent:c1", "end"),
+      lifecycle("settle-1", main, "start"),
+      lifecycle("settle-1", main, "end"),
+      lifecycle("settle-2", main, "start"),
+      chatFinal("settle-2", main, "The helper says 17 × 19 = 323."),
+      lifecycle("settle-2", main, "end"),
+    ],
+    {
+      "turn-1": { runId: "turn-1", status: "ok", yielded: true },
+      "other-run": { status: "error", stopReason: "rpc", endedAt: 2 },
+      "settle-1": { runId: "settle-1", status: "ok", yielded: true },
+      "settle-2": { runId: "settle-2", status: "ok", payloads: [{ text: "323" }] },
+    },
+  );
 
   await runTo();
 
+  expect(request.mock.calls.map(([, params]) => params.runId)).toEqual([
+    "turn-1",
+    "turn-1",
+    "settle-1",
+    "settle-2",
+  ]);
   expect(vi.mocked(runtime.log).mock.calls).toEqual([
     ["Checking with a helper."],
     ["The helper says 17 × 19 = 323."],
@@ -166,15 +188,245 @@ it("prints a yielded turn's acknowledgment, then the reply its subagents settle"
   expect(process.exitCode).toBe(0);
 });
 
+const waitingOnCommand = {
+  runId: "turn-1",
+  status: "ok",
+  result: {
+    payloads: [],
+    meta: { yielded: true, yieldAcknowledgment: "Waiting for the build." },
+  },
+};
+
+function mockCommandYield(
+  waits: unknown[],
+  connection = new AbortController(),
+  turn: object = waitingOnCommand,
+) {
+  const main = "agent:main:main";
+  const request = vi.fn(async (method: string, _params: object) => {
+    expect(method).toBe("agent.wait");
+    const next = waits.shift();
+    if (next instanceof Error) {
+      throw next;
+    }
+    return next ?? new Promise(() => {});
+  });
+  callGateway.mockImplementationOnce(async (value: unknown) => {
+    const call = value as {
+      onAccepted?: (payload: unknown) => void;
+      onEvent?: (event: unknown) => void;
+      onResponse?: (request: unknown, signal: AbortSignal, result: unknown) => Promise<void>;
+    };
+    call.onAccepted?.({ status: "accepted", runId: "turn-1", sessionKey: main });
+    for (const event of [
+      lifecycle("turn-1", main, "start"),
+      lifecycle("turn-1", main, "end"),
+      lifecycle("heartbeat", main, "start"),
+      chatFinal("heartbeat", main, "HEARTBEAT_OK"),
+      lifecycle("heartbeat", main, "end"),
+    ]) {
+      call.onEvent?.(event);
+    }
+    await call.onResponse?.(request, connection.signal, turn);
+    return turn;
+  });
+  return request;
+}
+
+const resumedRun = (runId: string, text: string) => ({
+  runId,
+  status: "ok",
+  payloads: [{ text }],
+  terminalReply: { disposition: "visible", text },
+});
+
+it("prints the reply of the run the Gateway names as resuming a command yield", async () => {
+  const request = mockCommandYield([
+    { runId: "turn-1", status: "timeout" },
+    { runId: "wake-1", status: "ok", yielded: true },
+    resumedRun("wake-2", "RESULT=42"),
+  ]);
+
+  await runTo();
+
+  expect(request.mock.calls.map(([, params]) => params)).toEqual([
+    { runId: "turn-1", resumed: true, timeoutMs: 0 },
+    { runId: "turn-1", resumed: true, timeoutMs: 600_000 },
+    { runId: "wake-1", resumed: true, timeoutMs: 600_000 },
+  ]);
+  expect(vi.mocked(runtime.log).mock.calls).toEqual([["Waiting for the build."], ["RESULT=42"]]);
+  expect(runtime.error).not.toHaveBeenCalled();
+  expect(process.exitCode).toBe(0);
+});
+
+it("keeps waiting on the named run when it outlasts one wait, then stops if it yields elsewhere", async () => {
+  const request = mockCommandYield([
+    { runId: "turn-1", status: "timeout" },
+    { runId: "wake-1", status: "timeout" },
+    { runId: "wake-1", status: "ok", yielded: true },
+  ]);
+
+  await runTo();
+
+  expect(request.mock.calls.map(([, params]) => params)).toEqual([
+    { runId: "turn-1", resumed: true, timeoutMs: 0 },
+    { runId: "turn-1", resumed: true, timeoutMs: 600_000 },
+    { runId: "wake-1", resumed: true, timeoutMs: 600_000 },
+  ]);
+  expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+    "No reply came back to this command. If the agent answered, the reply is in session agent:main:main.",
+  );
+  expect(process.exitCode).toBe(0);
+});
+
+it("--json adds the resuming run's reply to the yielded turn's response", async () => {
+  mockCommandYield([{ runId: "turn-1", status: "timeout" }, resumedRun("wake-1", "RESULT=42")]);
+
+  await agentCliCommand({ message: "hi", sessionKey: "agent:main:main", json: true }, jsonRuntime);
+
+  expect(jsonRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(
+    { ...waitingOnCommand, followUpPayloads: [{ text: "RESULT=42" }] },
+    2,
+  );
+  expect(jsonRuntime.error).not.toHaveBeenCalled();
+  expect(process.exitCode).toBe(0);
+});
+
+it.each([
+  {
+    label: "names no run that will resume it",
+    wait: { runId: "turn-1", status: "ok", yielded: true },
+  },
+  {
+    label: "does not support resumed waits",
+    wait: new Error("invalid agent.wait params: at root: unexpected property 'resumed'"),
+  },
+])("returns after the acknowledgment when the Gateway $label", async ({ wait }) => {
+  const request = mockCommandYield([wait]);
+
+  await runTo();
+
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(runtime.log).mock.calls).toEqual([["Waiting for the build."]]);
+  expect(runtime.error).not.toHaveBeenCalled();
+  expect(process.exitCode).toBe(0);
+});
+
+it("reports a failed resumed wait instead of treating it as an older Gateway", async () => {
+  mockCommandYield([new Error("agent run was not found")]);
+
+  await runTo();
+
+  expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+    "The follow-up reply failed: the Gateway could not report it (agent run was not found). If the agent answers, the reply will be in session agent:main:main",
+  );
+  expect(process.exitCode).toBe(1);
+});
+
+it("follows the command's resumed run when the turn also started a subagent", async () => {
+  const request = mockCommandYield(
+    [{ runId: "turn-1", status: "timeout" }, resumedRun("wake-1", "RESULT=42")],
+    undefined,
+    {
+      ...waitingOnCommand,
+      result: {
+        ...waitingOnCommand.result,
+        acceptedSessionSpawns: yieldedTurn.result.acceptedSessionSpawns,
+      },
+    },
+  );
+
+  await runTo();
+
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(runtime.log).mock.calls).toEqual([["Waiting for the build."], ["RESULT=42"]]);
+  expect(process.exitCode).toBe(0);
+});
+
+it("asks the named run again when its reply was not attached yet", async () => {
+  const summary = { disposition: "visible", text: "RESULT=42 (shortened)" };
+  const request = mockCommandYield([
+    { runId: "wake-1", status: "ok", terminalReply: summary },
+    resumedRun("wake-1", "RESULT=42 with the full report"),
+  ]);
+
+  await runTo();
+
+  expect(request.mock.calls.map(([, params]) => params)).toEqual([
+    { runId: "turn-1", resumed: true, timeoutMs: 0 },
+    { runId: "wake-1", resumed: true, timeoutMs: 600_000 },
+  ]);
+  expect(vi.mocked(runtime.log).mock.calls).toEqual([
+    ["Waiting for the build."],
+    ["RESULT=42 with the full report"],
+  ]);
+  expect(process.exitCode).toBe(0);
+});
+
+it("--json gives the resumed run's full reply and media, not the shortened summary", async () => {
+  const report = `${"line of the build report\n".repeat(250)}RESULT=42`;
+  const payloads = [{ text: report, mediaUrls: ["file:///tmp/build-chart.png"] }];
+  mockCommandYield([
+    { runId: "turn-1", status: "timeout" },
+    {
+      runId: "wake-1",
+      status: "ok",
+      payloads,
+      terminalReply: { disposition: "visible", text: `${report.slice(0, 4_095)}…` },
+    },
+  ]);
+
+  await agentCliCommand({ message: "hi", sessionKey: "agent:main:main", json: true }, jsonRuntime);
+
+  expect(jsonRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(
+    { ...waitingOnCommand, followUpPayloads: payloads },
+    2,
+  );
+  expect(process.exitCode).toBe(0);
+});
+
+it("says where the reply is when the command ends without the Gateway naming a resumed run", async () => {
+  mockCommandYield([
+    { runId: "turn-1", status: "timeout" },
+    { runId: "turn-1", status: "ok", yielded: true },
+  ]);
+
+  await runTo();
+
+  expect(vi.mocked(runtime.log).mock.calls).toEqual([["Waiting for the build."]]);
+  expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+    "No reply came back to this command. If the agent answered, the reply is in session agent:main:main.",
+  );
+  expect(process.exitCode).toBe(0);
+});
+
+it("says the resumed reply still reaches the session when the connection drops", async () => {
+  const connection = new AbortController();
+  const request = mockCommandYield([{ runId: "turn-1", status: "timeout" }], connection);
+  const running = runTo();
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  connection.abort();
+  await running;
+
+  expect(runtime.error).toHaveBeenCalledWith(
+    "Stopped waiting. The agent's reply will still be added to session agent:main:main when it resumes.",
+  );
+  expect(process.exitCode).toBe(75);
+});
+
 it.each([
   { label: "--timeout 0 disables the turn's timeout", timeout: "0" },
-  // The fixture's host timeoutSeconds (600) must not bound the wait either.
   { label: "--timeout is omitted", timeout: undefined },
 ])("waits without a deadline when $label", async ({ timeout }) => {
   const main = "agent:main:main";
   mockYieldedGatewayTurn(
     [lifecycle("child-1", "agent:main:subagent:c1", "end")],
-    [lifecycle("settle-1", main, "start"), chatFinal("settle-1", main, "Done: 323.")],
+    { "settle-1": { runId: "settle-1", status: "ok" } },
+    [
+      lifecycle("settle-1", main, "start"),
+      chatFinal("settle-1", main, "Done: 323."),
+      lifecycle("settle-1", main, "end"),
+    ],
   );
   const deadline = vi.spyOn(AbortSignal, "timeout");
   try {
@@ -209,61 +461,69 @@ it("says where a yielded turn's result goes when the connection drops during the
   expect(runtime.error).toHaveBeenCalledWith(
     "Stopped waiting for the subagents. Their result will still be added to session agent:main:main.",
   );
+  expect(process.exitCode).toBe(75);
+});
+
+const followUpFailure = (message: string) => ({
+  ok: false,
+  runId: "turn-1",
+  origin: "gateway",
+  error: { type: "cli_error", message },
+});
+
+it("reports Stop of the yielding run even if it arrives before the yield response", async () => {
+  const sessionKey = "agent:main:main";
+  mockYieldedGatewayTurn(
+    [{ event: "chat", payload: { runId: yieldedTurn.runId, sessionKey, state: "aborted" } }],
+    { "turn-1": { status: "error", stopReason: "rpc", endedAt: 2 } },
+  );
+  await agentCliCommand({ message: "hi", sessionKey, json: true, timeout: "1" }, jsonRuntime);
+  const message = "The run in session agent:main:main was stopped. No follow-up reply will arrive.";
+  expect(jsonRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(followUpFailure(message), 2);
+  expect(jsonRuntime.error).toHaveBeenCalledExactlyOnceWith(message);
   expect(process.exitCode).toBe(1);
 });
 
 it.each([
   {
-    label: "the turn's response once the follow-up replies",
-    followUp: chatFinal("settle-1", "agent:main:main", "Done: 323."),
-    json: yieldedTurn,
+    label: "the turn's response with the follow-up's payloads",
+    phase: "end",
+    run: { status: "ok", payloads: [{ text: "Done: 323." }] },
+    json: { ...yieldedTurn, followUpPayloads: [{ text: "Done: 323." }] },
     stderr: undefined,
     exitCode: 0,
   },
   {
+    label: "the turn's response alone when the follow-up's payloads cannot be read",
+    phase: "end",
+    run: { status: "ok", terminalReply: { disposition: "visible", text: "Done: 323." } },
+    json: yieldedTurn,
+    stderr:
+      "The follow-up finished, but its reply could not be read. It is in session agent:main:main.",
+    exitCode: 0,
+  },
+  {
     label: "the failure envelope when the follow-up fails",
-    followUp: {
-      event: "chat",
-      payload: {
-        runId: "settle-1",
-        sessionKey: "agent:main:main",
-        state: "error",
-        errorMessage: "provider down",
-      },
-    },
-    json: {
-      ok: false,
-      runId: "turn-1",
-      origin: "gateway",
-      error: { type: "cli_error", message: "The follow-up reply failed: provider down" },
-    },
+    phase: "error",
+    run: { status: "error", error: "provider down", endedAt: 2 },
+    json: followUpFailure("The follow-up reply failed: provider down"),
     stderr: "The follow-up reply failed: provider down",
     exitCode: 1,
   },
   {
     label: "the failure envelope when the follow-up is aborted",
-    followUp: {
-      event: "chat",
-      payload: { runId: "settle-1", sessionKey: "agent:main:main", state: "aborted" },
-    },
-    json: {
-      ok: false,
-      runId: "turn-1",
-      origin: "gateway",
-      error: {
-        type: "cli_error",
-        message: "The follow-up reply failed: the follow-up was aborted",
-      },
-    },
-    stderr: "The follow-up reply failed: the follow-up was aborted",
+    phase: "end",
+    run: { status: "timeout", stopReason: "rpc", endedAt: 2 },
+    json: followUpFailure("The follow-up reply failed: the follow-up was aborted or timed out"),
+    stderr: "The follow-up reply failed: the follow-up was aborted or timed out",
     exitCode: 1,
   },
 ])("--json waits for a yielded turn's follow-up, then writes $label", async (expected) => {
   const main = "agent:main:main";
   mockYieldedGatewayTurn(
     [lifecycle("child-1", "agent:main:subagent:c1", "end")],
-    [lifecycle("settle-1", main, "start"), expected.followUp],
-    // Nothing is written before the follow-up settles.
+    { "settle-1": { runId: "settle-1", ...expected.run } },
+    [lifecycle("settle-1", main, "start"), lifecycle("settle-1", main, expected.phase)],
     () => expect(jsonRuntime.writeJson).not.toHaveBeenCalled(),
   );
 

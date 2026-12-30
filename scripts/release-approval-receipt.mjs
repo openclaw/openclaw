@@ -25,6 +25,13 @@ const REPOSITORY = "openclaw/openclaw";
 const PARENT_WORKFLOW = ".github/workflows/openclaw-release-publish.yml";
 const PARENT_APPROVAL_JOB = "Publish plugins, then OpenClaw";
 const PARENT_RECEIPT_STEP = "Write release approval receipt";
+const CLAWHUB_AUTHORIZATION_STEPS = [
+  ["Authorize exact ClawHub package transactions", "Upload immutable ClawHub parent authorization"],
+  [
+    "Authorize original-byte ClawHub package transactions",
+    "Upload original-byte ClawHub parent authorization",
+  ],
+];
 const APPROVAL_ENVIRONMENT = "npm-release";
 const MAX_RECEIPT_BYTES = 8 * 1024;
 const SHA = /^[a-f0-9]{40}$/u;
@@ -35,8 +42,6 @@ const RECEIPT_KEYS =
     " ",
   );
 
-// Schema/policy admission belongs to the fast-track evidence owner. This
-// dependency-free receipt binds the entire admitted JSON packet as opaque data.
 function fastTrackPacketDigest(value) {
   const packet = typeof value === "string" ? JSON.parse(value) : value;
   return `sha256:${createHash("sha256")
@@ -79,15 +84,12 @@ function npmApprovals(approvals) {
   );
 }
 
-// Keep the artifact transport name stable; the authenticated payload owns its schema version.
 function releaseApprovalArtifactName({ parentRunId, parentRunAttempt }) {
   pattern(parentRunId, ID, "Parent run id");
   pattern(parentRunAttempt, ID, "Parent run attempt");
   return `openclaw-release-approval-v1-${parentRunId}-${parentRunAttempt}`;
 }
 
-// These are operator-reviewed observations, not an HTTP-status classifier.
-// A registry 404 does not establish an OIDC exchange failure.
 export function validateCorePluginDeferrals(value, { targetSha, releaseTag, npmDistTag }) {
   if (
     !Array.isArray(value) ||
@@ -244,8 +246,6 @@ export function createReleaseApprovalReceipt(env, runGhJson = api) {
     throw new Error("Release approval requires an approved npm-release environment entry.");
   }
   if (env.FAST_TRACK_REQUEST_JSON) {
-    // Environment approval may wait past the preflight's expiry check. Minting
-    // this receipt starts publication; only an existing receipt can replay it.
     const packet = JSON.parse(env.FAST_TRACK_REQUEST_JSON);
     const expiresAt = packet?.request?.expiresAt;
     if (
@@ -294,6 +294,7 @@ export function verifyReleaseApprovalReceipt({
   parentRun,
   parentJobs,
   approvals,
+  readLatestRunAttempt = () => undefined,
   artifact,
 }) {
   validateReleaseApprovalReceipt(receipt);
@@ -359,7 +360,11 @@ export function verifyReleaseApprovalReceipt({
   ) {
     throw new Error("Release approval receipt step did not complete successfully.");
   }
-  if (!npmApprovals(approvals).some((entry) => entry.user?.login === receipt.approver)) {
+  const receiptAttempt = Number(receipt.parentRunAttempt);
+  if (
+    !npmApprovals(approvals).some((entry) => entry.user?.login === receipt.approver) &&
+    (readLatestRunAttempt() ?? receiptAttempt) === receiptAttempt
+  ) {
     throw new Error("Release approval approver is not in the approved npm-release history.");
   }
   validateReleasePublishParentRun({
@@ -389,7 +394,6 @@ async function readReleaseApprovalReceipt({
   runGhJson = api,
   fetchImpl,
 }) {
-  // Programmatic consumers share the workflow input boundary with the CLI.
   const expected = {
     ...inputExpected,
     fastTrackRequest:
@@ -448,6 +452,7 @@ async function readReleaseApprovalReceipt({
     parentRun,
     parentJobs,
     approvals: runGhJson(`actions/runs/${expected.parentRunId}/approvals`),
+    readLatestRunAttempt: () => runGhJson(`actions/runs/${expected.parentRunId}`).run_attempt,
     artifact,
   });
   const approvedAt = parentJobs.jobs.find((job) => job.name === PARENT_APPROVAL_JOB).started_at;
@@ -465,13 +470,62 @@ export async function downloadReleaseApprovalReceipt(params) {
   return { receipt, artifact, ...(approvedAt === undefined ? {} : { approvedAt }) };
 }
 
-// ClawHub may finish after its parent; npm publication requires a live parent
-// even when its approval artifact already exists.
+function failedClawHubAuthorization({ parentRunId, parentRunAttempt, toolingSha, runGhJson }) {
+  let inventory;
+  try {
+    inventory = runGhJson(
+      `actions/runs/${parentRunId}/attempts/${parentRunAttempt}/jobs?per_page=100`,
+    );
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(inventory?.jobs) || inventory.total_count !== inventory.jobs.length) {
+    return undefined;
+  }
+  const jobs = inventory.jobs.filter((job) => job?.name === PARENT_APPROVAL_JOB);
+  if (jobs.length !== 1) {
+    return undefined;
+  }
+  const [job] = jobs;
+  if (
+    job.head_sha !== toolingSha ||
+    String(job.run_id) !== parentRunId ||
+    job.run_attempt !== Number(parentRunAttempt) ||
+    !["in_progress", "completed"].includes(job.status) ||
+    !Array.isArray(job.steps)
+  ) {
+    return undefined;
+  }
+  const routes = [];
+  for (const [producerName, uploadName] of CLAWHUB_AUTHORIZATION_STEPS) {
+    const producers = job.steps.filter((step) => step?.name === producerName);
+    const uploads = job.steps.filter((step) => step?.name === uploadName);
+    if (
+      producers.length !== 1 ||
+      uploads.length !== 1 ||
+      producers[0].status !== "completed" ||
+      uploads[0].status !== "completed"
+    ) {
+      return undefined;
+    }
+    routes.push({ producer: producers[0], upload: uploads[0] });
+  }
+  const active = routes.filter(({ producer }) => producer.conclusion !== "skipped");
+  if (
+    active.length === 1 &&
+    active[0].producer.conclusion === "failure" &&
+    routes.every(({ upload }) => upload.conclusion === "skipped")
+  ) {
+    return active[0].producer.name;
+  }
+  return undefined;
+}
+
 export async function awaitParentAuthorization({
   parentRunId,
   parentRunAttempt,
   expectedArtifactName: name,
-  requireInProgress = false,
+  route,
   toolingSha,
   runGhJson = api,
   sleep = (ms) =>
@@ -487,6 +541,7 @@ export async function awaitParentAuthorization({
   ]) {
     pattern(value, ID, label);
   }
+  const clawhubAuthorization = route === "clawhub";
   const deadline = Date.now() + deadlineMs;
   for (;;) {
     const listed = runGhJson(`actions/runs/${parentRunId}/artifacts?name=${name}&per_page=100`);
@@ -504,7 +559,7 @@ export async function awaitParentAuthorization({
       ) {
         throw new Error(`Release parent authorization ${name} does not belong to the parent.`);
       }
-      if (!requireInProgress) {
+      if (clawhubAuthorization) {
         return artifact;
       }
     }
@@ -516,6 +571,24 @@ export async function awaitParentAuthorization({
     }
     if (artifact) {
       return artifact;
+    }
+    if (
+      clawhubAuthorization &&
+      listed.total_count === 0 &&
+      Array.isArray(listed.artifacts) &&
+      artifacts.length === 0
+    ) {
+      const failed = failedClawHubAuthorization({
+        parentRunId,
+        parentRunAttempt,
+        toolingSha,
+        runGhJson,
+      });
+      if (failed) {
+        throw new Error(
+          `Release parent ${parentRunId}/${parentRunAttempt} cannot authorize ClawHub publication: ${failed} failed and its authorization upload was skipped.`,
+        );
+      }
     }
     if (Date.now() >= deadline) {
       throw new Error(`Release parent authorization ${name} did not appear before the deadline.`);
@@ -531,21 +604,22 @@ async function main() {
   });
   const env = process.env;
   if (["wait-clawhub-authorization", "wait-npm-authorization"].includes(positionals[0])) {
-    const npm = positionals[0] === "wait-npm-authorization";
+    const route = positionals[0] === "wait-clawhub-authorization" ? "clawhub" : "npm";
     const parentRunId = env.RELEASE_PUBLISH_RUN_ID;
     const parentRunAttempt = env.RELEASE_PUBLISH_RUN_ATTEMPT;
-    const expectedArtifactName = npm
-      ? releaseApprovalArtifactName({ parentRunId, parentRunAttempt })
-      : `openclaw-clawhub-parent-authorization-v2-${parentRunId}-${parentRunAttempt}-${pattern(env.GITHUB_RUN_ID, ID, "Child run id")}-${pattern(env.GITHUB_RUN_ATTEMPT, ID, "Child run attempt")}`;
+    const expectedArtifactName =
+      route === "npm"
+        ? releaseApprovalArtifactName({ parentRunId, parentRunAttempt })
+        : `openclaw-clawhub-parent-authorization-v2-${parentRunId}-${parentRunAttempt}-${pattern(env.GITHUB_RUN_ID, ID, "Child run id")}-${pattern(env.GITHUB_RUN_ATTEMPT, ID, "Child run attempt")}`;
     const artifact = await awaitParentAuthorization({
       parentRunId,
       parentRunAttempt,
       expectedArtifactName,
-      requireInProgress: npm,
+      route,
       toolingSha: env.EXPECTED_WORKFLOW_SHA,
     });
     console.log(
-      `Release parent authorized ${npm ? "npm publication" : "ClawHub transactions"}: ${artifact.name}`,
+      `Release parent authorized ${route === "npm" ? "npm publication" : "ClawHub transactions"}: ${artifact.name}`,
     );
     return;
   }
@@ -578,7 +652,6 @@ async function main() {
       },
       token: env.GH_TOKEN,
     });
-    // Attestation verification must receive the downloaded bytes, including whitespace.
     bytes = receiptBytes;
     output = "parent_approval=receipt\n";
     message = `Verified release approval receipt ${artifact.name} approved by ${receipt.approver}`;

@@ -2,6 +2,7 @@
 import AppKit
 import Foundation
 import Observation
+import OpenClawWebKitTestSupport
 import SwiftUI
 import Testing
 import WebKit
@@ -30,6 +31,10 @@ struct ChatInlineWidgetLifecycleTests {
         #expect(fixture.webView === original)
         #expect(try await original.evaluateJavaScript("window.widgetCount") as? Int == 7)
         #expect(fixture.documentRequestCount == 1)
+
+        // WebKit installs Screen Time after presentation, not when the document title arrives.
+        _ = try await original.takeSnapshot(configuration: nil)
+        #expect(OpenClawWebKitTestSupportDidSuppressScreenTime(original))
 
         original.navigationDelegate?.webView?(
             original, didFailProvisionalNavigation: nil, withError: URLError(.cannotLoadFromNetwork))

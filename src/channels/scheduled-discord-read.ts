@@ -1,0 +1,38 @@
+import {
+  normalizeOptionalLowercaseString,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
+import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
+import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
+
+export type DiscordReadAccountFor = (target: string) => string | undefined;
+
+export function isDashboardDiscordRead(policy?: ScheduledToolPolicyContext): boolean {
+  if (policy?.mode !== "account" || policy.ownerAccountId !== DEFAULT_ACCOUNT_ID) {
+    return false;
+  }
+  const origin = policy.ownerOrigin;
+  return (
+    origin?.kind === "control-ui" ||
+    (origin?.kind === "local" &&
+      parseAgentSessionKey(policy.ownerSessionKey)?.rest.startsWith("dashboard:") === true)
+  );
+}
+
+export function scheduledDiscordReadAccount(
+  grant: { discordReadAccountFor?: DiscordReadAccountFor } | undefined,
+  action: unknown,
+  channel: unknown,
+  params: Record<string, unknown>,
+): string | undefined {
+  if (
+    !grant?.discordReadAccountFor ||
+    action !== "read" ||
+    normalizeOptionalLowercaseString(channel) !== "discord"
+  ) {
+    return undefined;
+  }
+  const target = normalizeOptionalString(params.channelId) ?? normalizeOptionalString(params.to);
+  return target ? grant.discordReadAccountFor(target) : undefined;
+}

@@ -23,7 +23,7 @@ import {
   writeNostrProfileState,
 } from "./nostr-state-store.js";
 
-const STARTUP_LOOKBACK_SEC = 120; // tolerate relay lag / clock skew
+const STARTUP_LOOKBACK_SEC = 120;
 const STATE_PERSIST_DEBOUNCE_MS = 5000;
 const NOSTR_INGRESS_ENVELOPE_OVERHEAD_BYTES = 16 * 1024;
 const NOSTR_INGRESS_MAX_PENDING_EVENTS = 1_000;
@@ -44,11 +44,8 @@ type NostrEventRejection =
   | "rate_limited";
 
 interface NostrBusOptions {
-  /** Private key in hex or nsec format */
   privateKey: string;
-  /** WebSocket relay URLs (defaults to damus + nos.lol) */
   relays?: string[];
-  /** Account ID for state persistence (optional, defaults to pubkey prefix) */
   accountId?: string;
   onMessage: (
     pubkey: string,
@@ -57,20 +54,16 @@ interface NostrBusOptions {
     meta: { eventId: string; createdAt: number },
     lifecycle: NostrIngressLifecycle,
   ) => Promise<void>;
-  /** Called after signature verification and before decrypt to allow sender policy checks (optional) */
   authorizeSender?: (params: {
     senderPubkey: string;
     reply: (text: string) => Promise<void>;
   }) => Promise<"allow" | "block" | "pairing">;
-  /** Internal local rejection hint for literal-only allowlist accounts; never grants access. */
   admissionPubkeys?: readonly string[];
   onError?: (error: Error, context: string) => void;
   onConnect?: (relay: string) => void;
   onDisconnect?: (relay: string) => void;
-  /** Called on EOSE (end of stored events) for initial sync (optional) */
   onEose?: (relay: string) => void;
   onRejected?: (reason: NostrEventRejection) => void;
-  /** Test seam for awaiting relay callbacks that the transport intentionally ignores. */
   trackIngressTask?: (task: Promise<void>) => void;
 }
 
@@ -81,7 +74,6 @@ type NostrDmSendOptions = Pick<
 
 export type NostrBusHandle = Awaited<ReturnType<typeof startNostrBus>>;
 
-/** Subscribe to NIP-04 encrypted DMs. */
 export async function startNostrBus(options: NostrBusOptions) {
   const {
     privateKey,
@@ -107,7 +99,6 @@ export async function startNostrBus(options: NostrBusOptions) {
   const state = await readNostrBusState({ accountId });
   const baseSince = computeSinceTimestamp(state, gatewayStartedAt);
   const since = Math.max(0, baseSince - STARTUP_LOOKBACK_SEC);
-  // Preserve the prior replay baseline until durable EOSE-gated progress supersedes it.
   const cursorStartedAt = state?.gatewayStartedAt ?? gatewayStartedAt;
 
   const initialCursor = Math.max(baseSince, state?.lastProcessedAt ?? cursorStartedAt);
@@ -153,13 +144,11 @@ export async function startNostrBus(options: NostrBusOptions) {
   };
 
   async function dispatchEvent(event: Event, lifecycle: NostrIngressLifecycle): Promise<void> {
-    // Self-message loop prevention: skip our own messages.
     if (event.pubkey === pk) {
       onRejected?.("self_message");
       return;
     }
 
-    // Future events remain retryable until their clock catches up.
     if (event.created_at > Math.floor(Date.now() / 1000) + guardPolicy.maxFutureSkewSec) {
       onRejected?.("future");
       throw new Error(`Nostr event ${event.id} is too far in the future.`);
@@ -190,7 +179,6 @@ export async function startNostrBus(options: NostrBusOptions) {
       throw new Error(`Nostr event ${event.id} hit the global rate limit.`);
     }
 
-    // nostr-tools recomputes the canonical hash and verifies the signature.
     if (!verifyEvent(event)) {
       onRejected?.("invalid_signature");
       const error = new NostrIngressPermanentError(
@@ -293,13 +281,10 @@ export async function startNostrBus(options: NostrBusOptions) {
     }
   };
   const handleRelayEvent = async (event: Event): Promise<void> => {
-    // Apply the relay age fence once, before admission; recovered durable claims must still deliver.
     if (typeof event.created_at === "number" && event.created_at < since) {
       onRejected?.("stale");
       return;
     }
-    // Keep configured peer identities local, never in relay subscription filters.
-    // Matching events still pass durable ingress and current sender authorization.
     if (admissionPubkeys && !admissionPubkeys.has(event.pubkey)) {
       return;
     }
@@ -343,7 +328,6 @@ export async function startNostrBus(options: NostrBusOptions) {
   try {
     await ingress.ready();
 
-    // Clear the retired persisted-ID seed only after every id is a queue tombstone.
     await writeNostrBusState({
       accountId,
       lastProcessedAt: initialCursor,
@@ -351,7 +335,6 @@ export async function startNostrBus(options: NostrBusOptions) {
       recentEventIds: [],
     });
 
-    /** Separates real relay EOSE frames from nostr-tools timeout/close synthesis. */
     const subscriptionRelays = [...new Set(relays)];
     const subscriptions: Array<ReturnType<SimplePool["subscribeMany"]>> = [];
     const deadlineTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -383,7 +366,6 @@ export async function startNostrBus(options: NostrBusOptions) {
     };
 
     closeRelaySubscriptions = async (reason: string): Promise<void> => {
-      // nostr-tools reports caller-requested closes through the same callback as relay failures.
       locallyClosing = true;
       for (const timer of deadlineTimers) {
         clearTimeout(timer);
@@ -415,7 +397,6 @@ export async function startNostrBus(options: NostrBusOptions) {
         pool.subscribeMany([relay], dmFilter, {
           onevent: onRelayEvent,
           oneose: () => {
-            // Pool close is reported as EOSE first. Its onclose runs in this same turn.
             queueMicrotask(() => {
               if (!relayClosed && !deadlineReached) {
                 clearTimeout(deadlineTimer);
@@ -438,7 +419,6 @@ export async function startNostrBus(options: NostrBusOptions) {
               );
             }
           },
-          // Own earlier deadline marks synthetic library EOSE as incomplete.
           maxWait: DEFAULT_EOSE_CONFIRM_DEADLINE_MS + LIBRARY_EOSE_TIMEOUT_MARGIN_MS,
           abort: relayAbort.signal,
         }),
@@ -502,7 +482,6 @@ export async function startNostrBus(options: NostrBusOptions) {
   ): Promise<string> {
     const effect = captureEffectAuthority();
     const ciphertext = encrypt(sk, toPubkey, text);
-    // NIP-04 uses an e tag to keep a reply attached to its verified inbound event.
     const tags = [["p", toPubkey]];
     if (sendOptions?.replyToEventId) {
       tags.push(["e", sendOptions.replyToEventId]);
@@ -517,7 +496,6 @@ export async function startNostrBus(options: NostrBusOptions) {
       sk,
     );
 
-    // Prefer the last working relay; each explicit send may retry failed relays.
     const sortedRelays = relays.toSorted(
       (left, right) => Number(right === preferredRelay) - Number(left === preferredRelay),
     );
@@ -529,7 +507,6 @@ export async function startNostrBus(options: NostrBusOptions) {
         lastError = err instanceof Error ? err : new Error(String(err));
         onError?.(lastError, `publish to ${relay}`);
       };
-      // Keep connection preparation separate from the recipient-visible EVENT handoff.
       const connection = await pool
         .ensureRelay(relay, { connectionTimeout: pool.maxWaitForConnection })
         .catch((err: unknown) => {

@@ -1,16 +1,27 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
+import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import {
   appendTranscriptMessage,
   loadExactSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { stageSessionPendingInput } from "../config/sessions/session-accessor.pending-inputs.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
+import * as replacementProjection from "../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { retainSessionColdNavigationInTransaction } from "../config/sessions/session-cold-storage-navigation.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionPendingInput } from "../config/sessions/session-pending-input-history.js";
+import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import { createLiveRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
+import { resetLogger, setLoggerOverride } from "../logging/logger.js";
+import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -19,12 +30,233 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as gatewayDispatch from "./server-in-process-dispatch.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import { hasInterruptedCommittedRequesterSettleInput } from "./session-restart-resume-custody.js";
 import { resumeMarkedSessions } from "./session-restart-resume.js";
+import { pendingYieldWake } from "./session-restart-resume.lifecycle.test-support.js";
 import * as systemTurnAuthority from "./session-sharing-authorization-async.js";
 
 const cfg = { agents: { entries: { main: {} } } };
 const setScope = (scope: string | undefined) =>
   vi.stubEnv("OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE", scope);
+
+function markFinished(target: { agentId: string; sessionKey: string; sessionId: string }) {
+  const entry = {
+    sessionId: target.sessionId,
+    updatedAt: 1,
+    status: "done",
+    lastRunId: target.sessionId,
+  } as const;
+  replaceSessionEntrySync(target, entry);
+  replaceSessionEntrySync(target, {
+    ...entry,
+    resumeAfterRestart: { sourceRunId: target.sessionId },
+  });
+  expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeDefined();
+}
+
+it("settles finished markers in bulk without taking a per-session replacement snapshot", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot(cfg);
+    const targets = Array.from({ length: 12 }, (_, index) => ({
+      agentId: "main",
+      sessionKey: `agent:main:finished-${index}`,
+      sessionId: `finished-${index}`,
+    }));
+    for (const target of targets) {
+      markFinished(target);
+    }
+    using loads = vi.spyOn(sessionAccessor, "applySessionEntryReplacements");
+    const warn = vi.fn();
+    await resumeMarkedSessions({
+      context: createContext([], () => cfg),
+      signal: new AbortController().signal,
+      log: { warn },
+    });
+    expect(warn.mock.calls).toEqual([]);
+    expect(loads).not.toHaveBeenCalled();
+    for (const target of targets) {
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+    }
+  }));
+
+it("keeps committed decisions when restart recovery stops between settlement pages", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot(cfg);
+    const targets = Array.from({ length: 70 }, (_, index) => ({
+      agentId: "main",
+      sessionKey: `agent:main:finished-${String(index).padStart(2, "0")}`,
+      sessionId: `finished-${index}`,
+    }));
+    for (const target of targets) {
+      markFinished(target);
+    }
+    const abort = new AbortController();
+    const settle = replacementProjection.settleSessionEntryExactReplacements;
+    const committed = new Set<string>();
+    const secondPage = createDeferredCore();
+    const stopBatch = createDeferredCore();
+    using batch = vi
+      .spyOn(replacementProjection, "settleSessionEntryExactReplacements")
+      .mockImplementationOnce(async (params) => {
+        for (const key of await settle(params)) {
+          committed.add(key);
+        }
+        return committed;
+      })
+      .mockImplementationOnce(async (params) => {
+        secondPage.resolve();
+        await stopBatch.promise;
+        return await settle(params);
+      });
+    const recover = (signal: AbortSignal, context = createContext([], () => cfg)) =>
+      resumeMarkedSessions({
+        context,
+        signal,
+        log: { warn: vi.fn() },
+      });
+    const context = createContext([], () => cfg);
+    context.agentDatabaseStartup = createAgentDatabaseStartupObservation(
+      new Map(),
+      new AbortController().signal,
+    );
+    const logs = createDiagnosticLogRecordCapture();
+    setLoggerOverride({ level: "info", consoleLevel: "silent" });
+    const recovery = recover(abort.signal, context);
+    try {
+      await Promise.race([secondPage.promise, recovery]);
+      const sessionKey = committed.values().next().value;
+      expect(sessionKey).toBeDefined();
+      const ready = vi.fn();
+      const input = context.agentDatabaseStartup
+        .waitForAgentPreparation("main", { sessionKey, forInput: true })
+        ?.then(ready);
+      expect(input).toBeDefined();
+      await yieldToEventLoop();
+      expect(ready).not.toHaveBeenCalled();
+    } finally {
+      abort.abort(new Error("Gateway stopped between restart settlement pages"));
+      stopBatch.resolve();
+      try {
+        await expect(recovery).rejects.toThrow("Gateway stopped");
+        await logs.flush();
+      } finally {
+        logs.cleanup();
+        resetLogger();
+      }
+    }
+    expect(committed.size).toBeGreaterThan(0);
+    expect(committed.size).toBeLessThan(targets.length);
+    const prefix = "startup restart resume outcome: ";
+    expect(
+      logs.records
+        .map(({ message }) => message)
+        .filter((message) => message.startsWith(prefix))
+        .map((message) => JSON.parse(message.slice(prefix.length))),
+    ).toEqual(
+      targets.map(({ sessionKey }) => ({
+        agentId: "main",
+        sessionKey,
+        outcome: "skipped",
+        reason: committed.has(sessionKey) ? "marker-run-completed" : "resume-incomplete",
+      })),
+    );
+    for (const target of targets) {
+      expect(Boolean(loadExactSessionEntry(target)?.entry.resumeAfterRestart)).toBe(
+        !committed.has(target.sessionKey),
+      );
+    }
+    batch.mockClear();
+    await recover(new AbortController().signal);
+    expect(batch.mock.calls.flatMap(([params]) => params.sessionKeys).toSorted()).toEqual(
+      targets.map(({ sessionKey }) => sessionKey).filter((key) => !committed.has(key)),
+    );
+    for (const target of targets) {
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+    }
+  }));
+
+it("rechecks changed lifecycle facts on the normal path after discovery", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot(cfg);
+    const target = { agentId: "main", sessionKey: "agent:main:changed", sessionId: "changed" };
+    markFinished(target);
+    const read = entryReads.readSessionEntrySummariesInWorker;
+    using _ = vi
+      .spyOn(entryReads, "readSessionEntrySummariesInWorker")
+      .mockImplementationOnce(async (params) => {
+        const discovered = await read(params);
+        replaceSessionEntrySync(target, {
+          sessionId: target.sessionId,
+          updatedAt: 2,
+          status: "done",
+          lastRunId: "replacement",
+          resumeAfterRestart: { sourceRunId: "replacement" },
+        });
+        return discovered;
+      });
+    using loads = vi.spyOn(sessionAccessor, "applySessionEntryReplacements");
+    using resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+    await resumeMarkedSessions({
+      context: createContext([], () => cfg),
+      signal: new AbortController().signal,
+      log: { warn: vi.fn() },
+    });
+    expect(loads).toHaveBeenCalledTimes(1);
+    expect(resume).not.toHaveBeenCalled();
+    expect(loadExactSessionEntry(target)?.entry).toMatchObject({ lastRunId: "replacement" });
+    expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+  }));
+
+it("settles unchanged rows when a run finishes after the replacement snapshot", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot(cfg);
+    const changed = { agentId: "main", sessionKey: "agent:main:changing", sessionId: "changing" };
+    const stable = { agentId: "main", sessionKey: "agent:main:finished", sessionId: "finished" };
+    for (const target of [changed, stable]) {
+      markFinished(target);
+    }
+    const settle = replacementProjection.settleSessionEntryExactReplacements;
+    const committed = new Set<string>();
+    using _ = vi
+      .spyOn(replacementProjection, "settleSessionEntryExactReplacements")
+      .mockImplementationOnce(async (params) => {
+        const rows = await settle({
+          ...params,
+          update(current) {
+            const replacements = params.update(current);
+            runOpenClawAgentWriteTransaction(
+              ({ db }) => {
+                db.prepare(
+                  "UPDATE session_nodes SET entry_json = json_patch(entry_json, ?) WHERE session_key = ?",
+                ).run(
+                  JSON.stringify({
+                    lastRunId: "finished-later",
+                    resumeAfterRestart: { sourceRunId: "finished-later" },
+                  }),
+                  changed.sessionKey,
+                );
+              },
+              { agentId: "main" },
+            );
+            return replacements;
+          },
+        });
+        for (const key of rows) {
+          committed.add(key);
+        }
+        return rows;
+      });
+    using loads = vi.spyOn(sessionAccessor, "applySessionEntryReplacements");
+    await resumeMarkedSessions({
+      context: createContext([], () => cfg),
+      signal: new AbortController().signal,
+      log: { warn: vi.fn() },
+    });
+    expect([...committed]).toEqual([stable.sessionKey]);
+    expect(loads.mock.calls.map(([params]) => params.sessionKeys)).toEqual([[changed.sessionKey]]);
+    expect(loadExactSessionEntry(changed)?.entry).toMatchObject({ lastRunId: "finished-later" });
+    expect(loadExactSessionEntry(changed)?.entry.resumeAfterRestart).toBeUndefined();
+  }));
 
 it("retains the interrupted source across shutdown only within the same pending continuation", () => {
   const entry = { resumeAfterRestart: { scope: "first", sourceRunId: "original" } };
@@ -45,14 +277,12 @@ it("retains the interrupted source across shutdown only within the same pending 
   }
 });
 
-/** A session whose process was lost (no graceful marker) with a message queued behind its work. */
 async function crashSession(
   name: string,
   run: "chat" | "requester-settle" | "ended" | "none",
   written: string | undefined,
 ) {
   const target = { agentId: "main", sessionKey: `agent:main:${name}`, sessionId: name };
-  // Database workers copy the environment when they start: set the scope before the first write.
   setScope(written);
   replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 100 });
   const runId =
@@ -60,7 +290,6 @@ async function crashSession(
       ? `announce:requester-settle:main:${target.sessionKey}:child-run`
       : `${name}-run`;
   if (run === "requester-settle") {
-    // A committed child result: restart recovery resumes this requester turn as orphaned work.
     await appendTranscriptMessage(target, {
       message: {
         role: "user",
@@ -109,8 +338,6 @@ async function crashSession(
 }
 
 function observeAdmission() {
-  // Restart admission starts with the session principal's authority. Stop there: reaching it
-  // is the resume decision under test.
   const admission = vi
     .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
     .mockRejectedValue(new Error("Stop after observing crash recovery admission"));
@@ -120,9 +347,6 @@ function observeAdmission() {
   return { admission, dispatch };
 }
 
-// Crash recovery (no graceful marker) compares the scope the interrupted run started under.
-// Queued input of a session whose work is out of scope, or that has no scope evidence while a
-// token is set, ends without a replay attempt. No token on either side behaves as before.
 it.for([
   { run: "chat", written: "token-a", startup: "token-a", resumes: true },
   { run: "chat", written: "token-a", startup: "token-b", resumes: false },
@@ -157,8 +381,6 @@ it.for([
         expect(dispatch).not.toHaveBeenCalled();
         expect(loadExactSessionEntry(target)?.entry.lifecycleRunId).toBeUndefined();
         expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
-        // In scope, startup replays the queued input (which fails here without a sender);
-        // out of scope, it ends without a replay attempt.
         expect(
           vi
             .mocked(context.logGateway.warn)
@@ -182,7 +404,6 @@ it("keeps a recovered crash marker in scope across a second restart", () =>
     const { target } = await crashSession("crash-twice", "chat", "token-a");
     const { admission, dispatch } = observeAdmission();
     try {
-      // The first start recovers the crashed run, then stops before the resume is accepted.
       const first = new AbortController();
       admission.mockImplementationOnce(async () => {
         first.abort(new Error("Gateway stopped during restart admission"));
@@ -210,13 +431,14 @@ it("keeps a recovered crash marker in scope across a second restart", () =>
     }
   }));
 
-it.for(["archived", "done", "killed", "failed", "unset"] as const)(
-  "settles a cold %s restart marker once without restoring its transcript",
+it.for(["archived", "done", "killed", "failed", "unset", "child-wake"] as const)(
+  "handles a cold %s restart twice without restoring the transcript",
   (kind) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot(cfg);
       const target = { agentId: "main", sessionKey: "agent:main:cold-restart" };
       const sessionId = "cold-restart";
+      const runId = "announce:requester-settle:old-child";
       replaceSessionEntrySync(target, {
         sessionId,
         updatedAt: 1,
@@ -224,8 +446,8 @@ it.for(["archived", "done", "killed", "failed", "unset"] as const)(
           ? { archivedAt: 2, status: "done" as const }
           : kind === "unset"
             ? {}
-            : { status: kind }),
-        lastRunId: "announce:requester-settle:old-child",
+            : { status: kind === "child-wake" ? "done" : kind }),
+        lastRunId: runId,
       });
       await appendTranscriptMessage(
         { ...target, sessionId },
@@ -234,22 +456,25 @@ it.for(["archived", "done", "killed", "failed", "unset"] as const)(
             role: "user",
             content: "Old child result",
             timestamp: 1,
-            idempotencyKey: "announce:requester-settle:old-child:user",
+            idempotencyKey: `${runId}:user`,
             provenance: { kind: "inter_session", sourceTool: "subagent_settle" },
           },
         },
       );
       const marker =
-        kind === "archived"
-          ? { resumeAfterRestart: {} }
-          : { mainRestartRecovery: { cycleId: "old-cycle" } };
-      // Persist the stale historical shape: current writers already clear markers on archive.
+        kind === "child-wake"
+          ? undefined
+          : kind === "archived"
+            ? { resumeAfterRestart: {} }
+            : { mainRestartRecovery: { cycleId: "old-cycle" } };
       runOpenClawAgentWriteTransaction(
         (database) => {
           const { db } = database;
-          db.prepare(
-            "UPDATE session_nodes SET entry_json = json_patch(entry_json, ?) WHERE session_key = ?",
-          ).run(JSON.stringify(marker), target.sessionKey);
+          if (marker) {
+            db.prepare(
+              "UPDATE session_nodes SET entry_json = json_patch(entry_json, ?) WHERE session_key = ?",
+            ).run(JSON.stringify(marker), target.sessionKey);
+          }
           db.prepare(`INSERT INTO session_transcript_cold_archives
         (session_id, generation, archive_name, archive_sha256, event_count, raw_bytes,
          archive_bytes, last_seq, archived_at, storage, archive_blob)
@@ -263,8 +488,32 @@ it.for(["archived", "done", "killed", "failed", "unset"] as const)(
       );
       const warn = vi.fn();
       const resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+      const childRunId = "cold-restart-child";
       try {
-        expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject(marker);
+        if (marker) {
+          expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject(marker);
+        } else {
+          subagentRuns.set(
+            childRunId,
+            createSubagentRunRecord({
+              runId: childRunId,
+              childSessionKey: "agent:main:subagent:cold-restart-child",
+              requesterAgentId: target.agentId,
+              requesterSessionKey: target.sessionKey,
+              requesterSettleWake: pendingYieldWake(runId, childRunId),
+            }),
+          );
+          const scope = { ...target, sessionId };
+          await expect(
+            hasInterruptedCommittedRequesterSettleInput(scope, {
+              status: "done",
+              lastRunId: runId,
+            }),
+          ).resolves.toBe(true);
+          await expect(readSessionSubmittedInput(scope, `${runId}:user`)).rejects.toMatchObject({
+            code: "TRANSCRIPT_COLD",
+          });
+        }
         for (let restart = 0; restart < 2; restart++) {
           await resumeMarkedSessions({
             context: createContext([], () => cfg),
@@ -291,6 +540,9 @@ it.for(["archived", "done", "killed", "failed", "unset"] as const)(
             .get(sessionId),
         ).toEqual({ archive_name: "unavailable.zst" });
       } finally {
+        if (!marker) {
+          subagentRuns.delete(childRunId);
+        }
         resume.mockRestore();
       }
     }),

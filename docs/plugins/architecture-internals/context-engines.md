@@ -8,9 +8,7 @@ title: "Context engines"
 sidebarTitle: "Context engines"
 ---
 
-How a plugin takes over session context orchestration through the
-`contextEngine` slot, and what it must still delegate. Part of the [Plugin
-architecture internals](/plugins/architecture-internals) guide.
+Part of the [Plugin architecture internals](/plugins/architecture-internals) guide.
 
 ## Context engine plugins
 
@@ -57,34 +55,27 @@ export default function (api) {
 The factory `ctx` exposes optional `config`, `agentDir`, and `workspaceDir`
 values for construction-time initialization.
 
-Message inputs to registered plugin engines are writable, isolated copies. An
-engine can edit nested content during `assemble()`, `afterTurn()`, `ingest()`,
-`ingestBatch()`, or `commitTurn()` without changing the host's retained transcript.
-Return the assembled messages from `assemble()` to use those edits as model context.
+Message inputs are writable, isolated copies. Editing them does not change the
+host's transcript. Return the assembled messages from `assemble()` to use your edits
+as model context.
 
-The host completes registered async memory prompt preparation before calling a
-non-legacy engine's `assemble()`. `buildMemorySystemPromptAddition(...)` stays
-synchronous and reads that immutable run snapshot while `assemble()` is active.
-Pass the supplied tool and citation context through unchanged so the snapshot
-cannot cross run boundaries.
+Call `buildMemorySystemPromptAddition(...)` inside `assemble()`. It is synchronous.
+Pass the supplied tool and citation context through unchanged.
 
-`assemble()` may return `contextProjection` when the active harness has a
-persistent backend thread. Omit it for legacy per-turn projection. Return
-`{ mode: "thread_bootstrap", epoch }` when the assembled context should be
-injected once into a backend thread and reused until the epoch changes. Change
-the epoch after the engine's semantic context changes, such as after an
-engine-owned compaction pass. Hosts may preserve tool-call metadata, input
-shape, and tool results in a thread-bootstrap projection so fresh backend
-threads retain tool continuity. Tool-result text is not secret-masked.
+`assemble()` may return `contextProjection` when the active harness has a persistent
+backend thread. Return `{ mode: "thread_bootstrap", epoch }` to inject the assembled
+context once and reuse it until the epoch changes. Change the epoch when the engine's
+semantic context changes, such as after your own compaction pass. Omit the field to
+project context on every turn.
+
+Hosts may include tool calls and results in a thread-bootstrap projection.
+Tool-result text is not secret-masked.
 
 Engines that keep their own message store follow the host transcript with
 `readSessionTranscriptVisibleMessageDelta(...)` from
-`openclaw/plugin-sdk/context-engine-transcript-runtime`. Persist the returned
-opaque cursor as the engine's watermark, so each `bootstrap` reads only new
-entries, and pass `start: "reset-window"` so a fresh drain begins at the latest
-same-session reset. See
+`openclaw/plugin-sdk/context-engine-transcript-runtime`. See
 [Context engine transcript cursor](/plugins/sdk-runtime/agent#context-engine-transcript-cursor)
-for reset reasons and fence behavior.
+for the cursor and reset rules.
 
 If your engine does **not** own the compaction algorithm, keep `compact()`
 implemented and delegate it explicitly:
@@ -95,12 +86,17 @@ import {
   delegateCompactionToRuntime,
 } from "openclaw/plugin-sdk/core";
 
+// `commitAcceptedTurn` is your own helper, not part of the plugin SDK.
 export default function (api) {
   api.registerContextEngine("my-memory-engine", (ctx) => ({
     info: {
       id: "my-memory-engine",
       name: "My Memory Engine",
       ownsCompaction: false,
+      transcriptSemantics: {
+        currentTurnFence: "before-current-turn-entry-v1",
+        turnAdvancementIdempotency: "atomic-idempotent-v1",
+      },
     },
     async ingest() {
       return { ingested: true };
@@ -119,9 +115,36 @@ export default function (api) {
     async compact(params) {
       return await delegateCompactionToRuntime(params);
     },
+    async commitTurn({ advancementKey, messages }) {
+      // Resolves to { status: "committed" }, or { status: "duplicate" } for a repeated key.
+      return await commitAcceptedTurn({ advancementKey, messages });
+    },
   }));
 }
 ```
+
+`commitTurn` must store the turn and key in one atomic write. If it or either
+`transcriptSemantics` declaration is missing, durable turns use the `legacy` engine. See
+[Durable turns](/concepts/context-engine#durable-turns) for the full contract.
+
+### Recovery request boundary
+
+During forced `compact()` calls with `reason: "budget"` or `reason: "overflow"`,
+`runtimeContext.requestFromEntryId?: string` identifies the original admitted user
+transcript entry for the active request. It does not identify the latest user-role
+message, which may be an inter-session notification.
+
+If you declare `info.acceptedHostParams`, include `"runtimeContext"` to receive this
+hint. The host supplies it only when the admission matches the active agent,
+session key, session ID, and transcript store, and the entry ID is nonblank. No
+admission receipt or additional storage paths are exposed by this hint.
+
+Before using the ID as a request boundary, check that it identifies a visible
+user message in the transcript snapshot your plugin is compacting. The hint is
+optional: it can be absent when there is no matching admission, including after a
+session rotation. When compaction switches transcript targets, the hint is removed
+before follow-up maintenance. Handle absence and a failed snapshot check
+explicitly; neither provides a verified request boundary.
 
 ### Compaction progress
 
@@ -139,14 +162,12 @@ const info = {
 ```
 
 The host then supplies `compact({ onProgress, abortSignal, ... })`. Call
-`onProgress?.()` when useful work advances, such as after a streamed summary
-chunk. Each call refreshes the existing no-progress watchdog; it does not create
-a separate timer or extend the overall ceiling of 10 timeout windows. Do not
-report keepalives as progress. Honor `abortSignal` and stop promptly when it
-aborts, including at the ceiling. Compaction always receives this signal, even
-when the engine excludes `"abortSignal"` from `acceptedHostParams`.
+`onProgress?.()` when useful work advances, such as after a streamed summary chunk.
+Each call restarts the timeout window, up to a ceiling of 10 windows. Do not report
+keepalives as progress.
 
-Engines that omit `acceptedHostParams`, or list fields without `"onProgress"`,
-do not receive the callback and keep the one-window contract for their own work.
-Delegating with `delegateCompactionToRuntime(params)` retains built-in model
-progress reporting through the same watchdog.
+Honor `abortSignal` and stop promptly when it aborts. Compaction always receives this
+signal, even when `acceptedHostParams` omits it.
+
+Without `"onProgress"`, your engine gets one timeout window.
+`delegateCompactionToRuntime(params)` reports progress for you.

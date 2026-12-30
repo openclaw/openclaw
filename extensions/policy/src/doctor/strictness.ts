@@ -124,8 +124,6 @@ function canonicalRoutingRoute(value: unknown): string | undefined {
   }
   return JSON.stringify({
     channel: normalizeLowercaseStringOrEmpty(value.channel),
-    // Probe account ids are inbound values, not binding patterns, so "*" follows
-    // resolveAgentRoute and normalizes to the default account rather than a wildcard.
     accountId: normalizeAccountId(value.accountId as string | undefined),
     peer,
     parentPeer,

@@ -87,13 +87,10 @@ export function createBeamContinuation(
     if (!publicationId || !actor) {
       return "unavailable";
     }
-    // HTTP already admitted a status read. It keeps that identity and request lifetime;
-    // a new owned Visitor effect must still hold its original grant at dispatch and commit.
     const guestProfileId = actor.guestProfileId;
     const requiredGrant = input && guestProfileId ? "visitor-access" : undefined;
     const assertCurrent = () => auth.assertCurrent(requiredGrant);
     async function revalidate() {
-      // Read-only status uses the captured dispatch lease. Only effects refresh asynchronous guards.
       if (input) {
         await auth.revalidate(requiredGrant);
       }
@@ -127,8 +124,6 @@ export function createBeamContinuation(
       return view.destination;
     }
     if (input && view.destination.state === "released_unbound") {
-      // The host owns authorization, one destination binding and crash reconciliation.
-      // An adoption ACK is never a message-send ACK.
       await revalidate();
       const adopted = await dispatch(
         actor.guestProfileId ? "beam.owned.continue" : "sessions.catalog.continue",
@@ -194,8 +189,6 @@ export function createBeamContinuation(
       if (state === "accepted" && sentHere && target) {
         return { state, requestId, destination: { state: "ready", reference: target.reference } };
       }
-      // On replay, an accepted native acknowledgement describes the original turn only.
-      // The authorized logical destination may now point to a different native session.
       if (state === "pending" || state === "accepted" || state === "needs_reconciliation") {
         return { state, requestId };
       }
@@ -219,7 +212,6 @@ export function createBeamContinuation(
     if (!input || !target) {
       throw new Error("Beam claimed a send without an instruction or ready destination");
     }
-    // From here a crash, timeout, or missing host ACK must never trigger another native turn.
     let delivery: Awaited<ReturnType<typeof send>> = "unconfirmed";
     await revalidate();
     try {
@@ -228,9 +220,7 @@ export function createBeamContinuation(
         message: input.instruction,
         idempotencyKey: claim,
       });
-    } catch {
-      // A transport failure leaves the outcome unknown; the durable claim prevents a second send.
-    }
+    } catch {}
     const state = await act({
       op: "settle",
       lookup,

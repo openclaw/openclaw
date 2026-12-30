@@ -97,7 +97,6 @@ describe("package finalization recovery targets", () => {
     expect(read.mock.calls.map(([directory]) => String(directory))).toEqual(
       recoveryPaths.map((databasePath) => path.dirname(databasePath)),
     );
-    // Settlement still needs its independent terminal-history snapshot.
     expect(prepare.mock.calls.map(([pathname]) => pathname)).toEqual(
       phase === "settlement" ? [resolveOpenClawStateSqlitePath(first.run.env)] : [],
     );

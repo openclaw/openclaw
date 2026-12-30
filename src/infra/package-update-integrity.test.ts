@@ -13,9 +13,6 @@ import {
 afterEach(() => vi.restoreAllMocks());
 
 const SETTLED_TIME = new Date(1_700_000_000_000);
-// A substitution also changes its parent directory, and a new directory can
-// reuse the inode. Sweep reads run in batches, so either entry may refuse
-// first; both are strict stat refusals, not a re-read of contents.
 const SUBSTITUTION_REFUSAL = /entry="dist(?:\/entry\.js)?"; changes=\{[^;]*\} Drift:/u;
 
 async function writeDriftPackage(root: string) {
@@ -23,13 +20,11 @@ async function writeDriftPackage(root: string) {
   await fs.mkdir(path.join(root, "dist"));
   await fs.writeFile(path.join(root, "dist", "entry.js"), "export const value = 1;\n");
   await fs.writeFile(path.join(root, "dist", "other.js"), "export {};\n");
-  // Whole-millisecond times can be restored exactly through utimes.
   for (const entry of ["dist/entry.js", "dist"]) {
     await fs.utimes(path.join(root, entry), SETTLED_TIME, SETTLED_TIME);
   }
 }
 
-/** Run `action` when the final sweep observes `target`, after its bytes were hashed. */
 function atFinalSweep(target: string, action: () => Promise<void>) {
   const lstat = fs.lstat.bind(fs);
   let observations = 0;
@@ -95,7 +90,6 @@ describe.runIf(process.platform !== "win32")("metadata-only drift during a packa
       const clean = await scan(root);
       const target = path.join(root, "dist", "entry.js");
       interceptPackageFileHashes((file, _stat, next) => {
-        // Synchronous, so the hash is queued before the walk flushes the hasher.
         if (file === target) {
           chmodSync(file, statSync(file).mode & 0o7777);
         }
@@ -140,13 +134,14 @@ describe.runIf(process.platform !== "win32")("metadata-only drift during a packa
     {
       shape: "removed entry",
       act: (file: string) => fs.rm(file),
-      refusal: /ENOENT/u,
+      sweepEntry: "dist",
+      refusal: /Package rollback tree changed during verification; entry="dist";/u,
     },
-  ])("refuses $shape at the final sweep", async ({ act, refusal }) => {
+  ])("refuses $shape at the final sweep", async ({ act, refusal, sweepEntry }) => {
     await withTestDir({ prefix: "package-integrity-drift-refused-" }, async (root) => {
       await writeDriftPackage(root);
       const target = path.join(root, "dist", "entry.js");
-      atFinalSweep(target, () => act(target));
+      atFinalSweep(sweepEntry ? path.join(root, sweepEntry) : target, () => act(target));
       await expect(scan(root)).rejects.toThrow(refusal);
     });
   });
@@ -159,7 +154,6 @@ describe.runIf(process.platform !== "win32")("metadata-only drift during a packa
         await fs.writeFile(path.join(directory, "added.js"), "export {};\n");
         await fs.utimes(directory, SETTLED_TIME, SETTLED_TIME);
       });
-      // Linux reports this as children changed; APFS also moves the directory size.
       await expect(scan(root)).rejects.toThrow(/entry="dist"; changes=\{.*\}/u);
     });
   });
@@ -180,9 +174,7 @@ it("verifies a wide package within the deadline on slow storage", async () => {
     vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
       const file = String(args[0]);
       const previous = observed.get(file);
-      // rootEntry observes the root once before the tree walk.
       if (previous && file !== root) {
-        // All reads admitted in one turn share one simulated storage round trip.
         scheduled ??= setImmediate().then(() => {
           now += 10;
           rounds++;

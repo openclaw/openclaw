@@ -13,8 +13,11 @@ import {
   resolveSlackNativeLineTaskId,
   resolveSlackReasoningTaskIndex,
   EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT,
+  SLACK_SUMMARY_TASK_ID,
   type SlackNativeStreamSnapshot,
+  type SlackProgressFinalStatus,
   type SlackProgressSessionLink,
+  type SlackSummaryActivity,
 } from "../../progress-blocks.js";
 import {
   SLACK_REASONING_CONTINUED_TITLE,
@@ -44,18 +47,13 @@ import {
 import type { SlackDispatchSetup } from "./dispatch-setup.js";
 import type { SlackStreamingDeliveryRuntime } from "./dispatch-streaming.js";
 
-// Rounds a send may take beyond what its queued work needs (a roll and an
-// append per row at worst): msg_too_long retries, rotations and empty rounds.
 const SLACK_STREAM_ROLLOVER_BASE_ROUNDS = 4;
-// Sends a drain may run before cards still queued are placed directly.
 const SLACK_STREAM_DRAIN_PASSES = 3;
 
 type SlackNativeStreamUpdate = { text?: string; chunks?: AnyChunk[] };
 
-/** Outcome of one send: whether anything reached Slack and whether work remains queued. */
 type SlackNativeStreamSendResult = {
   sent: boolean;
-  /** No card is queued and every row of the current draft is on a message. */
   settled: boolean;
 };
 
@@ -63,68 +61,40 @@ type SlackStreamRollResult =
   | { rolled: false }
   | {
       rolled: true;
-      /**
-       * The closeout (new rows, narration) is on the finished message. False
-       * means Slack rejected it: the content is still pending and goes to the
-       * continuation.
-       */
       closeoutDelivered: boolean;
     };
 
-/**
- * Owns the current message's task/narration snapshot and continuation chain.
- * Rollover reuses interruption sealing: close the message, retain its thread,
- * and reconcile the continuation against a fresh message snapshot.
- */
 export function createSlackNativeProgressStream(params: {
   delivery: SlackStreamingDeliveryRuntime;
   transport: ReturnType<typeof createSlackNativeProgressTransport>;
   replyPlan: SlackDispatchSetup["replyPlan"];
   runtime: SlackDispatchSetup["runtime"];
-  /** Roll to continuation messages instead of overfilling or outliving one. */
   rollover: boolean;
   explicitTitle: string | undefined;
   maxLineChars: number;
-  /** Quiet card: one summary row instead of a task per tool call. */
   summaryRow: boolean;
+  resolveSummaryActivity: () => SlackSummaryActivity;
   getSnapshot: () => ChannelProgressDraftCompositorSnapshot;
   resolveTitle: (
     snapshot: ChannelProgressDraftCompositorSnapshot,
     completed?: boolean,
   ) => string | undefined;
+  answerStatus: () => SlackProgressFinalStatus;
   resolveSessionLinks: () => readonly SlackProgressSessionLink[];
-  /** Cards through `throughCard` are on a finished message. */
   onRolled: (throughCard: number) => void;
-  /** Cards the reasoning runtime holds back because the current message cannot take them. */
   pendingRows: () => number;
-  /**
-   * Admits queued cards the current message can take; the compositor snapshot
-   * then holds them. Undefined when a release is not possible right now: the
-   * next paced send retries, or a drain places the queue itself.
-   */
   releasePending: () => Promise<boolean | undefined>;
-  /** Queued cards, for the last-resort path that places them without the compositor. */
   peekPendingLines: () => SlackReasoningCardLine[];
   markPendingPlaced: (lineIds: Iterable<string>) => void;
 }) {
   const { delivery, transport, replyPlan, runtime } = params;
-  // Plan title and task rows already delivered to the current stream message;
-  // the reconciler diffs each snapshot against it and terminalizes ids that
-  // drop out (plan shrinks, summary <-> plan source switches).
   let snapshot: SlackNativeStreamSnapshot = EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT;
   let snapshotSession = delivery.streamSession;
   let narration = { rendered: "", source: "" };
   let completionSent = false;
-  // Task ids delivered on earlier messages of this turn's chain.
   let rolledTaskIds = new Set<string>();
-  // Running rows frozen on a message that overflowed, by task id, with the
-  // rendered state they had then (title, status, details, output). They are
-  // retired like delivered rows so continuations do not fill up with them
-  // again, but a later result (a failure, output) changes that state and
-  // thaws the row: it becomes eligible again and renders whole on the
-  // current message with its result.
   let frozenRows = new Map<string, string>();
-  // Authored plan steps across the chain (see SlackChainPlanSteps).
+  let summaryAliasTaskId: string | undefined;
   let planSteps = new SlackChainPlanSteps();
   let rolledMessages = 0;
 
@@ -142,12 +112,8 @@ export function createSlackNativeProgressStream(params: {
     }
   };
 
-  // Rows for the current message: rows already delivered on an earlier
-  // message of the chain are filtered out before the headline is chosen
-  // (lines with their own id) and again by task id (content-keyed lines).
-  // Frozen rows whose rendered state moved on carry a result; let them through again.
   const resolveCurrentMessageLines = (draft: ChannelProgressDraftCompositorSnapshot) => {
-    const lines = resolveNativeProgressLines(draft);
+    const lines = resolveNativeProgressLines(draft, { commentaryRows: params.summaryRow });
     if (frozenRows.size > 0) {
       for (const id of resolveThawedSlackRows({
         lines,
@@ -171,15 +137,24 @@ export function createSlackNativeProgressStream(params: {
   const buildCurrentMessageChunks = (build: {
     draft: ChannelProgressDraftCompositorSnapshot;
     completed?: boolean;
-    finalInProgressStatus?: "complete" | "error";
+    finalInProgressStatus?: SlackProgressFinalStatus;
   }): AnyChunk[] | undefined => {
     const { draft } = build;
+    const lines = resolveCurrentMessageLines(draft);
+    if (params.summaryRow && !summaryAliasTaskId && snapshot.tasks.has(SLACK_SUMMARY_TASK_ID)) {
+      const firstCommentary = lines.find((line) => line.id?.startsWith("commentary:"));
+      summaryAliasTaskId = firstCommentary && resolveSlackNativeLineTaskId(firstCommentary);
+    }
     const chunks = buildSlackProgressStreamChunks({
       title: params.resolveTitle(draft, build.completed),
-      lines: resolveCurrentMessageLines(draft),
+      lines,
+      ...(summaryAliasTaskId ? { summaryAliasTaskId } : {}),
       plan: draft.plan,
       maxLineChars: params.maxLineChars,
       summaryRow: params.summaryRow,
+      ...(params.summaryRow && !build.completed && !build.finalInProgressStatus
+        ? { summaryActivity: params.resolveSummaryActivity() }
+        : {}),
       ...(build.finalInProgressStatus
         ? {
             finalInProgressStatus: build.finalInProgressStatus,
@@ -199,7 +174,6 @@ export function createSlackNativeProgressStream(params: {
     );
   };
 
-  /** Chunks for the queued cards, so an opening can hold room for them. */
   const pendingCardChunks = (): AnyChunk[] => {
     const lines = params.peekPendingLines();
     return lines.length === 0
@@ -211,7 +185,6 @@ export function createSlackNativeProgressStream(params: {
         }) ?? []);
   };
 
-  /** Lets changed plan rows the continuation left out onto it, as far as they fit. */
   const admitUnshownPlanRows = (reserveText?: string, reserveFor?: AnyChunk[]) => {
     if (delivery.streamSession) {
       planSteps.admitUnshown({
@@ -228,7 +201,6 @@ export function createSlackNativeProgressStream(params: {
   const buildRunningChunks = (draft: ChannelProgressDraftCompositorSnapshot) =>
     buildCurrentMessageChunks({ draft });
 
-  /** Queued cards plus plan steps the chain still owes a message. */
   const countOwedRows = (): number =>
     params.pendingRows() +
     (params.rollover && delivery.streamSession
@@ -239,10 +211,12 @@ export function createSlackNativeProgressStream(params: {
         })
       : 0);
 
-  const buildCompletionChunks = (finalInProgressStatus: "complete" | "error") => {
+  const buildCompletionChunks = (finalInProgressStatus: SlackProgressFinalStatus) => {
     const draft = params.getSnapshot();
     const lines = resolveCurrentMessageLines(draft);
-    const narrationUpdate = resolveNarrationUpdate(resolveNativeProgressNarration(draft));
+    const narrationUpdate = resolveNarrationUpdate(
+      resolveNativeProgressNarration(draft, { commentaryRows: params.summaryRow }),
+    );
     const hasRetirableNativeTasks = [...snapshot.tasks.values()].some(
       (task) => task.status !== "complete" && task.status !== "error",
     );
@@ -261,8 +235,6 @@ export function createSlackNativeProgressStream(params: {
       finalStatus: finalInProgressStatus,
       chunks: buildCurrentMessageChunks({ draft, completed: true, finalInProgressStatus }),
     }).chunks;
-    // Terminal appends, silent closeout, and queued rotation share this
-    // snapshot: authored text still in the batch must reach the SDK before stop.
     return narrationUpdate.delta
       ? [{ type: "markdown_text" as const, text: narrationUpdate.delta }, ...(completion ?? [])]
       : completion;
@@ -279,9 +251,9 @@ export function createSlackNativeProgressStream(params: {
     rolledMessages += 1;
     snapshot = EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT;
     planSteps.onMessage = undefined;
+    summaryAliasTaskId = undefined;
   };
 
-  /** Records what a finished message keeps (see planSlackMessageRetirement), then forgets it. */
   const retireMessage = (retire: {
     previous: SlackNativeStreamSnapshot;
     full: AnyChunk[] | undefined;
@@ -292,6 +264,9 @@ export function createSlackNativeProgressStream(params: {
     for (const id of plan.retiredTaskIds) {
       rolledTaskIds.add(id);
     }
+    if (summaryAliasTaskId && !retire.chunksRejected) {
+      rolledTaskIds.add(summaryAliasTaskId);
+    }
     planSteps.retire((retire.chunksRejected ? retire.previous : retire.finished).tasks);
     for (const [id, state] of plan.frozenRows) {
       frozenRows.set(id, state);
@@ -300,25 +275,16 @@ export function createSlackNativeProgressStream(params: {
     forgetCurrentMessage();
   };
 
-  /**
-   * The one place a continuation (or a turn's first message) is started.
-   * Fits the opening under a fresh message's budget: the text (or, for
-   * `reserveText`, room for text the caller appends right after), then rows in
-   * order until the budget; rows that do not fit stay where they are for the
-   * next round. Records only what Slack accepted.
-   */
   const openMessage = async (open: {
     chunks: AnyChunk[] | undefined;
     text?: string;
     reserveText?: string;
-    /** Rows to hold room for that follow the opening (queued cards). */
     reserveFor?: AnyChunk[];
-    finalStatus?: "complete" | "error";
+    finalStatus?: SlackProgressFinalStatus;
   }): Promise<{
     accepted: boolean;
     textSent: boolean;
     admittedTaskIds: ReadonlySet<string>;
-    /** Rows of the opening a fresh message could not take; they stay for the next round. */
     deferred: boolean;
   }> => {
     const planned = planSlackMessageOpening({
@@ -356,13 +322,6 @@ export function createSlackNativeProgressStream(params: {
     };
   };
 
-  /**
-   * Finishes the current stream message as one that continues below: the
-   * rows it holds plus the admitted new rows, every running row marked
-   * complete, the rolled plan title, optional narration text. Not rolled
-   * when the stop failed (delivery then leaves streaming) or Slack's Stop
-   * cancelled the turn (nothing more is written).
-   */
   const rollMessage = async (roll: {
     previous: SlackNativeStreamSnapshot;
     full: AnyChunk[] | undefined;
@@ -398,16 +357,9 @@ export function createSlackNativeProgressStream(params: {
     return { rolled: true, closeoutDelivered: !sealed.chunksRejected };
   };
 
-  /**
-   * Sends the latest draft and queued cards, rolling on size, rows or age.
-   * A msg_too_long rejection gets one rollover retry. Settled means every
-   * draft row has reached a message and no card remains queued.
-   */
   const send = async (): Promise<SlackNativeStreamSendResult> => {
     let sent = false;
     let tooLongRetried = false;
-    // Bound from the work in hand: each queued card or unsent row needs at
-    // most one roll and one append.
     const unsentRows = params.rollover
       ? (buildRunningChunks(params.getSnapshot()) ?? []).filter(
           (chunk) => chunk.type === "task_update" && !snapshot.tasks.has(chunk.id),
@@ -420,13 +372,13 @@ export function createSlackNativeProgressStream(params: {
       }
       await delivery.rotateInterruptedStream();
       if (snapshotSession !== delivery.streamSession) {
-        // Task IDs belong to the stream that rendered them, even when another
-        // delivery path consumed the interruption before this progress update.
         snapshot = EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT;
       }
       const released = params.rollover ? await params.releasePending() : false;
       const draft = params.getSnapshot();
-      const narrationUpdate = resolveNarrationUpdate(resolveNativeProgressNarration(draft));
+      const narrationUpdate = resolveNarrationUpdate(
+        resolveNativeProgressNarration(draft, { commentaryRows: params.summaryRow }),
+      );
       let text = narrationUpdate.delta;
       if (text) {
         delivery.pendingTextIsProgress = true;
@@ -444,15 +396,18 @@ export function createSlackNativeProgressStream(params: {
       const reconciled = reconcileSlackNativeTaskChunks({ previous, chunks: full });
       const chunks = reconciled.chunks;
       const pending = params.rollover ? params.pendingRows() : 0;
+      if (params.rollover && hadSession && delivery.streamLedger.expiring) {
+        if (!(await rollMessage({ previous, full, reason: "age" })).rolled) {
+          return { sent, settled: false };
+        }
+        sent = true;
+        continue;
+      }
       if (!chunks?.length && !text) {
-        // Roll for plan steps the chain owes a message, and for queued cards
-        // when this send could release them; otherwise leave the cards to the
-        // next paced send.
         const owed = params.rollover ? countOwedRows() : 0;
         if (!hadSession || (owed === pending && (pending === 0 || released === undefined))) {
           return { sent, settled: owed === 0 };
         }
-        // Nothing more for this message and work still waiting: continue below.
         if (!(await rollMessage({ previous, full, reason: "budget" })).rolled) {
           return { sent, settled: false };
         }
@@ -472,21 +427,9 @@ export function createSlackNativeProgressStream(params: {
           commitText();
         }
         sent = true;
-        // Content arriving during the Slack call waits for the next paced
-        // send; queued cards and rows the opening had to defer (tool or plan
-        // rows the compositor admitted past a message) keep this one going.
         if (countOwedRows() === 0 && !opened.deferred) {
           return { sent: true, settled: true };
         }
-        continue;
-      }
-      if (params.rollover && delivery.streamLedger.expiring) {
-        // Slack closes a stream about ten minutes after it started: finish
-        // this message with the rows it holds and continue on a fresh one.
-        if (!(await rollMessage({ previous, full, reason: "age" })).rolled) {
-          return { sent, settled: false };
-        }
-        sent = true;
         continue;
       }
       const update: SlackNativeStreamUpdate = {
@@ -497,8 +440,6 @@ export function createSlackNativeProgressStream(params: {
         ? planSlackStreamUpdateFit(delivery.streamLedger, update)
         : undefined;
       if (fit && !fit.fits) {
-        // Rows past the budget (tool or plan rows the compositor admitted on
-        // its own): finish this message with the rows that fit and continue.
         const roll = await rollMessage({
           previous,
           full,
@@ -509,7 +450,6 @@ export function createSlackNativeProgressStream(params: {
         if (!roll.rolled) {
           return { sent, settled: false };
         }
-        // Narration Slack rejected with the closeout stays pending for the continuation.
         if (fit.textFits && roll.closeoutDelivered) {
           commitText();
         }
@@ -522,14 +462,11 @@ export function createSlackNativeProgressStream(params: {
           ? await transport.append(update)
           : await transport.start(update, retainedThreadTs);
         if (accepted === "rotated") {
-          // The caller must reconcile a full snapshot for the replacement stream.
           continue;
         }
         if (!accepted) {
           return { sent, settled: false };
         }
-        // Commit transport identity and task state together. Buffered or failed
-        // chunks must leave the identical render eligible for another attempt.
         if (!hadSession && !retainedThreadTs) {
           replyPlan.markSent();
         }
@@ -550,12 +487,23 @@ export function createSlackNativeProgressStream(params: {
               `slack-stream: Slack rejected a progress update with msg_too_long at ${delivery.streamLedger.size} size units; continuing in a new message`,
             ),
           );
-          // The SDK kept the rejected text; the rolled message's stop would
-          // flush it there while `text` is sent again on the continuation.
           if (delivery.streamSession) {
             discardSlackStreamPendingText(delivery.streamSession);
           }
           if (!(await rollMessage({ previous, full, reason: "msg_too_long" })).rolled) {
+            return { sent, settled: false };
+          }
+          continue;
+        }
+        const lost = delivery.streamSession;
+        if (params.rollover && hadSession && lost?.stopped && !lost.stoppedBySlack) {
+          runtime.log?.(
+            warn(
+              `slack-stream: native progress stream ended mid-turn (${formatSlackError(err)}); continuing in a new message`,
+            ),
+          );
+          discardSlackStreamPendingText(lost);
+          if (!(await rollMessage({ previous, full, reason: "stream lost" })).rolled) {
             return { sent, settled: false };
           }
           continue;
@@ -567,12 +515,6 @@ export function createSlackNativeProgressStream(params: {
     return { sent, settled: false };
   };
 
-  /**
-   * Finishes the current message as rolled and opens the continuation with
-   * the rows that carry over and room for the text the caller appends next,
-   * so streamed text can go on there. Used before narration that would not
-   * fit and after Slack rejected narration.
-   */
   const rollForNarration = async (
     reserveText: string,
     rejected?: SlackStreamSession,
@@ -597,12 +539,6 @@ export function createSlackNativeProgressStream(params: {
     return opened.accepted;
   };
 
-  /**
-   * The answer would not fit under the think on this message. Close the
-   * message as the finished think (its completion chunks and summary title)
-   * and leave no session, so the answer streams as its own message in the
-   * same thread. Also the retry path when Slack rejects the answer itself.
-   */
   const finishBeforeAnswer = async (rejected?: SlackStreamSession): Promise<boolean> => {
     if (!delivery.streamSession) {
       return false;
@@ -612,7 +548,8 @@ export function createSlackNativeProgressStream(params: {
     }
     const draft = params.getSnapshot();
     const previous = snapshot;
-    const completion = completionSent ? undefined : buildCompletionChunks("complete");
+    const finalStatus = params.answerStatus();
+    const completion = completionSent ? undefined : buildCompletionChunks(finalStatus);
     const size = delivery.streamLedger.size;
     const reason = rejected ? "msg_too_long" : delivery.streamLedger.expiring ? "age" : "budget";
     const sealed = await delivery.sealStream(completion);
@@ -620,25 +557,23 @@ export function createSlackNativeProgressStream(params: {
       return false;
     }
     if (completion?.length && sealed.chunksRejected) {
-      // The think's closeout did not land: the message closed without its
-      // summary title, terminal rows and receipt. Continue the chain with a
-      // message that carries them, so the answer streams under the finished
-      // think as it would have here.
       retireMessage({
         previous,
         full: buildRunningChunks(draft),
         finished: previous,
         chunksRejected: true,
       });
-      const narrationUpdate = resolveNarrationUpdate(resolveNativeProgressNarration(draft));
+      const narrationUpdate = resolveNarrationUpdate(
+        resolveNativeProgressNarration(draft, { commentaryRows: params.summaryRow }),
+      );
       const opened = await openMessage({
         chunks: buildCurrentMessageChunks({
           draft,
           completed: true,
-          finalInProgressStatus: "complete",
+          finalInProgressStatus: finalStatus,
         }),
         ...(narrationUpdate.delta ? { text: narrationUpdate.delta } : {}),
-        finalStatus: "complete",
+        finalStatus,
       });
       if (!opened.accepted) {
         return false;
@@ -662,12 +597,6 @@ export function createSlackNativeProgressStream(params: {
     return true;
   };
 
-  /**
-   * Last resort for cards still queued after sends settled nothing (the
-   * compositor refused a release): place them straight from the queue on
-   * budgeted messages, so no closeout carries them. The terminal reconcile
-   * settles their status.
-   */
   const placePendingRemainder = async (): Promise<void> => {
     let guard = params.pendingRows() + 1;
     while (
@@ -710,10 +639,6 @@ export function createSlackNativeProgressStream(params: {
     }
   };
 
-  /**
-   * Drains through the compositor first, then places cards it refused directly
-   * on budgeted messages. Closeout must never bypass this admission budget.
-   */
   const drain = async (): Promise<void> => {
     if (!params.rollover || !delivery.streamSession) {
       return;
@@ -747,9 +672,9 @@ export function createSlackNativeProgressStream(params: {
     commitNarration,
     buildCompletionChunks,
     send,
-    /** Per-turn reset: the next message starts a new chain. */
     reset() {
       snapshot = EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT;
+      summaryAliasTaskId = undefined;
       narration = { rendered: "", source: "" };
       completionSent = false;
       rolledTaskIds = new Set();
@@ -757,7 +682,6 @@ export function createSlackNativeProgressStream(params: {
       planSteps = new SlackChainPlanSteps();
       rolledMessages = 0;
     },
-    /** Makes room for streamed narration; false when the stream is lost. */
     async ensureRoomForNarration(delta: string): Promise<boolean> {
       if (
         !params.rollover ||
@@ -778,10 +702,6 @@ export function createSlackNativeProgressStream(params: {
       );
       return await rollForNarration(rejected.pendingText, rejected);
     },
-    /**
-     * Whether the message being built can take one more row on top of the
-     * rows already admitted for it (sent or not), rows and size.
-     */
     admitsRow(line: ChannelProgressDraftLine): boolean {
       if (!params.rollover) {
         return true;
@@ -793,21 +713,10 @@ export function createSlackNativeProgressStream(params: {
         { chunks },
       ).fits;
     },
-    /**
-     * Rows still queued behind the pacing loop when the turn ends go out
-     * budgeted, rolling as needed, before any closeout: a completion append
-     * or stop carrying them could pass Slack's size or its 50-row plan block.
-     */
     async drainBeforeClose(): Promise<void> {
       await drain();
       admitUnshownPlanRows();
     },
-    /**
-     * Closeout (statuses, title, rows still queued behind the cancelled pacing
-     * loop) and the answer share the message. When they would not fit, send
-     * the queued rows first, rolling as needed; if the answer still does not
-     * fit, finish the think here so the answer streams on its own.
-     */
     async prepareForAnswer(payload: ReplyPayload): Promise<void> {
       if (!params.rollover || !delivery.streamSession || delivery.streamSession.stoppedBySlack) {
         return;
@@ -816,10 +725,8 @@ export function createSlackNativeProgressStream(params: {
       const answerFits = () =>
         planSlackStreamUpdateFit(delivery.streamLedger, {
           text: answer,
-          chunks: buildCompletionChunks("complete"),
+          chunks: buildCompletionChunks(params.answerStatus()),
         }).fits;
-      // Queued cards go out first, whatever the answer needs; otherwise the
-      // closeout and the answer share the message when they fit.
       if (params.pendingRows() > 0) {
         await drain();
       }
@@ -828,7 +735,6 @@ export function createSlackNativeProgressStream(params: {
         return;
       }
       if (delivery.streamLedger.expiring) {
-        // The answer would outlive the stream: it streams as its own message.
         await finishBeforeAnswer();
         return;
       }

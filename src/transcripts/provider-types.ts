@@ -7,42 +7,26 @@ import type {
   TranscriptSessionDescriptor,
 } from "./types.js";
 
-/** Request passed to providers that can start live transcript capture. */
 export type TranscriptStartRequest = {
   cfg?: OpenClawConfig;
   session: TranscriptSessionDescriptor;
   abortSignal?: AbortSignal;
   startupWaitMs?: number;
   onUtterance: (utterance: TranscriptUtterance) => void | Promise<void>;
-  /**
-   * `active: false` permanently ends this exact capture subscription, including
-   * replacement or detach; transient transport disconnects must not emit it.
-   * Deliver final utterances first. Callback payload ids/source are descriptive;
-   * consumers retain their admitted session identity and ownership metadata.
-   */
   onStatus?: (status: TranscriptSourceStatus) => void | Promise<void>;
 };
 
-/** Request to watch whether a live source currently has human participants. */
 export type TranscriptOccupancyWatchRequest = {
   cfg?: OpenClawConfig;
   source: TranscriptSourceLocator;
   abortSignal?: AbortSignal;
   startupWaitMs?: number;
-  /** Emitted on 0 -> >0 humans, and once on subscription if already occupied. */
   onOccupied: () => void;
-  /** Emitted on >0 -> 0 humans. Bots never count; callbacks preserve observed order. */
   onEmpty: () => void;
 };
 
 export type TranscriptOccupancyWatchHandle = { stop: () => void | Promise<void> };
 
-/**
- * Result from starting a transcript source provider.
- *
- * Providers retain cleanup ownership until they return `ok: true`. A failed or
- * rejected start must release any partial capture before it settles.
- */
 export type TranscriptsStartResult =
   | {
       ok: true;
@@ -53,7 +37,6 @@ export type TranscriptsStartResult =
       error: string;
     };
 
-/** Request passed to providers that can stop live transcript capture. */
 export type TranscriptStopRequest = {
   cfg?: OpenClawConfig;
   sessionId: string;
@@ -61,7 +44,6 @@ export type TranscriptStopRequest = {
   reason?: string;
 };
 
-/** Failure does not prove release; only success or a terminal onStatus ends cleanup custody. */
 export type TranscriptsStopResult =
   | {
       ok: true;
@@ -73,7 +55,6 @@ export type TranscriptsStopResult =
       error: string;
     };
 
-/** Runtime status reported by transcript source providers. */
 export type TranscriptSourceStatus = {
   sessionId?: string;
   active: boolean;
@@ -81,7 +62,6 @@ export type TranscriptSourceStatus = {
   source?: TranscriptSourceLocator;
 };
 
-/** Request passed to providers that import post-hoc transcript text. */
 export type TranscriptImportRequest = {
   cfg?: OpenClawConfig;
   session: TranscriptSessionDescriptor;
@@ -89,7 +69,6 @@ export type TranscriptImportRequest = {
   speakerLabel?: string;
 };
 
-/** Trusted caller facts projected by core; never accepted from tool arguments. */
 export type TranscriptToolCaller =
   | {
       kind: "operator";
@@ -115,14 +94,11 @@ export type TranscriptToolAction =
   | "show";
 
 export type TranscriptSourceAccessControl = {
-  /** Ingress channel whose trusted account owns this provider's account namespace. */
   channelId: string;
-  /** Resolve and validate the canonical account before persistence. */
   resolveAccountId: (params: {
     cfg?: OpenClawConfig;
     source: TranscriptSourceLocator;
   }) => Result<string | undefined, string>;
-  /** Apply the provider's native access policy to the resolved source. */
   authorize: (params: {
     action: TranscriptToolAction;
     caller: TranscriptToolCaller;
@@ -131,11 +107,9 @@ export type TranscriptSourceAccessControl = {
   }) => Promise<Result<void, string>>;
 };
 
-/** Provider contract for transcript capture/import integrations. */
 export type TranscriptSourceProvider = {
   id: string;
   aliases?: readonly string[];
-  /** Closed access contract for providers sharing one inbound channel namespace. */
   accessControl?: TranscriptSourceAccessControl;
   name: string;
   sourceKinds: readonly TranscriptSourceKind[];

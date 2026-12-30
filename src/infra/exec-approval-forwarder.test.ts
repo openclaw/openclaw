@@ -1,5 +1,5 @@
-// Covers exec approval forwarding to channel plugins.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/config.js";
@@ -389,7 +389,6 @@ describe("exec approval forwarder", () => {
     );
 
     describe("OpenClaw change approvals", () => {
-      // No approvals.* forwarding config: the requesting chat is the reply path.
       const unconfigured = {
         channels: {
           telegram: { execApprovals: { enabled: true, approvers: ["123"], target: "channel" } },
@@ -412,6 +411,29 @@ describe("exec approval forwarder", () => {
         createdAtMs: 1000,
         expiresAtMs: 601_000,
       };
+
+      it("forwards command evidence as a literal fenced block", async () => {
+        const description =
+          String.raw`set config mcp.servers.docs to {"command":"C:\\tools\\runner.exe","args":["***","\u202e","\x60\x60\x60"]}`.replaceAll(
+            "\\x60",
+            "`",
+          );
+        const deliver = vi.fn(async () => []);
+        const { forwarder } = createForwarder({ cfg: unconfigured, resolveSessionTarget, deliver });
+        await expect(
+          forwarder.handleSystemAgentApprovalRequested?.({
+            ...systemAgentRequest,
+            request: { ...systemAgentRequest.request, description },
+          }),
+        ).resolves.toBe(true);
+        await flushPendingDelivery();
+        const text = getFirstDeliveryText(deliver);
+        expect(text).toContain(`Change:\n\x60\x60\x60\x60\n${description}\n\x60\x60\x60\x60\n`);
+        const markdown = markdownToIR(text);
+        const code = markdown.styles.find((span) => span.style === "code_block");
+        expect(code && markdown.text.slice(code.start, code.end)).toBe(`${description}\n`);
+        expect(text).toContain("/approve system-agent:req-1 allow-once|deny");
+      });
 
       it.each(["applied", "expired"] as const)(
         "reports the Gateway's %s terminal once after the deadline",
@@ -530,6 +552,44 @@ describe("exec approval forwarder", () => {
   );
 
   it.each<{ request: Partial<ExecApprovalRequest["request"]>; expectedText: string }>([
+    {
+      request: { command: "python3 -c 'import math; TOKEN=math.sqrt(16)'" },
+      expectedText: "Command: `python3 -c 'import math; TOKEN=math.sqrt(16)'`",
+    },
+    {
+      request: {
+        command:
+          "curl -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZW1vIn0.c2lnbmF0dXJlMTIzNDU2' https://example.test",
+      },
+      expectedText: "Command: `curl -H 'Authorization: Bearer eyJhbG…NDU2' https://example.test`",
+    },
+    {
+      request: {
+        command:
+          "curl 'https://hooks.slack.com/services/T1234567890/B1234567890/abcdefghijklmnopqrstuvwxy';echo done",
+      },
+      expectedText: "Command: `curl 'https:…vwxy';echo done`",
+    },
+    {
+      request: { command: `send 123456:${"A".repeat(28)}WXYZ&&echo done` },
+      expectedText: "Command: `send 123456…WXYZ&&echo done`",
+    },
+    {
+      request: { command: `node -e '({jwt:globalThis.fetch("https://example.test")})'` },
+      expectedText: "jwt:globalThis.fetch",
+    },
+    {
+      request: { command: "PGPASSWORD=x;id" },
+      expectedText: "Command: `PGPASSWORD=***;id`",
+    },
+    {
+      request: { command: "PGPASSWORD=$(id) psql" },
+      expectedText: "Command: `PGPASSWORD=$(id) psql`",
+    },
+    {
+      request: { command: "PGPASSWORD=hunter2 psql" },
+      expectedText: "Command: `PGPASSWORD=*** psql`",
+    },
     { request: { ask: "always" }, expectedText: "Reply with: /approve req-1 allow-once|deny" },
     {
       request: { command: "bash safe\u200B.sh" },
@@ -656,15 +716,11 @@ describe("exec approval forwarder", () => {
       await expect(forwarder.handleRequested(baseRequest)).resolves.toBe(true);
       await flushPendingDelivery();
 
-      // Make the expiry delivery throw — deliverToTargets catches this
-      // per-target and logs it, preventing an unhandled rejection.
       deliver.mockRejectedValue(new Error("channel delivery crashed"));
 
-      // Trigger expiry
       await vi.advanceTimersByTimeAsync(baseRequest.expiresAtMs - 1000);
       await flushPendingDelivery();
 
-      // deliverToTargets catches per-target errors and logs them
       expect(mockLogError).toHaveBeenCalledWith(expect.stringContaining("failed to deliver"));
       expect(mockLogError).toHaveBeenCalledWith(
         expect.stringContaining("channel delivery crashed"),
@@ -680,17 +736,12 @@ describe("exec approval forwarder", () => {
         .mockImplementation(async (deliveryParams: { payloads?: Array<{ text?: string }> }) => {
           const text = deliveryParams.payloads?.[0]?.text ?? "";
           if (text.includes("expired")) {
-            // During expiry delivery, try to resolve the same request.
-            // If pending.delete happened before delivery, handleResolved
-            // will not find the entry and will not deliver a resolved notice.
             await forwarder.handleResolved({
               id: baseRequest.id,
               decision: "allow-once",
               resolvedBy: "slack:U123",
               ts: 7000,
             });
-            // handleResolved returns void, but if it tried to deliver,
-            // deliver would be called again. We track that below.
             pendingDeletedDuringDelivery = true;
           }
           return [];
@@ -701,16 +752,12 @@ describe("exec approval forwarder", () => {
       await flushPendingDelivery();
       deliver.mockClear();
 
-      // Trigger expiry
       await vi.advanceTimersByTimeAsync(baseRequest.expiresAtMs - 1000);
       for (let i = 0; i < 5; i += 1) {
         await flushPendingDelivery();
       }
 
       expect(pendingDeletedDuringDelivery).toBe(true);
-      // Only 1 delivery call (the expiry notification itself).
-      // handleResolved during delivery found no pending entry because
-      // pending.delete ran before deliverToTargets, so no resolved notice.
       expect(deliver).toHaveBeenCalledTimes(1);
     });
   });

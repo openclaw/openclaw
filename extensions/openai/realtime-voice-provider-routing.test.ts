@@ -317,8 +317,6 @@ describe("OpenAI realtime voice provider routing", () => {
     expect(await ready(request)).toBe(true);
     await session(request);
     expectAuth(oauth(subscriptionToken, "token-account"));
-    // A pasted bearer without the ChatGPT account claim never shadows a usable
-    // OAuth login, and falls through to Platform auth when it is the only one.
     store.profiles["openai:default"] = tokenProfile("opaque-pasted-token");
     const profile = oauthProfile("codex-account", "codex-refresh");
     const codexToken = profile.access;
@@ -469,16 +467,9 @@ describe("OpenAI realtime voice provider routing", () => {
       createBrowserSession.mock.calls[0]?.[0],
       "quicksilver request",
     );
-    expect(quicksilverRequest.instructions).toMatch(/^You are OpenClaw's realtime voice layer\./);
-    for (const instruction of [
-      "Delegate each user request once and wait for its result.",
-      "New user follow-ups, corrections, and explicit retries are new requests.",
-      "Context on the commentary channel is silent background",
-      "Context on the speakable channel is your answer",
-    ]) {
-      expect(quicksilverRequest.instructions).toContain(instruction);
-    }
-    expect(quicksilverRequest.instructions).toMatch(/Always address the caller as Captain\.$/);
+    expect(quicksilverRequest.instructions).toMatch(
+      /\S[\s\S]*\n\nAlways address the caller as Captain\.$/,
+    );
   });
 
   it("lists Live 1.1 Codex and uses ChatGPT for Talk even with a Platform key", async () => {

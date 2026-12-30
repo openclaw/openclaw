@@ -1,20 +1,3 @@
-/**
- * Synthetic maintenance owner + actual MessagePort structured-clone measurement.
- * The worker queues its reply before signaling readiness on a separate port.
- * receiveMessageOnPort therefore puts native deserialization inside the measured
- * main-thread task, unlike an ordinary message callback which starts afterward.
- * This isolates receive/apply cost; it does not measure Gateway scheduling.
- *
- * Run via transcript-maintenance-measure.ts --workload code-mode-store. Alternate
- * baseline/candidate processes, five each, and baseline/baseline A/A controls.
- * --owner loads an exact baseline owner with current shared dependencies.
- * --background-mib distributes optional synthetic payload over --sessions; no
- * workspace is generated because this owner never reads workspace files.
- * --fixture-root keeps an explicitly marked synthetic database for paired runs;
- * each run resets only its selected transcript through the replacement owner.
- * --phase unchanged|append|cold-replay isolates allocation sampling workloads.
- * Timing excludes fixture writes and byte tracing; allocation is a separate run.
- */
 import assert from "node:assert/strict";
 import { createCipheriv, hash } from "node:crypto";
 import { once } from "node:events";
@@ -34,6 +17,7 @@ import {
   workerData,
   type MessagePort,
 } from "node:worker_threads";
+import zlib from "node:zlib";
 import type { CodeModeStoreWrites } from "../../src/agents/code-mode-session-store-replay.js";
 import type {
   SessionTranscriptMaintenanceCheckpoint,
@@ -44,6 +28,8 @@ import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sam
 
 type Options = {
   variant: "baseline" | "candidate";
+  history: "all-matching" | "mixed" | "mixed-pairs";
+  payload: "random" | "compressed";
   iterations: number;
   sessions: number;
   events: number;
@@ -64,6 +50,7 @@ type Command =
 type Reply = {
   error?: string;
   fixture?: Record<string, unknown>;
+  expectedStoreDigest?: string;
   workerMs?: number;
   workerCpuMs?: number;
   sendMs?: number;
@@ -73,14 +60,22 @@ type Reply = {
   sqlTextBytes?: number;
   sqlBlobBytes?: number;
   sqlRows?: number;
+  bodyReads?: number;
+  replayBodyReads?: number;
+  replayBodyStatements?: number;
+  zstdDecodes?: number;
+  zstdDecodedBytes?: number;
   allocatedBytes?: number;
 };
 type Projection = Map<string, { json: string; networkContent: boolean }>;
 const cpuMs = (value: NodeJS.CpuUsage) => (value.user + value.system) / 1000;
+const storeDigest = (projection: Projection) =>
+  hash("sha256", JSON.stringify([...projection]), "hex");
 const ownerUrl = new URL(
   "../../src/config/sessions/session-transcript-maintenance-read.ts",
   import.meta.url,
 );
+const fixtureDatabaseName = "agent.sqlite";
 
 function summarize(samples: number[]) {
   const sorted = samples.toSorted((a, b) => a - b);
@@ -101,7 +96,11 @@ export async function measureCodeModeMaintenance(options: Options) {
     : await mkdtemp(path.resolve(".local/maintenance-store-"));
   const manifestPath = path.join(root, "maintenance-fixture.json");
   const manifest = {
-    format: "openclaw-transcript-maintenance-v1",
+    format: "openclaw-transcript-maintenance-v3",
+    history: options.history,
+    payload: options.payload,
+    events: options.events,
+    eventBytes: options.eventBytes,
     sessions: options.sessions,
     backgroundMiB: options.backgroundMiB,
   };
@@ -116,7 +115,11 @@ export async function measureCodeModeMaintenance(options: Options) {
       assert.deepEqual(
         JSON.parse(await readFile(manifestPath, "utf8")),
         manifest,
-        "Not a matching completed synthetic fixture",
+        "Fixture root does not match these inputs. Use a fresh --fixture-root.",
+      );
+      assert(
+        (await stat(path.join(root, fixtureDatabaseName))).isFile(),
+        "Fixture root is missing its SQLite database",
       );
       reuse = true;
     }
@@ -146,7 +149,7 @@ export async function measureCodeModeMaintenance(options: Options) {
     const writes: CodeModeStoreWrites =
       facts.store?.writes ?? collectCodeModeStoreWrites(facts.events ?? []);
     const result = new Map(facts.store?.incremental ? initial : undefined);
-    for (const [key, write] of writes) {
+    for (const [key, write] of writes.get(null) ?? []) {
       if (write) {
         result.set(key, {
           json: stringifyCodeModeJsonSafe(write.value),
@@ -181,7 +184,10 @@ export async function measureCodeModeMaintenance(options: Options) {
       "receive-and-apply",
     );
   try {
-    const { fixture } = await ready;
+    const { fixture, expectedStoreDigest } = await ready;
+    assert(fixture && typeof fixture.matchingEntries === "number", "Missing fixture entry count");
+    assert(expectedStoreDigest, "Missing fixture store digest");
+    let expectedDigest = expectedStoreDigest;
     if (options.fixtureRoot && !reuse) {
       await writeFile(manifestPath, JSON.stringify(manifest));
     }
@@ -198,8 +204,7 @@ export async function measureCodeModeMaintenance(options: Options) {
       projection: initialProjection,
       facts: { version },
     } = receive(new Map());
-    assert.equal(initialProjection.size, 1);
-    assert.equal(JSON.parse(initialProjection.get("key")!.json).step, options.events - 2);
+    assert.equal(storeDigest(initialProjection), expectedDigest);
     assert(version?.generation && version.rawSeq !== null);
     const checkpoint = {
       generation: version.generation,
@@ -212,7 +217,9 @@ export async function measureCodeModeMaintenance(options: Options) {
         continue;
       }
       if (phase === "append") {
-        await call({ kind: "append" });
+        const appended = await call({ kind: "append" });
+        assert(appended.expectedStoreDigest, "Missing appended store digest");
+        expectedDigest = appended.expectedStoreDigest;
       }
       const selected = request(
         phase === "append" ? "appended-store" : leaf,
@@ -220,10 +227,31 @@ export async function measureCodeModeMaintenance(options: Options) {
       );
       const trace = await call({ kind: "read", request: selected, trace: true });
       const { projection: censusProjection } = receive(initialProjection);
-      const expectedStep = phase === "append" ? options.events : options.events - 2;
-      assert.equal(JSON.parse(censusProjection.get("key")!.json).step, expectedStep);
-      assert.equal(censusProjection.size, 1);
-      const expectedDigest = hash("sha256", JSON.stringify([...censusProjection]), "hex");
+      assert.equal(storeDigest(censusProjection), expectedDigest);
+      if (phase === "cold-replay") {
+        assert(
+          trace.bodyReads !== undefined && trace.bodyReads >= fixture.matchingEntries,
+          "Full replay trace missed matching transcript bodies",
+        );
+        if (!options.owner) {
+          assert(
+            trace.replayBodyReads !== undefined && trace.replayBodyReads >= fixture.matchingEntries,
+            "Full replay trace missed selected body rows",
+          );
+          assert(
+            trace.replayBodyStatements !== undefined &&
+              trace.replayBodyStatements > 0 &&
+              trace.replayBodyStatements <= trace.replayBodyReads,
+            "Full replay trace missed body statement starts",
+          );
+        }
+        if (options.payload === "compressed") {
+          assert(
+            (trace.zstdDecodedBytes ?? 0) > 0,
+            "Compressed full replay did not decode any Zstd payload bytes",
+          );
+        }
+      }
       globalThis.gc?.();
       await setImmediate();
       const inspector = new Session();
@@ -242,10 +270,13 @@ export async function measureCodeModeMaintenance(options: Options) {
       const started = performance.now();
       const mainCpu = process.threadCpuUsage();
       for (let i = 0; i < options.iterations; i++) {
+        const replayStarted = performance.now();
         const reply = await call({ kind: "read", request: selected });
         const { projection, receiveMs, applyMs, mainMs, mainCpuMs } = receive(initialProjection);
-        assert.equal(hash("sha256", JSON.stringify([...projection]), "hex"), expectedDigest);
+        const replayMs = performance.now() - replayStarted;
+        assert.equal(storeDigest(projection), expectedDigest);
         samples.push({
+          replayMs,
           receiveMs,
           applyMs,
           mainMs,
@@ -276,6 +307,8 @@ export async function measureCodeModeMaintenance(options: Options) {
       phases[phase] = {
         trace,
         resultDigest: expectedDigest,
+        resultKeys: censusProjection.size,
+        verifiedSamples: samples.length,
         elapsedMs,
         mainThreadCpuMs,
         allocatedBytes,
@@ -347,7 +380,7 @@ async function runWorker() {
   const { readThreadDiskReadBytes } = await import("../../src/infra/thread-disk-io.js");
   const { requireNodeSqlite } = await import("../../src/infra/node-sqlite.js");
   await runWithSqliteWorkerStateContext({ environment: env }, async () => {
-    const location = { agentId: "main", env, path: path.join(root, "agent.sqlite") };
+    const location = { agentId: "main", env, path: path.join(root, fixtureDatabaseName) };
     const database = agent.openOpenClawAgentDatabase(location);
     const target = {
       ...location,
@@ -361,11 +394,20 @@ async function runWorker() {
       Buffer.from(hash("sha256", "maintenance-synthetic", "hex"), "hex"),
       Buffer.alloc(16),
     );
-    const body = (bytes: number) =>
+    const randomBody = (bytes: number) =>
       cipher
         .update(Buffer.alloc(Math.ceil(bytes * 0.75)))
         .toString("base64")
         .slice(0, bytes);
+    const structuredBody = (bytes: number) => {
+      let text = "";
+      for (let index = 0; text.length < bytes; index++) {
+        const status = index % 5 === 0 ? "deferred" : "complete";
+        text += `resource=workspace step=collect item=${index} status=${status} source=cache reference=${randomBody(24)} | `;
+      }
+      return text.slice(0, bytes);
+    };
+    const storeBody = options.payload === "compressed" ? structuredBody : randomBody;
     const header = (id: string) => ({
       type: "session",
       id,
@@ -373,26 +415,66 @@ async function runWorker() {
       timestamp,
       cwd: "/synthetic",
     });
-    const storeEvent = (step: number, id: string, parentId: string | null) => {
+    const storeType = "openclaw.code-mode-store";
+    const storeEvent = (
+      step: number,
+      id: string,
+      parentId: string | null,
+      customType = storeType,
+    ) => {
       const event = {
         type: "custom",
         id,
         parentId,
         timestamp,
-        customType: "openclaw.code-mode-store",
+        customType,
         data: { set: { key: { step, text: "" } }, delete: [], networkContent: { key: false } },
       };
-      event.data.set.key.text = body(
+      event.data.set.key.text = storeBody(
         Math.max(0, options.eventBytes - Buffer.byteLength(JSON.stringify(event))),
       );
       return event;
     };
-    const entries = [
-      header(target.sessionId),
-      ...Array.from({ length: options.events - 1 }, (_, i) =>
-        storeEvent(i, `event-${i}`, i ? `event-${i - 1}` : null),
+    const expectedDigestFor = (event: ReturnType<typeof storeEvent>) =>
+      storeDigest(
+        new Map([
+          [
+            "key",
+            {
+              json: JSON.stringify(event.data.set.key),
+              networkContent: event.data.networkContent.key,
+            },
+          ],
+        ]),
+      );
+    const matchesPerPeriod = options.history === "mixed-pairs" ? 2 : 1;
+    const period = matchesPerPeriod * 7;
+    const customEntries = Array.from({ length: options.events - 1 }, (_, i) =>
+      storeEvent(
+        i,
+        `event-${i}`,
+        i ? `event-${i - 1}` : null,
+        options.history === "all-matching" || i % period >= period - matchesPerPeriod
+          ? storeType
+          : "synthetic.replay-fixture",
       ),
-    ];
+    );
+    const matchingEntries = customEntries.filter((event) => event.customType === storeType);
+    assert.equal(
+      matchingEntries.length,
+      options.history === "all-matching" ? customEntries.length : 720,
+    );
+    const matchingRuns = customEntries.reduce(
+      (runs, event, index) =>
+        event.customType === storeType && customEntries[index - 1]?.customType !== storeType
+          ? runs + 1
+          : runs,
+      0,
+    );
+    assert.equal(matchingRuns, options.history === "all-matching" ? 1 : 720 / matchesPerPeriod);
+    const expectedStore = matchingEntries.at(-1);
+    assert(expectedStore);
+    const entries = [header(target.sessionId), ...customEntries];
     agent.runOpenClawAgentWriteTransaction(() => {
       replaceSessionEntryInDatabase(database, target.sessionKey, {
         sessionId: target.sessionId,
@@ -403,6 +485,23 @@ async function runWorker() {
         scheduleProjectionReconcile: false,
       });
     }, location);
+    const compressedEntries =
+      options.payload === "compressed"
+        ? database.db
+            .prepare(
+              `SELECT count(*) AS compressed_entries FROM transcript_events
+               WHERE session_id = ? AND event_json IS NULL AND length(event_zstd) > 0
+                 AND navigation_json IS NOT NULL`,
+            )
+            .get(target.sessionId)?.compressed_entries
+        : undefined;
+    if (options.payload === "compressed") {
+      assert.equal(
+        compressedEntries,
+        customEntries.length,
+        "Compressed fixture must store every custom entry as Zstd with navigation metadata",
+      );
+    }
     const eventJsonBytes = entries.reduce(
       (sum, event) => sum + Buffer.byteLength(JSON.stringify(event)),
       0,
@@ -421,7 +520,7 @@ async function runWorker() {
           parentId: i ? `background-event-${i - 1}` : null,
           timestamp,
           customType: "synthetic.background",
-          data: { payload: body(32768) },
+          data: { payload: randomBody(32768) },
         })),
       ];
       agent.runOpenClawAgentWriteTransaction(() => {
@@ -445,11 +544,16 @@ async function runWorker() {
       {
         fixture: {
           events: options.events,
+          customEntries: customEntries.length,
+          matchingEntries: matchingEntries.length,
+          matchingRuns,
+          compressedEntries,
           eventJsonBytes,
           sessions: options.sessions,
           backgroundMiB: options.backgroundMiB,
           databaseBytes: (await stat(database.path)).size,
         },
+        expectedStoreDigest: expectedDigestFor(expectedStore),
       },
       [],
     );
@@ -465,6 +569,7 @@ async function runWorker() {
           await closeOpenClawStateDatabaseAsync();
           done = true;
         } else if (command.kind === "append") {
+          const appended = storeEvent(options.events, "appended-store", "cron-turn");
           agent.runOpenClawAgentWriteTransaction(
             () =>
               appendTranscriptEventsInTransaction(
@@ -478,12 +583,14 @@ async function runWorker() {
                     timestamp,
                     message: { role: "user", content: "Synthetic scheduled dashboard update" },
                   },
-                  storeEvent(options.events, "appended-store", "cron-turn"),
+                  appended,
                 ],
                 { scheduleProjectionReconcile: false },
               ),
             location,
           );
+          parentPort!.postMessage({ expectedStoreDigest: expectedDigestFor(appended) }, []);
+          continue;
         } else if (command.kind === "begin") {
           globalThis.gc?.();
           if (options.allocations) {
@@ -517,12 +624,39 @@ async function runWorker() {
           parentPort!.postMessage({ allocatedBytes }, []);
           continue;
         } else {
-          const metrics = { sqlTextBytes: 0, sqlBlobBytes: 0, sqlRows: 0 };
-          const observe = (row: Record<string, unknown> | undefined) => {
+          const metrics = {
+            sqlTextBytes: 0,
+            sqlBlobBytes: 0,
+            sqlRows: 0,
+            bodyReads: 0,
+            replayBodyReads: 0,
+            replayBodyStatements: 0,
+            zstdDecodes: 0,
+            zstdDecodedBytes: 0,
+          };
+          const startReplayBodyRead = (statement: StatementSync) => {
+            const sql = statement.sourceSQL;
+            const readsReplayBody =
+              sql.includes("openclaw_transcript_payload_decode") &&
+              /\bfrom "transcript_events" where "session_id" = \? and (?:"seq" = \?|"seq" >= \? and "seq" <= \? order by "seq" asc)$/u.test(
+                sql,
+              );
+            if (readsReplayBody) {
+              metrics.replayBodyStatements++;
+            }
+            return readsReplayBody;
+          };
+          const observe = (row: Record<string, unknown> | undefined, replayBodyRead: boolean) => {
             if (!row) {
               return;
             }
             metrics.sqlRows++;
+            if (typeof row.event_json === "string") {
+              metrics.bodyReads++;
+              if (replayBodyRead) {
+                metrics.replayBodyReads++;
+              }
+            }
             for (const value of Object.values(row)) {
               if (typeof value === "string") {
                 metrics.sqlTextBytes += Buffer.byteLength(value);
@@ -534,23 +668,36 @@ async function runWorker() {
           const prototype = requireNodeSqlite().StatementSync.prototype;
           // oxlint-disable-next-line typescript/unbound-method -- Reflect.apply below preserves each native statement receiver.
           const originals = { get: prototype.get, all: prototype.all, iterate: prototype.iterate };
+          const decompress = zlib.zstdDecompressSync;
           if (command.trace) {
+            zlib.zstdDecompressSync = new Proxy(decompress, {
+              apply(fn, receiver, args) {
+                const decoded: unknown = Reflect.apply(fn, receiver, args);
+                assert(Buffer.isBuffer(decoded), "Expected a Zstd output buffer");
+                metrics.zstdDecodes++;
+                metrics.zstdDecodedBytes += decoded.byteLength;
+                return decoded;
+              },
+            });
             prototype.get = new Proxy(originals.get, {
               apply(fn, receiver, args) {
+                const replayBodyRead = startReplayBodyRead(receiver);
                 const row = Reflect.apply(fn, receiver, args);
-                observe(row);
+                observe(row, replayBodyRead);
                 return row;
               },
             });
             prototype.all = new Proxy(originals.all, {
               apply(fn, receiver, args) {
+                const replayBodyRead = startReplayBodyRead(receiver);
                 const rows = Reflect.apply(fn, receiver, args);
-                rows.forEach(observe);
+                rows.forEach((row: Record<string, unknown>) => observe(row, replayBodyRead));
                 return rows;
               },
             });
             prototype.iterate = new Proxy(originals.iterate, {
               apply(fn, receiver, args) {
+                const replayBodyRead = startReplayBodyRead(receiver);
                 const rows: ReturnType<StatementSync["iterate"]> = Reflect.apply(
                   fn,
                   receiver,
@@ -558,7 +705,7 @@ async function runWorker() {
                 );
                 return (function* () {
                   for (const row of rows) {
-                    observe(row);
+                    observe(row, replayBodyRead);
                     yield row;
                   }
                 })();
@@ -574,6 +721,7 @@ async function runWorker() {
           } finally {
             if (command.trace) {
               Object.assign(prototype, originals);
+              zlib.zstdDecompressSync = decompress;
             }
           }
           const workerCpuMs = cpuMs(process.threadCpuUsage(cpu));

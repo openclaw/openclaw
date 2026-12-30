@@ -16,7 +16,6 @@ export function isAgentDatabaseInspectionPendingError(error: unknown): boolean {
   );
 }
 
-/** Replayable reads back off while respecting the server's minimum wait. */
 export function resolveGatewayReadRetryDelayMs(error: unknown, attempt = 0): number {
   const backoff = Math.min(500 * 2 ** Math.min(attempt, 4), 5_000);
   const hint = error instanceof GatewayProtocolRequestError ? error.retryAfterMs : undefined;

@@ -9,7 +9,6 @@ import {
   getActiveSecretsRuntimeSnapshotRevisionState,
 } from "./runtime-state.js";
 
-/** Read a manifest-prepared capability credential. Never resolves a cold reference or environment. */
 export function getPreparedPluginSecretInput(
   pluginId: string,
   path: string,

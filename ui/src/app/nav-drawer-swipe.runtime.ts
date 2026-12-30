@@ -1,15 +1,14 @@
 import { isAndroidBrowserPlatform } from "../lib/browser-platform.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { isMobileNavLayout } from "./mobile-nav-layout.ts";
+import { isMobileNavLayout, usesBrowserDrawer } from "./mobile-nav-layout.ts";
 
 const EDGE_SWIPE_START_PX = 32;
 const ANDROID_CHAT_EDGE_PX = 80;
-const MIN_OPEN_DISTANCE_PX = 44;
-const OPEN_RATIO = 0.15;
+const OPEN_DISTANCE_PX = 36;
+const FLICK_DISTANCE_PX = 28;
+const FLICK_SPEED_PX_PER_MS = 0.32;
 const LOCK_DISTANCE_PX = 7;
 const DIRECTION_RATIO = 1.25;
-// Controls that use horizontal drags themselves. Links and buttons are absent
-// on purpose: a drag past the tap slop never activates them.
 const HORIZONTAL_DRAG_CONTROLS =
   "input, textarea, select, [role='slider'], [contenteditable]:not([contenteditable='false'])";
 
@@ -19,7 +18,7 @@ function ownsHorizontalDrag(target: Element, extendedEdge: boolean): boolean {
   }
   if (
     extendedEdge &&
-    target.matches("canvas, video, audio, pre, table, openclaw-canvas-widget-view")
+    target.matches("a[href], canvas, video, audio, pre, table, openclaw-canvas-widget-view")
   ) {
     return true;
   }
@@ -34,9 +33,7 @@ function ownsHorizontalDrag(target: Element, extendedEdge: boolean): boolean {
   if (!overflows || (style.overflowX !== "auto" && style.overflowX !== "scroll")) {
     return false;
   }
-  // RTL scrollers rest at scrollLeft 0 and scroll left through negative offsets.
   const leftEdge = style.direction === "rtl" ? target.clientWidth - target.scrollWidth : 0;
-  // Outside the original edge, leave the whole scroller to its content.
   return extendedEdge || target.scrollLeft > leftEdge + 1;
 }
 
@@ -44,12 +41,12 @@ type Swipe = {
   identifier: number;
   startX: number;
   startY: number;
+  startTime: number;
   lockedHorizontal: boolean;
 };
 
 export type NavDrawerHost = Pick<HTMLElement, "isConnected"> & {
   readonly element: HTMLElement;
-  readonly navDrawerElement?: HTMLElement;
   readonly onboardingMode: boolean;
   readonly initialConnectionPending?: boolean;
   readonly navDrawerOpen: boolean;
@@ -64,9 +61,9 @@ export class NavDrawerSwipeOwner {
     private readonly requestOpen: () => void,
   ) {}
 
-  private canOpen(): boolean {
+  private canOpen(mobileLayout = isMobileNavLayout()): boolean {
     return (
-      isMobileNavLayout() &&
+      mobileLayout &&
       !this.host.navDrawerOpen &&
       !this.host.onboardingMode &&
       !this.host.initialConnectionPending &&
@@ -92,21 +89,12 @@ export class NavDrawerSwipeOwner {
     this.swipe = null;
   }
 
-  private openAfterSwipe(deltaX: number): void {
-    const width = this.host.navDrawerElement?.getBoundingClientRect().width ?? 0;
-    if (deltaX >= Math.max(MIN_OPEN_DISTANCE_PX, width * OPEN_RATIO)) {
-      // Commit once intent is clear; a held gesture must not leave clipped
-      // navigation text and a non-interactive scrim sitting over the chat.
-      this.reset();
-      this.requestOpen();
-    }
-  }
-
   private readonly cancel = (): void => this.reset();
 
   private readonly handleStart = (event: TouchEvent): void => {
     this.reset();
-    if (!this.canOpen() || event.touches.length !== 1) {
+    const mobileLayout = isMobileNavLayout();
+    if (!this.canOpen(mobileLayout) || event.touches.length !== 1) {
       return;
     }
     const touch = event.touches[0];
@@ -123,9 +111,11 @@ export class NavDrawerSwipeOwner {
     }
     const offset = touch.clientX - content.getBoundingClientRect().left;
     const extendedEdge = offset > EDGE_SWIPE_START_PX;
-    // Android owns Back at the screen edge. Give the transcript a reachable
-    // strip beside it, still measured from the content's safe-area inset.
-    if (
+    if (usesBrowserDrawer(mobileLayout)) {
+      if (touch.clientX > window.innerWidth / 2) {
+        return;
+      }
+    } else if (
       extendedEdge &&
       (offset > ANDROID_CHAT_EDGE_PX ||
         !isAndroidBrowserPlatform() ||
@@ -145,6 +135,7 @@ export class NavDrawerSwipeOwner {
       identifier: touch.identifier,
       startX: touch.clientX,
       startY: touch.clientY,
+      startTime: event.timeStamp,
       lockedHorizontal: false,
     };
   };
@@ -160,20 +151,18 @@ export class NavDrawerSwipeOwner {
     }
     const deltaX = touch.clientX - swipe.startX;
     const deltaY = touch.clientY - swipe.startY;
-    if (swipe.lockedHorizontal) {
-      event.preventDefault();
-      this.openAfterSwipe(deltaX);
-      return;
-    }
     const distanceX = Math.abs(deltaX);
     const distanceY = Math.abs(deltaY);
     if (Math.max(distanceX, distanceY) < LOCK_DISTANCE_PX) {
       return;
     }
-    if (deltaX > 0 && distanceX >= distanceY * DIRECTION_RATIO) {
+    if (deltaX >= distanceY * DIRECTION_RATIO) {
       swipe.lockedHorizontal = true;
       event.preventDefault();
-      this.openAfterSwipe(deltaX);
+      if (deltaX >= OPEN_DISTANCE_PX) {
+        this.reset();
+        this.requestOpen();
+      }
     } else if (deltaX <= -LOCK_DISTANCE_PX || distanceY >= distanceX * DIRECTION_RATIO) {
       this.reset();
     }
@@ -186,12 +175,17 @@ export class NavDrawerSwipeOwner {
           (candidate) => candidate.identifier === swipe.identifier,
         )
       : undefined;
+    this.reset();
     if (!swipe || !touch || !swipe.lockedHorizontal || !this.canOpen()) {
-      this.reset();
       return;
     }
     const deltaX = touch.clientX - swipe.startX;
-    this.openAfterSwipe(deltaX);
-    this.reset();
+    const deltaY = Math.abs(touch.clientY - swipe.startY);
+    const elapsed = event.timeStamp - swipe.startTime;
+    const flick =
+      deltaX >= FLICK_DISTANCE_PX && elapsed > 0 && deltaX / elapsed >= FLICK_SPEED_PX_PER_MS;
+    if (deltaX >= deltaY * DIRECTION_RATIO && (deltaX >= OPEN_DISTANCE_PX || flick)) {
+      this.requestOpen();
+    }
   };
 }

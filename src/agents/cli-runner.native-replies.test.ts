@@ -10,7 +10,11 @@ import { onAgentEventForRun } from "../infra/agent-events.js";
 import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { withTestRunAdmission } from "./admitted-run-context.test-support.js";
-import { claudeStreamEvent, claudeTextDelta } from "./cli-output.test-helpers.js";
+import {
+  claudeStopHookFeedback,
+  claudeStreamEvent,
+  claudeTextDelta,
+} from "./cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
 import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
@@ -18,8 +22,6 @@ import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
 const dirs = useSessionStoreTempDirs(afterAll, "cli-native-replies-");
 afterAll(clearRuntimeConfigSnapshot);
 
-// A real child process speaking Claude stream-json: it prints its records, then exits
-// cleanly, exits with an error, or stays alive until the runner kills it.
 const FAKE_CLAUDE = String.raw`
 const fs = require("node:fs");
 const [recordsFile, mode] = process.argv.slice(2);
@@ -39,7 +41,6 @@ const reply = (sessionId: string, uuid: string, text: string, partial = false) =
     id: "message-" + uuid,
     role: "assistant",
     content: [{ type: "text", text }],
-    // `--include-partial-messages` snapshots carry an explicit null stop reason.
     ...(partial ? { stop_reason: null } : {}),
   },
 });
@@ -95,7 +96,6 @@ async function createSession(name: string) {
       systemPromptWhen: "never",
     });
     context.backendResolved.bundleMcp = false;
-    // Stop as a user would: only after the reply has reached the live stream.
     const unsubscribe = onAgentEventForRun(runId, (event) => {
       if (stopWhenStreamed && JSON.stringify(event.data).includes(stopWhenStreamed)) {
         abort.abort();
@@ -104,7 +104,6 @@ async function createSession(name: string) {
     try {
       await withTestRunAdmission(context.params, async (admitted) => {
         context.params.admittedRunContext = admitted;
-        // Failed and stopped runs reject; history is the observable outcome.
         await runPreparedCliAgent(context).catch(() => undefined);
       });
     } finally {
@@ -124,11 +123,13 @@ it("keeps earlier replies across a native session rotation, in native order", as
   await session.run([
     init("native-a"),
     reply("native-a", "a-1", "Here is the diagnosis. Which option do you want?"),
+    reply("native-a", "draft", "Rejected draft.", true),
+    claudeStreamEvent({ type: "message_delta", delta: { stop_reason: "end_turn" } }),
+    claudeStopHookFeedback,
+    { type: "system", subtype: "notification", key: "stop-hook-error" },
     reply("native-a", "a-2", "First final."),
     result("native-a", "First final."),
   ]);
-  // The next turn binds a new native Claude session, as a CLI session reset does. Its
-  // narration is recorded before a tool call that Claude keeps only in its own log.
   const narratedAt = Date.now() + 1;
   await session.run([
     init("native-b"),
@@ -145,8 +146,6 @@ it("keeps earlier replies across a native session rotation, in native order", as
     { text: "Checking option two.", stop: "stop" },
     { text: "Second final.", stop: "stop" },
   ]);
-  // chat.history merges canonical rows with the bound native-b log only: each reply shows
-  // once, and the native tool call stays between the narration and the final answer.
   const local = await loadCliSessionHistoryMessages({ sessionTarget: session.target });
   const index = new MemoryCliSessionHistoryIndex();
   index.appendLocal(local.map((message, i) => ({ message, seq: i + 1 })));
@@ -185,8 +184,6 @@ it("keeps the completed reply when the CLI process is killed by Stop", async () 
     "hang",
     "The end was",
   );
-  // A killed local process ends with an abort error, so the cut-off record has no
-  // output to settle; the completed record still survives.
   expect(await session.history()).toEqual([{ text: "Once upon a time.", stop: "aborted" }]);
 });
 

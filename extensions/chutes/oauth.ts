@@ -1,4 +1,4 @@
-import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
 import { resolveExpiresAtMsFromDurationSeconds } from "openclaw/plugin-sdk/number-runtime";
 import {
@@ -18,7 +18,6 @@ import {
   createOAuthRefreshError,
   createOAuthRefreshResponseError,
   generateOAuthState,
-  parseOAuthAuthorizationInput,
   type OAuthCredentials,
   type OAuthPrompt,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
@@ -68,10 +67,7 @@ async function requestChutesTokenGrant(params: {
     }),
   );
   try {
-    // Login keeps its bounded, redacted HTTP diagnostic; refresh needs structured
-    // protocol facts before presentation can discard token-consumption evidence.
     if (params.responseLabel === "Chutes token exchange") {
-      // RFC 6749 section 5.2: 400 is a rejected grant, 401 a rejected client.
       await assertOkOrThrowProviderError(response, `${params.responseLabel} failed`).catch(
         (error: unknown) => {
           if (!(error instanceof ProviderHttpError)) {
@@ -162,7 +158,6 @@ async function fetchChutesUserInfo(params: {
   }
 }
 
-/** Refreshes a stored Chutes OAuth credential through the provider token endpoint. */
 export async function refreshChutesOAuthCredential(
   credential: OAuthCredential,
 ): Promise<OAuthCredential> {
@@ -197,20 +192,16 @@ export async function refreshChutesOAuthCredential(
   return {
     ...credential,
     access: token.access,
-    // RFC 6749 section 6 makes replacement refresh tokens optional.
     refresh: token.refresh ?? refreshToken,
     expires: token.expires,
     clientId,
   };
 }
 
-/** Runs Chutes OAuth and returns refreshable stored credentials. */
 export async function loginChutes(params: {
   app: ChutesOAuthAppConfig;
-  manual?: boolean;
   onAuth: (event: { url: string }) => Promise<void>;
-  onPrompt: (prompt: OAuthPrompt) => Promise<string>;
-  /** `reason` names a refusal or busy callback port while the sign-in stays open. */
+  onPrompt: (prompt: OAuthPrompt, signal?: AbortSignal) => Promise<string>;
   onProgress?: (message: string, reason?: ProviderAuthFailureReason) => void;
   signal?: AbortSignal;
 }): Promise<ChutesStoredOAuth> {
@@ -226,61 +217,31 @@ export async function loginChutes(params: {
     code_challenge_method: "S256",
   });
   const url = `${CHUTES_AUTHORIZE_ENDPOINT}?${query}`;
-  // The shared paste step keeps its field open until the answer fits this sign-in.
-  const promptForCode = async () =>
-    parseOAuthAuthorizationInput(await params.onPrompt({ message: "Paste the redirect URL" }), {
-      state,
-    });
-
-  let codeAndState: { code: string };
-  if (params.manual) {
-    await params.onAuth({ url });
-    params.onProgress?.("Waiting for redirect URL...");
-    codeAndState = await promptForCode();
-  } else {
-    const redirectUri = params.app.redirectUri;
-    const redirect = new URL(redirectUri);
-    const hostname = redirect.hostname === "[::1]" ? "::1" : redirect.hostname || "127.0.0.1";
-    if (redirect.protocol !== "http:" || !["localhost", "127.0.0.1", "::1"].includes(hostname)) {
-      throw new ProviderAuthFailure("client_misconfigured", {
-        providerDetail: `The Chutes redirect URI must be an http:// loopback address (got ${redirectUri}).`,
-      });
-    }
-    const port = redirect.port ? Number.parseInt(redirect.port, 10) : 80;
-    const pathname = redirect.pathname || "/";
-    const callback = waitForLocalOAuthCallback({
-      expectedState: state,
-      timeoutMs: 3 * 60 * 1000,
-      port,
-      callbackPath: pathname,
-      redirectUri: params.app.redirectUri,
-      successTitle: "Chutes authorization received",
-      hostname,
-      onProgress: params.onProgress,
-      ...(params.signal ? { signal: params.signal } : {}),
-    }).catch(async (error: unknown) => {
-      // onProgress keeps the listener open after a refusal; without it the refusal ends sign-in.
-      if (params.signal?.aborted || error instanceof ProviderAuthFailure) {
-        throw error;
-      }
-      const portBusy = extractErrorCode(error) === "EADDRINUSE";
-      if (!portBusy) {
-        params.onProgress?.("OAuth callback not detected; paste redirect URL...");
-      }
-      const code = promptForCode();
-      // Said once the paste prompt is open, so setup apps show it beside that field.
-      if (portBusy) {
-        params.onProgress?.(
-          new ProviderAuthFailure("callback_port_busy").message,
-          "callback_port_busy",
-        );
-      }
-      return await code;
-    });
-
-    await params.onAuth({ url });
-    codeAndState = await callback;
-  }
+  const redirectUri = params.app.redirectUri;
+  const redirect = new URL(redirectUri);
+  const linkShown = createDeferred();
+  const callback = waitForLocalOAuthCallback({
+    expectedState: state,
+    timeoutMs: 3 * 60 * 1000,
+    port: redirect.port ? Number.parseInt(redirect.port, 10) : 80,
+    callbackPath: redirect.pathname || "/",
+    redirectUri,
+    successTitle: "Chutes authorization received",
+    hostname: redirect.hostname === "[::1]" ? "::1" : redirect.hostname || "127.0.0.1",
+    onProgress: params.onProgress,
+    ...(params.signal ? { signal: params.signal } : {}),
+    paste: async (pasteSignal) => {
+      await linkShown.promise;
+      return await params.onPrompt({ message: "Paste the redirect URL" }, pasteSignal);
+    },
+  });
+  void linkShown.promise.catch(() => undefined);
+  void callback.catch(() => undefined);
+  await params.onAuth({ url }).then(linkShown.resolve, (error: unknown) => {
+    linkShown.reject(error);
+    throw error;
+  });
+  const codeAndState = await callback;
 
   params.onProgress?.("Exchanging code for tokens...");
   const app = params.app;
@@ -317,8 +278,6 @@ export async function loginChutes(params: {
     if (signal?.aborted) {
       throw error;
     }
-    // Token exchange completes authentication; optional profile enrichment must
-    // not discard issued credentials when userinfo is unavailable or times out.
   }
   return {
     access: token.access,

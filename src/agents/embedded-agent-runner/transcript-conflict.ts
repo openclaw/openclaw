@@ -21,7 +21,6 @@ export function isEmbeddedRunReplaySafe(
   );
 }
 
-/** A rejected transcript write after a run with positively observed replay-safe effects. */
 export class ReplaySafeTranscriptConflictError extends Error {
   constructor(cause: Error) {
     super(cause.message, { cause });
@@ -29,7 +28,6 @@ export class ReplaySafeTranscriptConflictError extends Error {
   }
 }
 
-/** Cancellation after the execution owner positively proved the whole run effect-free. */
 export class ReplaySafeRunAbortError extends Error {
   constructor(cause: Error) {
     super(cause.message, { cause });

@@ -44,8 +44,6 @@ type OwnedProcess = {
   checkFailure: () => void;
 };
 
-// One lifetime owns staging, every spawn (including unaccepted launchers), and
-// teardown. Diagnostic failures never substitute for process-group settlement.
 export class QaGatewayChildLifecycle {
   tempRoot: string | null = null;
   stagedBundledPluginsRoot: string | null = null;
@@ -65,6 +63,7 @@ export class QaGatewayChildLifecycle {
   private readonly keepTemp = process.env.OPENCLAW_QA_KEEP_TEMP === "1";
 
   repoRoot?: string;
+  onProcessSpawn?: (process: { kind: "gateway" | "cli"; pid: number }) => void;
 
   get signal() {
     return this.cancellation.signal;
@@ -81,8 +80,6 @@ export class QaGatewayChildLifecycle {
     prepared: PreparedSpawn | null,
     kind: OwnedProcess["kind"] = "gateway",
   ) {
-    // Capture close synchronously; even a failed spawn must settle its pipes
-    // before teardown can finalize their log sinks.
     const owned: OwnedProcess = {
       child,
       prepared,
@@ -102,6 +99,9 @@ export class QaGatewayChildLifecycle {
     }
     this.spawned ||= child.pid !== undefined;
     this.processes.add(owned);
+    if (child.pid !== undefined) {
+      this.onProcessSpawn?.({ kind, pid: child.pid });
+    }
     return owned;
   }
 
@@ -141,8 +141,6 @@ export class QaGatewayChildLifecycle {
       return await pending;
     } catch (error) {
       this.cancellation.abort();
-      // Settle the failed operation's process, but leave logs and staging owned
-      // until explicit stop supplies the caller's artifact preservation policy.
       const result = await this.stopAllProcesses();
       const message = `${formatErrorMessage(error)}${this.tempRoot ? `\nQA gateway temp root preserved at ${this.tempRoot}` : ""}`;
       const primary =
@@ -150,7 +148,6 @@ export class QaGatewayChildLifecycle {
           ? new QaSuiteInfraError(error.code, message, { cause: error })
           : new Error(message, { cause: error });
       if (result.errors.length) {
-        // AggregateError retains the primary failure as cause and every cleanup failure in errors.
         const aggregate = new AggregateError(
           [primary, ...result.errors],
           "qa gateway startup and cleanup failed",
@@ -168,8 +165,6 @@ export class QaGatewayChildLifecycle {
     if (!current) {
       return Promise.resolve<QaGatewayStopResult>({ process: "never-spawned", errors: [] });
     }
-    // Cache settlement for this exact spawn; retries/replacements install a new
-    // record only after confirmed termination, never after a leader-only exit.
     current.settlement ??= (async (): Promise<QaGatewayStopResult> => {
       const errors: unknown[] = [];
       if (current.kind === "gateway" && this.controller) {
@@ -194,8 +189,6 @@ export class QaGatewayChildLifecycle {
             : undefined,
         );
         if (current.kind === "gateway") {
-          // Group quiescence can precede the owned child's pipe drain. Join it
-          // before replacement, log finalization, or state removal can proceed.
           await this.waitForClose(current);
         }
         return { process: "confirmed-stopped", errors };
@@ -211,8 +204,6 @@ export class QaGatewayChildLifecycle {
   }
 
   stop(opts?: QaGatewayStopOptions): Promise<QaGatewayStopResult> {
-    // Close admission before any await: staging/acceptance/replacement cannot
-    // spawn or resume a child after a caller has requested stop.
     this.cancellation.abort();
     const existingStopping = this.stopping;
     const stopping = (this.stopping ??= this.stopOnce(opts).then((result) => {
@@ -274,8 +265,6 @@ export class QaGatewayChildLifecycle {
     };
     await attempt(async () => this.portReservation?.release());
     await attempt(async () => this.rpcClient?.stop());
-    // A surviving group can still write through inherited pipes. Keep its log
-    // sinks owned until settlement; closing them early turns output into errors.
     if (stopped.process !== "unconfirmed") {
       for (const [label, stream] of this.logStreams) {
         await attempt(() => closeQaGatewayLogStream(stream, label));
@@ -339,15 +328,11 @@ export class QaGatewayChildLifecycle {
     if (!tempRoot || this.tempRootsCleaned) {
       return;
     }
-    // Finalize artifact policy before cleanup can delete its log sources.
-    // Unconfirmed stops must keep refreshing their still-writable snapshots.
     this.artifactsFinalized = true;
     try {
       await cleanupQaGatewayTempRoots({
         tempRoot,
         stagedBundledPluginsRoot: this.stagedBundledPluginsRoot,
-        // The isolation owner created private directories under another UID.
-        // Finalize them only after shutdown and sanitized log preservation.
         cleanupTempRoot: this.controller?.cleanupTempRoot,
       });
       this.tempRootsCleaned = true;

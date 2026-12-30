@@ -3,7 +3,6 @@ import { findMarkdownCodeRegions as findCodeRegions } from "../../../packages/ma
 
 export { findCodeRegions };
 
-/** Public range inputs need only offsets; parser-owned metadata belongs to discovered regions. */
 export interface CodeRegion {
   start: number;
   end: number;
@@ -13,7 +12,6 @@ export function isInsideCode(pos: number, regions: CodeRegion[]): boolean {
   return regions.some((region) => pos >= region.start && pos < region.end);
 }
 
-/** Appends cannot revoke block code after its opening line; inline ownership can change. */
 export function isInsideSettledBlockCode(
   pos: number,
   text: string,
@@ -28,7 +26,6 @@ export function isInsideSettledBlockCode(
   );
 }
 
-/** Removes control lines while retaining literal code and original line endings. */
 export function stripLinesOutsideCode(
   text: string,
   shouldStrip: (line: string) => boolean,
@@ -56,7 +53,6 @@ export function projectLinesOutsideCode(
   return { text: projected, retainStart, retainedOutputStart };
 }
 
-/** Index nonempty native parts using the visible text owner's newline separator. */
 export function indexTextParts(parts: readonly string[]) {
   const spans: Array<{ index: number; start: number; end: number }> = [];
   const texts: string[] = [];
@@ -76,7 +72,6 @@ export function indexTextParts(parts: readonly string[]) {
   return { text: texts.join("\n"), spans };
 }
 
-/** One canonical code scan for a stage's immutable native text parts. */
 export function createTextPartCodeRegionResolver(parts: readonly string[]) {
   const source = indexTextParts(parts);
   const spans = new Map(source.spans.map((span) => [span.index, span]));

@@ -1,55 +1,129 @@
-#if os(iOS)
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// Each activity pill opens its own sheet.
 enum ChatActivitySheet: Identifiable, Hashable {
     case goal
     case progress
     case subagents
-    case pullRequest(String)
+    case swarm(String)
+    case pullRequest(String, showsList: Bool = false)
+    case suggestion(String)
 
     var id: Self {
         self
     }
 }
 
+#if os(iOS)
 /// The row of activity pills directly above the phone composer (ui/src/pages/chat/components/chat-activity-pills.tsx).
 /// It exists only while there is activity; it never wraps, and scrolls sideways when the pills outgrow it.
-struct ChatActivityPillRow: View {
+struct ChatActivityPillRow<ProgressMenu: View>: View {
+    let viewModel: OpenClawChatViewModel
+    @Binding var failedGoal: ChatGoalPillTarget?
     let pills: [ChatActivityPill]
+    let status: OpenClawChatStatus?
     let sheetIsOpen: Bool
-    var pullRequests: [ChatActivityPullRequest] = []
-    var onHide: (String) -> Void = { _ in }
+    let pullRequests: [ChatActivityPullRequest]
+    let visibilityScope: String
+    let progressMenu: () -> ProgressMenu
     @Environment(\.openURL) private var openURL
     let onOpen: (ChatActivityPill.Kind) -> Void
     @Environment(\.openClawChatComposerPanels) private var panels
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openClawChatColumn) private var column
+    @State private var position = ScrollPosition()
     @State private var fadesLeading = false
     @State private var fadesTrailing = false
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let isRestoredDraft = self.status?.id == OpenClawChatStatus.restoredDraftID
+        let hasActivities = self.viewModel.replyTarget != nil || !self.pills.isEmpty
+        VStack(alignment: .leading, spacing: ChatActivityPillMetrics.spacing) {
+            if !isRestoredDraft || hasActivities {
+                self.scrollingPills(status: isRestoredDraft ? nil : self.status)
+            }
+            if isRestoredDraft, let status = self.status {
+                ChatStatusStripFace(status: status, hasActivityRow: hasActivities)
+                    .frame(width: self.column.columnWidth)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .clipped()
+            }
+        }
+        .fixedSize(horizontal: false, vertical: isRestoredDraft && hasActivities)
+        // The open effort bar floats over this band; the pills step aside until it closes.
+        .opacity(self.panels?.panel == .effort ? 0 : 1)
+        .allowsHitTesting(self.panels?.panel != .effort)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("Chat activity"))
+        .accessibilityIdentifier("chat-activity-pills")
+    }
+
+    private func scrollingPills(status: OpenClawChatStatus?) -> some View {
+        let animation: Animation? = self.reduceMotion ? nil : .smooth(duration: 0.2)
+        let hasNeighbors = !self.pills.isEmpty || status != nil
+        let replyWidth = max(0, self.column.columnWidth - (hasNeighbors ? ChatActivityPillMetrics.fade : 0))
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: ChatActivityPillMetrics.spacing) {
+                if let target = self.viewModel.replyTarget {
+                    ChatReplyPill(target: target, onCancel: self.viewModel.clearReplyTarget)
+                        .frame(maxWidth: replyWidth)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                }
+                if let status {
+                    ChatStatusStripFace(status: status)
+                        .frame(maxWidth: self.column.columnWidth)
+                        .transition(.opacity)
+                }
                 ForEach(self.pills) { pill in
-                    let button = ChatActivityPillButton(
-                        pill: pill,
-                        canWave: !self.sheetIsOpen && self.panels?.panel == nil) { self.onOpen(pill.kind) }
-                            .transition(.opacity)
-                    if case let .pullRequest(id) = pill.kind, let pr = self.pullRequests.first(where: { $0.id == id }) {
-                        button.contextMenu {
-                            Button { self.onHide(id) } label: {
-                                Label("Hide", systemImage: "eye.slash")
-                            }
-                            if let url = URL(string: pr.url) {
-                                Button { self.openURL(url) } label: {
-                                    Label("Open on GitHub", systemImage: "arrow.up.right.square")
+                    if pill.isPassive {
+                        ChatActivityPillNotice(pill: pill).transition(.opacity)
+                    } else {
+                        let button = ChatActivityPillButton(
+                            pill: pill,
+                            canWave: !self.sheetIsOpen && self.panels?.panel == nil) { self.onOpen(pill.kind) }
+                                .transition(.opacity)
+                        if case let .pullRequest(id) = pill.kind,
+                           let pr = self.pullRequests.first(where: { $0.id == id })
+                        {
+                            button.contextMenu {
+                                Section {
+                                    ChatPRHideActions(id: id, linked: self.pullRequests, scope: self.visibilityScope)
+                                }
+                                if let url = URL(string: pr.url) {
+                                    Section {
+                                        Button { UIPasteboard.general.url = url } label: {
+                                            Label("Copy link", systemImage: "link")
+                                        }
+                                        Button { self.openURL(url) } label: {
+                                            Label("Open on GitHub", systemImage: "arrow.up.right.square")
+                                        }
+                                    }
                                 }
                             }
-                        }.tint(.primary)
-                    } else { button }
+                            .menuOrder(.fixed)
+                            .tint(.primary)
+                        } else if pill.kind == .progress {
+                            button.contextMenu(menuItems: self.progressMenu)
+                                .menuOrder(.fixed)
+                                .tint(.primary)
+                        } else if pill.kind == .goal, let target = ChatGoalPillTarget(self.viewModel) {
+                            button.modifier(ChatGoalPillMenu(
+                                viewModel: self.viewModel, target: target, failedGoal: self.$failedGoal))
+                                .id(target)
+                        } else { button }
+                    }
                 }
             }
-            .animation(self.reduceMotion ? nil : .smooth(duration: 0.2), value: self.pills)
+            .animation(animation, value: status?.id)
+            .animation(animation, value: self.pills)
+            .animation(animation, value: self.viewModel.replyTarget?.selectionID)
+        }
+        .scrollPosition(self.$position)
+        .onChange(of: self.viewModel.replyTarget?.selectionID) { _, selection in
+            if selection != nil { self.position.scrollTo(edge: .leading) }
         }
         .scrollClipDisabled(false)
         .onScrollGeometryChange(for: [Bool].self) { geometry in
@@ -69,12 +143,6 @@ struct ChatActivityPillRow: View {
                     .frame(width: self.fadesTrailing ? ChatActivityPillMetrics.fade : 0)
             }
         }
-        // The open effort bar floats over this band; the pills step aside until it closes.
-        .opacity(self.panels?.panel == .effort ? 0 : 1)
-        .allowsHitTesting(self.panels?.panel != .effort)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text("Chat activity"))
-        .accessibilityIdentifier("chat-activity-pills")
     }
 }
 
@@ -87,7 +155,7 @@ enum ChatActivityPillMetrics {
     static let fade: CGFloat = 20
     /// The smallest face, 38 pt, grows to a 44 pt target with this much room above and below.
     static let hitOutset: CGFloat = 3
-    /// The progress pill's label stops here and fades, as the web caps it at 224 px.
+    /// The progress and swarm pills' labels stop here and fade, as the web caps progress at 224 px.
     static let progressLabelWidth: CGFloat = 176
     /// The pills' faces sit 8 pt above the composer's surface, as the status strip and the effort bar do:
     /// the dock's 6 pt spacing and the composer's 4 pt inset, less the 4 pt hit outset and 2 pt.
@@ -136,9 +204,11 @@ private struct ChatActivityPillButton: View {
     static func identifier(_ kind: ChatActivityPill.Kind) -> String {
         switch kind {
         case .subagents: "chat-activity-pill-subagents"
+        case let .swarm(id): "chat-activity-pill-swarm-\(id)"
         case .goal: "chat-activity-pill-goal"
         case .progress: "chat-activity-pill-progress"
         case let .pullRequest(id): "chat-activity-pill-pr-\(id)"
+        case let .suggestion(id): "chat-activity-pill-suggestion-\(id)"
         }
     }
 
@@ -146,6 +216,13 @@ private struct ChatActivityPillButton: View {
     private var leadingMark: some View {
         if !self.pill.avatarKeys.isEmpty {
             ChatSubagentAvatarStack(keys: self.pill.avatarKeys, canWave: self.canWave)
+        } else if let person = self.pill.person {
+            ChatActivityPillPersonMark(person: person)
+        } else if case .swarm = self.pill.kind {
+            ChatSubagentBotGlyph()
+                .stroke(.secondary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                .frame(width: 18, height: 18)
+                .accessibilityHidden(true)
         } else if let symbol = self.pill.symbol {
             ChatActivityCutoutGlyph(badge: self.pill.badge) { self.glyph(symbol) }
                 .accessibilityHidden(true)
@@ -159,6 +236,13 @@ private struct ChatActivityPillButton: View {
             .accessibilityHidden(true)
     }
 
+    private var capsLabel: Bool {
+        switch self.pill.kind {
+        case .progress, .swarm: self.pill.count != nil
+        default: false
+        }
+    }
+
     @ViewBuilder
     private var label: some View {
         let text = Text(verbatim: self.pill.label)
@@ -166,8 +250,10 @@ private struct ChatActivityPillButton: View {
             .lineLimit(1)
             .fixedSize()
         if self.pill.shimmers {
-            text.chatTextShimmer(true)
-        } else if self.pill.kind == .progress, self.pill.count != nil {
+            ChatActivityVisibleMotion { visible in
+                text.chatTextShimmer(visible)
+            }
+        } else if self.capsLabel {
             let text = text.foregroundStyle(Self.color(self.pill.labelTone))
             // A step title is a label, not a sentence; past its width it fades into the pill, never "…".
             ChatActivityFadingLabel(cap: self.labelCap) { text }
@@ -284,10 +370,22 @@ private struct ChatActivityCutoutGlyph<Glyph: View>: View {
                 }
                 .overlay {
                     GeometryReader { proxy in
-                        ChatActivityStatusMark(badge: badge, size: Metrics.mark)
-                            .position(
-                                x: proxy.size.width + Metrics.inset.width,
-                                y: proxy.size.height + Metrics.inset.height)
+                        Group {
+                            if badge.mark == .spinner {
+                                ChatActivityVisibleMotion { visible in
+                                    Color.clear
+                                        .frame(width: Metrics.mark, height: Metrics.mark)
+                                        .overlay {
+                                            if visible { ChatActivityStatusMark(badge: badge, size: Metrics.mark) }
+                                        }
+                                }
+                            } else {
+                                ChatActivityStatusMark(badge: badge, size: Metrics.mark)
+                            }
+                        }
+                        .position(
+                            x: proxy.size.width + Metrics.inset.width,
+                            y: proxy.size.height + Metrics.inset.height)
                     }
                 }
                 .padding(.trailing, 3)
@@ -297,7 +395,69 @@ private struct ChatActivityCutoutGlyph<Glyph: View>: View {
     }
 }
 
+/// The horizontal stack retains clipped pills; the effort bar also hides the whole strip.
+private struct ChatActivityVisibleMotion<Content: View>: View {
+    @Environment(\.openClawChatComposerPanels) private var panels
+    @State private var inViewport = false
+    @ViewBuilder let content: (Bool) -> Content
+
+    var body: some View {
+        self.content(self.inViewport && self.panels?.panel != .effort)
+            .onScrollVisibilityChange(threshold: 0.01) { self.inViewport = $0 }
+    }
+}
+
+/// The person a pill is about, as the same colored initials the chat shows beside their messages.
+private struct ChatActivityPillPersonMark: View {
+    let person: OpenClawSessionPerson
+    @ScaledMetric(relativeTo: .subheadline) private var size: CGFloat = 20
+
+    var body: some View {
+        OpenClawChatPersonInitials(
+            name: self.person.displayName,
+            hue: OpenClawChatParticipantColors.hue(for: self.person.id),
+            size: self.size)
+    }
+}
+
 /// The composer's own surface, as a capsule: glass on iOS 26, a material before it.
+/// A pill that reports status and opens nothing: same face and place as the others, no button.
+private struct ChatActivityPillNotice: View {
+    let pill: ChatActivityPill
+    @ScaledMetric(relativeTo: .subheadline) private var height = ChatActivityPillMetrics.height
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let person = self.pill.person {
+                ChatActivityPillPersonMark(person: person)
+            } else if let symbol = self.pill.symbol {
+                Image(systemName: symbol)
+                    .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .subheadline))
+                    .foregroundStyle(OpenClawChatTheme.muted)
+            }
+            Text(verbatim: self.pill.label)
+                .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .subheadline))
+                .foregroundStyle(ChatActivityPillButton.color(self.pill.labelTone))
+                .lineLimit(1)
+                .fixedSize()
+            if let detail = self.pill.count {
+                Text(verbatim: detail)
+                    .font(OpenClawChatTypography.body(size: 13, weight: .regular, relativeTo: .footnote))
+                    .foregroundStyle(OpenClawChatTheme.muted)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: max(ChatActivityPillMetrics.minimumHeight, self.height))
+        .modifier(ChatActivityPillSurface())
+        .padding(.vertical, ChatActivityPillMetrics.hitOutset)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: self.pill.accessibilityLabel))
+        .accessibilityIdentifier(ChatActivityPillButton.identifier(self.pill.kind))
+    }
+}
+
 private struct ChatActivityPillSurface: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {

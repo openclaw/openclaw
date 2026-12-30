@@ -1,4 +1,3 @@
-// Traditional Chinese wizard translations provide localized onboarding copy.
 import type { WizardTranslationMap } from "../types.js";
 
 export const zh_TW = {
@@ -304,7 +303,7 @@ export const zh_TW = {
       localGateway: "Gateway：在本機執行，僅供這台機器使用（token 認證）。",
       applyPrompt: "回覆 **yes**，我就會為你完成這些設定。",
       security:
-        "請注意：你的智慧代理將取得這台機器的實際存取權限 — https://docs.openclaw.ai/security",
+        "請注意：你的智慧代理將取得這台機器的實際存取權限 — https://docs.openclaw.ai/gateway/security",
       afterSetup:
         "完成後：輸入 `talk to agent`，就在這裡認識你的智慧代理。頻道是選用的：如果想從其他服務聊天，可以使用 `connect discord`、`connect slack`、`connect telegram`、`connect whatsapp`（或用 `channels` 檢視完整清單）。",
       setupModelNext:
@@ -332,6 +331,11 @@ export const zh_TW = {
       laneCustomLabel: "自訂設定",
       laneCustomHint: "逐項選擇所有設定選項。",
       quickstartKeepRunningQuestion: "讓 OpenClaw 在背景持續執行？",
+      quickstartKeepRunningTitle: "背景服務",
+      quickstartKeepRunningDetailsForeground:
+        "是：將 Gateway 安裝並啟動為背景服務，讓你的應用程式與瀏覽器保持連線。\n否：讓 Gateway 在此終端機前景執行，直到按下 Ctrl+C。稍後可隨時安裝背景服務。",
+      quickstartKeepRunningDetails:
+        "是：將 Gateway 安裝並啟動為背景服務，讓你的應用程式與瀏覽器保持連線。\n否：略過安裝背景服務。稍後可執行下方指令安裝。",
       quickstartDashboard: "儀表板：{url}",
       quickstartForeground: "閘道正在前景執行。按 Ctrl+C 停止。",
       quickstartBackground: "如需日後讓閘道在背景持續執行，請執行：{command}",
@@ -350,6 +354,8 @@ export const zh_TW = {
       applyFailedFallback: "套用設定時發生問題：{detail}\n我們改為在聊天中一起完成吧。",
       browserHandoffContinuing: "儀表板已連線 — 請在瀏覽器中繼續。",
       browserHandoffCopy: "請在瀏覽器中開啟此 URL：\n\n{url}\n\n正在等待儀表板連線…",
+      browserHandoffCopyTerminal:
+        "請在瀏覽器中開啟此 URL：\n\n{url}\n\n最多等待儀表板 {duration}，之後設定將在此終端機中繼續。",
       browserHandoffOpening: "正在開啟 Control UI 儀表板並等待連線…",
       browserHandoffReady: "瀏覽器已準備好 — 之後可以在設定中找到我。",
       browserHandoffTitle: "在瀏覽器中繼續",
@@ -383,10 +389,28 @@ export const zh_TW = {
       failureAuth: "認證失敗。請重新登入或檢查 key。",
       failureBilling: "此模型或帳號尚未啟用計費。",
       failureFormat: "模型沒有傳回可用的回覆。",
-      failureRateLimit: "Provider 正在限流。請稍後重試。",
+      failureRateLimit: "Provider 正在限流。",
       failureTimeout: "Completion 逾時。",
       failureUnavailable: "此 AI 路由目前不可用。",
       failureUnknown: "Completion 因未知原因失敗。",
+      savedSignInModel: "使用已儲存的 {provider} 登入驗證的模型 ID（不含供應商前綴）",
+      savedSignInModelNoProfile: "只輸入模型 ID。已儲存的登入資訊保持不變。",
+      savedSignInModelNotFound:
+        "找不到此模型。若要用已儲存的登入嘗試其他模型，請在下方選擇「{group}」。",
+      howToStart: "您是否已付費訂閱 AI 服務？",
+      howToStartSubscription: "是，使用我的訂閱",
+      howToStartSubscriptionHint: "ChatGPT、Claude、Copilot 等",
+      howToStartFree: "否，免費開始",
+      howToStartFreeHint: "登入 {provider}，無需信用卡",
+      howToStartApiKey: "我有 API 金鑰",
+      howToStartLocal: "在這台電腦上執行模型",
+      howToStartSkip: "暫時略過",
+      freeStartTitle: "免費開始",
+      freeStartDetails:
+        "您將在瀏覽器中登入 {provider}，無需信用卡。\n免費模型有每日用量限制，部分模型可能會將您的訊息用於訓練。請勿傳送私密內容。\n您可以隨時連接訂閱或其他供應商。",
+      savedFreeSignIn: "您已登入 {provider}。要如何繼續？",
+      savedFreeSignInCheck: "使用我現有的帳戶",
+      savedFreeSignInNew: "使用其他帳戶登入",
       foundNothing: "未在此機器上偵測到既有 AI 存取方式。",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "建議安裝",
@@ -435,6 +459,8 @@ export const zh_TW = {
       flowQuickstart: "QuickStart（建議）",
       flowQuickstartHint: "建議的本機設定。之後可用 {command} 修改細節。",
       intro: "OpenClaw 設定",
+      databaseUpgradeRequired:
+        "代理程式資料需要更新。請停止閘道和所有執行中的代理程式，執行 {command}，然後重新啟動設定。",
       invalidConfigTitle: "設定無效",
       keepCurrent: "保留目前值",
       localGateway: "本機 Gateway",
@@ -531,7 +557,7 @@ export const zh_TW = {
         "在 Linux 容器中會隱藏僅支援 brew 的技能安裝項，因為官方映像檔不包含 Homebrew。",
       containerBrewManual: "請使用預先安裝 Homebrew 的自訂映像檔，或手動安裝這些依賴。",
       containerInstallsTitle: "容器技能安裝",
-      docsLine: "文件：https://docs.openclaw.ai/skills",
+      docsLine: "文件：https://docs.openclaw.ai/tools/skills",
       enterEnv: "輸入 {env}",
       homebrewCommand: "顯示 Homebrew 安裝命令？",
       homebrewInstallTitle: "Homebrew 安裝",
@@ -687,12 +713,25 @@ export const zh_TW = {
       allowFromPrompt: "Telegram allowFrom（數字傳送者 ID）",
       allowlistTitle: "Telegram 允許清單",
       botToken: "Telegram bot token",
+      linkCheckFailed:
+        "Telegram 無法檢查你的訊息：{reason}\n如果提示需要等待，請稍後再試。如果有其他程式正在使用此機器人，請先停止該程式。你也可以略過，稍後使用配對碼。",
+      linkConfirm:
+        "剛才是 {account}。這是你自己的帳號嗎？只有它可以私訊 @{bot}。它還可以在群組中使用此機器人；如果你的 Gateway 有公開的 HTTPS 位址，它還可以從 Telegram 開啟並控制 OpenClaw。",
+      linkNoReply: "未收到 Telegram 的有效回覆。",
+      linkNotSeen:
+        "OpenClaw 尚未收到你的「開始」訊息。請開啟連結並再次點按「開始」，或略過並稍後使用配對碼。",
+      linkOffer: "現在將你自己的 Telegram 帳號連接到 @{bot} 嗎？",
+      linkOpen: "用手機掃描 QR code，或開啟此連結，然後點按「開始」：\n{url}",
+      linkPairedUnknown:
+        "OpenClaw 無法檢查已配對的使用者：{reason}\n設定將繼續，但不會連接你的帳號。完成後請執行 `openclaw doctor`，然後私訊機器人取得配對碼。",
+      linkPrompt: "在 Telegram 中開啟 @{bot} 並點按「開始」，然後在此繼續。",
+      linkQueueFull: "此機器人已有太多待處理訊息，因此暫時看不到你的訊息。",
+      linkTapped: "我已點按「開始」",
+      linkTitle: "連接你的 Telegram 帳號",
       tokenEnvPrompt: "偵測到 TELEGRAM_BOT_TOKEN。使用環境變數？",
-      tokenEnvTip: "提示：也可以在環境變數中設定 TELEGRAM_BOT_TOKEN。",
-      tokenHelpCopyToken: "3) 複製 token（格式類似 123456:ABC...）",
-      tokenHelpNewBot: "2) 執行 /newbot（或 /mybots）",
-      tokenHelpOpenBotFather: "1) 打開 Telegram 並與 @BotFather 對話",
-      tokenHelpWebApp: "偏好圖形介面？BotFather 網頁應用程式：{url}（建立 bot 後複製 token）",
+      tokenHelpCreate: "2) 建立 bot，複製 token 並貼到這裡",
+      tokenHelpNewBot: "偏好聊天？傳送 /newbot 給 @BotFather",
+      tokenHelpOpenBotFather: "1) 開啟 BotFather：{url}",
       tokenInputPrompt: "輸入 Telegram bot token",
       tokenKeepPrompt: "Telegram token 已設定。保留目前值？",
       userIdHelpGetUpdates:
@@ -881,6 +920,11 @@ export const zh_TW = {
       keepCurrentAllowFrom: "保留目前 allowFrom",
       linkLater: "稍後執行 `{command}` 連接 WhatsApp。",
       linkNowPrompt: "現在連接 WhatsApp（QR）？",
+      linkedPhonePersonal: "我自己的號碼",
+      linkedPhonePersonalHint: "在「傳訊息給自己」中與 agent 聊天。只有你能聯絡到它。",
+      linkedPhonePrompt: "你要連接哪個 WhatsApp 號碼？",
+      linkedPhoneSeparate: "agent 專用的獨立號碼",
+      linkedPhoneSeparateHint: "用你的手機傳訊息給它。每個新聯絡人都需要你在 OpenClaw 中核准。",
       linkingTitle: "WhatsApp 連接",
       numberTitle: "WhatsApp 號碼",
       ownerNumberNote: "需要傳送者/擁有者號碼，以便 OpenClaw 將你加入允許清單。",
@@ -1226,7 +1270,7 @@ export const zh_TW = {
       containerSystemdUnavailable:
         "此容器內沒有 systemd 使用者服務。OpenClaw 只會略過背景服務安裝；請以前景方式執行 Gateway，或使用你的容器 supervisor。",
       securityReminder:
-        "在你的電腦上執行 agent 存在風險，請加固設定：https://docs.openclaw.ai/security",
+        "在你的電腦上執行 agent 存在風險，請加固設定：https://docs.openclaw.ai/gateway/security",
       secretRefAuthFailed: "無法解析用於設定認證的 {field} SecretRef。",
       skipHealthNextTime: "下次也可略過此探測：{command}",
       skipControlUi: "略過 Control UI/TUI 提示。",

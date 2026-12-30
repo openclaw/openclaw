@@ -12,7 +12,6 @@ function fillRandomBytes(bytes: Uint8Array): void {
   }
 }
 
-/** Generate a monotonic UUIDv7 string. */
 export function uuidv7(): string {
   const bytes = new Uint8Array(16);
   const view = new DataView(bytes.buffer);

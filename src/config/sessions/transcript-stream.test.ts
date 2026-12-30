@@ -7,7 +7,6 @@ import {
   streamSessionTranscriptLinesReverse,
 } from "./transcript-stream.js";
 
-// #54296: stream large transcripts rather than reading and splitting the entire file.
 let tempDir = "";
 let transcriptPath = "";
 
@@ -48,6 +47,17 @@ it("yields trimmed non-empty lines in file order", async () => {
   await expect(forward()).resolves.toEqual([longLine, "beta", "gamma"]);
 });
 
+it("bounds a line by bytes across chunks without changing complete lines", async () => {
+  const line = `${"a".repeat(65535)}🌊`;
+  fs.writeFileSync(transcriptPath, `${line}\r\nbeta\n`, "utf-8");
+  const error = new Error("Transcript line exceeds its byte limit");
+  const within = (bytes: number) =>
+    collect(streamSessionTranscriptLines(transcriptPath, { bytes, error: () => error }));
+
+  await expect(within(Buffer.byteLength(line))).resolves.toEqual([line, "beta"]);
+  await expect(within(Buffer.byteLength(line) - 1)).rejects.toBe(error);
+});
+
 it("propagates stat failures other than ENOENT", async () => {
   const error = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
   vi.spyOn(fs.promises, "stat").mockRejectedValueOnce(error);
@@ -76,7 +86,6 @@ it("propagates open failures other than ENOENT", async () => {
 
 it("preserves multibyte UTF-8 across chunk boundaries", async () => {
   const firstLine = `${"a".repeat(1100)}🌊`;
-  // The first reverse read splits the wave's four UTF-8 bytes at the 64 KiB boundary.
   const secondLine = `${"b".repeat(65529)}✅`;
   fs.writeFileSync(transcriptPath, `${firstLine}\n${secondLine}\n`, "utf-8");
 

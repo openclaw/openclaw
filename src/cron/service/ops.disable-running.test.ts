@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   createDueIsolatedJob,
   setupCronRegressionFixtures,
@@ -15,7 +15,6 @@ import { run } from "./ops-run.js";
 import { createCronRunFixture, createHeldCronRunner } from "./ops.test-support.js";
 
 const fixtures = setupCronRegressionFixtures({ prefix: "cron-disable-running-" });
-// Scheduled runs check that the recorded human owner still exists.
 let profiles: OpenClawTestState | undefined;
 let owners: { alice: string; bob: string };
 beforeEach(async () => {
@@ -59,18 +58,40 @@ it.each([
       });
       expect(signal?.aborted).toBe(false);
 
-      // Teardown can retire the registry while this occurrence still owns its marker.
       retireActiveCronTaskRunTracking();
       await update(
         state,
         job.id,
         "ownerProfileId" in patch ? { ownerProfileId: owners.bob } : patch,
       );
+      if (enabled && "ownerProfileId" in patch) {
+        expect(signal?.aborted).toBe(false);
+        const offered = await readJob();
+        expect(offered).toMatchObject({
+          ownerProfileId: owners.alice,
+          pendingOwnerProfileId: owners.bob,
+          enabled: true,
+        });
+        if (!offered) {
+          throw new Error("offered job missing");
+        }
+        await update(
+          state,
+          job.id,
+          { ownerProfileId: owners.bob },
+          {
+            expectedOfferedOwner: owners.bob,
+            saver: { profileId: owners.bob },
+          },
+        );
+        expect(await readJob()).toMatchObject({ ownerProfileId: owners.bob, enabled: true });
+      }
       expect(signal?.aborted).toBe(true);
       expect(signal?.reason).toBe(reason);
       await running;
-      expect((await readJob())?.state.runningAtMs).toBeUndefined();
+      expect((await readJob())?.state.runningAtMs).toBeDefined();
       held.release.resolve({ status: "ok" });
+      await vi.waitFor(async () => expect((await readJob())?.state.runningAtMs).toBeUndefined());
       if ("enabled" in patch) {
         const previousRuns = held.runner.mock.calls.length;
         await update(state, job.id, { enabled: true });

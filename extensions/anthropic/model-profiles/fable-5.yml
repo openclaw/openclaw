@@ -1,0 +1,21 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: anthropic-fable-5
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/a160e0019dfaf0dd705433c72a8d9e845ea4cf45/packages/llm-core/src/model-contracts/anthropic.ts#L20-L24
+      revision: a160e0019dfaf0dd705433c72a8d9e845ea4cf45
+extends: openclaw/base
+appliesTo:
+  providers: [anthropic]
+  classes: [openclaw:anthropic-fable-5]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: medium

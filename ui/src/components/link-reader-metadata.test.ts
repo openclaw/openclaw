@@ -288,18 +288,14 @@ it.each([false, true])(
     host.sessionKey = "agent:main:pane-one";
     host.readers = [{ ...reader, linkReader: { ...reader.linkReader, sessionScoped } }];
     await hover(anchor);
-    expect(badge()).toBe("Open");
-    expect(cached()).toBe("true");
-    expect(request).toHaveBeenCalledTimes(1);
-    await rehover(anchor);
-    expect(request).toHaveBeenCalledTimes(1);
-    await rehover(anchor, 30_000);
-    expect(badge()).toBe("Open");
-    expect(cached()).toBe("true");
-    expect(request).toHaveBeenCalledTimes(2);
-    await rehover(anchor);
-    expect(request).toHaveBeenCalledTimes(2);
-    await rehover(anchor, 30_000);
+    for (const reads of [1, 2]) {
+      expect(badge(), `stale read ${reads}`).toBe("Open");
+      expect(cached(), `stale read ${reads}`).toBe("true");
+      expect(request).toHaveBeenCalledTimes(reads);
+      await rehover(anchor);
+      expect(request).toHaveBeenCalledTimes(reads);
+      await rehover(anchor, 30_000);
+    }
     expect(badge()).toBe("Merged");
     expect(cached()).toBe("false");
     expect(request).toHaveBeenCalledTimes(3);

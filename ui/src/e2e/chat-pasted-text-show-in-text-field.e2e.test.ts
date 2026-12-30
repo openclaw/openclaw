@@ -17,7 +17,6 @@ import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 const suite = createControlUiE2eSuite({
   name: "Control UI pasted text chips",
   startServerBeforeBrowser: true,
-  // Native clipboard contents are shared across contexts in the same browser.
   browserLaunchOptions: { headless: true },
   unavailableMessage: (executablePath) => `Playwright Chromium is unavailable at ${executablePath}`,
 });
@@ -169,7 +168,6 @@ suite.define(() => {
             );
           });
           if (process.platform === "darwin") {
-            // Playwright's macOS bindings omit Shift+Meta+V; dispatch its native editing command.
             const cdp = await page.context().newCDPSession(page);
             const key = { key: "V", code: "KeyV", windowsVirtualKeyCode: 86, modifiers: 4 | 8 };
             try {
@@ -283,6 +281,24 @@ suite.define(() => {
     },
   );
 
+  it("starts a goal with a pasted-text card as the entire objective", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      await composer.pressSequentially("/goal ");
+      await page.evaluate((text) => navigator.clipboard.writeText(text), pastedText);
+      await page.keyboard.press(nativePasteShortcut);
+      await button(page, pastedTextLabel).waitFor();
+      await button(page, "Send message").click();
+      await button(page, "Start goal").click();
+      await expect.poll(() => gateway.getRequests("chat.send")).toHaveLength(1);
+      const { params } = (await gateway.getRequests("chat.send"))[0]!;
+      expect(params).toMatchObject({ message: pastedText, intent: { kind: "session-goal-start" } });
+      expect(params).not.toHaveProperty("attachments");
+    });
+  });
+
   it("starts a new session with a pasted-text card as message text", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const gateway = await installMockGateway(page, {
@@ -301,7 +317,6 @@ suite.define(() => {
       await button(page, pastedTextLabel).waitFor();
       await button(page, "Start session").click();
       await gateway.waitForRequest("sessions.create");
-      // The card is composer presentation; its text is the sender's message, not an upload.
       const params = (await gateway.getRequests("sessions.create"))[0]!.params;
       expect(params).toHaveProperty("message", `Keep this draft\n\n${pastedText}`);
       expect(params).not.toHaveProperty("attachments");
@@ -363,7 +378,6 @@ suite.define(() => {
       }
       const restore = button(pastedCard, "Show in text field");
       await restore.focus();
-      // A background session refresh must not replace the focused restore control.
       const sessionRow = await gateway.getSessionRow("agent:main:main");
       await gateway.emitGatewayEvent("sessions.changed", {
         ...sessionRow,
@@ -489,7 +503,6 @@ suite.define(() => {
                   }
                   savedFileName = attachment.fileName;
                   if (restoreLegacy) {
-                    // Reproduce the persisted shape written before origin metadata existed.
                     delete attachment.origin;
                     store.put(draft);
                   }
@@ -519,7 +532,6 @@ suite.define(() => {
         await composer.click();
         await button(page, "Send message").click();
         await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(1);
-        // The card is composer presentation; its text is the sender's message, not an upload.
         const params = (await gateway.getRequests("chat.send"))[0]!.params;
         expect(params).toHaveProperty("message", pastedText);
         expect(params).not.toHaveProperty("attachments");

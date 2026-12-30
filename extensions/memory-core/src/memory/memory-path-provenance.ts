@@ -5,7 +5,6 @@ import type {
   MemoryEntryProvenance,
   MemorySource,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 
 type MemoryPathClassification = {
   curatedRoot: boolean;
@@ -68,17 +67,5 @@ export async function resolveMemoryPathClassification(params: {
     curatedRoot ||
     /^users\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}\/USER\.md$/.test(relativePath) ||
     (segments[0] === "memory" && segments.at(-1)?.endsWith(".md") === true);
-  const recorded = isWorkspaceMemory
-    ? await readMemoryArtifactProvenance({
-        workspaceDir: params.workspaceDir,
-        relativePath,
-      })
-    : undefined;
-  if (recorded) {
-    return { curatedRoot, originClass: recorded.originClass };
-  }
-  // Workspace memory Markdown is owner-controlled. Flush-recorded provenance
-  // still downgrades machine-written untrusted material during ingestion; the
-  // index default must not fail closed the entire workspace.
   return { curatedRoot, originClass: isWorkspaceMemory ? "agent" : "untrusted" };
 }

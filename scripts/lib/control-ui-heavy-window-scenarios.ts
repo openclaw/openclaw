@@ -161,7 +161,6 @@ async function measureCrossings(page: Page, fixture: HeavyWindowFixture, crossin
         await wait(() => Boolean(findRow()));
         const row = findRow()!;
         let observedHeightChanges = 0;
-        // Observe the virtualizer's recorded measurements without adding a layout observer.
         const measurements = new MutationObserver((records) => {
           for (let recordIndex = 0; recordIndex < records.length; recordIndex++) {
             const next = records[recordIndex + 1]?.oldValue ?? row.getAttribute("data-row-size");
@@ -382,7 +381,6 @@ export function createHeavyWindowScenarios(
                 after.counts.targetParserRenders - before.counts.targetParserRenders,
               toolFormats: after.counts.toolFormats - before.counts.toolFormats,
               diffAnalyses: after.counts.diffAnalyses - before.counts.diffAnalyses,
-              // Cumulative navigation/prepare counts provide a positive instrumentation control.
               warmupMarkdownRenders: before.counts.markdownRenders,
               warmupParserRenders: before.counts.parserRenders,
               warmupTargetMarkdownRenders: before.counts.targetMarkdownRenders,

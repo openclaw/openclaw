@@ -60,8 +60,6 @@ export class MeetingSessionDurableTranscripts<TSession extends MeetingSessionRec
               this.options.transcriptStore.flushPending(session),
             );
             this.#stopRetries.delete(session.id);
-            // Advance the page cursor before resuming so disabled-period captions
-            // never become durable transcript rows.
             await this.options.transcriptStore.captureNotes(session);
             if (this.#enabled && session.state === "active") {
               await bridge.start(session, async () =>

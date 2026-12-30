@@ -1,6 +1,6 @@
 import "../../styles.css";
 import "../modal-dialog.tsx";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import {
   formatEd25519PublicKey,
@@ -11,6 +11,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { requestResult, transactionComplete } from "../../lib/chat/control-ui-database.runtime.ts";
 import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
 import type { OpenClawIdPublication } from "../../lib/openclaw-id/types.ts";
+import "../../lib/toast-host.tsx";
 import { showMakeReachableDialog } from "./make-reachable-dialog.tsx";
 
 let endFeature = () => {};
@@ -20,7 +21,6 @@ let storedDevice = false;
 afterEach(async () => {
   endFeature();
   vi.restoreAllMocks();
-  // Remove only this flow's real browser key, retaining any other test's custody.
   if (storedDevice) {
     const db = await requestResult(indexedDB.open("openclaw-id", 1));
     try {
@@ -34,6 +34,8 @@ afterEach(async () => {
 });
 
 it("retains the setup anchor and gates controls through publication", async () => {
+  const toastHost = document.body.appendChild(document.createElement("openclaw-toast-host"));
+  onTestFinished(() => toastHost.remove());
   endFeature = startOpenClawIdFeatureLifetime();
   clawId = crypto.randomUUID();
   storedDevice = false;
@@ -90,11 +92,27 @@ it("retains the setup anchor and gates controls through publication", async () =
   expect(title.getBoundingClientRect().top).toBe(top);
   vi.spyOn(window, "open").mockReturnValue(null);
   await userEvent.click(page.getByRole("button", { name: "Print or save as PDF", exact: true }));
-  await vi.waitFor(() => {
-    const note = body.querySelector("#openclaw-recovery-kit > .openclaw-id-setup__status > div");
-    expect(note).not.toBeNull();
-  });
-  await userEvent.click(page.getByRole("checkbox"));
+  const alert = page.getByRole("alert");
+  const exportFailure =
+    "Couldn’t save the recovery kit that way. Choose another option, such as Download as text file.";
+  await expect.element(alert.getByText(exportFailure, { exact: true })).toBeVisible();
+  expect(body.textContent).not.toContain(exportFailure);
+  expect(title.getBoundingClientRect().top).toBe(top);
+  const saved = page.getByRole("checkbox");
+  await expect.element(saved).not.toBeChecked();
+  const { innerWidth, innerHeight } = window;
+  await page.viewport(1280, 360);
+  const footer = body.querySelector("openclaw-modal-actions")!;
+  const box = (element: Element) => element.getBoundingClientRect();
+  body.scrollTop += box(saved.element()).top - box(footer).top - 10;
+  const covered = box(saved.element());
+  expect(covered.top).toBeGreaterThan(box(footer).top);
+  expect(covered.right).toBeLessThan(box(footer.querySelector("button")!).left);
+  expect(document.elementFromPoint(covered.left + 5, covered.top + 5)).toBe(footer);
+  await page.viewport(innerWidth, innerHeight);
+  await userEvent.click(alert.getByRole("button", { name: "Dismiss", exact: true }));
+  await expect.element(alert).not.toBeInTheDocument();
+  await userEvent.click(saved);
   await userEvent.click(page.getByRole("button", { name: "Continue", exact: true }));
   await vi.waitFor(() =>
     expect(request.mock.calls.some(([, params]) => params.action === "commit")).toBe(true),

@@ -38,11 +38,12 @@ struct TailscaleIntegrationSectionTests {
         #expect(!TailscaleService.hasExecutableCLI(at: [nonExecutable.path]))
     }
 
-    @Test func `cli-only tailscale status is detected as installed and running`() {
+    @Test(arguments: [false, true])
+    func `local daemon status works without a GUI or a known CLI path`(cliInstalled: Bool) {
         let service = TailscaleService(isInstalled: false, isRunning: false)
         service.applyStatusEvidence(
             appInstalled: false,
-            cliInstalled: true,
+            cliInstalled: cliInstalled,
             apiResponse: TailscaleService.TailscaleAPIResponse(
                 status: "Running",
                 deviceName: "april",
@@ -57,12 +58,46 @@ struct TailscaleIntegrationSectionTests {
         #expect(service.statusError == nil)
     }
 
-    @Test func `installed cli-only tailscale without a running daemon is detected`() {
+    @Test(arguments: [
+        (nil, nil),
+        (nil, "100.66.5.89"),
+        ("100.66.5.88", nil),
+        ("100.66.5.88", "100.66.5.89"),
+        ("192.168.64.3", "192.168.64.3"),
+    ] as [(String?, String?)])
+    func `foreign or non-tailnet API status cannot identify this Mac`(apiIP: String?, fallbackIP: String?) {
+        let service = TailscaleService(
+            isInstalled: true,
+            isRunning: true,
+            tailscaleHostname: "previous.tailnet-example.ts.net",
+            tailscaleIP: "100.66.5.88")
+        service.applyStatusEvidence(
+            appInstalled: false,
+            cliInstalled: false,
+            apiResponse: TailscaleService.TailscaleAPIResponse(
+                status: "Running",
+                deviceName: "nat-host",
+                tailnetName: "tailnet-example.ts.net",
+                iPv4: apiIP),
+            fallbackIP: fallbackIP)
+
+        #expect(!service.isInstalled)
+        #expect(!service.isRunning)
+        #expect(service.tailscaleHostname == nil)
+        #expect(service.tailscaleIP == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func `installed cli-only tailscale without a running daemon is detected`(foreignAPI: Bool) {
         let service = TailscaleService(isInstalled: false, isRunning: false)
         service.applyStatusEvidence(
             appInstalled: false,
             cliInstalled: true,
-            apiResponse: nil,
+            apiResponse: foreignAPI ? TailscaleService.TailscaleAPIResponse(
+                status: "Running",
+                deviceName: "nat-host",
+                tailnetName: "tailnet-example.ts.net",
+                iPv4: "100.66.5.77") : nil,
             fallbackIP: nil)
 
         #expect(service.isInstalled)
@@ -89,12 +124,17 @@ struct TailscaleIntegrationSectionTests {
         #expect(service.statusError == "Tailscale is not installed")
     }
 
-    @Test func `known cli installation can use interface fallback`() {
+    @Test(arguments: [false, true])
+    func `known cli installation can use interface fallback`(foreignAPI: Bool) {
         let service = TailscaleService(isInstalled: false, isRunning: false)
         service.applyStatusEvidence(
             appInstalled: false,
             cliInstalled: true,
-            apiResponse: nil,
+            apiResponse: foreignAPI ? TailscaleService.TailscaleAPIResponse(
+                status: "Running",
+                deviceName: "nat-host",
+                tailnetName: "tailnet-example.ts.net",
+                iPv4: "100.66.5.77") : nil,
             fallbackIP: "100.66.5.88")
 
         #expect(service.isInstalled)
@@ -111,11 +151,9 @@ struct TailscaleIntegrationSectionTests {
         let completion = TailscaleStatusCompletion()
         let joinBarrier = AsyncTestGate()
         let service = TailscaleService(
-            isInstalled: true,
+            isInstalled: false,
             isRunning: true,
-            tailscaleHostname: "april.tail7a0b9.ts.net",
-            tailscaleIP: "100.66.5.88",
-            appInstallationProbe: { true },
+            appInstallationProbe: { false },
             cliInstallationProbe: { false },
             statusDataLoader: loader.load)
 
@@ -143,7 +181,7 @@ struct TailscaleIntegrationSectionTests {
 
         #expect(await completion.finishedCount == 1)
         #expect(await loader.requestWasCancelled == false)
-        #expect(service.tailscaleIP == "100.66.5.88")
+        #expect(!service.isRunning)
 
         await service.checkTailscaleStatus()
         #expect(await loader.requestCount == 2)
@@ -180,20 +218,21 @@ struct TailscaleIntegrationSectionTests {
             let state = AppStateStore.shared
             let previousMode = state.connectionMode
             state.connectionMode = .local
+            defer { state.connectionMode = previousMode }
             // A loaded document with no local-only save goes through the connected config.set path.
-            await ConfigStore._testSetOverrides(.init(
+            let overrides = ConfigStore.Overrides(
                 loadLocal: {
                     var auth: [String: Any] = credentials
                     auth["allowTailscale"] = true
                     return ["gateway": ["mode": "local", "tailscale": ["mode": "serve"], "auth": auth]]
                 },
-                saveGateway: { saved.root = $0 }))
-            let outcome = await TailscaleIntegrationSection.saveTailscaleSettings(
-                settings: GatewayTailscaleSettingsSnapshot(mode: .off, requireCredentialsForServe: false, password: ""),
-                connectionMode: .local)
-            await ConfigStore._testClearOverrides()
-            state.connectionMode = previousMode
-            return outcome
+                saveGateway: { saved.root = $0 })
+            return await ConfigStore.$scopedOverrides.withValue(overrides) {
+                await TailscaleIntegrationSection.saveTailscaleSettings(
+                    settings: GatewayTailscaleSettingsSnapshot(
+                        mode: .off, requireCredentialsForServe: false, password: ""),
+                    connectionMode: .local)
+            }
         }
         let gateway = saved.root?["gateway"] as? [String: Any]
 
@@ -240,10 +279,10 @@ private actor TailscaleStatusLoader {
         self.requestWasCancelled = Task.isCancelled
         let data = try JSONEncoder().encode(
             TailscaleService.TailscaleAPIResponse(
-                status: "Running",
+                status: "Stopped",
                 deviceName: "april",
                 tailnetName: "tail7a0b9.ts.net",
-                iPv4: "100.66.5.88"))
+                iPv4: nil))
         let response = try #require(
             HTTPURLResponse(
                 url: url,

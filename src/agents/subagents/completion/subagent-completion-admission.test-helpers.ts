@@ -26,7 +26,6 @@ import { writeSubagentRunValuesInDatabase } from "../registry/subagent-registry.
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { mutateRequesterCompletionBatch } from "./subagent-completion-admission.store.js";
 
-/** Admit the actual worker before tests add deliberate runtime write-failure triggers. */
 export async function admitCompletionFixtureDatabase(): Promise<void> {
   await loadPendingSessionDeliveries(captureOpenClawStateWorkerContext());
 }
@@ -128,6 +127,7 @@ export function requesterWakeDriver(inputs: ReturnType<typeof records>[]) {
     emitSubagentProgressEndedForRun: vi.fn(async () => {}),
     notifyContextEngineSubagentEnded: vi.fn(async () => {}),
     retireSupersededRun: vi.fn(async () => {}),
+    adoptDescendantReview: vi.fn(async () => {}),
     resumeSubagentRun: vi.fn(),
     confirmProvisionalKill: vi.fn(),
     callGateway: vi.fn(),
@@ -143,7 +143,11 @@ export function requesterWakeDriver(inputs: ReturnType<typeof records>[]) {
     [Symbol.dispose]: () => controller.clearRuntimeState(),
     async sweep() {
       const sweeper = createSubagentRegistrySweeper({
+        captureChildCleanupSource: controller.captureChildCleanupSource,
         runs: subagentRuns,
+        isTerminalTailActive: controller.isTerminalTailActive,
+        countPendingDescendantRuns: (...args) =>
+          controller.options.countPendingDescendantRuns(...args),
         clearPendingLifecycleError: vi.fn(),
         sweepPendingLifecycle: vi.fn(),
         completeSubagentRunWithRecovery: vi.fn(),
@@ -156,6 +160,7 @@ export function requesterWakeDriver(inputs: ReturnType<typeof records>[]) {
         notifyContextEngineSubagentEnded: vi.fn(async () => {}),
         retireSupersededRun: vi.fn(async () => {}),
         retireObligations: vi.fn(async () => {}),
+        detachRequester: vi.fn(async () => {}),
         getRunsForChildSession: () => [],
         getRunsForCollectorGroup: () => [],
         warn,
@@ -272,7 +277,6 @@ export function updateCompletionOwner(
   );
 }
 
-/** Fixture convenience; production callers use the guarded mutation owner directly. */
 export function settleRequesterCompletionBatch(
   params: Omit<
     Parameters<typeof mutateRequesterCompletionBatch>[0],

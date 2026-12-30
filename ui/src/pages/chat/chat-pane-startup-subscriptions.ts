@@ -7,7 +7,7 @@ import { cacheChatComposerAgentDefault } from "./chat-composer-snapshot.ts";
 import { resetChatHistoryProjection } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { inlineCommandPresentation } from "./chat-inline-command-presentation.ts";
-import type { ChatPageHost } from "./chat-state-host.ts";
+import type { ChatPageElement, ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatSnapshotKey } from "./session-message-cache.ts";
 import { subscribeSnapshotInvalidation } from "./session-snapshot-invalidation-events.ts";
 
@@ -18,11 +18,14 @@ export function subscribeChatPaneSnapshotInvalidation(
   onInvalidate?: () => void,
 ): () => void {
   return subscribeSnapshotInvalidation(({ sessionKey, scopePrefix, reason }) => {
-    // Cache eviction must preserve the active transcript and its completed load.
     const state = getState();
     if (
-      reason === "cache-eviction" ||
       !state ||
+      (reason === "cache-eviction" &&
+        (!scopePrefix ||
+          (state.connected &&
+            state.client?.recoveryScopeReady &&
+            !state.client.offlineRecoveryRetired))) ||
       (scopePrefix &&
         !resolveChatSnapshotKey(state, { sessionKey: state.sessionKey }).startsWith(scopePrefix)) ||
       (sessionKey && resolveChatSnapshotKey(state, { sessionKey: state.sessionKey }) !== sessionKey)
@@ -44,7 +47,6 @@ export function subscribeChatPaneSettings(
     previousInlineCommands = state.settings.chatInlineCommands === true &&
       state.inlineCommandPresentation !== undefined,
   ) => {
-    // Chat actions read these synchronous owner settings before any render commits.
     state.settings = { ...context.theme.settings, token: context.gateway.connection.token };
     if (!state.settings.chatInlineCommands || state.inlineCommandPresentation) {
       state.clearInlineCommandError();
@@ -77,10 +79,10 @@ export function subscribeChatPaneSettings(
 
 export function initializeChatPaneSettings(
   state: ChatPageHost,
-  page: { inlineCommandPreparationError?: string; isCurrent?: () => boolean },
+  page: Pick<ChatPageElement, "inlineCommandPreparationError" | "isCurrent">,
+  context: ApplicationContext,
 ): void {
   let inlineCommandRequest = 0;
-  // Local intent, peer preferences, and startup recovery share this error receipt.
   let clearInlineCommandError =
     page.inlineCommandPreparationError &&
     state.settings.chatInlineCommands &&
@@ -109,6 +111,12 @@ export function initializeChatPaneSettings(
           error,
         );
       }
+    }
+  };
+  state.rememberAccessProgram = async (agentId, program, isCurrent) => {
+    const { rememberChatAccessProgram } = await import("../new-session/draft-preference-state.ts");
+    if (isCurrent()) {
+      await rememberChatAccessProgram(state, context, agentId, program);
     }
   };
   state.applySettings = (patch) => {

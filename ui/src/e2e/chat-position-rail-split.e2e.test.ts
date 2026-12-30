@@ -10,7 +10,6 @@ suite.define(() => {
   it.each([0, 1])(
     "returns Escape to the focused pane when pane %i owns an older hover",
     async (hoverPane) => {
-      // Each transcript must exceed the CSS 960px rail threshold after sidebar/split chrome.
       await suite.withPage({ viewport: { width: 2560, height: 1000 } }, async ({ page }) => {
         const errors: string[] = [];
         page.on("pageerror", (error) => errors.push(error.message));
@@ -59,7 +58,6 @@ suite.define(() => {
         const threadB = b.locator(".chat-thread");
         const previewA = railA.locator(".chat-position-rail__preview");
         const previewB = railB.locator(".chat-position-rail__preview");
-        // Park the real pointer on A, then enter B with the established transcript→Tab path.
         await railA.locator(".chat-position-rail__marker").last().hover();
         await previewA.waitFor({ state: "visible" });
         await threadB.focus();
@@ -79,7 +77,6 @@ suite.define(() => {
         await expect.poll(() => threadB.evaluate((el) => el === document.activeElement)).toBe(true);
         await expect.poll(() => previewB.count()).toBe(0);
         await expect.poll(() => previewA.isVisible()).toBe(true);
-        // With no focused marker, Escape still dismisses the remaining hover without moving focus.
         await page.keyboard.press("Escape");
         await expect.poll(() => previewA.count()).toBe(0);
         expect(await threadB.evaluate((el) => el === document.activeElement)).toBe(true);

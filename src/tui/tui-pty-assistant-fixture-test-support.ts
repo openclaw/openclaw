@@ -1,4 +1,3 @@
-/** Generated-script fragment for assistant-specific PTY fixture messages. */
 export const TUI_PTY_ASSISTANT_FIXTURE_SCRIPT = `
   function assistantMessageFromSourceReplyPayloads(
     payloads: ReturnType<typeof buildEmbeddedRunPayloads>,

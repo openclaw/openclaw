@@ -33,7 +33,6 @@ export function registerSessionActorTranscriptRewriteOwner(
   owners.set(database.db, rewrite);
 }
 
-/** A covered resident is hot and reconciled; an absent anchor is an authoritative absence. */
 export function readSessionActorRewriteFacts(
   database: OpenClawAgentDatabase,
   scope: { sessionKey: string; sessionId: string },
@@ -87,7 +86,6 @@ export function readSessionActorRewriteFacts(
   };
 }
 
-/** Borrow the existing resident owner only for admission- and projection-preserving rewrites. */
 export function withSessionActorTranscriptRewrite<T>(
   database: OpenClawAgentDatabase,
   rewrite: Rewrite,

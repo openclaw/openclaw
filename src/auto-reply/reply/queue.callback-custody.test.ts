@@ -95,6 +95,6 @@ describe("followup queue callback custody", () => {
     expect(retainCallbacks).toHaveBeenCalledTimes(1);
     expect(releaseCallbacks).toHaveBeenCalledTimes(1);
     expect(getExistingFollowupQueue(q.key)?.items ?? []).toEqual([]);
-    clearFollowupQueue(q.key);
+    clearFollowupQueue(q.key, "reset");
   });
 });

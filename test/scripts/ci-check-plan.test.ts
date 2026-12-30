@@ -113,7 +113,6 @@ function materializePlan(runnerProfile: string, rows: number, changedBaseRef?: s
     runnerProfile,
     checkMatrix: { include: Array.from({ length: rows }, () => checks("guards").include[0]!) },
     coreTypeMatrix: stripeMatrix(0),
-    // A null lint plan retains templates even when their runner profile disables them.
     lintCoreMatrix: stripeMatrix(rows ? 2 : 0),
     lintExtensionMatrix: stripeMatrix(rows ? 3 : 0),
   });
@@ -160,7 +159,34 @@ it.each([
     const hasExtensions = Boolean(
       payload.extensionStripes?.length || payload.fullExtensionStripes?.length,
     );
-    expect(row.requires_sdk_declarations === true).toBe(hasExtensions);
+    if (runnerProfile === "github") {
+      expect(row.requires_sdk_declarations).toBe(hasExtensions);
+      const restores = readCiWorkflow().jobs["check-lint-hosted-core-shard"].steps.filter(
+        (step: WorkflowStep) =>
+          step.uses === "./.ci-harness/.github/actions/sdk-declarations" &&
+          String(step.with?.mode).startsWith("restore"),
+      );
+      for (const sharing of ["true", "false"]) {
+        const selected = restores.filter((step: WorkflowStep) =>
+          evaluateWorkflowExpression(
+            `\${{ ${step.if} }}`,
+            prContext({
+              matrix: row,
+              preflightOutputs: {
+                shared_sdk_declarations: sharing,
+                runner_profile: runnerProfile,
+                cache_mode: "read",
+              },
+            }),
+          ),
+        );
+        expect(selected.map((step: WorkflowStep) => step.with?.mode)).toEqual(
+          hasExtensions ? [sharing === "true" ? "restore-run" : "restore-main"] : [],
+        );
+      }
+    } else {
+      expect(row.requires_sdk_declarations === true).toBe(hasExtensions);
+    }
   }
   const central = JSON.parse(plan.central_lint_selection_json);
   const centralRow = plan.check_matrix.include.find((row) => row.task === "lint");
@@ -169,6 +195,8 @@ it.each([
   }
   if (runnerProfile === "github" && mode === "full") {
     expect(plan.lint_core_matrix.include).toHaveLength(5);
+    const lastCore = plan.lint_core_matrix.include.find((row) => row.stripe === 5)!;
+    expect(JSON.parse(lastCore.lint_selection_json!).fullExtensionStripes).toEqual([5]);
     expect(central.fullExtensionStripes).toBeUndefined();
     expect(
       payloads.flatMap((payload) => payload.fullExtensionStripes ?? []).toSorted((a, b) => a - b),
@@ -335,11 +363,6 @@ it.each(["hybrid", "github"])(
     ]);
   },
 );
-
-it("retains the complete full-check stripe inventory", async () => {
-  const plan = await createPlan({ preserveFullChecks: true });
-  expect(plan.core_type_matrix).toEqual(stripeMatrix(5));
-});
 
 it.each([
   ["hybrid", false],

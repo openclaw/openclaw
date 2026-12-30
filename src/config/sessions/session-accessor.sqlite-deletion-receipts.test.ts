@@ -44,7 +44,6 @@ const sessionId = "cleanup-session";
 
 beforeEach(() => {
   resetConfigRuntimeState();
-  // Automatic upkeep is separate from the scoped deletion receipt contract.
   const config = { session: { maintenance: { mode: "warn" as const } } };
   setRuntimeConfigSnapshot(config, config);
   const tempDir = tempDirs.make("openclaw-session-deletion-receipts-");
@@ -276,7 +275,6 @@ it.runIf(process.platform !== "win32").each([false, true])(
     if (aborted) {
       agentDb.openOpenClawAgentDatabase({ agentId: "main", path: replacementPath });
     }
-    // Checkpoint before copying so the replacement's same-key row is durable.
     await agentDb.closeOpenClawAgentDatabasesAsync();
     if (!aborted) {
       await fs.copyFile(originalPath, replacementPath);
@@ -427,7 +425,6 @@ it.each([
         },
       );
     }
-    // Large entry metadata remains in entry_json (saved prompts have a separate owner).
     await replaceSessionEntry(
       { sessionKey: "agent:main:unrelated-node", storePath },
       {

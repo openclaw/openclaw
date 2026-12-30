@@ -1,4 +1,3 @@
-// Browser tests cover screenshot plugin behavior.
 import fs from "node:fs/promises";
 import { getImageMetadata } from "openclaw/plugin-sdk/media-runtime";
 import { createSolidPngBuffer } from "openclaw/plugin-sdk/test-fixtures";

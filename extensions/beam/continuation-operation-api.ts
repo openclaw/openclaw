@@ -30,9 +30,6 @@ type SendCommand =
 type SendDecision = BeamSendState | BeamSendRefusal | "claimed";
 export type BeamSendOperations = { request: { input: SendCommand; output: SendDecision } };
 
-/** Compare ownership, destination and request identity inside the same SQLite write as admission.
- * Store 0 is retained handoff metadata, 1 is the bounded per-publication identity history, and 2
- * holds expiring outcomes. The retained marker makes a lost or expired ACK safe to replay. */
 export const executeBeamSend: PluginStateOperationHandler<BeamSendOperations> = (command, tx) => {
   const input = command.input;
   const { beamId, publicationId, actor, target, requestKey } = input.lookup;
@@ -48,7 +45,6 @@ export const executeBeamSend: PluginStateOperationHandler<BeamSendOperations> = 
     return "source_owned";
   }
   const [identity] = tx.lookupMany<Identity>([{ store: 1, key: requestKey }]);
-  // A missing or changing target must not reveal which request IDs another caller owns.
   if (identity && identity.actor !== actor.key) {
     return "unavailable";
   }

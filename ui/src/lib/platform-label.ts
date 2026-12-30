@@ -47,14 +47,12 @@ export function describePlatform(
   if (suffixArchitecture) {
     rest.pop();
   }
-  // MacIntel is also reported by Apple silicon Macs and desktop-mode iPads; it is not a CPU hint.
   if (name.toLowerCase() === "macintel" && (deviceFamily === "Mac" || deviceFamily === "iPad")) {
     return {
       label: [deviceFamily === "Mac" ? "macOS" : "iPadOS", ...rest].join(" "),
       architecture: suffixArchitecture,
     };
   }
-  // Mixed-case names ("iOS") are already branded; only capitalize all-lowercase input.
   const fallback =
     name === name.toLowerCase() ? `${name.charAt(0).toUpperCase()}${name.slice(1)}` : name;
   const displayName = macArchitecture

@@ -39,8 +39,6 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
     .orderBy("updated_at", "asc")
     .orderBy("session_key", "desc");
 
-  // Seek between canonical agent namespaces in SQLite, then read only dashboard ranges.
-  // Shared session stores may contain several agents; the physical owner is not a key filter.
   const dashboards = db
     .withRecursive("age_namespaces", (query) =>
       query
@@ -72,7 +70,6 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
         ),
     )
     .selectFrom("age_namespaces")
-    // Keep namespace seeks outside the range lookup even before statistics exist.
     .crossJoin(projection.as("age_rows"))
     .where(
       "age_rows.session_key",
@@ -125,8 +122,6 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
   );
 
   return {
-    // PostgreSQL buffers replies; page lazily past protected keys without reading the tail.
-    // Its admitted UTF-8 keys round-trip exactly. SQLite keeps native streaming/text semantics.
     after: postgres
       ? function* (minimum: number) {
           let previous: AgeRow | undefined;
@@ -151,7 +146,6 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
         parameter((maximum) => maximum),
       ),
     ),
-    // Raw edits remain marked until the canonical owner validates their key/row shape.
     dashboards: prepareSqliteQueryIterator(database, () => dashboards.unionAll(uncertified)),
     dashboardsBefore: prepareSqliteQueryIterator<number, ActivityRow>(database, (parameter) => {
       const maximum = parameter((value) => value);

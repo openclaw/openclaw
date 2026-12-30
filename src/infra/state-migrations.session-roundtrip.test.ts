@@ -1,4 +1,3 @@
-// Session writes must use the same agent/main aliases as Gateway reads (#29683).
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import {

@@ -74,8 +74,6 @@ export async function maybeAddTailnetOriginToControlUiAllowedOrigins(params: {
   if (existing.some((entry) => normalizeLowercaseStringOrEmpty(entry) === normalized)) {
     return params.config;
   }
-  // Preserve all unrelated gateway/controlUi config while adding the derived
-  // tailnet origin, because setup writes partial gateway config objects.
   return {
     ...params.config,
     gateway: {

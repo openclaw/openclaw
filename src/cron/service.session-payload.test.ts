@@ -84,9 +84,50 @@ const schedule = (kind: "at" | "every" | "cron", at: number): CronJobCreate["sch
       ? { kind, everyMs: 60_000 }
       : { kind, expr: "* * * * *", tz: "UTC", staggerMs: 0 };
 
+it("holds a manual script run until the new owner accepts it", async () => {
+  const profiles = await createOpenClawTestState({
+    scenario: "minimal",
+    prepareProfileCatalog: true,
+  });
+  cleanups.push(() => profiles.cleanup());
+  const alice = ensureProfileForEmail("alice@example.test");
+  const bob = ensureProfileForEmail("bob@example.test");
+  const runScriptJob = vi.fn(async () => ({ status: "ok" as const, executionStarted: true }));
+  const { cron } = await service({ runScriptJob });
+  await cron.start();
+  const job = await cron.add(
+    jobInput({
+      enabled: false,
+      sessionTarget: "isolated",
+      payload: { kind: "script", script: "return {}" },
+    }),
+    { createdActor: { type: "human", source: "profile", id: alice.id } },
+  );
+  await cron.update(job.id, { ownerProfileId: bob.id });
+  const press = async () => {
+    const result = await cron.enqueueRun(job.id, "force");
+    if (!("runId" in result)) {
+      throw new Error("The manual run was not queued");
+    }
+    await cron.waitForManualRun(result.runId, 10_000);
+  };
+  await press();
+  expect(cron.getJob(job.id)?.state.lastError).toContain("waiting for its new owner");
+  expect(runScriptJob).not.toHaveBeenCalled();
+  await cron.run(job.id, "force");
+  expect(runScriptJob).toHaveBeenCalledOnce();
+  await cron.update(
+    job.id,
+    { enabled: true, ownerProfileId: bob.id },
+    { saver: { profileId: bob.id } },
+  );
+  await press();
+  expect(runScriptJob).toHaveBeenCalledTimes(2);
+});
+
 describe("ordinary session agent turns", () => {
   it.each(["isolated", "main", "session:agent:main:project:inbox"] as const)(
-    "requires fresh authority after a human transfer on %s, including a transfer back",
+    "pauses a transfer on %s until the new owner accepts it, including a transfer back",
     async (sessionTarget) => {
       const profiles = await createOpenClawTestState({
         scenario: "minimal",
@@ -102,39 +143,23 @@ describe("ordinary session agent turns", () => {
       });
       for (const ownerProfileId of [bob.id, alice.id]) {
         await cron.update(job.id, { ownerProfileId });
-        await cron.run(job.id, "force");
-        expect(run).not.toHaveBeenCalled();
-        expect(cron.getJob(job.id)?.state.lastError).toContain("fresh execution authority");
         expect(
           (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
-        ).toMatchObject({
-          ownerProfileId,
-          ownerTransferPending: true,
-          enabled: false,
-        });
+        ).toMatchObject({ ownerProfileId, enabled: false, ownerTransferPending: true });
+        await expect(cron.update(job.id, { enabled: true })).rejects.toThrow(
+          "waiting for its new owner",
+        );
+        await cron.run(job.id, "force");
+        expect(cron.getJob(job.id)?.state.lastError).toContain("waiting for its new owner");
       }
-      await cron.update(job.id, { name: "Still awaiting reauthorization" });
-      await cron.run(job.id, "force");
       expect(run).not.toHaveBeenCalled();
       await cron.update(
         job.id,
-        {},
-        {
-          inferenceBinding: {
-            version: 1,
-            provider: "openai",
-            profileId: "synthetic-owner-account",
-            authorizationId: "a".repeat(64),
-            authRequirement: "api-key",
-            source: "user",
-          },
-        },
+        { enabled: true, ownerProfileId: bob.id },
+        { saver: { profileId: bob.id } },
       );
       await cron.run(job.id, "force");
       expect(run).toHaveBeenCalledOnce();
-      expect(
-        (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
-      ).not.toHaveProperty("ownerTransferPending");
     },
   );
 
@@ -267,12 +292,15 @@ describe("unstarted scheduled admission", () => {
     expect(run).toHaveBeenCalledOnce();
   });
 
-  it("runs a waiting one-shot before its window closes when idle-only is turned off", async () => {
-    const dueAt = Date.parse("2026-10-20T16:59:50Z");
-    const { cron, run, tick } = await service({ isExecutionIdle: () => false }, dueAt - 1_000);
+  it.each(["at", "cron"] as const)("resumes %s when idle-only is turned off", async (kind) => {
+    const dueAt = Date.parse("2026-10-20T16:59:00Z");
+    const { cron, run, tick, scheduler } = await service(
+      { isExecutionIdle: () => false },
+      dueAt - 1_000,
+    );
     const job = await cron.add(
       jobInput({
-        schedule: schedule("at", dueAt),
+        schedule: schedule(kind, dueAt),
         activeHours: { start: "16:59", end: "17:00", timezone: "UTC" },
         idleOnly: true,
         payload: { kind: "systemEvent", text: "Reminder" },
@@ -280,10 +308,11 @@ describe("unstarted scheduled admission", () => {
     );
     await cron.start();
     await tick(dueAt);
+    await tick((await cron.status()).nextWakeAtMs!);
     expect(run).not.toHaveBeenCalled();
 
     await cron.update(job.id, { idleOnly: false });
-    await tick(dueAt + MIN_REFIRE_GAP_MS);
+    await tick(scheduler.now() + MIN_REFIRE_GAP_MS);
     expect(run).toHaveBeenCalledOnce();
   });
 
@@ -337,13 +366,12 @@ describe("unstarted scheduled admission", () => {
       if (scheduleKind === "at") {
         expect(waiting.state.nextRunAtMs).toBe(dueAt);
         expect(waiting.state.lastRunStatus).toBeUndefined();
-        expect(readCronRunRecordsForTests(job.id)).toEqual([]);
         expect(events.filter((event) => event.action === "finished")).toEqual([]);
       } else {
         expect(waiting.state.nextRunAtMs).toBeGreaterThan(dueAt);
         expect(waiting.state.lastRunStatus).toBe("skipped");
-        expect(readCronRunRecordsForTests(job.id)).toHaveLength(1);
       }
+      expect(readCronRunRecordsForTests(job.id)).toEqual([]);
       expect(waiting.state.runningReceiptId).toBeUndefined();
       expect(inspectActiveCronRunReceipt({ storePath, jobId: job.id })).toBeUndefined();
 
@@ -360,7 +388,7 @@ describe("unstarted scheduled admission", () => {
       }
       expect(run).toHaveBeenCalledOnce();
       expect(cron.getJob(job.id)!.state.lastRunStatus).toBe("ok");
-      expect(readCronRunRecordsForTests(job.id)).toHaveLength(scheduleKind === "at" ? 1 : 2);
+      expect(readCronRunRecordsForTests(job.id)).toMatchObject([{ status: "succeeded" }]);
       if (scheduleKind === "at") {
         expect(cron.getJob(job.id)!.enabled).toBe(false);
         expect(cron.getJob(job.id)!.state.nextRunAtMs).toBeUndefined();
@@ -491,8 +519,8 @@ describe("unstarted scheduled admission", () => {
           payload: { kind: "agentTurn", message: "Do not replay started work" },
         }),
       );
-      await cron.start();
       const dueAt = cron.getJob(job.id)!.state.nextRunAtMs!;
+      await cron.start();
       await tick(dueAt);
       const settled = cron.getJob(job.id)!;
       expect(settled.state.lastRunStatus).toBe("skipped");

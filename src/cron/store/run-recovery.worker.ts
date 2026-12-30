@@ -4,7 +4,7 @@ import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contra
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import { restoreLegacyTimedEnds } from "./legacy-one-shot-receipts.worker.js";
-import { loadedCronStoreFromRows, loadCronRows } from "./row-codec.js";
+import { loadedCronStoreFromRows, loadCronRows, rebindRunReceipts } from "./row-codec.js";
 import { receiptFromRow, type CronRunReceiptDatabase } from "./run-receipt-read.js";
 import { ensureCronRunReceiptSchema } from "./run-receipt-store.js";
 import { prepareCronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
@@ -14,7 +14,6 @@ import type { CronRunRecoveryInput, CronRunRecoveryOutcome } from "./run-recover
 import { loadCronRuntimeAuthorities } from "./runtime-authority-store.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
 
-/** One startup command restores committed outcomes before scheduling can dispatch work. */
 export function recoverCronRunsInWorker(
   database: OpenClawStateDatabase,
   input: CronRunRecoveryInput,
@@ -23,10 +22,16 @@ export function recoverCronRunsInWorker(
     ({ db }) => {
       ensureCronRunReceiptSchema(db);
       const receiptSchema = prepareCronRunReceiptWriteSchema(db);
-      const jobs = loadedCronStoreFromRows(loadCronRows(db, input.storeKey)).store.jobs;
-      // Persist confirmed ends through the runtime codec before the original history expires.
+      const rows = loadCronRows(db, input.storeKey);
+      const jobs = loadedCronStoreFromRows(rows).store.jobs;
+      const jobsById = new Map(jobs.map((job) => [job.id, job]));
+      for (const row of rows) {
+        const job = jobsById.get(row.job_id);
+        if (job) {
+          rebindRunReceipts(db, row, job);
+        }
+      }
       restoreLegacyTimedEnds(db, input.storeKey, jobs);
-      // Recovery publishes whole jobs back to the Gateway, including their private authority.
       loadCronRuntimeAuthorities({ db, storeKey: input.storeKey, jobs });
       const liveReceiptIds = new Set(input.liveReceiptIds);
       const liveJobIds = new Set<string>();
@@ -62,7 +67,6 @@ export function recoverCronRunsInWorker(
         },
       };
       for (const job of jobs) {
-        // Its owner in this process settles the receipt, as when a cron reload's replacement starts.
         if (liveJobIds.has(job.id)) {
           outcome.jobs.push(job);
           continue;

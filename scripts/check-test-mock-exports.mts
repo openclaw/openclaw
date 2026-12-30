@@ -11,6 +11,8 @@ import {
   loadRatchetSnapshot,
   loadRatchetSources,
   parseRatchetArgs,
+  reportRatchetWarnings,
+  reportsMainRatchets,
   reportRatchetFailures,
   resolveRatchetBase,
 } from "./lib/shrink-ratchet.mts";
@@ -54,7 +56,7 @@ function parseBaseline(source: string) {
   return entries;
 }
 
-function currentFactories(root: string, staged: boolean, ref?: string) {
+export function createMockSourceView(root: string, staged: boolean, ref?: string) {
   const files = execFileSync(
     "git",
     ref
@@ -66,6 +68,41 @@ function currentFactories(root: string, staged: boolean, ref?: string) {
     .split("\0")
     .filter(Boolean);
   const inventory = new Set(files);
+  const readSources = (names: string[]) =>
+    staged || ref
+      ? loadRatchetSources(root, names, ref ?? "")
+      : new Map(
+          names.flatMap((file): [string, string][] => {
+            const full = path.join(root, file);
+            return fs.existsSync(full) ? [[file, fs.readFileSync(full, "utf8")]] : [];
+          }),
+        );
+  const manifests = readSources(
+    files.filter(
+      (file) =>
+        file === "tsconfig.json" ||
+        /^(?:(?:packages|extensions)\/[^/]+\/)?package\.json$/u.test(file),
+    ),
+  );
+  const aliases = getImportGraphAliases(root, manifests);
+  const aliasResolutions = new Map<string, string[]>();
+  return {
+    readSources,
+    resolve: (file: string, specifier: string) =>
+      resolveImportSpecifiers(
+        file,
+        specifier,
+        inventory,
+        EXTENSIONS,
+        aliases,
+        aliasResolutions,
+        true,
+      ),
+  };
+}
+
+function currentFactories(root: string, staged: boolean, ref?: string) {
+  const view = createMockSourceView(root, staged, ref);
   const grep = spawnSync(
     "git",
     [
@@ -93,30 +130,10 @@ function currentFactories(root: string, staged: boolean, ref?: string) {
     .filter(Boolean)
     .map((file) => (ref ? file.slice(ref.length + 1) : file))
     .filter((file) => EXTENSIONS.includes(path.extname(file)) && !/\.d\.[cm]?ts$/u.test(file));
-  const readSources = (names: string[]) =>
-    staged || ref
-      ? loadRatchetSources(root, names, ref ?? "")
-      : new Map(
-          names.flatMap((file): [string, string][] => {
-            const full = path.join(root, file);
-            return fs.existsSync(full) ? [[file, fs.readFileSync(full, "utf8")]] : [];
-          }),
-        );
-  const sources = readSources(codeFiles);
-  const candidates = [...sources];
-  const manifests = readSources(
-    files.filter(
-      (file) =>
-        file === "tsconfig.json" ||
-        /^(?:(?:packages|extensions)\/[^/]+\/)?package\.json$/u.test(file),
-    ),
-  );
-  const aliases = getImportGraphAliases(root, manifests);
-  const aliasResolutions = new Map<string, string[]>();
+  const candidates = [...view.readSources(codeFiles)];
   using parser = createNativeTypeScriptParser({ cwd: root });
   const entries = new Set<string>();
   const locations = new Map<string, string>();
-  // Release syntax trees between batches; CI ratchets run with a 2 GiB Node heap.
   const batchSize = 32;
   for (let offset = 0; offset < candidates.length; offset += batchSize) {
     const batch = candidates.slice(offset, offset + batchSize);
@@ -127,16 +144,7 @@ function currentFactories(root: string, staged: boolean, ref?: string) {
     }
     syntax.forEach((source, index) => {
       const file = batch[index]![0];
-      const resolve = (specifier: string) =>
-        resolveImportSpecifiers(
-          file,
-          specifier,
-          inventory,
-          EXTENSIONS,
-          aliases,
-          aliasResolutions,
-          true,
-        );
+      const resolve = (specifier: string) => view.resolve(file, specifier);
       const occurrences = new Map<string, number>();
       for (const finding of scanClosedMockFactories(source, resolve)) {
         const fingerprint = createHash("sha256")
@@ -169,8 +177,6 @@ function check(root: string, input: { argv: string[] } | { frozenSha: string }) 
     if (frozenSha && reference === null) {
       throw new Error(`Missing ${BASELINE} in frozen candidate ${frozenSha}`);
     }
-    // Bootstrap and old branch bases derive existing debt from that revision's
-    // sources; a missing ledger never authorizes new factories or allowances.
     const allowed = reference ?? currentFactories(root, false, base).entries;
     const current = currentFactories(root, args.staged, frozenSha);
     const write = (entries: Set<string>) =>
@@ -199,15 +205,22 @@ function check(root: string, input: { argv: string[] } | { frozenSha: string }) 
       : loadRatchetSnapshot(root, BASELINE, args.staged, parseBaseline);
     const delta = compareRatchetSets(current.entries, baseline);
     const expanded = compareRatchetSets(baseline, allowed).added;
+    const findings = [
+      {
+        title: "First-party mock factories must preserve real exports or explain isolation:",
+        entries: delta.added.map((entry) => current.locations.get(entry)!),
+      },
+      { title: "The mock factory baseline may only shrink:", entries: expanded },
+    ];
+    if (!frozenSha && reportsMainRatchets(args)) {
+      reportRatchetWarnings(BASELINE, [
+        ...findings,
+        { title: "Unused mock allowances", entries: delta.removed },
+      ]);
+    }
     if (
       reportRatchetFailures(
-        [
-          {
-            title: "First-party mock factories must preserve real exports or explain isolation:",
-            entries: delta.added.map((entry) => current.locations.get(entry)!),
-          },
-          { title: "The mock factory baseline may only shrink:", entries: expanded },
-        ],
+        findings,
         "Spread the real module via importOriginal/vi.importActual, or place // mock-isolation: reason immediately above the mock call when real state must stay isolated.",
       )
     ) {
@@ -239,7 +252,6 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
   return check(root, { argv });
 }
 
-/** Run the exact-candidate guard from trusted tooling without a candidate checkout. */
 export function checkFrozenMockExports(root: string, frozenSha: string) {
   return check(root, { frozenSha });
 }

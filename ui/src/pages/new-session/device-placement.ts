@@ -16,10 +16,18 @@ export type DevicePlacementOption = Readonly<
     remediation?: "enable-session-hosting" | "update-device";
     facts: readonly string[];
     selectable: boolean;
+    /** Listed first. Ignores the lock during a reload, so rows stay under the pointer. */
+    listedFirst: boolean;
     disabledReason?: string;
   } & Pick<
     DraftEnvironment,
-    "platform" | "workerSlots" | "workerHost" | "capabilities" | "invocableCommands"
+    | "platform"
+    | "workerSlots"
+    | "workerHost"
+    | "capabilities"
+    | "invocableCommands"
+    | "updateSupported"
+    | "updateStatus"
   >
 >;
 
@@ -76,7 +84,6 @@ function unavailableReason(
     : undefined;
 }
 
-/** One projection owns device presentation, restore eligibility, and submit eligibility. */
 export function projectDevicePlacements(
   environments: readonly DraftEnvironment[] | null,
   requirement: DevicePlacementRequirement = DEFAULT_DEVICE_PLACEMENT,
@@ -88,10 +95,11 @@ export function projectDevicePlacements(
         return [];
       }
       const deviceId = environment.id.slice("node:".length).trim();
-      if (!deviceId) {
+      if (!deviceId || deviceId.startsWith("ssh:")) {
         return [];
       }
-      const disabledReason = placementDisabledReason ?? unavailableReason(environment, requirement);
+      const deviceReason = unavailableReason(environment, requirement);
+      const disabledReason = placementDisabledReason ?? deviceReason;
       const facts = environmentMenuFacts(environment, {
         connected: environment.status === "available",
       });
@@ -115,7 +123,9 @@ export function projectDevicePlacements(
             !environment.issues?.length,
           remediation: placementDisabledReason
             ? undefined
-            : environment.issues?.some((issue) => issue.code === "update-required")
+            : environment.issues?.some((issue) => issue.code === "update-required") ||
+                (environment.status === "unavailable" &&
+                  environment.updateStatus?.phase === "restarting")
               ? "update-device"
               : environment.status === "available" &&
                   environment.sessionHost !== true &&
@@ -127,7 +137,11 @@ export function projectDevicePlacements(
           workerHost: environment.workerHost,
           capabilities: environment.capabilities,
           invocableCommands: environment.invocableCommands,
+          updateSupported: environment.updateSupported,
+          updateStatus: environment.updateStatus,
           selectable: disabledReason === undefined,
+          listedFirst:
+            !deviceReason || Boolean(environment.updateSupported || environment.updateStatus),
           ...(disabledReason ? { disabledReason } : {}),
         },
       ];
@@ -209,7 +223,6 @@ export function canUseDeviceFolder(
   );
 }
 
-/** The selected device-folder host when its folders can be listed through node `fs.listDir`. */
 export function findBrowsableDeviceFolderHost(
   deviceId: string,
   devices: readonly DevicePlacementOption[],

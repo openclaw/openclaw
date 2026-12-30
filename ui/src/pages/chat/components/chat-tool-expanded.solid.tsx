@@ -7,7 +7,7 @@ import { TabPanel, Tabs } from "../../../components/solid/tabs.tsx";
 import "../../../components/tooltip.ts";
 import { registerChatToolContentEnglish } from "../../../i18n/locales/en-chat-tool-content.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
-import type { DiffFilePaths } from "../../../lib/chat/tool-call-diff.ts";
+import type { DiffFilePaths, DiffLine } from "../../../lib/chat/tool-call-diff.ts";
 import { resolveToolCallView, type ToolCallView } from "../../../lib/chat/tool-call-view.ts";
 import {
   isToolCardError,
@@ -18,9 +18,10 @@ import {
 import { formatToolDetail, resolveToolDisplay } from "../../../lib/chat/tool-display.ts";
 import { isLegacyToolOutputUnavailable } from "../../../lib/chat/tool-output-text.ts";
 import { TOOL_OUTPUT_PREVIEW_CHARS, formatToolOutput } from "../../../lib/chat/tool-output.ts";
+import { formatCompactTokenCount } from "../../../lib/format.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { HighlightedCommand } from "./chat-command-highlight.solid.tsx";
-import { DiffBlock } from "./chat-diff-render.solid.tsx";
+import { DIFF_SKIP_MARKER, DiffBlock } from "./chat-diff-render.solid.tsx";
 import type { SidebarContent } from "./chat-sidebar-content-types.ts";
 import type { ToolCardContentProps } from "./chat-tool-card-types.ts";
 import { RawOutputToggle, ToolDataBlock } from "./chat-tool-content.solid.tsx";
@@ -28,14 +29,30 @@ import { toolWorkspacePath, type ToolRenderOptions } from "./chat-tool-render-mo
 
 registerEnglishCatalog(registerChatToolContentEnglish);
 
-function ToolOutcome(props: { outcome: ToolCardOutcome; exitCode?: number }) {
+function ToolOutcome(props: {
+  outcome: ToolCardOutcome;
+  exitCode?: number;
+  growth?: { tokens: number; shared: boolean };
+}) {
   const label = () =>
     props.outcome === "failed" && props.exitCode !== undefined && props.exitCode !== 0
       ? t("chat.toolCards.exitCode", { code: String(props.exitCode) })
       : t(
           `chat.toolCards.${props.outcome === "succeeded" ? "completed" : props.outcome === "unknown" ? "outcomeUnknown" : props.outcome === "unrecorded" ? "noResult" : props.outcome}`,
         );
-  return <div class="chat-tool-card__outcome">{label()}</div>;
+  return (
+    <div class="chat-tool-card__outcome">
+      {label()}
+      <Show when={props.growth}>
+        {(growth) =>
+          " · " +
+          t(growth().shared ? "chat.toolCards.contextAddedShared" : "chat.toolCards.contextAdded", {
+            tokens: "~" + formatCompactTokenCount(growth().tokens),
+          })
+        }
+      </Show>
+    </div>
+  );
 }
 
 const KV_MAX_KEYS = 12;
@@ -131,13 +148,11 @@ function ToolCardModes(props: {
   file: DiffFilePaths;
 }) {
   const modes = ["diff", "raw"] as const;
-  // Tool call IDs repeat across messages, so every tab and panel includes its message key.
   const id = () => `${props.messageKey}:${props.card.id}`;
   const initialMode = createMemo(() =>
     props.isError || props.outcome === "skipped" ? "raw" : "diff",
   );
   const [active, setActive] = createSignal<string>(initialMode);
-  // Keep prepared syntax and reader scroll on revisits without mounting unseen tabs.
   const [visited, setVisited] = createSignal<readonly string[]>(() => [initialMode()]);
   return (
     <div class="chat-tool-card__modes">
@@ -180,9 +195,14 @@ function ToolCardModes(props: {
   );
 }
 
-function serializeDiff(lines: readonly { kind: string; text: string }[]): string {
+function serializeDiff(lines: readonly DiffLine[]): string {
   return lines
-    .map((line) => `${line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}${line.text}`)
+    .map(({ kind, text }) => {
+      if (kind === "skip") {
+        return text || DIFF_SKIP_MARKER;
+      }
+      return `${kind === "add" ? "+" : kind === "del" ? "-" : " "}${text}`;
+    })
     .join("\n");
 }
 
@@ -213,7 +233,6 @@ function prepareOutput(
   output: ToolCardOutput | undefined,
   options: ToolRenderOptions,
 ) {
-  // Only output consumers adopt the live text; structural display stays independent.
   const current = output
     ? { ...originalCard, outputText: output.outputText, liveOutput: output.liveOutput }
     : originalCard;
@@ -482,7 +501,11 @@ export function ExpandedToolCardContent(props: ToolCardContentProps) {
           <Show when={state().card.catalogTruncated}>
             <p role="status">{t("chat.catalogOutputTruncated")}</p>
           </Show>
-          <ToolOutcome outcome={outcome()} exitCode={state().card.exitCode} />
+          <ToolOutcome
+            outcome={outcome()}
+            exitCode={state().card.exitCode}
+            growth={props.options.contextGrowth?.get(props.card.callId ?? "")}
+          />
         </div>
       )}
     </Show>

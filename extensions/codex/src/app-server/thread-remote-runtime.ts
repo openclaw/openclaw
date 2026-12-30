@@ -13,7 +13,6 @@ export function matchCodexRemoteResumeRuntimeFingerprint(
   const { appServer, appServerRuntimeFingerprint: current, client } = params;
   const saved = binding.appServerRuntimeFingerprint;
   const { start } = appServer;
-  // Config admission already requires authentication for a remote connection.
   if (
     !saved ||
     !current ||
@@ -43,7 +42,6 @@ export function matchCodexRemoteResumeRuntimeFingerprint(
     return undefined;
   }
 
-  // Codex appends the initializing client's name and version to its user agent.
   const echoStart = " (openclaw; ";
   const liveEcho = `${echoStart}${OPENCLAW_VERSION})`;
   const userAgentPrefix = runtimeIdentity.userAgent.slice(0, -liveEcho.length);
@@ -66,7 +64,6 @@ export function matchCodexRemoteResumeRuntimeFingerprint(
     return undefined;
   }
 
-  // Reconstruct the whole fingerprint with only the saved version substituted.
   const expectedSaved = buildCodexAppServerRuntimeFingerprint({
     appServer,
     runtimeIdentity: {

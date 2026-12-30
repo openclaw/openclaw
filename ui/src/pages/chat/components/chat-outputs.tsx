@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import type { ArtifactSummary } from "../../../../../packages/gateway-protocol/src/schema/artifacts.js";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { MiddleTruncated } from "../../../components/solid/middle-truncated.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { registerChatOutputsEnglish } from "../../../i18n/locales/en-chat-outputs.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -23,6 +24,7 @@ import {
   type ChatOutputsDesktopProps,
   type ChatOutputsProps,
 } from "./chat-outputs-data.ts";
+import { splitWorkspaceFilename } from "./chat-session-workspace-catalog.ts";
 import "./chat-outputs.css";
 
 registerEnglishCatalog(registerChatOutputsEnglish);
@@ -34,7 +36,6 @@ function OutputName(props: { text: string }) {
     const measure = () => {
       viewport.toggleAttribute("data-overflow", content.scrollWidth > viewport.clientWidth);
     };
-    // Observe both boxes: font/text changes can overflow without resizing the row.
     const stopResize = observeResize([viewport, content], measure);
     measure();
     return stopResize;
@@ -46,20 +47,29 @@ function OutputName(props: { text: string }) {
   );
 }
 
+const filenameSegments = new Intl.Segmenter();
+
 function ArtifactRow(props: {
   artifact: ArtifactSummary;
   outputs: ChatOutputsProps;
   mobile?: boolean;
 }) {
   const name = () => props.outputs.getArtifactName?.(props.artifact) ?? props.artifact.title;
+  const parts = createMemo(() => {
+    const { extension } = splitWorkspaceFilename(name());
+    const start = Math.max(0, name().length - Math.min(24, extension.length + 8));
+    const cut = filenameSegments.segment(name()).containing(start)?.index ?? 0;
+    return { head: name().slice(0, cut), tail: name().slice(cut) };
+  });
   return (
     <button
       type="button"
       class="chat-outputs__row"
+      aria-label={name()}
       onClick={() => props.outputs.onOpenArtifact(props.artifact.id)}
     >
       <span class="chat-outputs__icon">{props.outputs.renderArtifactIcon(props.artifact)}</span>
-      <OutputName text={name()} />
+      <MiddleTruncated class="chat-outputs__file" {...parts()} />
       <Show when={props.mobile}>
         <Icon name="chevronRight" class="chat-outputs__chevron" />
       </Show>
@@ -219,7 +229,6 @@ function DashboardStatus(props: ChatOutputsProps) {
   );
 }
 
-/** Content of the desktop Details controlled Outputs disclosure, not a second section owner. */
 export function ChatOutputsDesktop(props: ChatOutputsDesktopProps) {
   return (
     <Show when={hasChatDesktopOutputs(props)}>
@@ -255,7 +264,6 @@ export function ChatOutputsDesktop(props: ChatOutputsDesktopProps) {
   );
 }
 
-/** Body of the mobile Details Outputs child route; the host owns Back, size and area changes. */
 export function ChatOutputsMobile(props: ChatOutputsProps) {
   return (
     <div class="chat-outputs chat-outputs--mobile">

@@ -9,7 +9,6 @@ import { installDeliveryQueueTmpDirHooks } from "./delivery-queue.test-helpers.j
 describe("installDeliveryQueueTmpDirHooks", () => {
   let caseDir = "";
 
-  // Parent hooks run after the fixture's inner afterEach, before its afterAll.
   afterEach(() => {
     expect(isOpenClawStateDatabaseOpen()).toBe(false);
   });

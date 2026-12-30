@@ -4,7 +4,7 @@
 
 **Check this path before replacing a drained FRV for a sealing/collector failure.** A failed parent, missing execution-plan cache/artifact, or unavailable same-parent continuation does not by itself require rerunning tests. After a reviewed tooling-only repair, `pnpm frv recover` can authenticate the original submission/admission and retained producer/child receipts under current trusted P, without changing C/Q or rebuilding publication artifacts.
 
-`continue --failed` retries eligible failed work and reseals the same parent using its original plan. **`recover` creates a separate receipt-backed aggregate**; it does not turn the original failed parent green. Use the [canonical recovery contract](../../../../docs/reference/full-release-validation/evidence.md#receipt-backed-aggregate-recovery), including for originally admitted beta, stable, full, and extended-stable selections.
+`continue --failed` retries eligible failed work and reseals the same parent using its original plan. **`recover` creates a separate receipt-backed aggregate**; it does not turn the original failed parent green. Use the [canonical recovery contract](../../../../contributing/reference/full-release-validation/evidence.md#receipt-backed-aggregate-recovery), including for originally admitted beta, stable, full, and extended-stable selections.
 
 1. Confirm the original parent and selected work are terminal; classify failures and preserve the original admission, attempts, receipts, artifact identities, and Q grants. Recovery cannot replace unwaived required coverage, grant its own waivers, change Q, or repair invalid package bytes.
 2. Select the exact current trusted-main P containing the reviewed recovery repair. Let the helper discover and authenticate the original evidence; never hand-reconstruct a plan or recovery request.
@@ -25,7 +25,7 @@
 
 ## Repair release tooling without changing the product (C ≠ Q)
 
-Use [tooling recovery](../../../../docs/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate) for workflow, runner, harness, planner, receipt, or qualification-contract defects (November 2026 plan-cache incident), not shipped-byte defects.
+Use [tooling recovery](../../../../contributing/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate) for workflow, runner, harness, planner, receipt, or qualification-contract defects, such as a failed plan-cache restore. Do not use it for defects in shipped bytes.
 
 | Defect owner                      | Change                                                                      | Preserve                                                                               |
 | --------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
@@ -44,14 +44,14 @@ pnpm ci:full-release -- \
   --sha "$CANDIDATE_SHA" --target-ref "$RELEASE_CONTEXT" \
   --trusted-workflow-ref candidate --workflow-sha "$QUALIFICATION_SHA" \
   --admission-workflow-sha "$PUBLISHER_SHA" --admission-workflow-ref main \
-  --pin-admission-workflow --request-file "$NEW_REQUEST_FILE" \
+  --dry-run --pin-admission-workflow --request-file "$NEW_REQUEST_FILE" \
   -f validation_purpose=publish \
   -f publication_selection_json="$PUBLICATION_SELECTION" \
   -f release_profile="$RELEASE_PROFILE" -f rerun_group=all \
   -f run_release_soak="$EFFECTIVE_SOAK" -f fail_fast=false
 ```
 
-5. Let the helper create Q transport and obtain immutable P admission. Never hand-construct either or select moving main.
+5. After checking the preview, dispatch within the existing authority by omitting `--dry-run`. Let the helper create Q transport and obtain immutable P admission. Never hand-construct either or select moving main.
 6. Reuse the exact successful parent through `pnpm release:candidate -- --full-release-validation-run-id <run> --skip-dispatch`, retaining original tag, P, route, scope, and other options. Checklist `--workflow-sha` means **P**; its fresh dispatch defaults Q=C. Avoid a second Q=C qualification.
 7. Reconciliation preserves original Q. Changing Q needs a new request, never an edited record.
 8. Reuse is neither automatic nor automatically invalid: preserve producer Q/run/attempt and authenticated receipt; require authenticated producer tooling, exact C/inputs/candidate bindings, current artifacts, and acceptance under current Q grants. Tooling changes alone do not invalidate execution; deliberately opt out of reuse when the new harness must run. Rerun invalid or unwaived failed work and reverify retained package/image payloads; never relabel a failed parent green.

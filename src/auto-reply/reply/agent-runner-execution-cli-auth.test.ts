@@ -360,7 +360,6 @@ describe("executeAgentTurn: CLI credential selection", () => {
           state.runCliAgentMock.mock.calls.some(([input]) => input.authProfileId === profileId),
         ).toBe(false);
       }
-      // A user pin must not acquire the configured API fallback or appended primary.
       expect(candidatePlans).toEqual([
         [{ provider: runtime, model }],
         [{ provider: runtime, model }],

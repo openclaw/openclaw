@@ -32,8 +32,14 @@ final class GatewayConnectionController {
     }
 
     private(set) var gateways: [GatewayDiscoveryModel.DiscoveredGateway] = []
-    private(set) var discoveryStatusText: String = "Idle"
-    private(set) var discoveryDebugLog: [GatewayDiscoveryModel.DebugLogEntry] = []
+    var discoveryStatusText: String {
+        self.discovery.statusText
+    }
+
+    var discoveryDebugLog: [GatewayDiscoveryModel.DebugLogEntry] {
+        self.discovery.debugLog
+    }
+
     private(set) var pendingTrustPrompt: TrustPrompt?
     let operatorFleet = GatewayOperatorFleet()
     @ObservationIgnored lazy var ingress = GatewayIngressController { [weak self] origin in
@@ -106,7 +112,6 @@ final class GatewayConnectionController {
             self.ingress = ingress
         }
 
-        GatewaySettingsStore.bootstrapPersistence()
         Self.migrateLegacyDeviceAuth()
         let defaults = UserDefaults.standard
         self.discovery.setDebugLoggingEnabled(defaults.bool(forKey: "gateway.discovery.debugLogs"))
@@ -127,6 +132,13 @@ final class GatewayConnectionController {
         self.pendingConnectionStableID != nil ||
             self.pendingTrustPrompt != nil ||
             self.pendingAutoConnectGeneration != nil
+    }
+
+    func hasPendingHandoff(awayFrom gatewayID: String?) -> Bool {
+        guard self.hasPendingConnectionHandoff else { return false }
+        guard let gatewayID, let targetID = self.pendingTrustPrompt?.stableID ?? self.pendingConnectionStableID
+        else { return true }
+        return !GatewayStableIdentifier.matches(targetID, gatewayID)
     }
 
     /// Registration consumes the app-owned permission snapshot; constructing a location
@@ -428,9 +440,9 @@ final class GatewayConnectionController {
                 pendingConnect: pendingTrustConnect,
                 isSetupCodeOrigin: isSetupCodeOrigin)
             { return trustResult }
+            expectedFingerprint = GatewayTLSStore.loadFingerprint(stableID: stableID)
         }
 
-        expectedFingerprint = setupFingerprint ?? GatewayTLSStore.loadFingerprint(stableID: stableID)
         let tlsParams = resolvedUseTLS
             ? GatewayTLSParams(
                 required: true,
@@ -679,8 +691,14 @@ extension GatewayConnectionController {
     }
 
     private func performForgetGateway(stableID: String) async -> Bool {
-        cancelOperatorFleetReconcile()
-        do { try await self.ingress.forget(stableID: stableID) } catch { return false }
+        guard let appModel, await appModel.stageChatOfflineDataRemoval(gatewayID: stableID) else { return false }
+        self.cancelOperatorFleetReconcile()
+        do {
+            try await self.ingress.forget(stableID: stableID)
+        } catch {
+            appModel.cancelChatOfflineDataRemoval(gatewayID: stableID)
+            return false
+        }
         self.operatorFleet.stop(stableID: stableID)
         if GatewayStableIdentifier.matches(self.pendingConnectionStableID, stableID) ||
             GatewayStableIdentifier.matches(self.preconnectRetryContext?.stableID, stableID)
@@ -699,15 +717,8 @@ extension GatewayConnectionController {
                 preservingPendingConnectAttempt: hasDifferentPendingTarget)
             self.appModel?.focusChatSession(nil)
         }
-        if shouldDisconnect, let appModel = self.appModel {
+        if shouldDisconnect {
             await appModel.waitForGatewaySessionResetIfNeeded()
-        }
-        // Stage before touching pairing metadata. A crash is reconciled from
-        // the registry: still registered cancels, absent commits the erasure.
-        guard let appModel,
-              await appModel.stageChatOfflineDataRemoval(gatewayID: stableID)
-        else {
-            return false
         }
         guard GatewaySettingsStore.removeGatewayRegistryEntry(stableID: stableID) else {
             appModel.cancelChatOfflineDataRemoval(gatewayID: stableID)
@@ -735,6 +746,7 @@ extension GatewayConnectionController {
             ShareGatewayRelaySettings.clearConfig()
         }
 
+        IOSShareSuggestion.forget(gateway: stableID)
         Self.clearDeviceAuthTokens(gatewayID: stableID)
         _ = appModel.commitChatOfflineDataRemoval(gatewayID: stableID)
         return true
@@ -1000,8 +1012,6 @@ extension GatewayConnectionController {
     private func updateFromDiscovery(allowAutoConnect: Bool = true) {
         let newGateways = self.discovery.gateways
         self.gateways = newGateways
-        self.discoveryStatusText = self.discovery.statusText
-        self.discoveryDebugLog = self.discovery.debugLog
         self.updateLastDiscoveredGateway(from: newGateways)
         self.scheduleOperatorFleetReconcile()
         if allowAutoConnect {
@@ -1012,8 +1022,6 @@ extension GatewayConnectionController {
     private func observeDiscovery() {
         withObservationTracking {
             _ = self.discovery.gateways
-            _ = self.discovery.statusText
-            _ = self.discovery.debugLog
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -1288,13 +1296,6 @@ extension GatewayConnectionController {
                 let nodeOptions = await self.makeConnectOptions(
                     deviceAuthGatewayID: GatewaySettingsStore.authenticationOwnerID(routeStableID: gatewayStableID),
                     allowStoredDeviceAuth: allowStoredDeviceAuth)
-                // Permission reads above can suspend long enough for a model-owned reconnect reset
-                // to start, so close the reset barrier again immediately before the synchronous apply.
-                await appModel.waitForGatewaySessionResetIfNeeded()
-                guard isCurrent(), !retriedAutomatically || canRetryAutomatically() else { return }
-                guard self.admitSetupLifetime(authOverride, stableID: gatewayStableID, generation: generation)
-                else { return }
-                guard ingressAuthorization?.isCurrent() != false else { throw GatewayExternalAuthorizationError() }
                 let cfg = GatewayConnectConfig(
                     url: url,
                     stableID: gatewayStableID,
@@ -1303,7 +1304,17 @@ extension GatewayConnectionController {
                     bootstrapToken: bootstrapToken,
                     password: password,
                     nodeOptions: nodeOptions,
-                    ingressAuthorization: ingressAuthorization)
+                    ingressAuthorization: ingressAuthorization,
+                    personalTailscaleAuthentication: GatewaySettingsStore.usesPersonalTailscaleAuthentication(
+                        stableID: gatewayStableID))
+                let sidebar = await appModel.loadConfirmedSidebar(switchingTo: cfg)
+                // Permission reads above can suspend long enough for a model-owned reconnect reset
+                // to start, so close the reset barrier again immediately before the synchronous apply.
+                await appModel.waitForGatewaySessionResetIfNeeded()
+                guard isCurrent(), !retriedAutomatically || canRetryAutomatically() else { return }
+                guard self.admitSetupLifetime(authOverride, stableID: gatewayStableID, generation: generation)
+                else { return }
+                guard ingressAuthorization?.isCurrent() != false else { throw GatewayExternalAuthorizationError() }
                 // Only the actual Gateway handoff consumes this receipt. Browser and TLS
                 // waits must retain it so retries cannot outlive the original setup code.
                 authOverride?.markHandedOff()
@@ -1313,6 +1324,7 @@ extension GatewayConnectionController {
                     cfg,
                     forceReconnect: forceReconnect,
                     expectedGeneration: generation)
+                appModel.confirmedSidebarDrawer?.restoreConfirmedSidebar(sidebar, appModel: appModel)
                 self.scheduleOperatorFleetReconcile()
             } catch {
                 guard isCurrent(), !retriedAutomatically || canRetryAutomatically() else { return }

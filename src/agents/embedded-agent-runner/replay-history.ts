@@ -6,6 +6,7 @@ import {
   validateProviderReplayTurnsWithPlugin,
 } from "../../plugins/provider-runtime.js";
 import { sanitizeGoogleAssistantFirstOrdering as sanitizeGoogleTurnOrdering } from "../../shared/google-turn-ordering.js";
+import { projectTranscriptForModel } from "../../shared/transcript-model-context.js";
 import { rethrowIncognitoSessionError } from "../../state/incognito-session-error.js";
 import { sanitizeSessionMessagesImages } from "../embedded-agent-helpers/images.js";
 import {
@@ -28,10 +29,7 @@ import {
   MODEL_SNAPSHOT_CUSTOM_TYPE,
   type ModelSnapshotEntry,
 } from "./replay-model-snapshot.js";
-import {
-  createProviderReplaySessionState,
-  readModelSnapshotState,
-} from "./replay-session-state.js";
+import { createProviderReplaySessionState, readLastModelSnapshot } from "./replay-session-state.js";
 import {
   dropReasoningFromHistory,
   dropThinkingBlocks,
@@ -83,57 +81,48 @@ function createProviderReplayPluginParams(params: ProviderReplayHookParams & { p
 }
 
 /**
- * Applies the generic replay-history cleanup pipeline before provider-owned
- * replay hooks run.
+ * The replay projection every route applies before provider hooks, without side effects:
+ * background results as user turns, then the generic sanitizer for the route's policy, which
+ * for a Responses request drops other models' reasoning.
+ * Returns whether the route is one, which the after-hook pass also needs.
  */
-export async function sanitizeSessionHistory(
-  params: ProviderReplayHookParams & {
-    messages: AgentMessage[];
-    allowedToolNames?: Iterable<string>;
-    sessionManager: SessionManager;
-    sessionId: string;
-    policy?: TranscriptPolicy;
-    preserveLatestAssistantThinking?: boolean;
-  },
-): Promise<AgentMessage[]> {
-  // Keep docs/reference/transcript-hygiene.md in sync with any logic changes here.
-  const policy = resolveReplayPolicy(params);
-  const withCrossSessionMarkers = annotateCrossSessionMessages(params.messages);
-  const signedThinkingProvider = providerRequiresSignedThinking(params.provider);
-  const allowProviderOwnedThinkingReplay = shouldAllowProviderOwnedThinkingReplay({
-    modelApi: params.modelApi,
-    provider: params.provider,
-    policy,
-  });
+export async function projectGenericReplayHistory(params: {
+  messages: AgentMessage[];
+  currentTurn?: AgentMessage;
+  provider?: string;
+  modelApi?: string | null;
+  modelId?: string;
+  model?: ProviderRuntimeModel;
+  policy: TranscriptPolicy;
+  config?: OpenClawConfig;
+  allowedToolNames?: Iterable<string>;
+  preserveLatestAssistantThinking?: boolean;
+}): Promise<{ messages: AgentMessage[]; responsesApi: boolean }> {
+  const { policy } = params;
+  // Notice eligibility reads stored roles; background results become user rows only afterwards.
+  const messages = annotateCrossSessionMessages([
+    ...projectTranscriptForModel(params.messages, params.currentTurn),
+  ]);
   const responsesApi = isOpenAIResponsesApi(params.modelApi);
-  const hasSnapshot = Boolean(params.provider || params.modelApi || params.modelId);
-  const snapshotState = hasSnapshot
-    ? readModelSnapshotState(params.sessionManager)
-    : { lastSnapshot: null, latestSwitchTimestamp: null };
-  const priorSnapshot = snapshotState.lastSnapshot;
-  const currentSnapshot: ModelSnapshotEntry | null = hasSnapshot
-    ? {
-        timestamp: Date.now(),
-        provider: params.provider,
-        modelApi: params.modelApi,
-        modelId: params.modelId,
-      }
-    : null;
-  const modelChanged =
-    priorSnapshot && currentSnapshot ? !isSameModelSnapshot(priorSnapshot, currentSnapshot) : false;
-  const latestModelSwitchTimestamp = modelChanged
-    ? currentSnapshot?.timestamp
-    : snapshotState.latestSwitchTimestamp;
-  let messages = await sanitizeGenericReplayHistory(
+  const projected = await sanitizeGenericReplayHistory(
     {
-      messages: withCrossSessionMarkers,
+      messages,
+      currentTurn: params.currentTurn,
       allowedToolNames: params.allowedToolNames,
       policy,
       imageLimits: resolveImageSanitizationLimits(params.config),
-      signedThinkingProvider,
-      allowProviderOwnedThinkingReplay,
+      signedThinkingProvider: providerRequiresSignedThinking(params.provider),
+      allowProviderOwnedThinkingReplay: shouldAllowProviderOwnedThinkingReplay({
+        modelApi: params.modelApi,
+        provider: params.provider,
+        policy,
+      }),
       isOpenAIResponsesApi: responsesApi,
-      latestModelSwitchTimestamp,
+      route: params.model ?? {
+        provider: params.provider,
+        api: params.modelApi,
+        id: params.modelId,
+      },
       preserveLatestAssistantThinking: params.preserveLatestAssistantThinking,
     },
     {
@@ -144,6 +133,47 @@ export async function sanitizeSessionHistory(
       dropThinkingBlocks,
     },
   );
+  return { messages: projected, responsesApi };
+}
+
+export async function sanitizeSessionHistory(
+  params: ProviderReplayHookParams & {
+    messages: AgentMessage[];
+    currentTurn?: AgentMessage;
+    allowedToolNames?: Iterable<string>;
+    sessionManager: SessionManager;
+    sessionId: string;
+    policy?: TranscriptPolicy;
+    preserveLatestAssistantThinking?: boolean;
+  },
+): Promise<AgentMessage[]> {
+  const policy = resolveReplayPolicy(params);
+  const hasSnapshot = Boolean(params.provider || params.modelApi || params.modelId);
+  const priorSnapshot = hasSnapshot ? readLastModelSnapshot(params.sessionManager) : null;
+  const currentSnapshot: ModelSnapshotEntry | null = hasSnapshot
+    ? {
+        timestamp: Date.now(),
+        provider: params.provider,
+        modelApi: params.modelApi,
+        modelId: params.modelId,
+      }
+    : null;
+  const modelChanged =
+    priorSnapshot && currentSnapshot ? !isSameModelSnapshot(priorSnapshot, currentSnapshot) : false;
+  const projected = await projectGenericReplayHistory({
+    messages: params.messages,
+    currentTurn: params.currentTurn,
+    provider: params.provider,
+    modelApi: params.modelApi,
+    modelId: params.modelId,
+    model: params.model,
+    policy,
+    config: params.config,
+    allowedToolNames: params.allowedToolNames,
+    preserveLatestAssistantThinking: params.preserveLatestAssistantThinking,
+  });
+  const { responsesApi } = projected;
+  let { messages } = projected;
   const provider = params.provider?.trim();
   if (provider) {
     const pluginParams = createProviderReplayPluginParams({ ...params, provider });
@@ -178,7 +208,6 @@ export async function sanitizeSessionHistory(
       );
     } catch (error) {
       rethrowIncognitoSessionError(error);
-      // ignore persistence failures
     }
   }
 
@@ -186,19 +215,9 @@ export async function sanitizeSessionHistory(
     return messages;
   }
 
-  // Strict OpenAI-compatible providers (vLLM, Gemma, etc.) also reject
-  // conversations that start with an assistant turn (e.g. delivery-mirror
-  // messages after /new). Provider hooks may already have applied a
-  // provider-owned ordering rewrite above; keep this generic fallback for the
-  // strict OpenAI-compatible path and for any provider that leaves assistant-
-  // first repair to core. See #38962.
   return sanitizeGoogleTurnOrdering(messages);
 }
 
-/**
- * Runs provider-owned replay validation before falling back to the remaining
- * generic validator pipeline.
- */
 export async function validateReplayTurns(
   params: ProviderReplayHookParams & {
     messages: AgentMessage[];

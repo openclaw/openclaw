@@ -64,7 +64,6 @@ export function LabsPage() {
   const currentPending = () => presentation().expected();
   const savingFeatureId = () => {
     const expected = currentPending();
-    // The receipt publishes synchronous admission before the optimistic action starts.
     receipt();
     return admittedFeatureId ?? expected?.featureId ?? null;
   };
@@ -91,7 +90,6 @@ export function LabsPage() {
     return (
       state.connected &&
       !state.configLoading &&
-      // A validation refusal leaves the accepted preference unchanged.
       (!state.lastError || state.configAutoSaveStatus === "rejected") &&
       state.configSnapshot?.valid !== false &&
       currentConfigObject(state) !== null &&
@@ -116,7 +114,6 @@ export function LabsPage() {
       view.setExpected(expected);
       view.setSaving(true);
     }
-    // The configuration owner finishes admitted writes even after this page retires.
     yield Promise.race([work, retired]);
   });
   function updateSetting(featureId: string, value: boolean | string, raw: Record<string, unknown>) {
@@ -139,8 +136,14 @@ export function LabsPage() {
     const retired = lifetime.promise;
     const work = (async () => {
       try {
-        const patched = await runtimeConfig.patch({ raw, note: `labs: update ${featureId}` });
-        if (isCurrent() && !patched) {
+        let reported = false;
+        const patched = await runtimeConfig.patch(
+          { raw, note: `labs: update ${featureId}` },
+          () => {
+            reported = true;
+          },
+        );
+        if (isCurrent() && !patched && !reported) {
           throw new Error(runtimeConfig.state.lastError ?? t("labsPage.saveFailed"));
         }
       } finally {
@@ -149,7 +152,6 @@ export function LabsPage() {
         }
       }
     })();
-    // Publish the owner's synchronous changes before entering its presentation action.
     const completion = Promise.resolve().then(() =>
       presentSave(
         view,
@@ -164,7 +166,6 @@ export function LabsPage() {
       ),
     );
     setReceipt({ completion });
-    // SaveOutcome consumes this failure through the inline error boundary.
     void completion.catch(() => {});
   }
   function setFeatureEnabled(feature: LabFeature, enabled: boolean) {
@@ -243,11 +244,13 @@ export function LabsPage() {
                     ? "gateway.controlUi.experimental.composerPredictions.enabled"
                     : props.feature.id === "chatBubbles"
                       ? "gateway.controlUi.experimental.chatBubbles"
-                      : props.feature.id === "hostDesktop"
-                        ? "desktop.host.enabled"
-                        : props.feature.id === "openclawId"
-                          ? "gateway.openclawId.enabled"
-                          : "cloudWorkers.desktop"
+                      : props.feature.id === "audioRecordings"
+                        ? "gateway.controlUi.experimental.audioRecordings"
+                        : props.feature.id === "hostDesktop"
+                          ? "desktop.host.enabled"
+                          : props.feature.id === "openclawId"
+                            ? "gateway.openclawId.enabled"
+                            : "cloudWorkers.desktop"
             }
             title={props.feature.title()}
             checked={checked()}
@@ -306,24 +309,8 @@ export function LabsPage() {
       />
       <SettingsWorkspace>
         <SettingsPage>
-          <SettingsSection description={t("labsPage.sectionDescription")}>
+          <SettingsSection>
             <For each={LAB_FEATURES}>{(feature) => <FeatureRow feature={feature} />}</For>
-            <For
-              each={config
-                .read()
-                .state.configSnapshot?.warnings?.filter(
-                  (warning) => warning.path === "gateway.openclawId.enabled",
-                )}
-            >
-              {(warning) => (
-                <SettingsRow
-                  info
-                  role="status"
-                  title={t("labsPage.openclawId.title")}
-                  description={warning.message}
-                />
-              )}
-            </For>
             <Loading on={receipt()}>
               <Errored
                 fallback={(error) => (

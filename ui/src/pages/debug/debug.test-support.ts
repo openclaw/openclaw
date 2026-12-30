@@ -9,13 +9,14 @@ import { createStorageMock } from "../../test-helpers/storage.ts";
 export function createDebugApplicationContext(
   request: (method: string) => Promise<unknown>,
   phase: ApplicationGatewaySnapshot["phase"] = "connected",
+  scopes?: readonly string[],
 ): ApplicationContext {
   const client = { request } as unknown as GatewayBrowserClient;
   const gateway = {
     snapshot: {
       phase,
       client: phase === "connected" ? client : null,
-      hello: gatewayHelloForMethods(["system.info", "manual.first", "manual.latest"]),
+      hello: gatewayHelloForMethods(["system.info", "manual.first", "manual.latest"], scopes),
       offlineStable: phase === "offline",
     } as ApplicationGatewaySnapshot,
     eventLog: [],
@@ -67,11 +68,9 @@ export function normalizedText(element: Element | null | undefined): string | un
 export function useDebugTestEnvironment() {
   beforeEach(async () => {
     vi.stubGlobal("localStorage", createStorageMock());
-    // Polling fixtures use reduced motion; layout and browser tests own animation coverage.
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query === "(prefers-reduced-motion: reduce)",
     }));
-    // JSDOM has no layout observation; browser tests exercise real panel geometry.
     if (typeof ResizeObserver === "undefined") {
       vi.stubGlobal(
         "ResizeObserver",

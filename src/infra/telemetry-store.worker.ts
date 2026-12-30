@@ -35,7 +35,6 @@ export const telemetryOperations = {
           row ? JSON.parse(row.value_json) : undefined,
         );
         if (header !== null) {
-          // Claim before HTTP: failed or ambiguous delivery must never retry today's count.
           writeConfigMachineStateInDatabase(db, key, input.day);
         }
         return header;

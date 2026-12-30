@@ -66,8 +66,6 @@ type ExecSyncFn = typeof execSync;
 
 export function resolveCodexCliHomePath(codexHome?: string, env: NodeJS.ProcessEnv = process.env) {
   const configured = codexHome ?? env.CODEX_HOME;
-  // External CLI state belongs to the OS user, not OpenClaw's relocatable
-  // home. Otherwise an isolated OPENCLAW_HOME hides an already logged-in CLI.
   const home = resolveOsHomeRelativePath(configured || "~/.codex", { env });
   try {
     return fs.realpathSync.native(home);
@@ -81,7 +79,6 @@ function readCodexAuthMode(data: Record<string, unknown>): string {
   return authMode || (typeof data.OPENAI_API_KEY === "string" ? "api_key" : "chatgpt");
 }
 
-/** Presence is only a discovery hint; Codex verifies the login without exporting its tokens. */
 export function hasCodexCliAuthFile(codexHome?: string): boolean {
   try {
     const file = fs.statSync(
@@ -298,8 +295,6 @@ function readGeminiCliCredentials(credPath: string): GeminiCliCredential | null 
     return null;
   }
 
-  // Non-secret Google identity changes the auth epoch when another account signs in,
-  // retiring stale session bindings.
   const idTokenRaw = data.id_token;
   const identity =
     typeof idTokenRaw === "string" && idTokenRaw ? decodeJwtPayload(idTokenRaw) : undefined;
@@ -317,7 +312,6 @@ function formatCodexApiKeyForLoginStatus(key: string): string {
   return key.length <= 13 ? "***" : `${key.slice(0, 8)}***${key.slice(-5)}`;
 }
 
-/** Reads an API key only when Codex confirms that exact credential is active. */
 export function readCodexCliActiveApiKey(options?: {
   codexHome?: string;
   allowKeychainPrompt?: boolean;
@@ -482,18 +476,10 @@ export function readGeminiCliCredentialsCached(
   return readCachedGemini(options);
 }
 
-/** Native login owner attested at a boundary that may wait on the network. */
 export type NativeCliLoginAttestation = {
-  /** Non-secret owner reference, set only when the provider attested the credential. */
   owner?: string;
 };
 
-/**
- * Attestation sends the CLI's own access token to its provider, so it runs only when the
- * owning plugin opts in. For Claude that is
- * `plugins.entries.anthropic.config.historyRecovery.attestNativeLogin: true`. Off by default:
- * the native login then has no owner, so no account is recorded for its turns.
- */
 export function isNativeCliLoginAttestationEnabled(
   backendId: string,
   config: OpenClawConfig | undefined,
@@ -505,15 +491,8 @@ export function isNativeCliLoginAttestationEnabled(
   );
 }
 
-/**
- * Owner of the native login a local run of this CLI backend would use under
- * `env`, attested by the provider for the credential itself rather than read
- * from local account metadata. No owner when the backend has no native login or
- * the attestation fails; callers must then treat history as unknown.
- */
 export async function resolveNativeCliLoginOwner(
   backendId: string,
-  /** Environment the CLI process receives; the Gateway process is not the identity source. */
   env: NodeJS.ProcessEnv,
 ): Promise<NativeCliLoginAttestation> {
   return backendId === "claude-cli" ? await attestClaudeNativeLoginOwner({ env }) : {};

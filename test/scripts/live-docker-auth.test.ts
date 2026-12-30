@@ -59,6 +59,7 @@ function runDockerRunArgs(pathPrefix: string) {
     "unset OPENCLAW_LIVE_DOCKER_DISABLE_RESOURCE_LIMITS OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS",
     "unset OPENCLAW_LIVE_DOCKER_MEMORY OPENCLAW_DOCKER_E2E_MEMORY",
     "unset OPENCLAW_LIVE_DOCKER_CPUS OPENCLAW_DOCKER_E2E_CPUS",
+    "export OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=32",
     "unset OPENCLAW_LIVE_DOCKER_PIDS_LIMIT OPENCLAW_DOCKER_E2E_PIDS_LIMIT",
     "ARGS=()",
     "openclaw_live_init_docker_run_args ARGS 42s || exit $?",
@@ -181,7 +182,6 @@ describe("scripts/lib/live-docker-auth.sh", () => {
     const result = runBash(
       [
         sourceAuth,
-        // Capture the real helper's argv without starting Docker or changing ownership.
         "docker() { printf '%s\\0' \"$@\"; }",
         'openclaw_live_chown_bind_dirs_for_container_user fixture-image 1000:1000 "$1"',
       ],

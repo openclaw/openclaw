@@ -73,7 +73,6 @@ suite.define(() => {
         expect(await toggle.evaluate((element) => element.matches(":focus"))).toBe(true);
         expect(await editor?.evaluate((element) => element.isConnected)).toBe(true);
 
-        // A second edit must remain usable while the first save's snapshot is pending.
         await gateway.deferNext("config.set");
         await toggle.click();
         await gateway.resolveDeferred("config.get");

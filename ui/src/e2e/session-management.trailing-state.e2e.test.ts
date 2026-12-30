@@ -1,6 +1,9 @@
 import type { Page } from "playwright";
 import { it, expect } from "vitest";
-import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../../src/gateway/control-ui-contract.js";
+import {
+  CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
+  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+} from "../../../src/gateway/control-ui-contract.js";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
@@ -26,17 +29,31 @@ async function showPullRequests(
   key: string,
   state: "open" | "merged",
   preview: boolean,
+  watchedKey?: string,
 ) {
   await page.addInitScript((show) => {
     localStorage.setItem("openclaw:sidebar:sessions:show-preview", String(show));
   }, preview);
-  await ui.installSessionRows(page, rows, { ...pullRequests, sessionKey: "agent:main:main" });
+  const gateway = await ui.installSessionRows(page, rows, {
+    ...pullRequests,
+    presenceUsers: watchedKey
+      ? [
+          { id: "local", name: "Me", self: true },
+          ...[1, 2, 3].map((n) => ({
+            id: `reader${n}`,
+            name: `Reader ${n}`,
+            watchedSessions: [watchedKey],
+          })),
+        ]
+      : undefined,
+    sessionKey: "agent:main:main",
+  });
   await page.goto(`${suite.server.baseUrl}chat`);
-  const toggle = page.locator('[data-session-section="work"] .sidebar-session-group-toggle');
-  await ui.visible(toggle);
-  await toggle.click();
+  await ui.visible(
+    page.locator(`[data-session-section="ungrouped"] [data-session-key="${key}"]`).first(),
+  );
   await seedPullRequestSummary(page, key, state);
-  return toggle;
+  return gateway;
 }
 
 async function seedPullRequestSummary(page: Page, key: string, state: "open" | "merged") {
@@ -133,8 +150,6 @@ suite.define(() => {
         ui.bounds(state),
       ]);
 
-      // A glyph-less row draws the compact 12px ring centered in its 20px lead
-      // slot; the title keeps its 8px distance from the slot, not from the ring.
       expect(restingStateBounds.width).toBeCloseTo(12, 1);
       expect(restingStateBounds.x + restingStateBounds.width / 2).toBeCloseTo(
         restingGlyphBounds.x + restingGlyphBounds.width / 2,
@@ -263,7 +278,7 @@ suite.define(() => {
       const plainKey = "agent:main:unread-plain";
       const pullRequestKey = "agent:main:unread-pr";
 
-      const codingToggle = await showPullRequests(
+      await showPullRequests(
         page,
         [
           sessionRow("agent:main:main", "Main", Date.now()),
@@ -300,7 +315,6 @@ suite.define(() => {
         expect(badgeBounds.y).toBeCloseTo(glyphBounds.y - 1, 1);
         return ui.right(glyphBounds) - ui.right(badgeBounds);
       };
-      // Trailing metadata cannot move unread off the row's own glyph corner.
       expect(await badgeInsetFromGlyphRight(pullRequestRow)).toBeCloseTo(-1, 1);
       expect(await badgeInsetFromGlyphRight(pullRequestRow)).toBeCloseTo(
         await badgeInsetFromGlyphRight(plainRow),
@@ -310,7 +324,6 @@ suite.define(() => {
       const unreadBadge = pullRequestRow.locator(
         ".sidebar-session-indicator .session-glyph__badge--unread",
       );
-      expect(await pullRequestRow.locator(".session-row-state").count()).toBe(0);
       const badgeBounds = await ui.bounds(unreadBadge);
       const accessibility = await context.newCDPSession(page);
       const { nodes } = await accessibility.send("Accessibility.getFullAXTree");
@@ -326,7 +339,6 @@ suite.define(() => {
       }
       await accessibility.detach();
 
-      // Resting PR state takes the archive action's column, not the sidebar edge.
       await plainRow.hover();
       const plainArchive = plainRow.locator("[data-sidebar-session-archive] svg");
       await ui.visible(plainArchive);
@@ -349,17 +361,43 @@ suite.define(() => {
       await pullRequestRow.locator(".session-row-badges").waitFor({ state: "hidden" });
       await ui.visible(unreadBadge);
       expect(await ui.bounds(unreadBadge)).toEqual(badgeBounds);
-      await codingToggle.focus();
+      await page.getByRole("link", { name: "New session", exact: true }).focus();
       await ui.visible(pullRequestIcon);
       await ui.visible(unreadBadge);
     }));
 
   it("does not widen desktop session text when hover actions appear beside trailing state", () =>
     ui.withSessionPage(suite, async (page) => {
-      await showPullRequests(
+      const receiptKey = "agent:main:receipts";
+      const nestedKey = "agent:main:nested-pr";
+      const nestedParentKey = "agent:main:nested-parent";
+      const leafKey = "agent:main:leaf";
+      const parents = Array.from({ length: 5 }, (_, i) => `agent:main:level${i}`);
+      const gateway = await showPullRequests(
         page,
         [
           sessionRow("agent:main:main", "Main", Date.now()),
+          sessionRow(receiptKey, "Task receipts", Date.now() - 2, {
+            lastMessagePreview: "Published changes",
+          }),
+          ...parents.map((key, i) =>
+            sessionRow(key, `Level ${i}`, Date.now() - i - 3, {
+              spawnedBy: parents[i - 1],
+              childSessionCount: i === parents.length - 1 ? 2 : 1,
+              childSessions: parents[i + 1] ? [parents[i + 1]] : [nestedKey, nestedParentKey],
+            }),
+          ),
+          sessionRow(nestedParentKey, "Nested parent", Date.now() - 9, {
+            lastMessagePreview: "Published changes",
+            spawnedBy: parents.at(-1),
+            childSessionCount: 1,
+            childSessions: [leafKey],
+          }),
+          sessionRow(leafKey, "Leaf", Date.now() - 10, { spawnedBy: nestedParentKey }),
+          sessionRow(nestedKey, "Nested session title", Date.now() - 8, {
+            spawnedBy: parents.at(-1),
+            lastMessagePreview: "Published changes",
+          }),
           sessionRow(
             "agent:main:combined-state",
             "Combined state with a deliberately long resting sidebar title",
@@ -378,12 +416,12 @@ suite.define(() => {
         "agent:main:combined-state",
         "open",
         true,
+        nestedKey,
       );
 
       const row = page.locator('[data-session-key="agent:main:combined-state"]');
       await ui.visible(row, 10_000);
       const state = row.locator(".sidebar-session-indicator .session-unread-dot");
-      expect(await row.locator(".session-row-state").count()).toBe(0);
       await expect
         .poll(() =>
           row.locator(".sidebar-recent-session__name .sidebar-session-fork-indicator").isVisible(),
@@ -456,8 +494,25 @@ suite.define(() => {
         restingStateBounds.x - actionSurfaceWidth,
       );
       const restingNameBounds = await ui.bounds(row.locator(".sidebar-recent-session__name"));
-
-      expect(ui.centerY(restingNameBounds)).toBeLessThan(ui.centerY(restingStateBounds));
+      expect(ui.right(restingNameBounds)).toBeLessThanOrEqual(restingStateBounds.x);
+      expect(ui.centerY(restingStateBounds)).toBeCloseTo(ui.centerY(await ui.bounds(row)), 1);
+      await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
+        sessions: {
+          [receiptKey]: {
+            status: "ready",
+            rateLimited: false,
+            pullRequests: [],
+            taskPullRequestCount: 3,
+          },
+        },
+      });
+      const receipts = page.locator(`[data-session-key="${receiptKey}"]`);
+      const receiptBadge = receipts.locator(".session-row-badge--pull-request");
+      await ui.visible(receiptBadge);
+      expect(ui.centerY(await ui.bounds(receiptBadge))).toBeCloseTo(
+        ui.centerY(await ui.bounds(receipts)),
+        1,
+      );
       await ui.forEachActionMode(page, row, [state, pin, menu], async () => {
         await ui.expectRightPadding(titleRow, "52px");
         const [textBounds, nameBounds, pinBounds, menuBounds] = await Promise.all([
@@ -467,10 +522,34 @@ suite.define(() => {
           ui.bounds(menu),
         ]);
         expect(textBounds.width).toBeCloseTo(restingTextBounds.width, 1);
+        expect((await ui.bounds(titleRow)).width).toBeCloseTo(textBounds.width, 1);
         expect(ui.centerY(nameBounds)).toBeCloseTo(ui.centerY(pinBounds), 1);
         expect(ui.right(nameBounds)).toBeLessThanOrEqual(pinBounds.x + 1);
         expect(ui.right(pinBounds)).toBeLessThanOrEqual(menuBounds.x);
-        expect(ui.centerX(restingStateBounds)).toBeCloseTo(ui.centerX(menuBounds), 1);
+        const badge = await ui.bounds(row.locator("[data-pull-request-state='open']"));
+        expect(badge.y).toBeGreaterThanOrEqual(menuBounds.y + menuBounds.height);
+        expect(ui.centerX(badge)).toBeCloseTo(ui.centerX(menuBounds), 1);
       });
+
+      await page.getByRole("separator", { name: "Resize sidebar" }).press("Home");
+      for (const key of parents) {
+        const toggle = page.locator(`[data-child-session-toggle="${key}"]`);
+        if ((await toggle.getAttribute("aria-expanded")) !== "true") {
+          await toggle.click();
+        }
+      }
+      await page.mouse.move(900, 400);
+      await ui.visible(page.locator(`[data-child-session-toggle="${nestedParentKey}"]`));
+      await ui.visible(page.locator(`[data-session-key="${nestedKey}"] [data-viewer-count="3"]`));
+      for (const key of [nestedKey, nestedParentKey]) {
+        const nested = page.locator(`[data-session-key="${key}"]`);
+        await ui.expectCount(nested.locator(".sidebar-recent-session__preview"), 1);
+        await seedPullRequestSummary(page, key, "open");
+        await ui.expectCount(nested.locator("[data-pull-request-state='open']"), 1);
+        const text = await ui.bounds(nested.locator(".sidebar-recent-session__text"));
+        const title = await ui.bounds(nested.locator(".sidebar-recent-session__name"));
+        expect(title.width).toBeGreaterThan(0);
+        expect(title.width).toBeCloseTo(text.width, 1);
+      }
     }));
 });

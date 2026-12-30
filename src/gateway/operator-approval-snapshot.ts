@@ -1,7 +1,6 @@
 import type { ApprovalSnapshot } from "../../packages/gateway-protocol/src/index.js";
 import type { OperatorApprovalRecord } from "./operator-approval-store.js";
 
-/** Project one durable row into the reviewer-safe public approval shape. */
 export function projectOperatorApprovalSnapshot(
   record: OperatorApprovalRecord,
   controlUiBasePath: string,

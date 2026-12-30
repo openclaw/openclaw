@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it as baseIt, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
@@ -20,6 +22,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readDatabaseIdentityBirthtime } from "../infra/sqlite-worker-identity.js";
 import * as worker from "../infra/sqlite-worker-store.js";
 import { DEFAULT_WORKER_PENDING_TASKS } from "../infra/worker-task-capacity.js";
+import * as logging from "../logging/logger.js";
 import { sessionChanges, type SessionRowChange } from "../sessions/session-row-changes.js";
 import { prepareOpenClawAgentDatabaseRegistrySnapshotRead } from "../state/openclaw-agent-db-registry-listing.js";
 import {
@@ -137,6 +140,77 @@ function restrictedEntry(sessionId: string, lifecycleRevision: string): SessionE
     createdActor: { type: "human", source: "profile", id: "creator" },
   };
 }
+
+it("diagnoses pending and committed authorization changes once without disclosing fact values", async ({
+  harness,
+}) => {
+  logging.setLoggerOverride({ level: "warn", file: `${harness.storePath}.diagnostics.log` });
+  using _ = { [Symbol.dispose]: () => logging.resetLogger() };
+  const warnings: Array<Record<string, unknown>> = [];
+  logging.getLogger().attachTransport((record) => {
+    const values = Object.values(record);
+    const metadata = values.find((value) => isRecord(value) && "changes" in value);
+    if (
+      values.some(
+        (value) => typeof value === "string" && value === "Session authorization facts changed",
+      ) &&
+      isRecord(metadata)
+    ) {
+      warnings.push(metadata);
+    }
+  });
+  const { cfg, sessionKey } = harness;
+  const original = {
+    ...restrictedEntry("private-session-id", "private-revision"),
+    label: "private message content",
+  };
+  harness.write(original);
+  using pending = releasing(await harness.prepare());
+  harness.transaction((database) => {
+    writeSessionEntry(database, sessionKey, { ...original, visibility: "draft" });
+    expect(() => pending.readCurrent(cfg)).toThrow(unavailableMessage);
+    expect(() => pending.readCurrent(cfg)).toThrow(unavailableMessage);
+    expect(warnings).toHaveLength(1);
+    const warning = expectDefined(warnings[0], "pending authorization warning");
+    expect(warning).toMatchObject({ publicationState: "pending" });
+    expect(JSON.parse(String(warning.changes))).toEqual(
+      expect.arrayContaining([
+        {
+          field: "visibility",
+          before: expect.stringMatching(/^[a-f0-9]{64}$/),
+          after: expect.stringMatching(/^[a-f0-9]{64}$/),
+        },
+      ]),
+    );
+  });
+  using committed = releasing(await harness.prepare());
+  harness.commit({ ...original, visibility: "draft", lifecycleRevision: "private-successor" });
+  expect(() => committed.readCurrent(cfg)).toThrow(unavailableMessage);
+  expect(() => committed.readCurrent(cfg)).toThrow(unavailableMessage);
+  expect(warnings).toHaveLength(2);
+  const warning = expectDefined(warnings[1], "committed authorization warning");
+  expect(warning).toMatchObject({ publicationState: "committed" });
+  expect(JSON.parse(String(warning.changes))).toEqual(
+    expect.arrayContaining([
+      {
+        field: "lifecycleRevision",
+        before: expect.stringMatching(/^[a-f0-9]{64}$/),
+        after: expect.stringMatching(/^[a-f0-9]{64}$/),
+      },
+    ]),
+  );
+  const serialized = JSON.stringify(warnings);
+  for (const value of [
+    original.sessionId,
+    original.lifecycleRevision,
+    original.label,
+    "private-successor",
+    "read-only",
+    "draft",
+  ]) {
+    expect(serialized).not.toContain(value);
+  }
+});
 
 function expectWithoutHostSql(action: () => void) {
   const sql = observeHostDataSql();
@@ -667,7 +741,6 @@ it("publishes durable sharing facts before observers", async ({ harness }) => {
   let prepared: Awaited<ReturnType<typeof prepareSessionMutationFacts>> | undefined;
   const observed: Array<{ visibility: SessionEntry["visibility"]; member: boolean }> = [];
   const observationErrors: unknown[] = [];
-  // This observer precedes the retained reader: installation must belong to commit, not notification order.
   const stop = sessionChanges.subscribe((change) => {
     if (
       prepared &&
@@ -782,7 +855,6 @@ it.for([
           } else if (change === "retirement") {
             await closeOpenClawAgentDatabaseByPathAsync(storePath, "main");
           } else if (change === "lifecycle" || change === "replacement") {
-            // Exercise the entry publisher itself, without a separate lifecycle event.
             harness.commit(
               {
                 ...entry,
@@ -869,7 +941,6 @@ it("requires an existing session before preparing sharing facts", async ({ harne
   expect(harness.authorize(facts)?.message).toContain("session is draft");
 });
 
-// Alias retargets apply to the next preparation; captured requests retain their physical store.
 it.for(["pending", "prepared"] as const)(
   "does not transfer %s sharing facts through a same-path replacement",
   async (phase, { state, harness }) => {

@@ -1,10 +1,12 @@
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveUserFilesystemPath } from "../infra/home-dir.js";
 
+export { isImmutableGitCommitRef } from "../infra/git-commit-ref.js";
+
 const GIT_SPEC_PREFIX = "git:";
-const FULL_GIT_COMMIT_PATTERN = /^[0-9a-f]{40}$/i;
 
 type ParsedGitPluginSpec = {
   input: string;
@@ -13,10 +15,6 @@ type ParsedGitPluginSpec = {
   label: string;
   normalizedSpec: string;
 };
-
-export function isImmutableGitCommitRef(ref: string | undefined): boolean {
-  return FULL_GIT_COMMIT_PATTERN.test(ref ?? "");
-}
 
 function splitGitSpecRef(input: string): { base: string; ref?: string } {
   const hashIndex = input.lastIndexOf("#");
@@ -35,9 +33,8 @@ function splitGitSpecRef(input: string): { base: string; ref?: string } {
     const base = input.slice(0, atIndex);
     const ref = normalizeOptionalString(input.slice(atIndex + 1));
     if (
-      process.platform === "win32" &&
-      (isLocalGitPath(base) || /^file:\/\//i.test(base)) &&
-      /[\\/]$/.test(base)
+      (base.endsWith("/") || base.endsWith(path.sep)) &&
+      (isLocalGitPath(base) || /^file:\/\//i.test(base))
     ) {
       continue;
     }
@@ -55,6 +52,19 @@ function splitGitSpecRef(input: string): { base: string; ref?: string } {
   }
 
   return { base: input };
+}
+
+export function formatLocalGitSpecForDisplay(spec: string): string | undefined {
+  if (!/^git:file:\/\//i.test(spec)) {
+    return undefined;
+  }
+  const { base, ref } = splitGitSpecRef(spec.slice(GIT_SPEC_PREFIX.length));
+  try {
+    const localPath = fileURLToPath(base);
+    return ref ? `${localPath} (ref: ${ref})` : localPath;
+  } catch {
+    return undefined;
+  }
 }
 
 function isLocalGitPath(value: string): boolean {
@@ -134,7 +144,6 @@ function normalizeGitLabel(value: string): string {
 }
 
 export function formatGitPluginSpec(url: string, ref?: string): string {
-  // A normalized Windows path can make an @ref mistaken for part of a local repository path.
   const separator = process.platform === "win32" && path.isAbsolute(url) ? "#" : "@";
   return `git:${url}${ref ? `${separator}${ref}` : ""}`;
 }
@@ -158,7 +167,7 @@ export function parseGitPluginSpec(raw: string): ParsedGitPluginSpec | null {
 
   const localPath = isLocalGitPath(base);
   let normalized: { url: string; label: string };
-  if (looksLikeGitHubRepoShorthand(base) || looksLikeGitHubHostPath(base)) {
+  if (!localPath && (looksLikeGitHubRepoShorthand(base) || looksLikeGitHubHostPath(base))) {
     const repo = stripGitSuffix(base.replace(/^github\.com\//i, ""));
     normalized = { url: `https://github.com/${repo}.git`, label: repo };
   } else if (hasHttpUrlPrefix(base) || isGitUrl(base) || localPath) {

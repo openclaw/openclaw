@@ -23,7 +23,6 @@ const mocks = vi.hoisted(() => ({
   enqueue: vi.fn<typeof enqueueSessionEventForHost>(() => receipt("notice-turn")),
   acknowledge: vi.fn(async () => {}),
 }));
-// A shared worker may retain an earlier module's owner and its different queue/handoff bindings.
 vi.mock("../shared/global-singleton.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../shared/global-singleton.js")>();
   const resolve = actual.resolveGlobalSingleton;
@@ -87,7 +86,7 @@ function receipt(id: string, settled = Promise.resolve(done)) {
 
 it.each([
   ["session-state:efbbbf6167656e743a6d61696e", "\uFEFFagent:main"],
-  ["session-state:ff", undefined], // Strict UTF-8 prevents corrupt watcher-cursor collisions.
+  ["session-state:ff", undefined],
   ["other:ff", undefined],
   ...["", "abc", "zz"].map((hex) => [`session-state:${hex}`, undefined] as const),
 ] as const)("decodes only valid session-state context keys: %s", (key, expected) => {

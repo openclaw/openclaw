@@ -92,6 +92,18 @@ function mockGateway() {
 
 describe("conversation tools", () => {
   afterEach(() => vi.restoreAllMocks());
+  it("advertises the default and effective conversation limit", async () => {
+    const callGateway = mockGateway();
+    const tool = conversationTool("list", operatorOptions);
+    await tool.execute("default", {});
+    await tool.execute("maximum", { limit: 101 });
+    expect(callGateway.mock.calls.map(([call]) => call.params)).toMatchObject([
+      { limit: 50 },
+      { limit: 100 },
+    ]);
+    expect(tool.description).toContain("limit defaults to 50 and caps at 100");
+  });
+
   it("lists opaque external addresses independently from sessions", async () => {
     const callGateway = mockGateway();
     const result = await execute("list", {
@@ -159,7 +171,7 @@ describe("conversation tools", () => {
     expect(first.params).toMatchObject(request.mock.calls[0]?.[1]);
   });
 
-  it("validates references and owner access before Gateway delivery", async () => {
+  it("validates references before Gateway delivery and leaves owner access to the turn gate", async () => {
     const callGateway = mockGateway();
     await expect(
       conversationTool("send", { config: {} }).execute("send", {
@@ -167,10 +179,6 @@ describe("conversation tools", () => {
         message: "hello",
       }),
     ).rejects.toThrow("Invalid conversationRef");
-    for (const kind of ["list", "send", "turn"] as const) {
-      const tool = conversationTool(kind, { senderIsOwner: false, config: {} });
-      await expect(tool.execute("blocked", message)).rejects.toThrow("require owner access");
-    }
     expect(callGateway).not.toHaveBeenCalled();
     for (const name of ["conversations_list", "conversations_send", "conversations_turn"]) {
       expect(GATEWAY_OWNER_ONLY_CORE_TOOLS).toContain(name);

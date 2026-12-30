@@ -36,7 +36,10 @@ import { sharedVitestConfig } from "./vitest/vitest.shared.config.ts";
 import { toolingIsolatedTestFiles } from "./vitest/vitest.tooling-isolated-paths.mjs";
 import { createToolingIsolatedVitestConfig } from "./vitest/vitest.tooling-isolated.config.ts";
 import { createUiVitestConfig } from "./vitest/vitest.ui.config.ts";
-import { isUnitFastTestFile } from "./vitest/vitest.unit-fast-paths.mjs";
+import {
+  isUnitFastIsolatedTestFile,
+  isUnitFastTestFile,
+} from "./vitest/vitest.unit-fast-paths.mjs";
 import { createWizardVitestConfig } from "./vitest/vitest.wizard.config.ts";
 
 function matchingExcludePatterns(patterns: string[], file: string): string[] {
@@ -58,12 +61,11 @@ function expectDefaultIsolatedRunner(config: {
   expect(testConfig.isolate).toBe(true);
   expect(testConfig.runner).toBeUndefined();
 }
-function expectForkedNonIsolatedRunner(
-  config: { test?: { pool?: unknown; isolate?: unknown; runner?: unknown } },
-  pool: "forks" | typeof diagnosticForksPool = "forks",
-) {
+function expectForkedNonIsolatedRunner(config: {
+  test?: { pool?: unknown; isolate?: unknown; runner?: unknown };
+}) {
   const testConfig = requireTestConfig(config);
-  expect(testConfig.pool).toBe(pool);
+  expect(testConfig.pool).toBe("forks");
   expect(testConfig.isolate).toBe(false);
   expect(normalizeConfigPath(testConfig.runner)).toBe("test/non-isolated-runner.ts");
 }
@@ -244,6 +246,15 @@ describe("scoped vitest configs", () => {
     expect(processTestConfig.env).toMatchObject({
       ESBUILD_WORKER_THREADS: "0",
     });
+  });
+
+  it.each([
+    "src/cli/agent-local-followup-exec.process.test.ts",
+    "src/cli/agent-local-subagent-spawn.process.test.ts",
+  ])("keeps local-agent process workflow %s out of fast unit workers", (file) => {
+    expect(requireTestConfig(defaultCliProcessConfig).include).toContain(file);
+    expect(isUnitFastTestFile(file)).toBe(false);
+    expect(isUnitFastIsolatedTestFile(file)).toBe(false);
   });
 
   it("keeps native SQLite runtime config tests in forked workers", () => {

@@ -193,6 +193,13 @@ describe("lmstudio setup", () => {
       capabilities: { trained_for_tool_use: true },
       loaded_instances: [{ id: key, config: { context_length: context } }],
     });
+  it("rejects a detected model whose loaded context is too small for chat", async () => {
+    listModels([loaded(qwen, 16_384)]);
+    await expect(
+      prepareGuided({ config: {}, env: {}, modelRef: `lmstudio/${qwen}` }),
+    ).rejects.toThrow(/32,768 tokens/);
+  });
+
   type GuidedCase = {
     models: LmstudioModelWire[];
     selected?: string;
@@ -203,6 +210,7 @@ describe("lmstudio setup", () => {
     ${"rank"}       | ${[loaded(llama), loaded(qwen), loaded("nomic-embed-text")]}                            | ${qwen}      | ${undefined}
     ${"downloaded"} | ${[{ ...loaded(qwen), loaded_instances: [] }, loaded(llama)]}                           | ${llama}     | ${undefined}
     ${"small"}      | ${[loaded(llama), loaded(qwen, 8192)]}                                                  | ${llama}     | ${undefined}
+    ${"16K"}        | ${[loaded(qwen, 16_384), loaded(llama)]}                                                | ${llama}     | ${undefined}
     ${"unmeasured"} | ${[{ ...loaded(qwen), loaded_instances: undefined }]}                                   | ${undefined} | ${undefined}
     ${"filter"}     | ${[wireModel("embed", { type: "embedding" }), wireModel("chat-only"), loaded(modelId)]} | ${modelId}   | ${undefined}
     ${"chat-only"}  | ${[wireModel("chat-only"), loaded(modelId)]}                                            | ${undefined} | ${"chat-only"}

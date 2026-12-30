@@ -227,7 +227,7 @@ suite.define(() => {
             "chat.metadata",
             "chat.startup",
             "progressCard.get",
-            "sessions.companion.state",
+            "sessions.files.list",
           ],
           historyMessages: [
             {
@@ -354,7 +354,7 @@ suite.define(() => {
         await captureProof(page, "details-wide.png");
 
         await page.setViewportSize({ height: 900, width: 1280 });
-        await openChatSidePanelType(page, "Side chat");
+        await openChatSidePanelType(page, "Files");
         await openChatDetails(visiblePane);
         await expect
           .poll(() => visiblePane.locator('[data-progress-card-placement="details"]').count())
@@ -377,7 +377,7 @@ suite.define(() => {
           .poll(() => visiblePane.locator(".chat-thread").textContent())
           .not.toContain("Implementation is moving.");
         await expectVisibleLastActivity("details");
-        await captureProof(page, "details-with-side-chat.png");
+        await captureProof(page, "details-with-files.png");
 
         const sidePanel = visiblePane.locator(".sidebar-region__right-runtime .side-panel");
         await focusChatSidePanel(page);
@@ -706,7 +706,6 @@ suite.define(() => {
           await card.getByRole("button", { name: "Task progress options" }).press("Enter");
           const hideCard = card.getByRole("menuitem", { name: "Hide this card", exact: true });
           await hideCard.press("Enter");
-          // Keyboard selection may wait for the lazy menu runtime; let it finish before resizing.
           await hideCard.waitFor({ state: "hidden" });
           expect(await card.count()).toBe(1);
           await page.setViewportSize({ width, height: 900 });

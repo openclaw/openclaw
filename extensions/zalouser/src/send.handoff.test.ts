@@ -42,6 +42,23 @@ afterEach(async () => {
 });
 
 describe("Zalouser registered send handoff", () => {
+  it("delivers marker padding and astral styles through the registered sender", async () => {
+    const result = await harness.send("message.text", { text: "> \t\r\n**🦊x**\r\n>\t" });
+    expect(harness.requests).toHaveLength(1);
+    expect(harness.requests[0]).toMatchObject({
+      path: "/api/message/sms",
+      params: { message: "\n🦊x\n" },
+    });
+    expect(JSON.parse(harness.requests[0]!.params.textProperties as string)).toEqual({
+      styles: [{ start: 1, len: 3, st: "b" }],
+      ver: 0,
+    });
+    expect(result).toMatchObject({
+      messageId: "message-1",
+      receipt: { platformMessageIds: ["message-1"] },
+    });
+  });
+
   it.each([false, true])(
     "rechecks the SDK fetch caller after effect preparation (retired=%s)",
     async (retired) => {
@@ -132,6 +149,9 @@ describe("Zalouser registered send handoff", () => {
   it("sendPayload uploads and delivers an allowed group image", async () => {
     const result = await harness.send("sendPayload", { mediaUrl: imageUrl, to: "group:300" });
     expect(result.messageId).toBe("message-1");
+    expect(result.receipt).not.toHaveProperty("threadId");
+    expect(result.receipt?.parts[0]).toMatchObject({ raw: { conversationId: "300" } });
+    expect(result.receipt?.parts[0]).not.toHaveProperty("threadId");
     expect(harness.requests.map(({ path }) => path)).toEqual([
       "/api/group/photo_original/upload",
       "/api/group/photo_original/send",
@@ -298,6 +318,9 @@ describe("Zalouser registered send handoff", () => {
     });
     expect(result.messageId).toBe("message-1");
     expect(result.receipt?.platformMessageIds).toEqual(["message-1"]);
+    expect(result.receipt).not.toHaveProperty("threadId");
+    expect(result.receipt?.parts[0]).toMatchObject({ raw: { conversationId: "200" } });
+    expect(result.receipt?.parts[0]).not.toHaveProperty("threadId");
     expect(dispatchAtRequest).toEqual([
       { path: "/api/message/asyncfile/upload", visibleDispatch: false },
       { path: "/voice.aac", visibleDispatch: false },
@@ -321,6 +344,7 @@ describe("Zalouser registered send handoff", () => {
       },
     });
     await expect(send).rejects.toThrow("503");
+    await expect(send).rejects.not.toHaveProperty("deliveryResult.receipt.threadId");
     await expect(send).rejects.toMatchObject({
       deliveryResult: {
         messageIds: [captionId],

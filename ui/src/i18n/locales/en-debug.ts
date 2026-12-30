@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Diagnostic data copy loads with its content; panel headings and labels stay eager.
 const enDebug = {
   debug: {
     snapshotsTitle: "Snapshots",
@@ -44,7 +43,7 @@ const enDebug = {
       unavailable: "Unavailable",
       lanes: "Lanes",
       status: "Event loop / status",
-      activeRuns: "Active runs",
+      activeRuns: "Working sessions",
       events: "Events",
       cpu: "CPU",
       memory: "Memory",
@@ -74,8 +73,8 @@ const enDebug = {
       totalShort: "{value} total",
       delayP99: "Delay p99",
       uptime: "Uptime",
-      activeRunsCount: "{count} active",
-      noActiveRuns: "No active runs.",
+      activeRunsCount: "{count} working",
+      noActiveRuns: "No working sessions.",
     },
   },
 } satisfies TranslationMap;
@@ -83,7 +82,6 @@ const enDebug = {
 export const registerDebugEnglish = Object.assign(
   () => {
     const { lanes, overlay, ...sections } = enDebug.debug;
-    // Preserve the eager namespaces and their existing readers.
     Object.assign(en.debug, sections);
     Object.assign(en.debug.lanes, lanes);
     Object.assign(en.debug.overlay, overlay);

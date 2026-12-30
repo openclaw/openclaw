@@ -4,7 +4,6 @@ import * as nativeModuleRequire from "../../../plugins/native-module-require.js"
 export async function prepareLegacyConfigMigrationRuntime(): Promise<() => void> {
   const bindingRepair = await import("./legacy-config-binding-repair.runtime.js");
   const loadModule = nativeModuleRequire.tryNativeRequireModule;
-  // Keep unit-test migrations in Vitest's graph so their existing module mocks apply.
   const moduleLoader = vi
     .spyOn(nativeModuleRequire, "tryNativeRequireModule")
     .mockImplementation((modulePath, options) =>

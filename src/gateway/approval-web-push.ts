@@ -1,5 +1,3 @@
-// Delivers generic approval notifications to Web Push subscriptions whose
-// persisted browser binding still has current approval and visibility access.
 import { createHash } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -21,9 +19,13 @@ import {
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import { resolveControlUiWebPushUrl } from "./control-ui-shared.js";
 import type { ExecApprovalRecord } from "./exec-approval-manager.js";
-import { canNotificationRecipientReceive } from "./notification-authority.js";
+import {
+  canNotificationRecipientReceive,
+  readNotificationAgentName,
+} from "./notification-authority.js";
 import {
   approvalNotificationIntent,
+  approvalRequestDetail,
   renderNotificationCopy,
   type NotificationIntent,
 } from "./notification-intent.js";
@@ -56,16 +58,25 @@ type ApprovalRequestWebPushDelivery = {
 };
 
 function approvalNotificationCopy(params: {
-  intent: NotificationIntent;
-  preferences: CurrentWebPushTarget["preferences"];
+  cfg: OpenClawConfig;
+  intent: NotificationIntent & { path: string };
+  target: Pick<CurrentWebPushTarget, "preferences" | "principal">;
   icon?: string;
 }) {
-  const label = params.preferences.label ? `${params.preferences.label} · ` : "";
-  const copy = renderNotificationCopy(params.intent, params.preferences.detailLevel);
+  const { preferences } = params.target;
+  const label = preferences.label ? `${preferences.label} · ` : "";
+  const copy = renderNotificationCopy(params.intent, preferences.detailLevel, {
+    agentName: readNotificationAgentName(params.intent, params.cfg),
+  });
   return {
-    ...(params.preferences.detailLevel !== "private" && params.icon ? { icon: params.icon } : {}),
+    ...(preferences.detailLevel !== "private" && params.icon ? { icon: params.icon } : {}),
     title: `${label}${copy.title}`,
     body: copy.body,
+    url: resolveControlUiWebPushUrl(
+      params.cfg,
+      params.intent.path,
+      Boolean(params.target.principal),
+    ),
   };
 }
 
@@ -97,7 +108,6 @@ function sendApprovalNotificationGroups(params: {
           ...copy,
           renotify: false,
           tag: params.intent.tag,
-          url: resolveControlUiWebPushUrl(params.cfg, params.intent.path),
         },
         deliveryOptions: {
           TTL: params.ttlSeconds,
@@ -124,9 +134,11 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
   const source = isRecord(params.record.request) ? params.record.request : undefined;
   const agentId = normalizeOptionalString(source?.agentId);
   const sessionKey = normalizeOptionalString(source?.sessionKey);
+  const detail = approvalRequestDetail(source);
   const intent = approvalNotificationIntent({
     approvalId: params.record.id,
     terminal: false,
+    ...(detail ? { detail } : {}),
     ...(agentId ? { agentId } : {}),
     ...(sessionKey ? { sessionKey } : {}),
     canReceive: ({ cfg, client, sessionAccess }) =>
@@ -187,8 +199,6 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
         );
       }),
     });
-    // Receipt persistence can yield. Recheck recipients and approval lifetime in
-    // the network continuation so revoked or resolved requests never dispatch.
     const now = Date.now();
     if (
       currentEligibleTargets.length === 0 ||
@@ -199,10 +209,12 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
     }
     const ttlSeconds = Math.ceil((params.record.expiresAtMs - now) / 1_000);
     const requestGroups = new Map<string, ApprovalNotificationGroup>();
-    for (const { subscription, preferences } of currentEligibleTargets) {
+    for (const target of currentEligibleTargets) {
+      const { subscription } = target;
       const copy = approvalNotificationCopy({
+        cfg,
         intent,
-        preferences,
+        target,
         icon: currentWebPushAgentIcon(cfg, preparedIcon),
       });
       const key = JSON.stringify(copy);
@@ -238,7 +250,6 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
     : null;
 }
 
-/** Retains successful request targets so terminal state replaces their tagged alert. */
 export function createApprovalWebPushDelivery(params: {
   getRuntimeConfig: () => OpenClawConfig;
   log?: { warn?: (message: string) => void };
@@ -333,8 +344,9 @@ export function createApprovalWebPushDelivery(params: {
                 continue;
               }
               const copy = approvalNotificationCopy({
+                cfg,
                 intent,
-                preferences: target.preferences,
+                target,
                 icon: currentWebPushAgentIcon(cfg, preparedIcon),
               });
               const key = JSON.stringify(copy);
@@ -378,7 +390,6 @@ export function createApprovalWebPushDelivery(params: {
     );
 
   return {
-    /** Sends a request notification only when at least one browser has a durable binding. */
     handleRequested<TPayload>(record: ExecApprovalRecord<TPayload>): Promise<boolean> {
       const requestPush = deliverBoundApprovalWebPush({
         record,

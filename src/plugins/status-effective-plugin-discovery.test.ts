@@ -110,7 +110,6 @@ it("only reuses a snapshot that answers for the whole config", () => {
   const full = countResolve(fullSnapshot);
   const withoutSnapshot = resolveEffectivePluginIds({ config, env });
   clearPluginMetadataLifecycleCaches();
-  // A scoped install-source lookup must not truncate a whole-config answer.
   const scopedSnapshot = loadPluginMetadataSnapshot({ config, env, pluginIds: ["other-plugin"] });
   clearPluginMetadataLifecycleCaches();
   const scoped = countResolve(scopedSnapshot);

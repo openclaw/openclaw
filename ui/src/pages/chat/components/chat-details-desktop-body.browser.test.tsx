@@ -119,11 +119,9 @@ it("keeps the compact floor when first facts and Environment arrive together", a
 });
 
 it("adds no handoff measurements or animations to cached and settled scrolling", async () => {
-  // Cached admission resolves both real lazy modules before interaction measurement.
   await loadChatDetailsDesktopComposition();
   const animations = vi.spyOn(Element.prototype, "animate");
   onTestFinished(() => animations.mockRestore());
-  // The shared browser graph may already have loaded these modules in another file.
   const prepared = mount();
   await waitForSolid(() =>
     expect(prepared.container.querySelector(".chat-environment__branch-name")?.textContent).toBe(

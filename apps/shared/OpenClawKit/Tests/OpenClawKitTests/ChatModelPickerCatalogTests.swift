@@ -40,6 +40,30 @@ struct ChatModelPickerCatalogTests {
         #expect(catalog.provider(for: choices[2])?.id == "openai")
     }
 
+    @Test func `catalog and menu keep the first selectable duplicate in their respective sections`() {
+        let pinned = catalogModel("a/pinned", name: "Pinned")
+        let recent = catalogModel("b/recent", name: "Recent")
+        let remaining = catalogModel("b/remaining", name: "Remaining")
+        let choices = [
+            catalogModel("a/pinned", name: "Not selectable", manualSelectionAllowed: false),
+            pinned, catalogModel("a/pinned", name: "Later duplicate"), recent, remaining,
+            catalogModel("b/remaining", name: "Later remaining duplicate"),
+        ]
+        let favorites = ["a/missing", pinned.selectionID, pinned.selectionID]
+        let recents = [pinned.selectionID, recent.selectionID, recent.selectionID]
+        let catalog = ChatModelPickerStore.catalog(
+            choices: choices, favorites: favorites, recents: recents, defaultProvider: "a")
+        let menu = ChatModelPickerStore.sections(
+            choices: choices, favorites: favorites, recents: recents, defaultProvider: "a")
+
+        #expect(catalog.favorites == [pinned])
+        #expect(catalog.recents == [recent])
+        #expect(catalog.providers.flatMap(\.models) == [pinned, recent, remaining])
+        #expect(menu.pinned == [pinned])
+        #expect(menu.recent == [recent])
+        #expect(menu.providers.flatMap(\.models) == [remaining])
+    }
+
     @Test func `recents stop at five and skip favorites`() {
         let choices = ["a/1", "a/2", "a/3", "a/4", "a/5", "a/6", "a/7"].map { catalogModel($0) }
         let catalog = ChatModelPickerStore.catalog(

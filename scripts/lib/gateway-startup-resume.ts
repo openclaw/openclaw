@@ -1,4 +1,3 @@
-// Synthetic restart workload for bench-gateway-startup.ts; no external inference.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -116,7 +115,6 @@ export type StartupReadProbe = {
   >;
 };
 
-/** One connected dashboard, fixed 500 ms retry cadence, without hidden transport retries. */
 export async function probeStartupReads(params: {
   port: number;
   token: string;

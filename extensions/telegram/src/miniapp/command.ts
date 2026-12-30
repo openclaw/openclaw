@@ -1,9 +1,9 @@
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { OpenClawPluginApi, PluginCommandContext } from "openclaw/plugin-sdk/plugin-entry";
-import type { TelegramMiniAppLaunchTickets } from "./launch-ticket.js";
+import { issueTelegramMiniAppUrl, type TelegramMiniAppLaunchTickets } from "./launch-ticket.js";
 import { isTelegramMiniAppOwner } from "./owner.js";
-import { resolveTelegramMiniAppUrls, TELEGRAM_MINIAPP_URL_ERROR } from "./url.js";
+import { TELEGRAM_MINIAPP_URL_ERROR } from "./url.js";
 
 export function registerTelegramMiniAppCommand(
   api: OpenClawPluginApi,
@@ -13,6 +13,7 @@ export function registerTelegramMiniAppCommand(
     name: "controlui",
     description: "Open OpenClaw",
     channels: ["telegram"],
+    acceptsArgs: true,
     requireAuth: true,
     exposeSenderIsOwner: true,
     handler: async (ctx) => {
@@ -33,23 +34,29 @@ export function registerTelegramMiniAppCommand(
             "commands.ownerAllowFrom, then retry /controlui. Wildcards and usernames do not grant access to OpenClaw.",
         };
       }
-      let pageUrl: URL;
-      try {
-        pageUrl = new URL((await resolveTelegramMiniAppUrls({ cfg })).pageUrl);
-      } catch {
+      const args = ctx.args?.trim();
+      const portalId = /^portal\s+([a-zA-Z0-9_-]{1,128})$/.exec(args ?? "")?.[1];
+      if (args && !portalId) {
+        return { text: "Use /controlui or /controlui portal <id>." };
+      }
+      const url = await issueTelegramMiniAppUrl({
+        cfg,
+        issue: launchTickets.issue,
+        accountId,
+        userId,
+        portalId,
+      });
+      if (!url) {
         return { text: TELEGRAM_MINIAPP_URL_ERROR };
       }
-      pageUrl.searchParams.set("accountId", accountId);
-      pageUrl.hash = new URLSearchParams({
-        launchTicket: launchTickets.issue({ accountId, userId }),
-      }).toString();
+      const label = portalId ? "Open Portal" : "Open OpenClaw";
       return {
-        text: "Open OpenClaw.",
+        text: `${label}.`,
         presentation: {
           blocks: [
             {
               type: "buttons",
-              buttons: [{ label: "Open OpenClaw", webApp: { url: pageUrl.toString() } }],
+              buttons: [{ label, webApp: { url } }],
             },
           ],
         },
@@ -59,7 +66,6 @@ export function registerTelegramMiniAppCommand(
 }
 
 function isTelegramDirectCommand(ctx: PluginCommandContext): boolean {
-  // DM-only because Telegram permits web_app inline buttons only in private chats.
   const from = ctx.from?.trim() ?? "";
   const sessionKey = ctx.sessionKey?.trim() ?? "";
   if (from.startsWith("telegram:group:") || sessionKey.includes(":telegram:group:")) {

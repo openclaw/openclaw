@@ -1,6 +1,3 @@
-// Own synthetic state only. Run with node --import ./scripts/tsx.mjs.
-// --worker-census observes native worker births/tasks and RSS/CPU/allocation in per-thread
-// JSONL beside the result. Compare fresh fixtures and alternate already-built revisions.
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -17,6 +14,7 @@ import {
   publicKeyRawBase64UrlFromEd25519Pem,
   signEd25519Payload,
 } from "../../src/infra/ed25519-signature.ts";
+import { createOpenAiResponsesTextEvents } from "../../test/helpers/openai-responses-sse.js";
 import { applyMockOpenAiModelConfig } from "../e2e/lib/fixtures/mock-openai-config.mjs";
 import {
   readMockUserText,
@@ -224,7 +222,6 @@ cfg.plugins = coldRowReads
   : {
       ...cfg.plugins,
       enabled: true,
-      entries: { "memory-core": { config: { dreaming: { enabled: false } } } },
     };
 if (
   values["writer-reads"] ||
@@ -294,7 +291,6 @@ if (!coldRowReads) {
 }
 const configPath = path.join(output, "openclaw.json");
 writeFileSync(configPath, JSON.stringify(cfg));
-// Private IPC only, no inspector listener or product RPC. Deltas include startup and recovery.
 const preloadPath = path.join(output, "elu-preload.mjs");
 writeFileSync(
   preloadPath,
@@ -800,8 +796,6 @@ const mock = createServer((req, res) => {
           .map(readMockUserText)
           .find((text) => text !== undefined)
       : undefined;
-    // Restart appends a continuation user message after the original cohort marker.
-    // Utility prompts can quote that history, so retain the shared purpose exclusions.
     const recoveryIndex =
       recovering &&
       facts.purpose !== "activity-recap" &&
@@ -838,7 +832,6 @@ const mock = createServer((req, res) => {
     }
     res.writeHead(200, { "content-type": "text/event-stream" });
     if (primary && !recovering) {
-      // Hold actual agent execution until the owned Gateway is killed, without completing its turn.
       heldResponses.set(index, res);
       res.flushHeaders();
       await new Promise<void>((resolve) => {
@@ -858,44 +851,12 @@ const mock = createServer((req, res) => {
       return;
     }
     const text = "Synthetic recovery acknowledgement.";
-    const item = {
-      type: "message",
-      id: `msg_${randomUUID()}`,
-      role: "assistant",
-      status: "completed",
-      content: [{ type: "output_text", text, annotations: [] }],
-    };
-    for (const event of [
-      {
-        type: "response.output_item.added",
-        output_index: 0,
-        item: { ...item, status: "in_progress", content: [] },
-      },
-      {
-        type: "response.output_text.delta",
-        item_id: item.id,
-        output_index: 0,
-        content_index: 0,
-        delta: text,
-      },
-      {
-        type: "response.output_text.done",
-        item_id: item.id,
-        output_index: 0,
-        content_index: 0,
-        text,
-      },
-      { type: "response.output_item.done", output_index: 0, item },
-      {
-        type: "response.completed",
-        response: {
-          id: `resp_${randomUUID()}`,
-          status: "completed",
-          output: [item],
-          usage: { input_tokens: 11, output_tokens: 4, total_tokens: 15 },
-        },
-      },
-    ]) {
+    for (const event of createOpenAiResponsesTextEvents({
+      text,
+      messageId: `msg_${randomUUID()}`,
+      responseId: `resp_${randomUUID()}`,
+      usage: { input_tokens: 11, output_tokens: 4, total_tokens: 15 },
+    })) {
       res.write(`data: ${JSON.stringify(event)}\n\n`);
     }
     res.end("data: [DONE]\n\n");
@@ -1117,9 +1078,7 @@ async function ready(child: ChildProcess) {
           assertAlive();
           return;
         }
-      } catch {
-        /* Probe retries while the owned listener finishes admission. */
-      }
+      } catch {}
     }
     await delay(100);
   }
@@ -1341,7 +1300,6 @@ async function connect(index: number, options?: { proxy?: boolean; attempt?: Con
         attempt.presenceRows = hello.snapshot.presence.length;
       }
     }
-    // Reconnecting cheap handlers start immediately after auth, without warming a profile read.
     if (
       !options?.proxy &&
       (!recovering || (!coldRowReads && !values["cheap-handlers"] && !values["transcript-reads"]))
@@ -1416,7 +1374,6 @@ async function settleArchivedWorktreeCleanup(client: ReturnType<typeof createGat
   const deadline = performance.now() + 60_000;
   let jobId: string | undefined;
   for (let firstPoll = true; performance.now() < deadline; firstPoll = false) {
-    // Receipt polls consume the same 30-per-minute control-plane budget as GC requests.
     if (!firstPoll) {
       await delay(2_100);
     }
@@ -1432,7 +1389,6 @@ async function settleArchivedWorktreeCleanup(client: ReturnType<typeof createGat
         Math.max(1, deadline - performance.now()),
       );
     } catch (error) {
-      // Archive notifications can queue a follow-up pass that replaces the latest receipt.
       if (error instanceof Error && error.message.includes("only the latest job is retained")) {
         jobId = undefined;
         continue;
@@ -1733,7 +1689,6 @@ async function measureReconnectWaves(initialClients: Awaited<ReturnType<typeof c
       }),
     );
   }
-  // Pair locally once, then warm every device through the same attributed ingress as measurement.
   for (let offset = 0; offset < clientCount; offset += 32) {
     await replace(clientIndices.slice(offset, offset + 32));
   }
@@ -1917,7 +1872,6 @@ try {
   const initial = launch(reconnectWaves ? "gateway-reconnect" : "gateway-before-crash");
   await ready(initial);
   const initialClients: Awaited<ReturnType<typeof connect>>[] = [];
-  // Pair devices before the measured restart without exhausting the per-IP preauth budget.
   for (let offset = 0; offset < clientCount; offset += 32) {
     initialClients.push(
       ...(await Promise.all(
@@ -2035,7 +1989,6 @@ async function measureColdRowReads(
         ]
       : []),
   ];
-  // The fixture's indices ending in 1 are shared and unarchived.
   const clientSessionKeys = Array.from({ length: clientCount }, (_, index) =>
     startupAdmission ? `agent:main:team-shape-session-${1 + 10 * index}` : sessionKey,
   );
@@ -2134,7 +2087,6 @@ async function measureColdRowReads(
     }),
   );
   assertAlive();
-  // Successful socket replies precede the dispatch-finally diagnostic publication.
   if (startupAdmission) {
     await delay(0);
   }
@@ -2259,7 +2211,6 @@ async function measureRestartBurst(
     shapes.push({ method: "agents.list", params: {} });
   }
   if (values["cheap-handlers"]) {
-    // The UI registers this observer before its reconnect roster bootstrap.
     shapes.unshift({ method: "sessions.subscribe", params: {} });
     await rpc(sender, "push.web.vapidPublicKey", {});
     for (const [index, client] of initialClients.entries()) {
@@ -2278,7 +2229,6 @@ async function measureRestartBurst(
       { method: "workboard.cards.list", params: {} },
       { method: "github.preview", params: { url: previewUrl } },
     );
-    // Prove both bundled plugins are usable before measuring their cold restart.
     await rpc(sender, "workboard.cards.list", {});
     await rpc(sender, "github.preview", { url: previewUrl });
   }
@@ -2369,10 +2319,8 @@ async function measureRestartBurst(
     }
     await delay(10);
   }
-  // Initial held-response close callbacks have drained before allowing quick recovery answers.
   recovering = true;
   if (values["transcript-reads"]) {
-    // Keep the corpus unindexed during setup so the measured restart owns cold catch-up.
     cfg.memory.search = {
       enabled: true,
       provider: "none",
@@ -2442,7 +2390,6 @@ async function measureRestartBurst(
           return metrics.split("\n");
         })
       : Promise.resolve(undefined);
-  // Observe a failed scrape immediately while the reconnect cohort is still running.
   void diagnosticMetrics.catch((error: unknown) => {
     failure ??= error instanceof Error ? error : new Error(String(error));
   });

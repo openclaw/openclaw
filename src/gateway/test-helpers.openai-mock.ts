@@ -29,7 +29,6 @@ const events = [
 ];
 const sse = `${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")}data: [DONE]\n\n`;
 
-// The sole consumer proves Gateway admission/abort, not model-driven tool execution.
 export function installOpenAiResponsesMock(params?: { baseUrl?: string }) {
   const originalFetch = globalThis.fetch;
   const baseUrl = params?.baseUrl ?? "https://api.openai.com/v1";

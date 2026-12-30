@@ -34,8 +34,6 @@ export function TemplateCreatorSignInCard(props: {
       return;
     }
     const current = () => button.isConnected && pending()?.requestId === request.requestId;
-    // Both browser APIs need the click. Start copying before the tab takes focus,
-    // but don't navigate away from OpenClaw until the code is on the clipboard.
     const copy = copyToClipboard(request.userCode, current);
     let tab: Window | null = null;
     let copied = false;
@@ -46,9 +44,7 @@ export function TemplateCreatorSignInCard(props: {
         tab.location.replace(request.verificationUrl);
         return;
       }
-    } catch {
-      // Browser policy may refuse a new window or its navigation.
-    }
+    } catch {}
     tab?.close();
     if (current()) {
       setRecovery({ requestId: request.requestId, copied });
@@ -56,13 +52,13 @@ export function TemplateCreatorSignInCard(props: {
   }
   return (
     <openclaw-chat-clawhub-card>
-      <div class="card chat-clawhub-card template-creator__sign-in">
-        <div class="chat-clawhub-card__listing">
+      <div class="card row clawhub-wrap chat-clawhub-card template-creator__sign-in">
+        <div class="row chat-clawhub-card__listing">
           <span class="chat-clawhub-card__icon" aria-hidden="true">
             <img src={clawHubLogo} alt="" />
           </span>
-          <span class="chat-clawhub-card__identity">
-            <strong class="card-title chat-clawhub-card__name">
+          <span class="stack chat-clawhub-card__identity">
+            <strong class="card-title row clawhub-wrap chat-clawhub-card__name">
               {t("templatesDraft.clawHub")}
             </strong>
             <span
@@ -85,7 +81,7 @@ export function TemplateCreatorSignInCard(props: {
             </Show>
           </span>
         </div>
-        <div class="chat-clawhub-card__actions">
+        <div class="row clawhub-wrap chat-clawhub-card__actions">
           <Show
             when={manual() && pending()}
             fallback={

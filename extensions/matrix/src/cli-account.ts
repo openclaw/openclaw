@@ -216,7 +216,6 @@ export function registerMatrixAccountCommands(root: Command): void {
                 profile,
               };
             } finally {
-              // Gateway reload must not start a competing crypto client before setup retires.
               await publishConfig((current) => {
                 const next = applyAccountConfig(current);
                 return convertedAvatarUrl

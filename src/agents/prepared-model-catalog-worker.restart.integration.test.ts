@@ -9,7 +9,7 @@ import {
   createOAuthRefreshFence,
 } from "./auth-profiles/oauth-refresh-marker.js";
 import { saveAuthProfileStore } from "./auth-profiles/store-runtime.js";
-import { apiKey, authStore } from "./model-catalog-fixtures.test-support.js";
+import { apiKey, authStore, model } from "./model-catalog-fixtures.test-support.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { loadPersistedPluginModelCatalogs } from "./plugin-model-catalog-execution.js";
 import {
@@ -23,6 +23,7 @@ import {
   PROVIDER_ID,
   PLUGIN_ID,
   makeCatalogAgentFacts,
+  catalogEntry,
   catalogInput,
   createCatalogFixture,
   startCatalogBuild,
@@ -31,6 +32,33 @@ import { retainPreparedPluginGeneration } from "./prepared-model-runtime.plugin-
 import { usePreparedCatalogWorkerFixtures } from "./test-helpers/prepared-model-catalog-worker-fixture.js";
 
 const { makeTempDir, readCatalogWorkers, retireAfterTest } = usePreparedCatalogWorkerFixtures();
+
+it("rediscovers an inline-key provider outside the default model on restart", async () => {
+  const fixture = await createCatalogFixture(makeTempDir, 0, { [EXTERNAL_AUTH_PATH_ENV]: "" });
+  const input = catalogInput(fixture, {
+    config: {
+      ...fixture.config,
+      agents: { defaults: { model: "other/selected" } },
+      models: {
+        providers: {
+          [PROVIDER_ID]: {
+            api: "openai-completions",
+            baseUrl: "https://worker-catalog.invalid/v1",
+            apiKey: "fixture-key-not-real",
+            models: [model("authored")],
+          },
+        },
+      },
+    },
+  });
+  const retirement = new AbortController();
+  retireAfterTest(() => retirement.abort());
+  const { pending } = startCatalogBuild(input, retirement, { provenance: "standalone" });
+  const build = (await pending)[0]!;
+  retireAfterTest(retainPreparedPluginGeneration(build.pluginGeneration));
+  const catalog = await build.snapshot.loadFullModelCatalog!({ changedOnly: true, wait: true });
+  expect(catalog.entries).toContainEqual(catalogEntry("plugin-generation-v1"));
+});
 
 it("keeps a discovered model after a restart whose sign-in has ended", async () => {
   const fixture = await createCatalogFixture(
@@ -48,7 +76,6 @@ it("keeps a discovered model after a restart whose sign-in has ended", async () 
   const input = catalogInput(fixture);
   const learned = (catalog: ModelCatalogSnapshot) =>
     catalog.entries.some(({ provider, id }) => provider === PROVIDER_ID && id === "Learned");
-  // Each build is a fresh process state: a new owner without the previous in-memory inventory.
   const start = async () => {
     const retirement = new AbortController();
     retireAfterTest(() => retirement.abort());
@@ -63,7 +90,6 @@ it("keeps a discovered model after a restart whose sign-in has ended", async () 
   expect(learned(await first.snapshot.loadFullModelCatalog!({ refresh: true }))).toBe(true);
   first.retirement.abort();
 
-  // The account's sign-in ends: its refresh was rejected and settled as a failed fence.
   const profileId = `${PROVIDER_ID}:me@example.test`;
   withEnv(fixture.env, () =>
     saveAuthProfileStore(
@@ -92,7 +118,6 @@ it("keeps a discovered model after a restart whose sign-in has ended", async () 
     provider: PROVIDER_ID,
     status: "auth-rejected",
   });
-  // The rejected sign-in makes the model unavailable; it does not make it unknown.
   expect(learned(failed)).toBe(true);
 });
 
@@ -146,7 +171,6 @@ it("loads restored generated JSONC on the first writable catalog request", async
     expect.objectContaining({ provider: PROVIDER_ID, id: "restored-only" }),
   );
   expect(runtimeModels.get(emptyProvider)).toEqual([]);
-  // Empty discovery keeps the imported bytes through the writable host's save.
   await expect(loadPersistedPluginModelCatalogs(agentDir, [PLUGIN_ID], env)).resolves.toEqual([
     { pluginId: PLUGIN_ID, contents },
   ]);

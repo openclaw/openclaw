@@ -119,6 +119,19 @@ describe.each(profiles)("validateToolArguments (%s)", (profile) => {
     validate.rejects(1.5, /Validation failed for tool "nullable-limit"/);
   });
 
+  it("rejects a single value where a list of lists is expected", () => {
+    const cell = Type.Unsafe<string | number>({ type: ["string", "number"] });
+    const row = Type.Array(cell, { minItems: 1 });
+    const rows = Type.Optional(Type.Array(row, { minItems: 1 }));
+    const table = validator(Type.Object({ rows }), "table");
+    for (const value of ["a | b", 5]) {
+      expect(() => table({ rows: value })).toThrow(/rows: must be array/);
+    }
+    expect(table({ rows: ["a", "b"] })).toEqual({ rows: [["a"], ["b"]] });
+    expect(table({ rows: [["a"]] })).toEqual({ rows: [["a"]] });
+    expect(validator(Type.Object({ row }), "list")({ row: "a" })).toEqual({ row: ["a"] });
+  });
+
   it.each([
     { name: "object/null", types: ["object", "null"] },
     { name: "null/object", types: ["null", "object"] },
@@ -187,7 +200,6 @@ describe.each(profiles)("validateToolArguments (%s)", (profile) => {
     const input = { counts: { first: "1" }, choice: "2", value: "00123", limit: null };
     const expected = { ...input, counts: { first: 1 }, choice: 2 };
     expect(validate(input)).toEqual(expected);
-    // A TypeBox root retains its fractional integer conversion contract.
     expect(validate({ ...input, limit: 1.5 })).toEqual({ ...expected, limit: 1 });
     const invalid = { ...input, limit: 0 };
     expect(() => validate(invalid)).toThrow(/Validation failed for tool "typed-record"/);
@@ -321,5 +333,33 @@ describe.each(profiles)("validateToolArguments (%s)", (profile) => {
       /value: must be object \(received a string that is not valid JSON: .+; pass the value itself, not a string\)/,
     );
     validate.rejects('["x"]', /must be object \(received a JSON string; pass the value itself/);
+  });
+
+  it("rejects invalid non-object root arguments when coercion fails schema checks", () => {
+    const call = (parameters: Tool["parameters"], raw: unknown) =>
+      validator(parameters)(raw as Record<string, unknown>);
+    const objSchema = requiredObject({ count: integer });
+    expect(call(objSchema, '{"count":"2"}')).toEqual({ count: 2 });
+    expect(() => call(objSchema, "{}")).toThrow(/must be object \(received a JSON string/);
+    expect(() => call(objSchema, '{"count":"bad"}')).toThrow(/Validation failed/);
+    const arrSchema = { type: "array", items: integer, minItems: 1 };
+    expect(() => call(arrSchema, "[]")).toThrow(/must be array \(received a JSON string/);
+    const intSchema = { ...integer, minimum: 10 };
+    expect(call(intSchema, "10")).toBe(10);
+    expect(() => call(intSchema, "5")).toThrow(/Validation failed/);
+    expect(call({ anyOf: [intSchema, string] }, "5")).toBe("5");
+    const nullableArrayUnion = Type.Union(
+      [Type.Integer(), Type.Array(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]))],
+      { minimum: 1 },
+    );
+    expect(() => call(nullableArrayUnion, "0")).toThrow(/Validation failed/);
+    expect(call(nullableArrayUnion, [null])).toEqual([null]);
+    const wrappedNullableItems = Type.Object({
+      items: Type.Array(
+        Type.Object({ a: Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]) }),
+      ),
+    });
+    expect(call(wrappedNullableItems, { items: { a: null } })).toEqual({ items: [{ a: null }] });
+    expect(() => call(wrappedNullableItems, { items: { a: "0" } })).toThrow(/Validation failed/);
   });
 });

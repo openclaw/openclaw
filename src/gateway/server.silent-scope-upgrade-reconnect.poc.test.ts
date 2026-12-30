@@ -109,7 +109,6 @@ describe("gateway silent scope-upgrade reconnect", () => {
       watcherWs,
       (obj) => obj.type === "event" && obj.event === "device.pair.requested",
     );
-    // Flip after the watcher connects so only the upgrade is gated.
     await replaceConfigFile({
       nextConfig: { gateway: { nodes: { pairing: { autoApproveLocal: false } } } },
       afterWrite: { mode: "auto" },

@@ -1,8 +1,14 @@
+import {
+  readScheduledToolTargets,
+  readSignedInRequester,
+} from "../../cron/execution-context-registry.js";
 import { getSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { captureSessionPortalTarget } from "../../gateway/worker-environments/session-portal-target.js";
 import {
   assertGatewayOwnerToolAuthority,
   resolveGatewayOwnerOnlyToolDenylist,
+  resolveOperatorScopedToolDenylist,
+  resolveScheduledChildOwnerToolDenylist,
 } from "../../security/dangerous-tools.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import {
@@ -10,6 +16,7 @@ import {
   bindCronManagementGrant,
   bindCronRequesterGrant,
 } from "../cron-creator-authority-context.js";
+import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
 import { participationAllowsTool } from "../participation-ceiling.js";
 import { AUTOMATIONS_TOOL_NAME } from "./automations-tool-name.js";
 import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
@@ -27,14 +34,13 @@ export function prepareSessionPortalToolAccess(input: {
   sessionId?: string;
   senderIsOwner?: boolean;
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
+  operationalRunInstance?: OperationalRunInstanceRef;
   isTurnTainted?: () => boolean;
   sandboxed: boolean;
   runId?: string;
   cronSelfRemoveOnlyJobId?: string;
 }) {
   const cronCreatorAuthorityResolver = bindActiveCronCreatorAuthorityResolver(input.runId);
-  // A scheduled run gets its self-scoped tool, not sender/administrator authority.
-  // The tool action scope and Gateway admission still validate the current job.
   const hasAutomationGrant = Boolean(
     input.cronSelfRemoveOnlyJobId ||
     cronCreatorAuthorityResolver ||
@@ -45,25 +51,35 @@ export function prepareSessionPortalToolAccess(input: {
     input.senderIsOwner === false && !input.sandboxed
       ? prepareSessionPortalToolTarget(input)
       : undefined;
-  // Sessions owns its assignment/control action gates; portal and automation
-  // remain scoped exceptions. Other control-plane tools require owner authority.
   const operatorAuthority = input.pluginExecutionAuthority;
-  // These tools already own narrower live authorization. The retained-admin
-  // projection must not replace their scoped RPC or captured-target checks.
+  const scheduledOwner = readScheduledToolTargets(input)?.verifiedJobOwner === true;
   const hasIndependentAuthority = (name: string) =>
     (operatorAuthority?.participationCeiling &&
       participationAllowsTool(operatorAuthority.participationCeiling, name)) ||
     name === "sessions" ||
     (name === "portal" && sessionPortalTarget !== undefined) ||
     (name === AUTOMATIONS_TOOL_NAME && hasAutomationGrant);
-  const ownerOnlyCoreToolDenylist = resolveGatewayOwnerOnlyToolDenylist(
-    input.senderIsOwner,
-    operatorAuthority,
-    input.isTurnTainted?.(),
-  ).filter((name) => !hasIndependentAuthority(name));
+  const withoutIndependentAuthority = (ownerOnly: string[]) =>
+    [
+      ...ownerOnly,
+      ...resolveOperatorScopedToolDenylist(
+        input.senderIsOwner,
+        operatorAuthority ?? readSignedInRequester(input)?.requesterCeiling,
+      ),
+    ].filter((name) => !hasIndependentAuthority(name));
+  const ownerOnlyCoreToolDenylist = withoutIndependentAuthority(
+    resolveGatewayOwnerOnlyToolDenylist(
+      input.senderIsOwner,
+      operatorAuthority,
+      input.isTurnTainted?.(),
+    ),
+  );
   return {
     sessionPortalTarget,
     ownerOnlyCoreToolDenylist,
+    childOwnerOnlyToolDenylist: scheduledOwner
+      ? withoutIndependentAuthority(resolveScheduledChildOwnerToolDenylist(input.isTurnTainted?.()))
+      : ownerOnlyCoreToolDenylist,
     ownerToolCurrentAssertion: operatorAuthority
       ? (toolName: string) =>
           hasIndependentAuthority(toolName)
@@ -80,7 +96,6 @@ export function prepareSessionPortalToolAccess(input: {
   };
 }
 
-/** Availability uses resident execution facts; the scoped RPC still authorizes every call. */
 export function prepareSessionPortalToolTarget(input: {
   sessionKey?: string;
   agentId?: string;

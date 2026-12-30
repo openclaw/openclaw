@@ -1,4 +1,3 @@
-/** Tools an invited participant's turn gets when its role sets neither invitedTools nor invitedAlsoAllow. */
 export const DEFAULT_PARTICIPATION_TOOLS: readonly string[] = Object.freeze([
   "read",
   "write",
@@ -9,6 +8,7 @@ export const DEFAULT_PARTICIPATION_TOOLS: readonly string[] = Object.freeze([
   "process",
   "sessions_spawn",
   "sessions_yield",
+  "session_project",
   "github_publish",
   "skills_search",
   "skills_read",

@@ -94,7 +94,7 @@ function mockInteractiveGitUpdate(
 }
 
 function writeNewerAgentSchema(): void {
-  openOpenClawStateDatabase(); // Fresh installation before adding the incompatible agent database.
+  openOpenClawStateDatabase();
   const agentPath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
   writeSchemaVersion(agentPath, OPENCLAW_AGENT_SCHEMA_VERSION + 1);
   registerOpenClawAgentDatabase({ agentId: "main", path: agentPath });

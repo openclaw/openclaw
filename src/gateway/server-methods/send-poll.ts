@@ -65,7 +65,6 @@ export const pollHandler: GatewayRequestHandlers["poll"] = async ({
       const { cfg, channel } = resolved;
       const plugin = resolveOutboundChannelPlugin({ channel, cfg });
       const outbound = plugin?.outbound;
-      // Reject channel-specific options before normalization can silently truncate them.
       for (const [parameter, capability] of [
         ["durationSeconds", "supportsPollDurationSeconds"],
         ["isAnonymous", "supportsAnonymousPolls"],

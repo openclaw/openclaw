@@ -439,7 +439,7 @@ Closing paragraph with unicode — dashes, émojis 🦀🚀, and a trailing line
 /// Deterministic streaming replay scenarios for the shared iOS/macOS chat pipeline.
 /// Covers streaming accumulation, provisional-final reconciliation against durable
 /// `session.message` rows, duplicate delivery, out-of-order arrival, and reconnect
-/// convergence. Tracking: #100196.
+/// convergence.
 struct ChatStreamReplayTests {
     #if os(macOS)
     @Test @MainActor func `hosted stream updates appended replaced and reasoning content`() async throws {
@@ -675,6 +675,27 @@ struct ChatStreamReplayTests {
         #expect(harness.vm.transcriptMessages.map { ChatMessageVisibleText.visibleText(in: $0) } == [
             "Review the layout", text,
         ])
+    }
+
+    @Test @MainActor func `a corrected final replaces the draft kept beside a cut saved reply`() async throws {
+        let harness = try await StreamReplayHarness.bootstrapped()
+        defer { harness.vm.detachTransport() }
+        let runId = try await harness.send("Review the layout")
+        let draft = "The layout is ready, with a draft ending."
+        harness.transport.emit(replayAssistantDeltaEvent(runId: runId, cumulativeText: draft, seq: 1))
+        await harness.converge("live words shown") { $0.liveAssistantTextShape == draft }
+        var saved = replayDurableMessage(
+            role: "assistant",
+            text: "The layout is ready\n...(truncated)...",
+            timestamp: Date().timeIntervalSince1970 * 1000,
+            runId: runId)
+        saved.isTruncated = true
+        harness.vm.replaceMessages(harness.vm.messages + [saved])
+        #expect(harness.vm.shownReply(for: saved)?.rawText == draft)
+
+        let corrected = "The layout is ready, with the corrected ending."
+        await harness.handleAndSettle(replayFinalEvent(runId: runId, text: corrected, timestamp: 2))
+        #expect(harness.vm.shownReply(for: saved)?.rawText == corrected)
     }
 
     @Test @MainActor func `live text comparison preserves supported text types and block boundaries`() {

@@ -3,6 +3,7 @@ import { createTestOperatorAuthority } from "../../agents/admitted-run-context.t
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -151,18 +152,6 @@ test("keeps thinking defaults separate for distinct literal model IDs", async ()
     expect(await thinking("custom/model")).toBe("medium");
   }));
 
-const metadataSnapshot = createPluginMetadataSnapshotFixture({
-  plugins: [
-    {
-      id: "fixture",
-      providers: ["custom"],
-      modelIdNormalization: {
-        providers: { custom: { aliases: { latest: "middle", middle: "final" } } },
-      },
-    },
-  ],
-});
-
 type SelectionOptions = {
   allow?: string[];
   raw?: boolean;
@@ -234,6 +223,17 @@ test.each<[string, string, string, SelectionOptions]>([
     const entries = ["default", "model", "custom/model", "middle", "final", "scheduled"].map(
       (id) => ({ provider: "custom", id, name: id }),
     );
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "fixture",
+          providers: ["custom"],
+          modelIdNormalization: {
+            providers: { custom: { aliases: { latest: "middle", middle: "final" } } },
+          },
+        },
+      ],
+    });
     await withPluginRuntimeGenerationScope(
       { metadataSnapshot, pluginRegistry: registry },
       async () => {
@@ -257,9 +257,7 @@ test.each<[string, string, string, SelectionOptions]>([
             : undefined,
         });
         if (fixture.operator === "locked") {
-          await expect(pendingSelection).rejects.toThrow(
-            "Your operator role cannot use this model",
-          );
+          await expect(pendingSelection).rejects.toThrow(new OperatorRefusalError("role-denies"));
           expect(pinnedEntry.modelOverride).toBe(pin);
           return;
         }

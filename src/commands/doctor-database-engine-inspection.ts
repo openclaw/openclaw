@@ -16,7 +16,6 @@ export type {
   ObservedDatabaseEngines,
 } from "./doctor-database-engine-inspection.types.js";
 
-/** Operator-only inspection. Never installed in a Gateway request or database hot path. */
 export async function inspectDoctorDatabaseEngines(
   input: DoctorDatabaseEngineInspectionInput,
 ): Promise<DoctorDatabaseEngineInspection> {

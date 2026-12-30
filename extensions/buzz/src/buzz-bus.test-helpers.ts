@@ -26,6 +26,7 @@ export const relayMocks = {
   roomMetadataEvents: [] as Event[],
   profileEvents: [] as Event[],
   roomHistoryEvents: [] as Event[],
+  roomHistoryQueryEvents: undefined as Event[] | undefined,
   threadRootEvents: [] as Event[],
   beforeRoomHistoryEvent: undefined as ((event: Event) => void) | undefined,
   subscriptions: [] as Array<{
@@ -56,6 +57,7 @@ export const mockBuzzRelay = (prepare?: Prepare) => ({
       }
       const state = relayMocks;
       const filter = filters[0] ?? {};
+      const historyUntil = filter.until;
       const close = vi.fn();
       state.subscriptions.push({ filter, filters, handlers, close });
       let events: Event[] | undefined;
@@ -78,6 +80,20 @@ export const mockBuzzRelay = (prepare?: Prepare) => ({
         }
         events = [];
         canEnd = () => roomId !== state.stallRoomEoseChannelId;
+      } else if (
+        filter.kinds?.includes(9) &&
+        historyUntil !== undefined &&
+        state.roomHistoryQueryEvents
+      ) {
+        events = state.roomHistoryQueryEvents
+          .filter(
+            (event) =>
+              event.created_at >= (filter.since ?? 0) &&
+              event.created_at <= historyUntil &&
+              event.tags.some((tag) => tag[0] === "h" && filter["#h"]?.includes(tag[1] ?? "")),
+          )
+          .toSorted((a, b) => b.created_at - a.created_at)
+          .slice(0, filter.limit);
       } else if (filter.kinds?.includes(39000)) {
         events = state.roomMetadataEvents.filter((event) => {
           const roomId = event.tags.find((tag) => tag[0] === "d")?.[1];

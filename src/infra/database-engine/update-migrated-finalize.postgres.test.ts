@@ -79,8 +79,6 @@ describe.skipIf(!connection)("migrated PostgreSQL update finalization", () => {
               return run;
             });
             const run = { runId: created.runId, env };
-            // The real child gets only config/environment, never the parent's ALS
-            // engine selection or the conformance worker's environment-data fallback.
             const nativeCommand = childCommands.runUtf8CommandBuffersWithTimeout;
             using _ = vi
               .spyOn(childCommands, "runUtf8CommandBuffersWithTimeout")

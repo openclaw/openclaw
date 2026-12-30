@@ -41,6 +41,9 @@ it("accepts optional text in the public silent-reply helper", () => {
   expectTypeOf(isSilentReplyText).parameters.toEqualTypeOf<[text?: string]>();
 });
 it("retains released lifecycle callback arguments and synchronous completion acknowledgment", () => {
+  expectTypeOf<"releaseInputLane">().not.toExtend<
+    keyof Present<Options["turnAdoptionLifecycle"]>
+  >();
   type Deferral = Present<Present<Options["turnAdoptionLifecycle"]>["onDeferred"]>;
   expectTypeOf<Deferral>().toEqualTypeOf<() => boolean | void>();
   type AgentRunStart = NonNullable<Options["onAgentRunStart"]>;
@@ -80,7 +83,6 @@ it("retains released synchronous visibility contracts beside awaited companions"
   >().toExtend<Event>();
 });
 it("still accepts the deprecated suppressToolErrorWarnings option as a no-op", () => {
-  // Removal window: first stable release after 2026.10 (see GetReplyOptions).
   expectTypeOf<Options["suppressToolErrorWarnings"]>().toEqualTypeOf<boolean | undefined>();
 });
 
@@ -96,6 +98,12 @@ it("exports the snapshotted commentary delivery gate", () => {
   expectTypeOf<
     Present<Options["shouldDeliverCommentaryPayloads"]>
   >().returns.toEqualTypeOf<boolean>();
+});
+it("exports the channel-dropped queued count for a Stop command", () => {
+  expectTypeOf<MsgContext["CommandCancelledQueuedCount"]>().toEqualTypeOf<number | undefined>();
+  expectTypeOf<FinalizedMsgContext["CommandCancelledQueuedCount"]>().toEqualTypeOf<
+    number | undefined
+  >();
 });
 it("keeps internal event authority out of the public reply option types", () => {
   expectTypeOf<MsgContext>().not.toHaveProperty("RecordedInputProvenance");

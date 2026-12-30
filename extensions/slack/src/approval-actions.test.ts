@@ -1,4 +1,3 @@
-// Slack tests cover the transport-private approval callback envelope.
 import { buildApprovalResolutionRef } from "openclaw/plugin-sdk/approval-reference-runtime";
 import { describe, expect, it } from "vitest";
 import { decodeSlackApprovalAction, encodeSlackApprovalAction } from "./approval-actions.js";

@@ -62,7 +62,6 @@ it("keeps a long exec processing when a queued steer finishes dispatching", asyn
   });
   const steer = message();
   steer.markProcessing();
-  // Another input is still waiting; completing one dispatch must preserve the active turn.
   message().markProcessing();
   steer.markIdle("message_completed");
   const events: DiagnosticEventPayload[] = [];
@@ -184,7 +183,6 @@ it.each([
     if (kind === "request") {
       attempt.beginRequest({ requestTimeoutMs: 66_000, deadlineAtMs });
     } else if (kind === "tool") {
-      // Explicit execution plus the existing 15-minute quiet-tool grace.
       attempt.beginTool({ toolName: "exec", toolCallId: "owned-command", deadlineAtMs: 396_000 });
     } else if (rateLimited) {
       beginDiagnosticRetryWait({
@@ -195,7 +193,6 @@ it.each([
         assertCurrent() {},
       });
     } else {
-      // Backend traffic cannot rearm the six-minute semantic horizon.
       attempt.beginWait({
         kind,
         deadlineAtMs: kind === "backend" ? 600_000 : deadlineAtMs,

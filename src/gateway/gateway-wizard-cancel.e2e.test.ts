@@ -20,7 +20,6 @@ import { disconnectGatewayClient } from "./test-helpers.e2e.js";
 const GATEWAY_E2E_TIMEOUT_MS = 90_000;
 afterEach(() => {
   resetSharedGatewayTestState();
-  // Unlike the shared reset, cancellation tests also retire listeners and queue owners.
   resetAgentEventsForTest();
   resetCommandQueueStateForTest();
   resetGatewayWorkAdmission();
@@ -82,7 +81,6 @@ describe("gateway wizard cancellation lifecycle", () => {
         releaseCleanup = createDeferred();
         committed = false;
         const client = await gateway.connect("channel-setup-owner");
-        // Attach rejection handling before disconnecting the request whose reply is lost.
         const start = client
           .request<WizardStartResult>("wizard.start", { flow: "channels", channel: "discord" })
           .catch(() => undefined);

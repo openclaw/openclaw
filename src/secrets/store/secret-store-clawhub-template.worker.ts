@@ -16,7 +16,6 @@ import { assertSecretStoreValueLength } from "./secret-store-value.js";
 
 export type TemplateClawHubCredentialTarget = { profileId: string; baseUrl: string };
 
-// The host cannot name another identity secret, even through a worker command.
 function registryName(baseUrl: string) {
   return "clawhub-template:" + createHash("sha256").update(baseUrl).digest("hex");
 }

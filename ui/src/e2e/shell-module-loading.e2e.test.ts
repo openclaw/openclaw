@@ -1,13 +1,14 @@
+import { Buffer } from "node:buffer";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { createDeferredCore } from "../../../src/shared/deferred.ts";
 import {
+  controlUiSessionUrl,
   installMockGateway,
   startControlUiE2eServer,
   waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
-import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import {
   compactCronJobFixture,
   createCronJob,
@@ -20,6 +21,8 @@ import {
   holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
 import { cronSidebarFeatureMethods } from "./cron-fixtures.test-support.ts";
+import { waitForCommittedNewSessionDraft } from "./new-session-page.test-support.ts";
+import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 import { captureSidebarUiProof } from "./sidebar-customization.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -27,6 +30,7 @@ const suite = createControlUiE2eSuite({
   startServer: () => startControlUiE2eServer(undefined, { source: true }),
   startServerBeforeBrowser: true,
 });
+const draftStore = /\/lib\/chat\/composer-draft-store\.runtime\.ts(?:\?.*)?$/u;
 const shellModule = /\/src\/app\/app-host\.tsx(?:\?.*)?$/u;
 
 function trackDocuments(page: Page) {
@@ -100,13 +104,14 @@ suite.define(() => {
         });
         const gateway = await installMockGateway(page, {
           operatorScopes: ["operator.admin"],
-          methodResponses: { "device.pair.list": { paired: [], pending: [] } },
+          methodResponses: {
+            "device.pair.list": { paired: [], pending: [] },
+            "node.list": { nodes: [] },
+          },
         });
         try {
-          await page.goto(suite.server.baseUrl + "new");
-          await navigationDrawerToggle(page).click();
-          await page.locator("openclaw-app-sidebar:visible .sidebar-identity-card").click();
-          await page.locator('[data-value="command:pair-mobile"]').click();
+          await page.goto(suite.server.baseUrl + "settings/devices");
+          await page.getByRole("button", { name: "Connect a device", exact: true }).click();
           const dialog = page.getByRole("dialog", { name: "Connect a device" });
           await dialog.locator('[aria-busy="true"]').waitFor();
           for (const failed of [false, true]) {
@@ -166,6 +171,160 @@ suite.define(() => {
       } finally {
         held.release();
       }
+    });
+  });
+
+  it("opens an empty chat without the draft store and shows saved text while it loads on reload", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const sessionKey = "agent:main:draft-startup";
+      const initial = await holdModuleResponse(page, draftStore);
+      initial.release();
+      const scenario = {
+        sessionKey,
+        sessions: [{ key: sessionKey, kind: "direct" as const, sessionId: "draft-startup" }],
+        historyMessages: [{ role: "assistant", content: "The itinerary is ready.", timestamp: 1 }],
+      };
+      await installMockGateway(page, scenario);
+      const url = controlUiSessionUrl(suite.server.baseUrl, sessionKey);
+      await page.goto(url);
+      await waitForControlUiRoute(page, { routeId: "chat" });
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      await composer.waitFor();
+      expect(initial.requests()).toBe(0);
+
+      const draft = "Please check the revised itinerary.";
+      const scopeKey = `chat:v3:${sessionKey}\u0000agent:main`;
+      const file = "itinerary.txt";
+      await composer.fill(draft);
+      await page.locator(".agent-chat__file-input").setInputFiles({
+        name: file,
+        mimeType: "text/plain",
+        buffer: Buffer.from("Morning walk"),
+      });
+      await waitForCommittedComposerDraft(page, scopeKey, draft, [file]);
+      const held = await holdModuleResponse(page, draftStore);
+      try {
+        await page.reload({ waitUntil: "commit" });
+        await held.request;
+        await composer.waitFor();
+        expect(await composer.inputValue()).toBe(draft);
+        await composer.fill(draft + " Thanks!");
+      } finally {
+        held.release();
+      }
+      await waitForCommittedComposerDraft(page, scopeKey, draft + " Thanks!", [file]);
+
+      const fresh = await page.context().newPage();
+      await installMockGateway(fresh, scenario);
+      const pending = await holdModuleResponse(fresh, draftStore);
+      const restored = fresh.locator(".agent-chat__composer-combobox textarea");
+      try {
+        await fresh.goto(url, { waitUntil: "commit" });
+        await pending.request;
+        await fresh.getByText("The itinerary is ready.", { exact: true }).waitFor();
+        expect(await restored.inputValue()).toBe(draft + " Thanks!");
+        await restored.fill(draft);
+        expect(await restored.inputValue()).toBe(draft);
+      } finally {
+        pending.release();
+      }
+      await waitForCommittedComposerDraft(fresh, scopeKey, draft, [file]);
+    });
+  });
+
+  it("opens Chat when the browser cannot decode the initial draft result", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installMockGateway(page, { awaitInitialRoster: false });
+      await page.addInitScript(() => {
+        // oxlint-disable-next-line typescript/unbound-method -- call below preserves the native store receiver.
+        const get = IDBObjectStore.prototype.get;
+        IDBObjectStore.prototype.get = function (key) {
+          const request = get.call(this, key);
+          if (
+            this.name === "composerDrafts" &&
+            typeof key === "string" &&
+            key.includes("chat:v3:")
+          ) {
+            Object.defineProperty(request, "result", {
+              get() {
+                performance.mark("unreadable-draft");
+                throw new DOMException("Unreadable draft", "DataCloneError");
+              },
+            });
+          }
+          return request;
+        };
+      });
+      await page.goto(suite.server.baseUrl + "chat/main", { waitUntil: "commit" });
+      await page.waitForFunction(() => performance.getEntriesByName("unreadable-draft").length > 0);
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      await composer.waitFor({ timeout: 10000 });
+      expect(await composer.isEditable()).toBe(true);
+    });
+  });
+
+  it("retries a failed store download and saves the text without another edit or warning", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installMockGateway(page);
+      await page.goto(suite.server.baseUrl + "new");
+      await page.route(draftStore, (route) => route.abort("failed"), { times: 1 });
+      const composer = page.locator(".new-session-page__message");
+      const draft = "Check the route after lunch.";
+      await composer.fill(draft);
+      await waitForCommittedNewSessionDraft(page, draft, 0);
+      expect(await composer.inputValue()).toBe(draft);
+      expect(await page.getByText(/Couldn’t save the previous draft/).count()).toBe(0);
+    });
+  });
+
+  it("keeps the text and warns when the first New Session draft cannot load storage", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installMockGateway(page);
+      await page.goto(suite.server.baseUrl + "new");
+      await page.route(draftStore, (route) => route.abort("failed"));
+      const composer = page.locator(".new-session-page__message");
+      await composer.fill("Please check this route.");
+      await page
+        .getByText(/Couldn’t save the previous draft/)
+        .first()
+        .waitFor();
+      expect(await composer.inputValue()).toBe("Please check this route.");
+    });
+  });
+
+  it("opens the accepted chat when draft cleanup cannot download the store", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const sessionKey = "agent:main:itinerary";
+      const key = "agent:main:weather";
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        sessions: [{ key: sessionKey, kind: "direct", sessionId: "itinerary" }],
+        methodResponses: { "sessions.create": { key, runId: "weather", runStarted: true } },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await page.locator(".agent-chat__composer-combobox textarea").fill("Visit the market");
+      await waitForCommittedComposerDraft(
+        page,
+        `chat:v3:${sessionKey}\u0000agent:main`,
+        "Visit the market",
+        0,
+      );
+      const download = page.waitForRequest(draftStore);
+      await page.route(draftStore, (route) => route.abort("failed"));
+      await page.goto(suite.server.baseUrl + "new");
+      await download;
+      const composer = page.locator(".new-session-page__message");
+      await composer.fill("Check the weather");
+      await composer.press("Enter");
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/weather" });
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
+      expect(
+        await page
+          .getByText(
+            /Failed to fetch dynamically imported module|Couldn’t access your saved messages/,
+          )
+          .count(),
+      ).toBe(0);
     });
   });
 

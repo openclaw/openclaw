@@ -23,7 +23,6 @@ const PICKER_ACTIONS = [
   "open",
   "provider",
   "model",
-  // Token-valued model selects use a distinct action from legacy raw-value menus.
   "pick",
   "runtime",
   "submit",
@@ -55,14 +54,12 @@ export type DiscordModelPickerState = {
   modelIndex?: number;
   modelToken?: string;
   recentSlot?: number;
-  /** Letter-range bucket id; omitted when all items fit in one bucket. */
   providerBucket?: string;
   modelBucket?: string;
 };
 
 const DISCORD_MODEL_PICKER_BUCKET_THRESHOLD = DISCORD_COMPONENT_MAX_SELECT_OPTIONS;
 
-/** Target items per alpha bucket. Discord caps selects at 25 options. */
 const DISCORD_MODEL_PICKER_BUCKET_TARGET_SIZE = 20;
 const DISCORD_MODEL_PICKER_TOKEN_PATTERN = /^[A-Za-z0-9_-]{8}$/u;
 
@@ -78,18 +75,15 @@ export function createDiscordModelPickerRuntimeToken(runtime: string): string {
 }
 
 export type DiscordModelPickerBucket = {
-  /** Stable lowercase id, e.g. "a-g". Used in customId encoding. */
   id: string;
-  /** Human label with count, e.g. "A–G (12)". */
   label: string;
-  /** Inclusive start index into the sorted item list. */
   start: number;
-  /** Exclusive end index into the sorted item list. */
   end: number;
 };
 
 export type DiscordModelPickerProviderItem = {
   id: string;
+  name?: string;
   count: number;
 };
 
@@ -195,15 +189,12 @@ export function buildDiscordModelPickerCustomId(
   if (modelToken) {
     parts.push(`m=${modelToken}`);
   } else {
-    // Legacy positional state is accepted until the next render. New model
-    // components use the stable token so catalog reordering cannot retarget them.
     append("mi", modelIndex);
     append("rs", recentSlot);
   }
   append("pb", params.providerBucket?.trim().toLowerCase());
   append("mb", params.modelBucket?.trim().toLowerCase());
 
-  // Page one is already the parser default. A model token also identifies its provider.
   if (parts.join(";").length > DISCORD_CUSTOM_ID_MAX_CHARS) {
     for (let index = parts.length - 1; index >= 0; index -= 1) {
       if (parts[index] === "g=1" || parts[index] === "pp=1") {
@@ -291,7 +282,6 @@ export function parseDiscordModelPickerData(data: ComponentData): DiscordModelPi
   };
 }
 
-// Keep equal initial letters together; use numeric chunks when every initial matches.
 function computeAlphaBuckets(sortedItems: string[]): DiscordModelPickerBucket[] {
   if (sortedItems.length === 0) {
     return [];
@@ -307,13 +297,10 @@ function computeAlphaBuckets(sortedItems: string[]): DiscordModelPickerBucket[] 
     ];
   }
 
-  // Bucket ids enter URI-encoded Discord custom ids, so the prefix must never
-  // be a lone UTF-16 surrogate when an identifier starts with an astral character.
   const firstLetter = (value: string): string => (Array.from(value)[0] ?? "").toLowerCase();
   const firstItem = expectDefined(sortedItems.at(0), "non-empty sorted model picker items");
   const allSamePrefix = sortedItems.every((item) => firstLetter(item) === firstLetter(firstItem));
   const buckets: DiscordModelPickerBucket[] = [];
-  // Extending letter boundaries only grows buckets, preserving the 25-option ceiling.
   const target = Math.max(
     DISCORD_MODEL_PICKER_BUCKET_TARGET_SIZE,
     Math.ceil(sortedItems.length / DISCORD_COMPONENT_MAX_SELECT_OPTIONS),
@@ -349,7 +336,6 @@ function computeAlphaBuckets(sortedItems: string[]): DiscordModelPickerBucket[] 
   return buckets;
 }
 
-// Derive navigation from catalog state to conserve Discord's custom-id budget.
 export function findProviderBucketLocation(
   data: ModelsProviderData,
   provider: string,
@@ -412,6 +398,7 @@ export function getDiscordModelPickerProviderPage(params: {
     itemLabels: providers,
     items: providers.map((provider) => ({
       id: provider,
+      name: params.data.providerNames?.get(provider),
       count: params.data.byProvider.get(provider)?.size ?? 0,
     })),
   });

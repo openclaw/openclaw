@@ -59,7 +59,7 @@ async function patchDefaultRole(client: ReturnType<typeof createOperatorClient>)
       config: params.nextConfig,
       hash: "next-hash",
       queueFollowUp: vi.fn(),
-      reply: replyWithBillingRouteWarnings(params.respond, [], undefined),
+      reply: replyWithBillingRouteWarnings(params.respond, []),
     }),
   );
   const harness = createConfigHandlerHarness({
@@ -81,13 +81,11 @@ it("refuses a default role that would demote the administrator setting it", asyn
       const self = await ensureCanonicalUserProfileForEmail("owner@example.test");
       const client = createOperatorClient({ profileId: self.id, scopes: ["operator.admin"] });
 
-      // Unassigned, the default would make the person turning it on a viewer.
       expectRpcError(await patchDefaultRole(client), {
         message: selfLockoutMessage,
       });
       expect(mocks.commit).not.toHaveBeenCalled();
 
-      // The Roles page's order: assign administrators while no default exists, then set it.
       const assigned = vi.fn();
       await expectDefined(
         usersHandlers["users.setRole"],

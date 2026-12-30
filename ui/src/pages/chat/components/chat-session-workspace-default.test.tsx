@@ -9,6 +9,7 @@ import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createGatewayBrowserClientFixture } from "../chat-application-context.test-support.ts";
 import { createSessionCapabilityFixture } from "../chat-session-capability.test-support.ts";
 import { createSessionWorkspaceHost } from "./chat-session-workspace-host.test-support.ts";
+import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import { SessionWorkspaceRail } from "./chat-session-workspace-rail-solid.tsx";
 import {
   createWorkspace,
@@ -17,10 +18,7 @@ import {
   setupDesktopLayout,
 } from "./chat-session-workspace-rail.test-support.ts";
 import { clearWorkspaceTimer, sessionWorkspaceForHost } from "./chat-session-workspace-state.ts";
-import {
-  createSessionWorkspaceProps,
-  type SessionWorkspaceHost,
-} from "./chat-session-workspace.ts";
+import type { SessionWorkspaceHost } from "./chat-session-workspace.ts";
 import type { SessionWorkspaceProps } from "./chat-sidebar-view-types.ts";
 
 beforeEach(setupDesktopLayout);
@@ -344,3 +342,30 @@ it.each([undefined, "desktop"] as const)(
     ]);
   },
 );
+
+it("returns from an escaped top-level folder to the mobile Files root", async () => {
+  const onBrowsePath = vi.fn();
+  await mountWorkspace(
+    createWorkspace({
+      presentation: "mobile",
+      browserPath: "./@team",
+      onBrowsePath,
+      list: {
+        files: [],
+        browser: {
+          path: "./@team",
+          parentPath: "",
+          entries: [{ kind: "file", path: "./@team/index.html", name: "index.html" }],
+        },
+      },
+    }),
+  );
+  const crumbs = [
+    ...document.querySelectorAll<HTMLButtonElement>(".chat-workspace-mobile__breadcrumbs button"),
+  ];
+  expect(crumbs.slice(1).map((crumb) => crumb.textContent)).toEqual(["@team"]);
+  crumbs[1]!.click();
+  expect(onBrowsePath).toHaveBeenLastCalledWith("./@team");
+  document.querySelector<HTMLButtonElement>('[aria-label="Parent folder"]')!.click();
+  expect(onBrowsePath).toHaveBeenLastCalledWith("");
+});

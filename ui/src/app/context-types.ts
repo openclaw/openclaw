@@ -77,6 +77,11 @@ export type ApplicationNavigationOptions = Partial<
   Pick<RouteLocation, "pathname" | "search" | "hash">
 >;
 
+export type CanonicalHistoryWrite = {
+  readonly source: Readonly<RouteLocation>;
+  readonly destination: Readonly<RouteLocation>;
+};
+
 export type MountedApplicationShell = {
   readonly element: HTMLElement;
   readonly routeOutlet?: ControlUiReadinessOutlet;
@@ -119,6 +124,12 @@ export type ApplicationChatAttachmentHandoff = {
   dispose(): void;
 };
 
+type UnreadBadgeReporter = {
+  /** Whether this window supplies the app badge; other native windows leave counting off. */
+  readonly active: boolean;
+  report(sidebar: { readonly isConnected: boolean }): void;
+};
+
 export type ApplicationContext<TRouteId extends string = RouteId> = {
   readonly basePath: string;
   readonly resourceBasePath: string;
@@ -129,16 +140,14 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
     "getState" | "subscribe" | "navigate"
   >;
   readonly gateway: ApplicationGateway;
-  /** App-owned queue for automatic Gateway reconnect bootstrap work. */
   readonly connectionBootstrap: ConnectionBootstrapCoordinator;
   readonly agents: AgentCapability;
-  /** Admitted local routing defaults, never a discoverable agent roster. */
-  readonly offlineSessionDefaults?: Pick<AgentsListResult, "mainKey" | "scope"> | null;
+  readonly offlineSessionDefaults?:
+    | (Pick<AgentsListResult, "mainKey" | "scope"> & { homeRequiresConfirmation?: boolean })
+    | null;
   readonly agentIdentity: AgentIdentityCapability;
   readonly agentSelection: AgentSelectionCapability;
-  /** Configured agent targeted by Settings, independent of chat/session selection. */
   readonly settingsAgentSelection: AgentSelectionCapability;
-  /** Lazy routes provide the constructor; the application retains and disposes one owner. */
   readonly acquireChannels: (create: typeof createChannelCapability) => ChannelCapability;
   readonly config: ApplicationConfigCapability;
   readonly scopeUpgrade: ScopeUpgradeCapability;
@@ -147,27 +156,32 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
   readonly sessions: SessionCapability;
   readonly placementStartup: ApplicationPlacementStartup;
   readonly plugins: ControlUiPluginCapability;
-  /** Visitor Access welcome-session setup for invited guests; app router documents only. */
   readonly guestWelcome?: GuestWelcomeHandle;
   readonly assistantDock: AssistantDock;
   readonly overlays: ApplicationOverlays;
   readonly navigation: ApplicationNavigationPreferences;
   readonly theme: ApplicationTheme;
   readonly nativeChatDrafts: NativeChatDrafts;
+  newSessionFocus?: { composerSearch: string } | (() => void);
   readonly nativeConversation?: NativeConversationBridge | null;
   readonly nativeDeviceSettings: NativeDeviceSettingsCapability | null;
+  /** Present once the native gateway reporter module starts. */
+  unreadBadge?: UnreadBadgeReporter;
   readonly nativeNotifications: NativeNotificationsCapability | null;
   readonly webPush: WebPushCapability;
   readonly chatSubmissions: ApplicationChatSubmissions;
   readonly chatAttachmentHandoff: ApplicationChatAttachmentHandoff;
   readonly navigate: (routeId: TRouteId, options?: ApplicationNavigationOptions) => void;
-  /** Navigates and resolves after any route-specific handoff completes. */
   readonly navigateAndWait: (
     routeId: TRouteId,
     options?: ApplicationNavigationOptions,
   ) => Promise<void>;
-  readonly replace: (routeId: TRouteId, options?: ApplicationNavigationOptions) => void;
+  readonly canonicalHistoryWrite?: CanonicalHistoryWrite;
+  readonly replace: (
+    routeId: TRouteId,
+    options?: ApplicationNavigationOptions,
+    canonicalSource?: Readonly<RouteLocation>,
+  ) => void;
   readonly revalidate: (routeId?: TRouteId) => Promise<void>;
-  /** Warms a named route; dynamic locations load as part of navigation. */
   readonly preload: (routeId: TRouteId) => Promise<void>;
 };

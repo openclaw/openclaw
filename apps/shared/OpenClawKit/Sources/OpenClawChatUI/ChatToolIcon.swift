@@ -67,7 +67,7 @@ enum ChatToolIcon {
         (["web_fetch", "webfetch", "fetch"], "globe"),
     ]
 
-    /// The chat operation icons after #204409; the shared tool-display catalog supplies the rest.
+    /// These entries override chat operation icons; the shared tool-display catalog supplies the rest.
     private static let operationIcons = [
         "agents_list": "bot",
         "autoreview": "fileDiff",

@@ -17,7 +17,6 @@ export const MEMORY_INDEX_PATHS_FTS_TABLE = "memory_index_paths_fts";
 type FtsTableSchemaStatus = "missing" | "matching" | "mismatched" | "not-fts";
 type SearchSchemaObject = { type: string; name: string; sql: string | null };
 
-/** One catalog read covers both optional indexes and their maintenance triggers. */
 function inspectMemoryFts(
   db: DatabaseSync,
   tableNames: string[],
@@ -59,7 +58,6 @@ function inspectMemoryFts(
   return { objects, tableStatus };
 }
 
-/** Remove only derived FTS state whose persisted schema no longer matches. */
 function dropMismatchedFtsTable(
   db: DatabaseSync,
   tableName: string,
@@ -68,7 +66,6 @@ function dropMismatchedFtsTable(
   if (status === "missing" || status === "matching") {
     return;
   }
-  // Custom names never establish ownership of an ordinary table containing user data.
   if (
     status === "not-fts" &&
     tableName !== MEMORY_INDEX_FTS_TABLE &&
@@ -119,7 +116,6 @@ ${insert}`,
   ] as const;
 }
 
-/** Optional canonical triggers owned by the derived path FTS index. */
 export const MEMORY_PATH_FTS_TRIGGER_DEFINITIONS = buildMemoryFtsTriggers(
   MEMORY_INDEX_PATHS_FTS_TABLE,
   MEMORY_INDEX_SOURCES_TABLE,
@@ -130,7 +126,6 @@ export const MEMORY_PATH_FTS_TRIGGER_DEFINITIONS = buildMemoryFtsTriggers(
         WHERE rowid = OLD.id;`,
 );
 
-/** Canonical chunks own the optional body index; every mutation addresses its rowid. */
 export const MEMORY_CHUNK_FTS_TRIGGER_DEFINITIONS = buildMemoryFtsTriggers(
   MEMORY_INDEX_FTS_TABLE,
   MEMORY_INDEX_CHUNKS_TABLE,
@@ -174,8 +169,6 @@ export function reconcileMemoryChunkFtsRows(
   ftsTable: string,
   force = false,
 ): void {
-  // Admitted body FTS DDL keeps the default columnsize=1, so FTS5 stores one %_docsize row per
-  // document; counting it returns COUNT(*) of the FTS table without a full scan of %_content.
   const rowCounts = db
     .prepare(
       `SELECT
@@ -198,7 +191,6 @@ export function backfillMemoryPathFtsRows(db: DatabaseSync): void {
   `);
 }
 
-/** Admit memory's portable declaration and bind its engine-owned derived table names. */
 export function admitSqliteMemoryTextSearch(
   db: DatabaseSync,
   definition: SearchSchema,
@@ -209,7 +201,6 @@ export function admitSqliteMemoryTextSearch(
     definition.text!.paths && body.table === MEMORY_INDEX_CHUNKS_TABLE
       ? MEMORY_INDEX_FTS_TABLE
       : body.table;
-  // The portable declarations are already persisted on PostgreSQL; retain their exact shape.
   const tokenizer = body.postgres?.mode === "trigram" ? "trigram" : "unicode61";
   if (ftsTable.toLowerCase() === MEMORY_INDEX_PATHS_FTS_TABLE.toLowerCase()) {
     throw new Error(`Memory body FTS table "${ftsTable}" collides with the path FTS index`);
@@ -217,7 +208,6 @@ export function admitSqliteMemoryTextSearch(
   const canonical = ftsTable === MEMORY_INDEX_FTS_TABLE;
   const tables = canonical ? [ftsTable, MEMORY_INDEX_PATHS_FTS_TABLE] : [ftsTable];
   const existing = options.fresh ? undefined : inspectMemoryFts(db, tables, tokenizer);
-  // Read before mutation so both fragments share one native catalog snapshot.
   const bodyStatus = existing?.tableStatus(ftsTable) ?? "missing";
   const pathStatus = canonical
     ? (existing?.tableStatus(MEMORY_INDEX_PATHS_FTS_TABLE) ?? "missing")
@@ -235,7 +225,6 @@ export function admitSqliteMemoryTextSearch(
     if (bodyStatus !== "matching") {
       db.exec(buildSqliteMemoryBodyFtsSchema({ tableName: ftsTable, tokenizer }));
     }
-    // Installing rowid maintenance owns the one-time rebuild of pre-rowid indexes.
     if (!options.fresh) {
       reconcileMemoryChunkFtsRows(db, ftsTable, !bodyTriggersMatch);
     }
@@ -282,8 +271,6 @@ export function dropDisabledMemoryFts(db: DatabaseSync, ftsTable: string, enable
     return;
   }
 
-  // Path triggers must disappear before their derived table so canonical
-  // source writes stay independent of the selected body FTS table.
   dropMemoryPathFtsTriggers(db);
   db.exec(`DROP TABLE IF EXISTS ${MEMORY_INDEX_PATHS_FTS_TABLE}`);
 
@@ -293,17 +280,13 @@ export function dropDisabledMemoryFts(db: DatabaseSync, ftsTable: string, enable
   }
 }
 
-/** Drop the canonical source-to-path-FTS maintenance triggers. */
 export function dropMemoryPathFtsTriggers(db: DatabaseSync): void {
   for (const trigger of MEMORY_PATH_FTS_TRIGGER_DEFINITIONS) {
     db.exec(`DROP TRIGGER IF EXISTS main.${trigger.name}`);
   }
 }
 
-/** Install the canonical source-to-path-FTS maintenance triggers. */
 export function ensureMemoryPathFtsTriggers(db: DatabaseSync): void {
-  // The named integer source identity survives VACUUM and gives every
-  // FTS update/delete a direct rowid lookup instead of a virtual-table scan.
   for (const trigger of MEMORY_PATH_FTS_TRIGGER_DEFINITIONS) {
     db.exec(trigger.sql);
   }

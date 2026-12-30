@@ -46,7 +46,6 @@ function sanitizeCpuProfileResult(
 ) {
   assertProfile(profile.samples !== undefined && profile.timeDeltas !== undefined);
   let redactedNodeCount = 0;
-  // The runtime owns graph consistency; this boundary bounds and redacts its output.
   const nodes = profile.nodes.map((node): Profiler.ProfileNode => {
     const sanitized = sanitizeNode(node, packageRoot);
     redactedNodeCount += Number(sanitized.redacted);
@@ -84,8 +83,6 @@ export function sanitizeDiagnosticCpuProfile(
     return result;
   }
 
-  // Boot/deoptimization can produce deep stacks even at a coarse sampling interval.
-  // Count recorded samples, not hitCount: V8's deopt samples can have zero hits.
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const parents = new Map<number, number>();
   for (const node of nodes) {
@@ -111,7 +108,6 @@ export function sanitizeDiagnosticCpuProfile(
       node = byId.get(parents.get(node.id)!);
     }
     let elidedFrameCount = 0;
-    // Dependency-heavy stacks still need the application caller that owns the work.
     if (!stack.some((frame) => frame.url.startsWith("openclaw:"))) {
       let skipped = 0;
       while (node && !node.callFrame.url.startsWith("openclaw:")) {
@@ -157,7 +153,6 @@ export function sanitizeDiagnosticCpuProfile(
   return summary;
 }
 
-/** Captures CPU samples through Node's shared native profiler or Bun's inspector. */
 export async function captureDiagnosticCpuProfile(
   options: DiagnosticsCpuProfileParams & {
     signal: AbortSignal;
@@ -188,7 +183,6 @@ export async function captureDiagnosticCpuProfile(
       ...options,
       durationMs: requestedDurationMs,
       create: (inspector) => {
-        // Node 24's native API ignores the sampling interval, overflowing long batches.
         const capture =
           process.versions.bun || (batch && Number(process.versions.node.split(".")[0]) < 26)
             ? createInspectorProfileCapture(inspector, {
@@ -204,8 +198,6 @@ export async function captureDiagnosticCpuProfile(
         return {
           ...capture,
           setup: async () => {
-            // RPC duration bounds are admitted before this owner. Check the known
-            // file budget and writable destination before paying V8's startup scan.
             if (batch) {
               await reserveFile();
             }
@@ -215,20 +207,25 @@ export async function captureDiagnosticCpuProfile(
       },
       sanitize: async (profile, packageRoot, measurement) => {
         assertProfile(profile.samples !== undefined && profile.timeDeltas !== undefined);
-        if (!batch && profile.nodes.length <= MAX_NODES && profile.samples.length <= MAX_SAMPLES) {
-          const inline = sanitizeCpuProfileResult(profile, packageRoot, measurement);
-          if (boundedJsonUtf8Bytes(inline, DIAGNOSTIC_PROFILE_MAX_BYTES).complete) {
-            return inline;
-          }
+        const inline =
+          !batch && profile.nodes.length <= MAX_NODES && profile.samples.length <= MAX_SAMPLES
+            ? sanitizeCpuProfileResult(profile, packageRoot, measurement)
+            : undefined;
+        if (inline && boundedJsonUtf8Bytes(inline, DIAGNOSTIC_PROFILE_MAX_BYTES).complete) {
+          return inline;
         }
         const file = artifact ?? (await reserveFile());
-        let redactedNodeCount = 0;
+        let redactedNodeCount = inline?.redactedNodeCount ?? 0;
         function* parts() {
           yield `{"startTime":${profile.startTime},"endTime":${profile.endTime},"nodes":[`;
           for (const [index, node] of profile.nodes.entries()) {
-            const sanitized = sanitizeNode(node, packageRoot);
-            redactedNodeCount += Number(sanitized.redacted);
-            yield `${index ? "," : ""}${JSON.stringify(sanitized.node)}`;
+            let fileNode = inline?.profile.nodes[index];
+            if (!fileNode) {
+              const sanitized = sanitizeNode(node, packageRoot);
+              redactedNodeCount += Number(sanitized.redacted);
+              fileNode = sanitized.node;
+            }
+            yield `${index ? "," : ""}${JSON.stringify(fileNode)}`;
           }
           yield "]";
           for (const field of ["samples", "timeDeltas"] as const) {

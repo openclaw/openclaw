@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 
-// Callers have joined the detached fixture's leader, whose session ID equals its PGID.
 export function assertFixtureProcessGroupStopped(pgid: number, platform = process.platform) {
   assert(Number.isSafeInteger(pgid) && pgid > 1 && pgid <= 0x7fffffff);
   try {
@@ -13,7 +12,6 @@ export function assertFixtureProcessGroupStopped(pgid: number, platform = proces
     throw error;
   }
   if (platform === "linux") {
-    // Include every thread: an exited leader can still have live sibling threads.
     const snapshot = spawnSync("ps", ["-s", String(pgid), "-L", "-o", "pgid=,state="], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
@@ -34,12 +32,9 @@ export function assertFixtureProcessGroupStopped(pgid: number, platform = proces
       return;
     }
   }
-  // Reaping during the observation can establish absence; failed ps output cannot.
   assert.throws(() => process.kill(-pgid, 0), { code: "ESRCH" });
 }
 
-// Retain adopted exits until settlement; tsx/esbuild SIGPIPE exits are not failures.
-// Fail only on live descendants. No JS template escapes in the embedded source.
 export const exitedDescendantReaper = `
 import ctypes, json, os, signal, subprocess, sys
 from pathlib import Path

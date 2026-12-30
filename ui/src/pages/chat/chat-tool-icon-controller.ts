@@ -1,15 +1,23 @@
-import { createMemo, createSignal, onCleanup } from "solid-js";
-import { isKnownCoreToolId } from "../../../../src/agents/core-tool-facts.ts";
+import { createMemo, createSignal, lazyModule, onCleanup } from "solid-js";
 import type { ToolsEffectiveResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { gatewayPresentationScope as scopeOf } from "../../app/gateway-presentation-scope.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import type { PluginListResult } from "../../lib/plugins/index.ts";
-import { fetchPluginActivityIconBlobUrl, fetchPluginIconBlobUrl } from "../plugins/icon-loader.ts";
-import { PluginIconOwner } from "../plugins/plugin-icon-owner.ts";
+import { projectPresentation } from "../../lib/reactive/presentation.ts";
+
+const loadToolArtwork = lazyModule(() => import("./chat-tool-icon-artwork.ts"));
 
 type PluginToolIcon = { url: string; branding?: boolean; onError: () => void };
-export type PluginToolIcons = Pick<ReadonlyMap<string, PluginToolIcon>, "get">;
+export type PluginToolIcons = Pick<ReadonlyMap<string, PluginToolIcon>, "get"> & {
+  open?(name: string): void;
+  shown?: (name: string) => void;
+  retire?(): void;
+  reveal?(groups: readonly object[], frame: object): void;
+  forGroup?(group: object, frame: object): PluginToolIcons | undefined;
+};
 
+type View = { pane: { element: Node; conversationPresented: boolean }; live: () => boolean };
 type ToolIconSource = {
   context: Pick<ApplicationContext, "resourceBasePath"> & {
     gateway: Pick<ApplicationContext["gateway"], "snapshot" | "connection" | "connectionRevision">;
@@ -17,20 +25,30 @@ type ToolIconSource = {
   session: { sessionKey: string; agentId?: string } | undefined;
 };
 
-export function createChatToolIcons(readSource: () => ToolIconSource): PluginToolIcons {
+export function createChatToolIcons(readSource: () => ToolIconSource, ui?: View) {
+  const pane = ui && { owner: ui.pane.element, isPresented: () => ui.pane.conversationPresented };
+  const { read } = projectPresentation(pane ?? true);
+  const isPresented = () => read() && ui?.live() !== false;
   const readBinding = () => {
     const { context, session } = readSource();
-    const { snapshot, connectionRevision: revision } = context.gateway;
+    const { snapshot } = context.gateway;
+    const { hello } = snapshot;
+    const generation = snapshot.pluginCapabilities?.generation;
     return snapshot.client &&
       session &&
+      !snapshot.accessLost &&
+      !snapshot.client.offlineRecoveryRetired &&
+      canCallGatewayMethod(snapshot, "tools.effective", "operator.read") &&
       canCallGatewayMethod(snapshot, "plugins.list", "operator.read")
-      ? { client: snapshot.client, session, revision }
+      ? { client: snapshot.client, session, hello, generation, revision: scopeOf(context.gateway) }
       : null;
   };
   type Binding = ReturnType<typeof readBinding>;
   const sameBinding = (a: Binding, b: Binding) =>
     a?.client === b?.client &&
     a?.revision === b?.revision &&
+    a?.hello === b?.hello &&
+    a?.generation === b?.generation &&
     a?.session.sessionKey === b?.session.sessionKey &&
     a?.session.agentId === b?.session.agentId;
   const binding = createMemo(readBinding, { equals: sameBinding });
@@ -48,48 +66,20 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
     const [toolKeys, setToolKeys] = createSignal(new Map<string, string[]>());
     const [urls, setUrls] = createSignal<Record<string, string>>({});
     const artwork = new Map<string, { pluginId: string; tool?: string; branding: boolean }>();
-    // Request admission must see same-turn misses before Solid publishes icon data.
     const known = new Set<string>();
     const requested = new Set<string>();
     const pending = new Set<string>();
+    const reopened = new Set<string>();
+    const retryImages = (keys?: string[]) =>
+      keys?.forEach((key) => loader?.isUnavailable(key) && loader.invalidate(key));
     const isCurrent = () => !disposed && sameBinding(owner, readBinding());
-    const loader = new PluginIconOwner({
-      getFetchContext: () => {
-        const {
-          context: { gateway, resourceBasePath },
-        } = readSource();
-        return {
-          resourceBasePath,
-          gatewayUrl: gateway.connection.gatewayUrl,
-          auth: {
-            hello: gateway.snapshot.hello,
-            settings: { token: gateway.connection.token },
-            password: gateway.connection.password,
-          },
-        };
-      },
-      isConnected: isCurrent,
-      fetchIcon: (key, context, signal) => {
-        const icon = artwork.get(key);
-        return icon
-          ? icon.branding
-            ? fetchPluginIconBlobUrl({ ...context, pluginId: icon.pluginId, signal })
-            : fetchPluginActivityIconBlobUrl({ ...context, ...icon, signal })
-          : Promise.resolve(null);
-      },
-      // Failed reads reveal the next candidate even when no URL was published.
-      onUnavailable: () => setUrls((previous) => ({ ...previous })),
-      onUrlsChange: (next) => {
-        if (!disposed) {
-          setUrls(next);
-        }
-      },
-    });
-    // Computation cleanup retires requests without publishing presentation state.
+    let loader:
+      | ReturnType<typeof import("./chat-tool-icon-artwork.ts").createToolArtworkLoader>
+      | undefined;
     onCleanup(() => {
       disposed = true;
       owner.controller.abort();
-      loader.reset();
+      loader?.reset();
     });
 
     function refresh() {
@@ -97,7 +87,12 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
       if (!isCurrent() || active.loading || pending.size === 0) {
         return;
       }
-      // Remember misses and core/iconless tools. Newly displayed names refresh inventory.
+      if (!isPresented()) {
+        pending.forEach((name) => requested.delete(name));
+        pending.clear();
+        reopened.clear();
+        return;
+      }
       for (const name of pending) {
         known.add(name);
       }
@@ -105,115 +100,115 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
       active.loading = true;
       const options = { signal: active.controller.signal };
       void Promise.all([
+        loadToolArtwork(),
         active.client.request<ToolsEffectiveResult>("tools.effective", active.session, options),
         (active.plugins ??= active.client
           .request<PluginListResult>("plugins.list", {}, options)
           .catch((error: unknown) => {
-            // A later newly displayed tool can recover metadata after a failed read.
             active.plugins = undefined;
             throw error;
           })),
       ])
-        .then(([tools, plugins]) => {
+        .then(([{ createToolArtworkLoader, resolveToolArtwork }, tools, plugins]) => {
           if (!isCurrent()) {
             return;
           }
-          const availableIcons = new Map(
-            plugins.plugins.map((plugin) => [
-              plugin.id,
-              {
-                branding: plugin.hasToolBrandIcon,
-                installedIcon: plugin.installed && plugin.origin !== "bundled" && plugin.hasIcon,
-                default: plugin.hasActivityIcon,
-                tools: new Set(plugin.activityIconTools),
-              },
-            ]),
-          );
-          const keys = new Map<string, string[]>();
-          artwork.clear();
-          // Effective inventory retains plugin ownership for built-ins such as Browser and Canvas.
-          for (const group of tools.groups) {
-            for (const tool of group.tools) {
-              const pluginId = tool.pluginId;
-              const mcp = tool.source === "mcp";
-              const available =
-                pluginId && !(mcp && pluginId === "bundle-mcp")
-                  ? availableIcons.get(pluginId)
-                  : undefined;
-              const override = available?.tools.has(tool.id) ? tool.id : undefined;
-              const candidates: string[] = [];
-              // Shared capabilities keep their semantic glyph, independent of provider artwork.
-              if (pluginId && tool.source !== "core") {
-                // An installed MCP wrapper can represent an external service even when it is
-                // published by OpenClaw. Keep its activity artwork when provided.
-                const brand =
-                  available?.branding ||
-                  (mcp && available?.installedIcon && !override && !available.default);
-                if (brand && !isKnownCoreToolId(tool.id)) {
-                  const key = JSON.stringify([pluginId, "brand"]);
-                  artwork.set(key, { pluginId, branding: true });
-                  candidates.push(key);
-                }
-                if (override || available?.default) {
-                  const key = JSON.stringify([pluginId, "activity", override ?? null]);
-                  artwork.set(key, { pluginId, tool: override, branding: false });
-                  candidates.push(key);
-                }
+          loader ??= createToolArtworkLoader(
+            () => readSource().context,
+            () => isCurrent() && isPresented(),
+            artwork,
+            () => setUrls((previous) => ({ ...previous })),
+            (next) => {
+              if (!disposed) {
+                setUrls(next);
               }
-              keys.set(tool.id, candidates);
-              known.add(tool.id);
-              pending.delete(tool.id);
-            }
+            },
+          );
+          const keys = resolveToolArtwork(tools, plugins, artwork);
+          reopened.forEach((name) => retryImages(keys.get(name)));
+          for (const key of keys.keys()) {
+            pending.delete(key);
           }
-          setToolKeys((previous) => new Map([...previous, ...keys]));
+          setToolKeys(keys);
           loader.reconcileKeys(new Set(artwork.keys()));
-          for (const name of requested) {
+          for (const name of isPresented() ? requested : []) {
             const key = keys.get(name)?.[0];
             if (key) {
               loader.load(key);
             }
           }
         })
-        .catch(() => {
-          // Optional presentation keeps the existing symbol after a failed lookup.
-        })
+        .catch(() => {})
         .finally(() => {
           if (disposed) {
             return;
           }
           active.loading = false;
+          reopened.clear();
           refresh();
         });
     }
 
     return {
-      get(name: string) {
+      pause: () =>
+        loader?.reconcileKeys(new Set([...artwork.keys()].filter((id) => !loader?.isLoading(id)))),
+      get(name: string, mode?: "cached" | "open") {
         const keys = toolKeys();
         const images = urls();
-        if (!isCurrent()) {
+        const admitted = requested.has(name);
+        if (!isCurrent() || !isPresented() || (mode === "cached" && !admitted)) {
           return undefined;
         }
         requested.add(name);
-        if (!known.has(name)) {
+        const opening = mode === "open";
+        const retry = opening && !owner.loading;
+        const revalidate = opening && loader && owner.generation === undefined;
+        if (revalidate || (mode !== "cached" && !keys.has(name) && (retry || !known.has(name)))) {
+          if (revalidate) {
+            reopened.add(name);
+            setToolKeys((previous) => new Map(previous).set(name, []));
+            if (owner.loading) {
+              return undefined;
+            }
+            owner.plugins = undefined;
+          }
           const scheduled = pending.size > 0;
           pending.add(name);
           if (!scheduled) {
             queueMicrotask(refresh);
           }
+          return undefined;
+        }
+        retryImages(opening ? keys.get(name) : undefined);
+        const currentLoader = loader;
+        if (!currentLoader) {
+          return undefined;
         }
         for (const key of keys.get(name) ?? []) {
-          if (loader.isUnavailable(key)) {
+          if (currentLoader.isUnavailable(key)) {
             continue;
           }
-          loader.load(key);
+          currentLoader.load(key);
           const url = images[key];
+          if (url && opening && !admitted) {
+            setUrls((previous) => ({ ...previous }));
+          }
           return url
-            ? { url, branding: artwork.get(key)?.branding, onError: () => loader.handleError(key) }
+            ? {
+                url,
+                branding: artwork.get(key)?.branding,
+                onError: () => currentLoader.handleError(key),
+              }
             : undefined;
         }
         return undefined;
       },
     };
   });
-  return { get: (name) => icons()?.get(name) };
+  const active = createMemo(() => {
+    const current = isPresented() ? icons() : undefined;
+    onCleanup(() => current?.pause());
+    return current;
+  });
+  return { get: (name: string, mode?: "open" | "cached") => active()?.get(name, mode) };
 }

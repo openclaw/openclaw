@@ -1,7 +1,6 @@
 import type { SessionCatalog } from "../../../packages/gateway-protocol/src/index.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
-import { uiConversationMatches } from "../lib/sessions/session-key.ts";
-import { findCatalogSessionHovercardRow } from "./app-sidebar-session-catalogs.ts";
+import { createUiConversationMatcher } from "../lib/sessions/session-key.ts";
 import {
   findProjectedSidebarSession,
   findSidebarSessionInTree,
@@ -12,6 +11,7 @@ import type {
   SidebarSessionHovercardRow,
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
+import type { findCatalogSessionHovercardRow } from "./session-hovercard-catalog.ts";
 import { sessionLineageIdentityHost } from "./session-lineage.ts";
 
 type SidebarSessionLookupData = Pick<
@@ -27,20 +27,38 @@ export function findActiveSidebarLineageRow(
   sessionData: SidebarSessionLookupData,
   sessionKey: string,
 ): GatewaySessionRow | undefined {
-  return [
+  let matches: ReturnType<typeof createUiConversationMatcher> | undefined;
+  const matchesRow = (row: GatewaySessionRow | null): row is GatewaySessionRow => {
+    if (!row) {
+      return false;
+    }
+    // Resolve the selected identity once per lookup, and only when there are rows.
+    matches ??= createUiConversationMatcher(
+      sessionLineageIdentityHost(sessionData.context),
+      sessionKey,
+    );
+    return matches(row.key, row.agentId);
+  };
+  const direct = [
     sessionData.activeSessionLineageSelectedRow,
     sessionData.activeSessionLineageRoot,
-    ...Object.values(sessionData.childSessionRowsByParent).flat(),
-  ].find(
-    (row): row is GatewaySessionRow =>
-      row != null &&
-      uiConversationMatches(
-        sessionLineageIdentityHost(sessionData.context),
-        sessionKey,
-        row.key,
-        row.agentId,
-      ),
-  );
+  ].find(matchesRow);
+  if (direct) {
+    return direct;
+  }
+  for (const rows of Object.values(sessionData.childSessionRowsByParent)) {
+    const child = rows.find(matchesRow);
+    if (child) {
+      return child;
+    }
+  }
+  return undefined;
+}
+
+let projectCatalogRow: typeof findCatalogSessionHovercardRow | undefined;
+
+export function installCatalogHovercardProjector(project: typeof findCatalogSessionHovercardRow) {
+  projectCatalogRow = project;
 }
 
 export function findSidebarHovercardRow(
@@ -52,21 +70,19 @@ export function findSidebarHovercardRow(
   sessionKey: string,
   projectedRows: readonly SidebarRecentSession[],
 ): SidebarSessionHovercardRow | undefined {
-  // The rendered tree owns folded descendant attention; a flat row loses it.
-  const projected = findSidebarSessionInTree(projectedRows, (row) => row.key === sessionKey);
-  const navigationState = source.getSessionNavigationState();
-  const child = findActiveSidebarLineageRow(source.sessionData, sessionKey);
-  const liveRow =
-    projected ??
-    findProjectedSidebarSession({
+  let liveRow = findSidebarSessionInTree(projectedRows, (row) => row.key === sessionKey);
+  if (!liveRow) {
+    const navigationState = source.getSessionNavigationState();
+    liveRow = findProjectedSidebarSession({
       sessionKey,
       navigationState,
       sessionResultsByAgent: source.sessionData.sessionResultsByAgent,
-    }) ??
-    (child ? navigationState.toSidebarSession(child, true) : undefined);
-  return findCatalogSessionHovercardRow({
-    catalogs: source.visibleSessionCatalogs(),
-    sessionKey,
-    liveRow,
-  });
+    });
+    if (!liveRow) {
+      const child = findActiveSidebarLineageRow(source.sessionData, sessionKey);
+      liveRow = child ? navigationState.toSidebarSession(child, true) : undefined;
+    }
+  }
+  const catalogs = source.visibleSessionCatalogs();
+  return projectCatalogRow?.({ catalogs, sessionKey, liveRow }) ?? liveRow;
 }

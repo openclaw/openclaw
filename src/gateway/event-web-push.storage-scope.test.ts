@@ -1,15 +1,19 @@
 import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { performance } from "node:perf_hooks";
+import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { PairedDevice } from "../infra/device-pairing.types.js";
 import { normalizeWebPushDevicePreferences } from "../infra/push-web-preferences.js";
 import {
+  getWebPushEventBindings,
   hashWebPushEndpoint,
   upsertWebPushSubscription,
+  setWebPushSubscriptionPreferences,
   withBoundWebPushSubscriptionByEndpoint,
   withBoundWebPushSubscriptions,
   type BoundWebPushSubscription,
@@ -36,11 +40,42 @@ const mocks = vi.hoisted(() => ({
   captureContext: vi.fn(),
   executeWorker: vi.fn(),
   workerUpsert: vi.fn(),
+  prepareSender: vi.fn<() => Promise<void>>(),
   preparedSend: vi.fn<PreparedSender>(),
   listPairedDevices: vi.fn<() => PairedDevice[] | Promise<PairedDevice[]>>(),
   nativeDatabaseOpen: vi.fn(),
   prepareSessionFacts: vi.fn(),
+  observeLease: vi.fn(),
 }));
+
+vi.mock("../shared/keyed-fifo-lease.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../shared/keyed-fifo-lease.js")>();
+  return {
+    ...actual,
+    createKeyedFifoLeaseRegistry: (key: symbol) => {
+      const registry = actual.createKeyedFifoLeaseRegistry(key);
+      if (key !== Symbol.for("openclaw.webPushStoreLeases")) {
+        return registry;
+      }
+      return {
+        reserve: (keys: readonly string[]) => {
+          const lease = registry.reserve(keys);
+          if (!lease) {
+            return lease;
+          }
+          mocks.observeLease(1);
+          return {
+            wait: () => lease.wait(),
+            release: () => {
+              lease.release();
+              mocks.observeLease(-1);
+            },
+          };
+        },
+      };
+    },
+  };
+});
 
 vi.mock("node:sqlite", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:sqlite")>()),
@@ -50,8 +85,10 @@ vi.mock("node:sqlite", async (importOriginal) => ({
   },
 }));
 
-vi.mock("../state/openclaw-state-worker-context.js", () => ({
+vi.mock("../state/openclaw-state-worker-context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../state/openclaw-state-worker-context.js")>()),
   captureOpenClawStateWorkerContext: mocks.captureContext,
+  captureOpenClawStateReadContext: mocks.captureContext,
 }));
 // mock-isolation: Exercise ordering with a synthetic worker context and no real state database.
 vi.mock("../state/openclaw-state-worker-store.js", () => ({
@@ -69,8 +106,10 @@ vi.mock("../state/openclaw-state-worker-store.js", () => ({
 }));
 vi.mock("../infra/push-web.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/push-web.js")>()),
-  // Keep every store operation real; only the prepared provider is deferred.
-  prepareWebPushNotificationSender: async () => mocks.preparedSend,
+  prepareWebPushNotificationSender: async () => {
+    await mocks.prepareSender();
+    return mocks.preparedSend;
+  },
 }));
 // mock-isolation: Hold synthetic pairing replies without starting the real SQLite worker.
 vi.mock("../infra/device-pairing-worker.js", () => ({
@@ -78,11 +117,15 @@ vi.mock("../infra/device-pairing-worker.js", () => ({
     _stateDir: string | undefined,
     prepare: (paired: PairedDevice[]) => { start: () => T } | undefined,
     preparePublication?: () => Promise<void>,
+    withPublication?: <Result>(start: () => Result) => Promise<Result>,
   ) => {
     const read = mocks.listPairedDevices();
     const paired = read instanceof Promise ? await read : read;
-    await preparePublication?.();
-    return prepare(paired)?.start();
+    if (preparePublication) {
+      await preparePublication();
+    }
+    const start = () => ({ value: prepare(paired)?.start() });
+    return (withPublication ? await withPublication(start) : start()).value;
   },
 }));
 vi.mock("../infra/device-pairing.js", () => ({
@@ -109,11 +152,14 @@ vi.mock("./session-sharing-preparation.js", () => ({
   prepareSessionMutationFacts: mocks.prepareSessionFacts,
 }));
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.prepareSender.mockResolvedValue(undefined);
+});
 afterEach(() => expect(mocks.nativeDatabaseOpen).not.toHaveBeenCalled());
 
 function mockCapturedContext() {
-  const stateDir = "/synthetic/webpush-storage-scope";
+  const stateDir = `/synthetic/webpush-storage-scope-${randomUUID()}`;
   const databasePath = `${stateDir}/openclaw.sqlite`;
   const context: OpenClawStateWorkerContext = {
     environment: { OPENCLAW_STATE_DIR: stateDir },
@@ -129,7 +175,7 @@ function mockCapturedContext() {
   return stateDir;
 }
 
-function upsertBinding(stateDir: string, userProfileId: string, nowMs: number) {
+function upsertBinding(stateDir: string, userProfileId: string | null, nowMs: number) {
   const endpoint = "https://push.example.test/scope";
   return upsertWebPushSubscription({
     stateDir,
@@ -182,82 +228,220 @@ function outcome(promise: Promise<unknown>) {
   );
 }
 
-it("orders binding and pairing reads before rebinding without retaining provider work", async () => {
+it("keeps stored privacy settings after an uncertain write and browser reconnect", async () => {
+  const stateDir = mockCapturedContext();
+  const uncertain = new Error("missing worker reply");
+  const store = mockStore(
+    {
+      "webPush.listBoundWebPushSubscriptions": (current) => [current],
+      "webPush.setWebPushSubscriptionPreferences": () => {
+        throw uncertain;
+      },
+    },
+    undefined,
+    { detailLevel: "private" },
+  );
+  const first = expectDefined(await upsertBinding(stateDir, "profile-a", 1), "registered browser");
+  const bindings = expectDefined(
+    await getWebPushEventBindings(() => true),
+    "event binding snapshot",
+  );
+  await expect(
+    setWebPushSubscriptionPreferences({
+      stateDir,
+      endpoint: first.endpoint,
+      expectedDeviceId: "browser-device",
+      expectedUserProfileId: "profile-a",
+      preferences: normalizeWebPushDevicePreferences({ detailLevel: "detailed" }),
+    }),
+  ).rejects.toThrow(uncertain);
+  await upsertBinding(stateDir, "profile-a", 2);
+  await expect(bindings.withCurrent(undefined, (rows) => rows)).resolves.toEqual([]);
+
+  const refreshed = expectDefined(
+    await getWebPushEventBindings(() => true),
+    "refreshed event binding snapshot",
+  );
+  await expect(bindings.withCurrent(undefined, (rows) => rows)).resolves.toEqual([store.current()]);
+  expect(refreshed.subscriptions[0]?.devicePreferences.detailLevel).toBe("private");
+});
+
+it("shares storage across events and applies interleaved writes and revocations at send", async () => {
   const stateDir = mockCapturedContext();
   const scopes = ["operator.read"];
   const operator = { token: "synthetic-token", role: "operator", scopes, createdAtMs: 1 };
-  const pairedDevices: PairedDevice[] = [
-    {
-      deviceId: "browser-device",
-      publicKey: "synthetic-public-key",
-      approvedScopes: scopes,
-      tokens: { operator },
-      createdAtMs: 1,
-      approvedAtMs: 1,
-    },
-  ];
+  const pairedDevices = ["browser-device", "revoked-browser", "stable-browser"].map((deviceId) => ({
+    deviceId,
+    publicKey: "synthetic-public-key",
+    approvedScopes: scopes,
+    tokens: { operator },
+    createdAtMs: 1,
+    approvedAtMs: 1,
+  }));
   const pairingSelected = createDeferred();
   const pairingReply = createDeferred<PairedDevice[]>();
   mocks.listPairedDevices.mockImplementation(() => {
     pairingSelected.resolve();
     return pairingReply.promise;
   });
-  const selected = createDeferred();
-  const releaseReply = createDeferred();
+  const replyGate = createEnteredGate();
+  const senderGate = createDeferred();
   const providerResult = createDeferred<Awaited<ReturnType<PreparedSender>>>();
-  const providerSettled = vi.fn();
-  const order: string[] = [];
-  const store = mockStore(
-    {
-      "webPush.hasBoundWebPushSubscriptions": (current) => current !== undefined,
-      "webPush.listBoundWebPushSubscriptions": async (current) => {
-        const snapshot = structuredClone(expectDefined(current, "SELECT source binding"));
-        selected.resolve();
-        await releaseReply.promise;
-        return [snapshot];
-      },
-    },
-    (current) => order.push(`mutation:${current.userProfileId}`),
-    { enabled: true, categories: { agentFinished: true } },
-  );
-  mocks.preparedSend.mockImplementation(() => {
-    const binding = expectDefined(store.current(), "binding at provider start");
-    order.push(`send:${binding.userProfileId}`);
-    return providerResult.promise;
-  });
-  void providerResult.promise.then(providerSettled);
-  // Publish the initial binding before exposing the held worker reply.
-  await upsertBinding(stateDir, "profile-a", 1);
-  order.length = 0;
+  const sent = new Map<string, Parameters<PreparedSender>[0]["subscriptions"]>();
+  mocks.prepareSender.mockImplementation(() => senderGate.promise);
+  const eventsBefore = 160;
+  const eventsAfter = 10;
+  let reads = 0;
   const warnings = createWarnLogCapture("web-push-storage-scope");
   onTestFinished(() => warnings.cleanup());
+
+  mockStore(
+    {
+      "webPush.hasBoundWebPushSubscriptions": () => true,
+      "webPush.listBoundWebPushSubscriptions": async (current) => {
+        const row = structuredClone(expectDefined(current, "SELECT source binding"));
+        reads++;
+        if (reads === 1) {
+          await replyGate.hold();
+        }
+        return [
+          row,
+          ...["revoked-browser", "stable-browser"].map((id) =>
+            Object.assign({}, row, {
+              endpoint: `https://push.example.test/${id}`,
+              subscriptionId: id,
+              deviceId: id,
+              userProfileId: null,
+            }),
+          ),
+        ];
+      },
+    },
+    undefined,
+    { categories: { scheduledTaskFailed: true } },
+  );
+  mocks.preparedSend.mockImplementation(({ payload, subscriptions }) => {
+    sent.set(expectDefined(payload.tag, "event tag"), subscriptions);
+    return providerResult.promise;
+  });
+  await upsertBinding(stateDir, "profile-a", 1);
   const delivery = createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]);
-  delivery.handleEvent("chat", { state: "final", runId: "scope-run" });
-  await selected.promise;
+  const emit = (key: string) =>
+    delivery.handleEvent("cron", { action: "finished", status: "error", jobId: key });
+  emit("before-0");
+  await replyGate.entered;
+  for (let index = 1; index < eventsBefore; index++) {
+    emit(`before-${index}`);
+  }
   const mutation = upsertBinding(stateDir, "profile-b", 2);
+  const mutationFailure = outcome(mutation);
+  for (let index = 0; index < eventsAfter; index++) {
+    emit(`after-${index}`);
+  }
+
   try {
     await nextTurn();
-    expect(order).toEqual([]);
-
-    releaseReply.resolve();
+    expect(reads).toBe(1);
+    expect(mocks.workerUpsert).toHaveBeenCalledOnce();
+    replyGate.release();
+    expect(await mutationFailure).toBeUndefined();
+    await vi.waitFor(() => expect(mocks.prepareSender).toHaveBeenCalled());
+    await nextTurn();
+    expect(mocks.prepareSender.mock.calls.length).toBeLessThan(
+      SQLITE_WORKER_MAX_REQUESTS_PER_WORKER,
+    );
+    senderGate.resolve();
     await pairingSelected.promise;
     await nextTurn();
-    expect(order).toEqual([]);
-    pairingReply.resolve(pairedDevices);
-    await nextTurn();
-    expect(mocks.preparedSend.mock.calls[0]?.[0].subscriptions).toMatchObject([
-      { userProfileId: "profile-a" },
-    ]);
-    expect(providerSettled).not.toHaveBeenCalled();
-    expect(order).toEqual(["send:profile-a", "mutation:profile-b"]);
+    expect(mocks.listPairedDevices.mock.calls.length).toBeLessThan(
+      SQLITE_WORKER_MAX_REQUESTS_PER_WORKER,
+    );
+    expect(sent.size).toBe(0);
+    pairingReply.resolve(pairedDevices.filter(({ deviceId }) => deviceId !== "revoked-browser"));
+    await vi.waitFor(() => expect(sent.size).toBe(eventsBefore + eventsAfter));
+    expect(reads).toBe(2);
+    for (const [tag, subscriptions] of sent) {
+      expect(subscriptions).toMatchObject(
+        tag.includes("before-")
+          ? [{ deviceId: "stable-browser", userProfileId: null }]
+          : [
+              { deviceId: "browser-device", userProfileId: "profile-b" },
+              { deviceId: "stable-browser", userProfileId: null },
+            ],
+      );
+    }
   } finally {
-    releaseReply.resolve();
+    replyGate.release();
+    senderGate.resolve();
     pairingReply.resolve(pairedDevices);
     providerResult.resolve([]);
-    await mutation;
+    await Promise.allSettled([mutation]);
     await nextTurn();
   }
   expect(await warnings.findText("event Web Push")).toBeUndefined();
+});
+
+it("uses resident category, mute, and viewer facts before reading browser bindings", async () => {
+  const stateDir = mockCapturedContext();
+  const scopes = ["operator.read"];
+  mocks.listPairedDevices.mockReturnValue([
+    {
+      deviceId: "browser-device",
+      publicKey: "synthetic-public-key",
+      approvedScopes: scopes,
+      tokens: { operator: { token: "synthetic-token", role: "operator", scopes, createdAtMs: 1 } },
+      createdAtMs: 1,
+      approvedAtMs: 1,
+    },
+  ]);
+  mockStore(
+    {
+      "webPush.listBoundWebPushSubscriptions": (current) => [current],
+      "webPush.setWebPushSubscriptionPreferences": () => true,
+    },
+    undefined,
+    { categories: { scheduledTaskFailed: true, agentFinished: true } },
+  );
+  const subscription = expectDefined(await upsertBinding(stateDir, null, 1), "registered browser");
+  mocks.preparedSend.mockResolvedValue([]);
+  const viewers = { isViewedOnDevice: vi.fn(() => true) };
+  const delivery = createNotificationDelivery([
+    createWebPushNotificationDestination(() => ({}), viewers),
+  ]);
+  const cron = { action: "finished", status: "error", jobId: "scope-job" };
+  delivery.handleEvent("cron", cron);
+  await vi.waitFor(() => expect(mocks.preparedSend).toHaveBeenCalledOnce());
+
+  const sessionKey = "agent:main:scope";
+  delivery.handleEvent(
+    "chat",
+    { state: "final", sessionKey, message: { role: "assistant" } },
+    {
+      sessionKeys: [sessionKey],
+      notificationRun: { automation: false },
+    },
+  );
+  delivery.handleEvent("question.requested", { id: "disabled-category" });
+  delivery.handleEvent("cron", { ...cron, status: "ok" });
+  await nextTurn();
+  expect(viewers.isViewedOnDevice).toHaveBeenCalledWith("browser-device", sessionKey);
+  expect(mocks.listPairedDevices).toHaveBeenCalledOnce();
+  expect(mocks.executeWorker).toHaveBeenCalledOnce();
+
+  await setWebPushSubscriptionPreferences({
+    stateDir,
+    endpoint: subscription.endpoint,
+    expectedDeviceId: "browser-device",
+    expectedUserProfileId: null,
+    preferences: normalizeWebPushDevicePreferences({ enabled: false }),
+  });
+  delivery.handleEvent("cron", cron);
+  await nextTurn();
+  expect(mocks.preparedSend).toHaveBeenCalledOnce();
+  expect(mocks.executeWorker.mock.calls.map(([, command]) => command.type)).toEqual([
+    "webPush.listBoundWebPushSubscriptions",
+    "webPush.setWebPushSubscriptionPreferences",
+  ]);
 });
 
 function prepareQueuedRead(readError?: Error) {
@@ -279,13 +463,11 @@ function prepareQueuedRead(readError?: Error) {
 
 it("keeps browser storage responsive while notification session facts load", async () => {
   const stateDir = mockCapturedContext();
-  const entered = createDeferred();
-  const release = createDeferred();
+  const enteredGate = createEnteredGate();
   const provider = createDeferred();
   const factsReleased = vi.fn();
   mocks.prepareSessionFacts.mockImplementation(async () => {
-    entered.resolve();
-    await release.promise;
+    await enteredGate.hold();
     return {
       prepareRead: () => undefined,
       readCurrent: () => ({ target: null, membership: new Set<string>() }),
@@ -306,7 +488,7 @@ it("keeps browser storage responsive while notification session facts load", asy
       return { start };
     },
   );
-  await entered.promise;
+  await enteredGate.entered;
   const browserFinished = vi.fn();
   const browser = (async () => {
     await upsertBinding(stateDir, "profile-b", 2);
@@ -322,7 +504,7 @@ it("keeps browser storage responsive while notification session facts load", asy
     await nextTurn();
     expect(browserFinished).toHaveBeenCalledOnce();
     expect(start).not.toHaveBeenCalled();
-    release.resolve();
+    enteredGate.release();
     await nextTurn();
     expect(start).toHaveBeenCalledOnce();
     expect(
@@ -330,7 +512,7 @@ it("keeps browser storage responsive while notification session facts load", asy
       "provider completion must not retain session facts",
     ).toHaveBeenCalledOnce();
   } finally {
-    release.resolve();
+    enteredGate.release();
     provider.resolve();
     await Promise.allSettled([browser, delivery]);
   }
@@ -342,13 +524,21 @@ it.each([
     count: SQLITE_WORKER_MAX_REQUESTS_PER_WORKER - 1,
     profile: "profile-b",
   },
+  {
+    budget: "request count while an event read waits",
+    count: SQLITE_WORKER_MAX_REQUESTS_PER_WORKER,
+    profile: "profile-b",
+    eventRead: true,
+  },
   { budget: "input bytes", count: 3, profile: "x".repeat(20 * 1024 * 1024) },
 ])(
   "rejects excess $budget work before storage and readmits after settlement",
-  async ({ count, profile }) => {
+  async ({ count, profile, eventRead }) => {
     const { stateDir, selected, releaseReply } = prepareQueuedRead();
     await upsertBinding(stateDir, "profile-a", 1);
-    const read = withBoundWebPushSubscriptions(stateDir, () => ({ start: () => undefined }));
+    const read = eventRead
+      ? getWebPushEventBindings(() => true)
+      : withBoundWebPushSubscriptions(stateDir, () => ({ start: () => undefined }));
     await selected.promise;
     const queued = Array.from({ length: count }, (_, index) =>
       upsertBinding(stateDir, profile, index + 2),
@@ -400,7 +590,6 @@ it.each(["read rejection", "preparation exception"] as const)(
 
 it("canonical close seals retained and new admissions and joins the held binding read", async () => {
   const { selected, releaseReply } = prepareQueuedRead();
-  // Identity capture inspects missing-path ancestors; this test never creates the directory or DB.
   const stateDir = path.join(os.tmpdir(), `openclaw-webpush-close-${randomUUID()}`);
   const databasePath = path.join(stateDir, "state.sqlite");
   mocks.captureContext.mockImplementation((): OpenClawStateWorkerContext => ({
@@ -441,3 +630,102 @@ it("canonical close seals retained and new admissions and joins the held binding
     await Promise.allSettled([read, queuedMutation, postSealMutation, closing]);
   }
 });
+
+it.runIf(process.env.OPENCLAW_WEB_PUSH_MEASURE === "1").each([1, 50])(
+  "measures 200 events per second with %i bindings",
+  async (fanout) => {
+    const stateDir = mockCapturedContext();
+    const count = 200;
+    const scopes = ["operator.read"];
+    const bindings: BoundWebPushSubscription[] = Array.from({ length: fanout }, (_, index) => ({
+      subscriptionId: `browser-${index}`,
+      endpoint: `https://push.example.test/${index}`,
+      keys: { p256dh: "synthetic-p256dh", auth: "synthetic-auth" },
+      createdAtMs: 1,
+      updatedAtMs: 1,
+      deviceId: `browser-${index}`,
+      userProfileId: null,
+      devicePreferences: normalizeWebPushDevicePreferences({
+        categories: { scheduledTaskFailed: true },
+      }),
+    }));
+    const paired = bindings.map(({ deviceId }) => ({
+      deviceId,
+      publicKey: "synthetic-public-key",
+      approvedScopes: scopes,
+      tokens: { operator: { token: "synthetic-token", role: "operator", scopes, createdAtMs: 1 } },
+      createdAtMs: 1,
+      approvedAtMs: 1,
+    }));
+    const gate = createDeferred<PairedDevice[]>();
+    mocks.listPairedDevices.mockReturnValue(gate.promise);
+    let storeReads = 0;
+    let pending = 0;
+    let peakPendingOperations = 0;
+    let delivered = 0;
+    let registrationRefused = false;
+    mocks.observeLease.mockImplementation((delta: number) => {
+      pending += delta;
+      peakPendingOperations = Math.max(peakPendingOperations, pending);
+    });
+    mockStore({
+      "webPush.hasBoundWebPushSubscriptions": () => true,
+      "webPush.listBoundWebPushSubscriptions": async () => {
+        storeReads++;
+        return structuredClone(bindings);
+      },
+    });
+    mocks.preparedSend.mockImplementation(async ({ subscriptions }) => {
+      delivered += subscriptions.length;
+      return [];
+    });
+    const warnings = createWarnLogCapture("web-push-measure");
+    onTestFinished(() => warnings.cleanup());
+    const delivery = createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]);
+    const start = performance.now();
+    const cpuStart = process.threadCpuUsage();
+    let registration: Promise<void> | undefined;
+    const releaseAuthority = delay(800).then(() => gate.resolve(paired));
+    try {
+      for (let index = 0; index < count; index++) {
+        const wait = start + index * 5 - performance.now();
+        if (wait > 0) {
+          await delay(wait);
+        }
+        delivery.handleEvent("cron", {
+          action: "finished",
+          status: "error",
+          jobId: `job-${index}`,
+        });
+        if (index === 144) {
+          registration = upsertBinding(stateDir, "profile-new", 2).then(
+            () => {},
+            () => {
+              registrationRefused = true;
+            },
+          );
+        }
+      }
+      await releaseAuthority;
+      await registration;
+      await vi.waitFor(() => expect(pending).toBe(0));
+      await nextTurn();
+      const cpu = process.threadCpuUsage(cpuStart);
+      console.log(
+        JSON.stringify({
+          fanout,
+          events: count,
+          storeReads,
+          peakPendingOperations,
+          droppedAlerts: count * fanout - delivered,
+          registrationRefused,
+          mainThreadCpuMs: (cpu.user + cpu.system) / 1000,
+        }),
+      );
+    } finally {
+      gate.resolve(paired);
+      await registration;
+      mocks.observeLease.mockReset();
+    }
+  },
+);

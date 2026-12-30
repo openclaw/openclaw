@@ -1,3 +1,4 @@
+import { alawByteToLinear } from "../shared/g711.js";
 import {
   convertPcmToMulaw8k,
   createStreamingPcmResampler,
@@ -18,12 +19,19 @@ export function resolveMeetingRealtimeAudioFormat(audioFormat: MeetingRealtimeAu
     : REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ;
 }
 
-export function createMeetingCaptureMulawEncoder() {
+export function createMeetingCapture8kEncoder(
+  source: MeetingRealtimeAudioFormat,
+  encoding: "mulaw" | "pcm16",
+) {
+  if (source === "g711-ulaw-8khz") {
+    return encoding === "mulaw" ? undefined : { process: mulawToPcm, drain: () => undefined };
+  }
+  const encode = (pcm: Buffer) => (encoding === "mulaw" ? pcmToMulaw(pcm) : pcm);
   let resampler: ReturnType<typeof createStreamingPcmResampler> | undefined;
   return {
     process(pcm: Buffer): Buffer {
       resampler ??= createStreamingPcmResampler(24_000, 8_000);
-      return pcmToMulaw(resampler.process(pcm));
+      return encode(resampler.process(pcm));
     },
     drain(): Buffer | undefined {
       if (!resampler) {
@@ -31,7 +39,7 @@ export function createMeetingCaptureMulawEncoder() {
       }
       const tail = resampler.flush();
       resampler = undefined;
-      return pcmToMulaw(tail);
+      return encode(tail);
     },
   };
 }
@@ -104,13 +112,4 @@ function alawToPcm(alaw: Buffer): Buffer {
     pcm.writeInt16LE(alawByteToLinear(alaw[index] ?? 0), index * 2);
   }
   return pcm;
-}
-
-function alawByteToLinear(value: number): number {
-  const aLaw = value ^ 0x55;
-  const sign = aLaw & 0x80;
-  const exponent = (aLaw & 0x70) >> 4;
-  const mantissa = aLaw & 0x0f;
-  const sample = exponent === 0 ? (mantissa << 4) + 8 : ((mantissa << 4) + 0x108) << (exponent - 1);
-  return sign ? sample : -sample;
 }

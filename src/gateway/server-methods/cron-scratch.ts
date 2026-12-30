@@ -57,21 +57,15 @@ export const cronScratchHandlers: GatewayRequestHandlers = {
         undefined,
       );
     },
-    // The job's own scheduled run reads its scratch; the docs promise self-scoped access.
     { allowCurrentJob: true },
   ),
   "cron.scratch.set": scopedCronJobHandler(
     "cron.scratch.set",
     validateCronScratchSetParams,
-    async (
-      { params, respond, context, client, sessionMutationCommitGuard, hasCurrentClientAuthority },
-      { jobId, callerScope, job },
-    ) => {
+    async (request, { human, jobId, callerScope, job }) => {
+      const { params, respond, context, client } = request;
       const p = params;
       const defaultAgentId = context.cron.getDefaultAgentId();
-      // Scratch is appended to the run prompt, so a conversation may not write it under operator
-      // authority. The job's own run already holds that authority and may keep its notes. The
-      // final guard repeats the check on the locked job with a freshly read run claim.
       const operatorOnly = (
         candidate: CronJob | undefined,
         scope: CronCallerScope | undefined,
@@ -86,14 +80,14 @@ export const cronScratchHandlers: GatewayRequestHandlers = {
         return;
       }
       try {
-        const scopeGuard = resolveCronMutationCommitGuard(
-          client,
-          context,
-          { callerScope, jobId, allowCurrentJob: true },
-          { sessionMutationCommitGuard, hasCurrentClientAuthority },
-        );
+        const scopeGuard = resolveCronMutationCommitGuard(request, {
+          human,
+          callerScope,
+          jobId,
+          allowCurrentJob: true,
+        });
         const commitGuard = () => {
-          scopeGuard?.();
+          scopeGuard();
           if (operatorOnly(context.cron.getJob(jobId), readCronCallerScope(client))) {
             throw new TypeError(operatorOnlyMessage);
           }

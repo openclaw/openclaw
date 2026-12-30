@@ -50,11 +50,9 @@ vi.mock("../../model-auth-availability.js", async (importOriginal) => {
   };
 });
 
-// A running Gateway publishes the prepared owner; tests supply one built from catalog fixtures.
-// Credential evaluation then runs through the real decision owner and evaluator.
 vi.mock("../../prepared-model-catalog.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../prepared-model-catalog.js")>()),
-  getPreparedModelCatalogOwnerSnapshot: () => storeMocks.owner,
+  getPublishedPreparedModelCatalogOwnerSnapshot: () => storeMocks.owner,
   materializePreparedModelCatalogOwner: (owner: unknown) => owner,
 }));
 vi.mock("../../prepared-model-runtime-auth.js", async (importOriginal) => ({
@@ -101,7 +99,6 @@ describe("resolveSpawnBillingRoute credential projection", () => {
       { availability: true, runtimeAuth: { id: "claude-cli", source: "native" as const } },
       { resolvedAuth: "native" },
     ],
-    // A runtime login that names its credential kind reports that kind, like session_status.
     [
       {
         availability: true,
@@ -112,7 +109,6 @@ describe("resolveSpawnBillingRoute credential projection", () => {
     ],
     [{ availability: true, selectedAuthMode: "native-command" }, { resolvedAuth: "native" }],
     [{ availability: true, selectedAuthMode: "aws-sdk" }, { resolvedAuth: "unknown" }],
-    // Personal account locators stay private, matching session_status.
     [
       {
         availability: true,
@@ -122,7 +118,6 @@ describe("resolveSpawnBillingRoute credential projection", () => {
       },
       { resolvedAuth: "oauth", resolvedAuthProfile: "personal account" },
     ],
-    // A configured CLI runtime without its login must not claim the native route.
     [
       { availability: false, runtimeAuth: { id: "claude-cli", source: "native" as const } },
       { resolvedAuth: "unavailable" },
@@ -201,7 +196,6 @@ function preparedOwner(params: {
     config: params.config,
     agentDir: "/tmp/spawn-billing-agent",
     workspaceDir: "/tmp/spawn-billing-workspace",
-    // A complete published catalog: native readiness for every configured runtime was probed.
     modelCatalog: markPreparedModelCatalogFull(catalogSnapshot(params.entries)),
     metadataSnapshot:
       params.metadataSnapshot ?? createPluginMetadataSnapshotFixture({ plugins: [] }),
@@ -308,7 +302,6 @@ describe("resolveSpawnBillingRoute with a prepared Claude CLI login", () => {
   });
 
   it("reports unknown, not unavailable, before prepared facts are published", async () => {
-    // Without the prepared owner the CLI's own login is invisible to the evaluator.
     await expect(
       resolveSpawnBillingRoute({
         cfg: config,
@@ -341,7 +334,6 @@ describe("resolveSpawnBillingRoute with transport-dependent harness selection", 
       resolveSpawnBillingRoute({ cfg: {}, agentId: "main", provider: "fixture", model: "fx" });
     storeMocks.owner = preparedOwner({ config: {}, entries: [], authModes: {} });
     await expect(spawn()).resolves.toMatchObject({ resolvedRuntime: "openclaw" });
-    // Only the published catalog knows this model's transport; config names no api.
     storeMocks.owner = preparedOwner({
       config: {},
       entries: [

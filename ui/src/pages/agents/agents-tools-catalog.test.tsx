@@ -3,7 +3,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { ToolsCatalogResult } from "../../api/types.ts";
-import { githubIdentityViewFixture } from "../../features/github-connections/github-identity.test-support.ts";
 import type { AgentsPanel } from "../../lib/agents/panels.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -57,12 +56,12 @@ async function mountCatalog(
     panel: nextPanel,
   });
   const page = createAgentsPage(context, route(panel));
-  const identity = githubIdentityViewFixture();
+  const params = createBaseParams();
   const mounted = mountSolid(() => (
     <AgentTools
-      {...createBaseParams()}
+      {...params}
       {...page.read().tools}
-      githubIdentity={identity}
+      githubIdentity={params.githubIdentity}
       readData={page.read().readData}
       agentId={page.read().selectedAgentId ?? "main"}
     />
@@ -84,14 +83,19 @@ async function mountCatalog(
   };
 }
 
+function catalogReads() {
+  const first = deferred<ToolsCatalogResult>();
+  const second = deferred<ToolsCatalogResult>();
+  const read = vi
+    .fn<() => Promise<ToolsCatalogResult>>()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+  return { first, second, read };
+}
+
 describe("Agents tools catalog read", () => {
   it("admits one request per scope, keeps fallback editable on rejection, and retries both regions", async () => {
-    const first = deferred<ToolsCatalogResult>();
-    const second = deferred<ToolsCatalogResult>();
-    const read = vi
-      .fn<() => Promise<ToolsCatalogResult>>()
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(second.promise);
+    const { first, second, read } = catalogReads();
     const view = await mountCatalog(read, "files");
     const profileButton = () =>
       view.container.querySelector<HTMLButtonElement>(".agent-tools-buttons button");
@@ -210,12 +214,7 @@ describe("Agents tools catalog read", () => {
   });
 
   it("retries a rejected read on the next same-agent owner receipt", async () => {
-    const first = deferred<ToolsCatalogResult>();
-    const second = deferred<ToolsCatalogResult>();
-    const read = vi
-      .fn<() => Promise<ToolsCatalogResult>>()
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(second.promise);
+    const { first, second, read } = catalogReads();
     const view = await mountCatalog(read);
     await waitForSolid(() => expect(view.catalogCalls()).toHaveLength(1));
     first.reject(new Error("temporarily unavailable"));

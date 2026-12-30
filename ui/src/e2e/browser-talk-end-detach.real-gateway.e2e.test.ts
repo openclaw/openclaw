@@ -12,7 +12,10 @@ import { createDeferred, withinTest } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
-import { installTalkBrowserFixtures } from "./browser-talk-start-stop.fixtures.ts";
+import {
+  FAKE_MEDIA_LAUNCH_OPTIONS,
+  installTalkBrowserFixtures,
+} from "./browser-talk-start-stop.fixtures.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { callGateway } from "./chat-real-gateway.test-support.ts";
 import {
@@ -37,7 +40,6 @@ type RealtimeConnection = {
   emitConsult: (callId: string, question: string) => void;
 };
 
-// Headers go out when the request arrives, so a held turn looks like a model still working.
 function writeStreamedOpenAiText(
   response: ServerResponse,
   params: { text: string; messageId: string; responseId: string },
@@ -85,7 +87,6 @@ function writeStreamedOpenAiText(
   );
 }
 
-/** Only the model and voice provider endpoints are scripted; Gateway, Talk relay, chat persistence, and Control UI are real. */
 async function startTalkFixtureServer() {
   const turns: ModelTurn[] = [];
   const turnWaiters: Array<(turn: ModelTurn) => void> = [];
@@ -250,9 +251,7 @@ let fixture: Awaited<ReturnType<typeof startTalkFixtureServer>>;
 const suite = createControlUiE2eSuite({
   name: "Control UI End Talk detaches accepted work while Stop response cancels it",
   startServerBeforeBrowser: true,
-  browserLaunchOptions: {
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-  },
+  browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
   async startServer() {
     await fs.access("dist/control-ui/index.html");
     fixture = await startTalkFixtureServer();
@@ -346,7 +345,6 @@ suite.define(() => {
               });
               const stopVoice = pane.getByRole("button", { name: "Stop voice input" });
 
-              // 1. Accept a consult during Talk, click End Talk, then reload and verify one answer.
               await startVoice.click();
               const firstRelay = await fixture.waitForConnection(0, signal);
               await withinTest(firstRelay.ready, signal);
@@ -365,9 +363,14 @@ suite.define(() => {
               await withinTest(firstRelay.closed, signal);
               await expect.poll(() => stopVoice.count()).toBe(0);
               expect(firstTurn.isAborted()).toBe(false);
-              // The run outlives the call: Stop response and a way back into Talk remain.
               await expect.poll(() => stop.isVisible()).toBe(true);
-              await expect.poll(() => startVoice.first().isEnabled()).toBe(true);
+              expect(await startVoice.count()).toBe(0);
+              await pane.getByRole("button", { name: "Dictation", exact: true }).hover();
+              await pane.getByRole("button", { name: "Microphone input", exact: true }).click();
+              const rejoin = page.getByRole("menuitem", { name: "Tap to talk", exact: true });
+              await rejoin.waitFor();
+              expect(await rejoin.isEnabled()).toBe(true);
+              await page.keyboard.press("Escape");
 
               const bubbleCount = (text: string) =>
                 pane.locator(".chat-bubble").filter({ hasText: text }).count();
@@ -385,7 +388,6 @@ suite.define(() => {
               await expect.poll(() => bubbleCount(detachedAnswer)).toBe(1);
               expect(await persistedOccurrences(detachedAnswer)).toBe(1);
 
-              // 2. End Talk on a second consult, then cancel the detached run with Stop response.
               await startVoice.first().click();
               const secondRelay = await fixture.waitForConnection(1, signal);
               await withinTest(secondRelay.ready, signal);

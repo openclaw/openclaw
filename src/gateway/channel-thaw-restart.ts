@@ -1,4 +1,3 @@
-// Host-thaw channel restart over the public ChannelManager surface.
 import type { ChannelId } from "../channels/plugins/index.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import type { ChannelManager } from "./server-channels.js";
@@ -14,7 +13,6 @@ export type ThawRestartTarget = {
   restart: NonNullable<ReturnType<ChannelManager["captureAccountRestart"]>>;
 };
 
-/** Capture affected lifetimes before active work can defer their recovery. */
 export function captureThawRestartTargets(
   manager: ThawRestartManager,
   pending: readonly ThawRestartTarget[] = [],
@@ -30,8 +28,6 @@ export function captureThawRestartTargets(
       return restart ? [{ channelId, accountId, restart }] : [];
     }),
   );
-  // A new gap affects current lifetimes; retain older incomplete stops only
-  // where no current running account supersedes them.
   return dedupeByKey(
     [...current, ...pending],
     ({ channelId, accountId }) => `${channelId}:${accountId}`,

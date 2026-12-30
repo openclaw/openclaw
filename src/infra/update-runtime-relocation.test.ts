@@ -4,13 +4,9 @@ import { describe, expect, it } from "vitest";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { verifyRuntimeLauncher } from "./update-runtime-relocation.js";
 
-// The bin directory is a symlink: `$basedir` resolves beside the link, `basedir_abs`
-// (pwd -P) beside its physical target. Each shim's entry exists only where it looks.
 describe.skipIf(process.platform === "win32")("runtime launcher verification", () => {
   it.each([
-    // Older lexical shim; a path that merely names basedir_abs is not a definition.
     ["lexical", 'basedir=$(dirname "$0")', '"$basedir/../pkg/openclaw.mjs"', "basedir_abs/x"],
-    // pnpm 11+ defines basedir_abs; the rewriter emits the braced spelling.
     [
       "physical",
       'basedir_abs=$(CDPATH= cd -P -- "$(dirname "$0")" && pwd -P)\nbasedir="$basedir_abs"',

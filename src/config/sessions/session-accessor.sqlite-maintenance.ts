@@ -3,6 +3,7 @@ import { uniqueStrings } from "@openclaw/normalization-core/string-normalization
 import { captureSessionMaintenanceMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import type { captureRuntimeWorkerGenerationContext } from "../../infra/runtime-worker-generation.js";
 import { getChildLogger } from "../../logging/logger.js";
+import { emitMaintenanceWorktreeArchive } from "../../sessions/session-lifecycle-events.js";
 import {
   resolveOpenClawAgentSqlitePath,
   type OpenClawAgentDatabase,
@@ -10,6 +11,7 @@ import {
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
 import type { captureOpenClawDatabaseMaintenanceResource } from "../../state/openclaw-state-db-async-lifecycle.js";
+import { resolveStateDir } from "../state-dir.js";
 import { withSqliteTranscriptArchiveSession } from "./session-accessor.sqlite-archive-session.js";
 import { publishSessionStateArchives } from "./session-accessor.sqlite-archive-store.js";
 import type { SessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
@@ -64,11 +66,7 @@ import {
   type ResolvedSessionMaintenanceConfigInput,
 } from "./store-maintenance.js";
 
-// Live-entry pruning owner. Produces plans inside writes; finalizes archives afterward.
-
 const SESSION_TRANSCRIPT_BYTE_QUERY_BATCH = MAX_SESSION_MAINTENANCE_BATCH_ENTRIES;
-// One full maintenance batch is the bulk-deletion boundary. Smaller routine
-// cleanups must not pay the measured synchronous full-database analysis cost.
 const SESSION_PLANNER_ANALYSIS_MIN_DELETED_ENTRIES = MAX_SESSION_MAINTENANCE_BATCH_ENTRIES;
 const plannerMaintenanceByStore = new Map<string, Promise<void>>();
 
@@ -147,7 +145,6 @@ export async function readSessionEntryMaintenanceAgeAfterWriterRelease(
   return result;
 }
 
-/** Coalesce bounded planner-statistics refreshes behind the per-store writer lane. */
 export async function refreshSqliteSessionPlannerStatisticsBestEffort(
   scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "path">,
   deletedEntries: number,
@@ -161,7 +158,6 @@ export async function refreshSqliteSessionPlannerStatisticsBestEffort(
   if (deletedEntries < SESSION_PLANNER_ANALYSIS_MIN_DELETED_ENTRIES || !isCurrent()) {
     return;
   }
-  // Private stores have no persistent planner statistics or pages to maintain.
   if (
     captureSessionActorStorageOwner(
       { ...scope, storePath: scope.path },
@@ -219,7 +215,6 @@ async function readSessionTranscriptJsonlBytes(
   const options = resolveSessionReclamationDatabaseOptions(toDatabaseOptions(scope));
   for (let offset = 0; offset < sessionIds.length; offset += SESSION_TRANSCRIPT_BYTE_QUERY_BATCH) {
     const batch = sessionIds.slice(offset, offset + SESSION_TRANSCRIPT_BYTE_QUERY_BATCH);
-    // Give queued writers a turn between bounded read-only sizing batches.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
@@ -322,9 +317,8 @@ function captureMaintenanceMcpRetirement(entries: SessionEntryMaintenancePlan["e
   };
 }
 
-/** Finalizes maintenance after its caller releases the per-store writer lane. */
 export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
-  scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "path">,
+  scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "path" | "ownerStorePath">,
   plans: readonly SessionEntryMaintenancePlan[],
   options: {
     deletedEntriesBeforeMaintenance?: number;
@@ -336,6 +330,13 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
     ) => Promise<SessionLifecycleArchivedTranscript[]>;
   } = {},
 ): Promise<SessionEntryMaintenanceResult> {
+  if (plans.some((plan) => plan.archivedEntries.some((entry) => entry.hasWorktree))) {
+    await emitMaintenanceWorktreeArchive(resolveStateDir(scope.env), {
+      agentId: scope.agentId,
+      selector: scope.ownerStorePath,
+      databasePath: resolveOpenClawAgentSqlitePath(toDatabaseOptions(scope)),
+    });
+  }
   const isCurrent = options.isCurrent ?? (() => true);
   const committedCounts = {
     archived: plans.reduce((count, plan) => count + plan.archived, 0),
@@ -350,11 +351,37 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
       0,
     ),
   };
-  const emptyResult = () => ({ archivedTranscripts: [], ...committedCounts });
-  if (!isCurrent()) {
-    return emptyResult();
-  }
   const entryRemovals = plans.flatMap((plan) => plan.entryRemovals);
+  const countRemoval = (reason: (typeof entryRemovals)[number]["maintenanceReason"]) => {
+    if (reason === "model-run-pruned") {
+      committedCounts.modelRunPruned += 1;
+    } else if (reason === "pruned") {
+      committedCounts.pruned += 1;
+    } else if (reason === "capped") {
+      committedCounts.capped += 1;
+    }
+  };
+  let failure: Error | undefined;
+  let archivePublicationError: Error | undefined;
+  const finish = (
+    archivedTranscripts: SessionLifecycleArchivedTranscript[] = [],
+  ): SessionEntryMaintenanceResult => {
+    const result: SessionEntryMaintenanceResult = { archivedTranscripts, ...committedCounts };
+    if (archivePublicationError) {
+      result.archivePublicationError = archivePublicationError;
+    }
+    if (failure) {
+      const confirmed = result.modelRunPruned + result.pruned + result.capped - result.capArchived;
+      result.maintenanceError = new Error(
+        `Confirmed ${confirmed} of ${entryRemovals.length} planned session removals`,
+        { cause: failure },
+      );
+    }
+    return result;
+  };
+  if (!isCurrent()) {
+    return finish();
+  }
   const stateDeletePlans = plans.flatMap((plan) => plan.stateDeletePlans);
   const warn = (
     message: string,
@@ -368,6 +395,14 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
       sessionIds: uniqueStrings(warnedStateDeletePlans.map((plan) => plan.sessionId)),
     });
   };
+  const recordFailure = (
+    message: string,
+    error: unknown,
+    failedPlans: readonly SessionStateDeletePlan[],
+  ) => {
+    failure ??= new Error(message, { cause: error });
+    warn(message, error, failedPlans);
+  };
   const authority = {
     assertCurrent() {
       if (!isCurrent()) {
@@ -380,7 +415,7 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
   if (memory) {
     const owner = memory.owner;
     if (!owner || entryRemovals.length === 0) {
-      return emptyResult();
+      return finish();
     }
     let mcp: ReturnType<typeof captureMaintenanceMcpRetirement>;
     try {
@@ -389,20 +424,20 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
       }
       const first = owner.listSessionEntries(memory.authority, "list")[0];
       if (!first) {
-        return emptyResult();
+        return finish();
       }
       const actor = await owner.acquireExisting(first.sessionKey, {
         assertCurrent: () => authority.assertCurrent(),
         assertReadable: () => authority.assertCurrent(),
       });
       if (!actor) {
-        return emptyResult();
+        return finish();
       }
       try {
         const entries = entryRemovals.flatMap(({ expectedEntry, sessionKey }) =>
           expectedEntry ? [{ sessionKey, entry: expectedEntry }] : [],
         );
-        const removed = await withSqliteSessionDeletions(
+        await withSqliteSessionDeletions(
           { ...scope, agentId: memory.agentId, path: memory.path },
           entries,
           async (assertDeletionCurrent, capture) => {
@@ -452,33 +487,26 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
               },
             );
             const result = readSessionActorStorageResult(outcome);
-            return new Set(result.removedSessionKeys);
+            const removed = new Set(result.removedSessionKeys);
+            for (const removal of entryRemovals) {
+              if (removed.has(removal.sessionKey)) {
+                countRemoval(removal.maintenanceReason);
+              }
+            }
           },
           { memory: owner },
         );
-        for (const removal of entryRemovals) {
-          if (!removed.has(removal.sessionKey)) {
-            continue;
-          }
-          if (removal.maintenanceReason === "model-run-pruned") {
-            committedCounts.modelRunPruned += 1;
-          } else if (removal.maintenanceReason === "pruned") {
-            committedCounts.pruned += 1;
-          } else if (removal.maintenanceReason === "capped") {
-            committedCounts.capped += 1;
-          }
-        }
       } finally {
         await actor.release();
       }
     } catch (error) {
-      warn("Memory session maintenance cleanup failed", error, stateDeletePlans);
+      recordFailure("Memory session maintenance cleanup failed", error, stateDeletePlans);
     } finally {
       await mcp
         ?.drain()
-        .catch((error: unknown) => warn("Session MCP retirement failed", error, []));
+        .catch((error: unknown) => recordFailure("Session MCP retirement failed", error, []));
     }
-    return emptyResult();
+    return finish();
   }
   if (entryRemovals.length === 0 && stateDeletePlans.length === 0) {
     await refreshSqliteSessionPlannerStatisticsBestEffort(
@@ -486,7 +514,7 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
       options.deletedEntriesBeforeMaintenance ?? 0,
       options,
     );
-    return emptyResult();
+    return finish();
   }
   let archiveBytesBySessionId: Map<string, number>;
   try {
@@ -497,16 +525,16 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
       options.retainedExecution,
     );
   } catch (error) {
-    warn("SQLite session maintenance archive sizing failed", error, stateDeletePlans);
+    recordFailure("SQLite session maintenance archive sizing failed", error, stateDeletePlans);
     await refreshSqliteSessionPlannerStatisticsBestEffort(
       scope,
       options.deletedEntriesBeforeMaintenance ?? 0,
       options,
     );
-    return emptyResult();
+    return finish();
   }
   if (!isCurrent()) {
-    return emptyResult();
+    return finish();
   }
   const publishedTranscripts: SessionLifecycleArchivedTranscript[] = [];
   let deletedEntries = options.deletedEntriesBeforeMaintenance ?? 0;
@@ -519,17 +547,12 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
       break;
     }
     let archivedTranscripts: SessionLifecycleArchivedTranscript[];
-    let removalOutcomes: Array<
-      Pick<SessionEntryMaintenancePlan["entryRemovals"][number], "sessionKey" | "maintenanceReason">
-    > = [];
-    let changedEntryRemovals: typeof removalOutcomes;
-    let committedEntryRemovals: typeof removalOutcomes;
+    let changedEntryRemovals: string[] = [];
     let mcp: ReturnType<typeof captureMaintenanceMcpRetirement>;
     try {
       const materializedPlans = await withSqliteTranscriptArchiveSession(
         {
           ...toDatabaseOptions(scope),
-          // Native planning can resolve a caller's symlink to its physical database path.
           path: batch.stateDeletePlans[0]?.databasePath ?? scope.path,
         },
         () => materializeSessionStateDeletePlans(batch.stateDeletePlans),
@@ -537,7 +560,7 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
       if (!isCurrent()) {
         break;
       }
-      const result = await withSqliteSessionDeletions(
+      archivedTranscripts = await withSqliteSessionDeletions(
         scope,
         batch.entryRemovals.flatMap(({ expectedEntry: entry, sessionKey }) =>
           entry ? [{ entry, sessionKey }] : [],
@@ -550,7 +573,7 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
               throw new Error("SQLite automatic maintenance owner retired");
             }
           };
-          removalOutcomes = batch.entryRemovals.map(({ sessionKey, maintenanceReason }) => ({
+          const removalOutcomes = batch.entryRemovals.map(({ sessionKey, maintenanceReason }) => ({
             sessionKey,
             maintenanceReason,
           }));
@@ -562,36 +585,42 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
             entries: batch.entryRemovals,
             materializedPlans,
           });
-          return options.retainedExecution
-            ? finalizeSessionMaintenanceInWorker(
+          const result = options.retainedExecution
+            ? await finalizeSessionMaintenanceInWorker(
                 plan,
                 options.retainedExecution,
                 assertCommitAllowed,
                 options.readCustody,
                 mcp?.record,
               )
-            : runSqliteSessionReclamation({
+            : await runSqliteSessionReclamation({
                 diagnostics: { kind: "maintenance-finalize" },
                 onMaintenanceMcpCommit: mcp?.record,
                 assertCommitAllowed,
                 plan,
               });
+          const committedIndices = new Set(result.value.committedEntryIndices);
+          changedEntryRemovals = removalOutcomes.flatMap(({ sessionKey }, index) =>
+            committedIndices.has(index) ? [] : [sessionKey],
+          );
+          deletedEntries += batch.workItems - changedEntryRemovals.length;
+          for (const index of result.value.committedEntryIndices) {
+            const removal = expectDefined(
+              removalOutcomes[index],
+              "Missing committed maintenance entry",
+            );
+            countRemoval(removal.maintenanceReason);
+          }
+          return result.value.archivedTranscripts;
         },
       );
-      archivedTranscripts = result.value.archivedTranscripts;
-      const committedIndices = new Set(result.value.committedEntryIndices);
-      changedEntryRemovals = removalOutcomes.filter((_, index) => !committedIndices.has(index));
-      committedEntryRemovals = result.value.committedEntryIndices.map((index) =>
-        expectDefined(removalOutcomes[index], "Missing committed maintenance entry"),
-      );
     } catch (error) {
-      warn("SQLite session maintenance cleanup failed", error, batch.stateDeletePlans);
+      recordFailure("SQLite session maintenance cleanup failed", error, batch.stateDeletePlans);
       break;
     } finally {
-      // A postcommit companion may reject after the writer has already removed the last owner.
       await mcp
         ?.drain()
-        .catch((error: unknown) => warn("Session MCP retirement failed", error, []));
+        .catch((error: unknown) => recordFailure("Session MCP retirement failed", error, []));
     }
     if (!isCurrent()) {
       break;
@@ -602,20 +631,9 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
         {
           agentId: scope.agentId,
           path: scope.path,
-          sessionKeys: changedEntryRemovals.map((removal) => removal.sessionKey),
+          sessionKeys: changedEntryRemovals,
         },
       );
-    }
-    deletedEntries +=
-      batch.workItems - (batch.entryRemovals.length - committedEntryRemovals.length);
-    for (const removal of committedEntryRemovals) {
-      if (removal.maintenanceReason === "model-run-pruned") {
-        committedCounts.modelRunPruned += 1;
-      } else if (removal.maintenanceReason === "pruned") {
-        committedCounts.pruned += 1;
-      } else if (removal.maintenanceReason === "capped") {
-        committedCounts.capped += 1;
-      }
     }
     try {
       publishedTranscripts.push(
@@ -623,12 +641,15 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
           ? options.publishArchives(archivedTranscripts)
           : publishSessionStateArchives(scope, archivedTranscripts))),
       );
+      archivePublicationError = undefined;
     } catch (error) {
-      warn("SQLite session maintenance archive publication failed", error, batch.stateDeletePlans);
+      const message = "SQLite session maintenance archive publication failed";
+      archivePublicationError = new Error(message, { cause: error });
+      warn(message, error, batch.stateDeletePlans);
     }
   }
   if (isCurrent()) {
     await refreshSqliteSessionPlannerStatisticsBestEffort(scope, deletedEntries, options);
   }
-  return { archivedTranscripts: publishedTranscripts, ...committedCounts };
+  return finish(publishedTranscripts);
 }

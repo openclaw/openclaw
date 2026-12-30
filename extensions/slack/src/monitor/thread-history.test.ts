@@ -155,7 +155,7 @@ describe("resolveSlackThreadHistory", () => {
         botText("Low disk\nAlert\nHost\nexample"),
         botText("Restarting"),
         botText("Alert firing\n*host:* example\n*device:* disk\nFree space below threshold"),
-        expect.objectContaining({ text: "line one\nline two", botId: undefined }),
+        expect.objectContaining({ text: "  line one\nline two  ", botId: undefined }),
         expect.objectContaining({ text: "[Slack media attachment]", botId: undefined }),
       ],
     },

@@ -7,7 +7,13 @@ import {
   registerAgentRunContext,
 } from "../infra/agent-run-registry.js";
 import { runWithCliTurn } from "./cli-runner/turn-admission.js";
+import { FailoverError } from "./failover-error.js";
+import { runWithModelFallback } from "./model-fallback-runner.js";
 import { assertModelFallbackTranscriptContinuable } from "./model-fallback-transcript-continuation.js";
+import {
+  MODEL_FALLBACK_SKIPPED_CODE,
+  PROVIDER_REFUSAL_FAILOVER_CODE,
+} from "./model-fallback.types.js";
 
 const runIds: string[] = [];
 afterEach(() => {
@@ -30,26 +36,117 @@ function registerRun(handedOff: boolean): string {
   return runId;
 }
 
+function runCliFallback(runId: string, dispatch: Parameters<typeof runWithCliTurn>[1]) {
+  return runWithCliTurn(
+    {
+      runId,
+      sessionId: "",
+      sessionFile: "/synthetic/handoff.jsonl",
+      workspaceDir: "/synthetic",
+      prompt: "synthetic input",
+      provider: "fixture-cli",
+      timeoutMs: 1_000,
+    },
+    dispatch,
+  );
+}
+
 it("rejects a handed-off turn before dispatching its CLI fallback", async () => {
+  const dispatch = vi.fn();
+  await expect(runCliFallback(registerRun(true), dispatch)).rejects.toMatchObject({
+    code: TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE,
+    message: expect.stringContaining("CLI runtime cannot continue this turn"),
+  });
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: "completes", laterError: undefined },
+  {
+    name: "exhausts its fallback candidates",
+    laterError: new FailoverError("overloaded", { reason: "overloaded" }),
+  },
+])("skips a CLI candidate before a continuable route $name", async ({ laterError }) => {
+  const runId = registerRun(true);
+  const dispatch = vi.fn();
+  const run = vi.fn(async (provider: string) => {
+    if (provider === "openai") {
+      throw new FailoverError("rate limited", { reason: "rate_limit" });
+    }
+    if (provider === "anthropic") {
+      await runCliFallback(runId, dispatch);
+      throw new Error("CLI should have rejected before dispatch");
+    }
+    if (laterError) {
+      throw laterError;
+    }
+    return "continued";
+  });
+
+  const result = runWithModelFallback({
+    cfg: undefined,
+    provider: "openai",
+    model: "primary",
+    fallbacksOverride: ["anthropic/cli-backup", "google/api-backup"],
+    manifestPlugins: [],
+    skipAuthProfileRuntime: true,
+    run,
+  });
+
+  if (laterError) {
+    await expect(result).rejects.toMatchObject({
+      name: "TranscriptContinuationUnsupportedError",
+      code: TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE,
+      cause: expect.objectContaining({ reason: "rate_limit" }),
+    });
+  } else {
+    await expect(result).resolves.toMatchObject({
+      outcome: "completed",
+      provider: "google",
+      model: "api-backup",
+      result: "continued",
+      attempts: [
+        { provider: "openai", reason: "rate_limit" },
+        {
+          provider: "anthropic",
+          model: "cli-backup",
+          reason: "route_unavailable",
+          code: MODEL_FALLBACK_SKIPPED_CODE,
+          error: expect.stringContaining("CLI runtime cannot continue this turn"),
+        },
+      ],
+    });
+  }
+  expect(run.mock.calls.map(([provider]) => provider)).toEqual(["openai", "anthropic", "google"]);
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it("keeps the provider refusal when no backup can continue the transcript", async () => {
   const runId = registerRun(true);
   const dispatch = vi.fn();
   await expect(
-    runWithCliTurn(
-      {
-        runId,
-        sessionId: "",
-        sessionFile: "/synthetic/handoff.jsonl",
-        workspaceDir: "/synthetic",
-        prompt: "synthetic input",
-        provider: "fixture-cli",
-        timeoutMs: 1_000,
+    runWithModelFallback({
+      cfg: undefined,
+      provider: "openai",
+      model: "primary",
+      fallbacksOverride: ["anthropic/cli-backup"],
+      manifestPlugins: [],
+      skipAuthProfileRuntime: true,
+      run: async (provider: string) => {
+        if (provider === "anthropic") {
+          await runCliFallback(runId, dispatch);
+        }
+        return "refused";
       },
-      dispatch,
-    ),
-  ).rejects.toMatchObject({
-    code: TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE,
-    message: expect.stringContaining("the CLI runtime cannot continue this turn"),
-  });
+      classifyResult: () => ({
+        message: "refused by the provider safety filter",
+        reason: "unknown",
+        code: PROVIDER_REFUSAL_FAILOVER_CODE,
+        preserveResultOnExhaustion: true,
+        preserveResultPriority: 100,
+      }),
+    }),
+  ).resolves.toMatchObject({ outcome: "exhausted", provider: "openai", result: "refused" });
   expect(dispatch).not.toHaveBeenCalled();
 });
 

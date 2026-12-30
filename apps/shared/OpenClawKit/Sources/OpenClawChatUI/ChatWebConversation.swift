@@ -224,20 +224,55 @@ extension OpenClawChatViewModel {
         }
     }
 
-    func syncActiveSessionSubscription(startingWith sessionKey: String) async {
-        guard sessionKey == self.sessionKey, !self.usesWebConversation else { return }
+    func syncActiveSessionSubscription(
+        startingWith sessionKey: String,
+        requestingOpeningPage: Bool,
+        cursor: String? = nil) async -> OpenClawChatOpeningPage?
+    {
+        try? await self.attachActiveSession(
+            startingWith: sessionKey, requestingOpeningPage: requestingOpeningPage, cursor: cursor)
+    }
+
+    func attachActiveSession(
+        startingWith sessionKey: String,
+        requestingOpeningPage: Bool,
+        cursor: String? = nil) async throws -> OpenClawChatOpeningPage?
+    {
+        guard sessionKey == self.sessionKey, !self.usesWebConversation else { return nil }
+        var requestPage = requestingOpeningPage
         var target = self.currentSessionSnapshot()
         var transport = self.transport
         while true {
             // Subscribe requests are gateway side effects. If a stale request finishes
             // after a newer switch, immediately reassert the latest visible session.
-            try? await transport.setActiveSessionKey(target.key)
+            let attached: Result<OpenClawChatOpeningPage?, any Error>
+            do {
+                if requestPage {
+                    attached = try await .success(
+                        transport.subscribeWithOpeningPage(sessionKey: target.key, cursor: cursor))
+                } else {
+                    try await transport.setActiveSessionKey(target.key)
+                    attached = .success(nil)
+                }
+            } catch {
+                attached = .failure(error)
+            }
+            var liveUpdatesError: (any Error)?
+            if case let .failure(error) = attached,
+               await transport.subscriptionCanReturnHistory(sessionKey: target.key)
+            {
+                liveUpdatesError = error
+            }
             if self.usesWebConversation || self.isTransportDetached {
                 await transport.releaseActiveSessionSubscription()
-                return
+                return nil
             }
             let current = self.currentSessionSnapshot()
-            guard current.key != target.key || current.deliveryAgentID != target.deliveryAgentID else { return }
+            guard current.key != target.key || current.deliveryAgentID != target.deliveryAgentID else {
+                if !(liveUpdatesError is CancellationError) { self.recordLiveUpdates(error: liveUpdatesError) }
+                return try attached.get()
+            }
+            requestPage = false
             target = current
             transport = self.transport
         }

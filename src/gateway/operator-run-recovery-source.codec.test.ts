@@ -1,16 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
-import { captureScheduledOperatorSource } from "../agents/operator-run-recovery-source.js";
 import type { BoundParticipationCeiling } from "../agents/participation-ceiling.js";
-import { createTestCronOperatorSource } from "../cron/execution-context.test-support.js";
 import {
-  decodeGatewayOperatorRecoverySource,
   decodeQueuedOperatorRecoverySource,
   normalizeGatewayOperatorRecoverySnapshot,
 } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
-// Exact ordinary main dialect: no version or participation fields in the snapshot.
 const ordinary = {
   profileId: "operator",
   scopes: ["operator.admin"],
@@ -48,14 +44,6 @@ const participant = () => ({
   version: 2 as const,
   participationCeiling: structuredClone(ceiling),
 });
-const source = (snapshot: unknown) => ({
-  version: 1,
-  agentId: "main",
-  sessionKey: "agent:main:invited",
-  sourceRunId: "run",
-  snapshot,
-});
-
 describe("shared operator recovery dialect", () => {
   it("round trips released ordinary bytes and preserves their exact size boundary", () => {
     expect(JSON.stringify(normalizeGatewayOperatorRecoverySnapshot(ordinary))).toBe(
@@ -63,9 +51,6 @@ describe("shared operator recovery dialect", () => {
     );
     const queued = { kind: "gateway", snapshot: ordinary };
     expect(JSON.stringify(decodeQueuedOperatorRecoverySource(queued))).toBe(JSON.stringify(queued));
-    expect(JSON.stringify(decodeGatewayOperatorRecoverySource(source(ordinary)))).toBe(
-      JSON.stringify(source(ordinary)),
-    );
     const exact = {
       ...ordinary,
       aliasBindingIds: Array.from({ length: 16 }, () => "x".repeat(4000)),
@@ -78,54 +63,29 @@ describe("shared operator recovery dialect", () => {
     expect(normalizeGatewayOperatorRecoverySnapshot(exact)).toBeUndefined();
   });
 
-  it("keeps the released cron source fixture byte-identical without an invitation", () => {
-    const released = {
-      executionRevision: "exec-1",
-      source: {
-        version: 1,
-        agentId: "main",
-        sessionKey: "agent:main:ordinary-baseline",
-        sessionId: "parent-session",
-        lifecycleRevision: "rev-1",
-        sourceRunId: "source-run",
-        snapshot: {
-          profileId: "profile-1",
-          scopes: ["operator.admin"],
-          assignedRole: null,
-          githubLogin: null,
-          grant: null,
-          aliasBindingIds: [],
-          authPolicy: {
-            generation: "",
-            grantGeneration: "grant-gen",
-            role: "operator",
-            authMethod: "device-token",
-          },
-          device: {
-            deviceId: "device-1",
-            key: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          },
-          controlUiAdmin: true,
-          localOperator: false,
-          sourceIngress: "control-ui",
-        },
-      },
-    };
-    const current = createTestCronOperatorSource("agent:main:ordinary-baseline");
-    expect(JSON.stringify(current)).toBe(JSON.stringify(released));
-    expect(JSON.stringify(decodeGatewayOperatorRecoverySource(released.source))).toBe(
-      JSON.stringify(released.source),
-    );
+  it("decodes snapshots that recorded requesterBound and drops the key", () => {
+    const bound = { ...ordinary, requesterBound: true };
+    expect(normalizeGatewayOperatorRecoverySnapshot(bound)).toEqual(ordinary);
+    expect(decodeQueuedOperatorRecoverySource({ kind: "gateway", snapshot: bound })).toEqual({
+      kind: "gateway",
+      snapshot: ordinary,
+    });
     expect(
-      decodeQueuedOperatorRecoverySource({ kind: "gateway", snapshot: released.source.snapshot }),
-    ).toEqual({ kind: "gateway", snapshot: released.source.snapshot });
+      normalizeGatewayOperatorRecoverySnapshot({ ...ordinary, requesterBound: false }),
+    ).toBeUndefined();
   });
 
-  it("retains bound invitation evidence in both durable carriers", () => {
+  it("keeps a restricted sender's ceiling through a stored queued source", () => {
+    const queued = { kind: "gateway", snapshot: ordinary, permissionCeiling: "read-only" };
+    const reloaded: unknown = structuredClone(queued);
+    expect(decodeQueuedOperatorRecoverySource(reloaded)).toEqual(queued);
+    expect(decodeQueuedOperatorRecoverySource({ kind: "unavailable" })).toEqual({
+      kind: "unavailable",
+    });
+  });
+
+  it("retains bound invitation evidence in a queued source", () => {
     const snapshot = participant();
-    const stored = JSON.stringify(source(snapshot));
-    const reloaded: unknown = JSON.parse(stored);
-    expect(decodeGatewayOperatorRecoverySource(reloaded)).toEqual(source(snapshot));
     expect(decodeQueuedOperatorRecoverySource({ kind: "gateway", snapshot })).toEqual({
       kind: "gateway",
       snapshot,
@@ -162,13 +122,7 @@ describe("shared operator recovery dialect", () => {
     expect(() => decodeQueuedOperatorRecoverySource({ kind: "gateway", snapshot })).toThrow();
   });
 
-  it("refuses an agent mismatch without retargeting the invitation", () => {
-    expect(() =>
-      decodeGatewayOperatorRecoverySource({ ...source(participant()), agentId: "other" }),
-    ).toThrow();
-  });
-
-  it("never downgrades unavailable or oversized participant scheduling to source-less work", () => {
+  it("marks unavailable or oversized participant evidence as unavailable", () => {
     for (const recoverySnapshot of [undefined, ordinary]) {
       const authority = createTestOperatorAuthority({
         canonicalIdentity: null,
@@ -178,17 +132,6 @@ describe("shared operator recovery dialect", () => {
         participationCeiling: { ...ceiling, tools: ["x".repeat(65_536)] },
       });
       expect(captureQueuedOperatorRecoverySource(authority)).toMatchObject({ kind: "unavailable" });
-      expect(() =>
-        captureScheduledOperatorSource({ authority, agentId: "main", sourceRunId: "run" }),
-      ).toThrow(/retained/);
     }
-    const authority = createTestOperatorAuthority({
-      canonicalIdentity: null,
-      profileId: "operator",
-      scopes: ["operator.admin"],
-    });
-    expect(
-      captureScheduledOperatorSource({ authority, agentId: "main", sourceRunId: "run" }),
-    ).toBeUndefined();
   });
 });

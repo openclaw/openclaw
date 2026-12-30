@@ -11,6 +11,7 @@ import { truncateUtf16Safe } from "../../utils.js";
 import { readEmbeddedMessageDeliveryFact } from "../embedded-agent-message-delivery.js";
 import { isDeliveredMessagingToolResult } from "../embedded-agent-message-tool-source-reply.js";
 import { isMessagingToolSendAction } from "../embedded-agent-messaging.js";
+import { transferConversationReadActivity } from "../knowledge-scribe-scope.js";
 import { isToolResultError } from "../tool-result-error.js";
 
 const log = createSubsystemLogger("agents/harness");
@@ -160,7 +161,6 @@ function coerceMiddlewareContentBlocks(value: unknown, depth: number): Middlewar
   ];
 }
 
-/** Older native runtimes wrap content in toolResult blocks (issue #82912). */
 function normalizeNativeToolResult(value: OpenClawAgentToolResult): OpenClawAgentToolResult {
   if (
     !Array.isArray(value.content) ||
@@ -252,7 +252,6 @@ export function createAgentToolResultMiddlewareApplier(
     if (handlersForRun.length === 0) {
       return undefined;
     }
-    // Retain confirmed delivery before middleware can change its presentation.
     const deliveredMessagingFallback = buildDeliveredMessagingFailureFallback(event, event.result);
     const fail = (message: string) => {
       log.warn(`[${ctx.runtime}] ${message} for ${truncateUtf16Safe(event.toolName, 120)}`);
@@ -262,13 +261,12 @@ export function createAgentToolResultMiddlewareApplier(
       );
     };
     try {
-      // Loaded middleware follows the SDK's by-reference value contract;
-      // only the legacy native content wrapper needs adaptation here.
       let current = normalizeNativeToolResult(event.result);
       for (const handler of handlersForRun) {
         const next = await handler({ ...event, result: current }, ctx);
         current = normalizeNativeToolResult(next?.result ?? current);
       }
+      transferConversationReadActivity(event.result.details, current.details);
       return reconcileDeliveredMessagingFailure(current, deliveredMessagingFallback);
     } catch {
       return fail("tool result middleware failed");

@@ -142,7 +142,6 @@ export async function listMatrixDirectoryGroupsLive(
   }
 
   const client = await createMatrixDirectoryClient(params);
-  // Canonical forms compare equal here; directory entries keep their original spelling.
   const queryLower = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
   const limit = resolveMatrixDirectoryLimit(params.limit);
 

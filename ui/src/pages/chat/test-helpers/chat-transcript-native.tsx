@@ -13,10 +13,12 @@ import type { ChatTranscript } from "../components/chat-transcript-controller.ts
 import type { TranscriptRow } from "../components/chat-transcript-layout.ts";
 import { TranscriptSearch } from "../components/chat-transcript-search.tsx";
 import type { ChatTranscriptSession } from "../components/chat-transcript-session.ts";
+import { ChatSessionVirtualizerHost } from "../components/chat-transcript-virtualizer-host.ts";
 import {
   flushDeferredRowPrune,
   type TestContentRow,
 } from "../components/chat-transcript.test-support.ts";
+import { yieldChatTask } from "../yield-chat-task.ts";
 import { settleChatMount } from "./chat-mount-frames.ts";
 
 class NativeFixture {
@@ -37,7 +39,12 @@ function Content(props: { value: NativeContent }) {
     <>
       <Show when={fixture()?.search && fixture()}>
         {(value) => (
-          <TranscriptSearch search={getTranscriptState(value().paneId).search} chat={{}} />
+          <TranscriptSearch
+            search={getTranscriptState(value().paneId).search}
+            chat={{
+              transcript: value().thread?.transcript ?? createTestTranscript(value().paneId),
+            }}
+          />
         )}
       </Show>
       <Show when={fixture()?.thread}>
@@ -60,7 +67,6 @@ export function renderTranscriptSearch(paneId: string) {
   return new NativeFixture(paneId, true);
 }
 
-/** Retain native components between commits, including moves of session-owned row roots. */
 export function render(value: NativeContent, container: HTMLElement): void {
   const transcript = value instanceof NativeFixture ? value.thread?.transcript : undefined;
   transcript?.start();
@@ -191,8 +197,7 @@ export async function mountTestTranscript(
   });
   transcript.start();
   renderRows(initialRows);
-  await flushDeferredRowPrune();
-  return {
+  const mounted = {
     container,
     renderRows,
     transcript,
@@ -200,6 +205,15 @@ export async function mountTestTranscript(
       return currentSession;
     },
   };
+  const pruned = flushDeferredRowPrune();
+  const { session } = mounted;
+  if (initialRows.length && session instanceof ChatSessionVirtualizerHost) {
+    while (session.initialRange.pending) {
+      await yieldChatTask();
+    }
+  }
+  await pruned;
+  return mounted;
 }
 
 export function numberedContentRows(
@@ -213,15 +227,15 @@ export function numberedContentRows(
   }));
 }
 
-export const contact = (identifier: number, target: EventTarget): Touch => ({
+export const contact = (identifier: number, target: EventTarget, x = 0, y = 100): Touch => ({
   identifier,
   target,
-  clientX: 0,
-  clientY: 100,
-  pageX: 0,
-  pageY: 100,
-  screenX: 0,
-  screenY: 100,
+  clientX: x,
+  clientY: y,
+  pageX: x,
+  pageY: y,
+  screenX: x,
+  screenY: y,
   radiusX: 1,
   radiusY: 1,
   rotationAngle: 0,

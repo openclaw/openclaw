@@ -5,7 +5,6 @@ import { BEAM_SESSION_SHARE_ROUTE, type BeamStoredSession } from "./types.js";
 
 export const BEAM_V2_API = "/api/v2/beam";
 
-/** The second segment identifies a Beam publication independently of its destination chat. */
 export function parsePublicationId(
   value: string,
 ): { beamId: string; publicationGeneration: string } | undefined {
@@ -37,8 +36,6 @@ export function publicationHead(
     displayName: row.title,
     basePath,
   });
-  // A reverse proxy can strip the external mount before forwarding a request.
-  // Relative links resolve on the caller's actual URL without reading forwarding headers.
   const reference = (path: string) => posix.relative(posix.dirname(requestPath), path);
   return {
     beamId: row.beamId,

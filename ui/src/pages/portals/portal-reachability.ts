@@ -2,12 +2,6 @@ import { listen } from "../../lib/reactive/listener.ts";
 
 const PORTAL_REACHABILITY_TIMEOUT_MS = 4_000;
 
-/**
- * `blocked` means the probe never reached the network: Content Security Policy
- * refused the connection, so the result says nothing about the portal. Frames
- * obey `frame-src`, not `connect-src`, so a blocked probe must never be
- * reported to the operator as an unreachable portal.
- */
 export type PortalReachability = "reachable" | "unreachable" | "blocked";
 
 export async function probePortalReachable(url: string): Promise<PortalReachability> {
@@ -17,13 +11,10 @@ export async function probePortalReachable(url: string): Promise<PortalReachabil
   }
   let blocked = false;
   const onViolation = (event: Event) => {
-    // Keyword blockedURI values ("inline", "eval") never describe this fetch.
     if (URL.parse((event as SecurityPolicyViolationEvent).blockedURI)?.origin === target.origin) {
       blocked = true;
     }
   };
-  // Callable outside a DOM (tests, any non-browser import): without a document
-  // there is no violation signal, so the probe stays reachable/unreachable.
   const stopViolation =
     typeof document === "undefined"
       ? undefined
@@ -35,7 +26,6 @@ export async function probePortalReachable(url: string): Promise<PortalReachabil
     });
     return "reachable";
   } catch {
-    // The violation event and the fetch rejection race; let the event land.
     await new Promise((resolve) => {
       setTimeout(resolve, 0);
     });

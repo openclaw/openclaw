@@ -11,8 +11,6 @@ const native = vi.hoisted(() => ({
 vi.mock("@openclaw/proc-safe/reaper", () => native);
 vi.mock("node:fs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs")>()),
-  // A live process always has its main thread; a childless owner reads an
-  // empty children file rather than no thread at all.
   readdirSync: (path: string) => (path === "/proc/self/task" ? ["1"] : [String(process.pid)]),
   readFileSync: (path: string) => {
     if (path === "/proc/self/task/1/children") {

@@ -1,9 +1,11 @@
+import fs from "node:fs/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   WizardNextResult,
   WizardStartResult,
 } from "../../packages/gateway-protocol/src/index.js";
+import { resolveConfigPath } from "../config/paths.js";
 import { bindLlmOperatorAuthority } from "../plugins/runtime/runtime-llm-operator-authority.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -65,7 +67,6 @@ describe("gateway wizard e2e", () => {
       channelWizardRunner: runner,
     });
     const client = await gateway.connect();
-    // Catch a regressed host exit without terminating the Vitest worker.
     const processExit = vi.spyOn(process, "exit").mockImplementation((code) => {
       throw new Error(`Gateway process exit ${code}`);
     });
@@ -162,7 +163,6 @@ describe("gateway wizard e2e", () => {
     { timeout: GATEWAY_E2E_TIMEOUT_MS },
     async () => {
       let gate = { entered: createDeferredCore(), resume: createDeferredCore() };
-      // Model completion after the start reply, through the real runtime LLM owner.
       const probe = async (prompter: WizardPrompter) => {
         const progress = prompter.progress("Testing the selected connection");
         gate.entered.resolve();
@@ -183,6 +183,7 @@ describe("gateway wizard e2e", () => {
       };
       setup.activate.mockImplementation(async ({ prompter }) => {
         await probe(prompter);
+        await fs.writeFile(resolveConfigPath(), "{}\n");
         return { ok: true, modelRef: "fixture/verified", lines: [] };
       });
       await using gateway = await startWizardGateway(
@@ -225,7 +226,6 @@ describe("gateway wizard e2e", () => {
             sessionId: start.sessionId,
           });
         } while (!result.done);
-        // Reconnecting collects the already-admitted work's outcome after revocation.
         expect(result, label).toMatchObject({ status: "done" });
       }
     },

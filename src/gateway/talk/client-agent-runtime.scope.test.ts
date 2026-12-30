@@ -1,7 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
+import type { AdmittedRunContext } from "../../agents/admitted-run-context.js";
 import { getAgentCommandAdmissionFacts } from "../../agents/agent-command-admission-facts.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
-import { withPluginRuntimeGatewayContextResolver as withGateway } from "../../plugins/runtime/gateway-request-scope.js";
+import { prepareGatewayContextBindingOwner } from "../../plugins/runtime/gateway-context-binding-owner.js";
+import {
+  getGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver as withGateway,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
   captureSessionTarget,
@@ -19,8 +24,6 @@ import { createTalkClientAgentRuntime } from "./client-agent-runtime.js";
 import type { TalkClientRunAuthority } from "./client-run-authority.js";
 
 const model = vi.hoisted(() => ({ run: vi.fn(), embedded: vi.fn() }));
-// Replace the typed-turn command owner while keeping registration, runtime
-// admission and selector real. Talk must never reach the embedded runner directly.
 // mock-isolation: command-owner stand-in; registration, admission and selector stay real.
 vi.mock("../../agents/agent-command.js", () => ({ agentCommandFromGatewayIngress: model.run }));
 // mock-isolation: detects any direct embedded-runner call, which Talk must never make.
@@ -323,7 +326,6 @@ it("does not let a settled runtime acquire a successor registration with the sam
   model.run.mockResolvedValue({ payloads: [], meta: { durationMs: 0 } });
   try {
     await fixture.runtime.runEmbeddedAgent(fixture.request);
-    // The consultation, not its embedded runtime, owns registration cleanup.
     fixture.registration.cleanup();
     await vi.waitFor(() =>
       expect(getRpcSourceForGateway(fixture.request.runId, undefined)).toBeUndefined(),
@@ -364,8 +366,6 @@ it("runs the consult as a typed turn of the same chat with the caller's owner au
   let nestedInputs: readonly unknown[] | undefined;
   model.run.mockImplementation(async (received: AgentCommandGatewayIngressOpts) => {
     opts = received;
-    // The command owner enters its own session turn without a controller input; inside the
-    // Talk turn it must inherit the consultation's claim rather than reserve a second input.
     await withSessionTurn(
       {
         sessionKey: fixture.request.sessionTarget.sessionKey,
@@ -408,7 +408,6 @@ it("runs the consult as a typed turn of the same chat with the caller's owner au
       allowModelOverride: false,
       senderIsOwner: true,
       thinkingOnce: "high",
-      // A configured Talk level is a preference: the typed-turn owner falls back per model.
       normalizeThinkingLevelOverride: true,
       messageChannel: "webchat",
       extraSystemPrompt: "voice bridge",
@@ -416,7 +415,6 @@ it("runs the consult as a typed turn of the same chat with the caller's owner au
       assertSourceCurrent,
       runContext: { senderId: "owner-sender", messageChannel: "webchat" },
     });
-    // Per-run settings must not persist onto the shared chat session.
     expect(opts).not.toHaveProperty("thinking");
     expect(opts).not.toHaveProperty("verbose");
     expect(opts?.operationalRunInstance).toBeDefined();
@@ -432,4 +430,31 @@ it("runs the consult as a typed turn of the same chat with the caller's owner au
   } finally {
     fixture.close();
   }
+});
+
+it("binds the consult's Gateway context resolver to the admitted run", async () => {
+  const resolveGatewayContext: GatewayContextResolver = () => undefined;
+  let admittedContext: AdmittedRunContext | undefined;
+  model.run.mockImplementation(async (received: AgentCommandGatewayIngressOpts) => {
+    const admitted = prepareGatewayContextBindingOwner({}) as AdmittedRunContext;
+    await received.onAdmittedRunContext?.(admitted);
+    admittedContext = admitted;
+    return { payloads: [{ text: "Bound" }], meta: { durationMs: 0 } };
+  });
+  await withGateway(resolveGatewayContext, async () => {
+    const fixture = consultation("synthetic-admitted-binding", "agent:main:admitted-binding-proof");
+    const runtime = createTalkClientAgentRuntime({
+      config: { plugins: { enabled: false } },
+      rawSourceRef: "synthetic-connection",
+      getRegisteredSource: () => fixture.registration.entry,
+      resolveGatewayContext,
+    });
+    try {
+      await runtime.runEmbeddedAgent(fixture.request);
+      expect(admittedContext).toBeDefined();
+      expect(getGatewayContextResolver(admittedContext!)).toBe(resolveGatewayContext);
+    } finally {
+      fixture.close();
+    }
+  });
 });

@@ -80,7 +80,6 @@ function validateTerminalAncestry(params: {
   }
   const db = getSessionKysely(params.database);
   const depthLimit = Math.ceil(params.maxDepth);
-  // Bound anchor IDs must not normalize lone surrogates into a different stored ID.
   const admissionIsSqlText = toUSVString(params.admissionEntryId) === params.admissionEntryId;
   const terminalIsSqlText = toUSVString(params.terminalEntryId) === params.terminalEntryId;
   const postgres = isPostgresSqlConnection(params.database);
@@ -90,7 +89,6 @@ function validateTerminalAncestry(params: {
       .select(["event_id", "parent_id"])
       .where("session_id", "=", params.sessionId)
       .where("event_id", "=", params.terminalParentId)
-      // UNION deduplicates identities so cycles terminate within the existing depth budget.
       .union(
         query
           .selectFrom("transcript_event_identities as identity")
@@ -109,7 +107,6 @@ function validateTerminalAncestry(params: {
         parents.limit(Number.isSafeInteger(depthLimit) ? depthLimit : -1),
       ),
   );
-  // PostgreSQL bounds recursive consumption through its caller, not inside the CTE.
   const bounded = postgres
     ? ancestors.selectFrom((eb) =>
         eb
@@ -140,14 +137,12 @@ function validateTerminalAncestry(params: {
         .as("found"),
     ]),
   )!;
-  // The original walk checks a fetched parent at the start of its next iteration.
   if (ancestry.depth >= depthLimit) {
     return "too-large";
   }
   return ancestry.found === 1 ? "descendant" : "non-descendant";
 }
 
-/** Reads a closed turn through the caller's connection, such as an agent database worker's. */
 export function readClosedTranscriptTurnInDatabase(
   connection: EngineConnection,
   params: {
@@ -255,7 +250,6 @@ export function readClosedTranscriptTurnInDatabase(
         .where("active.message_position", ">=", params.boundary.admission.activeMessagePosition)
         .where("active.message_position", "<=", params.boundary.terminal.activeMessagePosition)
         .orderBy("active.message_position", "asc");
-      // Admit count and bytes in this snapshot before acquiring any selected body.
       try {
         assertSqliteJsonlReadBudget(
           connection,

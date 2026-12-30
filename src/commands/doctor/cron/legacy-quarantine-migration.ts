@@ -1,4 +1,3 @@
-/** Imports shipped cron quarantine sidecars only through the doctor migration boundary. */
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
@@ -13,7 +12,6 @@ export type LegacyCronQuarantine = {
   jobs: CronQuarantinedJob[];
 };
 
-/** Reads and validates a historical quarantine file without modifying its source. */
 export async function loadLegacyCronQuarantineForMigration(
   storePath: string,
 ): Promise<LegacyCronQuarantine | undefined> {
