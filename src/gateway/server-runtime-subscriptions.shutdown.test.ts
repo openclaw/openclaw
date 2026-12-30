@@ -89,16 +89,19 @@ it("attributes detached lifecycle and transcript fan-out to session-event public
   }
 });
 
-it.each(["reset", "replacement", "missing row"])(
-  "keeps stale queue IDs out of the next batch after a %s before lazy delivery",
+it.each(["reset", "replacement", "missing row", "missing projection"])(
+  "publishes only current queue evidence across lazy delivery: %s",
   async (change) => {
     const params = createSubscriptionTestFixture().createParams();
     const sessionKey = "agent:main:queued";
     const entry = { sessionId: "original", updatedAt: 1 };
-    const rows = createSessionRowProjectionFixture({
-      cfg: {},
-      store: change === "missing row" ? {} : { [sessionKey]: entry },
-    });
+    const rows =
+      change === "missing projection"
+        ? undefined
+        : createSessionRowProjectionFixture({
+            cfg: {},
+            store: change === "missing row" ? {} : { [sessionKey]: entry },
+          });
     params.getSessionRowProjection = () => rows;
     params.sessionEventSubscribers.subscribe("viewer");
     const subscriptions = startGatewayEventSubscriptions(params);
@@ -113,22 +116,28 @@ it.each(["reset", "replacement", "missing row"])(
     const current = "00000000-0000-4000-8000-000000000002";
     try {
       queued("00000000-0000-4000-8000-000000000001");
-      rows.setEntry(sessionKey, {
-        sessionId: change === "replacement" ? "new" : entry.sessionId,
-        lifecycleRevision: "next",
-        updatedAt: 2,
-      });
-      queued(current);
+      if (rows) {
+        rows.setEntry(sessionKey, {
+          sessionId: change === "replacement" ? "new" : entry.sessionId,
+          lifecycleRevision: "next",
+          updatedAt: 2,
+        });
+        queued(current);
+      }
     } finally {
       await subscriptions.agentUnsub();
       heartbeatNotifications.onEvent = () => {};
       subscriptions.transcriptUnsub();
       subscriptions.lifecycleUnsub();
-      rows.dispose();
+      rows?.dispose();
     }
-    expect(
-      vi.mocked(params.broadcastToConnIds).mock.calls.map(([, payload]) => payload),
-    ).toMatchObject([{ reason: "agent.input.queued", inputIds: [current] }]);
+    const notices = vi.mocked(params.broadcastToConnIds).mock.calls.map(([, payload]) => payload);
+    if (change === "missing projection") {
+      expect(notices).toMatchObject([{ reason: "agent.input.queued", inputIdsIncomplete: true }]);
+      expect(notices[0]).not.toHaveProperty("inputIds");
+    } else {
+      expect(notices).toMatchObject([{ reason: "agent.input.queued", inputIds: [current] }]);
+    }
   },
 );
 
