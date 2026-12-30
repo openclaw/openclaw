@@ -353,7 +353,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/tool-stream.ts":
     case "ui/src/pages/chat/tool-stream-status.ts":
     case "ui/src/pages/chat/tool-stream-preamble.ts":
-      return "chat-live-events-runtime";
+      // Chat preloads both send and live reply handlers; share their transfer, not their entry points.
+      return "chat-interaction-runtime";
     case "ui/src/pages/chat/chat-mobile-host.runtime.tsx":
     case "ui/src/pages/chat/chat-mobile-scroll-fades.runtime.ts":
     case "ui/src/pages/chat/components/chat-mobile-people-grid.tsx":

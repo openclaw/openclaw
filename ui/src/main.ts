@@ -1,6 +1,9 @@
 import "./styles.css";
 import "./styles/settings-native-controls.css";
 import "./styles/checkbox.css";
+// Keep the rail and panel frame together before the remaining shared styles.
+import "./styles/rail-header.css";
+import "./styles/assistant-panel.css";
 import { unsupportedControlUiBrowser } from "./app/boot-capabilities.ts";
 import { prepareApplicationStartup } from "./app/bootstrap-connection.ts";
 import { initializeControlUiDocumentHead } from "./app/control-ui-document-head.ts";
