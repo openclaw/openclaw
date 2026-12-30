@@ -538,6 +538,39 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     },
   );
 
+  it.each<[string, Record<string, unknown>, boolean, string?]>([
+    [
+      "M1",
+      { oncall: { type: "message.senders", members: { qqbot: ["M1"] } } },
+      true,
+      "accessGroup: oncall",
+    ],
+    ["M1", { oncall: { type: "message.senders", members: { qqbot: ["m1"] } } }, true],
+    ["M1", { oncall: { type: "message.senders", members: { "*": ["M1"] } } }, true],
+    ["M2", { oncall: { type: "message.senders", members: { qqbot: ["M1"] } } }, false],
+    ["M1", { oncall: { type: "message.senders", members: { telegram: ["M1"] } } }, false],
+    ["M1", { other: { type: "message.senders", members: { qqbot: ["M1"] } } }, false],
+    ["M1", { oncall: { type: "discord.channelAudience", members: { qqbot: ["M1"] } } }, false],
+  ])(
+    "with %s paired and access groups %j, moves the group: %s",
+    async (paired, groups, moves, entry = team) => {
+      await withOpenClawTestState({ label: "qqbot-group-paired" }, async () => {
+        await addChannelAllowFromStoreEntry({ channel: "qqbot", entry: paired });
+        const { qqbot } = migrate({
+          accessGroups: groups,
+          commands: { allowFrom: { qqbot: ["M9"] } },
+          channels: { qqbot: { ...groupsOff, dmPolicy: "allowlist", allowFrom: ["M9", entry] } },
+        });
+        expect(qqbot).toEqual({
+          ...groupsOff,
+          allowFrom: m9,
+          dmPolicy: moves ? "pairing" : "allowlist",
+          directSenderAllowFrom: [entry],
+        });
+      });
+    },
+  );
+
   it("doesn't let in people whose direct sender list had no effect", async () => {
     await withOpenClawTestState({ label: "qqbot-listed" }, async () => {
       const entry = { ...groupsOff, dmPolicy: "allowlist", directSenderAllowFrom: ["M2"] };
