@@ -630,6 +630,15 @@
   min-height: 24px;
 }
 
+.chat-steer-now {
+  flex-wrap: wrap;
+}
+
+.chat-steer-now__feedback {
+  flex-basis: 100%;
+  white-space: pre-line;
+}
+
 .chat-divider {
   display: grid;
   gap: 7px;

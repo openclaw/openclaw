@@ -415,7 +415,7 @@ export function createChatSendMessageInjectionStarter(params: {
           ),
           inboundAudio: hasInboundAudio(ctx),
           steeringMode: "all",
-          steeringTiming: followup ? undefined : input.steer?.timing,
+          steeringTiming: input.steer?.timing,
           isInboundUserMessage: true,
           waitForAutomation,
           ...(ctx.ApprovalReviewerDeviceId

@@ -608,9 +608,13 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
 });
 
 describe("gateway steer contract after the injection-start fence", () => {
-  it.each([{ mode: undefined }, { mode: "steer" }] as const)(
-    "keeps after-tool timing for Control UI queue mode $mode",
-    async ({ mode }) => {
+  it.each([
+    { mode: undefined, queued: false },
+    { mode: "steer", queued: false },
+    { mode: "followup", queued: true },
+  ] as const)(
+    "keeps after-tool timing for Control UI queue mode $mode (steered from the queue=$queued)",
+    async ({ mode, queued }) => {
       const operation = createReplyOperation({
         sessionKey: "agent:main:dashboard:s",
         sessionId: "session-1",
@@ -658,10 +662,17 @@ describe("gateway steer contract after the injection-start fence", () => {
       vi.mocked(beginReplyMessageInjectionTarget).mockImplementationOnce(
         beginActualReplyMessageInjectionTarget,
       );
-      const attempt = expectDefined(
-        await createChatSendMessageInjectionStarter(starter)(),
-        "steering attempt",
-      );
+      const start = createChatSendMessageInjectionStarter(starter);
+      const { input } = starter.sourceRef;
+      if (queued) {
+        bindSessionControllerSource(input, createQueueTestRun({ prompt: "Use the correction" }));
+      }
+      const attempt = queued
+        ? await expectDefined(input.steer, "retained starter").retry(starter.target, () => {})
+        : await start();
+      if (!attempt || "status" in attempt) {
+        throw new Error("The correction was not admitted");
+      }
       await expect(attempt.outcome).resolves.toEqual({ status: "accepted" });
       expect(queueMessage).toHaveBeenCalledOnce();
       expect(queueMessage.mock.calls[0]?.[1]?.steeringTiming).toBe("after-tool");

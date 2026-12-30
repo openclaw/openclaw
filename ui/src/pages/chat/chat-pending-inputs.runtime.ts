@@ -2,6 +2,7 @@ import type {
   ChatInputReceipts,
   ChatPendingInputsPage,
   ChatPendingInputsDismissResult,
+  ChatSteerNowResult,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
@@ -33,6 +34,7 @@ import {
   recordPendingInputUpdate,
   requestPendingInputPage,
   setQueuedInputs,
+  setSteerFeedback,
 } from "./chat-pending-inputs.ts";
 import type {
   ChatPendingInputAction,
@@ -88,8 +90,15 @@ export async function executePendingInputAction(
     return;
   }
   if (action.kind === "steer") {
-    await client.request("chat.steerNow", { ...scope, sessionId, runId: action.runId });
+    const { status } = await client.request<ChatSteerNowResult>("chat.steerNow", {
+      ...scope,
+      sessionId,
+      runId: action.runId,
+    });
     if (current()) {
+      if (status === "blocked" || status === "unavailable") {
+        setSteerFeedback(view, action.runId, t("chat.pendingInputs.steerQueued"));
+      }
       await requestPendingInputPage(state, view.before, "after-steer");
     }
     return;

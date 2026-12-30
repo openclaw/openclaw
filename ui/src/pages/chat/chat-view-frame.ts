@@ -320,6 +320,7 @@ export function createChatViewFrame(
     queue,
     initialTurnId: props.placementStartup?.initialTurn?.id,
     pendingInputs: displayedPendingInputs,
+    steerFeedback: pendingInputs?.steerFeedback,
     canResend: props.canSend && !props.suggestionComposer,
     runActive: props.runActive === true,
     runWorking,
@@ -422,6 +423,7 @@ export function createChatViewFrame(
         ) ?? []),
       ],
       pendingInputs?.cancelling,
+      pendingInputs?.steerFeedback,
     ),
     ...inputDisplay.queue,
   ];

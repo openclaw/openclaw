@@ -9,6 +9,8 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { t } from "../../i18n/index.ts";
+import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { beginClipboardCopy } from "../../lib/clipboard.ts";
@@ -17,7 +19,6 @@ import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import type { ChatErrorState } from "./chat-error-state.ts";
 import type {
   ChatPendingInputAction,
   ChatPendingInputView,
@@ -38,6 +39,8 @@ import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
 export type { PendingSteer } from "./chat-pending-input-display.ts";
 export { buildPendingInputQueueItems } from "./chat-pending-input-presentation.ts";
+
+registerChatSystemNoticeEnglish();
 
 function importPendingInputRuntime() {
   return import("./chat-pending-inputs.runtime.ts");
@@ -172,29 +175,47 @@ export function getChatPendingInputs(state: ChatState): ChatPendingInputView | u
     : undefined;
 }
 
-export function setQueuedSteerFeedback(
-  state: Pick<ChatErrorState, "lastError" | "chatError" | "setRecoverableChatError">,
+export function setSteerFeedback(
   view: ChatPendingInputView,
   runId: string,
-  feedback: string,
+  feedback?: string,
 ): void {
-  view.receiptRunIds = [runId, ...view.receiptRunIds.filter((id) => id !== runId)];
-  if (state.lastError != null || state.chatError != null) {
-    return;
+  const next = new Map(view.steerFeedback);
+  next.delete(runId);
+  if (feedback) {
+    next.set(runId, feedback);
+    view.receiptRunIds = [runId, ...view.receiptRunIds.filter((id) => id !== runId)];
   }
-  view.steerFeedback = { runId, clear: state.setRecoverableChatError(formatUiError(feedback)) };
+  view.steerFeedback = next;
 }
 
-export function clearQueuedSteerFeedback(view: ChatPendingInputView | undefined): void {
-  const feedback = view?.steerFeedback;
-  if (view && feedback) {
-    view.steerFeedback = undefined;
-    feedback.clear();
+export function describeUnconfirmedSteer(error?: unknown): string {
+  const detail = error === undefined ? "" : formatUiError(error);
+  return [t("chat.pendingInputs.steerUnconfirmed"), detail].filter(Boolean).join("\n");
+}
+
+function settleSteerFeedback(
+  view: ChatPendingInputView,
+  page: ChatPendingInputsPage | undefined,
+  receipts: ChatInputReceipts | undefined,
+  queriedRunIds: readonly string[] | undefined,
+): void {
+  for (const runId of view.steerFeedback?.keys() ?? []) {
+    const receipt = receipts?.find((item) => item.runId === runId);
+    const pending = page?.items.find((item) => item.runId === runId);
+    const absent =
+      !receipt && page && isCompletePendingInputPage(page) && queriedRunIds?.includes(runId);
+    if (
+      receipt?.state === "consumed" ||
+      receipt?.cancelled ||
+      (pending ? pending.state !== "queued" : absent)
+    ) {
+      setSteerFeedback(view, runId);
+    }
   }
 }
 
 export function clearChatPendingInputs(state: ChatState): void {
-  clearQueuedSteerFeedback(state.chatPendingInputs);
   state.chatPendingInputs = undefined;
 }
 
@@ -210,7 +231,9 @@ function collectChatInputRunIds(state: ChatState): string[] {
       current.add(id);
     }
   };
-  add(view?.steerFeedback?.runId);
+  for (const runId of view?.steerFeedback?.keys() ?? []) {
+    add(runId);
+  }
   for (const input of view?.queuedInputs ?? []) {
     add(input.runId);
   }
@@ -261,23 +284,8 @@ export function reconcilePendingInputPage(
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
   const view = getChatPendingInputs(state);
-  const feedback = view?.steerFeedback;
-  if (feedback) {
-    // A steer request removes the composer action before the pending input settles.
-    const receipt = receipts?.find((item) => item.runId === feedback.runId);
-    const pending = page?.items.find((item) => item.runId === feedback.runId);
-    const complete =
-      queriedRunIds?.includes(feedback.runId) &&
-      page &&
-      page.nextBefore === undefined &&
-      page.items.length === page.total;
-    if (
-      receipt?.state === "consumed" ||
-      receipt?.cancelled ||
-      (pending ? pending.state !== "queued" : complete && !receipt)
-    ) {
-      clearQueuedSteerFeedback(view);
-    }
+  if (view) {
+    settleSteerFeedback(view, page, receipts, queriedRunIds);
   }
   const stopped = new Set<string>();
   for (const receipt of receipts ?? []) {
@@ -364,7 +372,6 @@ export function createPendingInputView(
       return this.request?.kind === "navigation";
     },
   };
-  clearQueuedSteerFeedback(state.chatPendingInputs);
   state.chatPendingInputs = view;
   return view;
 }
@@ -526,6 +533,9 @@ export async function mutateChatPendingInput(
     (view.dismissing ??= new Map()).set(action.inputId, current);
     view.error = undefined;
     chatRunPresentation(state).publish();
+  } else if (action.kind === "steer") {
+    setSteerFeedback(view, action.runId);
+    chatRunPresentation(state).publish();
   }
   try {
     const { executePendingInputAction } = await retryControlUiImport(importPendingInputRuntime);
@@ -542,7 +552,8 @@ export async function mutateChatPendingInput(
     if (action.kind === "copy") {
       showToast({ severity: "error", message: formatUiError(error) });
     } else if (action.kind === "steer") {
-      void requestPendingInputPage(state, view.before, "refresh");
+      setSteerFeedback(view, action.runId, describeUnconfirmedSteer(error));
+      void requestPendingInputPage(state, view.before, "after-steer");
     } else {
       view.error = formatUiError(error);
     }

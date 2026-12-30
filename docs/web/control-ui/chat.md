@@ -540,8 +540,7 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 ### Follow-ups while the agent is working
 
 - **Queue** waits for the agent's final message, sub-agent and command results included. With Queue, a message you type while a [question](/tools/ask-user) from the current reply is open is sent as **Steer** instead.
-- **Steer** gives the agent your message after its current step. The message shows **Steering…** until it enters the conversation. If it does not join the reply, a note on the message tells you why.
-- **Send now** ends the wait for a foreground command, which then continues in the background. It appears on a message you send with **Steer** when the running tools allow it. Without it, or when you steer a message from the queue, the built-in agent reads your message after the command finishes. Other runtimes can [end that wait on their own](/concepts/queue-steering#runtime-differences).
+- **Steer** gives the agent your message after its current step. It shows **Steering…** until it joins, or explains why not.
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
 working**. You can steer, edit, or reorder queued messages above the composer. With a **Can

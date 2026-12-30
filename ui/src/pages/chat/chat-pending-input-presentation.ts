@@ -13,8 +13,9 @@ const preparation = { t, describeChatQueueAttachmentLabels, projectChatSystemNot
 export function buildPendingInputQueueItems(
   inputs: ChatPendingInputsPage["items"],
   cancelling?: ReadonlySet<string>,
+  steerFeedback?: ReadonlyMap<string, string>,
 ) {
-  return preparePendingInputQueueItems(inputs, preparation, cancelling);
+  return preparePendingInputQueueItems(inputs, preparation, cancelling, steerFeedback);
 }
 
 export function buildPendingInputItems(

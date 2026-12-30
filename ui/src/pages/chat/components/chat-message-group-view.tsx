@@ -594,7 +594,9 @@ function FramedMessageGroup(props: {
                     (frame().showSenderName && frame().avatarPlacement !== "footer"),
                   ),
                 "chat-group-footer--send-status": Boolean(
-                  frame().steering || (frame().pendingSteer?.sendNow && options().onSteerNow),
+                  frame().steering ||
+                  frame().pendingSteer?.steerFeedback ||
+                  (frame().pendingSteer?.sendNow && options().onSteerNow),
                 ),
               },
             ]}

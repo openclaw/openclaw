@@ -132,7 +132,7 @@ type ChatSteerProps = {
 export function ChatSteerNow(props: ChatSteerProps) {
   const sendNow = () => Boolean(props.input?.sendNow && props.onSend);
   return (
-    <Show when={props.steering || sendNow()}>
+    <Show when={props.steering || sendNow() || props.input?.steerFeedback}>
       <div class="chat-steer-now chat-message-source chat-send-status__part">
         <Show when={props.steering}>
           <span class="chat-steer-now__label">{t("chat.pendingInputs.steering")}</span>
@@ -149,6 +149,11 @@ export function ChatSteerNow(props: ChatSteerProps) {
             {t("chat.pendingInputs.sendNow")}
           </button>
         </Show>
+        <Show when={props.input?.steerFeedback}>
+          <span class="chat-steer-now__feedback" role="status">
+            {props.input?.steerFeedback}
+          </span>
+        </Show>
       </div>
     </Show>
   );
@@ -156,7 +161,9 @@ export function ChatSteerNow(props: ChatSteerProps) {
 
 export function ChatSteerRow(props: ChatSteerProps) {
   return (
-    <Show when={props.steering || (props.input?.sendNow && props.onSend)}>
+    <Show
+      when={props.steering || props.input?.steerFeedback || (props.input?.sendNow && props.onSend)}
+    >
       <div class="chat-message-actions-row chat-message-actions-row--steer">
         <ChatSteerNow steering={props.steering} input={props.input} onSend={props.onSend} />
       </div>

@@ -136,6 +136,32 @@ describe("grouped chat rendering", () => {
     expect(elementText(".chat-group-footer .chat-steer-now button")).toBe("Send now");
     expect(elementText(".chat-steer-now__label")).toBe("Steering…");
   });
+  it("shows why one correction did not join the reply next to that message", () => {
+    const refused = {
+      ...steerInput({ status: "blocked", tools: [] }),
+      steerOutcome: { status: "queued" as const, reason: "target_ended" as const },
+    };
+    const other = {
+      ...steerInput({ status: "available", tools: [] }),
+      id: "other",
+      runId: "other",
+    };
+    const message = (id: string) =>
+      createUserMessage("Use the shorter approach.", {
+        __openclaw: { id: `${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${id}` },
+      });
+    const lookup = createPendingSteerLookup(
+      [refused, other],
+      [],
+      new Map([["send", "The reply ended."]]),
+    );
+    const options = { pendingSteer: lookup, onSteerNow: vi.fn() };
+    renderGroupedMessage(message("steer"), "user", options);
+    expect(elementText(".chat-group-footer--send-status .chat-steer-now")).toBe("The reply ended.");
+    renderGroupedMessage(message("other"), "user", options);
+    expectAbsent(".chat-steer-now__feedback");
+    expect(elementText(".chat-steer-now button")).toBe("Send now");
+  });
   it("distinguishes a recovered correction from a queued turn opener", () => {
     const input = (id: string) => ({
       id,
