@@ -120,7 +120,7 @@ jobs:
     name: Authorize workflow actor
     timeout-minutes: 2
     runs-on: &linux_runner_ubuntu >-
-      ${{ inputs.qa_profile != 'queue-105' && inputs.qa_profile != 'chat-state-039' && inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
+      ${{ inputs.qa_profile != 'queue-105-ui-prep' && inputs.qa_profile != 'queue-105' && inputs.qa_profile != 'chat-state-039' && inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
       toJSON(inputs.runner_group), toJSON('ubuntu-24.04'))) || ('ubuntu-24.04') }}
     outputs:
       authorized: ${{ steps.permission.outputs.authorized }}
@@ -139,7 +139,7 @@ jobs:
           script: |
             const job = JSON.parse(process.env.JOB_CONTEXT ?? "{}");
             const callerWorkflowRef = process.env.CALLER_WORKFLOW_REF ?? "";
-            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor","chaos-claw-evidence","chaos-claw-combined","chaos-claw-cursor","chaos-claw-viewer","chat-state-039","queue-105"].includes(process.env.CHECK_PROFILE) &&
+            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor","chaos-claw-evidence","chaos-claw-combined","chaos-claw-cursor","chaos-claw-viewer","chat-state-039","queue-105","queue-105-ui-prep"].includes(process.env.CHECK_PROFILE) &&
                 (context.eventName !== "workflow_dispatch" ||
                  context.ref !== "refs/heads/validation/chaos-claw-healthy-abe3dc4a" ||
                  callerWorkflowRef !== "openclaw/openclaw/.github/workflows/qa-profile-evidence.yml@" + context.ref ||
@@ -270,6 +270,62 @@ jobs:
               const created = Date.parse(run.created_at);
               if (!Number.isFinite(created) || created > Date.now() || Date.now() >= created + 30 * 60000) {
                 return core.setFailed("Queue-105 dispatch window has expired.");
+              }
+              core.setOutput("deadline", String(Math.floor(created / 1000) + 1800));
+            }
+            if (process.env.CHECK_PROFILE === "queue-105-ui-prep") {
+              const branch = "validation/chaos-claw-healthy-abe3dc4a";
+              const file = ".github/workflows/qa-profile-evidence.yml";
+              const parent = "4790f598207023473594334e672c242fb3ecbe05";
+              const inputs = context.payload.inputs ?? {};
+              if (context.payload.repository?.private !== false || inputs.runner_group ||
+                  process.env.Q105_RUNNER_KIND !== "github-hosted" || process.env.RUNNER_OS !== "Linux" ||
+                  process.env.RUNNER_ARCH !== "X64" || process.env.GITHUB_TRIGGERING_ACTOR !== context.actor ||
+                  !allowed.has(permission) || context.eventName !== "workflow_dispatch" ||
+                  owner !== "openclaw" || repo !== "openclaw" || context.ref !== "refs/heads/" + branch ||
+                  callerWorkflowRef !== "openclaw/openclaw/" + file + "@" + context.ref ||
+                  process.env.CHECK_WORKFLOW_SHA !== context.sha || process.env.GITHUB_RUN_ATTEMPT !== "1" ||
+                  inputs.ref !== context.sha || inputs.expected_sha !== context.sha || inputs.trusted_ref !== parent ||
+                  String(inputs.allow_failures) !== "false" || inputs.journal_xz) {
+                return core.setFailed("Queue-105 UI prep requires a direct, exact-SHA, first-attempt maintainer dispatch.");
+              }
+              const priorResponse = await fetch(
+                "https://api.github.com/repos/openclaw/openclaw/actions/runs/52851767444",
+                { redirect: "error", signal: AbortSignal.timeout(10000) },
+              );
+              if (!priorResponse.ok) return core.setFailed("Cannot establish the prior queue-105 success.");
+              const prior = await priorResponse.json();
+              if (prior.id !== 52851767444 || prior.repository?.full_name !== "openclaw/openclaw" ||
+                  prior.head_repository?.full_name !== "openclaw/openclaw" || prior.head_branch !== branch ||
+                  prior.event !== "workflow_dispatch" || prior.run_attempt !== 1 || prior.head_sha !== parent ||
+                  prior.path !== file || prior.status !== "completed" || prior.conclusion !== "success" ||
+                  prior.display_title !== "QA Profile Evidence queue-105 " + parent) {
+                return core.setFailed("Wrong prior queue-105 run, revision, attempt, workflow or result.");
+              }
+              for (const ref of [context.sha, parent]) {
+                const { data } = await github.rest.repos.getCommit({ owner, repo, ref });
+                if (data.sha !== ref || data.commit.verification?.verified !== true ||
+                    data.commit.verification.reason !== "valid" ||
+                    (ref === context.sha && (data.parents.length !== 1 || data.parents[0].sha !== parent))) {
+                  return core.setFailed("Queue-105 UI prep requires the verified signed checkpoint and its one signed child.");
+                }
+              }
+              const url = new URL("https://api.github.com/repos/openclaw/openclaw/actions/workflows/qa-profile-evidence.yml/runs");
+              url.search = new URLSearchParams({ branch, event: "workflow_dispatch", head_sha: context.sha, per_page: "2" }).toString();
+              const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10000) });
+              if (!response.ok) return core.setFailed("Queue-105 UI prep could not establish the first public dispatch.");
+              const list = await response.json();
+              const run = list.workflow_runs?.[0];
+              if (list.total_count !== 1 || list.workflow_runs?.length !== 1 || run?.id !== context.runId ||
+                  run.actor?.login !== context.actor || run.head_branch !== branch || run.workflow_id !== prior.workflow_id ||
+                  run.repository?.full_name !== "openclaw/openclaw" || run.event !== "workflow_dispatch" ||
+                  run.run_attempt !== 1 || run.head_sha !== context.sha || run.path !== file ||
+                  run.display_title !== "QA Profile Evidence queue-105-ui-prep " + context.sha) {
+                return core.setFailed("Queue-105 UI prep is not the unique visible dispatch at this SHA.");
+              }
+              const created = Date.parse(run.created_at);
+              if (!Number.isFinite(created) || created > Date.now() || Date.now() >= created + 30 * 60000) {
+                return core.setFailed("Queue-105 UI prep dispatch window has expired.");
               }
               core.setOutput("deadline", String(Math.floor(created / 1000) + 1800));
             }
@@ -3246,10 +3302,70 @@ jobs:
       - name: Confirm the dispatch evidence window did not expire
         run: test "$(date -u +%s)" -lt "$DEADLINE"
 
+  queue_105_ui_prep:
+    name: Qualify the offline Chromium and runtime build prerequisites
+    needs: authorize_actor
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'queue-105-ui-prep' &&
+      needs.authorize_actor.outputs.authorized == 'true' && needs.authorize_actor.outputs.deadline != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 28
+    env:
+      DEADLINE: ${{ needs.authorize_actor.outputs.deadline }}
+    steps:
+      - name: Check remaining dispatch window
+        env:
+          HOSTED_KIND: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
+          (( $(date -u +%s) < DEADLINE - 120 ))
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify signed child scope
+        working-directory: harness
+        run: |
+          set -euo pipefail
+          parent=4790f598207023473594334e672c242fb3ecbe05
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
+          changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/queue-105-ui-prep-{run.sh,verify.py})
+          git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
+          for file in "${changed[@]}"; do
+            [[ -f "$file" && ! -L "$file" ]] || exit 1
+          done
+          sha256sum -c --strict --status <<'SHA256'
+          6077925543a81995f9b45b44f0cdeed1ae41e15bc4b5178b7cf18d20cc23b23f  scripts/qa/chaos-claw/queue-105-ui-prep-run.sh
+          748b340260a2e5b3737ba56ac1737d65cfe0a1e48c34606fbc2ee65b4d8d7b16  scripts/qa/chaos-claw/queue-105-ui-prep-verify.py
+          SHA256
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 1d192703af089e713df2414981e343d5f0578b05
+          path: source
+          persist-credentials: false
+      - name: Qualify both images, offline browser and exact runtime build once
+        run: bash harness/scripts/qa/chaos-claw/queue-105-ui-prep-run.sh
+      - name: Retain only the bounded verified receipt
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: queue-105-ui-prep-${{ github.sha }}-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/queue-105-ui-prep/receipt.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Confirm the dispatch evidence window did not expire
+        run: test "$(date -u +%s)" -lt "$DEADLINE"
+
   validate_selected_ref:
     name: Validate selected ref
     needs: authorize_actor
-    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor' && inputs.qa_profile != 'chaos-claw-evidence' && inputs.qa_profile != 'chaos-claw-combined' && inputs.qa_profile != 'chaos-claw-cursor' && inputs.qa_profile != 'chaos-claw-viewer' && inputs.qa_profile != 'chat-state-039' && inputs.qa_profile != 'queue-105'
+    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor' && inputs.qa_profile != 'chaos-claw-evidence' && inputs.qa_profile != 'chaos-claw-combined' && inputs.qa_profile != 'chaos-claw-cursor' && inputs.qa_profile != 'chaos-claw-viewer' && inputs.qa_profile != 'chat-state-039' && inputs.qa_profile != 'queue-105' && inputs.qa_profile != 'queue-105-ui-prep'
     runs-on: *linux_runner_ubuntu
     outputs:
       protocol_base_revision: ${{ steps.validate.outputs.protocol_base_revision }}
