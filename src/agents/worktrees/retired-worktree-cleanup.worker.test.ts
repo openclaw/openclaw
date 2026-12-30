@@ -165,7 +165,9 @@ it.skipIf(process.platform === "win32").each([false, true])(
         `#!/bin/sh
 case $4 in
   */copy) rmdir "$4" ;;
-  *) [ ! -e "$4/scratch/copy" ] && rmdir "$4/scratch" && rmdir "$4" ;;
+  *)
+    if [ -e "$4/scratch/copy" ]; then echo "Directory not empty" >&2; exit 1; fi
+    rmdir "$4/scratch" "$4" ;;
 esac
 `,
       );

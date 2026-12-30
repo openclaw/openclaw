@@ -1296,10 +1296,10 @@ worktree_template() {
     '') ;;
     *core.*) return 1 ;;
     *)
-      [ ! -s "$common/info/attributes" ] || return 1
-      "$git" -C "$template" grep --cached -q 'filter=' -- '.gitattributes' ':(glob)**/.gitattributes' 2>/dev/null
+      "$git" -C "$template" grep --cached -q 'filter=' -- ':(glob)**/.gitattributes' 2>/dev/null
       [ "$?" = 1 ] || return 1 ;;
   esac
+  [ ! -s "$common/info/attributes" ]
 }
 fill_worktree() {
   worktree_index=$("$git" -C "$worktree_path" rev-parse --path-format=absolute --git-path index) || return 1
@@ -1309,6 +1309,7 @@ fill_worktree() {
   trap 'exit 1' HUP INT TERM
   # An unchanged index without a lock proves that no template update overlapped the snapshot.
   if command -p cp "$template_index" "$worktree_index" 2>/dev/null &&
+      "$git" -C "$worktree_path" diff-index --cached --quiet HEAD -- ':(glob)**/.gitattributes' 2>/dev/null &&
       command -p btrfs subvolume snapshot "$template" "$worktree_snapshot" >/dev/null 2>&1 &&
       [ ! -e "$template_index.lock" ] && command -p cmp -s "$template_index" "$worktree_index" &&
       command -p rm -f "$worktree_snapshot/.git" &&
@@ -1335,7 +1336,8 @@ add_worktree() {
   done
   "$git" "$@" || exit "$?"
   fill_worktree
-  "$git" -C "$worktree_path" reset --hard --no-recurse-submodules $worktree_quiet && exit 0
+  "$git" -C "$worktree_path" reset --hard --no-recurse-submodules $worktree_quiet &&
+    "$git" -C "$worktree_path" clean -ffdxq && exit 0
   result=$?
   "$git" -C "$common" worktree remove --force "$worktree_path" >/dev/null 2>&1
   exit "$result"

@@ -52,26 +52,41 @@ function hasTrustedSubvolumeParents(target: string, uid: number): boolean {
 }
 
 async function deleteSubvolume(target: string): Promise<void> {
-  await run("btrfs", ["subvolume", "delete", "--", target], { maxBuffer: 64 * 1024 });
+  await run("btrfs", ["subvolume", "delete", "--", target], {
+    env: { ...process.env, LC_ALL: "C" },
+    maxBuffer: 64 * 1024,
+  });
 }
 
-async function removeNestedSubvolumes(parent: string, dev: number): Promise<boolean> {
-  let removed = false;
-  for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
-    if (!entry.isDirectory()) {
-      continue;
+async function removeNestedSubvolumes(root: string, dev: number): Promise<boolean> {
+  const deadline = performance.now() + 30_000;
+  const pending = [root];
+  const nested: string[] = [];
+  let scanned = 0;
+  for (let parent = pending.pop(); parent !== undefined; parent = pending.pop()) {
+    if (performance.now() >= deadline) {
+      return false;
     }
-    const target = path.join(parent, entry.name);
-    const stat = fs.lstatSync(target);
-    if (stat.dev === dev) {
-      removed = (await removeNestedSubvolumes(target, dev)) || removed;
-    } else if (stat.ino === 256) {
-      await removeNestedSubvolumes(target, stat.dev);
-      await deleteSubvolume(target).catch(() => undefined);
-      removed ||= !fs.existsSync(target);
+    if (++scanned % 1_024 === 0) {
+      await pause(100);
+    }
+    for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+      const target = path.join(parent, entry.name);
+      const stat = fs.lstatSync(target);
+      if (stat.dev === dev) {
+        pending.push(target);
+      } else if (stat.ino === 256) {
+        nested.push(target);
+      }
     }
   }
-  return removed;
+  for (const target of nested) {
+    await deleteSubvolume(target);
+  }
+  return nested.length > 0;
 }
 
 async function cleanup(): Promise<void> {
@@ -115,7 +130,12 @@ async function cleanup(): Promise<void> {
         if (remaining.dev !== current.dev || remaining.ino !== current.ino) {
           throw error;
         }
-        if (!retry || !(await removeNestedSubvolumes(subvolume.path, current.dev))) {
+        const nestedRemain = error instanceof Error && error.message.includes("not empty");
+        if (
+          !retry ||
+          !nestedRemain ||
+          !(await removeNestedSubvolumes(subvolume.path, current.dev).catch(() => false))
+        ) {
           return false;
         }
       }

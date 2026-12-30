@@ -71,10 +71,15 @@ it("adds worktrees from a managed Btrfs template", (context) =>
     }
     const { repo, first, second, agentGit } = await createFixture(root);
     git(repo, "worktree", "add", "-q", "--no-checkout", "--detach", "../seed", first);
-    await fs.rename(path.join(root, "seed", ".git"), path.join(template, ".git"));
+    await fs.copyFile(path.join(root, "seed", ".git"), path.join(template, ".git"));
+    await fs.rm(path.join(root, "seed"), { recursive: true });
     git(repo, "worktree", "repair", template);
     git(template, "reset", "-q", "--hard");
     const kept = await fs.stat(path.join(template, "kept"));
+
+    await fs.writeFile(path.join(repo, ".git", "info", "exclude"), "ignored\n");
+    await fs.writeFile(path.join(template, "ignored"), "local\n");
+    await fs.writeFile(path.join(template, "untracked"), "local\n");
 
     for (const [name, args] of [
       ["detached", ["worktree", "add", "--detach", "../detached", second]],
@@ -93,7 +98,6 @@ it("adds worktrees from a managed Btrfs template", (context) =>
       });
     }
     expect(git(path.join(root, "branch"), "branch", "--show-current")).toBe("topic");
-    expect(git(template, "status", "--porcelain")).toBe("");
 
     await fs.writeFile(path.join(root, "detached", "kept"), "private\n");
     expect(await fs.readFile(path.join(template, "kept"), "utf8")).toBe("kept\n");
@@ -107,6 +111,12 @@ it("adds worktrees from a managed Btrfs template", (context) =>
     await expectCheckout(path.join(root, "locked"), second);
     expect((await fs.stat(path.join(root, "locked"))).ino).not.toBe(256);
     await fs.rm(`${index}.lock`);
+
+    await fs.writeFile(path.join(repo, ".gitattributes"), "kept text eol=crlf\n");
+    git(repo, "add", ".gitattributes");
+    git(repo, "commit", "-qm", "line endings");
+    expect(agentGit("worktree", "add", "--detach", "../endings", "HEAD").status).toBe(0);
+    expect(await fs.readFile(path.join(root, "endings", "kept"), "utf8")).toBe("kept\r\n");
 
     const missingTree = git(repo, "commit-tree", `${second}^{tree}`, "-m", "unreadable");
     const tree = git(repo, "rev-parse", `${second}:`);
