@@ -94,7 +94,9 @@ describe("Google AI Ultra plan errors", () => {
           expect(fetch).toHaveBeenCalledOnce();
         }
         expect(classifyGooglePlanError(ctx)).toEqual(
-          plan ? { reason: "server_error", retryDelaysMs: delays } : undefined,
+          plan
+            ? { reason: "server_error", retryDelaysMs: delays, retryScheduleSource: "structured" }
+            : undefined,
         );
         if (plan && status === 403) {
           expect(formatGooglePlanError(ctx)).toBe(

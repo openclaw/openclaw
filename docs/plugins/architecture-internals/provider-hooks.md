@@ -89,7 +89,7 @@ OpenClaw calls hooks in roughly this order.
 | `validateReplayTurns`             | Final replay-turn validation or reshaping before the embedded runner                                           | Provider transport needs stricter turn validation after generic sanitation                                                                    |
 | `onModelSelected`                 | Run provider-owned post-selection side effects                                                                 | Provider needs telemetry or provider-owned state when a model becomes active                                                                  |
 
-The classifier can return a reason string or `{ reason, retryDelaysMs }`. OpenClaw
+The classifier can return a reason string or `{ reason, retryDelaysMs?, retryScheduleSource? }`. OpenClaw
 applies the schedule within its own retry count and time budget. See
 [Provider runtime hooks](/plugins/sdk-provider-plugins/runtime-hooks).
 

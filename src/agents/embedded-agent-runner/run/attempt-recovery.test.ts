@@ -152,6 +152,41 @@ it.each([
   },
 );
 
+it.each([
+  { message: "503 Provider temporarily unavailable", confirmed: false },
+  { message: '503 Invalid value for mode: "Retry after 75s"', confirmed: true },
+])(
+  "uses the external provider schedule as both wait and retry cap ($confirmed)",
+  async ({ message, confirmed }) => {
+    const retryDelaysMs = [2_000, 4_000] as const;
+    const providerOwner = {
+      id: "fixture-provider",
+      classifyFailoverReason: () => ({
+        reason: "server_error",
+        retryDelaysMs,
+        ...(confirmed && { retryScheduleSource: "structured" }),
+      }),
+    } satisfies PreparedProviderFailoverOwner;
+    const { requests } = await countRequests({
+      assistant: buildEmbeddedRunnerAssistant({
+        provider: providerOwner.id,
+        stopReason: "error",
+        errorMessage: message,
+        errorCode: "503",
+        errorType: "api_error",
+        content: [],
+      }),
+      providerOwner,
+      noTools: true,
+      replaySafe: true,
+      providerRetryMaxRetries: 6,
+      providerRetryMaxDelayMs: 60_000,
+    });
+    expect(requests).toBe(3);
+    expect(vi.mocked(sleepWithAbort).mock.calls.map(([delay]) => delay)).toEqual(retryDelaysMs);
+  },
+);
+
 const refusedConnection = {
   providerRetryMaxDelayMs: SettingsManager.inMemory().getProviderRetrySettings().maxRetryDelayMs,
   errorMessage: "Connection error.",

@@ -449,8 +449,6 @@ function classifySelectedProxyFailure(
   );
 }
 
-const STRUCTURED_RETRY_SCHEDULE = Symbol.for("openclaw.failover.structuredRetrySchedule");
-
 const STRUCTURED_PROVIDER_FAILURE_REASONS = new Map<string, FailoverReason>([
   ["unavailable", "overloaded"],
   ["internal", "server_error"],
@@ -524,8 +522,9 @@ export function classifyFailoverSignalCore(
     (signal.provider && (inferredStatus === 401 || inferredStatus === 403 || inferredStatus === 429)
       ? inferredStatus
       : undefined);
+  const rawDiagnostic = input.message ?? input.details?.[0] ?? "";
   const hasProviderHookSignal = Boolean(
-    signal.message || signal.code || signal.errorType || inferredStatus !== undefined,
+    rawDiagnostic || signal.code || signal.errorType || inferredStatus !== undefined,
   );
   const hasStructuredDescriptor =
     providerHookStatus !== undefined || signal.code !== undefined || signal.errorType !== undefined;
@@ -536,74 +535,52 @@ export function classifyFailoverSignalCore(
     hasProviderHookSignal &&
     (hasStructuredDescriptor || hasContextCandidate || !messageClassification);
   const context = {
-    errorMessage: input.message ?? "",
+    errorMessage: rawDiagnostic,
     provider: signal.provider,
     status: providerHookStatus,
     code: signal.code,
     errorType: signal.errorType,
   };
-  let corroboratedHookReason: FailoverReason | null = null;
-  const classifyHookCandidate = (
-    candidate: Parameters<ProviderErrorClassifier>[0],
-    filtered: boolean,
-  ): ProviderFailoverReason | null => {
-    const result = classifyProviderError?.(candidate) ?? null;
-    if (!result || !filtered) {
-      return result;
-    }
-    // A provider can mark a schedule backed by its own structured descriptor.
-    if (
-      typeof result === "object" &&
-      (candidate.code || candidate.errorType) &&
-      Object.getOwnPropertyDescriptor(result, STRUCTURED_RETRY_SCHEDULE)?.value === true
-    ) {
-      return result;
-    }
-    const reason = typeof result === "string" ? result : result.reason;
-    if (reason !== "rate_limit" && reason !== "context_overflow" && !isServerFailure(reason)) {
-      return result;
-    }
-    if (
-      classifyFailoverReasonFromCode(candidate.code) === reason ||
-      classifyCoreFailoverReasonFromErrorType(candidate.errorType, requestBodyTooLarge) ===
-        reason ||
-      [candidate.code, candidate.errorType].some(
-        (label) =>
-          STRUCTURED_PROVIDER_FAILURE_REASONS.get(normalizeLowercaseStringOrEmpty(label)) ===
-          reason,
-      ) ||
-      failoverReasonFromClassification(messageOrDetailClassification) === reason ||
-      hasIndependentTransientMessage(signal.message, reason, signal.provider) ||
-      signal.details?.some((detail) =>
-        hasIndependentTransientMessage(detail, reason, signal.provider),
-      )
-    ) {
-      corroboratedHookReason ??= reason;
-    }
-    return null;
-  };
-  const filteredMessage = input.message !== signal.message;
+  const filteredDiagnostic =
+    input.message !== undefined
+      ? input.message !== signal.message
+      : Boolean(rawDiagnostic && !signal.details?.includes(rawDiagnostic));
   const primaryContextOverflow =
     responseErrorCode !== undefined &&
     classifyProviderError?.({ ...context, responseErrorCode }) === "context_overflow";
   let providerPluginReason: ProviderFailoverReason | null = primaryContextOverflow
     ? "context_overflow"
-    : null;
-  if (!providerPluginReason && shouldConsultProviderPlugin) {
-    providerPluginReason = classifyHookCandidate(context, filteredMessage);
-    if (!providerPluginReason) {
-      for (const detail of input.details ?? []) {
-        providerPluginReason = classifyHookCandidate(
-          { ...context, errorMessage: detail },
-          !signal.details?.includes(detail),
-        );
-        if (providerPluginReason) {
-          break;
-        }
-      }
+    : shouldConsultProviderPlugin
+      ? (classifyProviderError?.(context) ?? null)
+      : null;
+  if (providerPluginReason && filteredDiagnostic && !primaryContextOverflow) {
+    const result = providerPluginReason;
+    const reason = typeof result === "string" ? result : result.reason;
+    const confirmedSchedule =
+      typeof result === "object" &&
+      result.retryDelaysMs !== undefined &&
+      (explicitStatus !== undefined || context.code || context.errorType) &&
+      Object.getOwnPropertyDescriptor(result, "retryScheduleSource")?.value === "structured";
+    if (!confirmedSchedule) {
+      providerPluginReason =
+        (reason !== "rate_limit" && reason !== "context_overflow" && !isServerFailure(reason)) ||
+        classifyFailoverReasonFromCode(context.code) === reason ||
+        classifyCoreFailoverReasonFromErrorType(context.errorType, requestBodyTooLarge) ===
+          reason ||
+        [context.code, context.errorType].some(
+          (label) =>
+            STRUCTURED_PROVIDER_FAILURE_REASONS.get(normalizeLowercaseStringOrEmpty(label)) ===
+            reason,
+        ) ||
+        failoverReasonFromClassification(messageOrDetailClassification) === reason ||
+        hasIndependentTransientMessage(signal.message, reason, signal.provider) ||
+        signal.details?.some((detail) =>
+          hasIndependentTransientMessage(detail, reason, signal.provider),
+        )
+          ? reason
+          : null;
     }
   }
-  providerPluginReason ??= corroboratedHookReason;
   if (
     isRefusedProviderRoute(
       typeof providerPluginReason === "object" && providerPluginReason

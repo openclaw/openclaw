@@ -631,12 +631,16 @@ describe("formatAssistantErrorText", () => {
     };
     const assistant = makeAssistantMessageFixture({ stopReason: "error", errorMessage: message });
     expect(isRateLimitAssistantError(assistant)).toBe(false);
-    for (const input of [{ message }, { message: "Invalid request.", details: [message] }]) {
+    for (const input of [
+      { message },
+      { message: "Invalid request.", details: [message] },
+      { details: [message] },
+    ]) {
       const signal = { status: 400, errorType: "invalid_request_error", ...input };
       const original = structuredClone(signal);
       seen.length = 0;
       expect(classifyFailoverSignalCore(signal, classify)).toMatchObject({ reason: "format" });
-      expect(seen).toContain(message);
+      expect(seen).toEqual([input.message ?? message]);
       expect(shouldRetryFailoverSignal({ signal, classification: null })).toBe(false);
       expect(signal).toEqual(original);
       expect(
@@ -677,11 +681,7 @@ describe("formatAssistantErrorText", () => {
           },
         });
         expect(reason).toBe(suffix ? "rate_limit" : "format");
-        expect(seen[0]).toBe(errorMessage);
-        if (errorMessage === "400 Invalid request.") {
-          expect(seen[1]).toBe(JSON.stringify({ error: { message } }).slice(0, 1_000));
-        }
-        expect(seen.some((text) => text.includes("too many concurrent requests"))).toBe(true);
+        expect(seen).toEqual([errorMessage]);
         if (!suffix) {
           expect(shouldRetryFailoverSignal({ signal, classification: null })).toBe(false);
         }
@@ -725,7 +725,7 @@ describe("formatAssistantErrorText", () => {
     for (const input of [
       { message: genuine },
       { message: genuine, details: [echo] },
-      { message: "Provider failure.", details: [genuine, echo] },
+      { details: [genuine, echo] },
     ]) {
       expect(
         classifyFailoverSignalCore({ status: 429, ...input }, ({ errorMessage }) =>
@@ -812,7 +812,7 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
-  it("checks an independent provider detail after a quoted retry match", () => {
+  it("uses independent details internally after one provider classifier call", () => {
     const echo = 'Invalid value for mode: "too many requests"';
     const genuine = "Too many requests from the service.";
     const seen: string[] = [];
@@ -820,14 +820,48 @@ describe("formatAssistantErrorText", () => {
       { status: 429, message: "Provider failure.", details: [echo, genuine] },
       ({ errorMessage }) => {
         seen.push(errorMessage);
-        if (errorMessage === echo) {
-          return { reason: "rate_limit", retryDelaysMs: [75_000] };
-        }
         return errorMessage === genuine ? { reason: "rate_limit", retryDelaysMs: [15_000] } : null;
       },
     );
-    expect(seen).toEqual(["Provider failure.", echo, genuine]);
-    expect(result).toEqual({ kind: "reason", reason: "rate_limit", retryDelaysMs: [15_000] });
+    expect(seen).toEqual(["Provider failure."]);
+    expect(result).toEqual({ kind: "reason", reason: "rate_limit" });
+  });
+
+  it.each([
+    { confirmed: true, errorType: "api_error", status: 503, quoted: true, keep: true },
+    { confirmed: true, errorType: undefined, status: 503, quoted: true, keep: true },
+    { confirmed: false, errorType: "api_error", status: 503, quoted: true, keep: false },
+    { confirmed: true, errorType: undefined, status: undefined, quoted: true, keep: false },
+    { confirmed: false, errorType: "api_error", status: 503, quoted: false, keep: true },
+  ])("requires explicit structured schedule evidence when the diagnostic quotes input", (row) => {
+    const message = row.quoted
+      ? 'Invalid value for mode: "Retry after 75s"'
+      : "Provider temporarily unavailable.";
+    const calls: string[] = [];
+    const retryDelaysMs = [2_000, 4_000] as const;
+    const result = classifyFailoverSignalCore(
+      {
+        provider: "fixture",
+        status: row.status,
+        errorType: row.errorType,
+        message,
+        details: ["Earlier request detail."],
+      },
+      ({ errorMessage }) => {
+        calls.push(errorMessage);
+        return {
+          reason: "server_error",
+          retryDelaysMs,
+          ...(row.confirmed && { retryScheduleSource: "structured" as const }),
+        };
+      },
+    );
+    expect(calls).toEqual([message]);
+    if (row.keep) {
+      expect(result).toEqual({ kind: "reason", reason: "server_error", retryDelaysMs });
+    } else {
+      expect(result).not.toHaveProperty("retryDelaysMs");
+    }
   });
 
   it("checks an echoed retry match at the response-code dispatch", () => {
@@ -900,8 +934,7 @@ describe("formatAssistantErrorText", () => {
       seen.push(errorMessage);
       return errorMessage.includes("too many concurrent requests") ? "rate_limit" : null;
     });
-    expect(seen).toContain(projected.errorBody);
-    expect(seen.some((text) => text.includes("too many concurrent requests"))).toBe(true);
+    expect(seen).toEqual([projected.errorMessage]);
     expect(classification).toMatchObject({ reason: "format" });
     expect(shouldRetryFailoverSignal({ signal, classification: null })).toBe(false);
     expect(

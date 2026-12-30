@@ -9,7 +9,11 @@ export function isTemporaryProviderFailure(reason: string | null | undefined): b
 
 export type ProviderFailoverReason =
   | FailoverReason
-  | { reason: FailoverReason; retryDelaysMs?: readonly number[] };
+  | {
+      reason: FailoverReason;
+      retryDelaysMs?: readonly number[];
+      retryScheduleSource?: "structured";
+    };
 
 function isFailoverReason(value: unknown): value is FailoverReason {
   return typeof value === "string" && FAILOVER_REASONS.some((reason) => reason === value);
@@ -40,7 +44,7 @@ export function normalizeProviderFailoverReason(
     }
   }
   // SAFETY: The reason and every optional retry delay were validated above; preserve the plugin result.
-  return value as { reason: FailoverReason; retryDelaysMs?: readonly number[] };
+  return value as ProviderFailoverReason;
 }
 export type FailoverSignal = {
   status?: number;

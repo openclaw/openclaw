@@ -93,11 +93,7 @@ function readPlanError({ errorMessage, status, code }: ProviderFailoverErrorCont
 }
 
 function structuredPlanRetry(retryDelaysMs: readonly number[]) {
-  return Object.defineProperty(
-    { reason: "server_error" as const, retryDelaysMs },
-    Symbol.for("openclaw.failover.structuredRetrySchedule"),
-    { value: true },
-  );
+  return { reason: "server_error", retryDelaysMs, retryScheduleSource: "structured" } as const;
 }
 
 export function classifyGooglePlanError(ctx: ProviderFailoverErrorContext) {

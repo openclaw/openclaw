@@ -1272,18 +1272,25 @@ describe("provider-runtime", () => {
     },
   );
 
-  it("passes a valid external retry schedule by reference", () => {
-    const result = { reason: "server_error", retryDelaysMs: [0, 2000, 4000] } as const;
-    registerLoadedProviders([
-      { id: "scheduled", label: "Scheduled", auth: [], classifyFailoverReason: () => result },
-    ]);
-    expect(
-      owners.failover.classifyProviderFailoverSignalWithPlugin({
-        provider: "scheduled",
-        context: { errorMessage: "unavailable" },
-      }),
-    ).toBe(result);
-  });
+  it.each([undefined, "structured"] as const)(
+    "passes an external retry schedule by reference (%s)",
+    (retryScheduleSource) => {
+      const result = {
+        reason: "server_error",
+        retryDelaysMs: [0, 2000, 4000],
+        ...(retryScheduleSource && { retryScheduleSource }),
+      } as const;
+      registerLoadedProviders([
+        { id: "scheduled", label: "Scheduled", auth: [], classifyFailoverReason: () => result },
+      ]);
+      expect(
+        owners.failover.classifyProviderFailoverSignalWithPlugin({
+          provider: "scheduled",
+          context: { errorMessage: "unavailable" },
+        }),
+      ).toBe(result);
+    },
+  );
 
   it("does not broad-scan failover hooks for unresolved providers with structured descriptors", () => {
     const classifyFailoverReason = vi.fn(() => "overloaded" as const);
