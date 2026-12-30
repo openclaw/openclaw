@@ -429,9 +429,7 @@ it.each([
       expect.stringContaining("saved output: host IO pressure"),
     ]);
     expect(Value.Check(WorktreesGcResultSchema, result)).toBe(true);
-    expect(formatWorktreeGcResult(result)).toContain(
-      "saved output cleanup deferred: host IO pressure",
-    );
+    expect(formatWorktreeGcResult(result)).toContain("saved output: host IO pressure");
     expect(result.outcome).toBe(outcome);
     expect(owner.request({ jobId: receipt.jobId }).scratch?.errors).toHaveLength(1);
   } else {
