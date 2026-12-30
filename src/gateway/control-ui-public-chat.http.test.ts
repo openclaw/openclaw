@@ -10,6 +10,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { computeInlineScriptHashes } from "./control-ui-csp.js";
+import * as controlUiStatic from "./control-ui-static.js";
 import { AUTH_TOKEN, createTestGatewayServer, sendRequest } from "./server-http.test-harness.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 const { resolveSession, reader, active, mediaToken, widgetToken } = vi.hoisted(() => ({
@@ -317,14 +318,31 @@ describe("canonical anonymous HTTP entry", () => {
     const instance = server();
     const hidden = await request(instance);
     const missing = await request(instance);
+    const refused = await request(instance, route, { "accept-encoding": "*;q=0" });
     resolveSession.mockResolvedValue({ key, agentId: "main" });
     active.mockReturnValue(false);
     const revoked = await request(instance);
     expect(hidden.res.statusCode).toBe(404);
     expect(hidden.getBody()).toBe(missing.getBody());
+    expect(refused.res.statusCode).toBe(404);
+    expect(refused.getBody()).toBe(hidden.getBody());
     expect(hidden.getBody()).toBe(revoked.getBody());
     expect(hidden.getBody()).toContain("Log in");
     expect(hidden.getBody()).not.toContain("Public launch notes");
+  });
+  it("keeps a failed unavailable-page compression from labeling a plain retry as gzip", async () => {
+    reader.mockResolvedValue(null);
+    const encoder = vi
+      .spyOn(controlUiStatic, "cachedCompressedControlUiHtml")
+      .mockRejectedValueOnce(new Error("compression failed"));
+    try {
+      const retry = await request(server(), route, { "accept-encoding": "gzip" });
+      expect(retry.res.statusCode).toBe(503);
+      expect(retry.setHeader).not.toHaveBeenCalledWith("Content-Encoding", "gzip");
+      expect(retry.getBody()).toContain("Please retry");
+    } finally {
+      encoder.mockRestore();
+    }
   });
   it("revalidates publication before conditional reuse", async () => {
     const instance = server();

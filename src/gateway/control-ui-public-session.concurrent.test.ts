@@ -11,6 +11,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as publicAttachments from "./control-ui-public-session-attachments.js";
 import { publicReadBarrier } from "./control-ui-public-session-barrier.test-support.js";
 import { loadPublicSessionShareTokenCodec } from "./control-ui-public-session-token.js";
+import * as controlUiStatic from "./control-ui-static.js";
 import { AUTH_TOKEN, createTestGatewayServer } from "./server-http.test-harness.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
@@ -165,14 +166,29 @@ it("serves public text and images through real publication, isolation, and revoc
           await barrier.hold();
           return bytes;
         });
+      const compression = publicReadBarrier(signal);
+      const compress = controlUiStatic.cachedCompressedControlUiHtml;
+      const heldCompression = vi
+        .spyOn(controlUiStatic, "cachedCompressedControlUiHtml")
+        .mockImplementationOnce(async (...args) => {
+          await compression.hold();
+          return compress(...args);
+        });
       const pending = fetch(mediaUrl(token, "held-image"));
+      const pendingPage = fetch(`${origin}${path}`, { headers: { "Accept-Encoding": "br" } });
       try {
         await barrier.wait(pending, "Media request settled before reading the attachment");
+        await compression.wait(pendingPage, "Transcript request settled before compression");
         await patchSessionEntryCore(locator, () => ({ publicShare: undefined }));
       } finally {
         barrier.release();
+        compression.release();
         heldRead.mockRestore();
+        heldCompression.mockRestore();
       }
+      const deniedPage = await pendingPage;
+      expect(deniedPage.status).toBe(404);
+      expect(await deniedPage.text()).toBe("This public session is unavailable.");
       const deniedInFlight = await pending;
       expect([404, 503]).toContain(deniedInFlight.status);
       expect(deniedInFlight.headers.get("content-type")).toContain("text/plain");

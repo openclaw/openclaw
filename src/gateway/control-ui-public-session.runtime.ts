@@ -41,7 +41,6 @@ import {
   cachedCompressedControlUiHtml,
   resolveControlUiHtmlEncoding,
   respondControlUiNotAcceptable,
-  sendControlUiHtmlBody,
 } from "./control-ui-static.js";
 import { matchesHttpIfNoneMatch } from "./http-conditional.js";
 import type { GatewayAttributedIngress } from "./ingress-attribution.js";
@@ -234,7 +233,7 @@ export async function serveControlUiPublicChat(params: {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
   res.setHeader("Content-Security-Policy", PUBLIC_SESSION_CONTENT_SECURITY_POLICY);
-  const end = (status: number, body: string) => {
+  const end = (status: number, body: string | Buffer) => {
     res.statusCode = status;
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Content-Length", Buffer.byteLength(body));
@@ -263,7 +262,10 @@ export async function serveControlUiPublicChat(params: {
     await params.serveApp(entryPath);
     return true;
   }
-  const unavailable = async (status: 404 | 429 | 503 = 404, retryAfterSeconds = 1) => {
+  const unavailable = async (
+    status: 404 | 429 | 503 = 404,
+    retryAfterSeconds = 1,
+  ): Promise<true> => {
     if (status !== 404) {
       res.setHeader("Retry-After", status === 429 ? retryAfterSeconds : "1");
       return end(
@@ -273,24 +275,30 @@ export async function serveControlUiPublicChat(params: {
           : "This conversation is temporarily unavailable. Please retry.",
       );
     }
-    res.statusCode = 404;
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
-    await sendControlUiHtmlBody(
-      req,
-      res,
-      renderPublicSessionDocument({
-        title: "Conversation unavailable",
-        messages: [],
-        truncated: false,
-        latestUrl: url.pathname,
-        entryUrl,
-        clientAuthBasePath,
-        assetBasePath: basePath,
-        cardUrl: `${origin}${basePath}/share/card.png`,
-        unavailable: true,
-      }),
-    );
-    return true as const;
+    const body = renderPublicSessionDocument({
+      title: "Conversation unavailable",
+      messages: [],
+      truncated: false,
+      latestUrl: url.pathname,
+      entryUrl,
+      clientAuthBasePath,
+      assetBasePath: basePath,
+      cardUrl: `${origin}${basePath}/share/card.png`,
+      unavailable: true,
+    });
+    const encoding = resolveControlUiHtmlEncoding(req);
+    res.setHeader("Vary", "Accept-Encoding");
+    if (encoding !== "br" && encoding !== "gzip") {
+      return end(404, body);
+    }
+    let encoded: Buffer;
+    try {
+      encoded = await cachedCompressedControlUiHtml(body, encoding);
+    } catch {
+      return unavailable(503);
+    }
+    res.setHeader("Content-Encoding", encoding);
+    return end(404, encoded);
   };
   const admitted = gate.admitClient(params.ingress.rateLimit.subject.key);
   if (admitted.kind === "rate-limited") {
