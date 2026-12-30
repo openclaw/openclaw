@@ -522,7 +522,7 @@ export function buildBuiltinChatCommands(
     }),
     defineBuiltinCommand(
       "private",
-      "Start a private DM session that is never saved to memory.",
+      "Start a private DM kept out of automatic memory. Shell and runtime tools can still write files.",
       "session",
       "standard",
       {

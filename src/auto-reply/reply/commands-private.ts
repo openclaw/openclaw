@@ -25,13 +25,13 @@ import { resolveConversationBindingContextFromMessage } from "./conversation-bin
 const log = createSubsystemLogger("private-session");
 
 const PRIVATE_ON_REPLY =
-  "Started a private session. I can still use what I remember, but OpenClaw won't save anything said here to memory or let other sessions search it. Shell commands can still write files, and a few other paths aren't covered: https://docs.openclaw.ai/concepts/private-sessions";
+  "Started a private session. I can still use what I remember. OpenClaw's own memory features won't save what's said here, and other sessions can't search it. Shell commands, and some agent runtimes' own file tools, can still save it to files, including memory files: https://docs.openclaw.ai/concepts/private-sessions";
 const PRIVATE_OFF_REPLY = "Private session closed and sealed.";
 const PRIVATE_OFF_FRESH_REPLY = `${PRIVATE_OFF_REPLY} Started a fresh normal session.`;
 const PRIVATE_OFF_RETURN_REPLY = `${PRIVATE_OFF_REPLY} This conversation is back on the session it used before /private on.`;
 const PRIVATE_OFF_EXPIRED_REPLY = `${PRIVATE_OFF_REPLY} The session this conversation used before /private on has timed out, so new messages go to its usual session.`;
 const PRIVATE_STATUS_REPLY =
-  "This session is private: OpenClaw won't save it to memory or let other sessions search it. Shell commands can still write files, and a few other paths aren't covered: https://docs.openclaw.ai/concepts/private-sessions. Send /private off to leave it.";
+  "This session is private: OpenClaw's own memory features won't save it, and other sessions can't search it. Shell commands, and some agent runtimes' own file tools, can still save it to files, including memory files: https://docs.openclaw.ai/concepts/private-sessions. Send /private off to leave it.";
 const RETURN_SESSION_KEY = "privateReturnSessionKey";
 const RETURN_BINDING = "privateReturnBinding";
 const NOT_PRIVATE_REPLY =
@@ -48,9 +48,9 @@ const STILL_PRIVATE_REPLY = "This session is still private.";
 const NOT_DURABLE_REPLY =
   "/private isn't available here: this channel can't keep a private conversation separate after the Gateway restarts. Your current session is unchanged. Use /private in a DM on a channel that supports it, such as Telegram, Discord or Matrix.";
 const SHARED_MAIN_REPLY =
-  "/private needs a separate DM session. Ask the Gateway owner to set `session.dmScope` to `per-channel-peer`.";
-const SHARED_GLOBAL_REPLY =
-  "/private needs a separate DM session, and this DM uses the shared global session. Ask the Gateway owner to route it to its own session.";
+  "/private needs a separate DM session, and this DM uses a shared one. Ask the Gateway owner to set `session.dmScope` to `per-channel-peer`, or to change this DM's route if it names a shared session.";
+const SHARED_ROUTE_REPLY =
+  "/private needs a separate DM session, and this DM is routed to a shared one. Ask the Gateway owner to route it to its own session.";
 
 export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/private", match: (body) => matchCommandPrefix(body, "/private") },
@@ -69,9 +69,7 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
         sessionKey: params.sessionKey,
       })
     ) {
-      return commandReply(
-        isRoutedToGlobalSession(params) ? SHARED_GLOBAL_REPLY : SHARED_MAIN_REPLY,
-      );
+      return commandReply(dmScopeCanSeparate(params) ? SHARED_MAIN_REPLY : SHARED_ROUTE_REPLY);
     }
     const isPrivate = params.sessionEntry?.privateSession === true;
     if (mode === "" || mode === "status") {
@@ -111,10 +109,10 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
   },
 );
 
-function isRoutedToGlobalSession({ cfg, sessionKey }: HandleCommandsParams): boolean {
-  const sharesMainAsGlobal =
-    cfg.session?.scope === "global" && (cfg.session.dmScope ?? "main") === "main";
-  return sessionKey.trim().toLowerCase() === "global" && !sharesMainAsGlobal;
+function dmScopeCanSeparate({ cfg, sessionKey }: HandleCommandsParams): boolean {
+  const routedToGlobal =
+    sessionKey.trim().toLowerCase() === "global" && cfg.session?.scope !== "global";
+  return (cfg.session?.dmScope ?? "main") === "main" && !routedToGlobal;
 }
 
 async function startPrivateSession(

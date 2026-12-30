@@ -150,7 +150,7 @@ memory flush does not run for them.
 
 ## Private DM sessions
 
-In a direct message, `/private on` starts a session that reads memory but is never saved to it, and that other sessions cannot find or read. `/private off` ends it. See [Private sessions](/concepts/private-sessions).
+In a direct message, `/private on` starts a session that reads memory but is kept out of automatic memory, and that other sessions cannot find or read. `/private off` ends it. See [Private sessions](/concepts/private-sessions).
 
 ## Remember across conversations
 

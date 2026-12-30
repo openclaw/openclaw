@@ -232,6 +232,18 @@ it("registers /private as a reserved built-in command", () => {
   expect(isReservedCommandName("private")).toBe(true);
 });
 
+it("names the writes it does not cover wherever people choose or check private mode", async () => {
+  const command = buildBuiltinChatCommands().find((c) => c.key === "private");
+  expect(command?.description).toBe(
+    "Start a private DM kept out of automatic memory. Shell and runtime tools can still write files.",
+  );
+  const status = params("/private status", isolatedDms);
+  status.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+  expect((await handlePrivateCommand(status, true))?.reply?.text).toBe(
+    "This session is private: OpenClaw's own memory features won't save it, and other sessions can't search it. Shell commands, and some agent runtimes' own file tools, can still save it to files, including memory files: https://docs.openclaw.ai/concepts/private-sessions. Send /private off to leave it.",
+  );
+});
+
 it("leaves /private to its handler instead of resetting the DM during session setup", () => {
   for (const body of ["/private on", "/private off"]) {
     expect(
@@ -332,21 +344,23 @@ it.each([
     scope: "global",
     dmScope: "main",
     key: "global",
-    advice: "Ask the Gateway owner to set `session.dmScope` to `per-channel-peer`.",
+    advice:
+      "Ask the Gateway owner to set `session.dmScope` to `per-channel-peer`, or to change this DM's route if it names a shared session.",
   },
   {
     place: "a DM routed to the global session",
     scope: "per-sender",
     dmScope: "main",
     key: "global",
-    advice: "Ask the Gateway owner to route it to its own session.",
+    advice:
+      "this DM is routed to a shared one. Ask the Gateway owner to route it to its own session.",
   },
   {
     place: "an alias of the main session",
     scope: "per-sender",
     dmScope: "per-channel-peer",
     key: "main",
-    advice: "Ask the Gateway owner to set `session.dmScope` to `per-channel-peer`.",
+    advice: "Ask the Gateway owner to route it to its own session.",
   },
 ] as const)("refuses /private on in $place", async ({ scope, dmScope, key, advice }) => {
   const cfg = { session: { scope, dmScope } } as OpenClawConfig;
@@ -813,13 +827,13 @@ it("reports private state from the native menu's status choice", async () => {
   expect(records).toEqual([]);
 });
 
-it("refuses /private where DMs share the main session", async () => {
+it("points a DM bound to the main session to its route, not to a scope that is already set", async () => {
   const result = await handlePrivateCommand(
     params("/private on", isolatedDms, { SessionKey: "agent:main:main" }),
     true,
   );
   expect(result?.reply?.text).toBe(
-    "/private needs a separate DM session. Ask the Gateway owner to set `session.dmScope` to `per-channel-peer`.",
+    "/private needs a separate DM session, and this DM is routed to a shared one. Ask the Gateway owner to route it to its own session.",
   );
   expect(records).toEqual([]);
 });
@@ -847,7 +861,7 @@ it("/private on starts a fresh private session bound to the DM, and off returns 
 
     const on = await handlePrivateCommand(params("/private on", cfg), true);
     expect(on?.reply?.text).toBe(
-      "Started a private session. I can still use what I remember, but OpenClaw won't save anything said here to memory or let other sessions search it. Shell commands can still write files, and a few other paths aren't covered: https://docs.openclaw.ai/concepts/private-sessions",
+      "Started a private session. I can still use what I remember. OpenClaw's own memory features won't save what's said here, and other sessions can't search it. Shell commands, and some agent runtimes' own file tools, can still save it to files, including memory files: https://docs.openclaw.ai/concepts/private-sessions",
     );
     expect(records).toHaveLength(1);
     const privateKey = records[0]!.targetSessionKey;
