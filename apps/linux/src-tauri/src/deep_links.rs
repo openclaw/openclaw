@@ -717,6 +717,7 @@ fn declared_backup(
 struct LegacyProfile {
     id: String,
     offline: bool,
+    live: bool,
     removal: Option<bool>,
 }
 
@@ -753,7 +754,7 @@ fn saved_registration(
     package: &str,
     launcher: &PackageLauncher,
     (xdg, gio): (Option<&str>, &str),
-    (installed, portable, mut legacy_profile): (bool, bool, Option<LegacyProfile>),
+    (installed, may_offer, mut legacy_profile): (bool, bool, Option<LegacyProfile>),
     (user_cache, advertises): (&[String], bool),
 ) -> Result<Registration, Box<dyn std::error::Error>> {
     let unresolved = xdg.is_none() && gio.is_empty() && user_cache.is_empty();
@@ -946,7 +947,7 @@ fn saved_registration(
                     // user slot can hide a backup, but repairing a command
                     // in an existing slot preserves the previous order.
                     let eligible = agreed
-                        && (installed || portable)
+                        && (installed || may_offer)
                         && (name == "mimeapps.list" || user_defaults)
                         && literal_default(&file, mime, gio)
                         && (existing_slot || !rest.iter().any(|id| backup(id.as_str())));
@@ -1305,6 +1306,7 @@ pub(crate) fn register_linux(
         let path = applications.join(&id);
         let old = legacy_test_target(&path, name, product, &mime)?;
         let command = format!("\"{}\" %u", old.display());
+        let target = old.symlink_metadata();
         owns_entry(&id, Some(&path), Some(OsStr::new(&command)))
             .ok()?
             .then(|| LegacyProfile {
@@ -1312,9 +1314,19 @@ pub(crate) fn register_linux(
                 removal: None,
                 // A missing target behind a linked directory still needs
                 // a fallback. Neither the link nor the old ID is rewritten.
-                offline: !old.is_symlink() && matches!(old.try_exists(), Ok(false)),
+                live: target.as_ref().is_ok_and(|file| file.is_file()),
+                offline: target.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
             })
     });
+    // Both builds used the same ID. Its live command might belong to
+    // either one. Offer the test handler behind the selected legacy slot
+    // so the user can separate the schemes without changing ordinary links.
+    let indexed_legacy = legacy_profile.as_ref().is_some_and(|old| {
+        old.live
+            && current_id.as_deref() == Some(old.id.as_str())
+            && prior_order.first() == Some(&old.id)
+    });
+    let may_offer = appimage.is_some() || indexed_legacy;
     let action = saved_registration(
         &mime,
         &generated,
@@ -1324,7 +1336,7 @@ pub(crate) fn register_linux(
             default.as_deref().ok(),
             current_id.as_deref().unwrap_or_default(),
         ),
-        (installed, appimage.is_some(), legacy_profile),
+        (installed, may_offer, legacy_profile),
         (&prior_order, advertises),
     )?;
     let mut cached = prior_order.contains(&generated);
@@ -1343,6 +1355,7 @@ pub(crate) fn register_linux(
     let shared_router = match action {
         Registration::Offer { user_defaults, .. } => {
             user_defaults
+                || indexed_legacy
                 || current
                     .as_ref()
                     .and_then(|info| info.commandline())
@@ -1355,7 +1368,7 @@ pub(crate) fn register_linux(
         }
         _ => false,
     };
-    let offer = appimage.is_some() && shared_router;
+    let offer = may_offer && shared_router;
     // The bare type in a legacy index is invisible to cacheless XDG.
     // Repairing that slot must not opt it into another discovery path.
     let preserve_discovery = keep && (!offer || (cached && advertises));
@@ -1802,6 +1815,7 @@ mod tests {
         let mut legacy = LegacyProfile {
             id: "shared.desktop".into(),
             offline: false,
+            live: true,
             removal: None,
         };
         let mime = "x-scheme-handler/openclaw-aot";
