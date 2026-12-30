@@ -28,6 +28,7 @@ export function remainingStateMaintenanceWaitMs(): number {
 export function assertAfterStateMaintenance(assertAllowed: () => void): void {
   const budget = maintenanceWait.getStore();
   for (;;) {
+    const startedAt = performance.now();
     try {
       return assertAllowed();
     } catch (error) {
@@ -38,8 +39,12 @@ export function assertAfterStateMaintenance(assertAllowed: () => void): void {
       ) {
         throw error;
       }
-      const startedAt = performance.now();
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      Atomics.wait(
+        new Int32Array(new SharedArrayBuffer(4)),
+        0,
+        0,
+        Math.min(10, budget.remainingMs),
+      );
       budget.remainingMs -= performance.now() - startedAt;
     }
   }

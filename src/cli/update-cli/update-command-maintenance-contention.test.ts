@@ -171,6 +171,15 @@ it.each(["recovery", "revocation", "interruption", "deadline"] as const)(
     vi.spyOn(Atomics, "wait").mockImplementation(() => {
       throw new Error("The guard must keep its deadline and cancellation while it waits.");
     });
+    for (const assertGuard of [
+      guard.assertCurrent,
+      guard.assertBoundChildCurrent,
+      () => guard.admitExecutor(f.opts.run!.executorFence!),
+    ]) {
+      expect(() => withStateMaintenanceWait(() => assertGuard())).toThrow(
+        StateDatabaseOfflineMaintenanceError,
+      );
+    }
     const sleep = sleeping.sleep;
     vi.spyOn(sleeping, "sleep").mockImplementation(async () => {
       if (change === "recovery") {
@@ -253,5 +262,5 @@ it.each([
   const elapsed = performance.now() - startedAt;
   const inspected = withStateMaintenanceWait(() => inspect(databasePath));
   setTimeout(() => child.send({ release: true }), elapsed + 500);
-  await expect(inspected).resolves.toBeDefined();
+  await expect(inspected).resolves.toBeTruthy();
 });

@@ -95,8 +95,10 @@ export function createUpdateCommandExecutionGuards(
     if (phase !== "restore") {
       assertForwardCurrent();
     }
-    executor?.assertCurrent();
-    assertInvocation(phase);
+    withStateMaintenanceWait(() => {
+      executor?.assertCurrent();
+      assertInvocation(phase);
+    }, 0);
   };
   const waitForCurrent = async () => {
     const deadline = run?.deadline;
@@ -107,7 +109,7 @@ export function createUpdateCommandExecutionGuards(
       await acquireWithWait({
         acquire: () => {
           signal?.throwIfAborted();
-          withStateMaintenanceWait(assertCurrent, 0);
+          assertCurrent();
         },
         shouldRetry: (error) => {
           if (!isStateDatabaseMaintenanceContention(error)) {
@@ -194,7 +196,7 @@ export function createUpdateCommandExecutionGuards(
       stateHandedOff = true;
     },
     admitExecutor: (acquired: UpdateRecoveryFence) => {
-      assertInvocation();
+      withStateMaintenanceWait(assertInvocation, 0);
       if (!run || (executor && acquired !== executor)) {
         throw new UpdateRequesterRevokedError();
       }
@@ -218,7 +220,7 @@ export function createUpdateCommandExecutionGuards(
       ) {
         throw new UpdateRequesterRevokedError();
       }
-      assertInvocation(undefined, true);
+      withStateMaintenanceWait(() => assertInvocation(undefined, true), 0);
     },
   };
 }
