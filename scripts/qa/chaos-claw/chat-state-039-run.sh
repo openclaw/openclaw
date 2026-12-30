@@ -16,12 +16,13 @@ tree=f1830595a910cf1460e948972fd72b7ca2b1a33d
 stock="$GITHUB_WORKSPACE/source"
 assets="$GITHUB_WORKSPACE/harness/scripts/qa/chaos-claw"
 root="$RUNNER_TEMP/chat-state-039"
-failure=setup
+failure=host-directories
 mkdir -m 700 "$root" "$root/app" "$root/out" "$root/tool"
 failure=integrity
 [[ "$(git -C "$stock" rev-parse HEAD)" == "$source_sha" && "$(git -C "$stock" rev-parse 'HEAD^{tree}')" == "$tree" ]]
-failure=setup
+failure=host-archive
 git -C "$stock" archive "$source_sha" | tar -x -C "$root/app"
+failure=host-workdir
 cd "$root/app"
 suite=src/gateway/server.sessions.store-rpc.test.ts
 helper=src/gateway/server.e2e-ws-harness.ts
@@ -44,7 +45,9 @@ budget() {
   if (( left > $1 )); then left=$1; fi
   printf '%d' "$left"
 }
+failure=deadline-preflight
 seconds=$(budget 35)
+failure=preflight
 (cd "$RUNNER_TEMP" && timeout -k 3 "$seconds" "${pod[@]}" info --format json) 3>&- |
   python3 -I -S -B -c '
 import json, sys
@@ -66,35 +69,79 @@ s = host["security"]
 sys.exit(not (s["rootless"] is True and s["seccompEnabled"] is True and
               s["selinuxEnabled"] is False and host["cgroupVersion"] == "v2"))
 ' 3>&-
-failure=setup
+failure='image-authfile'
 image=docker.io/library/node@sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d
 printf '%s\n' '{"auths":{}}' > "$root/anonymous.json"
+failure=deadline-pull
 seconds=$(budget 180)
+failure='image-pull'
 image_id=$(timeout -k 3 "$seconds" "${pod[@]}" pull --quiet --authfile="$root/anonymous.json" --platform=linux/amd64 "$image" 3>&-)
-failure=integrity
+failure='image-id'
 image_id=${image_id#sha256:}
 [[ "$image_id" =~ ^[0-9a-f]{64}$ ]]
-[[ "$("${pod[@]}" image inspect --format '{{.Os}}/{{.Architecture}}' "$image_id" 3>&-)" == linux/amd64 ]]
-failure=setup
+failure='image-platform'
+platform=$("${pod[@]}" image inspect --format '{{.Os}}/{{.Architecture}}' "$image_id" 3>&-)
+[[ "$platform" == linux/amd64 ]]
+failure=container-options
 flags=(--rm --pull=never --userns=keep-id --user="$(id -u):$(id -g)" --cap-drop=all
   --security-opt=no-new-privileges --init --shm-size=512m --pid=private --ipc=private --uts=private --cgroupns=private
   --http-proxy=false --no-hosts --read-only --read-only-tmpfs=false --image-volume=ignore
   --unsetenv-all --log-driver=none --stop-timeout=2 --pids-limit=512 --cpus=2 --memory=6g --memory-swap=6g
   "--tmpfs=/tmp:rw,nosuid,nodev,size=4g,mode=1777" "--tmpfs=/run:rw,nosuid,nodev,noexec,size=16m"
   --env=PATH=/tool:/usr/local/bin:/usr/bin:/bin --env=HOME=/tmp/home --env=TMPDIR=/tmp --env=CI=true
-  --env=LANG=C.UTF-8 --env=RUNNER_TEMP=/tmp --workdir=/workspace --entrypoint=/bin/sh)
+  --env=LANG=C.UTF-8 --env=RUNNER_TEMP=/tmp --env=PNPM_CONFIG_FROZEN_LOCKFILE=true --workdir=/workspace --entrypoint=/bin/sh)
+failure=deadline-prep
 seconds=$(budget 840)
+failure=prep-container-launch
+prep_status=0
 timeout -k 3 "$seconds" "${pod[@]}" run "${flags[@]}" --timeout="$seconds" --network=slirp4netns:allow_host_loopback=false \
   --mount="type=bind,src=$root/app,dst=/workspace,rw" --mount="type=bind,src=$root/tool,dst=/tool,rw" \
-  --interactive "$image_id" -eu -s 3>&- <<'PREP_039'
-    mkdir -m 700 "$HOME"
-    test "$(node -v)" = v24.24.0
+  --interactive "$image_id" -eu -s 3>&- <<'PREP_039' || prep_status=$?
+    [ "$(pwd -P)" = /workspace ] && [ -r pnpm-lock.yaml ] && [ -w . ] && [ -w /tool ] || exit 40
+    [ -w "$TMPDIR" ] && [ -x "$TMPDIR" ] || exit 41
+    mkdir -m 700 "$HOME" && [ -w "$HOME" ] || exit 42
+    version=$(node -v) || exit 43
+    [ "$version" = v24.24.0 ] || exit 44
+    corepack --version >/dev/null || exit 45
     export COREPACK_HOME=/tmp/corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-    test "$(corepack pnpm --version)" = 12.15.0
-    cp "$COREPACK_HOME/v1/pnpm/12.15.0/node_modules/@pnpm/exe.linux-x64/pnpm" /tool/pnpm
-    printf "%s  %s\n" 8cca52dc2aab0081ac153a3c7ad36224cd72b6d7cfea413746b7b97f6a3d8942 /tool/pnpm | sha256sum -c --status
-    /tool/pnpm install --frozen-lockfile --ignore-scripts --store-dir=/tmp/store
+    version=$(corepack pnpm --version) || exit 46
+    [ "$version" = 12.15.0 ] || exit 47
+    bin="$COREPACK_HOME/v1/pnpm/12.15.0/node_modules/@pnpm/exe.linux-x64/pnpm"
+    [ -f "$bin" ] && [ -r "$bin" ] || exit 48
+    cp "$bin" /tool/pnpm && [ -x /tool/pnpm ] || exit 49
+    printf "%s  %s\n" 8cca52dc2aab0081ac153a3c7ad36224cd72b6d7cfea413746b7b97f6a3d8942 /tool/pnpm | sha256sum -c --status || exit 50
+    /tool/pnpm install --frozen-lockfile --ignore-scripts --store-dir=/tmp/store || exit 51
+    node --input-type=module -e '
+      import { accessSync, constants, realpathSync } from "node:fs";
+      import { fileURLToPath } from "node:url";
+      for (const id of ["tsx/esm", "vitest/node"]) {
+        const entry = realpathSync(fileURLToPath(import.meta.resolve(id)));
+        if (!entry.startsWith("/workspace/")) process.exit(1);
+        accessSync(entry, constants.R_OK);
+      }
+    ' || exit 52
 PREP_039
+if (( prep_status != 0 )); then
+  case "$prep_status" in
+    40) failure=prep-workspace-mounts ;;
+    41) failure=prep-temp ;;
+    42) failure=prep-home ;;
+    43) failure=prep-node-exec ;;
+    44) failure=prep-node-version ;;
+    45) failure=prep-corepack-exec ;;
+    46) failure=prep-corepack-pnpm ;;
+    47) failure=prep-pnpm-version ;;
+    48) failure=prep-pnpm-binary-path ;;
+    49) failure=prep-pnpm-binary-copy ;;
+    50) failure=prep-pnpm-digest ;;
+    51) failure=prep-frozen-install ;;
+    52) failure=prep-dependency-layout ;;
+    124) failure=deadline-prep-run ;;
+    125|126|127) failure=prep-container-launch ;;
+    *) failure=prep-container-exit ;;
+  esac
+  exit "$prep_status"
+fi
 failure=integrity
 original
 git --git-dir="$stock/.git" --work-tree="$root/app" diff --quiet HEAD --
@@ -110,7 +157,7 @@ c4b738a29a52ebccf98c531a0f604f7cf92140001b90e99ff1b311a50d9aad2a  $helper
 EOF
 }
 patched
-failure=preflight
+failure=deadline-test
 seconds=$(budget 600)
 failure=test-reporter-invalid
 test_status=0

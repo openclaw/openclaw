@@ -181,7 +181,7 @@ jobs:
             if (process.env.CHECK_PROFILE === "chat-state-039") {
               const branch = "validation/chaos-claw-healthy-abe3dc4a";
               const file = ".github/workflows/qa-profile-evidence.yml";
-              const parent = "fd764deced89b5cc60da52245f3be778a3a77161";
+              const parent = "8b400dfd503f10200b9b0231e07a3698522bf852";
               const inputs = context.payload.inputs ?? {};
               if (!allowed.has(permission) || context.eventName !== "workflow_dispatch" ||
                   owner !== "openclaw" || repo !== "openclaw" || context.ref !== "refs/heads/" + branch ||
@@ -3094,7 +3094,7 @@ jobs:
         working-directory: harness
         run: |
           set -euo pipefail
-          parent=fd764deced89b5cc60da52245f3be778a3a77161
+          parent=8b400dfd503f10200b9b0231e07a3698522bf852
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
           changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/chat-state-039-{run.sh,verify.py})
           git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
@@ -3102,8 +3102,8 @@ jobs:
             [[ -f "$file" && ! -L "$file" ]] || exit 1
           done
           sha256sum -c --strict --status <<'SHA256'
-          697ba6a64fce155098944f06f58c25047337b51bd3354c5789172c4505a50ebf  scripts/qa/chaos-claw/chat-state-039-run.sh
-          04bb6f85e873e4840f6f0acb13b24517fbc8140b9aef5c1ceb119cbc59d6f5f1  scripts/qa/chaos-claw/chat-state-039-verify.py
+          c6773621e7bf9561d047a666f45c5729739c481979134e0d389d31b04e3d4951  scripts/qa/chaos-claw/chat-state-039-run.sh
+          652cd9589db1e3b3dbe8bf29eb008c54c1269b64a4b624a8ec7436bc0566ea88  scripts/qa/chaos-claw/chat-state-039-verify.py
           56f91dd14cb238c9c2be638de956358a9d785fc7dec5e3751e7d82b7f6eb4d72  scripts/qa/chaos-claw/chat-state-039.patch
           SHA256
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
