@@ -79,7 +79,7 @@ struct ChatMathBlockViewTests {
         }
     }
 
-    @Test func `display math stays on one line in a slightly narrow frame`() async throws {
+    @Test func `display math stays on one line in a slightly narrow frame`() throws {
         _ = NSApplication.shared
         let host = NSHostingView(rootView: ChatMarkdownRenderer(
             text: #"""
@@ -98,11 +98,9 @@ struct ChatMathBlockViewTests {
         window.contentView = host
         defer { window.contentView = nil }
         host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(800))
-        host.layoutSubtreeIfNeeded()
 
         let label = try #require(Self.mathLabel(in: host))
-        let typesetSize = label.fittingSize
+        let typesetSize = Self.unwrappedSize(of: label)
         label.frame.size = CGSize(width: typesetSize.width - 1, height: typesetSize.height)
         label.needsLayout = true
         label.layoutSubtreeIfNeeded()
@@ -110,6 +108,14 @@ struct ChatMathBlockViewTests {
         #expect(
             laidOut.ascent + laidOut.descent <= typesetSize.height + 0.5,
             "laid out \(laidOut.ascent + laidOut.descent) in \(typesetSize)")
+    }
+
+    private static func unwrappedSize(of label: MTMathUILabel) -> CGSize {
+        let reference = MTMathUILabel()
+        reference.labelMode = label.labelMode
+        reference.fontSize = label.fontSize
+        reference.latex = label.latex
+        return reference.intrinsicContentSize
     }
 
     private static func mathLabel(in view: NSView) -> MTMathUILabel? {
@@ -167,11 +173,13 @@ struct ChatMathBlockViewTests {
         window.isHidden = false
         defer { window.isHidden = true }
         window.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(800))
-        window.layoutIfNeeded()
+        for _ in 0..<500 where Self.mathLabel(in: host.view) == nil {
+            try await Task.sleep(for: .milliseconds(10))
+            window.layoutIfNeeded()
+        }
 
         let label = try #require(Self.mathLabel(in: host.view))
-        let typesetSize = label.intrinsicContentSize
+        let typesetSize = Self.unwrappedSize(of: label)
         #expect(label.error == nil)
 
         // Layout can hand the label a frame a fraction narrower than the equation. It must not wrap:
@@ -183,6 +191,14 @@ struct ChatMathBlockViewTests {
         #expect(
             laidOut.ascent + laidOut.descent <= typesetSize.height + 0.5,
             "laid out \(laidOut.ascent + laidOut.descent) in \(typesetSize)")
+    }
+
+    private static func unwrappedSize(of label: MTMathUILabel) -> CGSize {
+        let reference = MTMathUILabel()
+        reference.labelMode = label.labelMode
+        reference.fontSize = label.fontSize
+        reference.latex = label.latex
+        return reference.intrinsicContentSize
     }
 
     private static func mathLabel(in view: UIView) -> MTMathUILabel? {

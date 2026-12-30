@@ -58,7 +58,7 @@ struct ChatTranscriptTypographyTests {
         #expect(points(response.proseFont) == 15)
         #expect(points(reader.typography.proseFont) == 17)
         #expect(points(OpenClawChatTypography.body) == 17)
-        let transcriptHeadings: [CGFloat] = [28, 22, 17].map { $0 * 15 / 17 } + [15, 15, 15]
+        let transcriptHeadings: [CGFloat] = [28, 22].map { $0 * 15 / 17 } + [17, 15, 15, 15]
         #expect(zip((1...6).map { points(response.headingFont(level: $0)) }, transcriptHeadings)
             .allSatisfy { abs($0 - $1) < 0.5 })
         #expect((1...6).map { points(reader.typography.headingFont(level: $0)) } == [24, 21, 19, 17, 16, 15])
