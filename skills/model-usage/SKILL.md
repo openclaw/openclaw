@@ -42,7 +42,7 @@ node "{baseDir}/scripts/model_usage.mjs" --provider codex --mode all
 node "{baseDir}/scripts/model_usage.mjs" --provider claude --mode all --format json --pretty
 ```
 
-If Node.js is older or absent, use `bun --no-env-file --no-install` for these commands and the file and stdin examples below. This keeps CodexBar on the profile selected by your shell.
+If Node.js is older or absent, use Bun 1.3.3 or later. Pass `--no-env-file --no-install` for these commands and the file and stdin examples below to keep CodexBar on the profile selected by your shell.
 
 ```bash
 bun --no-env-file --no-install "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
