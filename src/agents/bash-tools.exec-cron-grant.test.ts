@@ -423,6 +423,18 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
   },
 );
 
+function createCronExecTool() {
+  return createExecTool({
+    agentId: "main",
+    runId: "cron-run-1",
+    cwd: workdir,
+    host: "gateway",
+    security: "allowlist",
+    ask: "on-miss",
+    notifyOnExit: false,
+  });
+}
+
 it.each(["pre-scratch", "11.10 scratch", "11.10 explicit env"] as const)(
   "uses a %s standing grant through the exec tool without prompting",
   async (binding) => {
@@ -439,15 +451,7 @@ it.each(["pre-scratch", "11.10 scratch", "11.10 explicit env"] as const)(
         : { TMPDIR: scratch, TMP: scratch, TEMP: scratch, ...requestedEnv },
     );
     const [originalGrant] = await listCronStandingGrants();
-    const tool = createExecTool({
-      agentId: "main",
-      runId: "cron-run-1",
-      cwd: workdir,
-      host: "gateway",
-      security: "allowlist",
-      ask: "on-miss",
-      notifyOnExit: false,
-    });
+    const tool = createCronExecTool();
     const result = await tool.execute(
       "cron-scratch",
       { command: grantCommand, env: requestedEnv, awaitResults: true },
@@ -486,6 +490,39 @@ it.each(["pre-scratch", "11.10 scratch", "11.10 explicit env"] as const)(
   },
 );
 
+const replaceShellRules = (allowlist: typeof shellRules) =>
+  updateExecApprovals({
+    update: { kind: "replace", file: { version: 1, agents: { main: { allowlist } } } },
+  });
+
+it.skipIf(process.platform === "win32")(
+  "preserves private shell startup for a standing grant without an enforced command",
+  async () => {
+    const shell = path.join(workdir, "bash");
+    fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/bash "$@"\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(workdir, ".bashrc"), "ls() { printf 'INITIALIZED\\n'; }\n");
+    vi.stubEnv("HOME", workdir);
+    vi.stubEnv("SHELL", shell);
+    vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "1");
+    shellRules.push({ pattern: shell });
+    await replaceShellRules(shellRules);
+    allowlistSegment.argv = ["ls"];
+    await prepareCronRun(true, null, undefined, "ls");
+    const result = await createCronExecTool().execute(
+      "cron-startup",
+      { command: "ls", awaitResults: true },
+      controller.signal,
+    );
+    expect(callGatewayToolMock).not.toHaveBeenCalled();
+    expect(result.details).toMatchObject({
+      status: "completed",
+      exitCode: 0,
+      aggregated: "INITIALIZED\n",
+    });
+    expect(await readGrantUseCounts()).toEqual([1]);
+  },
+);
+
 it.skipIf(process.platform === "win32").each(["before use", "before launch", "unrelated"])(
   "checks the scheduled shell permission after a policy change (%s)",
   async (when) => {
@@ -494,21 +531,17 @@ it.skipIf(process.platform === "win32").each(["before use", "before launch", "un
     fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/sh "$@"\n', { mode: 0o755 });
     vi.stubEnv("SHELL", shell);
     shellRules.push({ pattern: shell });
-    const replace = (allowlist: { pattern: string }[]) =>
-      updateExecApprovals({
-        update: { kind: "replace", file: { version: 1, agents: { main: { allowlist } } } },
-      });
-    await replace(shellRules);
+    await replaceShellRules(shellRules);
     const result = await runCron();
     expectApproved(result);
     if (when === "before use") {
-      await replace([]);
+      await replaceShellRules([]);
       expect((await result.revalidateBeforeExecution?.())?.details.status).toBe("failed");
       await expectNoNativeEffects(0);
       return;
     }
     expect(await result.revalidateBeforeExecution?.()).toBeUndefined();
-    await replace(when === "unrelated" ? [...shellRules, { pattern: "/bin/date" }] : []);
+    await replaceShellRules(when === "unrelated" ? [...shellRules, { pattern: "/bin/date" }] : []);
     const launch = vi.fn();
     if (when === "before launch") {
       expect(() => result.initiateSpawn?.(launch)).toThrow("policy changed");

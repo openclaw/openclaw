@@ -500,7 +500,7 @@ export async function processGatewayAllowlist(
         });
       return {
         shellConfig,
-        execCommandOverride: enforcedCommand ?? (privateShell ? params.command : undefined),
+        execCommandOverride: enforcedCommand,
         assertCurrent: consumeGrant.assertCurrent,
         initiateSpawn: consumeGrant.initiateSpawn,
         releaseSpawn: consumeGrant.releaseSpawn,
@@ -1263,9 +1263,7 @@ export async function processGatewayAllowlist(
 
   return {
     shellConfig,
-    execCommandOverride:
-      enforcedCommand ??
-      (hostSecurity === "allowlist" && privateShell ? params.command : undefined),
+    execCommandOverride: enforcedCommand,
     assertCurrent,
     ...(approvedCwdSnapshot ? { revalidateBeforeExecution: revalidateShell } : {}),
   };

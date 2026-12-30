@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { applyAllowAlwaysDecision } from "../infra/exec-approvals-allow-always.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { loadExecApprovalsReadOnly } from "../infra/exec-approvals.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
@@ -958,6 +959,35 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(result.details.aggregated).toBe("approved-content\n");
   });
 
+  function selectPrivateBash() {
+    const bash = path.join(root, "bash");
+    fs.writeFileSync(bash, '#!/bin/sh\nexec /bin/bash "$@"\n', { mode: 0o755 });
+    vi.stubEnv("SHELL", bash);
+    return bash;
+  }
+
+  it("preserves startup for a saved exact command with a matching private shell", async () => {
+    const shell = selectPrivateBash();
+    fs.writeFileSync(path.join(root, ".bashrc"), "ls() { printf 'CUSTOMIZED\\n'; }\n");
+    const command = "ls -a";
+    const file = applyAllowAlwaysDecision({
+      agentId: "main",
+      file: {
+        version: 1,
+        defaults: { security: "allowlist", ask: "on-miss", allowAlways: true },
+        agents: { main: { allowlist: [{ pattern: shell }] } },
+      },
+      decision: { kind: "exact-command", commandText: command },
+    });
+    if (!file) {
+      throw new Error("Expected a saved command");
+    }
+    saveExecApprovals(file);
+    const result = await tool(reviewer(), "allowlist").execute("saved-startup", { command });
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(result.details).toMatchObject({ status: "completed", aggregated: "CUSTOMIZED\n" });
+  });
+
   it.each([
     ["full", "off"],
     ["full", "on-miss"],
@@ -968,9 +998,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     async (security, ask) => {
       saveExecApprovals({ version: 1, defaults: { security, ask }, agents: {} });
       if (ask !== "off") {
-        const bash = path.join(root, "bash");
-        fs.writeFileSync(bash, '#!/bin/sh\nexec /bin/bash "$@"\n', { mode: 0o755 });
-        vi.stubEnv("SHELL", bash);
+        selectPrivateBash();
       }
       const needsApproval = ask === "always" || security === "allowlist";
       if (needsApproval) {
