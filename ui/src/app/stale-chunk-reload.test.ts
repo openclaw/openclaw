@@ -314,7 +314,9 @@ describe("scheduleStaleChunkReload", () => {
     const pending = attempt();
     const release = registerControlUiReloadGuard(() => false, vi.fn());
     try {
-      probe.resolve(new Response());
+      probe.resolve(new Response(null, { status: 503 }));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fetch).toHaveBeenCalledOnce();
       await expect(pending).resolves.toBe(false);
       expect(storage.getItem(GUARD_KEY)).toBeNull();
     } finally {
@@ -326,7 +328,7 @@ describe("scheduleStaleChunkReload", () => {
 
   it("allows only the required replacement past an editable draft", async () => {
     stubDocumentFetch(new Response());
-    const release = registerControlUiReloadGuard(() => false, vi.fn(), { draft: true });
+    const release = registerControlUiReloadGuard((reason) => reason === "required-update", vi.fn());
     const opts = { storage: memoryStorage(), reload: vi.fn(), buildId: "new" };
     try {
       await expect(scheduleStaleChunkReload(opts)).resolves.toBe(false);

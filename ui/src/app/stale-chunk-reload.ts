@@ -233,7 +233,7 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
         () =>
           recoveryByStorage.get(storageIdentity) === target &&
           target.buildId === buildId &&
-          (deps.buildId !== undefined || canReloadControlUiDocument()),
+          canReloadControlUiDocument(false, deps.reason),
         controller.signal,
       );
     const delayMs = Math.max(
