@@ -13,8 +13,10 @@ import {
   needsDeliveryCheck,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
+import { isSessionTurnOpen } from "../../lib/session-run-state.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import { historySessionId } from "./chat-history-snapshot.ts";
 import {
   getAcceptedChatRetryTarget,
   getChatHistoryLoadState,
@@ -259,13 +261,27 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
       chatOutboxItemMatchesPane(host, located.scope, item)
     ) {
       const { loadChatHistory } = await retryControlUiImport(() => import("./chat-history.ts"));
-      if (
+      const ownsTarget = () =>
         current() &&
-        host.chatQueue.includes(item) &&
         host.currentSessionId === item.sessionId &&
-        chatOutboxItemMatchesPane(host, located.scope, item)
-      ) {
-        await loadChatHistory(host, { reconcileBeforeSend: true });
+        chatOutboxItemMatchesPane(host, located.scope, item);
+      if (ownsTarget() && host.chatQueue.includes(item)) {
+        const leaf = host.chatDisplayedLeafEntryId;
+        const history = await loadChatHistory(host, { reconcileBeforeSend: true });
+        if (
+          ownsTarget() &&
+          leaf === item.expectedLeafEntryId &&
+          host.chatDisplayedLeafEntryId === leaf &&
+          history?.sessionInfo?.hasActiveRun === false &&
+          historySessionId(history) === item.sessionId &&
+          !isSessionTurnOpen(history.sessionInfo) &&
+          history.inputReceipts?.some(
+            (receipt) => receipt.runId === item.sendRunId && receipt.state === "consumed",
+          ) &&
+          !chatOutboxOwner(host).locate(host, id)
+        ) {
+          await flushChatQueueForEvent(host);
+        }
       }
     }
     return;
