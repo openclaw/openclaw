@@ -152,9 +152,11 @@ module.exports = { id: "receipt-memory", register(api) {
               primaryCommand: "logs",
             }),
           ).toEqual([]);
-          await expect(loadPluginCliRegistrationEntriesWithDefaults(params)).rejects.toThrow(
-            "CLI_RECEIPT_DSN",
-          );
+          await expect(loadPluginCliRegistrationEntriesWithDefaults(params)).rejects.toMatchObject({
+            message: expect.stringContaining("CLI_RECEIPT_DSN"),
+            humanOutput: expect.stringContaining("database.postgres.connection"),
+            machineOutput: expect.stringContaining("database.postgres.connection"),
+          });
           expect(fs.existsSync(evaluated)).toBe(false);
         }
         await load(false);

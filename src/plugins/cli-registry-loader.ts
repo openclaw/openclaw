@@ -1,6 +1,7 @@
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import type { CliPluginInvocationResources } from "../cli/plugin-invocation-resources.js";
 import { collectUniqueCommandDescriptors } from "../cli/program/command-descriptor-utils.js";
 import { getCliPluginInvocationResources } from "../cli/runtime-cleanup-scope.js";
@@ -481,7 +482,14 @@ export async function loadPluginCliRegistrationEntriesWithDefaults(
       if (mode === "metadata" || owners?.length === 0) {
         return [];
       }
-      throw error;
+      const hint =
+        "Cannot resolve database.postgres.connection for plugin state. Run `openclaw config validate` to check the configuration.";
+      throw new ExpectedCliError({
+        message: error instanceof Error ? error.message : hint,
+        humanOutput: hint,
+        machineOutput: hint,
+        cause: error,
+      });
     },
   );
 }
