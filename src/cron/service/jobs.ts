@@ -230,9 +230,9 @@ function applyLifetime(
 ) {
   assertLifetime(input.lifetime ?? job.lifetime, input.deleteAfterRun);
   if (input.enabled === true) {
-    delete job.state.retiredAtMs;
+    delete job.state?.retiredAtMs;
   } else if (
-    job.state.retiredAtMs !== undefined &&
+    job.state?.retiredAtMs !== undefined &&
     job.lifetime === "lasting" &&
     input.lifetime === "temporary"
   ) {

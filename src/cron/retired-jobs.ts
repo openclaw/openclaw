@@ -1,19 +1,16 @@
-import { parseDurationMs } from "../cli/parse-duration.js";
+import { tryParsePositiveDurationMs } from "../cli/parse-duration.js";
 import type { CronStoredJob } from "./types.js";
 
 export function retiredJobRetentionMs(duration?: string): number | undefined {
   if (duration === undefined) {
     return 30 * 24 * 60 * 60 * 1000;
   }
-  try {
-    const ms = parseDurationMs(duration, { defaultUnit: "h" });
-    return ms > 0 ? ms : undefined;
-  } catch {
-    return undefined;
-  }
+  return tryParsePositiveDurationMs(duration, { defaultUnit: "h" });
 }
 
-export function eligibleRetirementTime(job: CronStoredJob): number | undefined {
+export function eligibleRetirementTime(
+  job: Pick<CronStoredJob, "state" | "lifetime"> & { enabled?: boolean },
+): number | undefined {
   const { state } = job;
   const retiredAtMs = state.retiredAtMs;
   if (

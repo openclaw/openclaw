@@ -3,9 +3,8 @@ import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coerci
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
 import { UI_PREFERENCE_DEFAULTS } from "../../packages/gateway-protocol/src/schema/ui-appearance-preferences.js";
-import { parseDurationMs } from "../cli/parse-duration.js";
+import { parseDurationMs, tryParsePositiveDurationMs } from "../cli/parse-duration.js";
 import { isValidCronExpression } from "../cron/expression.js";
-import { retiredJobRetentionMs } from "../cron/retired-jobs.js";
 import { REPOSITORY_BRANCH_PREFIX_PATTERN } from "./repository-branch-prefix.js";
 import { SilentReplyPolicyConfigSchema } from "./zod-schema.agent-defaults.js";
 import { ToolsSchema } from "./zod-schema.agent-runtime.js";
@@ -456,7 +455,7 @@ export const OpenClawSchemaShape = {
       retiredJobRetention: z
         .string()
         .refine(
-          (value) => retiredJobRetentionMs(value) !== undefined,
+          (value) => tryParsePositiveDurationMs(value, { defaultUnit: "h" }) !== undefined,
           "expected a positive duration (use ms, s, m, h, d)",
         )
         .optional(),
