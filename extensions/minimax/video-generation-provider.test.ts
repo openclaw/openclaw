@@ -63,11 +63,7 @@ function expectResultDownloadPolicy(
   options: Record<string, unknown> | undefined,
   origin = "https://api.minimax.io",
 ) {
-  expect(options).toEqual({
-    mode: "strict",
-    ssrfPolicy: { allowedOrigins: [origin] },
-    dispatcherPolicy: { mode: "env-proxy" },
-  });
+  expect(options).toEqual({ ssrfPolicy: { allowedOrigins: [origin] } });
 }
 
 function generateVideo(overrides: Partial<VideoGenerationRequest> = {}) {

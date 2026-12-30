@@ -1,3 +1,6 @@
+import { once } from "node:events";
+import { createServer, type RequestListener } from "node:http";
+import { connect, isIP, type AddressInfo } from "node:net";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, expect, it, vi } from "vitest";
 import { buildMinimaxMusicGenerationProvider } from "./music-generation-provider.js";
@@ -8,9 +11,28 @@ vi.mock("openclaw/plugin-sdk/provider-auth-runtime", async (importOriginal) => (
   resolveApiKeyForProvider: async () => ({ apiKey: "synthetic-minimax-key" }),
 }));
 
-afterEach(() => vi.restoreAllMocks());
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:dns/promises")>();
+  const lookup = async (host: string) => {
+    const address = host === "relay.example.test" ? "127.0.0.1" : host;
+    if (isIP(address)) {
+      return [{ address, family: isIP(address) }];
+    }
+    throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: "ENOTFOUND" });
+  };
+  return { ...actual, lookup, default: { ...actual, lookup } };
+});
 
-// A private relay is trusted for the task API; result URLs come from its responses.
+const closers: Array<() => void> = [];
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  for (const close of closers.splice(0)) {
+    close();
+  }
+});
+
 const relay = "https://127.0.0.1:9";
 const internal = "https://127.0.0.1:10";
 const href = (input: string | URL | Request) => (input instanceof Request ? input.url : `${input}`);
@@ -39,21 +61,70 @@ function generate(kind: "video" | "music", resultUrl: string, request = {}) {
     request: { allowPrivateNetwork: true, ...request },
   };
   const cfg = { models: { providers: { minimax } } } as OpenClawConfig;
-  const run =
-    kind === "video"
-      ? buildMinimaxVideoGenerationProvider().generateVideo({
-          provider: "minimax",
-          model: "MiniMax-Hailuo-2.3",
-          prompt: "p",
-          cfg,
-        })
-      : buildMinimaxMusicGenerationProvider().generateMusic({
-          provider: "minimax",
-          model: "music-2.6",
-          prompt: "p",
-          cfg,
-        });
-  return { run, urls: () => fetchMock.mock.calls.map(([input]) => href(input)) };
+  return {
+    run: runProvider(kind, cfg),
+    urls: () => fetchMock.mock.calls.map(([input]) => href(input)),
+  };
+}
+
+function runProvider(kind: "video" | "music", cfg: OpenClawConfig) {
+  return kind === "video"
+    ? buildMinimaxVideoGenerationProvider().generateVideo({
+        provider: "minimax",
+        model: "MiniMax-Hailuo-2.3",
+        prompt: "p",
+        cfg,
+      })
+    : buildMinimaxMusicGenerationProvider().generateMusic({
+        provider: "minimax",
+        model: "music-2.6",
+        prompt: "p",
+        cfg,
+      });
+}
+
+async function listen(handler?: RequestListener) {
+  const server = createServer(handler);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  closers.push(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  return { server, port: (server.address() as AddressInfo).port };
+}
+
+async function listenRelay(host: string) {
+  const requests: string[] = [];
+  let origin = "";
+  const { port } = await listen((req, res) => {
+    const url = req.url ?? "";
+    requests.push(url);
+    if (url.startsWith("/out/")) {
+      if (url.endsWith("moved.mp4")) {
+        res.writeHead(302, { location: `${origin}/out/video.mp4` }).end();
+        return;
+      }
+      if (url.endsWith("elsewhere.mp4")) {
+        res.writeHead(302, { location: `http://127.0.0.1:${port}/internal.mp4` }).end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "video/mp4" }).end("media");
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" }).end(
+      JSON.stringify({
+        task_id: "t",
+        status: "Success",
+        base_resp: { status_code: 0 },
+        video_url: result.url,
+        audio_url: result.url,
+      }),
+    );
+  });
+  origin = `http://${host}:${port}`;
+  const result = { url: "" };
+  return { origin, port, requests, result };
 }
 
 it.each([
@@ -66,7 +137,7 @@ it.each([
   "blocks %s result %s although the MiniMax relay is trusted",
   async (kind, url, target) => {
     const { run, urls } = generate(kind, url);
-    await expect(run).rejects.toMatchObject({ name: "SsrFBlockedError" });
+    await expect(run).rejects.toThrow(/^Blocked|Cross-origin redirect refused/);
     expect(urls()).not.toContain(target);
   },
 );
@@ -87,3 +158,55 @@ it.each([
     kind === "video" ? { videos: media } : { tracks: media },
   );
 });
+
+it.each(["video.mp4", "moved.mp4"])(
+  "downloads video %s from a relay hostname that resolves to loopback",
+  async (file) => {
+    const local = await listenRelay("relay.example.test");
+    local.result.url = `${local.origin}/out/${file}`;
+    const minimax = { baseUrl: local.origin, models: [], request: { allowPrivateNetwork: true } };
+    await expect(
+      runProvider("video", { models: { providers: { minimax } } } as OpenClawConfig),
+    ).resolves.toMatchObject({ videos: [{ buffer: Buffer.from("media") }] });
+  },
+);
+
+it("blocks a redirect from a loopback relay hostname to another origin", async () => {
+  const local = await listenRelay("relay.example.test");
+  local.result.url = `${local.origin}/out/elsewhere.mp4`;
+  const minimax = { baseUrl: local.origin, models: [], request: { allowPrivateNetwork: true } };
+  await expect(
+    runProvider("video", { models: { providers: { minimax } } } as OpenClawConfig),
+  ).rejects.toThrow("Cross-origin redirect refused");
+  expect(local.requests).not.toContain("/internal.mp4");
+});
+
+it.each([{}, { allowPrivateNetwork: true }])(
+  "leaves result DNS to the environment proxy with request options %j",
+  async (request) => {
+    const local = await listenRelay("relay.proxy-only.test");
+    const proxy = await listen();
+    const targets: string[] = [];
+    proxy.server.on("connect", (req, socket) => {
+      targets.push(req.url ?? "");
+      const upstream = connect(local.port, "127.0.0.1", () => {
+        socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        upstream.pipe(socket).pipe(upstream);
+      });
+      upstream.on("error", () => socket.destroy());
+      socket.on("error", () => upstream.destroy());
+    });
+    for (const name of ["HTTP_PROXY", "http_proxy"]) {
+      vi.stubEnv(name, `http://127.0.0.1:${proxy.port}`);
+    }
+    for (const name of ["NO_PROXY", "no_proxy"]) {
+      vi.stubEnv(name, "");
+    }
+    local.result.url = "http://media.proxy-only.test/out/video.mp4";
+    const minimax = { baseUrl: local.origin, models: [], request };
+    await expect(
+      runProvider("video", { models: { providers: { minimax } } } as OpenClawConfig),
+    ).resolves.toMatchObject({ videos: [{ buffer: Buffer.from("media") }] });
+    expect(targets).toContain("media.proxy-only.test:80");
+  },
+);

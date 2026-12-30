@@ -9,7 +9,10 @@ import {
   type ProviderOperationRetryStage,
   type ProviderOperationTimeoutMs,
 } from "openclaw/plugin-sdk/provider-http";
-import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
+import {
+  SsrFBlockedError,
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
+} from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   asOptionalRecord,
   normalizeOptionalString,
@@ -99,26 +102,36 @@ export async function fetchMinimaxResponse(params: MinimaxFetchParams) {
   return await fetchMinimaxGuarded(params, resolveMinimaxGuardedRequestOptions(params.policy));
 }
 
-/** Downloads a provider-returned result URL (generated video or music). */
 export async function fetchMinimaxResultDownload(
   params: Omit<MinimaxFetchParams, "init"> & { baseUrl: string },
 ) {
   const { allowPrivateNetwork, dispatcherPolicy } = params.policy;
-  // The private-network opt-in trusts the configured endpoint's origin and the operator's
-  // proxy, not other private hosts named in a response or redirect.
-  return await fetchMinimaxGuarded(
-    { ...params, init: { method: "GET" } },
-    {
-      mode: "strict",
-      ssrfPolicy: allowPrivateNetwork
-        ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.baseUrl)
-        : undefined,
-      dispatcherPolicy:
-        allowPrivateNetwork && dispatcherPolicy?.mode === "explicit-proxy"
-          ? { ...dispatcherPolicy, allowPrivateProxy: true }
-          : (dispatcherPolicy ?? { mode: "env-proxy" }),
-    },
-  );
+  const request: MinimaxFetchParams = { ...params, init: { method: "GET" } };
+  if (!allowPrivateNetwork) {
+    return await fetchMinimaxResponse(request);
+  }
+  try {
+    return await fetchMinimaxGuarded(request, {
+      ssrfPolicy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.baseUrl),
+      ...(dispatcherPolicy
+        ? {
+            dispatcherPolicy:
+              dispatcherPolicy.mode === "explicit-proxy"
+                ? { ...dispatcherPolicy, allowPrivateProxy: true }
+                : dispatcherPolicy,
+          }
+        : {}),
+    });
+  } catch (error) {
+    const servedByEndpoint = new URL(params.url).origin === new URL(params.baseUrl).origin;
+    if (!(error instanceof SsrFBlockedError) || !servedByEndpoint) {
+      throw error;
+    }
+    return await fetchMinimaxResponse({
+      ...request,
+      init: { ...request.init, mode: "same-origin" },
+    });
+  }
 }
 
 async function fetchMinimaxGuarded(
