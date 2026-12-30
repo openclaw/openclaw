@@ -1,0 +1,22 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: volcengine-speech
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/extensions/volcengine/speech-provider.ts#L15
+      revision: b63b1e1ee193ce89448550b133dd2cfe26cba503
+    - uri: https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/extensions/volcengine/speech-provider.ts#L213-L218
+      revision: b63b1e1ee193ce89448550b133dd2cfe26cba503
+extends: openclaw/base
+appliesTo:
+  providers: [volcengine]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+spec:
+  common:
+    behavior:
+      synthesis:
+        voice: en_female_anna_mars_bigtts
+        speed: 1
+        outputFormat: mp3

@@ -1,14 +1,18 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as normalizeLabelPart } from "@openclaw/normalization-core/string-coerce";
 import type { SessionParticipantIdentity } from "../../../../packages/gateway-protocol/src/schema/session-participant.js";
-import { readTranscriptSenderIdentity } from "../../../../src/chat/sender-identity.js";
+import { formatConversationRef } from "../../../../src/shared/conversation-ref.ts";
+import { readTranscriptSenderIdentity } from "./sender-identity.ts";
 
-// Keep legacy labels readable without treating their UUID suffix as profile evidence.
 const OPAQUE_ID_LABEL_SUFFIX_RE =
   /\s+\(([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)$/iu;
 
 export type SenderIdentity = {
   identity?: SessionParticipantIdentity;
+  /** Verified direct turn: null for the root, a string for a topic, absent without evidence. */
+  nativeDirectThreadId?: string | null;
   id?: string;
   name?: string;
   username?: string;
@@ -23,7 +27,6 @@ type SenderIdentityInput = {
   profileAvatarUrl?: unknown;
 };
 
-/** Formats durable sender identity without assuming ids will always be email addresses. */
 export function formatSenderLabel(sender: SenderIdentity | null | undefined): string | null {
   const displayName = normalizeLabelPart(sender?.name) ?? normalizeLabelPart(sender?.username);
   if (displayName) {
@@ -60,13 +63,45 @@ export function resolveMessageSender(
   metadata: Record<string, unknown> | undefined,
 ): SenderIdentity | null {
   const identity = readTranscriptSenderIdentity(metadata?.senderIdentity);
-  return normalizeSenderIdentity({
+  const sender = normalizeSenderIdentity({
     identity,
     id: metadata?.senderId,
     name: metadata?.senderName,
     username: metadata?.senderUsername,
     profileAvatarUrl: identity?.type === "profile" ? metadata?.senderProfileAvatarUrl : undefined,
   });
+  if (
+    sender &&
+    identity?.type === "observation" &&
+    sender.id === identity.id &&
+    identity.senderKind === "human" &&
+    identity.pluginId &&
+    identity.accountId
+  ) {
+    const transport = asOptionalRecord(metadata?.transport);
+    const threadId = transport?.threadId;
+    if (
+      transport?.channel === identity.pluginId &&
+      (transport.accountId === undefined || transport.accountId === identity.accountId) &&
+      (threadId === undefined ||
+        (typeof threadId === "string" && threadId.length > 0 && threadId.trim() === threadId)) &&
+      typeof transport.conversationRef === "string" &&
+      transport.conversationRef ===
+        formatConversationRef(
+          {
+            channel: identity.pluginId,
+            accountId: identity.accountId,
+            kind: "direct",
+            peerId: identity.id,
+            threadId,
+          },
+          (input, length) => bytesToHex(sha256(new TextEncoder().encode(input))).slice(0, length),
+        )
+    ) {
+      sender.nativeDirectThreadId = threadId ?? null;
+    }
+  }
+  return sender;
 }
 
 export function resolveMessageSenderLabel(
@@ -78,7 +113,6 @@ export function resolveMessageSenderLabel(
   if (rawLabel) {
     return rawLabel.replace(OPAQUE_ID_LABEL_SUFFIX_RE, "").trim();
   }
-  // Full normalization already prepared the sender; null is a known absence.
   return formatSenderLabel(
     sender === undefined ? resolveMessageSender(asOptionalRecord(m?.["__openclaw"])) : sender,
   );
@@ -99,15 +133,10 @@ export function senderIdentityKey(sender: SenderIdentity | null | undefined): st
   ].join("\u0000");
 }
 
-/** Keys a participant identity by its fields, so key order never splits one person. */
 export function sessionParticipantIdentityKey(identity: SessionParticipantIdentity): string {
   return JSON.stringify(identity, Object.keys(identity).toSorted());
 }
 
-/**
- * Keys the signed-in viewer, the author of local messages that carry no sender
- * metadata. Without a profile the viewer is still one distinct person.
- */
 export function localParticipantIdentityKey(userId: string | null | undefined): string {
   return userId
     ? sessionParticipantIdentityKey({ type: "profile", id: userId })

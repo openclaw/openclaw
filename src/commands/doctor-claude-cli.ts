@@ -132,7 +132,6 @@ export function noteClaudeCliHealth(
   const backend = resolveCliBackendConfig(CLAUDE_CLI_PROVIDER, cfg);
   const command = backend?.config.command ?? "claude";
   const commandOnPath = resolveExecutablePath(command, { env });
-  // Update workers can skip PATH bootstrap; native-install discovery stays with the plugin.
   const claudeApi =
     command === "claude"
       ? loadBundledPluginPublicArtifactModuleFromCandidatesSync<ClaudeCliDiscoveryApi>({

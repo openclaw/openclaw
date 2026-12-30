@@ -24,8 +24,6 @@ export function parseSteerMessage(raw: string): string | null {
 }
 
 function listSteerCandidateSessionKeys(targetSessionKey: string): string[] {
-  // Authorized text slash turns can still arrive on a source-only :slash:
-  // lane while the direct conversation owns the active reply operation.
   return targetSessionKey.includes(":slash:")
     ? [
         targetSessionKey,
@@ -35,8 +33,6 @@ function listSteerCandidateSessionKeys(targetSessionKey: string): string[] {
     : [targetSessionKey];
 }
 
-// Reads the steer payload of a native or authorized text command turn; null when
-// that turn is not the /steer command. Uses the handler's own matcher.
 function readExplicitSteerMessage(ctx: MsgContext, commandBody?: string): string | null {
   const commandTurn = resolveCommandTurnContext(ctx);
   if (!isNativeCommandTurn(commandTurn) && !isAuthorizedTextSlashCommandTurn(commandTurn)) {
@@ -52,20 +48,10 @@ function readExplicitSteerMessage(ctx: MsgContext, commandBody?: string): string
   );
 }
 
-/**
- * True when this turn is an explicit /steer command. Its handler only replies with
- * usage or hands the message to queue policy, so admission must let it reach that
- * policy beside the active turn it steers instead of waiting for that turn to end.
- */
 export function isExplicitSteerCommandTurn(ctx: MsgContext): boolean {
   return readExplicitSteerMessage(ctx) !== null;
 }
 
-/**
- * Resolve an authorized explicit steer command to the exact session that owns
- * an injectable active reply. This is intentionally read-only: callers decide
- * whether to retarget session preparation or continue as an ordinary prompt.
- */
 export function resolveActiveExplicitSteerSessionKey(params: {
   cfg: OpenClawConfig;
   ctx: MsgContext;

@@ -1,5 +1,4 @@
 import syncFs from "node:fs";
-// Covers runtime safe-bin policy resolution.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";

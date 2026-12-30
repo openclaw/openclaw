@@ -23,15 +23,6 @@ function parseMatrixStreamingMode(value: unknown): MatrixStreamingMode | null {
     : null;
 }
 
-// Matrix has a preview stream mode with the channel-local "quiet" value, so it
-// overrides the generic mode parser (which would collapse "quiet" to the
-// default). Runtime defaults to "off" when streaming is absent or the object
-// has no mode (resolveMatrixStreamingMode in matrix/monitor/index.ts), and the
-// account merge replaces the root streaming object wholesale
-// (resolveMergedAccountConfig without a streaming deep-merge), so migration
-// seeds materialized account objects with the inherited root settings.
-// `streamMode` was never a Matrix key (no schema field, no runtime read), so
-// it is stripped as junk below instead of being treated as mode intent.
 const streamingAliasMigration = defineChannelAliasMigration<MatrixStreamingMode>({
   channelId: "matrix",
   streaming: {
@@ -51,14 +42,39 @@ const streamingAliasMigration = defineChannelAliasMigration<MatrixStreamingMode>
 export const legacyConfigRules: ChannelDoctorLegacyConfigRule[] =
   streamingAliasMigration.legacyConfigRules;
 
+const MATRIX_USER_ID = /^@[^\s:,@]+:(?:\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::\d{1,5})?$/i;
+
+function repairTextDmAllowFrom(source: OpenClawConfig, changes: string[], warnings: string[]) {
+  const cfg = structuredClone(source);
+  const matrix: unknown = cfg.channels?.matrix;
+  const accounts = isRecord(matrix) && isRecord(matrix.accounts) ? matrix.accounts : {};
+  for (const [prefix, entry] of [
+    ["channels.matrix", matrix],
+    ...Object.entries(accounts).map(([id, account]) => [`channels.matrix.accounts.${id}`, account]),
+  ]) {
+    const dm = isRecord(entry) ? entry.dm : undefined;
+    const value = isRecord(dm) ? dm.allowFrom : undefined;
+    const text =
+      typeof value === "string" || typeof value === "number" ? String(value).trim() : undefined;
+    if (isRecord(dm) && text && MATRIX_USER_ID.test(text)) {
+      dm.allowFrom = [text];
+      changes.push(`Changed ${String(prefix)}.dm.allowFrom from text to a list with one entry.`);
+    } else if (text !== undefined && !(isRecord(dm) && dm.policy === "open" && text === "*")) {
+      warnings.push(
+        `- ${String(prefix)}.dm.allowFrom is not a list. Write it as a list of user IDs.`,
+      );
+    }
+  }
+  return cfg;
+}
+
 export function normalizeCompatibilityConfig({
   cfg,
 }: {
   cfg: OpenClawConfig;
 }): ChannelDoctorConfigMutation {
   const changes: string[] = [];
-  // `streamMode` was never honored by Matrix, so remove it before the generic
-  // alias migration can mistake it for mode intent.
+  const warnings: string[] = [];
   const withoutJunkStreamMode = stripRetiredChannelKeys({
     cfg,
     channelId: "matrix",
@@ -67,8 +83,10 @@ export function normalizeCompatibilityConfig({
     onRemove: ({ key, pathPrefix }) =>
       changes.push(`Removed ${pathPrefix}.${key} (never read by the Matrix runtime).`),
   }).config;
-  return streamingAliasMigration.normalizeChannelConfig({
-    cfg: withoutJunkStreamMode,
+  const repaired = repairTextDmAllowFrom(withoutJunkStreamMode, changes, warnings);
+  const result = streamingAliasMigration.normalizeChannelConfig({
+    cfg: changes.length > 0 ? repaired : cfg,
     changes,
   });
+  return warnings.length > 0 ? { ...result, warnings } : result;
 }

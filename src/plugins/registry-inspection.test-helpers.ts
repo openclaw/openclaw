@@ -182,7 +182,6 @@ export function createInspectionFixture(options?: {
           connection.database.close();
         }
       }
-      // This synthetic event belongs only to this fixture, including failed cleanup probes.
       process.removeAllListeners(key);
       Reflect.deleteProperty(globalThis, key);
     },

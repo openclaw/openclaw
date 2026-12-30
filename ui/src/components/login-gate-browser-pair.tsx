@@ -1,4 +1,3 @@
-// Loaded when the person opens pairing, so the boot sign-in gate carries only its link.
 import { createSignal, onSettled, Show } from "solid-js";
 import { createBrowserPairSession, type BrowserPairState } from "../lib/browser-pair.ts";
 import { t } from "../lib/reactive/i18n.ts";
@@ -7,10 +6,6 @@ import type { LoginGateElement } from "./login-gate-solid.tsx";
 import { ConnectCommand } from "./solid/connect-command.tsx";
 import { Icon } from "./solid/icon.tsx";
 
-/**
- * Card 2: one way in, so the sign-in form and its troubleshooting stay on card 1.
- * Leaving retires local polling; Cancel explicitly asks the Gateway to withdraw it.
- */
 export function LoginGateBrowserPairCard(props: {
   host: LoginGateElement;
   basePath: string;
@@ -27,7 +22,6 @@ export function LoginGateBrowserPairCard(props: {
     onApproved: (gatewayUrl) => props.onPaired(gatewayUrl),
   });
   onSettled(() => {
-    // An approval is only valid for its issuer: a new target ends the attempt before Solid commits it.
     const stopChange = listen(props.host, "login-gate-props-change", () =>
       session.retireUnlessTarget(props.host.props?.gatewayUrl),
     );
@@ -38,7 +32,7 @@ export function LoginGateBrowserPairCard(props: {
   });
   const waiting = () => {
     const current = state();
-    return "code" in current ? current : null;
+    return "command" in current ? current : null;
   };
   const failure = () => {
     const current = state();
@@ -96,15 +90,9 @@ export function LoginGateBrowserPairCard(props: {
           <>
             <div class="login-gate__hero">
               <span class="login-gate__hero-label">{t("login.browserPair.runOnGatewayHost")}</span>
-              <ConnectCommand command={`openclaw pair ${request().code}`} variant="hero" />
+              <ConnectCommand command={request().command} variant="hero" />
             </div>
-            <p class="login-gate__lede login-gate__browser-pair-code">
-              {t("login.browserPair.identity", {
-                code: request().code,
-                id: request().browserId,
-              })}
-            </p>
-            <p class="login-gate__lede" role="status">
+            <p class="login-gate__lede login-gate__progress" role="status">
               <Show
                 when={request().kind !== "cancelFailed" && request().kind !== "alreadyApproved"}
               >

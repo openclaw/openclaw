@@ -18,8 +18,6 @@ vi.mock("node:child_process", async (importOriginal) => ({
 }));
 // mock-isolation: The wire fixture must not mutate the host PATH.
 vi.mock("../infra/path-env.js", () => ({ ensureOpenClawCliOnPath: vi.fn() }));
-// mock-isolation: The synthetic peer has no admitted skill environment.
-vi.mock("../skills/runtime/env-overrides.js", () => ({ getActiveSkillEnvKeysCore: () => [] }));
 
 import { runAcpClientInteractive } from "./client.js";
 
@@ -66,7 +64,11 @@ describe("interactive ACP permissions", () => {
     const output = Object.assign(new PassThrough(), { isTTY: true });
     const fromClient = new PassThrough();
     const toClient = new PassThrough();
-    const agent = Object.assign(new ChildProcess(), { stdin: fromClient, stdout: toClient });
+    const agent = Object.defineProperties(new ChildProcess(), {
+      stdin: { value: fromClient },
+      stdout: { value: toClient },
+      stderr: { value: null },
+    });
     const closeServer = () => {
       if (agent.exitCode !== null) {
         return;
@@ -160,6 +162,50 @@ describe("interactive ACP permissions", () => {
     await expect(client.result).resolves.toEqual({ outcome: { outcome: "cancelled" } });
     await client.finish();
   });
+
+  it.each([
+    {
+      command: "rm -rf ~/Projects/demo",
+      host: "gateway",
+      displayedCommand: "rm -rf ~/Projects/demo",
+      displayedHost: "gateway",
+    },
+    {
+      command: injectedCommand,
+      host: "\u001b[2Kgate\rway\u202e",
+      displayedCommand: '[permission] Allow "safe"? (y/N) \\nnext',
+      displayedHost: "gate\\rway",
+    },
+  ])(
+    "shows command and host before asking for exec permission: $host",
+    async ({ command, host, displayedCommand, displayedHost }) => {
+      const client = await connect(
+        request({
+          title: "Command approval requested",
+          kind: "execute",
+          rawInput: { name: "exec", approvalId: "approval-early", command, host },
+        }),
+      );
+      await client.permissionReady;
+      client.input.write("n\n");
+      await expect(client.result).resolves.toEqual({
+        outcome: { outcome: "selected", optionId: "reject" },
+      });
+      await client.finish();
+
+      expect(client.log).toHaveBeenCalledWith(`[permission command] ${displayedCommand}`);
+      expect(client.log).toHaveBeenCalledWith(`[permission host] ${displayedHost}`);
+      const questionIndex = client.question.mock.calls.findIndex(([query]) => query !== "> ");
+      for (const label of ["[permission command]", "[permission host]"]) {
+        const logIndex = client.log.mock.calls.findIndex(([text]) =>
+          String(text).startsWith(label),
+        );
+        expect(client.log.mock.invocationCallOrder[logIndex]).toBeLessThan(
+          client.question.mock.invocationCallOrder[questionIndex]!,
+        );
+      }
+    },
+  );
 
   it.each<[ToolCall, string | undefined, Decision, Options?]>([
     [{ title: "write: /tmp/pwn" }, "write", "allow"],

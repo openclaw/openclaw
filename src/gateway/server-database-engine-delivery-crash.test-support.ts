@@ -1,12 +1,9 @@
 import fs from "node:fs/promises";
 import type pg from "pg";
 import { expect } from "vitest";
-import type { OpenClawTestInstance } from "../../test/helpers/openclaw-test-instance.js";
-import { withinTest } from "../../test/helpers/promise.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "../infra/outbound/delivery-queue-namespaces.js";
-import type { DurableDeliveryCompletion } from "../infra/outbound/delivery-queue-types.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
@@ -69,118 +66,31 @@ export function createDeliveryCrashReader(
         )
       ).rows;
     },
-    readNoticeTranscript: async (sessionId: string, noticeId: string) => {
-      return (
-        await client.query<{ event_json: string }>(
-          `SELECT e.event_json FROM ${agent}.transcript_events e JOIN ${agent}.transcript_event_identities i USING (session_id, seq) WHERE i.session_id = $1 AND i.message_idempotency_key = $2`,
-          [sessionId, noticeId],
-        )
-      ).rows;
-    },
   };
-}
-
-export async function recoverNoticeAcknowledgementCrash({
-  reader,
-  instance,
-  completion,
-  noticeId,
-  gatewayPrefix,
-  serverUrl,
-  recovered,
-  signal,
-  deliveries,
-  target,
-}: {
-  reader: ReturnType<typeof createDeliveryCrashReader>;
-  instance: OpenClawTestInstance;
-  completion: Extract<DurableDeliveryCompletion, { kind: "pending-final" }>;
-  noticeId: string;
-  gatewayPrefix: string[];
-  serverUrl: string;
-  recovered: Promise<{ id: string; pid: number }>;
-  signal: AbortSignal;
-  deliveries: Array<{ to: string; text: string }>;
-  target: string;
-}) {
-  const { readEntry, readQueue, readNoticeTranscript } = reader;
-  const firstChild = instance.child!;
-  const notice = { to: target, text: expect.stringContaining("I couldn’t confirm") };
-  expect(deliveries).toEqual([expect.objectContaining(notice)]);
-  const completedNotice = await readQueue(noticeId);
-  expect(completedNotice).toMatchObject([{ status: "completed" }]);
-  expect(JSON.parse(completedNotice[0]!.entry_json)).toMatchObject({
-    recoveryState: "completed_bounded",
-  });
-  const checkpoint = await readQueue();
-  expect(checkpoint).toMatchObject([{ status: "failed" }]);
-  expect(JSON.parse(checkpoint[0]!.entry_json)).toMatchObject({
-    recoveryState: "settlement_pending",
-    // Queue custody crosses JSON, which omits optional undefined fields.
-    // oxlint-disable-next-line unicorn/prefer-structured-clone
-    deliveryCompletion: JSON.parse(JSON.stringify(completion)),
-  });
-  const entry = await readEntry();
-  expect(entry.pendingDeliveryNotice).toMatchObject({ state: "owed" });
-  expect(await readNoticeTranscript(entry.sessionId, noticeId)).toEqual([]);
-  await instance.crashGateway();
-  expect(firstChild.signalCode).toBe("SIGKILL");
-  expect(await readQueue()).toEqual(checkpoint);
-  expect(await readQueue(noticeId)).toEqual(completedNotice);
-  gatewayPrefix[2] = createDeliveryCrashPreload({
-    window: "notice-ack-reply-lost",
-    id: completion.deliveryId,
-    serverUrl,
-    observe: true,
-  });
-  await instance.startGateway();
-  expect(await withinTest(recovered, signal)).toEqual({
-    id: completion.deliveryId,
-    pid: instance.child?.pid,
-  });
-  expect(instance.child?.pid).not.toBe(firstChild.pid);
-  expect((await readEntry()).pendingDeliveryNotice).toMatchObject({ state: "acknowledged" });
-  const transcript = await readNoticeTranscript(entry.sessionId, noticeId);
-  expect(transcript).toHaveLength(1);
-  expect(JSON.parse(transcript[0]!.event_json)).toMatchObject({
-    message: { role: "assistant", content: [{ type: "text", text: deliveries[0]!.text }] },
-  });
-  expect(JSON.parse((await readQueue())[0]!.entry_json)).toMatchObject({
-    recoveryState: "completed_permanent",
-  });
-  await instance.stopGateway();
-  expect(deliveries).toEqual([expect.objectContaining(notice)]);
 }
 
 export function createDeliveryCrashPreload({
   window,
   id,
-  noticeId,
   serverUrl,
   observe = false,
   offset = 0,
 }: {
-  window:
-    | "receipt-before-ack"
-    | "acceptance-before-receipt"
-    | "response-lost"
-    | "notice-ack-reply-lost";
+  window: "receipt-before-ack" | "acceptance-before-receipt" | "response-lost";
   id: string;
-  noticeId?: string;
   serverUrl: string;
   observe?: boolean;
   offset?: number;
 }) {
   const identity = JSON.stringify(id);
   const receiptCommitted = window === "receipt-before-ack";
+  const holdReply = !observe && window === "response-lost";
   let matches: string;
   if (observe) {
     matches = receiptCommitted
       ? `command?.type === "deliveryQueue.ack" && input?.id === ${identity}`
       : `command?.type === "deliveryQueue.finalizeFailure" &&
          JSON.parse(input.entry.entryJson).id === ${identity}`;
-  } else if (window === "notice-ack-reply-lost") {
-    matches = `command?.type === "deliveryQueue.ack" && input?.id === ${JSON.stringify(noticeId)}`;
   } else if (window === "acceptance-before-receipt") {
     matches = `command?.type === "session.actor.deliverySettled" &&
       input?.settlement?.deliveryId === ${identity} && input.settlement.state === "delivered"`;
@@ -190,8 +100,6 @@ export function createDeliveryCrashPreload({
   } else {
     matches = `command?.type === "deliveryQueue.ack" && input?.id === ${identity}`;
   }
-  // Hold receipt/ACK requests before execution, or the committed transport-failure reply.
-  // Restart observes real terminal replies with one clock across Gateway threads.
   return `data:text/javascript,${encodeURIComponent(`
     import threads, { Worker, isMainThread } from "node:worker_threads";
     import { syncBuiltinESMExports } from "node:module";
@@ -219,7 +127,7 @@ export function createDeliveryCrashPreload({
           const input = command?.input;
           if (${matches}) {
             ${
-              observe || window === "response-lost" || window === "notice-ack-reply-lost"
+              observe || holdReply
                 ? "target = { worker: this, requestId: request.id };"
                 : "void report(); return;"
             }
@@ -234,7 +142,7 @@ export function createDeliveryCrashPreload({
             ${observe && !receiptCommitted ? "&& reply.value instanceof Uint8Array && deserialize(reply.value) === true" : ""}) {
           target = undefined;
           void report();
-          ${!observe && (window === "response-lost" || window === "notice-ack-reply-lost") ? "return true;" : ""}
+          ${holdReply ? "return true;" : ""}
         }
         return Reflect.apply(emit, this, [event, ...args]);
       };

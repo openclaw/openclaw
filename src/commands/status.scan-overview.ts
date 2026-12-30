@@ -1,7 +1,8 @@
-// It collects config, update, gateway, channel, and local agent state before specialized callers add details.
-
+import { realpath } from "node:fs/promises";
+import { readDirectoryIdentity, sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { measureCliCommandStartup } from "../cli/command-startup-timing.js";
 import type { BestEffortConfigSnapshot } from "../config/io.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { resolveGatewayAuthTokenSourceConflict } from "../gateway/auth-token-source-conflict.js";
 import type { collectChannelStatusIssues as collectChannelStatusIssuesFn } from "../infra/channels-status-issues.js";
@@ -40,6 +41,7 @@ export type StatusScanOverviewResult = {
   tailscaleDns: string | null;
   tailscaleHttpsUrl: string | null;
   advertisedControlUiLinks?: { httpUrl: string; wsUrl: string };
+  differentGatewayFolders?: { cli: string; gateway: string };
   update: UpdateCheckResult;
   gatewaySnapshot: GatewayProbeSnapshot;
   runtimeDegradation:
@@ -47,7 +49,9 @@ export type StatusScanOverviewResult = {
         StatusSummary,
         | "degradedSecretOwners"
         | "degradedPlugins"
+        | "failedPlugins"
         | "startupMigrationWarning"
+        | "sessionMaintenanceWarnings"
         | "modelReasoningWarning"
         | "installationReplacementWarning"
         | "utilityModelWarnings"
@@ -56,6 +60,7 @@ export type StatusScanOverviewResult = {
         | "pluginReload"
         | "sqliteWal"
         | "databaseStores"
+        | "resources"
       > &
         Partial<Pick<StatusSummary, "heartbeat">>)
     | null;
@@ -66,7 +71,58 @@ export type StatusScanOverviewResult = {
   sessionStores?: PreparedStatusSessionStores;
 };
 
-/** Collects the common status scan data shared by text, JSON, and status-all commands. */
+async function resolveDifferentGatewayFolders(
+  env: NodeJS.ProcessEnv,
+  { gatewayReachable, gatewayConnection }: GatewayProbeSnapshot,
+  budget: StatusGatewayProbeBudget,
+) {
+  if (
+    !env.OPENCLAW_STATE_DIR?.trim() ||
+    !gatewayReachable ||
+    gatewayConnection.urlSource !== "local loopback"
+  ) {
+    return undefined;
+  }
+  const cli = resolveStateDir(env);
+  const profileEnv = { ...env, OPENCLAW_STATE_DIR: undefined, OPENCLAW_CONFIG_PATH: undefined };
+  const timeoutMs = Math.min(1000, resolveStatusGatewayProbeTimeoutMs(budget));
+  if (!timeoutMs || cli === resolveStateDir(profileEnv)) {
+    return undefined;
+  }
+  const caller = getAsyncWorkSignal();
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
+  try {
+    const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
+    const owner = await readActiveGatewayLockIdentity({ env: profileEnv, signal, timeoutMs });
+    const endpoint = new URL(gatewayConnection.url);
+    if (!owner?.stateDir || owner.port !== Number(endpoint.port)) {
+      return undefined;
+    }
+    const gateway = owner.stateDir;
+    const [left, right] = await Promise.all([
+      realpath(cli).then(readDirectoryIdentity),
+      realpath(gateway).then(readDirectoryIdentity),
+    ]);
+    if (!left.ino || !right.ino || sameFileIdentity(left, right)) {
+      return undefined;
+    }
+    const { inspectPortUsage } = await import("../infra/ports-inspect.js");
+    const { listeners } = await inspectPortUsage(owner.port, {
+      probeHosts: [endpoint.hostname],
+      knownRuntimePid: owner.pid,
+      deadlineMs: budget.gatewayProbeDeadlineMs,
+      signal,
+    });
+    if (listeners.length && listeners.every(({ pid }) => pid === owner.pid)) {
+      return { cli, gateway };
+    }
+  } catch {
+    caller?.throwIfAborted();
+  }
+  return undefined;
+}
+
 export async function collectStatusScanOverview(params: {
   env?: NodeJS.ProcessEnv;
   commandName: string;
@@ -86,7 +142,7 @@ export async function collectStatusScanOverview(params: {
   gatewaySnapshot?: GatewayProbeSnapshot;
   includeChannelSetupRuntimeFallback?: boolean;
   useGatewayCallOverridesForChannelsStatus?: boolean;
-  includeAdvertisedControlUiLinks?: boolean;
+  textOverview?: boolean;
   progress?: {
     setLabel(label: string): void;
     tick(): void;
@@ -126,7 +182,6 @@ export async function collectStatusScanOverview(params: {
   const loadedConfig = skipMissingConfig ? {} : snapshot.runtimeConfig;
   const configDiagnostics =
     skipMissingConfig || snapshot.valid ? null : { path: snapshot.path, issues: snapshot.issues };
-  // Secret resolution precedes probing, and each request uses the scan's existing budget.
   const { resolvedConfig: cfg, diagnostics } = skipMissingConfig
     ? { resolvedConfig: loadedConfig, diagnostics: [] }
     : await measureCliCommandStartup(
@@ -234,8 +289,6 @@ export async function collectStatusScanOverview(params: {
                   signal,
                   ...gatewaySnapshot.gatewayCallOverrides,
                 }).catch(() => {
-                  // A Ctrl+C cancels the pending read; keep the canonical abort
-                  // outcome instead of reporting the scan as degraded.
                   signal?.throwIfAborted();
                   return null;
                 }),
@@ -247,16 +300,20 @@ export async function collectStatusScanOverview(params: {
       ? {
           degradedSecretOwners: status.degradedSecretOwners ?? [],
           degradedPlugins: status.degradedPlugins ?? [],
+          failedPlugins: status.failedPlugins ?? [],
           startupMigrationWarning: status.startupMigrationWarning,
+          ...(status.sessionMaintenanceWarnings
+            ? { sessionMaintenanceWarnings: status.sessionMaintenanceWarnings }
+            : {}),
           modelReasoningWarning: status.modelReasoningWarning,
           installationReplacementWarning: status.installationReplacementWarning,
           utilityModelWarnings: status.utilityModelWarnings,
           ...(params.opts.deep && status.childRuntime ? { childRuntime: status.childRuntime } : {}),
           secretEgressProxy: status.secretEgressProxy,
           pluginReload: status.pluginReload,
+          resources: status.resources,
           sqliteWal: status.sqliteWal,
           ...(status.databaseStores ? { databaseStores: status.databaseStores } : {}),
-          // The Gateway owns route readiness; CLI channel runtimes stay unloaded.
           ...(status.heartbeat ? { heartbeat: status.heartbeat } : {}),
         }
       : null;
@@ -264,7 +321,7 @@ export async function collectStatusScanOverview(params: {
 
   const tailscaleHttpsUrl = await bootstrap.resolveTailscaleHttpsUrl();
   const advertisedControlUiLinks =
-    params.includeAdvertisedControlUiLinks === true && cfg.gateway?.controlUi?.enabled !== false
+    params.textOverview && cfg.gateway?.controlUi?.enabled !== false
       ? await import("../gateway/control-ui-links.js").then(
           async ({ resolveAdvertisedControlUiLinks }) =>
             resolveAdvertisedControlUiLinks({
@@ -276,7 +333,6 @@ export async function collectStatusScanOverview(params: {
             }),
         )
       : undefined;
-  // Some JSON/fast scans only need gateway/config fields; keep channel output structurally empty.
   let channelsStatus: Record<string, unknown> | null = null;
   let channelIssues: StatusScanOverviewResult["channelIssues"] = [];
   let channels: StatusScanOverviewResult["channels"] = { rows: [], details: [] };
@@ -288,7 +344,6 @@ export async function collectStatusScanOverview(params: {
       const opts = params.opts;
       const gatewayCallOverrides = gatewaySnapshot.gatewayCallOverrides;
       const useGatewayCallOverrides = params.useGatewayCallOverridesForChannelsStatus;
-      // Avoid a second gateway call after probe failure; channel tables can still summarize local config.
       if (gatewayReachable) {
         const { callGateway } = await import("../gateway/call.js");
         const timeoutMs = resolveStatusGatewayProbeTimeoutMs(opts);
@@ -305,8 +360,6 @@ export async function collectStatusScanOverview(params: {
             signal,
             ...(useGatewayCallOverrides === true ? (gatewayCallOverrides ?? {}) : {}),
           }).catch(() => {
-            // A Ctrl+C cancels the pending channel read; keep the canonical abort
-            // outcome instead of printing a degraded report late.
             signal?.throwIfAborted();
             return null;
           });
@@ -314,7 +367,6 @@ export async function collectStatusScanOverview(params: {
       }
     }
     params.progress?.tick();
-    // Runtime channel helpers stay lazy because JSON fast paths can skip channel data entirely.
     const { collectChannelStatusIssues, buildChannelsTable } =
       await import("./status.scan.runtime.js");
     channelIssues = channelsStatus ? collectChannelStatusIssues(channelsStatus) : [];
@@ -346,6 +398,9 @@ export async function collectStatusScanOverview(params: {
     tailscaleDns,
     tailscaleHttpsUrl,
     ...(advertisedControlUiLinks ? { advertisedControlUiLinks } : {}),
+    differentGatewayFolders: params.textOverview
+      ? await resolveDifferentGatewayFolders(env, gatewaySnapshot, params.opts)
+      : undefined,
     update,
     gatewaySnapshot,
     runtimeDegradation,
@@ -357,7 +412,6 @@ export async function collectStatusScanOverview(params: {
   };
 }
 
-/** Prepares a local summary while preserving the cold-start fast path. */
 export async function prepareStatusSummaryFromOverview(params: {
   overview: Pick<
     StatusScanOverviewResult,
@@ -377,8 +431,11 @@ export async function prepareStatusSummaryFromOverview(params: {
         prepareStatusSummary({
           config: params.overview.cfg,
           sourceConfig: params.overview.sourceConfig,
-          // CLI scans own channel output separately; skip duplicate plugin discovery in the summary.
           includeChannelSummary: false,
+          ...(params.overview.cfg.session?.maintenance?.mode === "warn" &&
+          !params.overview.runtimeDegradation?.sessionMaintenanceWarnings
+            ? { includeSessionMaintenanceWarnings: true }
+            : {}),
           ...(params.overview.sessionStores
             ? { sessionStores: params.overview.sessionStores }
             : {}),

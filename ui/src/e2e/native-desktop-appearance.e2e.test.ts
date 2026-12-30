@@ -311,7 +311,7 @@ suite.define(() => {
       expect(await native.requests("connect_remote_gateway")).toHaveLength(1);
       await form.field("Gateway port").fill("18789");
       await form.field("Gateway port").press("Enter");
-      await status(page, "Opening the remote dashboard");
+      await status(page, "Opening the remote Gateway");
       await expectRequest(
         native,
         "connect_remote_gateway",
@@ -425,6 +425,8 @@ suite.define(() => {
         await page.getByRole("region", { name: "Agent reply", exact: true }).waitFor();
         await expectRequest(native, "quickchat_send", {
           message: "Please summarize the project notes.",
+          displayedAgentId: "writer",
+          expectedReply: null,
         });
         expect(await message.inputValue()).toBe("");
         const reply = await startReply(native, "writer", "The project is ready.");

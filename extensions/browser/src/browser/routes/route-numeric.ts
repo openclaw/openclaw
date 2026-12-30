@@ -31,7 +31,6 @@ export const readRouteNonNegativeInteger = routeNumberReader(
   "a non-negative integer",
 );
 
-/** Read an optional finite number, treating blank strings as absent. */
 export function readOptionalRouteFiniteNumber(
   value: unknown,
   fieldName: string,
@@ -42,7 +41,6 @@ export function readOptionalRouteFiniteNumber(
   return readRouteFiniteNumber(value, fieldName);
 }
 
-/** Read and normalize an optional positive timeout value. */
 export function readRouteTimerTimeoutMs(
   value: unknown,
   opts?: { minMs?: number },

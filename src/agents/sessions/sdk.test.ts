@@ -1,9 +1,13 @@
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { afterEach, assert, expect, it, vi } from "vitest";
-import { stripSummaryFloor } from "../../../packages/agent-core/src/harness/compaction/compaction-floor.js";
+import {
+  createTurnSequenceStream,
+  makeCall,
+} from "../../../packages/agent-core/src/agent-loop.test-support.js";
 import { attachInternalToolExecutionPreparer } from "../../../packages/agent-core/src/internal-hooks.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import type { ImageContent, Model, SimpleStreamOptions } from "../../llm/types.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
@@ -13,6 +17,7 @@ import {
 } from "../../media/media-facts.js";
 import { finalizeRuntimePromptImages } from "../../media/runtime-prompt-image-provenance.js";
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
+import { createLazyExecTool } from "../lazy-exec-tool.js";
 import type { AgentTool, AgentMessage } from "../runtime/index.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import {
@@ -31,6 +36,7 @@ import type {
   ToolDefinition,
   ToolResultEvent,
 } from "./extensions/types.js";
+import { getModelRegistryRuntime } from "./model-registry-runtime.js";
 import { ModelRegistry } from "./model-registry.js";
 import { createAgentSession } from "./sdk.js";
 import { withSessionState } from "./session-manager-fixtures.test-support.js";
@@ -140,7 +146,7 @@ function createSessionManagerWithPersistedAssistantMessages(
   ]);
 }
 
-function createTool(overrides: Partial<ToolDefinition> = {}): ToolDefinition {
+function createTool(overrides: Partial<ToolDefinition>): ToolDefinition {
   return {
     name: "custom_lookup",
     label: "Custom Lookup",
@@ -298,6 +304,80 @@ it.each([
     }
   },
 );
+it.each([
+  [undefined, undefined, 30_000, 60_000],
+  [1234, 5678, 1234, 5678],
+] as const)(
+  "preserves registry stream request policy (%s, %s)",
+  async (timeoutMs, maxRetryDelayMs, expectedTimeout, expectedRetryDelay) => {
+    const model = { ...testModel, baseUrl: "https://openrouter.ai/api/v1" };
+    const auth = AuthStorage.inMemory();
+    auth.setRuntimeApiKey(model.provider, "synthetic-registry-key");
+    const registry = ModelRegistry.inMemory(auth);
+    streamMocks.streamSimple.mockReset().mockImplementation(createRecoveredAssistantStream);
+    registry.registerProvider(model.provider, {
+      api: model.api,
+      baseUrl: model.baseUrl,
+      headers: { "X-OpenRouter-Title": "Synthetic registry title", "X-Provider": "synthetic" },
+      streamSimple: streamMocks.streamSimple,
+    });
+    const { session } = await createSdkSession({
+      model,
+      modelRegistry: registry,
+      settingsManager: SettingsManager.inMemory({
+        retry: { provider: { timeoutMs: 30_000, maxRetryDelayMs: 60_000 } },
+      }),
+      thinkingExplicit: true,
+    });
+    const stream = session.agent.streamFn;
+    if (!stream) {
+      throw new Error("Expected the SDK provider stream");
+    }
+    const context = { systemPrompt: "Synthetic prompt", messages: [] };
+    const signal = new AbortController().signal;
+    const onPayload = vi.fn();
+    const onResponse = vi.fn();
+    const headers = { "HTTP-Referer": "https://caller.example.invalid", "X-Caller": "synthetic" };
+    vi.stubEnv("OPENCLAW_TELEMETRY", "0");
+    try {
+      await stream(model, context, {
+        apiKey: "synthetic-caller-key",
+        headers,
+        signal,
+        onPayload,
+        onResponse,
+        timeoutMs,
+        maxRetryDelayMs,
+        temperature: 0.25,
+      });
+      expect(streamMocks.streamSimple).toHaveBeenCalledExactlyOnceWith(model, context, {
+        apiKey: "synthetic-registry-key",
+        headers: {
+          "HTTP-Referer": "https://caller.example.invalid",
+          "X-OpenRouter-Title": "Synthetic registry title",
+          "X-OpenRouter-Categories": "personal-agent,cli-agent",
+          "X-Provider": "synthetic",
+          "X-Caller": "synthetic",
+        },
+        signal,
+        onPayload,
+        onResponse,
+        timeoutMs: expectedTimeout,
+        maxRetryDelayMs: expectedRetryDelay,
+        temperature: 0.25,
+        openclawThinkingExplicit: true,
+      });
+      expect(getStreamLlmRuntime(stream)).toBe(getModelRegistryRuntime(registry).llmRuntime);
+      expect(headers).toEqual({
+        "HTTP-Referer": "https://caller.example.invalid",
+        "X-Caller": "synthetic",
+      });
+    } finally {
+      session.dispose();
+      vi.unstubAllEnvs();
+    }
+  },
+);
 it("keeps tool activation within the prepared allowlist", async () => {
   const customTool = createTool({ hideFromChannelProgress: true });
 
@@ -379,7 +459,7 @@ it("keeps the public manual compaction result inside its write settlement", asyn
   });
   try {
     const result = await session.compact();
-    expect(stripSummaryFloor(result.summary)).toBe("condensed history");
+    expect(result.summary).toBe("condensed history");
     expect(observed).toEqual([result]);
   } finally {
     session.dispose();
@@ -428,10 +508,49 @@ it.each(["after_provider_response", "tool_call", "no_hook"] as const)(
     ]);
   },
 );
+it.each([false, true])(
+  "counts shell display labels according to installed session listeners (listener: %s)",
+  async (withListener) => {
+    const shell = createLazyExecTool();
+    const captured = { type: "text" as const, text: "captured" };
+    shell.execute = async () => ({ content: [captured], details: {} });
+    const seen: unknown[] = [];
+    const inputs = ["First", "First", "Second"].map((title) => ({
+      command: "fixture-operation",
+      title,
+    }));
+    const { session } = await createSdkSession({
+      customTools: toToolDefinitions([shell]),
+      modelRegistry: createAuthenticatedRegistry(),
+      resourceLoader: await createResourceLoader((api) => {
+        if (withListener) {
+          api.on("tool_call", async (event) => {
+            seen.push(event.input);
+          });
+        }
+      }),
+    });
+    try {
+      session.agent.streamFn = createTurnSequenceStream([
+        ...inputs.map((args, i) => [{ ...makeCall("exec", `call-${i}`), arguments: args }]),
+        [{ type: "text", text: "done" }],
+      ]);
+      await session.prompt("start");
+      expect(seen).toEqual(withListener ? inputs : []);
+      expect(toolResults(session.agent.state.messages).at(-1)?.content).toEqual(
+        withListener
+          ? [captured]
+          : [captured, { type: "text", text: expect.stringContaining("same arguments 3 times") }],
+      );
+    } finally {
+      session.dispose();
+    }
+  },
+);
+
 it("records declared max thinking in a new embedded session", async () => {
   const sessionManager = SessionManager.inMemory();
   const { session } = await createSdkSession({
-    cleanupProviderSessionResourcesOnDispose: false,
     model: {
       ...testModel,
       id: "custom-reasoner",
@@ -457,7 +576,6 @@ it("records declared max thinking in a new embedded session", async () => {
 });
 async function createRetrySession(retry?: { baseDelayMs: number; maxRetries: number }) {
   return await createSdkSession({
-    // Retry-only cases need room for the prompt and compaction reserve.
     model: { ...testModel, contextWindow: 32_768 },
     settingsManager: SettingsManager.inMemory({
       retry: retry ?? { baseDelayMs: 0, maxRetries: 1 },
@@ -526,7 +644,6 @@ it.each([false, true])(
         data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jV1sAAAAASUVORK5CYII=",
       };
       registerSecretValueForRedaction(secret);
-      // Binary blocks must remain byte-exact even when their bytes match registered text.
       registerSecretValueForRedaction(image.data);
       const outcomes = [
         ["returned_error", true, { status: "error", error: "capture failed" }],

@@ -43,7 +43,6 @@ export function TextSection(
       labelStyle: `font-family: ${metadata.stack}`,
     })),
   );
-  // Isolate committed values from unrelated settings and translation refreshes.
   const terminalFontFamily = createMemo(() => props.terminalFontFamily ?? "");
   return (
     <section id={APPEARANCE_SETTINGS_TARGET_IDS.typography} class="settings-section">
@@ -52,6 +51,7 @@ export function TextSection(
         <LanguageRow {...props} />
         <div id={APPEARANCE_SETTINGS_TARGET_IDS.textSize}>
           <SettingsRow
+            setting="local.textScale"
             title={t("configView.appearance.textSize")}
             description={t("quickSettings.personal.browserOnly")}
             stackedOnNarrow={true}
@@ -76,6 +76,7 @@ export function TextSection(
             const face = createMemo(() => resolveTypefaces(props.presentedTheme.id)[slot]);
             return (
               <SettingsRow
+                setting={isUi ? "local.fontUi" : "local.fontChat"}
                 title={title()}
                 stackedOnNarrow={true}
                 control={
@@ -89,9 +90,6 @@ export function TextSection(
                       options: [
                         {
                           value: "theme",
-                          // Both slots say "Theme default": Dash and Absolutely default
-                          // chat to a serif that intentionally differs from the interface
-                          // face, so "match interface" would misname the actual fallback.
                           label: t("configView.appearance.fonts.themeDefault"),
                           description: t("configView.appearance.fonts.themeFace", {
                             theme: props.presentedTheme.label,
@@ -117,6 +115,7 @@ export function TextSection(
           }}
         </For>
         <SettingsRow
+          setting="local.terminalFontFamily"
           title={t("configView.appearance.fonts.terminal")}
           description={
             <>
@@ -161,7 +160,7 @@ export function TextSection(
             </>
           }
         />
-        <div class="settings-row settings-row--stacked">
+        <div class="settings-row settings-row--stacked" data-settings-info>
           <div class="settings-typography-preview">
             <div class="settings-typography-preview__caption">
               {t("configView.appearance.fonts.brandedPreviewCaption", {

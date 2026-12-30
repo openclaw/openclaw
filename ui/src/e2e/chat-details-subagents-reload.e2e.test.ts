@@ -62,7 +62,10 @@ suite.define(() => {
             key: controlUiBundledSettingsStorageKey(suite.server.baseUrl),
             settings: {
               sessionKey,
-              sidebarPrefs: fixture.paneChromeSettings,
+              sidebarPrefs: {
+                ...fixture.paneChromeSettings,
+                "openclaw:sidebar:sessions:show-system": "true",
+              },
               sidebarSessionLayouts: {
                 [sessionKey]: dashboardLayout("side-panel-column", "dashboard", false),
               },

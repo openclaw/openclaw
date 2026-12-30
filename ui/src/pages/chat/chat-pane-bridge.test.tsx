@@ -14,6 +14,7 @@ import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import type { ChatPaneProps } from "./chat-pane.tsx";
 import "./chat-pane.tsx";
 import { discardPrewarmedChatSnapshot, prewarmChatSnapshot } from "./chat-snapshot-prewarm.ts";
+import * as desktop from "./components/chat-details-desktop-loader.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -228,6 +229,7 @@ it("opens provider findings through the mounted pane's first rendered frame", as
 
 it.each([
   "ready",
+  "dashboard-link",
   "holding",
   "fallback",
   "unavailable",
@@ -259,6 +261,10 @@ it.each([
       document.documentElement.removeAttribute("data-openclaw-warm-frame");
     });
     const fixture = mountedFixture("snapshot-admission");
+    const details = outcome === "dashboard-link" ? createDeferred<never>() : undefined;
+    using load = details
+      ? vi.spyOn(desktop, "loadChatDetailsDesktopComposition").mockReturnValue(details.promise)
+      : undefined;
     const gateway = fixture.context.gateway;
     gateway.snapshot.phase = "connecting";
     Object.defineProperty(gateway.snapshot.client, "offlineRecoveryScope", { value: "account-a" });
@@ -294,6 +300,7 @@ it.each([
       active: true,
       ownsRouteComposer: true,
       presentationId: "snapshot-active",
+      routeFace: details ? "dashboard" : undefined,
       sessionSnapshotStore: new SessionSnapshotStore(),
     });
     const inactive = fixture.render({
@@ -323,6 +330,9 @@ it.each([
           messages: [{ role: "assistant", content: "Stored conversation" }],
           pagination: { hasMore: false, completeSnapshot: true },
           sessionId: "snapshot-session",
+          details: details
+            ? { locale: "en", docking: { layout: JSON.stringify([window.innerWidth]), wide: true } }
+            : undefined,
           sessionState: {
             archived: true,
             unarchiveAllowed: false,
@@ -333,16 +343,27 @@ it.each([
       await prepared;
       await vi.advanceTimersByTimeAsync(0);
       flush();
+      if (details) {
+        expect(view.pane.routeFace).toBe("dashboard");
+        expect(load).toHaveBeenCalledOnce();
+        expect(view.pane.querySelector(".lazy-view-state--route")).not.toBeNull();
+        expect(view.pane.querySelector("textarea")).toBe(bootComposer);
+        expect(bootComposer.value).toBe("Keep the pending draft");
+        details.reject(new Error("Details unavailable"));
+        await vi.advanceTimersByTimeAsync(0);
+        flush();
+      }
       expect(view.pane.querySelector(".chat-pane__header")).not.toBeNull();
       expect(view.pane.querySelector(".lazy-view-state--route")).toBeNull();
       expect(view.pane.querySelector(".chat-pane__parent-session")?.textContent).toContain(
         "Stored parent",
       );
-      expect(view.pane.querySelector(".agent-chat__disabled-banner--replacement")).not.toBeNull();
+      await waitForSolid(() =>
+        expect(view.pane.querySelector(".agent-chat__disabled-banner--replacement")).not.toBeNull(),
+      );
       expect(view.pane.querySelector(".agent-chat__input")).toBeNull();
       expect(view.pane.querySelector('[data-cached-session="true"]')).not.toBeNull();
       if (outcome === "holding") {
-        // The existing held-warm split is inside the mounted pane, not before it.
         expect(yieldTask).toHaveBeenCalledOnce();
         expect(view.pane.textContent).not.toContain("Stored conversation");
         expect(view.pane.querySelector(".chat-conversation-loading")).toBeNull();

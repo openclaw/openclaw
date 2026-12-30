@@ -34,7 +34,6 @@ export type ManagedHandoffSentinelRequest = {
   helper: ManagedHandoffLease["helper"];
 };
 
-/** Classify without credentials; only a fresh TS runtime resolves the PostgreSQL connection. */
 export async function resolveManagedHandoffStateEngine(env: NodeJS.ProcessEnv) {
   const selected = getDatabaseEngineSelection();
   if (selected) {
@@ -107,7 +106,6 @@ function executeOperation(
     : recordManagedHandoffSentinelOutcome(operation.input, env, assertCurrent);
 }
 
-/** Parent IPC and successor RPC share the same effect-time lease authority and policy. */
 export function runManagedHandoffSentinelOwnerRequest(
   input: ManagedHandoffSentinelRequest,
   env: NodeJS.ProcessEnv = process.env,
@@ -122,7 +120,6 @@ export function runManagedHandoffSentinelOwnerRequest(
   return executeOperation(input.operation, assertCurrent, env);
 }
 
-/** A new installed-runtime process owns config/driver loading after candidate schema changes. */
 export async function executeInstalledHandoffSentinelOperation(
   input: ManagedHandoffSentinelRequest,
 ) {

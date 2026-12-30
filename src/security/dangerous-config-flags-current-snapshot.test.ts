@@ -1,4 +1,3 @@
-// Verifies current dangerous-config snapshot output.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { resolvePluginConfigContractsById } from "../plugins/config-contracts.js";
@@ -39,7 +38,6 @@ describe("collectEnabledInsecureOrDangerousFlags current metadata snapshot", () 
         [
           "acpx",
           {
-            id: "acpx",
             origin: "bundled",
             configContracts: {
               dangerousFlags: [{ path: "permissionMode", equals: "approve-all" }],

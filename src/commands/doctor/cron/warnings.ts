@@ -18,9 +18,11 @@ import { resolveAgentModelPrimaryValue } from "../../../config/model-input.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveCronDeliveryPlan } from "../../../cron/delivery-plan.js";
 import type { CronJob } from "../../../cron/types.js";
+import { resolveUpdateRehearsalRoot } from "../../../infra/update-rehearsal-paths.js";
 import { PluginSetupPreparationRequiredError } from "../../../plugins/plugin-setup-module.js";
 import { runExec } from "../../../process/exec.js";
 import { countLabel as pluralize } from "../../doctor-state-integrity-format.js";
+import { isUpdateDoctorLintPass } from "../shared/update-phase.js";
 
 type CrontabReader = () => Promise<{ stdout?: unknown; stderr?: unknown }>;
 
@@ -122,34 +124,26 @@ function canonicalChannelKey(value: string): string {
   return normalizeChatChannelId(value) ?? value.trim().toLowerCase();
 }
 
-// Resolve the channel snapshot only when an enabled job or a configured default
-// destination names a concrete channel.
 async function collectCronDeliveryTargetAdvisory(params: {
   cfg: OpenClawConfig;
   jobs: Array<Record<string, unknown>>;
 }): Promise<string | null> {
   const concreteTargets: Array<{ channel: string; job: Record<string, unknown> }> = [];
   for (const job of params.jobs) {
-    // Only an explicit delivery object pins a concrete channel; without one the plan resolves
-    // to the pseudo "last" route decided at run time, which doctor cannot validate ahead of time.
     if (job.enabled === false || !isRecord(job.delivery) || job.delivery.mode !== "announce") {
       continue;
     }
     const plan = resolveCronDeliveryPlan(job as unknown as CronJob);
-    // Skip webhook/none (no chat channel) and announce-to-`last` (resolved from runtime state).
     if (plan.mode === "announce" && plan.channel && plan.channel !== "last") {
       concreteTargets.push({ channel: plan.channel, job });
     }
   }
-  // Route-less jobs resolve these at run time, so a default on a missing channel
-  // fails every job that falls back to it.
   const defaultTargets = listCronDefaultDestinationChannels(params.cfg.cron);
   if (concreteTargets.length === 0 && defaultTargets.length === 0) {
     return null;
   }
 
   const availableKeys = new Set<string>();
-  // Setup fallback includes configured channels even when no Gateway is running.
   const plugins = await listReadOnlyChannelPluginsForConfigAsync(params.cfg, {
     includePersistedAuthState: false,
     includeSetupFallbackPlugins: true,
@@ -215,7 +209,6 @@ export async function noteCronDeliveryTargetAdvisory(params: {
     if (error instanceof PluginSetupPreparationRequiredError) {
       throw error;
     }
-    // Channel resolution is best-effort; never let an advisory break the doctor cron flow.
     return;
   }
   if (advisory) {
@@ -227,9 +220,14 @@ export async function collectLegacyWhatsAppCrontabHealthWarning(
   params: {
     platform?: NodeJS.Platform;
     readCrontab?: CrontabReader;
+    env?: NodeJS.ProcessEnv;
   } = {},
 ): Promise<string | null> {
   if ((params.platform ?? process.platform) !== "linux") {
+    return null;
+  }
+  const env = params.env ?? process.env;
+  if (isUpdateDoctorLintPass(env) || resolveUpdateRehearsalRoot(env) !== undefined) {
     return null;
   }
 

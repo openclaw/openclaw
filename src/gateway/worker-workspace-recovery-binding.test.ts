@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   getRuntimeConfig,
   resetConfigRuntimeState,
@@ -92,7 +93,6 @@ vi.mock("../config/sessions/session-accessor.sqlite-scope.js", async (importOrig
       ...args: Parameters<typeof actual.runExclusiveSqliteSessionWrite<T>>
     ) => {
       const pending = actual.runExclusiveSqliteSessionWrite(...args);
-      // Observe enqueueing without replacing the real writer or supplying its authority.
       if (args[2] === "session.transcript.report") {
         boundary.onReportQueued?.();
       }
@@ -373,13 +373,9 @@ it.each(["SQL recovery report", "Git conflict retirement"] as const)(
       }
       const beforeRef = report ? undefined : await readRef(priorRef);
       const beforeTranscript = report ? undefined : await loadTranscriptEvents(a);
-      const held = createDeferredCore();
-      const release = createDeferredCore();
+      const heldGate = createEnteredGate();
       const queued = createDeferredCore();
-      const wait = async () => {
-        held.resolve();
-        await release.promise;
-      };
+      const wait = heldGate.wait;
       let blocker: Promise<void> | undefined;
       onReconcile.mockImplementation(async (request) => {
         if (report) {
@@ -392,7 +388,7 @@ it.each(["SQL recovery report", "Git conflict retirement"] as const)(
               "session.transcript.batch",
             )
           : enqueueGitRefMutation(boundary.worktreePath, ".git", wait);
-        await held.promise;
+        await heldGate.entered;
         boundary[hook] = () => queued.resolve();
         if (report) {
           throw new Error("Remote verification failed after the result was retained");
@@ -413,7 +409,6 @@ it.each(["SQL recovery report", "Git conflict retirement"] as const)(
         if (!report) {
           expect(pending[0]!.workspaceAcceptedAtMs).not.toBeNull();
         }
-        // Replace the durable owner while this process waits on the real writer.
         await placements.clearLocalTurnClaimsAfterRestartAsync();
         await placements.claimTurn({
           ...REQUEST,
@@ -422,7 +417,7 @@ it.each(["SQL recovery report", "Git conflict retirement"] as const)(
           owner: claim.owner,
         });
         expect(placements.validateWorkspaceResultClaim(claim)).toBe(false);
-        release.resolve();
+        heldGate.release();
         await recovering;
 
         if (applied) {
@@ -443,7 +438,7 @@ it.each(["SQL recovery report", "Git conflict retirement"] as const)(
         expect(destroy).not.toHaveBeenCalled();
       } finally {
         boundary[hook] = undefined;
-        release.resolve();
+        heldGate.release();
         await blocker;
         await recovering;
       }

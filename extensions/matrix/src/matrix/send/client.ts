@@ -16,9 +16,6 @@ export function resolveMediaMaxBytes(
 ): number | undefined {
   const matrixCfg = resolveMatrixAccountConfig({ cfg, accountId });
   const mediaMaxMb = matrixCfg.mediaMaxMb;
-  // Only a positive value is a cap, matching CommonMediaMaxMbSchema. `0` or a negative
-  // number would become a literal 0-byte limit that rejects every outbound media send;
-  // fall through to the unset path instead. Inbound floors the same field (monitor/index.ts).
   return typeof mediaMaxMb === "number" && mediaMaxMb > 0 ? mediaMaxMb * 1024 * 1024 : undefined;
 }
 
@@ -32,28 +29,26 @@ export async function withResolvedMatrixSendClient<T>(
   return await withResolvedMatrixClient(
     {
       ...opts,
-      // One-off outbound sends still need a started client so room encryption
-      // state and live crypto sessions are available before sendMessage/sendEvent.
       readiness: "started",
     },
     (client, abortSignal) => {
-      // A pre-resolved client used to skip this guard. Retirement aborts the
-      // monitor signal while that client can still belong to another monitor.
       const monitorSignal = getMatrixMonitorTaskSignal();
-      if (!opts.signal && !opts.assertDirectAdapterHandoff && !monitorSignal) {
+      const signals = [opts.signal, monitorSignal, abortSignal].filter(
+        (signal): signal is AbortSignal => signal !== undefined,
+      );
+      if (signals.length === 0 && !opts.assertDirectAdapterHandoff) {
         return run(client, abortSignal);
       }
       return withMatrixSendCurrentness(
         client,
         () => {
           opts.assertDirectAdapterHandoff?.();
-          // The SDK scheduler can drain this send in another monitor's context.
-          // Keep the signal captured at entry so retirement follows this send.
           monitorSignal?.throwIfAborted();
           opts.signal?.throwIfAborted();
           abortSignal?.throwIfAborted();
         },
         () => run(client, abortSignal),
+        signals.length > 0 ? AbortSignal.any(signals) : undefined,
       );
     },
   );

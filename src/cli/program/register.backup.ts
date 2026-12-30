@@ -2,6 +2,7 @@ import type { Command } from "commander";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
 import { runCommandWithRuntime } from "../cli-utils.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import { addGatewayClientOptions } from "../gateway-rpc.js";
 import { formatDocsHelp, formatHelpExamples } from "../help-format.js";
 import { collectOption, parseStrictPositiveIntOption } from "./helpers.js";
@@ -51,6 +52,11 @@ export function registerBackupCommand(program: Command) {
       "Omit registered regenerable worktree templates, not live checkouts",
       false,
     )
+    .option(
+      "--exclude-migration-backups",
+      "Omit Doctor's retained pre-migration database originals",
+      false,
+    )
     .option("--only-config", "Back up only the active JSON config file", false)
     .option("--no-include-workspace", "Exclude workspace directories from the backup")
     .addHelpText(
@@ -76,6 +82,30 @@ export function registerBackupCommand(program: Command) {
           ],
           ["openclaw backup create --only-config", "Back up only the active JSON config file."],
         ])}`,
+    );
+
+  backup
+    .command("cleanup-postgres")
+    .description(
+      "Review historical Doctor server copies and remove only explicitly selected copies",
+    )
+    .option(
+      "--dry-run",
+      "Preview copies and estimated reclaimable space without deleting (default)",
+    )
+    .option(
+      "--remove <capture-id>",
+      "Select one legacy capture by ID (repeatable)",
+      collectOption,
+      [],
+    )
+    .option("--yes", "Confirm permanent removal of the selected copies", false)
+    .option("--json", "Output JSON", false)
+    .action(
+      backupAction(
+        async () =>
+          (await import("../../commands/backup-postgres-cleanup.js")).backupPostgresCleanupCommand,
+      ),
     );
 
   for (const operation of ["verify", "restore"] as const) {
@@ -147,8 +177,8 @@ export function registerBackupCommand(program: Command) {
             await run(defaultRuntime, { ...opts, archive });
             return;
           }
-          if (opts.namespace) {
-            throw new Error("--namespace requires --from <location>.");
+          if (opts.namespace !== undefined) {
+            throwExpectedCliError("--namespace requires --from <location>.");
           }
           const run = restore
             ? (await import("../../commands/backup-restore.js")).backupRestoreCommand

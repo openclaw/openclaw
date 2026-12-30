@@ -1,22 +1,4 @@
-// "Move to new keys" (`openclaw id rebind`): the Gateway half of the re-bind ceremony
-// (enrollment.md, "Re-bind"). Only the operator on this machine runs it (direct loopback),
-// and it works with remote access off, which is the lost-key case.
-//
-// 1. prepare stages the next keys: K_gw' in `gateway.key.next` (here) and K_srv' in
-//    `endpoint.key.next` (by a one-shot tunnel child; the Gateway never reads that file).
-//    Preparing again reuses them. The authority returns what R signs; nothing is committed.
-// 2. The CLI or local Control UI derives R from the recovery kit and signs the binding.
-// 3. commit stages again (the same keys), and the authority stores the binding only if it
-//    names exactly those keys at the next binding_seq. From then on the stored binding alone
-//    says which keys are current: the key rule at every start promotes the `.next` files, so
-//    a crash anywhere after the commit finishes the move on the next start.
-// 4. Remote access restarts on the new keys and the publication owner publishes the new
-//    descriptor with its snapshot; until Discovery has it, the publication stays pending.
-//
-// The steps run one at a time (staging, commit and cancel touch the same key files), and a
-// re-bind starts only once the claw's registration at Discovery is settled: a registration
-// whose receipt was lost can be recovered only with the K_gw Discovery registered.
-import fs from "node:fs";
+import fs from "node:fs/promises";
 import type { Channel } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 import type { AuthorityRefusal } from "./authority-result.js";
@@ -41,22 +23,18 @@ const refusal = (code: string, detail: string): AuthorityRefusal => ({ ok: false
 const notLocal = () =>
   refusal("not_local_operator", "moving to new keys only works on the computer running this claw");
 
-/** The keys a re-bind moves to; the tunnel child stages K_srv'. */
 async function stageKeys(stateDir: string) {
-  return { kGw: stageGatewayKey(stateDir), kSrv: await stageEndpointKey(stateDir) };
+  return { kGw: await stageGatewayKey(stateDir), kSrv: await stageEndpointKey(stateDir) };
 }
 
-/** A re-bind step, and what commit (the signed binding) and prepare/commit (the code) take. */
 export type RebindAction = "prepare" | "commit" | "cancel";
 export type RebindInput = { binding?: unknown; code?: string };
 
-/** A persisted move stays successful even if activating or publishing its keys fails. */
 export type RebindCommitResult = { ok: true; moved: true; bindingSeq: number } & (
   | { followUpError?: never }
   | { published: null; followUpError: string; nextStep: "openclaw id status" }
 );
 
-/** Discovery's published descriptor for the claw (untrusted), or why it could not be read. */
 export type PublishedLookup = { descriptor: unknown } | { error: string; detail: string };
 
 type Deps = {
@@ -64,16 +42,12 @@ type Deps = {
   getConfig: () => GatewayOpenClawIdConfig | undefined;
   getAuthority: () => Promise<OpenClawIdAuthority>;
   gatewayKey: ReturnType<typeof createServiceGatewayKey>;
-  /** Restarts remote access, so the tunnel child and K_gw follow the stored binding. */
   restartRemoteAccess: () => Promise<OpenClawIdStatus>;
-  /** Keeps the owner account's code in memory for publishing the committed re-bind. */
   holdCode: (code: string | undefined) => void;
   log: { info: (message: string) => void };
 };
 
 export function createServiceRebind(deps: Deps) {
-  // Settles a registration whose receipt is missing, with the K_gw Discovery knows. A claw
-  // Discovery never registered (`not_found`) re-binds freely: it registers later with a code.
   const settledRegistration = async (
     owner: OpenClawIdAuthority,
   ): Promise<AuthorityRefusal | undefined> => {
@@ -104,8 +78,6 @@ export function createServiceRebind(deps: Deps) {
     return owner;
   };
 
-  // Discovery's published descriptor, read with the owner's code and the staged K_gw (the
-  // current one may be lost). Untrusted: the CLI verifies it with the root from the kit.
   const published = async (clawId: string, code: string | undefined): Promise<PublishedLookup> => {
     const discoveryUrl = deps.getConfig()?.discoveryUrl;
     if (!code || !discoveryUrl) {
@@ -122,8 +94,6 @@ export function createServiceRebind(deps: Deps) {
     }
   };
 
-  // Stages the next keys and returns the binding R must sign, with Discovery's published
-  // descriptor when the owner's code reads it. Local only.
   const prepare = async (
     channel: Channel | undefined,
     code: string | undefined,
@@ -150,7 +120,6 @@ export function createServiceRebind(deps: Deps) {
     return isCurrent() ? result : cancelled();
   };
 
-  // Stores the R-signed binding for the staged keys, then moves remote access to them.
   const commit = async (
     channel: Channel | undefined,
     binding: unknown,
@@ -180,7 +149,6 @@ export function createServiceRebind(deps: Deps) {
     try {
       deps.log.info(`openclaw-id: moved to new keys (binding ${result.bindingSeq})`);
       deps.holdCode(code);
-      // The stored binding's lead over the published sequence already makes publication pending.
       const status = await deps.restartRemoteAccess();
       if (status.state === "failed" || status.state === "keys_refused") {
         throw new Error(status.reason);
@@ -196,8 +164,6 @@ export function createServiceRebind(deps: Deps) {
     }
   };
 
-  // Deletes the staged keys of a re-bind that was not committed. A staged key the stored
-  // binding names (committed, not promoted yet) stays. Local only.
   const cancel = async (channel: Channel | undefined): Promise<{ ok: true } | AuthorityRefusal> => {
     const owner = await linkedOwner(channel);
     if ("ok" in owner) {
@@ -206,9 +172,9 @@ export function createServiceRebind(deps: Deps) {
     const bound = owner.current()?.binding?.body;
     const stateDir = deps.getStateDir();
     const stagedGateway = stagedKeyPath(gatewayKeyPath(stateDir));
-    const gatewayKey = loadKeyFile(stagedGateway);
+    const gatewayKey = await loadKeyFile(stagedGateway);
     if (gatewayKey && `ed25519:${ed25519PublicKeyHex(gatewayKey)}` !== bound?.k_gw) {
-      fs.rmSync(stagedGateway, { force: true });
+      await fs.rm(stagedGateway, { force: true });
     }
     gatewayKey?.fill(0);
     await discardStagedEndpointKey(stateDir, bound?.k_srv ?? "");
@@ -217,7 +183,6 @@ export function createServiceRebind(deps: Deps) {
 
   let lane: Promise<unknown> = Promise.resolve();
   return {
-    /** Runs one re-bind step after the previous one finished. */
     run(
       action: RebindAction,
       channel: Channel | undefined,

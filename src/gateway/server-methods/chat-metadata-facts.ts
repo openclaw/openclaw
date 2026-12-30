@@ -10,6 +10,7 @@ import {
   getPublishedPreparedModelCatalogOwnerSnapshot,
 } from "../../agents/prepared-model-catalog.js";
 import { getPreparedModelFullCatalogAuth } from "../../agents/prepared-model-runtime-auth.js";
+import { PreparedModelRuntimeOwnerNotPublishedError } from "../../agents/prepared-model-runtime.errors.js";
 import { resolveRuntimeModelConfigCacheKey } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getActivePluginRegistryVersion } from "../../plugins/runtime.js";
@@ -32,6 +33,8 @@ export type PreparedGenerationFacts = {
   agents: PreparedAgentFacts[];
 };
 
+export class ChatMetadataStartingError extends PreparedModelRuntimeOwnerNotPublishedError {}
+
 export class ChatMetadataSnapshotUnavailableError extends Error {
   constructor(message = "prepared chat metadata snapshot is unavailable") {
     super(message);
@@ -39,17 +42,17 @@ export class ChatMetadataSnapshotUnavailableError extends Error {
   }
 }
 
-// Only publication can replace a retired owner's facts; retrying the same generation cannot.
+export class ChatMetadataOwnerRetiredError extends ChatMetadataSnapshotUnavailableError {}
+
 export function assertPreparedAgentCurrent(agent: ChatMetadataProjectionFacts) {
   if (!agent.owner.isCurrent()) {
-    throw new ChatMetadataSnapshotUnavailableError(
+    throw new ChatMetadataOwnerRetiredError(
       `prepared chat metadata owner retired for agent "${agent.agentId}"`,
     );
   }
 }
 
 export function authStoresCurrent(facts: PreparedGenerationFacts) {
-  // Shared ownership cannot change within this synchronous scan; resolve it again next read.
   let sharedRevision: number | undefined;
   return facts.agents.every(
     ({ owner, authStoreRevision }) =>
@@ -69,11 +72,8 @@ export function captureGenerationFacts(config: OpenClawConfig): PreparedGenerati
         .filter((agentId) => !readAgentDatabaseReadAdmissionRefusal(agentId))
         .flatMap((rawAgentId): PreparedAgentFacts[] => {
           const agentId = normalizeAgentId(rawAgentId);
-          // Metadata follows the published lifecycle owner while its replacement gate owns turnover;
-          // display-only config publications must not make that still-current owner disappear.
           const owner = getPublishedPreparedModelCatalogOwnerSnapshot({ agentId, config });
           if (!owner) {
-            // An absent agent must not withdraw metadata for the published, healthy fleet.
             return [];
           }
           const workspaceDir = owner.workspaceDir ?? resolveAgentWorkspaceDir(config, agentId);
@@ -101,7 +101,6 @@ export function captureGenerationFacts(config: OpenClawConfig): PreparedGenerati
               authStoreRevision: `${getRuntimeAuthProfileStoreMetadataRevision(owner.agentDir)}:${getRuntimeAuthProfileStoreMetadataRevision(owner.inheritedAuthDir)}`,
               authCatalogRevision: `${getRuntimeAuthProfileStoreCatalogRevision(owner.agentDir)}:${getRuntimeAuthProfileStoreCatalogRevision(owner.inheritedAuthDir)}`,
               modelCatalog: catalog,
-              // Failure is visible metadata; in-flight discovery does not invalidate usable rows.
               catalogRefreshFailed: catalog.refreshFailed === true,
               skillsVersion: getSkillsSnapshotVersion(workspaceDir),
             },
@@ -131,12 +130,10 @@ export function agentFactsMatch(
     (scope === "commands"
       ? left.skillsVersion === right.skillsVersion &&
         left.owner.workspaceDir === right.owner.workspaceDir
-      : // Config stamping replaces the reader object without replacing its generation.
-        left.owner.isCurrent === right.owner.isCurrent &&
+      : left.owner.isCurrent === right.owner.isCurrent &&
         (scope === "catalog-notification"
           ? left.authCatalogRevision === right.authCatalogRevision
           : left.authStoreRevision === right.authStoreRevision) &&
-        // Full catalogs carry their own paired auth generation.
         left.modelCatalog === right.modelCatalog &&
         (scope === "auth" || left.catalogRefreshFailed === right.catalogRefreshFailed) &&
         (scope !== "metadata" || left.skillsVersion === right.skillsVersion)),

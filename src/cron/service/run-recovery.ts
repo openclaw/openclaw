@@ -17,9 +17,7 @@ export async function recoverCronRuns(state: CronServiceState): Promise<Set<stri
       nowMs: state.deps.nowMs(),
       cronConfig: state.deps.cronConfig,
       defaultAgentId: state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
-      // A cron reload's replacement starts while the previous owner's runs settle here.
       liveReceiptIds: listLiveCronRunReceiptIds(state),
-      failureRepairTimeoutMs: state.deps.failureRepairTimeoutMs,
     },
   });
   applyCronRuntimeRowsToState(state, outcome.jobs, outcome.removedJobIds);

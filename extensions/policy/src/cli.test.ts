@@ -4,7 +4,6 @@ import { isAbsolute, join } from "node:path";
 import { Command } from "commander";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
-import { clearConfigCache } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerPolicyCli } from "./cli.js";
@@ -196,7 +195,6 @@ async function writeExplicitFleetConfig() {
     },
     { path: "policy.jsonc" },
   );
-  clearConfigCache();
   return { alphaWorkspace, betaWorkspace };
 }
 
@@ -215,7 +213,6 @@ describe("policy commands", () => {
       Reflect.deleteProperty(process.stdout, "isTTY");
     }
     vi.unstubAllEnvs();
-    clearConfigCache();
     await fs.rm(workspaceDir, { recursive: true, force: true });
   });
 

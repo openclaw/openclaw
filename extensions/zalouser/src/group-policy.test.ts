@@ -1,4 +1,3 @@
-// Zalouser tests cover group policy plugin behavior.
 import {
   resolveScopeRequireMention,
   resolveScopeToolsPolicy,
@@ -23,7 +22,6 @@ describe("zalouser group policy helpers", () => {
       buildZalouserGroupCandidates({
         groupId: "123",
         groupName: "Team Alpha",
-        includeGroupIdAlias: true,
         allowNameMatching: true,
       }),
     );

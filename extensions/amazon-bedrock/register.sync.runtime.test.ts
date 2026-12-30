@@ -1,5 +1,6 @@
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { describe, expect, it, vi } from "vitest";
+import { bedrockModel } from "./bedrock.test-support.js";
 import amazonBedrockPlugin from "./index.js";
 
 vi.mock("@aws-sdk/client-bedrock", () => {
@@ -17,6 +18,29 @@ vi.mock("@aws-sdk/client-bedrock", () => {
     destroy = vi.fn();
   }
   return { BedrockClient, GetInferenceProfileCommand };
+});
+
+it("retains the selected Ergo default through registration and catalog normalization", async () => {
+  const plugin = await registerSingleProviderPlugin(amazonBedrockPlugin);
+  const route = {
+    provider: "amazon-bedrock",
+    modelId: "deployment",
+    params: { canonicalModelId: "amazon.ergo-1.0" },
+  };
+  const model = bedrockModel({ id: route.modelId, params: route.params, reasoning: false });
+  const normalized = plugin.normalizeResolvedModel?.({ ...route, model });
+  expect(normalized).toMatchObject({
+    reasoning: true,
+    thinkingLevelMap: { off: null, minimal: null, xhigh: "xhigh", max: "max" },
+  });
+  const policy = plugin.resolveThinkingProfile?.({
+    ...route,
+    api: model.api,
+    reasoning: normalized?.reasoning,
+    agentRuntime: "openclaw",
+    modelProfileDefaultThinkingLevel: "high",
+  });
+  expect(policy).toMatchObject({ defaultLevel: "medium", requestedDefaultLevel: "high" });
 });
 
 describe("Amazon Bedrock registration cache policy", () => {
@@ -43,7 +67,7 @@ describe("Amazon Bedrock registration cache policy", () => {
       model,
       streamFn: (_model: unknown, _context: unknown, options: Record<string, unknown>) => options,
     } as never);
-    const result = wrapped?.(
+    const result = (await wrapped?.(
       model,
       {
         messages: [
@@ -59,7 +83,7 @@ describe("Amazon Bedrock registration cache policy", () => {
         ],
       } as never,
       { cacheRetention: "short" },
-    ) as unknown as { onPayload?: (value: typeof payload, model: unknown) => Promise<void> };
+    )) as unknown as { onPayload?: (value: typeof payload, model: unknown) => Promise<void> };
 
     expect(result.onPayload).toBeTypeOf("function");
     await result.onPayload?.(payload, model);

@@ -1,13 +1,3 @@
-// Prepare with worktree-hydration-fixture.py --advancing --shallow
-// --extra-refs 13505 --extra-packs 1326 --linked-worktrees 2437.
-// Run serially: node --import ./scripts/tsx.mjs scripts/perf/publication-fetch-measure.ts
-// --fixture <task-owned fixture> --output <new directory> [--base-file <saved transport.ts>]
-// [--contents | --present | --base-refresh | --sequential-fork] [--allocation]
-// --sequential-fork uses empty-source-fork-fixture.py and measures the second
-// missing commit after an untimed first acquisition. It never reads a session DB.
-// Each run restores only this disposable fixture's acquired packs and tracking ref.
-// Compare five counterbalanced A/B and A/A pairs. Accept lower owner wall/CPU with
-// identical received objects and usable ancestry/content; report residual native scans.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -18,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -121,7 +112,6 @@ try {
       options,
     );
   };
-  // The long-lived Gateway already owns its spawn worker. Exclude its first boot.
   await owner.runPublicationCommand(["git", "--version"], {
     cwd,
     env: { GIT_TRACE2_PERF: undefined, GIT_TRACE_PACKET: undefined },
@@ -147,12 +137,7 @@ try {
     }
   }
   if (values.allocation) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 1024,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 1024);
   }
   const loadBefore = os.loadavg();
   const cpuBefore = process.cpuUsage();

@@ -39,8 +39,11 @@ type QuestionDisclosure = {
   questionCollapsed: boolean;
 };
 
-/** One disclosure lifetime belongs to the pane, above replaceable composer renderers. */
-export function createComposerQuestions(paneId: string, readProps: () => QuestionInput | null) {
+export function createComposerQuestions(
+  paneId: string,
+  readProps: () => QuestionInput | null,
+  readVisibility = () => readProps()?.transcriptVisible,
+) {
   const state = getChatComposerState(paneId);
   const transcript = getTranscriptState(paneId);
   const revision = projectSource(transcript, {
@@ -48,7 +51,7 @@ export function createComposerQuestions(paneId: string, readProps: () => Questio
     subscribe: subscribeAsyncQuestionState,
     equality: "revision",
   });
-  const visibility = createMemo(() => projectPresentation(readProps()?.transcriptVisible ?? true));
+  const visibility = createMemo(() => projectPresentation(readVisibility() ?? true));
   const visibleRevision = createParkedProjection(
     () => revision.read(),
     () => visibility().read(),
@@ -64,8 +67,8 @@ export function createComposerQuestions(paneId: string, readProps: () => Questio
       merge(props, {
         queue: props.getQueue?.() ?? props.queue,
         onReopen: (itemId, scope) => {
-          state.restoreComposerFocus ||= state.questionTakeoverActive;
-          state.questionTakeoverActive = false;
+          state.restoreComposerFocus ||= state.questionFocusActive;
+          state.questionFocusActive = false;
           select(JSON.stringify([scope, itemId]));
         },
       } satisfies Partial<Parameters<typeof createAsyncQuestionPresentation>[1]>),
@@ -85,7 +88,7 @@ export function createComposerQuestions(paneId: string, readProps: () => Questio
               return {
                 key: `gateway:${prompt.id}`,
                 asyncIdentity: null,
-                takesOverComposer: requestedBySession === undefined,
+                restoreComposerOnClose: requestedBySession === undefined,
                 panel: (options: QuestionPanelOptions) =>
                   createGatewayQuestionPanelProps(prompt, {
                     ...options,
@@ -114,7 +117,7 @@ export function createComposerQuestions(paneId: string, readProps: () => Questio
               ? asyncQuestions.pending.map((question) => ({
                   key: JSON.stringify([asyncQuestions.scope, question.itemId]),
                   asyncIdentity: asyncIdentity(question.itemId),
-                  takesOverComposer: false,
+                  restoreComposerOnClose: false,
                   panel: (options: QuestionPanelOptions) =>
                     createAsyncQuestionPanelProps(question, asyncQuestions, options),
                 }))
@@ -139,7 +142,6 @@ export function createComposerQuestions(paneId: string, readProps: () => Questio
         return;
       }
       const { requests, gatewayIds, asyncIds, editing } = data;
-      // Preserve explicit choices across reconnects; only a newly arriving request chooses a default.
       draft.asyncQuestionIds = asyncIds.filter((id) => draft.asyncQuestionIds.includes(id));
       const newGateway = gatewayIds.find((id) => !draft.gatewayQuestionIds.includes(id));
       draft.gatewayQuestionIds = gatewayIds;

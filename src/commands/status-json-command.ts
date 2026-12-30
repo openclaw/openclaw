@@ -23,7 +23,6 @@ type StatusJsonCommandOptions = {
   all?: boolean;
 };
 
-/** Prevents --agent from implying that the aggregate status report itself is agent-scoped. */
 export function assertStatusUsageAgentScope(opts: StatusJsonCommandOptions): void {
   if (opts.agent !== undefined && opts.usage !== true) {
     throwExpectedCliError("--agent is only valid with --usage");
@@ -51,7 +50,7 @@ export async function runStatusJsonCommand(params: {
       ),
     )
     .catch((error: unknown) =>
-      reportStatusScanFailureUnlessInterrupted(error, params.runtime, opts.timeoutMs),
+      reportStatusScanFailureUnlessInterrupted(error, params.runtime, opts),
     );
   if (!scan) {
     return;
@@ -59,37 +58,45 @@ export async function runStatusJsonCommand(params: {
   const updateRunStatus = await readUpdateRunStatus();
   const includeSecurityAudit = opts.all === true || opts.deep === true;
   const inspectionReason = "Local plugin inspection is not collected in online status.";
-  const { securityAudit, usage, health, lastHeartbeat, gatewayService, nodeService } =
-    await resolveStatusRuntimeSnapshot({
-      config: scan.cfg,
-      sourceConfig: scan.sourceConfig,
-      timeoutMs: opts.timeoutMs,
-      gatewayProbeDeadlineMs: opts.gatewayProbeDeadlineMs,
-      ...(opts.agent ? { agentId: opts.agent } : {}),
-      usage: opts.usage,
-      deep: opts.deep,
-      gatewayReachable: scan.gatewayReachable,
-      ...(scan.gatewayProbe?.startupPhase
-        ? { gatewayStartupPhase: scan.gatewayProbe.startupPhase }
-        : {}),
-      ...(scan.gatewayProbe?.error ? { gatewayProbeError: scan.gatewayProbe.error } : {}),
-      includeSecurityAudit: includeSecurityAudit && !scan.collection,
-      suppressHealthErrors: true,
-      ...(scan.collection && opts.usage
-        ? {
-            resolveUsage: async (input: Parameters<typeof resolveStatusUsageSummary>[0]) => {
-              const { readConfigFileSnapshot, setAppliedRuntimeConfigSnapshot } =
-                await import("../config/config.js");
-              const snapshot = await readConfigFileSnapshot({
-                observe: false,
-                pluginValidation: "core-only",
-              });
-              await setAppliedRuntimeConfigSnapshot(snapshot.runtimeConfig, snapshot.sourceConfig);
-              return resolveStatusUsageSummary({ ...input, config: snapshot.runtimeConfig });
-            },
-          }
-        : {}),
-    });
+  const snapshot = await resolveStatusRuntimeSnapshot({
+    config: scan.cfg,
+    sourceConfig: scan.sourceConfig,
+    timeoutMs: opts.timeoutMs,
+    gatewayProbeDeadlineMs: opts.gatewayProbeDeadlineMs,
+    ...(opts.agent ? { agentId: opts.agent } : {}),
+    usage: opts.usage,
+    deep: opts.deep,
+    gatewayReachable: scan.gatewayReachable,
+    ...(scan.gatewayProbe?.startupPhase
+      ? { gatewayStartupPhase: scan.gatewayProbe.startupPhase }
+      : {}),
+    ...(scan.gatewayProbe?.error ? { gatewayProbeError: scan.gatewayProbe.error } : {}),
+    includeSecurityAudit: includeSecurityAudit && !scan.collection,
+    suppressHealthErrors: true,
+    ...(scan.collection && opts.usage
+      ? {
+          resolveUsage: async (input: Parameters<typeof resolveStatusUsageSummary>[0]) => {
+            const { readConfigFileSnapshot, setAppliedRuntimeConfigSnapshot } =
+              await import("../config/config.js");
+            const configSnapshot = await readConfigFileSnapshot({
+              observe: false,
+              pluginValidation: "core-only",
+            });
+            await setAppliedRuntimeConfigSnapshot(
+              configSnapshot.runtimeConfig,
+              configSnapshot.sourceConfig,
+            );
+            return resolveStatusUsageSummary({ ...input, config: configSnapshot.runtimeConfig });
+          },
+        }
+      : {}),
+  }).catch((error: unknown) =>
+    reportStatusScanFailureUnlessInterrupted(error, params.runtime, opts),
+  );
+  if (!snapshot) {
+    return;
+  }
+  const { securityAudit, usage, health, lastHeartbeat, gatewayService, nodeService } = snapshot;
 
   const databaseEngines = await resolveStatusDatabaseEngines(scan.cfg, scan.summary.databaseStores);
   const backups = await readBackupRunFreshness(scan.env ?? {});
@@ -122,7 +129,6 @@ export async function runStatusJsonCommand(params: {
     memory: scan.memory,
     memoryPlugin: scan.memoryPlugin,
     databaseEngines: {
-      // All selectable engine/search features are supported; deployment qualification is separate.
       experimental: false,
       families: databaseFamilies,
       ...databaseEngines,
@@ -149,7 +155,6 @@ export async function runStatusJsonCommand(params: {
     ...(projectedSecurityAudit ? { securityAudit: projectedSecurityAudit } : {}),
     ...(pluginCompatibility
       ? {
-          // Keep warnings grouped with a count so consumers can test compatibility status cheaply.
           pluginCompatibility: {
             count: pluginCompatibility.length,
             warnings: pluginCompatibility,
@@ -158,7 +163,6 @@ export async function runStatusJsonCommand(params: {
       : {}),
     ...(health || usage || lastHeartbeat
       ? {
-          // Deep/usage fields stay absent in fast mode instead of appearing as null placeholders.
           health,
           usage,
           lastHeartbeat,

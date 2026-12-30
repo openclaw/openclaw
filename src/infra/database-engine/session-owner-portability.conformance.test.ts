@@ -115,7 +115,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
           );
           runOpenClawAgentWriteTransaction(
             () => {
-              // JSON1 paths truncate member labels at NUL; duplicate detection compares whole labels.
               database.db
                 .prepare(
                   "UPDATE session_nodes SET entry_json = ?, entry_valid = 1 WHERE session_key = ?",
@@ -260,7 +259,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
                     parentId: null,
                     message: {
                       role: "user",
-                      // A valid escape exercises SQLite's existing uncompressed identity path.
                       content: "unrelated input body".repeat(2_048) + "\u0001",
                       idempotencyKey: "source:user",
                       __openclaw: { runId: "source-run" },
@@ -378,7 +376,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
           expectControls(rows);
           runOpenClawAgentWriteTransaction(
             () => {
-              // Imported JSON may contain duplicate members; refresh its real stored predicates too.
               const raw = `{"type":"message","id":"source","parentId":null,"message":{"role":"user","idempotencyKey":"source:user","__openclaw":{"runId":"source-run"},"provenance":${JSON.stringify(provenance)},"provenance":"ignored-later-member"}}`;
               createTranscriptPayloadUpdater(
                 database.db,

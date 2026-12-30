@@ -7,7 +7,7 @@ export type TelegramSpooledUpdatePayload = {
   receivedAt: number;
   update: unknown;
   preparedPollAnswer?: PreparedTelegramPollAnswer;
-  /** Topic of the tapped widget, resolved at admission so replays keep the same lane. */
+  adoptedDmThreadId?: number;
   preparedWidgetQuery?: PreparedTelegramWidgetQuery;
 };
 

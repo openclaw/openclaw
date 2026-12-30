@@ -3,8 +3,38 @@ import fs from "node:fs/promises";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { ignoreMissingPath } from "./errno.js";
 import { sameFileMutationFingerprint } from "./file-descriptor.js";
+import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "./node-sqlite.js";
+import { SqliteWalCheckpointBusyError, truncateSqliteWal } from "./sqlite-wal-checkpoint.js";
 
-/** Fence every durable database file an update rollback restores. */
+export async function prepareRestorableDatabaseFiles(
+  databases: readonly string[],
+  stopped = false,
+) {
+  const identities = await inspectRestorableDatabaseFiles(databases);
+  const checkpointed = new Set<string>();
+  if (!stopped) {
+    return { identities, checkpointed };
+  }
+  const walSources = databases.filter(
+    (file) => identities.has(`${file}-wal`) && !identities.has(`${file}-journal`),
+  );
+  for (const file of walSources) {
+    using database = openNodeSqliteDatabase(resolveExistingSqliteFileUri(file));
+    try {
+      truncateSqliteWal(database, file);
+      checkpointed.add(file);
+    } catch (error) {
+      if (!(error instanceof SqliteWalCheckpointBusyError)) {
+        throw error;
+      }
+    }
+  }
+  return {
+    identities: walSources.length ? await inspectRestorableDatabaseFiles(databases) : identities,
+    checkpointed,
+  };
+}
+
 export async function inspectRestorableDatabaseFiles(
   databases: readonly string[],
   previous?: ReadonlyMap<string, BigIntStats>,
@@ -12,10 +42,8 @@ export async function inspectRestorableDatabaseFiles(
 ) {
   const identities = new Map<string, BigIntStats>();
   for (const database of databases) {
-    // Readers mutate/recreate the transient WAL index; only durable files fence capture.
     for (const suffix of ["", "-wal", "-journal"]) {
       const file = `${database}${suffix}`;
-      // Only sidecars may be absent; without a handler a missing main file still rejects.
       const info = await fs
         .lstat(file, { bigint: true })
         .catch(suffix ? ignoreMissingPath : undefined);
@@ -34,7 +62,6 @@ export async function inspectRestorableDatabaseFiles(
       ) {
         throw new Error(`Update database file changed during backup: ${file}.`);
       }
-      // Readers can create an empty WAL beside a checkpointed database.
       if (suffix !== "-wal" || info.size !== 0n) {
         identities.set(file, info);
       }

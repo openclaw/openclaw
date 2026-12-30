@@ -12,7 +12,7 @@ import type { VoiceSessionLookup } from "../../talk/client-voice-session-store.j
 import type { ArchivedSessionEvictionQuery } from "./disk-budget.types.js";
 import type {
   SessionTranscriptRawDeltaLimits,
-  SessionTranscriptVisibleMessageDeltaLimits,
+  VisibleMessageDeltaReadOptions,
 } from "./session-accessor.sqlite-contract.js";
 import type {
   ResolvedTranscriptReadScope,
@@ -29,11 +29,13 @@ import type {
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type { SessionEntryReadWorkerInput } from "./session-entry-read.types.js";
 import type {
+  SessionModelContextForkRead,
   SessionModelContextLimits,
   SessionTranscriptEventMatch,
   SessionTranscriptMatchCaller,
   SessionTranscriptMatchDiagnostics,
 } from "./session-history-read.types.js";
+import type { SessionForkPlanRequest } from "./session-parent-fork.types.js";
 import type { SessionTranscriptAnchorSelection } from "./session-transcript-anchor-read.kernel.js";
 import type { SessionTranscriptAnchorEntry } from "./session-transcript-anchor-read.types.js";
 import type { SessionTranscriptReplaySelection } from "./session-transcript-replay.types.js";
@@ -105,6 +107,13 @@ export type SessionProjectionStatusWorkerInput = {
   sessionId: string;
 };
 
+export type SessionProjectionScanWorkerInput = {
+  kind: "projection-scan";
+  database: { agentId: string; path: string };
+  env: NodeJS.ProcessEnv;
+  after: string;
+};
+
 export type SessionTranscriptAnchorsWorkerInput = {
   kind: "transcript-anchors";
   database: { agentId: string; path: string };
@@ -127,6 +136,7 @@ export type SessionModelContextWorkerInput = {
   admission?: UserTurnTranscriptAdmissionReceipt;
   through?: TranscriptEntryAnchor;
   limits?: SessionModelContextLimits;
+  forkRead?: SessionModelContextForkRead;
   expectedIdentity?: DatabaseFileIdentity;
 };
 
@@ -159,9 +169,16 @@ export type SessionTranscriptDeltaWorkerInput = Omit<
   admission?: UserTurnTranscriptAdmissionReceipt;
 } & (
     | { kind: "transcript-raw-delta"; limits: SessionTranscriptRawDeltaLimits }
-    | { kind: "transcript-visible-delta"; limits: SessionTranscriptVisibleMessageDeltaLimits }
+    | { kind: "transcript-visible-delta"; limits: VisibleMessageDeltaReadOptions }
     | { kind: "transcript-replay-groups"; selection: SessionTranscriptReplaySelection }
   );
+
+export type SessionForkPlanWorkerInput = {
+  kind: "session-fork-plan";
+  database: { agentId: string; path: string };
+  env?: NodeJS.ProcessEnv;
+  plan: SessionForkPlanRequest;
+};
 
 export type SessionTranscriptLatestAssistantWorkerInput = Omit<
   SessionTranscriptWatermarkWorkerInput,
@@ -219,18 +236,18 @@ export type SessionEntriesWorkerInput = {
       storePath: string;
     };
     admission?: UserTurnTranscriptAdmissionReceipt;
-    /** Deliver rendered pages; otherwise only the summary returns. */
     pages: boolean;
-    /** Deliver each observed original message with the pages. */
     messages: boolean;
     prefixLineCount?: number;
   }[];
 };
 
-/** The worker's acknowledged deliveries, in order, for one requested entry. */
 export type SessionEntriesWorkerUpdate =
   | { page: SessionEntryRenderedPage }
-  | { reset: true }
+  | {
+      reset: true;
+      resetMessages?: true;
+    }
   | {
       value:
         | { summary: SessionEntrySummary | null; resetRecallCutoff: SessionResetRecallCutoff }

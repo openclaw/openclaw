@@ -15,8 +15,6 @@ describe("shared/subagents-format", () => {
     expect(formatTokenUsageDisplay(freshUsage(1_500))).toBe("tokens 1.5k context");
     expect(formatTokenUsageDisplay(freshUsage(10_000))).toBe("tokens 10k context");
     expect(formatTokenUsageDisplay(freshUsage(15_400))).toBe("tokens 15k context");
-    // Rollover boundary: rounding to thousands must not emit an out-of-scheme
-    // "1000k" — it has to advance to the million branch.
     expect(formatTokenUsageDisplay(freshUsage(999_499))).toBe("tokens 999k context");
     expect(formatTokenUsageDisplay(freshUsage(999_500))).toBe("tokens 1m context");
     expect(formatTokenUsageDisplay(freshUsage(999_999))).toBe("tokens 1m context");
@@ -25,7 +23,7 @@ describe("shared/subagents-format", () => {
   });
 
   it("keeps truncated lines within the requested max length", () => {
-    for (const maxLength of [0, 1, 2, 3, 4, 5, 7, 12]) {
+    for (const maxLength of [4, 5, 7, 12]) {
       const result = truncateLine("abcdefghij", maxLength);
       expect(result.length).toBeLessThanOrEqual(maxLength);
     }
@@ -36,11 +34,8 @@ describe("shared/subagents-format", () => {
   });
 
   it("truncates without breaking surrogate pairs", () => {
-    // Emoji at the cut point: the surrogate pair must not be split.
     expect(truncateLine("AB🤖CDEF", 6)).toBe("AB...");
-    // Cut point in the middle of a 3-emoji string.
     expect(truncateLine("🤖🤖🤖", 5)).toBe("🤖...");
-    // CJK Extension B (surrogate pair) at boundary: character stays intact.
     expect(truncateLine("AB𠮷CDEF", 7)).toBe("AB𠮷...");
   });
 

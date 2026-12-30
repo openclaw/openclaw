@@ -1,19 +1,11 @@
 import { realpathSync } from "node:fs";
 import path from "node:path";
-import { streamAnthropic } from "@openclaw/ai/internal/anthropic";
-import type { CompactionReplayRejection } from "@openclaw/ai/transports";
 import {
   createAssistantMessageEventStream,
   type AssistantMessageEvent,
-  type AssistantMessageEventStream,
-  type Model,
 } from "openclaw/plugin-sdk/llm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../../test/helpers/promise.js";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { CliPluginInvocationResources } from "../../../cli/plugin-invocation-resources.js";
 import { captureRuntimeConfigAsyncReader } from "../../../config/config.js";
@@ -53,6 +45,7 @@ import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../../harness/tool-authority.runtime.js";
 import { observeSettlement } from "../../promise-settlement.test-support.js";
 import { createAgentCleanupScope } from "../../run-cleanup-timeout.js";
@@ -63,7 +56,12 @@ import {
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
-import { convertToLlm } from "../../sessions/messages.js";
+import { log } from "../logger.js";
+import {
+  clearPromptCacheObservations,
+  declarePromptHistoryRewrite,
+} from "../prompt-cache-observability.js";
+import { checkpointSummaryRequest } from "../provider-prompt-state.js";
 import { detachActiveEmbeddedRun } from "../runs.js";
 import { testing as embeddedRecoveryTesting } from "../runs.test-support.js";
 import { abortable } from "./abortable.js";
@@ -75,7 +73,7 @@ import {
   cleanupEmbeddedAttemptSessionPhase,
   createEmbeddedAttemptSessionSettleTracker,
 } from "./attempt-session-settle.js";
-import { checkpoint, createStreamCustodyFixture } from "./attempt-stream-custody.test-support.js";
+import { createStreamCustodyFixture } from "./attempt-stream-custody.test-support.js";
 import { prepareCatalogExecutor } from "./attempt-stream-prepare.test-support.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 import { createEmbeddedRunLaneController } from "./lane-controller.js";
@@ -86,9 +84,6 @@ import type { EmbeddedAttemptExecutionState } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 registerAgentSessionLoopTestLifecycle();
-type ReplayOptions = NonNullable<Parameters<StreamFn>[2]> & {
-  onCompactionRejected?: (rejected: CompactionReplayRejection) => void;
-};
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -101,15 +96,6 @@ const nextTurn = () =>
     setImmediate(resolve);
   });
 
-function anthropicSse(events: Array<Record<string, unknown>>): Response {
-  return new Response(
-    events
-      .map((event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`)
-      .join(""),
-    { headers: { "content-type": "text/event-stream" } },
-  );
-}
-
 function createFixture(
   provider: StreamFn,
   options: Parameters<typeof createStreamCustodyFixture>[2] = {},
@@ -121,7 +107,300 @@ function createFixture(
   );
 }
 
+it("reuses the fresh post-compaction measurement without forgetting missing cache telemetry", async () => {
+  const model = { ...testModel, api: "openai-completions" as const };
+  const fixture = await createFixture(() => {
+    const stream = createAssistantMessageEventStream();
+    stream.end(createAssistant(model, "ok"));
+    return stream;
+  });
+  const guards = fixture.streamGuards;
+  const { agent } = fixture.input.prepared.sessionRuntime.agentSession.activeSession;
+  const request = async (content: string, promptTokens: number) => {
+    const context = { messages: [{ role: "user" as const, content, timestamp: 1 }] };
+    const { previousRequest } = await guards.onModelRequest(model, context);
+    const stream = await agent.streamFn(model, context, { signal: fixture.controller.signal });
+    await stream.result();
+    guards.onModelUsage({
+      input: promptTokens,
+      output: 5,
+      cacheTelemetry: { state: "unavailable" },
+      contextUsage: { state: "available", promptTokens, totalTokens: promptTokens + 5 },
+    });
+    return previousRequest?.contextTokens;
+  };
+  const { sessionId, sessionKey } = fixture.attempt;
+  clearPromptCacheObservations(sessionId);
+  try {
+    await request("original", 8000);
+    declarePromptHistoryRewrite({ sessionId, sessionKey, reason: "compaction" });
+    expect(await request("summary", 1000)).toBeUndefined();
+    expect(await request("summary", 1200)).toBe(1005);
+    expect(guards.getPromptCacheObservation()).toMatchObject({
+      cacheRead: undefined,
+      changes: [{ code: "compaction" }],
+    });
+    declarePromptHistoryRewrite({ sessionId, sessionKey, reason: "compaction" });
+    expect(await request("summary", 900)).toBeUndefined();
+  } finally {
+    clearPromptCacheObservations(sessionId);
+  }
+});
+
+it.each([
+  { cold: false, fresh: true },
+  { cold: false, fresh: false },
+  { cold: true, fresh: false },
+  { cold: true, fresh: true },
+])(
+  "prices a pinned next turn using only measurements after compaction (cold=$cold, fresh=$fresh)",
+  async ({ cold, fresh }) => {
+    const { attempt, streamGuards, input, controller } = await createFixture(() => {
+      const stream = createAssistantMessageEventStream();
+      stream.end(createAssistant(testModel, "measured"));
+      return stream;
+    });
+    const user = { role: "user" as const, content: "continue", timestamp: 1 };
+    const retained = createAssistant(testModel, "retained", "stop", 22000);
+    const messages = [{ ...user, content: "summary" }, retained, user];
+    clearPromptCacheObservations(attempt.sessionId);
+    try {
+      if (!cold) {
+        await streamGuards.onModelRequest(testModel, { messages: [user] });
+        declarePromptHistoryRewrite({ ...attempt, reason: "compaction" });
+      }
+      await streamGuards.onModelRequest(testModel, { messages });
+      const stream = await input.prepared.sessionRuntime.agentSession.activeSession.agent.streamFn(
+        testModel,
+        { messages },
+        { signal: controller.signal },
+      );
+      await stream.result();
+      if (fresh) {
+        const answer = createAssistant(testModel, "measured", "stop", 1100);
+        streamGuards.onModelUsage({
+          input: 1100,
+          output: 1,
+          cacheTelemetry: { state: "unavailable" },
+          contextUsage: answer.usage.contextUsage,
+        });
+        messages.push(answer);
+      } else {
+        streamGuards.onModelUsage(undefined);
+      }
+      const next = await createFixture(() => createAssistantMessageEventStream());
+      next.input.prepared.sessionRuntime.state.systemPromptSeries = "pinned";
+      const observed = await next.streamGuards.onModelRequest(testModel, {
+        messages: [...messages, { ...user, content: "next" }],
+      });
+      expect(observed.previousRequest?.contextTokens).toBe(fresh ? 1101 : undefined);
+    } finally {
+      clearPromptCacheObservations(attempt.sessionId);
+    }
+  },
+);
+
+describe("provider count at the start of a turn", () => {
+  type Context = Parameters<StreamFn>[1];
+  type Fixture = Awaited<ReturnType<typeof createFixture>>;
+  const otherModel = { ...testModel, id: "other-model" };
+  const tool = (name: string) => ({ name, description: name, parameters: { type: "object" } });
+  const user = { role: "user" as const, content: "continue", timestamp: 1 };
+  const reply = (model = testModel) => ({
+    ...createAssistant(model, "measured", "stop", 22000),
+    timestamp: 2,
+  });
+  const base: Context = { messages: [user, reply(), user], tools: [tool("read")] };
+  const row = (
+    reason: string,
+    change: {
+      earlier?: Context;
+      compacted?: boolean;
+      measured?: boolean;
+      context?: Partial<Context>;
+      arrange?: (fixture: Fixture) => void | Promise<void>;
+      counted?: string;
+      reused?: number;
+    } = {},
+  ) => ({ reason, change });
+  const estimate = ({ attempt, input }: Fixture, estimatedPromptTokens: number) => {
+    attempt.contextTokenBudget = 1000;
+    input.prepared.sessionRuntime.contextGuards.observeRequestPressure = async () => ({
+      estimatedPromptTokens,
+      source: "transcript_estimate",
+    });
+  };
+  const restart = (fixture: Fixture) => {
+    fixture.input.prepared.sessionRuntime.state.systemPromptSeries = "restarted:model-change";
+  };
+
+  it.each([
+    row("reused after a restart", { reused: 22001 }),
+    row("reused with an unchanged prefix", {
+      earlier: { ...base, messages: [user] },
+      context: { messages: [user, reply(), user] },
+      reused: 22001,
+    }),
+    row("changed:tools", { earlier: { ...base, tools: [tool("write")] } }),
+    row("changed:compaction", { earlier: base, compacted: true }),
+    row("changed:tools", {
+      earlier: base,
+      compacted: true,
+      measured: true,
+      context: { tools: [tool("write")] },
+    }),
+    row("partial-history", {
+      arrange: ({ attempt }) => {
+        attempt.config = { plugins: { slots: { contextEngine: "external" } } };
+      },
+    }),
+    row("tools-not-restored", {
+      arrange: ({ input }) => {
+        input.prepared.sessionRuntime.state.restoredTools = undefined;
+      },
+    }),
+    row("new-tool", { context: { tools: [tool("read"), tool("write")] } }),
+    row("image", {
+      context: {
+        messages: [
+          { ...user, content: [{ type: "image", data: "AA==", mimeType: "image/png" }] },
+          reply(),
+          user,
+        ],
+      },
+    }),
+    row("partial-measurement", {
+      arrange: async ({ manager }) => {
+        await manager.appendMessageAsync(createAssistant(otherModel, "other"));
+      },
+    }),
+    row("system-prompt:restarted:model-change", { arrange: restart }),
+    row("system-prompt:restarted:model-change", {
+      earlier: { ...base, messages: [user] },
+      arrange: restart,
+    }),
+    row("no-usable-reply-from:3", {
+      arrange: ({ input }) => {
+        input.prepared.sessionRuntime.state.restoredTools = {
+          names: new Set(["read"]),
+          savedAt: new Date(3).toISOString(),
+        };
+      },
+    }),
+    row("no-usable-reply-from:0", {
+      context: { messages: [user, reply(), user, reply(otherModel), user] },
+    }),
+    row("no-usable-reply-from:0", {
+      context: {
+        messages: [
+          user,
+          { ...reply(), usage: { ...reply().usage, contextUsage: { state: "unavailable" } } },
+          user,
+        ],
+      },
+      counted: "none",
+    }),
+  ])("$reason", async ({ reason, change }) => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
+    const info = vi.spyOn(log, "info").mockImplementation(() => {});
+    const provider = () => createAssistantMessageEventStream();
+    const { sessionId, sessionKey } = (await createFixture(provider)).attempt;
+    clearPromptCacheObservations(sessionId);
+    try {
+      if (change.earlier) {
+        const earlier = await createFixture(provider);
+        await earlier.streamGuards.onModelRequest(testModel, change.earlier);
+      }
+      if (change.compacted) {
+        declarePromptHistoryRewrite({ sessionId, sessionKey, reason: "compaction" });
+      }
+      if (change.measured) {
+        const summarized = await createFixture(() => {
+          const stream = provider();
+          stream.end(reply());
+          return stream;
+        });
+        await summarized.streamGuards.onModelRequest(testModel, base);
+        await (await summarized.open()).result();
+        const { usage } = reply();
+        summarized.streamGuards.onModelUsage({
+          ...usage,
+          cacheTelemetry: { state: "unavailable" },
+        });
+      }
+      const fixture = await createFixture(provider, { deferStreamGuards: true });
+      const { state } = fixture.input.prepared.sessionRuntime;
+      state.systemPromptSeries = "pinned";
+      state.restoredTools = { names: new Set(["read"]) };
+      fixture.attempt.runId = "first line\nsecond line";
+      estimate(fixture, 500);
+      await change.arrange?.(fixture);
+      fixture.prepareStreamGuards();
+      info.mockClear();
+      const { previousRequest } = await fixture.streamGuards.onModelRequest(testModel, {
+        ...base,
+        ...change.context,
+      });
+      expect(previousRequest?.contextTokens).toBe(change.reused);
+      const lines = info.mock.calls.flatMap(([line]) =>
+        line.startsWith("[context-pressure]") ? [line] : [],
+      );
+      expect(lines).toEqual(
+        change.reused === undefined
+          ? [
+              "[context-pressure] provider count not reused: runId=first linesecond line " +
+                `reason=${reason} counted-in-request=${change.counted ?? "22001"} estimated=500`,
+            ]
+          : [],
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      info.mockRestore();
+      clearPromptCacheObservations(sessionId);
+    }
+  });
+
+  it("stays silent while the chat fits half the window", async () => {
+    const info = vi.spyOn(log, "info").mockImplementation(() => {});
+    try {
+      const fixture = await createFixture(() => createAssistantMessageEventStream());
+      clearPromptCacheObservations(fixture.attempt.sessionId);
+      estimate(fixture, 499);
+      await fixture.streamGuards.onModelRequest(testModel, base);
+      expect(info).not.toHaveBeenCalledWith(expect.stringContaining("[context-pressure]"));
+    } finally {
+      info.mockRestore();
+    }
+  });
+});
+
 describe("installed replay repair ownership", () => {
+  it("reports the dispatch wait once a boundary checkpoint has finished summarizing", async () => {
+    const source = createAssistantMessageEventStream();
+    const fixture = await createFixture(() => source);
+    const waits: string[] = [];
+    fixture.input.setup.recordPrepWait = (name) => waits.push(name);
+    const summaryStarted = createDeferred();
+    const compacting = fixture.streamGuards.measureRequestBoundaryCompaction(async () => {
+      const stream = await checkpointSummaryRequest.run(true, fixture.open);
+      summaryStarted.resolve();
+      await stream.result();
+    });
+    try {
+      await Promise.race([summaryStarted.promise, compacting]);
+      expect(fixture.input.setup.emitPrepStageSummary).not.toHaveBeenCalled();
+      source.end(createAssistant(testModel, [{ type: "text", text: "Synthetic checkpoint" }]));
+      await compacting;
+      expect(waits).toEqual(["model-dispatch.compaction-summary"]);
+      expect(fixture.input.setup.emitPrepStageSummary).toHaveBeenCalledExactlyOnceWith(
+        "model-dispatch",
+      );
+    } finally {
+      source.end();
+      await compacting;
+    }
+  });
+
   it("does not join absent replay repairs for streamed deltas", async () => {
     const originalWrap = streamWrappers.wrapStreamObjectSettlement;
     const join = vi.fn<() => Promise<unknown>>();
@@ -132,7 +411,7 @@ describe("installed replay repair ownership", () => {
       });
     const source = createAssistantMessageEventStream();
     const final = createAssistant(testModel, [{ type: "text", text: "Synthetic response" }]);
-    const response = await (await createFixture(() => source)).open();
+    const response = await (await createFixture(() => source, { thinkingRecovery: true })).open();
     const iterator = response[Symbol.asyncIterator]();
     try {
       for (let index = 0; index < 16; index++) {
@@ -219,7 +498,6 @@ describe("installed replay repair ownership", () => {
       draining = work.drain();
       const drained = observeSettlement(draining);
       await nextTurn();
-      // Closing the consumer does not certify that the actual provider pump ended.
       expect(drained()).toBe(false);
       source.end(
         createAssistant(fixture.attempt.model, [{ type: "text", text: "Synthetic completion" }]),
@@ -297,195 +575,6 @@ describe("installed replay repair ownership", () => {
       }
     },
   );
-
-  it.each([
-    { boundary: "result", tools: false },
-    { boundary: "completion", tools: false },
-    { boundary: "return-before-next", tools: true },
-  ] as const)(
-    "keeps $boundary behind the admitted transcript repair (tools=$tools)",
-    async ({ boundary, tools }) => {
-      const final = createAssistant(testModel, [{ type: "text", text: "Synthetic response" }]);
-      const fixture = await createFixture(
-        (_model, _context, options) => {
-          (options as ReplayOptions).onCompactionRejected?.(checkpoint);
-          const stream = createAssistantMessageEventStream();
-          if (boundary === "completion") {
-            stream.end(final);
-          } else {
-            stream.push({ type: "done", reason: "stop", message: final });
-          }
-          return stream;
-        },
-        { toolNames: tools ? ["read"] : [] },
-      );
-      const held = await fixture.holdWriter();
-      let pending: Promise<unknown> | undefined;
-      try {
-        const response = await fixture.open();
-        const iterator = response[Symbol.asyncIterator]();
-        pending =
-          boundary === "result"
-            ? response.result()
-            : boundary === "return-before-next"
-              ? Promise.resolve(iterator.return?.())
-              : iterator.next();
-        const settled = observeSettlement(pending);
-        await nextTurn();
-        expect(fixture.checkpointPresent()).toBe(true);
-        expect(fixture.previousNotification).toHaveBeenCalledExactlyOnceWith(checkpoint);
-        expect(settled()).toBe(false);
-        held.release();
-        await pending;
-        expect(fixture.checkpointPresent()).toBe(false);
-        expect(fixture.repaired).toHaveBeenCalledOnce();
-        await iterator.return?.();
-      } finally {
-        held.release();
-        await Promise.allSettled([held.work, pending]);
-      }
-    },
-  );
-
-  it("durably strips a rejected Anthropic checkpoint so the next request sends full history", async () => {
-    const model: Model<"anthropic-messages"> = {
-      ...testModel,
-      api: "anthropic-messages",
-      provider: "anthropic",
-      id: "claude-sonnet-4-6",
-      baseUrl: "https://api.anthropic.com",
-    };
-    const requests: Array<{ messages: unknown }> = [];
-    const responses: Array<() => Response> = [
-      () =>
-        anthropicSse([
-          { type: "message_start", message: { id: "msg_1", usage: { input_tokens: 50_001 } } },
-          {
-            type: "content_block_start",
-            index: 0,
-            content_block: { type: "compaction", content: checkpoint.data },
-          },
-          { type: "content_block_stop", index: 0 },
-          { type: "content_block_start", index: 1, content_block: { type: "text", text: "Done." } },
-          { type: "content_block_stop", index: 1 },
-          {
-            type: "message_delta",
-            delta: { stop_reason: "end_turn" },
-            usage: { output_tokens: 1 },
-          },
-          { type: "message_stop" },
-        ]),
-      () => {
-        throw Object.assign(new Error("context_management compaction block is invalid"), {
-          status: 400,
-        });
-      },
-      () =>
-        anthropicSse([
-          { type: "message_start", message: { id: "msg_3", usage: { input_tokens: 1 } } },
-          {
-            type: "message_delta",
-            delta: { stop_reason: "end_turn" },
-            usage: { output_tokens: 1 },
-          },
-          { type: "message_stop" },
-        ]),
-    ];
-    const client = {
-      messages: {
-        create: (params: { messages: unknown }) => {
-          requests.push(params);
-          const respond = responses[requests.length - 1];
-          return { asResponse: async () => respond!() };
-        },
-      },
-    };
-    // The real provider request owner builds replay, classifies the rejection, and notifies.
-    const provider: StreamFn = (streamModel, context, options) =>
-      streamAnthropic(streamModel as Model<"anthropic-messages">, context, {
-        ...options,
-        apiKey: "sk-ant-api-synthetic",
-        anthropicServerCompaction: true,
-        sessionId: "stream-custody",
-        client: client as never,
-      });
-    const owner = await Promise.resolve(
-      provider(model, { messages: [{ role: "user", content: "Synthetic history", timestamp: 1 }] }),
-    ).then((stream) => stream.result());
-    expect(owner.providerReplay).toMatchObject({ type: "anthropic-compaction" });
-    const fixture = await createFixture(provider, { anthropicCompaction: { model, owner } });
-
-    const rejected = await (await fixture.open()).result();
-
-    expect(rejected.stopReason).toBe("error");
-    expect(JSON.stringify(requests[1]?.messages)).toContain('"type":"compaction"');
-    expect(fixture.checkpointPresent()).toBe(false);
-    expect(fixture.repaired).toHaveBeenCalledOnce();
-    await Promise.resolve(
-      provider(model, { messages: convertToLlm(fixture.manager.buildSessionContext().messages) }),
-    ).then((stream) => stream.result());
-    expect(JSON.stringify(requests[2]?.messages)).not.toContain('"type":"compaction"');
-    expect(JSON.stringify(requests[2]?.messages)).toContain("Synthetic history");
-  });
-
-  it("retains rejected stream setup until its notified repair settles", async () => {
-    const setupError = new Error("Synthetic provider setup failed");
-    const fixture = await createFixture((_model, _context, options) => {
-      (options as ReplayOptions).onCompactionRejected?.(checkpoint);
-      return Promise.reject(setupError);
-    });
-    const held = await fixture.holdWriter();
-    const pending = Promise.resolve(fixture.open());
-    const settled = observeSettlement(pending);
-    try {
-      await nextTurn();
-      expect(settled()).toBe(false);
-      held.release();
-      await expect(pending).rejects.toBe(setupError);
-      expect(fixture.checkpointPresent()).toBe(false);
-    } finally {
-      held.release();
-      await Promise.allSettled([held.work, pending]);
-    }
-  });
-
-  it("owns late stream creation after caller cancellation without publishing a repair", async () => {
-    const source = createDeferred<AssistantMessageEventStream>();
-    const fixture = await createFixture((_model, _context, options) => {
-      (options as ReplayOptions).onCompactionRejected?.(checkpoint);
-      return source.promise;
-    });
-    // The tested scope must not own the blocker or raw provider promise itself.
-    const held = await fixture.holdWriter();
-    const work = new AsyncWorkScope();
-    const pending = Promise.resolve(work.run(fixture.open));
-    const reason = new Error("Synthetic cancellation during stream creation");
-    let draining: Promise<void> | undefined;
-    try {
-      fixture.controller.abort(reason);
-      await expect(pending).rejects.toMatchObject({ name: "AbortError", cause: reason });
-      draining = work.drain();
-      const drained = observeSettlement(draining);
-      await nextTurn();
-      expect(drained()).toBe(false);
-      const late = createAssistantMessageEventStream();
-      late.end(createAssistant(testModel, [{ type: "text", text: "Late response" }]));
-      source.resolve(late);
-      await nextTurn();
-      expect(drained()).toBe(false);
-      held.release();
-      await draining;
-      expect(fixture.checkpointPresent()).toBe(true);
-      expect(fixture.repaired).not.toHaveBeenCalled();
-    } finally {
-      held.release();
-      const late = createAssistantMessageEventStream();
-      late.end(createAssistant(testModel, []));
-      source.resolve(late);
-      await Promise.allSettled([pending, held.work, draining]);
-      await work.drain();
-    }
-  });
 
   it.each([false, true])(
     "owns cancelled next and one return through late settlement (return rejects=%s)",
@@ -577,8 +666,6 @@ describe("installed replay repair ownership", () => {
     const parent = new CliPluginInvocationResources();
     const releaseRuntime = vi.fn(async () => {});
     parent.adopt({ release: releaseRuntime });
-    // Use the actual SDK event writer, abort tracker, and cleanup owner. Only
-    // their existing deadlines advance; the test adds no parent work registration.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let prompt: Promise<void> | undefined;
     let abort: Promise<void> | undefined;
@@ -613,7 +700,6 @@ describe("installed replay repair ownership", () => {
       await vi.advanceTimersByTimeAsync(29_999);
       expect(logicalSettled()).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
-      // Abort settlement retains its own unchanged short reporting budget.
       await vi.advanceTimersByTimeAsync(2_000);
       await logical;
       release = parent.release();
@@ -633,48 +719,18 @@ describe("installed replay repair ownership", () => {
       await parent.release();
     }
   });
-
-  it("does not classify a completed native producer's queued repair as provider silence", async () => {
-    const final = createAssistant(testModel, [{ type: "text", text: "Native terminal" }]);
-    const fixture = await createFixture((_model, _context, options) => {
-      (options as ReplayOptions).onCompactionRejected?.(checkpoint);
-      const stream = createAssistantMessageEventStream();
-      stream.push({ type: "done", reason: "stop", message: final });
-      return stream;
-    });
-    const held = await fixture.holdWriter();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    let pending: Promise<unknown> | undefined;
-    let iterator: AsyncIterator<AssistantMessageEvent> | undefined;
-    try {
-      const response = await fixture.open();
-      iterator = response[Symbol.asyncIterator]();
-      pending = iterator.next();
-      const settled = observeSettlement(pending);
-      await vi.advanceTimersByTimeAsync(120_001);
-      expect(settled()).toBe(false);
-      held.release();
-      await expect(pending).resolves.toMatchObject({ done: false, value: { type: "done" } });
-    } finally {
-      held.release();
-      await Promise.allSettled([held.work, pending]);
-      await iterator?.return?.();
-    }
-  });
 });
 
 it.for(["caller cancellation", "reclamation"] as const)(
   "retains watchdog recovery custody until %s",
   async (ending, { signal }) => {
     await captureRuntimeConfigAsyncReader()();
-    // Fake scheduling controls only existing timers. setSystemTime advances the
-    // evidence clock without firing the provider's own idle callback first.
     vi.useFakeTimers({
       toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
     });
     setDiagnosticsEnabledForProcess(true);
     startDiagnosticRunActivityTracking();
-    const enteredProvider = createDeferred();
+    const enteredProvider = createTestCheckpoint();
     const providerAborted = createDeferred();
     const releaseProvider = createDeferred();
     const work = new AsyncWorkScope();
@@ -692,8 +748,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
       };
       const onAbort = () => {
         providerAborted.resolve();
-        // A cancelled provider may still own its pump. Its actual promise/stream
-        // settlement is controlled here; no owner/phase/terminal fact is injected.
         void releaseProvider.promise.then(() => {
           options?.signal?.removeEventListener("abort", onAbort);
           releaseRawProvider?.();
@@ -749,7 +803,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
       provider: fixture.attempt.provider,
       model: fixture.attempt.modelId,
       workspaceDir: path.dirname(fixture.manager.getSessionTarget()!.storePath!),
-      // Existing lane fixtures use this logical transcript locator; no file is written.
       sessionFile: path.join(
         path.dirname(fixture.manager.getSessionTarget()!.storePath!),
         `${fixture.attempt.sessionId}.jsonl`,
@@ -873,7 +926,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
                 void prompt.catch(() => {});
                 await abortable(fixture.controller.signal, prompt).catch(() => {});
                 await tracker.buildAbortSettlePromise();
-                // Logical prompt abort may finish before its captured raw iterator cleanup.
                 await work.drain();
               } finally {
                 controls.close();
@@ -887,19 +939,15 @@ it.for(["caller cancellation", "reclamation"] as const)(
       void active.catch(() => {});
       const activeSettled = observeSettlement(active);
       const ownerSettled = observeSettlement(operation.ownerSettlement);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          enteredProvider.promise,
-          active,
-          "Watchdog attempt settled before entering the provider",
-        ),
+      await enteredProvider.waitBefore(
+        active,
+        "Watchdog attempt settled before entering the provider",
         signal,
       );
       if (!prepared || !attemptControls || !lateTranscriptWrite) {
         throw new Error("Stream-custody attempt did not publish its native controls");
       }
       await waitForDiagnosticEventsDrained();
-      // Qualification comes from the production stream diagnostic wrapper.
       expect(getDiagnosticSessionActivitySnapshot(fixture.attempt)).toMatchObject({
         activeWorkKind: "model_call",
       });
@@ -938,8 +986,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
         );
       }
       await nextTurn();
-      // Named baseline defect: current recovery expires parent/run_stalled
-      // and external abort calls onAttemptAbort, cancelling the parent lane.
       expect.soft(operation.result).toBeNull();
       expect.soft(operation.abortSignal.aborted).toBe(false);
       expect.soft(lane.abortSignal.aborted).toBe(false);
@@ -973,8 +1019,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
         expect(lane.abortSignal.aborted).toBe(false);
         expect(queuedStarted).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
-        // Native terminal cleanup can detach the backend while its writer is being fenced.
-        // Keep the watchdog timer running so it can retry the safely refused fence.
         await vi.waitFor(() => expect(queuedStarted).toHaveBeenCalledOnce(), {
           interval: 1_000,
           timeout: 120_000,
@@ -983,8 +1027,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
         expect(lane.abortSignal.aborted).toBe(true);
         expect(attemptControls.isCurrent()).toBe(false);
         expect(prepared.queueHandle.recoverStalledModelCall?.()).toBe(false);
-        // The exact writer is fenced before successor admission; raw provider
-        // and global capacity remain owned until physical settlement.
         expect(activeSettled()).toBe(false);
         expect(ownerSettled()).toBe(false);
         expect(getCommandLaneSnapshot("test:watchdog-custody-global").activeCount).toBe(1);
@@ -1000,8 +1042,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
       await active.catch(() => {});
       expect(providerSettled()).toBe(true);
       expect(getCommandLaneSnapshot("test:watchdog-custody-global").activeCount).toBe(0);
-      // Do not fake a fallback receipt here. Real outer run-loop integration
-      // must separately show its normal recovery/fallback after settlement.
       await recovery;
       await repeatedRecovery;
       await queued;

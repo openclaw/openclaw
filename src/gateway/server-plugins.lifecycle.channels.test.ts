@@ -1,4 +1,3 @@
-/** Real Gateway channel ownership across plugin replacement and failed cleanup. */
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -20,6 +19,7 @@ import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-
 import { createDeferredCore } from "../shared/deferred.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { createWatcherMock } from "./config-reload.watcher.test-support.js";
+import { readHttp } from "./control-ui-fixture.test-support.js";
 import {
   INSTANCE_BINDING_PROBE_METHOD,
   installInstanceBindingProbeCoordinator,
@@ -40,14 +40,12 @@ import {
 import { loadGatewayTestConfig } from "./test-helpers.config-runtime.js";
 import { connectWebchatClient, installGatewayTestHooks, rpcReq } from "./test-helpers.server.js";
 
-// Fixtures must register real plugins after the shared helpers install their mocks.
 vi.doUnmock("../plugins/loader.js");
 installGatewayTestHooks({ scope: "suite" });
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 installInstanceBindingConfigIo();
 
 async function useGatewayGraphPluginRuntime(): Promise<void> {
-  // Keep the real lazy runtime on this server fixture's mocked Vitest graph.
   const runtimeModule = await import("../plugins/runtime/index.js");
   const nativeModule = await import("../plugins/native-module-require.js");
   const nativeLoad = nativeModule.tryNativeRequireModule;
@@ -169,7 +167,6 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
         if (options.path !== configPath) {
           return createConfigFileAdapter(options);
         }
-        // Explicit writes own reloads; inject the filesystem echo at its race boundary below.
         const watcher = createWatcherMock();
         configWatcher = watcher;
         const adapter = watcher.attach(options);
@@ -182,9 +179,11 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
         };
       });
     onTestFinished(() => watchSpy.mockRestore());
+    const maintenance = await observePostReadyStartupMaintenance();
     const started = await startPluginGateway({ hotReloadRecovery });
     server = started.server;
     await server.startupSettled;
+    await maintenance.settled;
     await waitForGatewayStartup(started.port);
     socket = await connectWebchatClient({ port: started.port, scopes: ["operator.admin"] });
     const connected = socket;
@@ -196,7 +195,6 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
       pid: number;
       reloadSettled: boolean;
     };
-    // Registration precedes watcher settlement; poll only the read, never the mutation.
     const settledProbe = (channel: string) =>
       vi.waitFor(
         async () => {
@@ -224,7 +222,6 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
           sentinel: { payload: { stats: { requiresRestart: false } } },
         });
       } else {
-        // Reload settlement does not join predecessor cleanup or concurrent plugin calls.
         expect(changed.error).toMatchObject({
           code: "UNAVAILABLE",
           details: {
@@ -241,8 +238,6 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
       expect(replacement.instance).not.toBe(cold.instance);
       expect(await settledProbe("sibling-chat")).toEqual(sibling);
     }
-    // Installing another plugin can rebuild metadata through a different producer.
-    // Reordering an unchanged sibling's package keys must not stop its live account.
     const siblingPackagePath = path.join(bundledRoot, "sibling-chat-owner", "package.json");
     const siblingPackage = JSON.parse(await fs.readFile(siblingPackagePath, "utf8"));
     siblingPackage.openclaw = { runtimeExtensions: ["./index.js"], extensions: ["./index.js"] };
@@ -260,7 +255,6 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
     });
     expect(committed.afterWrite.mode).toBe("auto");
     expect(application.claimed).toBe(true);
-    // The receipt can defer while retained work retires; observe actual application below.
     const applicationResult = await application.result;
     if (applicationResult !== "applied") {
       expect(applicationResult).toEqual({
@@ -285,7 +279,6 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
         const metadata = await resolveMetadata(params);
         if (!echoed && params.allowCurrent === false) {
           echoed = true;
-          // The config write can echo while explicit reload prepares its metadata.
           watcher.emit("change", configPath);
         }
         return metadata;
@@ -385,22 +378,20 @@ it.each([false, true])(
     await maintenance.settled;
     const probe = async (accountId: string) => {
       const before = handledRequests.get(accountId) ?? 0;
-      let phase = "fetch";
       try {
-        const response = await fetch(`http://127.0.0.1:${port}/reload-webhook/${accountId}`, {
+        const response = await readHttp(`http://127.0.0.1:${port}/reload-webhook/${accountId}`, {
           method: "POST",
         });
-        phase = "body";
         return {
           status: response.status,
-          body: await response.text(),
-          registry: response.headers.get("x-webhook-registry"),
+          body: response.text,
+          registry: response.headers["x-webhook-registry"] ?? null,
         };
       } catch (error) {
         process.stderr.write(
           `[plugin-webhook-probe] ${JSON.stringify({
             accountId,
-            phase,
+            phase: "request",
             starts: [...starts],
             handlerEntered: (handledRequests.get(accountId) ?? 0) > before,
           })}\n`,

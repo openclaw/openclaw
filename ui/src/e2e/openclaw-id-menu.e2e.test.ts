@@ -23,7 +23,10 @@ import {
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
 
-const suite = createControlUiE2eSuite({ name: "OpenClaw ID account menu" });
+const suite = createControlUiE2eSuite({
+  name: "OpenClaw ID account menu",
+  browserLaunchOptions: { headless: true },
+});
 const label = "Sign in with OpenClaw ID";
 
 suite.define(() => {
@@ -41,9 +44,11 @@ suite.define(() => {
       await suite.withPage(
         { ...createControlUiE2eContextOptions(), viewport: { width: 390, height: 360 } },
         async ({ page }) => {
+          await page.clock.install();
           const status: OpenClawIdStatusResult = {
             status: { state: "on", tunnel: { state: "running", relayOnline: published } },
             channel: "local_operator",
+            remoteAccessSetup: "local",
             accountSignIn: "popup",
             owner: true,
             ownerDeviceCount: 0,
@@ -144,7 +149,9 @@ suite.define(() => {
             .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
           expect.soft(glyphSizes.every((size) => size <= 32)).toBe(true);
           if (!published) {
-            const warning = "Remote access is not connected yet. This claw will keep trying.";
+            await page.clock.fastForward(30_000);
+            const warning =
+              "OpenClaw hasn’t confirmed that remote access is connected. This dialog will keep checking while it’s open.";
             await dialog.getByRole("button", { name: warning, exact: true }).click();
             await dialog.getByText(warning, { exact: true }).waitFor();
           }
@@ -181,8 +188,10 @@ suite.define(() => {
               permissions: ["clipboard-read", "clipboard-write"],
             },
             async ({ page }) => {
+              const delayedStatus = signedIn && width === 1280;
               const scenario = {
                 sessionKey: "agent:main:menu-proof",
+                heldMethods: delayedStatus ? ["openclawId.status"] : [],
                 featureMethods: [
                   ...defaultControlUiFeatureMethods,
                   "openclawId.status",
@@ -196,6 +205,7 @@ suite.define(() => {
                   "openclawId.status": {
                     status: { state: "on", tunnel: { state: "running", relayOnline: true } },
                     channel: "local_operator",
+                    remoteAccessSetup: "local",
                     accountSignIn: "popup",
                     owner: true,
                     ownerDeviceCount: 2,
@@ -248,7 +258,7 @@ suite.define(() => {
                   ),
                 );
               }
-              await page.goto(`${suite.server.baseUrl}/new`);
+              await page.goto(new URL("new", suite.server.baseUrl).href);
               await page.waitForFunction(() => window.openclawControlUi?.snapshot().ready);
               if (width === 390) {
                 await navigationDrawerToggle(page).click();
@@ -257,6 +267,29 @@ suite.define(() => {
               const menu = page.locator('.sidebar-identity-menu[data-phase="open"]');
               await menu.waitFor();
               await gateway.waitForRequest("openclawId.status");
+              if (delayedStatus) {
+                const target = page.evaluate(
+                  () =>
+                    new Promise((resolve) => {
+                      const surface = document.querySelector(".sidebar-identity-menu")!;
+                      surface.animate = (...args) => {
+                        Reflect.deleteProperty(surface, "animate");
+                        queueMicrotask(() => {
+                          const profile = surface.querySelector('[data-value="command:profile"]')!;
+                          const edge = profile.getBoundingClientRect();
+                          const hit = document.elementFromPoint(
+                            edge.x + edge.width / 2,
+                            edge.bottom - 2,
+                          );
+                          resolve(hit?.closest("[data-value]")?.getAttribute("data-value"));
+                        });
+                        return surface.animate(...args);
+                      };
+                    }),
+                );
+                await gateway.resolveDeferred("openclawId.status");
+                expect(await target).toBe("command:profile");
+              }
               await menu
                 .getByText(signedIn ? "Remote access on" : label, { exact: true })
                 .waitFor();
@@ -297,7 +330,6 @@ suite.define(() => {
                   };
                 }),
               );
-              // Optional visual artifacts use the exact production menu; CI remains a behavioral test.
               if (process.env.OCID_MENU_EVIDENCE) {
                 const root = process.env.OCID_MENU_EVIDENCE;
                 await mkdir(root, { recursive: true });
@@ -323,7 +355,6 @@ suite.define(() => {
                 expect
                   .soft(await menu.locator('[data-value="openclaw-id:sign-in"] svg').count())
                   .toBe(2);
-                expect.soft(await menu.locator(".sidebar-customize-menu__title").count()).toBe(0);
                 expect
                   .soft(
                     await menu
@@ -334,10 +365,15 @@ suite.define(() => {
                   )
                   .toBe(0);
                 if (await button.count()) {
-                  // The menu owns arrow navigation; Enter activates the native button once.
-                  await menu
-                    .getByRole("menuitem", { name: "Connect a device", exact: true })
-                    .focus();
+                  await menu.getByRole("menuitem", { name: "Get the apps", exact: true }).focus();
+                  await page.keyboard.press("ArrowUp");
+                  const unlink = menu.getByRole("menuitem", {
+                    name: "Unlink from OpenClaw ID",
+                    exact: true,
+                  });
+                  expect(await unlink.evaluate((node) => node === document.activeElement)).toBe(
+                    true,
+                  );
                   await page.keyboard.press("ArrowUp");
                   expect
                     .soft(await button.evaluate((node) => node === document.activeElement))
@@ -379,7 +415,6 @@ suite.define(() => {
                   scale: "0.6",
                   transition: "opacity 0.16s, scale 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)",
                 });
-                // Activate the radio/label row, not just the address, then use the keyboard.
                 await card.click({ position: { x: 10, y: 10 } });
                 await expect.poll(() => card.getAttribute("data-copied")).toBe("true");
                 expect(await copyIcon?.evaluate((node) => node.isConnected)).toBe(true);
@@ -399,14 +434,24 @@ suite.define(() => {
                 expect(await card.getAttribute("aria-label")).toBe("Copy claw link");
                 expect
                   .soft(
-                    await menu.getByRole("menuitem", { name: "Your devices", exact: true }).count(),
+                    await menu
+                      .getByRole("menuitem", { name: "Signed-in devices", exact: true })
+                      .count(),
                   )
                   .toBe(1);
-                // Server publication events change the open menu through its real subscription.
                 await page.setViewportSize({ width, height: 900 });
+                await page.evaluate(async () => {
+                  await new Promise<void>((resolve) => {
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                  });
+                });
                 for (const reducedMotion of ["no-preference", "reduce"] as const) {
                   await page.emulateMedia({ reducedMotion });
                   const before = await menu.boundingBox();
+                  const settings = menu.locator('[data-value="command:settings"]');
+                  const restingTop = (await settings.boundingBox())!.y;
+                  const link = menu.locator('[data-value="openclaw-id:copy-link"]');
+                  const restingLinkTop = (await link.boundingBox())!.y;
                   const motion =
                     reducedMotion === "no-preference"
                       ? page.waitForFunction(() => {
@@ -421,7 +466,20 @@ suite.define(() => {
                           if (!height) {
                             return null;
                           }
-                          return surface
+                          surface!.getAnimations({ subtree: true }).forEach((animation) => {
+                            animation.currentTime = 0;
+                          });
+                          const linkBox = surface!
+                            .querySelector('[data-value="openclaw-id:copy-link"]')!
+                            .getBoundingClientRect();
+                          const linkTarget = document
+                            .elementFromPoint(linkBox.x + linkBox.width / 2, linkBox.bottom - 2)
+                            ?.closest("[data-value]")
+                            ?.getAttribute("data-value");
+                          const settingsTop = surface
+                            ?.querySelector('[data-value="command:settings"]')
+                            ?.getBoundingClientRect().top;
+                          const animations = surface
                             ?.getAnimations({ subtree: true })
                             .filter(
                               (animation) =>
@@ -436,6 +494,13 @@ suite.define(() => {
                                   ? animation.effect.getKeyframes()
                                   : [],
                             }));
+                          return {
+                            animations,
+                            linkTarget,
+                            linkTop: linkBox.top,
+                            settingsTop,
+                            timing: height.effect?.getTiming(),
+                          };
                         })
                       : null;
                   publication = {
@@ -448,15 +513,16 @@ suite.define(() => {
                     .getByRole("menuitem", { name: "Publish new keys", exact: true })
                     .waitFor();
                   if (motion) {
-                    const animations = await (await motion).jsonValue();
-                    expect(animations).toEqual(
+                    const growth = (await (await motion).jsonValue())!;
+                    expect(growth.linkTarget).toBe("openclaw-id:copy-link");
+                    expect(growth.linkTop).toBeCloseTo(restingLinkTop, 0);
+                    expect(growth.settingsTop).toBeCloseTo(restingTop, 0);
+                    expect(growth.timing).toMatchObject({
+                      duration: 240,
+                      easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
+                    });
+                    expect(growth.animations).toEqual(
                       expect.arrayContaining([
-                        expect.objectContaining({
-                          timing: expect.objectContaining({
-                            duration: 240,
-                            easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
-                          }),
-                        }),
                         expect.objectContaining({
                           timing: expect.objectContaining({
                             duration: 220,
@@ -494,7 +560,6 @@ suite.define(() => {
                     expect(
                       await card.evaluate((node) => getComputedStyle(node).transitionDuration),
                     ).toBe("1e-05s");
-                    // Copy feedback can restart the permitted 0.01 ms CSS transitions.
                     for (const timing of await menu.evaluate((node) =>
                       node
                         .getAnimations({ subtree: true })

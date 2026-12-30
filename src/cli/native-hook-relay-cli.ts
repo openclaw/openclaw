@@ -3,7 +3,10 @@ import {
   isNativeHookRelayBridgeStaleRegistrationError,
   renderNativeHookRelayUnavailableResponse,
 } from "../agents/harness/native-hook-relay-client.js";
-import { NATIVE_HOOK_INEXACT_NUMBER_PATHS_FIELD } from "../agents/harness/native-hook-relay-constants.js";
+import {
+  NATIVE_HOOK_INEXACT_NUMBER_PATHS_FIELD,
+  NATIVE_HOOK_INEXACT_NUMBER_SOURCES_FIELD,
+} from "../agents/harness/native-hook-relay-constants.js";
 import { invokeRemoteNativeHookRelay } from "../agents/harness/native-hook-relay-remote-client.js";
 import type { NativeHookRelayProcessResponse } from "../agents/harness/native-hook-relay-types.js";
 import { isJsonObject } from "../agents/harness/native-hook-relay-utils.js";
@@ -15,7 +18,6 @@ import { parseTimeoutMsWithFallback } from "./parse-timeout.js";
 const MAX_NATIVE_HOOK_STDIN_BYTES = 1024 * 1024;
 const MAX_INEXACT_NUMBER_PATHS_LENGTH = 64 * 1024;
 
-/** User-facing flags for the native hook relay command. */
 export type NativeHookRelayCliOptions = Partial<
   Record<(typeof NATIVE_HOOK_RELAY_VALUE_FLAGS)[keyof typeof NATIVE_HOOK_RELAY_VALUE_FLAGS], string>
 >;
@@ -40,7 +42,6 @@ class NativeHookRelayDeadlineError extends Error {
   }
 }
 
-/** Parse and run the internal native relay directly from the process argument vector. */
 export async function runNativeHookRelayCliFromArgv(argv: string[]): Promise<number> {
   const relayIndex = argv.findIndex((arg, index) => arg === "relay" && argv[index - 1] === "hooks");
   if (relayIndex < 0) {
@@ -64,7 +65,6 @@ export async function runNativeHookRelayCliFromArgv(argv: string[]): Promise<num
   return await runNativeHookRelayCli(opts);
 }
 
-/** Run one native hook relay invocation from stdin JSON to stdout/stderr response streams. */
 export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Promise<number> {
   const { stdin, stdout, stderr } = process;
   const provider = readRequiredOption(opts.provider, "provider");
@@ -106,7 +106,9 @@ export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Pr
         rawPayload = null;
       } else {
         rawPayload =
-          event === "pre_tool_use" ? parsePreToolUseStdin(rawInput) : JSON.parse(rawInput);
+          event === "pre_tool_use" || event === "permission_request"
+            ? parseToolInputStdin(rawInput, event)
+            : JSON.parse(rawInput);
       }
     } catch (error) {
       if (isNativeHookRelayDeadlineError(error)) {
@@ -121,7 +123,6 @@ export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Pr
     try {
       const remoteCredential = opts.remoteCredential;
       if (remoteCredential) {
-        // Dedicated mode never falls back to local storage or operator credentials.
         return writeResponse(
           await withNativeHookRelayDeadline(deadline, () =>
             invokeRemoteNativeHookRelay(
@@ -155,8 +156,6 @@ export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Pr
         ) {
           throw error;
         }
-        // Fall through to the gateway path for embedded/local gateway cases and
-        // older registrations that predate the direct relay bridge.
       }
       const response = await withNativeHookRelayDeadline(deadline, () =>
         callGatewayLazy<NativeHookRelayProcessResponse>({
@@ -180,18 +179,19 @@ export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Pr
   }
 }
 
-/**
- * Codex forwards the model's number text verbatim, and JSON.parse is the first
- * lossy step. Only here can a rewrite still learn which tool arguments would
- * change if it re-serialized them.
- */
-function parsePreToolUseStdin(rawInput: string): unknown {
-  const inexactKeys = new Map<object, Set<string>>();
+// JSON.parse rounds integers beyond 2^53. Pre-tool-use rewrites need the rounded paths; permission
+// cards need the exact digits so reviewers see the value the tool receives.
+function parseToolInputStdin(
+  rawInput: string,
+  event: "pre_tool_use" | "permission_request",
+): unknown {
+  const inexactSources = new Map<object, Map<string, string>>();
   const payload: unknown = JSON.parse(
     rawInput,
     function (this: object, key, value: unknown, context?: { source?: string }) {
       if (typeof value === "number" && context?.source !== JSON.stringify(value)) {
-        inexactKeys.set(this, (inexactKeys.get(this) ?? new Set()).add(key));
+        const sources = inexactSources.get(this) ?? new Map<string, string>();
+        inexactSources.set(this, sources.set(key, context?.source ?? ""));
       }
       return value;
     },
@@ -199,25 +199,28 @@ function parsePreToolUseStdin(rawInput: string): unknown {
   if (!isJsonObject(payload)) {
     return payload;
   }
-  const paths: string[][] = [];
-  const collectPaths = (value: unknown, path: string[]) => {
+  const found: Array<[string[], string]> = [];
+  const collect = (value: unknown, path: string[]) => {
     if (value === null || typeof value !== "object") {
       return;
     }
     for (const [key, child] of Object.entries(value)) {
-      if (inexactKeys.get(value)?.has(key)) {
-        paths.push([...path, key]);
+      const source = inexactSources.get(value)?.get(key);
+      if (source !== undefined) {
+        found.push([[...path, key], source]);
       } else {
-        collectPaths(child, [...path, key]);
+        collect(child, [...path, key]);
       }
     }
   };
-  collectPaths(payload.tool_input, []);
-  const serializedPaths = JSON.stringify(paths);
+  collect(payload.tool_input, []);
+  const [field, serialized] =
+    event === "pre_tool_use"
+      ? [NATIVE_HOOK_INEXACT_NUMBER_PATHS_FIELD, JSON.stringify(found.map(([path]) => path))]
+      : [NATIVE_HOOK_INEXACT_NUMBER_SOURCES_FIELD, JSON.stringify(found)];
   return {
     ...payload,
-    [NATIVE_HOOK_INEXACT_NUMBER_PATHS_FIELD]:
-      serializedPaths.length <= MAX_INEXACT_NUMBER_PATHS_LENGTH ? serializedPaths : null,
+    [field]: serialized.length <= MAX_INEXACT_NUMBER_PATHS_LENGTH ? serialized : null,
   };
 }
 
@@ -280,13 +283,14 @@ function formatRelayCliError(prefix: string, error: unknown): string {
 
 function createNativeHookRelayDeadline(timeoutMs: number) {
   const controller = new AbortController();
+  const expiresAtMs = timeoutMs;
   const timer = setSafeTimeout(
     () => controller.abort(new NativeHookRelayDeadlineError(timeoutMs)),
-    timeoutMs,
+    expiresAtMs - performance.now(),
   );
   timer.unref?.();
   return {
-    expiresAtMs: performance.now() + timeoutMs,
+    expiresAtMs,
     signal: controller.signal,
     timeoutMs,
     dispose: () => clearTimeout(timer),
@@ -311,13 +315,10 @@ async function withNativeHookRelayDeadline<T>(
 ): Promise<T> {
   remainingNativeHookRelayDeadlineMs(deadline);
   try {
-    // The deadline aborts the actual transport. Join its socket/worker cleanup
-    // before emitting a response; a losing Promise.race branch is still live work.
     const result = await run();
     remainingNativeHookRelayDeadlineMs(deadline);
     return result;
   } catch (error) {
-    // Promise reactions may precede an overdue timer after an event-loop stall.
     remainingNativeHookRelayDeadlineMs(deadline);
     throw error;
   }

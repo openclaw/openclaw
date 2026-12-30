@@ -55,6 +55,12 @@ it("exposes lossless codecs and bounded validation through the public decision e
     throw new Error("Representable fixture was rejected");
   }
   expect(validateDecisionBatchV2(richer)).toBe(true);
+  const saved: unknown[] = [richer, richer];
+  const admitted: DecisionBatchV2[] = saved.filter(validateDecisionBatchV2);
+  expect(admitted).toEqual(saved);
+  expect(saved.every(validateDecisionBatchV2)).toBe(true);
+  expect(validateDecisionBatchV2(richer, { capabilities: { input: ["text"] } })).toBe(true);
+  expect(validateDecisionBatchV2(richer, { capabilities: { input: ["image"] } })).toBe(false);
   if (!isDecisionBatchV1Representable(richer)) {
     throw new Error("Representable public fixture was rejected");
   }

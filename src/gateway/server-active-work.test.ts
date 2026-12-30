@@ -26,9 +26,9 @@ it("filters completed chat entries while retaining persistence and watcher block
   const active = createRpcSourceForTest({}, { sessionKey: "agent:main:active" });
   await claimRpcSourceForTest(active);
   const aborted = createRpcSourceForTest();
-  requestRpcSourceCancellation(aborted);
+  requestRpcSourceCancellation(aborted, undefined);
   const cancelled = createRpcSourceForTest({}, { phase: "waiting" });
-  requestRpcSourceCancellation(cancelled);
+  requestRpcSourceCancellation(cancelled, undefined);
   rpcSourceTesting.reset([
     ["active", active],
     ["preparing", createRpcSourceForTest()],

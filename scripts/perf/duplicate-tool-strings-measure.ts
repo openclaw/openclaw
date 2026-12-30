@@ -1,9 +1,3 @@
-/**
- * Synthetic owner composition, not a Gateway or SQLite benchmark.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/duplicate-tool-strings-measure.ts <output-prefix>
- * Run identical fresh-process A/A and alternating baseline/candidate samples.
- * Summarize each heap with scripts/heap-snapshot-diff.mjs --summary --labels <reviewed-labels>.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -28,6 +22,10 @@ import type { AssistantMessage } from "../../src/llm/types.js";
 assert(globalThis.gc);
 const output = process.argv[2];
 assert(output);
+const sessions = Number(process.argv[3] ?? 24);
+const turns = Number(process.argv[4] ?? 200);
+assert(Number.isSafeInteger(sessions) && sessions > 0);
+assert(Number.isSafeInteger(turns) && turns >= 0);
 const sourceTools: AnyAgentTool[] = Array.from({ length: 100 }, (_, i) => ({
   name: `mcp_fixture_${i}`,
   label: `Fixture tool ${i}`,
@@ -62,14 +60,14 @@ const measurements: { cpuUs: number; wallMs: number; allocatedBytes: number }[] 
 const allocationStart = getHeapStatistics().total_allocated_bytes;
 const started = performance.now();
 const cpuStart = process.threadCpuUsage();
-for (let session = 0; session < 24; session++) {
+for (let session = 0; session < sessions; session++) {
   const sessionId = `fixture-session-${session}`;
   const runId = `fixture-run-${session}-00000000-0000-4000-8000-000000000000`;
   const manager = SessionManager.inMemory("/synthetic/workspace");
   managers.push(manager);
   const lease = retainEmbeddedSessionPromptState(sessionId);
   leases.push(lease);
-  for (let turn = 0; turn < 200; turn++) {
+  for (let turn = 0; turn < turns; turn++) {
     await manager.appendMessageAsync({
       role: "user",
       content: [
@@ -109,9 +107,7 @@ for (let session = 0; session < 24; session++) {
     const before = getHeapStatistics().total_allocated_bytes;
     const cpu = process.threadCpuUsage();
     const time = performance.now();
-    const cleanups: Array<(reason: string) => Promise<void>> = [];
     const finalized = finalizeAgentTools({
-      registerRunCleanup: (cleanup) => cleanups.push(cleanup),
       tools: sourceTools.map((tool) => Object.assign({}, tool)),
       modelProvider: "openai",
       modelId: "synthetic",
@@ -126,7 +122,6 @@ for (let session = 0; session < 24; session++) {
       entries: manager.getEntries(),
       tools: finalized,
     });
-    // Every session persists its tool pin with the system-prompt series checkpoint.
     prepareSessionSystemPrompt({
       state: lease.state,
       routeKey: "fixture-route",
@@ -146,9 +141,6 @@ for (let session = 0; session < 24; session++) {
           warmSchemaMisses++;
         }
       });
-    }
-    for (const cleanup of cleanups) {
-      await cleanup("settled");
     }
     const used = process.threadCpuUsage(cpu);
     measurements.push({
@@ -184,23 +176,22 @@ const topology = buildSubagentRunReadTopology({
 });
 assert.equal(warmSchemaMisses, 0);
 assert(canonical.every((schema) => getPublishedRuntimeToolInputSchema(schema)));
-assert.equal(topology.runsByChildSessionKey.size, 240);
+assert.equal(topology.runsByChildSessionKey.size, sessions * 10);
 const used = process.threadCpuUsage(cpuStart);
 const elapsedMs = performance.now() - started;
 const allocatedBytes = getHeapStatistics().total_allocated_bytes - allocationStart;
 globalThis.gc();
 const heap = process.memoryUsage();
-// Keep real owner graphs alive through snapshot; no content leaves the local proof directory.
 
 writeFileSync(
   `${output}.json`,
   JSON.stringify(
     {
       node: process.version,
-      sessions: 24,
+      sessions,
       tools: 100,
-      messages: 9600,
-      subagents: 240,
+      messages: sessions * turns * 2,
+      subagents: sessions * 10,
       warmSchemaMisses,
       payloadHashes: [...payloadHashes],
       elapsedMs,
@@ -215,10 +206,12 @@ writeFileSync(
     2,
   ),
 );
-writeHeapSnapshot(`${output}.heapsnapshot`);
+if (!process.argv.includes("--no-snapshot")) {
+  writeHeapSnapshot(`${output}.heapsnapshot`);
+}
 
-assert.equal(managers.length, 24);
-assert.equal(toolsets.length, 24);
+assert.equal(managers.length, sessions);
+assert.equal(toolsets.length, sessions);
 for (const lease of leases) {
   lease[Symbol.dispose]();
 }

@@ -75,6 +75,28 @@ it("keeps the published recovery predicate bound to its current command owner", 
   expect(legacy.isPackageManagerUpdateMode()).toBe("current predicate");
 });
 
+it("preserves the extended-stable immutable updater denial after activation", async () => {
+  const release = previousReleaseInventory.releases.find((entry) => entry.version === "2026.9.37")!;
+  const published = release.chunks.find((entry) =>
+    entry.exports.some(
+      (binding) => binding.origin.symbol === "isImmutableManagedServiceUpdateHandoffProcess",
+    ),
+  )!;
+  const f = fixtureFiles(createTempDir("update-compat-immutable-denial-"));
+  f.json("package.json", { type: "module" });
+  f.write(
+    "dist/current.mjs",
+    "export function isCurrentManagedServiceUpdateHandoffProcess() { return true; }\n",
+  );
+  writeUpdateCompatibilityChunks({
+    distDir: f.file("dist"),
+    sourceDir: f.root,
+    inventory: { schemaVersion: 1, releases: [{ ...release, chunks: [published] }] },
+  });
+  const legacy = await f.load(`dist/${published.path}`);
+  expect(await legacy.isCurrentManagedServiceUpdateHandoffProcess({})).toBe(false);
+});
+
 it.each([
   'import { safePath as helper } from "@openclaw/fs-safe/path"; export { helper };',
   'import helper from "external-package"; export { helper };',
@@ -94,8 +116,7 @@ it.each([
 it.each([
   { file: "managed-handoff-runtime.mjs", independent: true },
   { file: "package-update-activation-recovery.mjs", independent: true },
-  { file: "state/openclaw-state-read-value-abcdefgh.mjs", independent: true },
-  { file: "infra/sqlite-readonly-value-abcdefgh.mjs", independent: true },
+  { file: "infra/shared-worker-host-value-abcdefgh.mjs", independent: true },
   { file: "plugins/plugin-generation-preparation.worker.js", independent: true },
   { file: "plugins/plugin-preparation-value-abcdefgh.mjs", independent: true },
   { file: "process/spawn-broker/worker.js", independent: true },
@@ -153,6 +174,60 @@ it.each([
       integrity: `sha512-${Buffer.alloc(64).toString("base64")}`,
     }),
   ).toThrow("Cannot trace surface-abcdefgh.mjs export external to its release source");
+});
+
+it("preserves the published path guard through minified re-exports and rejects lookalikes", async () => {
+  const f = fixtureFiles(createTempDir("update-compat-path-guard-"));
+  const version = "2026.12.13";
+  f.json("package.json", { name: "openclaw", version });
+  f.json("dist/build-info.json", { version, buildId: "fixture", commit: "0".repeat(40) });
+  f.write(
+    "dist/command.mjs",
+    '//!src/daemon/launchd-service-files.ts\nexport async function run() { return await import("./path-guards-abcdefgh.mjs"); }',
+  );
+  const target = "dist/path-guards-abcdefgh.mjs";
+  f.write(target, 'import { r as isPathInside } from "./owner.mjs"; export { isPathInside };');
+  f.write(
+    "dist/owner.mjs",
+    'import { isPathInside as isPathInside$1 } from "@openclaw/fs-safe/path"; export { isPathInside$1 as r };',
+  );
+  const record = () =>
+    recordUpdateCompatibilityRelease({
+      packageDir: f.root,
+      integrity: `sha512-${Buffer.alloc(64).toString("base64")}`,
+    });
+  const release = record();
+  expect(release.chunks[0]?.exports).toEqual([
+    {
+      exported: "isPathInside",
+      origin: { module: "@openclaw/fs-safe/path", symbol: "isPathInside" },
+    },
+  ]);
+  const emit = () =>
+    writeUpdateCompatibilityChunks({
+      distDir: f.file("dist"),
+      sourceDir: f.root,
+      inventory: { schemaVersion: 1, releases: [release] },
+    });
+  expect(emit()).toEqual([]);
+  for (const source of [
+    'export { isPathInside } from "other";',
+    'export { other as isPathInside } from "@openclaw/fs-safe/path";',
+  ]) {
+    f.write(target, source);
+    expect(record).toThrow("Cannot trace");
+    expect(emit).toThrow("no equivalent source origin");
+  }
+  fs.unlinkSync(f.file(target));
+  emit();
+  f.json("node_modules/@openclaw/fs-safe/package.json", {
+    type: "module",
+    exports: { "./path": "./path.mjs" },
+  });
+  f.write("node_modules/@openclaw/fs-safe/path.mjs", "export function isPathInside() {} ");
+  expect((await f.load(target)).isPathInside).toBe(
+    (await f.load("node_modules/@openclaw/fs-safe/path.mjs")).isPathInside,
+  );
 });
 
 it.each(["// ", "//!"])(

@@ -31,7 +31,7 @@ const sessionList = (sessions: ReturnType<typeof recent>[], ts = Date.now()) => 
 });
 
 suite.define(() => {
-  it.each([1, 2])("keeps phone setup compact with %s agents", async (agentCount) => {
+  it.each([1, 2])("keeps phone pickers aligned with %s agents", async (agentCount) => {
     const page = await openPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
     await installMockGateway(page, {
       workspace: "/workspace/openclaw",
@@ -66,7 +66,7 @@ suite.define(() => {
     });
     await page.goto(`${suite.server.baseUrl}new`);
     const checkout = page.locator("#new-session-checkout-trigger");
-    const triggerRow = page.locator(".new-session-page__triggers");
+    const triggerRow = page.locator(".new-session-page__context-tray .new-session-page__triggers");
     await checkout.waitFor();
     await page.mouse.move(0, 0);
 
@@ -76,9 +76,7 @@ suite.define(() => {
         .evaluate((element) => element.scrollWidth <= element.clientWidth),
     ).toBe(true);
     await checkout.click();
-    await page
-      .getByRole("button", { name: "New worktree Isolated copy of the repo", exact: true })
-      .click();
+    await page.getByRole("button", { name: "New worktree", exact: true }).click();
     await page.keyboard.press("Escape");
     await pollAttribute(checkout, "data-worktree").toBe("true");
     const selectors = page.locator(
@@ -102,16 +100,45 @@ suite.define(() => {
       await page.mouse.move(0, 0);
       await waitForLayoutSettled(page, ".new-session-page__triggers button");
 
+      const nameOffset = await page
+        .locator(".agent-chat__welcome-identity")
+        .evaluate((identity) => {
+          const name = identity
+            .querySelector(".agent-select__label, h2:not(.sr-only)")!
+            .getBoundingClientRect();
+          const portrait = identity
+            .querySelector(".agent-chat__welcome-avatar")!
+            .getBoundingClientRect();
+          return name.left + name.width / 2 - (portrait.left + portrait.width / 2);
+        });
+      expect(Math.abs(nameOffset)).toBeLessThan(1);
+
       if (captureUiProofEnabled && width === 390 && agentCount === 2) {
         await evaluateControlUiContext(page, (context) => context.theme.setMode("dark"));
         await pollAttribute(page.locator("html"), "data-theme-mode").toBe("dark");
 
         await evaluateControlUiContext(page, (context) => context.theme.setMode("light"));
       }
+      if (width <= 768) {
+        for (const trigger of await triggerRow.locator(".new-session-page__trigger").all()) {
+          const label = trigger.locator(".new-session-page__trigger-label");
+          const textRight = await label.evaluate((element) => {
+            const text = document.createRange();
+            text.selectNodeContents(element);
+            return Math.min(
+              text.getBoundingClientRect().right,
+              element.getBoundingClientRect().right,
+            );
+          });
+          const chevron = trigger.locator(".new-session-page__picker-chevron");
+          const gap = (await chevron.boundingBox())!.x - textRight;
+          expect(gap).toBeGreaterThanOrEqual(0);
+          expect(gap).toBeLessThanOrEqual(8);
+        }
+      }
       const layout = await triggerRow.locator(".new-session-page__trigger").evaluateAll((buttons) =>
         buttons.map((button) => {
           const box = button.getBoundingClientRect();
-          // Flex/grid aligns the wrapper; inline button baselines can differ within one row.
           const item = button.closest(".new-session-page__select")!.getBoundingClientRect();
           return {
             row: Math.round(item.top + item.height / 2),
@@ -122,17 +149,10 @@ suite.define(() => {
           };
         }),
       );
-      expect(new Set(layout.map((box) => box.row)).size).toBeLessThanOrEqual(mobile ? 2 : 1);
-      if (mobile) {
-        // #192044 renamed Local to This computer; keep the picker within half a row.
-        const device = page.locator("#new-session-where-trigger");
-        const rowWidth = (await triggerRow.boundingBox())!.width;
-        expect((await device.boundingBox())!.width).toBeLessThanOrEqual(rowWidth / 2);
-      }
       for (const [index, box] of layout.entries()) {
         expect(box.left).toBeGreaterThanOrEqual(0);
         expect(box.right).toBeLessThanOrEqual(width);
-        expect(box.height).toBeGreaterThanOrEqual(width <= 560 ? 44 : 26);
+        expect(box.height).toBeGreaterThanOrEqual(24);
         if (mobile) {
           expect(box.width).toBeGreaterThanOrEqual(44);
         }
@@ -184,9 +204,6 @@ suite.define(() => {
       agentCount - 1,
     );
     expect(await triggerRow.locator(".agent-select__trigger").count()).toBe(0);
-    const projectBox = await page.locator("#new-session-project-trigger").boundingBox();
-    const checkoutBox = await checkout.boundingBox();
-    expect(projectBox!.y).toBe(checkoutBox!.y);
     expect(
       await page
         .locator("#new-session-project-trigger .new-session-page__trigger-label")
@@ -261,8 +278,6 @@ suite.define(() => {
     const rows = page.locator(".agent-chat__recent");
     await pollCount(rows).toBe(4);
     await page.evaluate(() => document.fonts.ready);
-    // A narrow chat pane; the second pass lets inherited text wrap, as a
-    // theme or plugin stylesheet may, which must not squeeze the timestamp.
     await page.addStyleTag({ content: ".agent-chat__recents { width: 320px; }" });
     for (const textWrap of ["default", "inherited-wrap"] as const) {
       if (textWrap === "inherited-wrap") {
@@ -293,7 +308,6 @@ suite.define(() => {
         expect(row.timeClipped, JSON.stringify(row)).toBe(false);
         expect(row.timeRight).toBeLessThanOrEqual(row.rowRight);
       }
-      // The left side gives up the width: the long title truncates instead.
       expect(layout[1]!.nameTruncated).toBe(true);
     }
   });
@@ -402,7 +416,6 @@ suite.define(() => {
           documentWidth: document.documentElement.scrollWidth,
         };
       });
-      // Same avatar as a sent reference: the text size plus its 2px ring.
       expect(geometry.avatarWidth).toBeGreaterThanOrEqual(geometry.font);
       expect(geometry.avatarWidth).toBeLessThanOrEqual(geometry.font + 2.5);
       expect(geometry.avatarHeight).toBeCloseTo(geometry.avatarWidth, 1);

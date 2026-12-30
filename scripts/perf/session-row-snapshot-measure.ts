@@ -1,24 +1,15 @@
-/**
- * Measure the existing publication snapshot cache with synthetic materialized rows.
- * node --import ./scripts/tsx.mjs scripts/perf/session-row-snapshot-measure.ts \
- *   --rows 500 --churn 1 --iterations 1000
- * Rows are prepared outside each measured page; churn replaces materialized identity.
- * The real presenter, run-state, child-activity, row projection and publication maps
- * run unchanged. No Gateway/database/provider: these are owner-only measurements.
- * Checks prove warm pages reproject exactly the changed rows and preserve unaffected
- * row identities. Compare 50/500/2000 rows with --churn 0, 1 and the row count.
- * --parents 2800 --rows 14000 adds resident parents and four children per parent.
- * CPU/wall cover snapshot loops only; --allocation samples the whole iteration,
- * including fixture mutation. Run allocation separately from untraced timing.
- * --cpu-profile <file> captures a separate iteration-window CPU profile.
- * Node 24+; no V8-version-specific allocation counter is required.
- */
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
+import { mock } from "node:test";
 import { parseArgs } from "node:util";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
+import type { SerializedGatewayFrame } from "../../src/gateway/serialized-json.js";
+import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
+import type { GatewayWsClient } from "../../src/gateway/server/ws-types.js";
 import { prepareSessionFastModePresentation } from "../../src/gateway/session-fast-mode-presentation.js";
 import { SessionListViewCache } from "../../src/gateway/session-list-view-cache.js";
 import { createSessionRowChildActivity } from "../../src/gateway/session-row-child-activity.js";
@@ -40,6 +31,8 @@ import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
   options: {
+    corpus: { type: "string" },
+    recipients: { type: "string", default: "0" },
     rows: { type: "string", default: "500" },
     churn: { type: "string", default: "1" },
     parents: { type: "string", default: "0" },
@@ -48,6 +41,12 @@ const { values } = parseArgs({
     warmup: { type: "string", default: "100" },
     iterations: { type: "string", default: "1000" },
   },
+});
+const recipientCount = parseStrictIntegerOption({
+  raw: values.recipients,
+  label: "recipients",
+  min: 0,
+  fallback: 0,
 });
 const rowCount = parseStrictIntegerOption({
   raw: values.rows,
@@ -152,6 +151,12 @@ assert.equal(children.size, parentCount);
 const activity = createSessionRowChildActivity(
   (link) => rows.get(link.key)?.materialized.source.childLinks ?? [],
 );
+let clockViews = 0;
+const atTime = metadata.current.subagentRuns.atTime.bind(metadata.current.subagentRuns);
+metadata.current.subagentRuns.atTime = (...args) => {
+  clockViews++;
+  return atTime(...args);
+};
 const visibility = createSessionRowChildVisibility();
 let projections = 0;
 const read: SessionRowReadView = {
@@ -159,7 +164,10 @@ const read: SessionRowReadView = {
   describe: (query) => rows.get(query.key),
   readSource: () => undefined,
   readMembership: () => undefined,
+  hasMembership: () => false,
+  memberAccess: () => undefined,
   readChildVisibility: (...args) => visibility.read(...args),
+  readLinkedSubagentWork: activity.readLinkedSubagentWork,
   readChildActivity: (record, clock, excluded, revision) =>
     activity.read(record, metadata.current, clock, excluded, revision),
   present: (record, options) => {
@@ -179,6 +187,8 @@ const publication: NonNullable<
 };
 const recipient = {
   ...read.state,
+  memberAccess: read.memberAccess,
+  omitSharedPins: false,
   presentFastMode: prepareSessionFastModePresentation(undefined),
   publicationState: publication,
   sharing: prepareProjectedSessionSharing({ cfg, client: null, isMember: () => false }),
@@ -194,14 +204,199 @@ const snapshot = () => {
     return row;
   });
 };
-function mutate(sequence: number) {
+function mutate(sequence: number, recap = false) {
   for (let index = 0; index < churn; index++) {
-    const query = queries[(sequence + index) % queries.length]!;
+    const query =
+      queries[
+        recap
+          ? parentCount + ((sequence + index) % Math.max(1, churn))
+          : (sequence + index) % queries.length
+      ]!;
     const record = rows.get(query.key)!;
     record.materialized = replaceSessionRowFacts(record.materialized, {
       label: `Synthetic ${sequence}:${index}`,
     });
   }
+}
+let deliveredFrames = 0;
+const digest = createHash("sha256");
+if (values.corpus) {
+  writeFileSync(values.corpus, "");
+}
+let verifyFrames = false;
+let consumeCpuUs = 0;
+let consumeWallMs = 0;
+let consumeSamples: number[] = [];
+let summarize: ((sequence: number) => Promise<void>) | undefined;
+let disposeSummary: (() => void) | undefined;
+if (recipientCount) {
+  const { createSessionRowProjectionFixture } =
+    await import("../../src/gateway/session-row-projection.test-support.js");
+  const { broadcastSessionActivitySummary } =
+    await import("../../src/gateway/session-activity-summary-events.js");
+  const { createGatewayBroadcaster } = await import("../../src/gateway/server-broadcast.js");
+  const { GatewayClientRegistry } = await import("../../src/gateway/server/client-registry.js");
+  const { createSessionRowDeltaDiffer } =
+    await import("../../src/gateway/session-row-delta-fields.js");
+  const { ConnectionSessionRows } =
+    await import("../../src/gateway/session-ancestor-references.js");
+  const { prepareSessionRowPublication } =
+    await import("../../src/gateway/session-row-presentation.js");
+  const fixture = createSessionRowProjectionFixture({
+    cfg,
+    store: {},
+    rowContext: metadata.current,
+  });
+  const projection = Object.assign(fixture, read, {
+    state: { ...fixture.state, ...read.state },
+    capture: (query: records.Lookup) => read.describe(query),
+    isCurrent: (row: records.Row) => rows.get(row.key)?.generation === row.generation,
+    ancestorRows: (row: records.Row) => {
+      const parentKey = row.entry?.spawnedBy;
+      const parent = parentKey && rows.get(parentKey);
+      return parent ? [parent] : [];
+    },
+  });
+  projection.withPreparedExactRows = async (selectQueries, consume) => {
+    selectQueries(cfg);
+    const cpu = process.threadCpuUsage();
+    const started = performance.now();
+    const framesBefore = deliveredFrames;
+    const result = consume(projection);
+    const elapsed = performance.now() - started;
+    const used = process.threadCpuUsage(cpu);
+    if (deliveredFrames !== framesBefore) {
+      consumeCpuUs += used.user + used.system;
+      consumeWallMs += elapsed;
+      consumeSamples.push(elapsed);
+    }
+    return result;
+  };
+  const clients = new GatewayClientRegistry();
+  const histories = new Map<GatewayClient, InstanceType<typeof ConnectionSessionRows>>();
+  for (let index = 0; index < recipientCount; index++) {
+    const socket = Object.assign(new EventEmitter(), {
+      readyState: 1,
+      bufferedAmount: 0,
+      send(
+        frame: string | Buffer | SerializedGatewayFrame,
+        sendOptions?: { binary: false } | ((error?: Error) => void),
+        done?: (error?: Error) => void,
+      ) {
+        deliveredFrames++;
+        if (verifyFrames) {
+          const decoded: {
+            payload: {
+              ancestorSessions?: Array<{
+                ancestorRevision?: string;
+                full?: { ancestorRevision?: string };
+                set?: { ancestorRevision?: string };
+              }>;
+              ancestorSessionRefs?: Array<{ revision?: string }>;
+            };
+          } = JSON.parse(frame.toString());
+          for (const ancestor of decoded.payload.ancestorSessions ?? []) {
+            delete ancestor.ancestorRevision;
+            if (ancestor.set) {
+              delete ancestor.set.ancestorRevision;
+            }
+            if (ancestor.full) {
+              delete ancestor.full.ancestorRevision;
+            }
+          }
+          for (const ancestor of decoded.payload.ancestorSessionRefs ?? []) {
+            delete ancestor.revision;
+          }
+          const encoded = JSON.stringify(decoded.payload);
+          if (values.corpus) {
+            appendFileSync(values.corpus, `${encoded}\n`);
+          }
+          digest.update(encoded);
+        }
+        (typeof sendOptions === "function" ? sendOptions : done)?.();
+      },
+      close() {},
+      terminate() {},
+    });
+    const client: GatewayWsClient = {
+      connId: `synthetic-${index}`,
+      socket,
+      usesSharedGatewayAuth: false,
+      connect: {
+        minProtocol: 1,
+        maxProtocol: 1,
+        client: {
+          id: "openclaw-control-ui",
+          version: "benchmark",
+          platform: "benchmark",
+          mode: "webchat",
+        },
+        role: "operator",
+        scopes: ["operator.admin"],
+        caps:
+          index % 10 === 0
+            ? []
+            : ["session-row-deltas", ...(index % 5 ? ["session-event-field-refs"] : [])],
+      },
+    };
+    clients.add(client);
+    const history = new ConnectionSessionRows();
+    histories.set(client, history);
+    const mode = index % 7 < 4 ? "sidebar" : index % 7 < 6 ? "dashboard" : undefined;
+    const presenter = prepareSessionRowPublication(projection, now)(client).getPresentation();
+    const rosterPage = queries.slice(index * 100, index * 100 + (mode ? 100 : 1)).map((query) => {
+      const row = presenter.snapshot(query, { rowMode: mode }).row;
+      assert(row);
+      return row;
+    });
+    const differ = createSessionRowDeltaDiffer();
+    for (const row of rosterPage) {
+      history.deliver(
+        history.prepareDelivery(row, [], "00000000-0000-4000-8000-000000000000", differ),
+      );
+    }
+  }
+  const broadcaster = createGatewayBroadcaster({
+    clients,
+    canReceiveSessionEvent: () => true,
+    prepareSessionEventProjection: (event, payload, scope) =>
+      scope.prepareSessionProjection?.(event, payload, scope, {
+        isCurrentProjection: (current) => current === projection,
+        resolveAgentScope: () => ["main", "main", undefined],
+        forgetAncestors: () => {},
+        references: (client) => {
+          const history = histories.get(client);
+          assert(history);
+          return history;
+        },
+        createRunProjector: () => () => ({ active: false }),
+      }),
+  });
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const originalNow = Date.now;
+  Date.now = () => now;
+  summarize = async (sequence) => {
+    const query = queries[parentCount + (sequence % Math.max(1, churn))];
+    assert(query);
+    const record = rows.get(query.key)!;
+    const work = broadcastSessionActivitySummary(
+      { ...query, storePath: record.storeTarget.storePath },
+      {
+        getSessionRowProjection: () => projection,
+        broadcast: broadcaster.broadcast,
+      },
+    );
+    mock.timers.tick(750);
+    await work;
+  };
+  disposeSummary = () => {
+    Date.now = originalNow;
+    mock.timers.reset();
+    for (const history of histories.values()) {
+      history.clear();
+    }
+    projection.dispose();
+  };
 }
 const inspector = new Session();
 try {
@@ -220,8 +415,12 @@ try {
     assert.equal(page[index], first[index]);
   }
   for (let index = 0; index < Math.max(warmup, Math.ceil(50_000 / rowCount)); index++) {
-    mutate(index);
-    snapshot();
+    mutate(index, summarize !== undefined);
+    if (summarize) {
+      await summarize(index);
+    } else {
+      snapshot();
+    }
   }
   const loadBefore = loadavg();
   projections = 0;
@@ -234,13 +433,22 @@ try {
     await inspector.post("Profiler.start");
   }
   const samples: number[] = [];
+  consumeCpuUs = 0;
+  consumeWallMs = 0;
+  consumeSamples = [];
+  deliveredFrames = 0;
+  clockViews = 0;
   let cpuUs = 0;
   let wallMs = 0;
   for (let index = 0; index < iterations; index++) {
-    mutate(index);
+    mutate(index, summarize !== undefined);
     const cpuStart = process.threadCpuUsage();
     const start = performance.now();
-    snapshot();
+    if (summarize) {
+      await summarize(index);
+    } else {
+      snapshot();
+    }
     const elapsed = performance.now() - start;
     samples.push(elapsed);
     wallMs += elapsed;
@@ -256,11 +464,27 @@ try {
       JSON.stringify((await inspector.post("Profiler.stop")).profile),
     );
   }
+  const measuredWork = { clockViews, projections };
+  if (summarize) {
+    assert.equal(consumeSamples.length, iterations);
+    cpuUs = consumeCpuUs;
+    wallMs = consumeWallMs;
+    samples.splice(0, samples.length, ...consumeSamples);
+    assert.equal(deliveredFrames, iterations * recipientCount);
+    verifyFrames = true;
+    for (let index = 0; index < 24; index++) {
+      await summarize(index);
+    }
+  } else {
+    assert.equal(projections, iterations * churn);
+  }
   samples.sort((a, b) => a - b);
-  assert.equal(projections, iterations * churn);
   console.log(
     JSON.stringify({
-      workload: "publication-snapshot-cache",
+      workload: summarize ? "activity-summary-consume" : "publication-snapshot-cache",
+      recipientCount,
+      payloadDigest: summarize ? digest.digest("hex") : undefined,
+      consumeSamples: samples.length,
       node: process.version,
       parentCount,
       rowCount,
@@ -268,14 +492,16 @@ try {
       coldWallMs,
       medianPageMs: samples[Math.floor(samples.length / 2)],
       p95PageMs: samples[Math.ceil(samples.length * 0.95) - 1],
+      p99PageMs: samples[Math.ceil(samples.length * 0.99) - 1],
       maxPageMs: samples.at(-1),
+      pagesOver180Ms: samples.filter((ms) => ms > 180).length,
+      ...measuredWork,
       churn,
       iterations,
       warmup,
-      snapshots: rowCount * iterations,
-      projections,
+      snapshots: summarize ? undefined : rowCount * iterations,
       cpuUsPerPage: cpuUs / iterations,
-      cpuUsPerSnapshot: cpuUs / iterations / rowCount,
+      cpuUsPerSnapshot: summarize ? undefined : cpuUs / iterations / rowCount,
       sampledAllocationBytesPerIteration:
         allocatedBytes === undefined ? undefined : allocatedBytes / iterations,
       wallMs,
@@ -286,5 +512,6 @@ try {
   );
 } finally {
   inspector.disconnect();
+  disposeSummary?.();
   metadata.dispose();
 }

@@ -126,6 +126,29 @@ describe("ProviderUsagePanel", () => {
     ).toEqual(["Account A", "Account B", "Provider summary"]);
   });
 
+  it("shows whole days and hours until reset and only the date a week out", () => {
+    const now = Date.UTC(2026, 5, 1);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    onTestFinished(() => {
+      clock.mockRestore();
+    });
+    const windows = [46, 110, 168].map((hours) => ({
+      label: String(hours),
+      usedPercent: 40,
+      resetAt: now + hours * 3_600_000,
+    }));
+    const view = mountSolid(() => <ProviderUsagePanel usage={{ windows }} />);
+    const labels = Array.from(
+      view.container.querySelectorAll(".provider-usage__reset"),
+      (row) => row.textContent,
+    );
+    expect(labels).toEqual([
+      expect.stringMatching(/ · 1d 22h$/u),
+      expect.stringMatching(/ · 4d 14h$/u),
+      expect.stringMatching(/^Resets [^·]+$/u),
+    ]);
+  });
+
   it("names a used-up window and when it comes back", () => {
     const resetAt = Date.now() + 3 * 3_600_000;
     const view = mountSolid(() => (
@@ -142,8 +165,7 @@ describe("ProviderUsagePanel", () => {
     expect(premium?.getAttribute("data-tone")).toBe("error");
     expect(premium?.querySelector(".provider-usage__window-value")?.textContent).toBe("0% left");
     const reset = view.container.querySelector(".provider-usage__window .provider-usage__reset");
-    expect(reset?.textContent).toMatch(/^Resets .+ · in 3h$/u);
-    // A window with no reported reset says nothing rather than guessing.
+    expect(reset?.textContent).toMatch(/^Resets .+ · 3h$/u);
     expect(view.container.querySelectorAll(".provider-usage__reset")).toHaveLength(1);
   });
 

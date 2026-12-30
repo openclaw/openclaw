@@ -152,7 +152,6 @@ suite.define(() => {
         );
         await waitForChatScrollIdle(page);
         if (mobile) {
-          // Editing parks the retained sheet without losing its selected page.
           await page.locator(".chat-mobile-host:visible").waitFor({ state: "hidden" });
         }
         if (detailsOpen) {
@@ -162,6 +161,20 @@ suite.define(() => {
         const request = await gateway.waitForRequest("chat.send");
         const runId = (request.params as { idempotencyKey: string }).idempotencyKey;
         await gateway.resolveDeferred("chat.send", { runId, status: "started" });
+        if (name === "active run default mode") {
+          await gateway.emitGatewayEvent("session.message", {
+            sessionKey: scenario.sessionKey,
+            hasActiveRun: true,
+            messageId: "read-steer",
+            messageSeq: 21,
+            message: {
+              role: "user",
+              content: [{ type: "text", text: "Please continue the review." }],
+              timestamp: Date.now(),
+              __openclaw: { id: "read-steer", seq: 21, idempotencyKey: `${runId}:user` },
+            },
+          });
+        }
         await gateway.emitGatewayEvent("chat", {
           sessionKey: scenario.sessionKey,
           runId,
@@ -197,7 +210,10 @@ suite.define(() => {
             sample.reveal === initial.reveal &&
             sample.detailsOpen === detailsOpen,
         );
-        every((sample) => close(sample.height, initial.height) && sample.queueRows === 0);
+        every((sample) => close(sample.height, initial.height));
+        const queueRows = samples.map((sample) => sample.queueRows);
+        expect(Math.max(...queueRows)).toBe(name === "active run default mode" ? 1 : 0);
+        expect(queueRows.at(-1)).toBe(0);
         every(
           (sample) =>
             close(sample.detailsTop, initial.detailsTop) &&
@@ -205,7 +221,6 @@ suite.define(() => {
             sample.detailsScroll === initial.detailsScroll,
         );
         if (detailsOpen) {
-          // Refreshing outputs may move the in-flow card, but not its gap or outer panel.
           const gap = initial.top - initial.precedingBottom;
           expect(initial.outputsHeight).toBe(0);
           every(
@@ -236,7 +251,13 @@ suite.define(() => {
           name === "Details-closed desktop" ||
           name === "retained mobile page"
         ) {
+          if (mobile) {
+            await gateway.deferNext("cron.list");
+          }
           const progress = await openChatTaskProgress(page);
+          if (mobile) {
+            await gateway.resolveDeferred("cron.list");
+          }
           const plan = progress.locator(".task-progress-details__plan");
           await plan.waitFor({ state: "attached" });
           await refreshProgress(null);

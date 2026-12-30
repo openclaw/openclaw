@@ -1,5 +1,3 @@
-// Memory core host embedding exports expose host embedding primitives to the memory plugin.
-
 /**
  * @deprecated Load-only bridge for published llama.cpp provider releases from before the
  * managed llama-server cutover. Remove after managed releases have replaced the old npm

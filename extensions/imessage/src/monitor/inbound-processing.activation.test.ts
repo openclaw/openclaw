@@ -42,6 +42,8 @@ async function resolve(params: {
   activation: boolean | undefined;
   sessionReadError?: boolean;
   botOwnedThread?: boolean;
+  groupId?: number;
+  expectedAgentId?: string;
 }) {
   type GatewayContext = NonNullable<
     ReturnType<
@@ -73,12 +75,12 @@ async function resolve(params: {
   isKnownFromMeIMessageTargetMock.mockResolvedValue(params.botOwnedThread === true);
   const runtimeSpy = vi.spyOn(imessageRuntime, "getIMessageRuntime").mockReturnValue(runtime);
   try {
-    return await resolveIMessageInboundDecision({
+    const decision = await resolveIMessageInboundDecision({
       cfg: params.cfg,
       accountId: "default",
       message: {
         id: 1,
-        chat_id: GROUP_ID,
+        chat_id: params.groupId ?? GROUP_ID,
         sender: SENDER,
         is_from_me: false,
         text: params.text,
@@ -96,12 +98,51 @@ async function resolve(params: {
       historyLimit: 0,
       groupHistories: new Map(),
     });
+    expect(runtime.agent.session.getSessionEntryAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: params.expectedAgentId ?? "main",
+        sessionKey: `agent:${params.expectedAgentId ?? "main"}:imessage:group:${params.groupId ?? GROUP_ID}`,
+      }),
+    );
+    return decision;
   } finally {
     runtimeSpy.mockRestore();
   }
 }
 
 describe("iMessage session activation gating", () => {
+  it.each([99, 100])("reads the routed session for group %s", async (groupId) => {
+    const cfg = createConfig(true);
+    cfg.channels!.imessage!.groups = { [String(groupId)]: { requireMention: true } };
+    cfg.agents = { entries: { main: {}, work: {} } };
+    cfg.bindings = [
+      {
+        agentId: "work",
+        match: { channel: "imessage", peer: { kind: "group", id: String(groupId) } },
+      },
+    ];
+    const decision = await resolve({
+      cfg,
+      text: "hello group",
+      activation: false,
+      groupId,
+      expectedAgentId: "work",
+    });
+    expect(decision.kind).toBe("dispatch");
+  });
+
+  it.each([true, false])(
+    "keeps configured mention policy %s when no mode is saved",
+    async (requireMention) => {
+      const decision = await resolve({
+        cfg: createConfig(requireMention),
+        text: "hello group",
+        activation: undefined,
+      });
+      expect(decision.kind).toBe(requireMention ? "drop" : "dispatch");
+    },
+  );
+
   it("lets session mention activation override always-on group config", async () => {
     const cfg = createConfig(false);
     await expect(resolve({ cfg, text: "hello group", activation: true })).resolves.toEqual({

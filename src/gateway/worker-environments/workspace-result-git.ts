@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 import os from "node:os";
+import { prepareWorktreeFilesystemMutation } from "../../agents/worktrees/filesystem-native.js";
 import { runGitBuffered } from "../../agents/worktrees/git.js";
+import type { WorktreeWorkerAuthority } from "../../agents/worktrees/types.js";
+import {
+  composeSessionSourceAssertion,
+  prepareSessionSourceEffect,
+  type SessionSourceAssertion,
+} from "../../config/sessions/session-source-authority.js";
 import { enqueueGitRefMutation, gitCommandArgv } from "../../infra/git-exec.js";
 import { withGitProcessOperation } from "../../process/spawn-diagnostics.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
@@ -11,15 +18,12 @@ const stagedManifestReads = resolveGlobalMap<AbortSignal | undefined, StagedMani
   Symbol.for("openclaw.workspaceStagedManifestReads"),
 );
 
-/** Shares only pending reads; result-ref writers invalidate admission on both sides. */
 export function joinStagedWorkspaceManifestRead(
   input: { root: string; ref: string; buildCacheInputs?: string[] },
   signal: AbortSignal | undefined,
   read: () => Promise<StagedWorkerWorkspaceInventory>,
 ): Promise<StagedWorkerWorkspaceInventory> {
   signal?.throwIfAborted();
-  // The broker captures this environment and input synchronously at admission.
-  // Hash the complete environment so Git policy differs without retaining credentials.
   const key = createHash("sha256")
     .update(
       JSON.stringify([
@@ -75,19 +79,49 @@ export async function readWorkspaceResultGit(
 }
 
 export function workspaceResultGitCommand(cwd: string, args: string[]): string[] {
-  return gitCommandArgv(cwd, args, [
-    // The platform null device disables hooks without trusting an unowned path.
-    `core.hooksPath=${os.devNull}`,
-    "core.fsmonitor=false",
-  ]);
+  return gitCommandArgv(cwd, args, [`core.hooksPath=${os.devNull}`, "core.fsmonitor=false"]);
 }
 
 export async function requireWorkspaceResultGit(
   cwd: string,
   args: string[],
-  options: { input?: Uint8Array; baseEnv?: NodeJS.ProcessEnv; beforeInput?: () => void } = {},
+  options: {
+    input?: Uint8Array;
+    baseEnv?: NodeJS.ProcessEnv;
+    beforeInput?: SessionSourceAssertion;
+    beforeRun?: SessionSourceAssertion;
+    workerAuthority?: WorktreeWorkerAuthority;
+  } = {},
 ): Promise<string> {
   const { runCommandWithTimeout } = await import("../../process/exec.js");
+  const assertion = options.beforeInput ?? options.beforeRun;
+  const source =
+    assertion || options.workerAuthority
+      ? await prepareSessionSourceEffect(
+          composeSessionSourceAssertion([assertion, options.workerAuthority?.assertCurrent]),
+        )
+      : undefined;
+  await using _ = { [Symbol.asyncDispose]: async () => await source?.release?.() };
+  const prepare = source
+    ? () =>
+        prepareWorktreeFilesystemMutation(
+          {
+            commitGuard: source.assertCurrent,
+            workerAuthority: options.workerAuthority,
+            signal: options.workerAuthority?.signal,
+          },
+          source,
+        )
+    : undefined;
+  const guardedInput =
+    options.beforeInput !== undefined ||
+    (options.beforeRun === undefined &&
+      options.input !== undefined &&
+      options.workerAuthority !== undefined);
+  if (source && !guardedInput) {
+    await prepare?.();
+    source.assertCurrent();
+  }
   const result = await withGitProcessOperation(
     "workspace.result",
     () =>
@@ -96,7 +130,8 @@ export async function requireWorkspaceResultGit(
         maxOutputBytes: 1024 * 1024,
         baseEnv: options.baseEnv,
         input: options.input,
-        beforeInput: options.beforeInput,
+        prepareInput: guardedInput ? prepare : undefined,
+        beforeInput: guardedInput ? source?.assertCurrent : undefined,
       }),
     "default",
   );
@@ -111,15 +146,11 @@ export async function withWorkspaceResultRefMutation<T>(
   operation: (baseEnv: NodeJS.ProcessEnv) => Promise<T>,
   prepared?: { commonDir?: string; baseEnv: NodeJS.ProcessEnv },
 ): Promise<T> {
-  // Git environment can redirect discovery or a queued writer; bind both to
-  // the same snapshot while keeping the worker's timeout and byte contracts.
   const baseEnv = prepared?.baseEnv ?? { ...process.env };
   const common =
     prepared?.commonDir ??
     (await requireWorkspaceResultGit(root, ["rev-parse", "--git-common-dir"], { baseEnv }));
   return await enqueueGitRefMutation(root, common, async () => {
-    // Clear lookup only: admitted reads keep their outcome, but later readers must
-    // observe the ref mutation, including aliases and partially failed writes.
     stagedManifestReads.clear();
     try {
       return await operation(baseEnv);
@@ -131,13 +162,13 @@ export async function withWorkspaceResultRefMutation<T>(
 
 type WorkspaceResultRefUpdate = { ref: string; objectId?: string };
 
-/** Atomically moves/deletes result refs before their caller changes its durable fence. */
 export async function updateWorkspaceResultRefs(
   root: string,
   updates:
     | readonly WorkspaceResultRefUpdate[]
     | (() => readonly WorkspaceResultRefUpdate[] | Promise<readonly WorkspaceResultRefUpdate[]>),
-  assertCurrent?: () => void,
+  assertCurrent?: SessionSourceAssertion,
+  workerAuthority?: WorktreeWorkerAuthority,
 ): Promise<void> {
   await withWorkspaceResultRefMutation(root, async (baseEnv) => {
     assertCurrent?.();
@@ -155,6 +186,7 @@ export async function updateWorkspaceResultRefs(
       input: Buffer.from(input),
       baseEnv,
       beforeInput: assertCurrent,
+      workerAuthority,
     });
   });
 }
@@ -180,11 +212,11 @@ export async function readWorkspaceResultRefObjects(
   return objects;
 }
 
-/** Publish immutable result identities idempotently under the existing ref-mutation owner. */
 export async function publishImmutableWorkspaceResultRefs(
   root: string,
   targets: readonly (readonly [string, string | undefined])[],
-  assertCurrent: () => void,
+  assertCurrent: SessionSourceAssertion,
+  workerAuthority?: WorktreeWorkerAuthority,
 ): Promise<void> {
   await withWorkspaceResultRefMutation(root, async (baseEnv) => {
     const updates: string[] = [];
@@ -208,6 +240,7 @@ export async function publishImmutableWorkspaceResultRefs(
         input: Buffer.from(updates.join("")),
         baseEnv,
         beforeInput: assertCurrent,
+        workerAuthority,
       });
     }
   });

@@ -1,4 +1,3 @@
-// Covers voice wake trigger defaults, sanitization, and persistence.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";

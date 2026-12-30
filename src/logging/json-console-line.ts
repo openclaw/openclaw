@@ -1,4 +1,3 @@
-// Shared JSON console envelope formatting for captured and pre-capture diagnostics.
 import { stripVTControlCharacters } from "node:util";
 import { readLoggingConfig } from "./config.js";
 import type { LogLevel } from "./levels.js";
@@ -22,14 +21,16 @@ export function formatJsonConsoleLine(params: {
   return JSON.stringify(redactLogRecordForTransport(envelope));
 }
 
-/** Formats diagnostics that must bypass console capture without bypassing JSON console style. */
 export function formatConsoleDiagnosticLine(params: { level: LogLevel; message: string }): string {
   const override = loggingState.overrideSettings as { consoleStyle?: unknown } | null;
   const style = override?.consoleStyle ?? readLoggingConfig()?.consoleStyle;
   return style === "json" ? formatJsonConsoleLine(params) : params.message;
 }
 
-/** Preserves human diagnostic blocks while serializing the whole block as one JSONL record. */
+export function writeConsoleDiagnosticWarning(message: string): void {
+  process.stderr.write(`${formatConsoleDiagnosticLine({ level: "warn", message })}\n`);
+}
+
 export function formatConsoleDiagnosticBlock(params: { message: string }): string {
   const override = loggingState.overrideSettings as { consoleStyle?: unknown } | null;
   const style = override?.consoleStyle ?? readLoggingConfig()?.consoleStyle;

@@ -1,11 +1,3 @@
-// Synthetic boot census (untraced; no task payloads or database/session paths):
-// OPENCLAW_BENCH_TRANSCRIPT_BOOT_DIR="$PWD/.local/boot-census" \
-//   node --import ./scripts/perf/transcript-boot-preload.mjs dist/index.js gateway ...
-// Use a fresh output directory per arm. Each process/thread writes its own JSONL.
-// worker-created/worker-exit records belong to the spawning thread, including the
-// retained-worker broker. Task timings include receipt-to-reply time, not just SQL.
-// Sampling and synchronous census writes add observation overhead; use identically
-// instrumented arms. No forced GC, tracing, heap snapshots, or source transforms.
 import { appendFileSync, mkdirSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
@@ -39,8 +31,6 @@ const sample = () => ({
 });
 write({ event: "thread-start", isMainThread, ...sample() });
 
-// Pools may override execArgv/env, and retained workers are born in a broker.
-// Propagate only this observer; preserve native inheritance when argv is omitted.
 const NativeWorker = workerThreads.Worker;
 workerThreads.Worker = class extends NativeWorker {
   constructor(filename, options = {}) {
@@ -104,7 +94,6 @@ if (!isMainThread && /session-transcript\.worker\.[cm]?[jt]s$/.test(workerEntry)
       ) {
         return;
       }
-      // Record only the bounded internal operation discriminator, never input fields.
       const taskKind =
         typeof message.input.kind === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(message.input.kind)
           ? message.input.kind
@@ -118,8 +107,6 @@ if (!isMainThread && /session-transcript\.worker\.[cm]?[jt]s$/.test(workerEntry)
       counts.set(taskKind, (counts.get(taskKind) ?? 0) + 1);
       write({ event: "task-start", taskId: message.taskId, taskKind });
     };
-    // Node's on/once/off APIs delegate here. Wrap actual listener delivery without
-    // starting a port early: its startup handoff may precede top-level await completion.
     const listeners = new WeakMap();
     const add = port.addEventListener;
     const remove = port.removeEventListener;

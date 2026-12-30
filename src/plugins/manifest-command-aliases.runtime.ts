@@ -42,7 +42,6 @@ export function resolveManifestCliCommandSurfaceOwner(params: {
   })[0];
 }
 
-/** Applies control-plane availability unless the caller supplies its own registry selection. */
 export function resolveManifestToolOwner(params: {
   toolName: string | undefined;
   config?: OpenClawConfig;
@@ -79,7 +78,6 @@ export function resolveManifestToolOwner(params: {
       config: params.config,
     });
     if (!pluginAvailable) {
-      // Plugin is denied/disabled/uninstalled; do not attribute this tool to it.
       continue;
     }
     const toolAvailable = hasManifestToolAvailability({

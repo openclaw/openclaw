@@ -42,8 +42,6 @@ export function fakeGithub(options: {
       mapFn?: (response: { data: unknown[] }, done: () => void) => unknown[],
     ) => {
       record(endpoint.endpointName, args);
-      // Emulate octokit's paged mapFn contract: the page where done() fires is
-      // still included in the result, and later pages are never fetched.
       const paged = (items: unknown[]) => {
         if (!mapFn) {
           return Promise.resolve(items);

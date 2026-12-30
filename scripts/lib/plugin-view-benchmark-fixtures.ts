@@ -1,5 +1,5 @@
 import type { ControlUiMockGateway } from "../../ui/src/test-helpers/control-ui-e2e.ts";
-import { createControlUiMockSessionRow } from "../../ui/src/test-helpers/control-ui-session-fixtures.ts";
+import { createControlUiMockSessionRow } from "../../ui/src/test-helpers/control-ui-mock-session-row.ts";
 
 export const remainingPluginIds = [
   "x",
@@ -236,7 +236,6 @@ export function createWhatsAppFixture(now: number, localeProof = false) {
       },
       channelDefaultAccountId: { whatsapp: "default" },
     },
-    // A local synthetic PNG. No relay, phone, or account is contacted.
     qrDataUrl:
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
   };
@@ -337,7 +336,6 @@ export type RemainingFixture = ReturnType<
   | typeof createKnowledgeFixture
 >;
 
-/** Runs inside the browser; state belongs to the synthetic transport, never the renderer. */
 export function installRemainingPluginMock(fixture: RemainingFixture) {
   const gateway = (window as Window & { openclawControlUiE2eGateway?: ControlUiMockGateway })
     .openclawControlUiE2eGateway;
@@ -640,17 +638,19 @@ export function installRemainingPluginMock(fixture: RemainingFixture) {
       }),
     );
     gateway.setRequestHandler("web.login.wait", ({ respond }) => {
-      Object.assign(fixture.status.channels.whatsapp, {
-        linked: true,
-        running: true,
-        connected: true,
+      Reflect.set(globalThis, "__openclawBenchWhatsAppScan", () => {
+        Object.assign(fixture.status.channels.whatsapp, {
+          linked: true,
+          running: true,
+          connected: true,
+        });
+        Object.assign(fixture.status.channelAccounts.whatsapp[0]!, {
+          linked: true,
+          running: true,
+          connected: true,
+        });
+        respond({ connected: true, message: "Linked." });
       });
-      Object.assign(fixture.status.channelAccounts.whatsapp[0]!, {
-        linked: true,
-        running: true,
-        connected: true,
-      });
-      respond({ connected: true, message: "Linked." });
     });
   }
 }

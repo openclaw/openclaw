@@ -1,8 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { DEFAULT_WORKER_PENDING_BYTES } from "@openclaw/worker-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import {
   addSessionMember,
@@ -10,16 +8,10 @@ import {
 } from "../../config/sessions/session-sharing-store.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { publishSessionCostUsageUpdated } from "../../infra/session-cost-usage-events.js";
 import { compactUsageOverviewFamilies } from "../../infra/session-cost-usage-overview-load.js";
-import { workerTaskPoolEntrypoints } from "../../infra/worker-task-pool-runtime.test-support.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
-import type {
-  PoolFixtureInput,
-  PoolFixtureResult,
-} from "../../infra/worker-task-pool.test-support.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
   resolveIncognitoOpenClawAgentSqlitePath,
   resolveOpenClawAgentSqlitePath,
@@ -55,7 +47,13 @@ vi.mock("../../infra/session-cost-usage.js", async () => ({
 
 import { loadSessionUsageOverviewFromCache } from "../../infra/session-cost-usage.js";
 import {
-  createUsageSessionStoreFixture,
+  BASE_USAGE_RANGE,
+  createCapacityFamilies,
+  createUsageConfig,
+  occupyUsageWorkerCapacity,
+} from "./usage.sessions-usage.fixture.test-support.js";
+import {
+  createUsageStorePaths,
   freshUsageBatch,
   invokeUsage,
   overviewFromSessionSummaries,
@@ -66,20 +64,7 @@ import {
   type UsageSessionStoreFixture,
 } from "./usage.test-support.js";
 
-let config: OpenClawConfig = {
-  session: {},
-  agents: {
-    ownership: "explicit",
-    defaults: { systemAgent: { agentId: "main" } },
-    entries: { main: {}, opus: {} },
-  },
-};
-
-const baseParams = {
-  startDate: "2026-02-01",
-  endDate: "2026-02-02",
-  limit: 10,
-} as const;
+let config = createUsageConfig();
 
 function freshSummaries(sessions: unknown[], tokens = 10) {
   return freshUsageBatch(sessions.map(() => usageTotals(tokens, tokens / 1000)));
@@ -118,6 +103,23 @@ describe("sessions.usage result cache and owner attribution", () => {
 
   afterEach(() => vi.useRealTimers().restoreAllMocks());
 
+  it("reuses a detail snapshot when adding a sort and page offset", async () => {
+    const query = fixture(
+      [
+        { sessionId: "recent", updatedAt: 200 },
+        { sessionId: "heavy", updatedAt: 100 },
+      ],
+      { recent: 1, heavy: 9 },
+    );
+
+    expect((await query()).sessions.map(({ sessionId }) => sessionId)).toEqual(["recent"]);
+    const page = await query({ sort: "tokens", sortDirection: "asc", offset: 1 });
+    expect(page.sessions.map(({ sessionId }) => sessionId)).toEqual(["heavy"]);
+    expect(page.totals.totalTokens).toBe(10);
+    expect(page.overview?.total).toBe(2);
+    expect(mocks.loadSessionCostSummariesFromCache).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["detail", "overview"] as const)(
     "%s usage follows invited membership and drops a revoked source",
     async (projectionKind) => {
@@ -146,12 +148,31 @@ describe("sessions.usage result cache and owner attribution", () => {
               mtime: 1_000 - index,
             })),
           );
+          const { db } = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+          for (const [index, sessionId] of sessionIds.entries()) {
+            db.prepare(
+              "INSERT INTO session_windows (session_id, session_key, created_at, updated_at, transcript_updated_at) VALUES (?, ?, 1, 2000, 2000) ON CONFLICT (session_id) DO UPDATE SET transcript_updated_at = excluded.transcript_updated_at",
+            ).run(sessionId, keys[index]!);
+            db.prepare(
+              "INSERT INTO transcript_events (session_id, seq, event_json, created_at, message_role) VALUES (?, 0, ?, 1000, 'assistant')",
+            ).run(
+              sessionId,
+              JSON.stringify({
+                type: "message",
+                message: { role: "assistant", content: "x", durationMs: index ? 1_000 : 10 },
+              }),
+            );
+          }
           mocks.loadSessionCostSummariesFromCache.mockImplementation(
             async ({ sessions }: { sessions: Array<{ sessionId: string }> }) =>
               freshUsageBatch(
-                sessions.map((session) =>
-                  usageTotals(session.sessionId === sessionIds[0] ? 11 : 23),
-                ),
+                sessions.map((session) => {
+                  const ms = session.sessionId === sessionIds[0] ? 10 : 1_000;
+                  return {
+                    ...usageTotals(session.sessionId === sessionIds[0] ? 11 : 23),
+                    latency: { count: 1, avgMs: ms, p95Ms: 1, minMs: ms, maxMs: ms },
+                  };
+                }),
               ),
           );
           const projection = await createSessionRowProjection({
@@ -182,16 +203,20 @@ describe("sessions.usage result cache and owner attribution", () => {
             const result = payload as SessionsUsageResult;
             return {
               keys: result.sessions.map((session) => session.key),
-              tokens: result.totals.totalTokens,
+              ...(projectionKind === "detail"
+                ? { tokens: result.totals.totalTokens, p95: result.aggregates.latency?.p95Ms }
+                : {}),
             };
           };
+          const usage = (rows: string[], tokens: number, p95?: number) =>
+            projectionKind === "detail" ? { keys: rows, tokens, p95 } : { keys: rows };
           try {
             const scope = { agentId: "main", sessionKey: keys[0]!, storePath, env: state.env };
             await addSessionMember(scope, { identityId: member.id, addedBy: owner.id });
-            expect(await list(member.id)).toEqual({ keys: [keys[0]], tokens: 11 });
-            expect(await list(outsider.id)).toEqual({ keys: [], tokens: 0 });
+            expect(await list(member.id)).toEqual(usage([keys[0]!], 11, 10));
+            expect(await list(outsider.id)).toEqual(usage([], 0));
             expect(await removeSessionMember(scope, member.id)).not.toBeNull();
-            expect(await list(member.id)).toEqual({ keys: [], tokens: 0 });
+            expect(await list(member.id)).toEqual(usage([], 0));
           } finally {
             projection.dispose();
           }
@@ -298,8 +323,8 @@ describe("sessions.usage result cache and owner attribution", () => {
         })
         .mockResolvedValueOnce(freshSummaries([{}], 20));
 
-      const partial: SessionsUsageResult = await runSessionsUsage(baseParams);
-      const refreshed: SessionsUsageResult = await runSessionsUsage(baseParams);
+      const partial: SessionsUsageResult = await runSessionsUsage(BASE_USAGE_RANGE);
+      const refreshed: SessionsUsageResult = await runSessionsUsage(BASE_USAGE_RANGE);
 
       expect(partial.totals.totalTokens).toBe(kind === "cold" ? 0 : 10);
       if (kind === "cold") {
@@ -316,7 +341,7 @@ describe("sessions.usage result cache and owner attribution", () => {
     },
   );
 
-  it("prepares model cohorts only after a partial overview has finished summarizing", async () => {
+  it("retains partial usage until the owner publishes complete totals", async () => {
     const query = fixture(
       [
         { sessionId: "known", updatedAt: 2, model: "Alpha" },
@@ -333,87 +358,40 @@ describe("sessions.usage result cache and owner attribution", () => {
         staleFiles: 0,
       },
     });
-    const run = vi.spyOn(WorkerTaskPool.prototype, "run");
-    const taskKinds = () =>
-      run.mock.calls.flatMap(([task]) =>
-        isRecord(task) && typeof task.kind === "string" ? [task.kind] : [],
-      );
-
     const partial = await query({ projection: "overview", limit: 2 });
     expect(partial.partial?.reason).toBe("summarizing");
     expect(partial.totals.totalTokens).toBe(17);
     expect(partial.sessions.map((row) => row.sessionId)).toEqual(["known", "pending"]);
     expect(partial.sessions[1]).toMatchObject({ usage: null, computing: true });
-    expect(taskKinds()).not.toContain("prepare");
-    expect(taskKinds()).not.toContain("cohorts");
 
-    run.mockClear();
     publishSessionCostUsageUpdated("main");
     const complete = await query({ projection: "overview", limit: 2 });
     expect(complete.partial).toBeUndefined();
     expect(complete.totals.totalTokens).toBe(40);
     expect(complete.sessions.map((row) => row.usage?.totalTokens)).toEqual([17, 23]);
-    expect(taskKinds().filter((kind) => kind === "prepare")).toHaveLength(1);
-
-    run.mockClear();
-    const filtered = await query({ projection: "overview", query: "model:Alpha" });
-    expect(filtered.sessions.map((row) => row.sessionId)).toEqual(["known"]);
-    expect(filtered.totals.totalTokens).toBe(17);
-    expect(taskKinds()).toEqual(["cohorts"]);
-    expect(mocks.loadSessionCostSummariesFromCache).toHaveBeenCalledTimes(2);
   });
 
-  it("shares population facts across pages and filters until an owner publishes new usage", async () => {
-    // Keep snapshot reuse independent of worker scheduling and the request deadline.
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const entries = Array.from({ length: 60 }, (_, index) => ({
-      sessionId: `page-${index + 1}`,
-      updatedAt: index + 1,
-      model: index % 2 ? "Beta" : "Alpha",
-    }));
-    const tokens = Object.fromEntries(entries.map((entry, index) => [entry.sessionId, index + 1]));
-    const query = fixture(entries, tokens);
-    const first = await query({ projection: "overview", sort: "tokens", sortDirection: "desc" });
-    const second = await query({
-      projection: "overview",
-      sort: "tokens",
-      sortDirection: "desc",
-      offset: 50,
-    });
-    expect(first.sessions).toHaveLength(50);
-    expect(first.sessions[0]?.sessionId).toBe("page-60");
-    expect(second.sessions.map((row) => row.sessionId)).toEqual(
-      Array.from({ length: 10 }, (_, index) => `page-${10 - index}`),
+  it("refreshes a fresh overview after its owner publishes new usage", async () => {
+    const tokens = { first: 1, second: 2 };
+    const query = fixture(
+      [
+        { sessionId: "first", updatedAt: 1 },
+        { sessionId: "second", updatedAt: 2 },
+      ],
+      tokens,
     );
-    const filtered = await query({ projection: "overview", query: "minTokens:55" });
-    expect(filtered.sessions).toHaveLength(6);
-    expect(filtered.totals.totalTokens).toBe(345);
-    const alpha = await query({ projection: "overview", query: "model:ALPH" });
-    expect(alpha.sessions).toHaveLength(30);
-    expect(alpha.totals.totalTokens).toBe(900);
-    expect(alpha.overview?.filterOptions.model).toEqual(["Alpha", "Beta"]);
-    expect(mocks.loadSessionCostSummariesFromCache).toHaveBeenCalledTimes(1);
-    expect(mocks.discoverAllSessions).toHaveBeenCalledTimes(1);
-
-    tokens["page-1"] = 100;
+    expect((await query({ projection: "overview" })).totals.totalTokens).toBe(3);
+    tokens.first = 100;
     publishSessionCostUsageUpdated("main");
     const updated = await query({ projection: "overview", sort: "tokens", sortDirection: "desc" });
-    expect(updated.sessions[0]).toMatchObject({ sessionId: "page-1", usage: { totalTokens: 100 } });
-    expect((await query({ projection: "overview", query: "model:alpha" })).totals.totalTokens).toBe(
-      999,
-    );
-    expect(mocks.loadSessionCostSummariesFromCache).toHaveBeenCalledTimes(2);
-
-    // Context predicates hydrate a different source snapshot, unlike usage-only filters.
-    expect((await query({ projection: "overview", query: "has:context" })).sessions).toEqual([]);
-    expect(mocks.loadSessionCostSummariesFromCache).toHaveBeenCalledTimes(3);
-    expect((await query({ projection: "overview" })).sessions).toHaveLength(50);
-    expect(mocks.loadSessionCostSummariesFromCache).toHaveBeenCalledTimes(3);
+    expect(updated.totals.totalTokens).toBe(102);
+    expect(updated.sessions[0]).toMatchObject({ sessionId: "first", usage: { totalTokens: 100 } });
   });
 });
 
 function fixture(entries: SessionEntry[], tokens: Record<string, number>) {
   const rows = Object.fromEntries(entries.map((entry) => [`agent:main:${entry.sessionId}`, entry]));
+  const storePathForAgent = createUsageStorePaths();
   const creatorConfig: OpenClawConfig = { agents: { entries: { main: {} } } };
   mocks.discoverAllSessions.mockResolvedValue(
     Object.keys(tokens).map((sessionId, index) => ({
@@ -448,7 +426,7 @@ function fixture(entries: SessionEntry[], tokens: Record<string, number>) {
       runtimeConfig,
       client ?? undefined,
       "sessions.usage",
-      { store: rows, agentId: "main", storePath: "/tmp/usage.sqlite" },
+      { store: rows, agentId: "main", storePath: storePathForAgent("main") },
     );
 }
 
@@ -484,59 +462,6 @@ function ownedRow(
 
 describe("usage creator attribution", () => {
   beforeEach(() => vi.clearAllMocks());
-
-  it("filters before the row cap, attributes retained instances, and keeps daily categories in scope", async () => {
-    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
-      const ada = ensureProfileForEmail("ada@example.test");
-      const bob = ensureProfileForEmail("bob@example.test");
-      setDisplayName(ada.id, "Ada");
-      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-      const query = fixture(
-        [
-          ownedRow("ada", 30, ada.id, { usageFamilySessionIds: ["ada-old"] }),
-          ownedRow("bob", 40, bob.id),
-        ],
-        { "ada-old": 20, ada: 10, bob: 30, orphan: 40 },
-      );
-      const all = await query();
-      expect(all).toMatchObject({ sessions: [{ sessionId: "bob" }], totals: { totalTokens: 100 } });
-      const adaGroup = expectDefined(
-        all.aggregates.byCreator?.find((creator) => creator.actor?.label === "Ada"),
-        "Ada creator",
-      );
-      expect(adaGroup).toMatchObject({
-        sessionCount: 2,
-        totals: { totalTokens: 30 },
-        daily: [{ date: "2026-08-01", input: 30, totalTokens: 30 }],
-        sessionActivity: [{ dates: ["2026-08-01"], sessionCount: 2 }],
-      });
-      expect(all.aggregates.costDaily).toMatchObject([
-        { date: "2026-08-01", input: 100, totalTokens: 100, inputCost: 1, totalCost: 1 },
-      ]);
-      const selected = await query({ creatorKey: adaGroup.key });
-      expect(selected).toMatchObject({
-        totals: { totalTokens: 30 },
-        sessions: [{ sessionId: "ada", creatorKey: adaGroup.key, createdActor: { label: "Ada" } }],
-      });
-      expect(selected.creatorOptions).toEqual(all.creatorOptions);
-      expect(selected.aggregates.costDaily).toMatchObject([
-        { input: 30, totalTokens: 30, totalCost: expect.closeTo(0.3) },
-      ]);
-      expect(
-        mocks.loadSessionCostSummariesFromCache.mock.lastCall?.[0].sessions.map(
-          (session: { sessionId: string }) => session.sessionId,
-        ),
-      ).toEqual(["ada", "ada-old"]);
-      const bobGroup = expectDefined(
-        all.aggregates.byCreator?.find((creator) => creator.actor?.id === bob.id),
-        "Bob creator",
-      );
-      expect((await query({ creatorKey: bobGroup.key })).totals.totalTokens).toBe(30);
-      expect((await query()).totals.totalTokens).toBe(100);
-      expect(await query({ creatorKey: adaGroup.key })).toEqual(selected);
-      expect(mocks.loadSessionCostSummariesFromCache).toHaveBeenCalledTimes(3);
-    });
-  });
 
   it("canonicalizes profile merges without conflating channel senders or mutable owners", async () => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
@@ -611,7 +536,9 @@ describe("usage creator attribution", () => {
         expect(result.totals.totalTokens).toBe(tokens);
       }
       expect(mocks.loadSessionCostSummariesFromCache).toHaveBeenCalledTimes(4);
-      expect(await runSessionsUsage(baseParams, roleConfig, client, "usage.cost")).toMatchObject({
+      expect(
+        await runSessionsUsage(BASE_USAGE_RANGE, roleConfig, client, "usage.cost"),
+      ).toMatchObject({
         code: "FORBIDDEN",
         message: expect.stringContaining("sessions hidden by your operator role"),
       });
@@ -628,52 +555,10 @@ describe("usage creator attribution", () => {
 });
 
 it("returns complete overview family usage while other reports occupy worker input capacity", async () => {
-  // The detail regression's reservation; one descriptor per instance would not fit.
   const backgroundBytes = 265_155_910;
-  const storePath =
-    "/tmp/synthetic-usage-admission/retained-team-shaped-session-cost-usage-fixture/agents/opus/agent/openclaw-agent.sqlite";
-  const families = [
-    { key: "agent:opus:capacity-first", prefix: "capacity-first", count: 6001, tokens: 7 },
-    { key: "agent:opus:capacity-second", prefix: "capacity-second", count: 6000, tokens: 11 },
-  ];
-  mocks.discoverAllSessions.mockResolvedValue(
-    families.flatMap(({ prefix, count }) =>
-      Array.from({ length: count }, (_, index) => ({
-        sessionId: `${prefix}-${index}`,
-        sessionFile: `sqlite:opus:${prefix}-${index}:${storePath}`,
-        mtime: 1000,
-      })),
-    ),
-  );
-  const rows = createUsageSessionStoreFixture(
-    Object.fromEntries(
-      families.map(({ key, prefix, count }) => [
-        key,
-        {
-          sessionId: `${prefix}-0`,
-          updatedAt: 1000,
-          usageFamilyKey: key,
-          usageFamilySessionIds: Array.from({ length: count }, (_, index) => `${prefix}-${index}`),
-        },
-      ]),
-    ),
-    families.map(({ key }) => [key, "opus"] as const),
-  );
-  const pool = new WorkerTaskPool<PoolFixtureInput, PoolFixtureResult>({
-    workerUrl: resolveRuntimeWorkerUrl(workerTaskPoolEntrypoints.worker),
-    maxWorkers: 2,
-    idleTimeoutMs: 0,
-  });
-  const release = createDeferred();
-  const background = Promise.allSettled([
-    pool.run(
-      async () => {
-        await release.promise;
-        return { label: "background usage reports" };
-      },
-      { inputBytes: backgroundBytes },
-    ),
-  ]);
+  const { rows, projection } = createCapacityFamilies(6001, 6000);
+  mocks.discoverAllSessions.mockResolvedValue(rows);
+  const { pool, close } = occupyUsageWorkerCapacity(backgroundBytes);
   vi.mocked(loadSessionUsageOverviewFromCache).mockImplementationOnce(async (params) => {
     const descriptors = params.families.map((family) =>
       family.map(({ sessionId, sessionFile }) => ({ sessionId, sessionFile })),
@@ -695,11 +580,11 @@ it("returns complete overview family usage while other reports occupy worker inp
   });
   try {
     const result = (await runSessionsUsage(
-      { ...baseParams, agentId: "opus", groupBy: "family", projection: "overview" },
+      { ...BASE_USAGE_RANGE, agentId: "opus", groupBy: "family", projection: "overview" },
       config,
       undefined,
       "sessions.usage",
-      rows,
+      projection,
     )) as SessionsUsageResult;
     expect(result.partial).toBeUndefined();
     expect(result.totals.totalTokens).toBe(6001 * 7 + 6000 * 11);
@@ -708,8 +593,6 @@ it("returns complete overview family usage while other reports occupy worker inp
     ).toEqual({ "agent:opus:capacity-first": 6001 * 7, "agent:opus:capacity-second": 6000 * 11 });
   } finally {
     mocks.discoverAllSessions.mockReset();
-    release.resolve();
-    await background;
-    await pool.close();
+    await close();
   }
 });

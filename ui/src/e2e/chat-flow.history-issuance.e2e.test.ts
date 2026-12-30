@@ -41,14 +41,10 @@ suite.define(() => {
     await sessionLink(page, "b").click();
     await gateway.waitForRequest("chat.startup", { after: before, match: { sessionKey: key } });
     const composer = page.locator(`${visiblePane} .agent-chat__composer-combobox textarea`);
-    // An unsubmitted draft owns no delivery read. Enter would deliberately queue
-    // it in the outbox, whose independent startup custody must survive hiding.
     await composer.fill(draft);
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     await sessionLink(page, "a").click();
     await textInThread(page, "Established conversation", visiblePane).waitFor({ state: "visible" });
-    // Sidebar preview paints before route ownership commits. Only committed hide
-    // retires the old read; resolving it during preview would still be current.
     await page.waitForURL(controlUiSessionUrl(suite.server.baseUrl, "agent:main:session-a"));
     await page.waitForFunction((parked) => {
       const panes = Array.from(document.querySelectorAll("openclaw-chat-pane"));
@@ -120,7 +116,6 @@ suite.define(() => {
     const loader = page.locator(skeletonSelector);
     await loader.waitFor({ state: "attached" });
     const frames = await loader.evaluate(async (node) => {
-      // Restart the CSS animation for clock samples even if CI reached this node after completion.
       node.style.animationName = "none";
       void getComputedStyle(node).animationName;
       node.style.animationName = "";
@@ -167,7 +162,6 @@ suite.define(() => {
                   entry instanceof CSSAnimation && entry.animationName === "chat-skeleton-reveal",
               );
           };
-          // Retain the reduced-motion clock before its finished effect disappears.
           const observer = new MutationObserver(capture);
           observer.observe(document.body, {
             childList: true,

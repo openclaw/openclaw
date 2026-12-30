@@ -1,4 +1,3 @@
-// Turns a Doctor child's existing startup-trace phases into one bounded step diagnostic.
 import { StringDecoder } from "node:string_decoder";
 import type { CommandOutputStream } from "../process/exec-output.js";
 import type { CommandOptions } from "../process/exec.js";
@@ -9,34 +8,28 @@ import type { UpdateStepResult } from "./update-step-result.js";
 
 const TRACE_ENV = "OPENCLAW_GATEWAY_STARTUP_TRACE";
 const TRACE_MARKER = "[gateway] startup trace: ";
-// measureGatewayBootstrapStep: `<name> <ms>ms total=…`; JSON console style embeds the same text.
 const DOCTOR_TRACE = /\[gateway\] startup trace: doctor\.([^\s"]+) (\d+(?:\.\d+)?)ms(?=[\s"]|$)/u;
 const CONTRIBUTION_PREFIX = "contribution.";
+const PENDING_PREFIX = "pending.";
 const MAX_PENDING_CHARS = 16 * 1024;
 const MAX_PHASES = 256;
 const SLOWEST_CONTRIBUTIONS = 5;
 
 export type UpdateDoctorSectionTiming = {
-  /** Enables the Doctor's existing trace phases in the child it is merged into. */
   readonly env: Readonly<Record<string, string>>;
-  /** Observe one complete output line. */
   observeLine: (line: string) => void;
-  /** Wrap a Doctor runner: observe stderr as it streams and drop trace lines from the result. */
   wrap: <R extends { stderr: string }>(
     run: (argv: string[], options: CommandOptions) => Promise<R>,
   ) => (argv: string[], options: CommandOptions) => Promise<R>;
-  /** True for a trace line this updater enabled; operator-enabled tracing stays visible. */
   hidesLine: (line: string) => boolean;
-  /** Remove trace lines this updater enabled. */
   stripTrace: (stderr: string) => string;
-  /** Put the sections line first so diagnostic-count truncation keeps it. */
   annotate: <T extends Pick<UpdateStepResult, "diagnostics">>(step: T) => T;
 };
 
-/** Collects bounded diagnostics from the Doctor's existing startup trace. */
 export function createUpdateDoctorSectionTiming(
   parentEnv: NodeJS.ProcessEnv = process.env,
   onPhase?: (line: string) => void,
+  localCandidate = false,
 ): UpdateDoctorSectionTiming {
   const operatorTrace = isTruthyEnvValue(parentEnv[TRACE_ENV]);
   const phases = new Map<string, number>();
@@ -56,7 +49,7 @@ export function createUpdateDoctorSectionTiming(
     }
     const [, name, value] = match;
     const milliseconds = Number(value);
-    if (!name || !Number.isFinite(milliseconds)) {
+    if (!name || name.startsWith(PENDING_PREFIX) || !Number.isFinite(milliseconds)) {
       return;
     }
     const previous = phases.get(name);
@@ -83,10 +76,7 @@ export function createUpdateDoctorSectionTiming(
       if (phase) {
         try {
           onPhase?.(phase);
-        } catch {
-          // Advisory display failures must not become child-observer cancellation.
-          // The CLI's existing asynchronous broken-output exit policy still applies.
-        }
+        } catch {}
       }
     }
     if (pending.length > MAX_PENDING_CHARS) {
@@ -138,7 +128,7 @@ export function createUpdateDoctorSectionTiming(
   };
 
   return {
-    env: { [TRACE_ENV]: "1" },
+    env: { [TRACE_ENV]: localCandidate && !operatorTrace ? "doctor-sections" : "1" },
     observeLine,
     wrap: (run) => async (argv, options) => {
       const observer = options.onOutputChunk;

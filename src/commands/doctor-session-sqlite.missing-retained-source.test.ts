@@ -24,7 +24,13 @@ it.each(["import", "recover"] as const)(
     await withOpenClawTestState({ label: "missing-retained-primary" }, async (state) => {
       const { cfg, scope, storePath } = await seedDeferredPluginSessionSource(state, "default");
       const run = (importMode: "import" | "recover") =>
-        runDoctorSessionSqlite({ cfg, env: state.env, allAgents: true, mode: importMode });
+        runDoctorSessionSqlite({
+          cfg,
+          env: state.env,
+          allAgents: true,
+          mode: importMode,
+          integrityCheck: "quick",
+        });
       const repairCodes = async () =>
         (await run(mode)).targets.flatMap(({ issues }) => issues.map(({ code }) => code));
       const readTranscript = () => loadTranscriptEventsSync({ ...scope, sessionId: "legacy-kept" });
@@ -39,13 +45,11 @@ it.each(["import", "recover"] as const)(
       const canonical = readTranscript();
       expect(canonical).toHaveLength(11);
       fs.unlinkSync(transcript);
-      // Match the reported shape: a diagnostic pointer survives without its primary.
       fs.writeFileSync(
         transcript.replace(/\.jsonl$/, ".trajectory-path.json"),
         '{"traceSchema":"openclaw-trajectory-pointer","runtimeFile":"missing.trajectory.jsonl"}',
       );
 
-      // The same row count cannot prove the missing content; leave its receipt active.
       const transcriptScope = { ...scope, sessionKey: "agent:main:kept", sessionId: "legacy-kept" };
       await replaceTranscriptEvents(transcriptScope, [
         canonical[0]!,

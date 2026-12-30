@@ -60,8 +60,6 @@ export function registerCopilotActiveRun(params: {
   };
   const queueMessage = async (text: string, options?: CopilotQueueMessageOptions) => {
     let acceptanceReported = false;
-    // Acceptance transfers fallback ownership irrevocably. A later transcript
-    // receipt failure must remain accepted-unconfirmed instead of reopening it.
     const reportAcceptance = (accepted: boolean) => {
       if (acceptanceReported) {
         return;
@@ -69,7 +67,6 @@ export function registerCopilotActiveRun(params: {
       acceptanceReported = true;
       options?.onQueueAccepted?.(accepted);
     };
-    // The host owns question uncertainty; SDK-send rejection must not reopen it.
     const claimed = await claimPendingUserInputAnswer(text, options).catch((error: unknown) => {
       options?.onQueueSettled?.();
       throw error;
@@ -81,8 +78,6 @@ export function registerCopilotActiveRun(params: {
     }
     let messageId: string;
     try {
-      // Keep reply context model-only; SDK user.message echoes displayPrompt.
-      // Source preparation may await, so it must precede the live-run checks.
       const recorder = options?.userTurnTranscriptRecorder;
       const sourceMessage = recorder ? await recorder.resolveMessage() : undefined;
       if (params.isSettled() || params.isAborted()) {
@@ -112,7 +107,6 @@ export function registerCopilotActiveRun(params: {
         ? params.transcriptJournal.waitForSdkUserPersisted(messageId)
         : undefined;
     if (receipt && options?.onQueueSettled) {
-      // Admission-only callers retain custody until this exact input commits or fails.
       void receipt.then(options.onQueueSettled, options.onQueueSettled);
     }
     if (receipt && options?.waitForTranscriptCommit === true) {
@@ -138,8 +132,6 @@ export function registerCopilotActiveRun(params: {
     claimPendingUserInputAnswer,
     cancelPendingUserInput,
     queueMessage,
-    // SDK 1.0.11 awaits after send entry with no final-dispatch assertion. Keep
-    // shipped unscoped V1 only until upstream supports a guarded final dispatch.
     messageInjection: {
       isAvailable: () => params.canAcceptSteering() && !params.isSettled() && !params.isAborted(),
       queueMessage,
@@ -147,8 +139,6 @@ export function registerCopilotActiveRun(params: {
     isStreaming: () => params.canAcceptSteering() && !params.isSettled() && !params.isAborted(),
     isAborted: params.isAborted,
     isCompacting: () => params.bridge?.isCompacting() ?? false,
-    // session.send resolves with the injected user-message id; the journal
-    // receipt resolves only after that exact SDK event reaches canonical history.
     supportsTranscriptCommitWait: true,
     sourceReplyDeliveryMode: params.input.sourceReplyDeliveryMode,
     taskSuggestionDeliveryMode: params.input.taskSuggestionDeliveryMode,

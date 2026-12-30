@@ -1,6 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import { compareReleaseVersions } from "../../scripts/lib/release-version.mjs";
-import { OPENCLAW_DATABASE_SCHEMA_DOCS_URL } from "../state/openclaw-state-db-contract.js";
+import {
+  NEWER_DATABASE_SCHEMA_DOCS_URL,
+  OPENCLAW_DATABASE_SCHEMA_DOCS_URL,
+} from "../state/openclaw-state-db-contract.js";
 import { resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { executeWithCachedStatement } from "./kysely-sync-cache-state.js";
 import { resolveOpenClawPackageRootSync } from "./openclaw-root.js";
@@ -34,7 +37,6 @@ export function readSqliteUserVersion(db: DatabaseSync): number {
 
 export function readSqliteWriterAppVersion(database: EngineConnection): string | undefined {
   try {
-    // Schema inspection stays independent of Kysely's runtime graph so even native startup can refuse.
     const row = executeWithCachedStatement(
       database,
       "SELECT app_version FROM schema_meta WHERE meta_key = 'primary' LIMIT 1",
@@ -56,10 +58,6 @@ export function writeSqliteUserVersion(db: DatabaseSync, version: number): void 
   db.exec(`PRAGMA user_version = ${version}`);
 }
 
-/**
- * Name the refusing build from immutable loaded metadata, plus its install root.
- * The path remains actionable when multiple installs share a version or build.
- */
 export function describeRunningOpenClawBuild(): string {
   const commit = resolveRuntimeServiceCommit();
   const root = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
@@ -82,9 +80,7 @@ export function createNewerSqliteSchemaVersionError(
   const newerWriter = isNewerSqliteWriterVersion(writerAppVersion);
   const writerDetail = newerWriter
     ? `; it is newer than this Gateway (${VERSION}).`
-    : context === "runtime"
-      ? "; run openclaw doctor --fix to inspect this database."
-      : ".";
+    : ", a different build with a newer schema (such as a source or development build).";
   return new SqliteSchemaVersionError(
     "This OpenClaw build cannot open your existing data.\n" +
       `${databaseLabel} ${pathname} uses newer schema version ${schemaVersion}; this build supports ${supportedVersion}.\n` +
@@ -93,8 +89,8 @@ export function createNewerSqliteSchemaVersionError(
         : "") +
       `Refused by ${describeRunningOpenClawBuild()}.\n` +
       (newerWriter
-        ? `Use the newer install that supports schema ${schemaVersion} or newer, or run openclaw update to update this Gateway service before restarting. To use an older build, restore your pre-update backup created with openclaw backup create.\n`
+        ? `Use the newer install that supports schema ${schemaVersion} or newer. To use an older build, restore your pre-update backup created with openclaw backup create.\n`
         : `Use a build that supports schema ${schemaVersion} or newer with this state directory. To use an older build, restore your pre-update backup created with openclaw backup create.\n`) +
-      `See ${OPENCLAW_DATABASE_SCHEMA_DOCS_URL}.`,
+      `See ${newerWriter ? NEWER_DATABASE_SCHEMA_DOCS_URL : OPENCLAW_DATABASE_SCHEMA_DOCS_URL}.`,
   );
 }

@@ -11,6 +11,7 @@ struct ExecApprovalPolicySnapshotTests {
             ask: .onMiss,
             askFallback: .deny,
             autoAllowSkills: true,
+            allowAlways: false,
             allowlist: [
                 ExecAllowlistEntry(pattern: "/usr/bin/tool", source: "legacy"),
                 ExecAllowlistEntry(
@@ -24,6 +25,7 @@ struct ExecApprovalPolicySnapshotTests {
             ask: .onMiss,
             askFallback: .deny,
             autoAllowSkills: true,
+            allowAlways: false,
             allowlistRules: [
                 OpenClawSystemRunApprovalPolicySnapshot.Rule(pattern: "/usr/bin/tool"),
                 OpenClawSystemRunApprovalPolicySnapshot.Rule(

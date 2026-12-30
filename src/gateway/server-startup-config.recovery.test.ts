@@ -35,7 +35,7 @@ vi.mock("../config/plugin-auto-enable.js", () => ({
 
 let configIo: typeof import("../config/io.js");
 let configMutate: typeof import("../config/mutate.js");
-const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture();
+let pluginMetadataSnapshot: ReturnType<typeof createPluginMetadataSnapshotFixture>;
 const configPath = "/tmp/openclaw-startup-recovery.json";
 const validConfig: OpenClawConfig = { gateway: { mode: "local" } };
 const autoEnableChange = "Telegram configured, enabled automatically.";
@@ -102,6 +102,7 @@ describe("gateway startup config validation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     configMode.nix = configMode.readOnly = false;
+    pluginMetadataSnapshot = createPluginMetadataSnapshotFixture();
     vi.mocked(configIo.readConfigFileSnapshot).mockReset().mockResolvedValue(snapshot());
     vi.mocked(configIo.readConfigFileSnapshotWithPluginMetadata)
       .mockReset()
@@ -113,6 +114,23 @@ describe("gateway startup config validation", () => {
       persistedHash: "test-persisted-hash",
       persistedConfig: validConfig,
     });
+  });
+
+  it("reports prepared config warnings once", async () => {
+    const warn = vi.fn();
+    const initialSnapshotRead = {
+      snapshot: snapshot(validConfig, {
+        path: `${configPath}.warnings`,
+        warnings: [{ path: "tools", message: "write matches both allow and deny." }],
+      }),
+      pluginMetadataSnapshot,
+    };
+    const options = { initialSnapshotRead, log: { info: vi.fn(), warn } };
+    await loadStartup(options);
+    await loadStartup(options);
+    expect(warn.mock.calls).toEqual([
+      ["Config warnings: tools: write matches both allow and deny."],
+    ]);
   });
 
   it("preserves materialized provider overlays and empty model allowlists after auto-enable", async () => {
@@ -130,7 +148,7 @@ describe("gateway startup config validation", () => {
     } as OpenClawConfig;
     const runtimeConfig: OpenClawConfig = {
       ...sourceConfig,
-      agents: { defaults: { ...sourceConfig.agents?.defaults, compaction: { mode: "safeguard" } } },
+      agents: { defaults: { ...sourceConfig.agents?.defaults, compaction: { enabled: true } } },
       models: { providers: { anthropic: { baseUrl: "", models: [], apiKey: "test-api-key" } } },
       channels: { telegram: { ...sourceConfig.channels?.telegram, dmPolicy: "pairing" } },
       messages: { ackReactionScope: "group-mentions" },
