@@ -766,15 +766,22 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
       normalizeOptionalString(event.agentId),
       true,
     )?.[1];
-    const incognito =
-      agentId && event.reason !== "delete"
-        ? captureIncognitoEventOwner(cfg, params.getSessionRowProjection?.(), {
-            key: event.sessionKey,
-            agentId,
-          })
-        : undefined;
+    const query =
+      agentId && event.reason !== "delete" ? { key: event.sessionKey, agentId } : undefined;
+    const projection = query ? params.getSessionRowProjection?.() : undefined;
+    const incognito = query ? captureIncognitoEventOwner(cfg, projection, query) : undefined;
+    let isDeliveryCurrent: (() => boolean) | undefined;
+    if (event.inputIds && !incognito) {
+      const captured = query && projection?.capture(query);
+      if (!projection || !captured) {
+        return;
+      }
+      isDeliveryCurrent = () =>
+        projection === params.getSessionRowProjection?.() && projection.isCurrent(captured);
+    }
     const dispatch = runWithoutSessionActorStorage(() =>
       dispatchEventHandler<SessionLifecycleEvent>({
+        isDeliveryCurrent,
         loadHandler: async () => {
           const handler = await getLifecycleEventHandler();
           return (evt) => handler(evt, incognito);

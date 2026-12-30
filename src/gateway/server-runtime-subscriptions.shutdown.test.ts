@@ -34,6 +34,7 @@ import {
   target,
 } from "./session-activity-summaries.test-support.js";
 import * as sessionObserverModel from "./session-observer-model.js";
+import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 
 const runtimeConfigState = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 // mock-isolation: Subscription and transcript readers share the fixture config without live file I/O.
@@ -87,6 +88,49 @@ it("attributes detached lifecycle and transcript fan-out to session-event public
     subscriptions.lifecycleUnsub();
   }
 });
+
+it.each(["reset", "replacement", "missing row"])(
+  "keeps stale queue IDs out of the next batch after a %s before lazy delivery",
+  async (change) => {
+    const params = createSubscriptionTestFixture().createParams();
+    const sessionKey = "agent:main:queued";
+    const entry = { sessionId: "original", updatedAt: 1 };
+    const rows = createSessionRowProjectionFixture({
+      cfg: {},
+      store: change === "missing row" ? {} : { [sessionKey]: entry },
+    });
+    params.getSessionRowProjection = () => rows;
+    params.sessionEventSubscribers.subscribe("viewer");
+    const subscriptions = startGatewayEventSubscriptions(params);
+    const queued = (id: string) =>
+      emitSessionLifecycleEvent({
+        sessionKey,
+        agentId: "main",
+        reason: "agent.input.queued",
+        inputIds: [id],
+        scope: "runtime",
+      });
+    const current = "00000000-0000-4000-8000-000000000002";
+    try {
+      queued("00000000-0000-4000-8000-000000000001");
+      rows.setEntry(sessionKey, {
+        sessionId: change === "replacement" ? "new" : entry.sessionId,
+        lifecycleRevision: "next",
+        updatedAt: 2,
+      });
+      queued(current);
+    } finally {
+      await subscriptions.agentUnsub();
+      heartbeatNotifications.onEvent = () => {};
+      subscriptions.transcriptUnsub();
+      subscriptions.lifecycleUnsub();
+      rows.dispose();
+    }
+    expect(
+      vi.mocked(params.broadcastToConnIds).mock.calls.map(([, payload]) => payload),
+    ).toMatchObject([{ reason: "agent.input.queued", inputIds: [current] }]);
+  },
+);
 
 it("coalesces background process changes without invalidating session rows and stops on disposal", async () => {
   const listeners = readGlobalSingleton(Symbol.for("openclaw.internalSessionTranscriptListeners"));
