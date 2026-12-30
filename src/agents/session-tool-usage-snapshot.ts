@@ -1,7 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { isDefaultAgentRuntimeId } from "./agent-runtime-id.js";
 import { getSessionToolUsageRanking } from "./embedded-agent-runner/session-prompt-state.js";
-import { resolvePersistedSessionRuntimeId } from "./session-runtime-compat.js";
 import {
   readToolUsageRankingSnapshot,
   type ToolUsageRankingSnapshot,
@@ -30,10 +28,6 @@ export async function readSessionToolUsageRankingSnapshot(params: {
   const resident = getSessionToolUsageRanking(entry.sessionId);
   if (resident) {
     return resident;
-  }
-  const runtime = resolvePersistedSessionRuntimeId(entry);
-  if (!isDefaultAgentRuntimeId(runtime) && runtime !== "openclaw") {
-    return readToolUsageRankingSnapshot(entry.toolUsageRankingSeed);
   }
   const { findTranscriptEvent } = await import("../config/sessions/session-transcript-match.js");
   const found = await findTranscriptEvent(

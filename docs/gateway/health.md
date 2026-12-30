@@ -158,7 +158,7 @@ In BetterStack, UptimeRobot, or any HTTP monitor, set the URL to
 ## When something fails
 
 - WhatsApp `logged out` or status 409-515 -> relink with `openclaw channels logout --channel whatsapp` then `openclaw channels login --channel whatsapp`. For a named account, add `--account <id>` to both commands.
-- Gateway unreachable -> start it: `openclaw gateway --port 18789` (use `--force` if the port is busy).
+- Gateway unreachable -> start it: `openclaw gateway --port 18789` (add `--force` if another program uses the port).
 - No inbound messages -> confirm the linked phone is online and the sender is allowed (`channels.whatsapp.allowFrom`); for group chats, check that allowlist + mention rules match (`channels.whatsapp.groups`, `agents.entries.*.groupChat.mentionPatterns`).
 
 ## Dedicated "health" command

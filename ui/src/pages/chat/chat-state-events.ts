@@ -150,7 +150,7 @@ function reconcileProjectedInput(
 ): boolean {
   const [item, other] = state.chatQueue;
   const first = !state.chatRunId && item?.sendState === "sending" && item.sendAttempts === 1;
-  const queued = item?.queueMode || item?.displayTargetRunId || item?.waitingForInjection;
+  const queued = item?.queueMode || item?.waitingForInjection;
   const special = item?.offlineTarget || item?.intent || item?.localCommandName;
   const runId = state.chatRunId ?? (state.chatSending && !other && item?.sendRunId);
   if (

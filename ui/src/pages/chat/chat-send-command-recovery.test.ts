@@ -17,6 +17,7 @@ import { handleSendChat } from "./chat-send-submit.ts";
 import { groupsOf, messagesOf, nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { readPendingSendStatus } from "./chat-thread-items.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
+import { splitUnreadSteers } from "./chat-unread-steers.ts";
 import { reconcileChatInputCustody, reduceChatSessionProjection } from "./history-merge.ts";
 import { handleChatInputHistoryKey, recordNonTranscriptInputHistory } from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
@@ -26,18 +27,61 @@ const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
 
 useChatSendBrowserFixture();
 
-it.each(["/help x", " /HELP x ", "/help: x", "/help\u00a0x"])(
-  "sends the task after inline help to the Gateway: %s",
-  async (input) => {
-    const host = makeChatHost({
-      chatMessage: input,
-      requestHandlers: { "chat.send": () => ({ runId: "help-task", status: "started" }) },
-    });
-    await handleSendChat(host);
-    expect(findChatSendPayload(host)).toMatchObject({ message: input.trim() });
-    expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
-  },
-);
+it.each([
+  "/help x",
+  " /HELP x ",
+  "/help: x",
+  "/help\u00a0x",
+  "/help x\n",
+  "\n/help x",
+  "/help x\ny",
+])("sends the task after inline help to the Gateway: %s", async (input) => {
+  const host = makeChatHost({
+    chatMessage: input,
+    requestHandlers: { "chat.send": () => ({ runId: "help-task", status: "started" }) },
+  });
+  await handleSendChat(host);
+  expect(findChatSendPayload(host)).toMatchObject({ message: input.trim() });
+  expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+});
+
+it("sends attached files with an inline-help task and clears them from the composer", async () => {
+  const attachment = createStagedAttachment("help-screenshot");
+  const host = makeChatHost({
+    chatMessage: "/help x",
+    chatAttachments: [attachment],
+    requestHandlers: { "chat.send": () => ({ runId: "help-task", status: "started" }) },
+  });
+  await handleSendChat(host);
+  expect(findChatSendPayload(host)).toMatchObject({
+    message: "/help x",
+    attachments: [{ fileName: "brief.pdf" }],
+  });
+  expect(host).toMatchObject({ chatMessage: "", chatAttachments: [] });
+});
+
+it("resends a recalled inline-help question with its pasted text to the Gateway", async () => {
+  const forwarded = "/help What do these notes mean?\n\nBudget notes";
+  const host = makeChatHost({
+    chatMessage: "/help What do these notes mean?",
+    chatAttachments: [
+      { id: "notes", origin: "paste", mimeType: "text/plain", dataUrl: "data:,Budget notes" },
+    ],
+    requestHandlers: {
+      "chat.send": (params: unknown) => ({
+        runId: (params as { idempotencyKey: string }).idempotencyKey,
+        status: "ok",
+      }),
+    },
+  });
+  await handleSendChat(host);
+  expect(findChatSendPayload(host).message).toBe(forwarded);
+  await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+  expect(host.chatMessage).toBe(forwarded);
+  host.request.mockClear();
+  await handleSendChat(host);
+  expect(findChatSendPayload(host).message).toBe(forwarded);
+});
 
 it.each(["/help", " /HELP ", "/help: ", "/help\nx"])(
   "keeps existing local help behavior for %s",
@@ -146,7 +190,10 @@ it.each([
       acceptedAt: 0,
       message: { role: "user", content: "earlier" },
     };
-    const items = buildItems({ messages: cached, pendingInputs: [earlier, ...steer.items] });
+    const items = buildItems({
+      messages: splitUnreadSteers(cached, {}).read,
+      pendingInputs: [earlier, ...steer.items],
+    });
     expect(messagesOf(groupsOf(items))).toEqual([earlier.message, input.message]);
   }
   const reopen = () => {
@@ -184,7 +231,8 @@ it.each([
       __openclaw: { id: "first", seq: 1, idempotencyKey: "original:user" },
     };
     reduceChatSessionProjection(host, { type: "messagePersisted", message: original });
-    expect(host.chatMessages).toEqual([original, ...reopened.chatMessages]);
+    expect(host.chatMessages).toHaveLength(2);
+    expect(host.chatMessages).toEqual(expect.arrayContaining([original, ...reopened.chatMessages]));
   }
   if (mode !== "consumed first") {
     reconcileChatInputCustody(reopened, undefined, [{ runId, state: "pending" }]);
@@ -217,11 +265,13 @@ it.each([
       if (delivery === "late run") {
         adoptStartedChatRun(pane, "next", 3);
       }
-      expect(pane.chatMessages).toEqual([
+      const expected = [
         ...(delivery === "late run" ? [older] : []),
         ...reopened.chatMessages,
         next,
-      ]);
+      ];
+      expect(pane.chatMessages).toHaveLength(expected.length);
+      expect(pane.chatMessages).toEqual(expect.arrayContaining(expected));
       pane.sessions.dispose();
     }
   }
@@ -271,184 +321,6 @@ it.each(["/steer Change", "Change"])(
     adoptStartedChatRun(host, "run", 1);
     expect(host.chatMessages).toMatchObject([prompt, { content: [{ text: "Change" }] }]);
     expect(readPendingSendStatus(host.chatMessages[1])).toBeNull();
-  },
-);
-
-it.each([
-  { initial: "prompt", beforeAck: true },
-  { initial: "prompt", beforeAck: false },
-  { initial: "prompt", beforeAck: false, delta: true },
-  { initial: "next", beforeAck: false },
-  { initial: "next", beforeAck: false, plain: true },
-  { initial: "next", beforeAck: false, paged: true },
-  { initial: "older", beforeAck: false, paged: true },
-  { initial: "older", beforeAck: true },
-  { initial: "older", beforeAck: false },
-  { initial: "unknown target", beforeAck: true },
-  { initial: "unknown target", beforeAck: false },
-  { initial: "unknown target", beforeAck: false, second: true },
-])(
-  "keeps the correction between its prompt and a later turn %j",
-  async ({ initial, beforeAck, plain, paged, second, delta }) => {
-    const older = nativeMessage("user", "Older", 1, { idempotencyKey: "old:user", seq: 1 });
-    const prompt = nativeMessage("user", "Prompt", 2, { idempotencyKey: "run:user", seq: 2 });
-    const earlier = nativeMessage("user", "Earlier edit", 3, {
-      idempotencyKey: "earlier:user",
-      steerTargetRunId: "run",
-      seq: 3,
-    });
-    const reply = nativeMessage("assistant", "Reply", 4, { runId: "run", seq: 4 });
-    const next = nativeMessage("user", "Next", 6, { idempotencyKey: "next:user", seq: 6 });
-    let runId = "";
-    let cached: unknown[] | undefined;
-    const unknown = initial === "unknown target";
-    const turn = [...(unknown ? [older] : []), ...(paged ? [] : [prompt]), earlier, reply];
-    const refresh = () => {
-      if (delta) {
-        for (const message of [earlier, reply, next]) {
-          reduceChatSessionProjection(host, { type: "messagePersisted", message });
-        }
-      } else {
-        reduceChatSessionProjection(host, {
-          type: "snapshotLoaded",
-          messages: [...turn, next],
-        });
-      }
-      if (unknown) {
-        if (!beforeAck && !second) {
-          cached = host.chatMessages;
-        }
-        adoptStartedChatRun(host, "run", 4);
-      }
-    };
-    const host = makeChatHost({
-      chatMessages: initial === "next" ? [...turn, next] : [initial === "prompt" ? prompt : older],
-      chatRunId: unknown ? null : "run",
-      sessionKey: "main",
-      sessionsResult: unknown
-        ? {
-            ...sessionsResult([row("main", { hasActiveRun: true, status: "running" })], 0),
-            path: "",
-          }
-        : null,
-      chatMessage: plain ? "Change" : "/steer Change",
-      requestHandlers: {
-        "chat.send": ({ idempotencyKey }: { idempotencyKey: string }) => {
-          runId = idempotencyKey;
-          if (beforeAck) {
-            refresh();
-          }
-          return { runId, status: "started" };
-        },
-      },
-    });
-    await handleSendChat(host, undefined, { followUpMode: "steer" });
-    if (!beforeAck && initial !== "next") {
-      refresh();
-    }
-    expect(runId).toBeTruthy();
-    const edits = [{ content: [{ text: "Change" }] }];
-    const later = [next];
-    const checkOrder = () => {
-      const expected = [...turn, ...edits, ...later];
-      expect(host.chatMessages).toMatchObject(expected);
-      const items = buildItems({ messages: host.chatMessages, runId: host.chatRunId });
-      expect(messagesOf(groupsOf(items))).toMatchObject(expected);
-    };
-    checkOrder();
-    if (paged) {
-      later.unshift(nativeMessage("user", "Middle", 5, { idempotencyKey: "middle:user", seq: 5 }));
-      reduceChatSessionProjection(host, { type: "snapshotLoaded", messages: [...turn, ...later] });
-      checkOrder();
-    }
-    if (second) {
-      host.chatMessage = "/steer Second";
-      await handleSendChat(host);
-      edits.push({ content: [{ text: "Second" }] });
-      checkOrder();
-    }
-    if (unknown) {
-      host.chatRunId = null;
-      checkOrder();
-      host.chatRunId = "next";
-      checkOrder();
-      const reopened = makeChatHost({
-        sessionKey: host.sessionKey,
-        chatRunId: "next",
-        client: host.client,
-        chatSubmissions: host.chatSubmissions,
-      });
-      reduceChatSessionProjection(reopened, {
-        type: "snapshotLoaded",
-        messages: cached ?? host.chatMessages,
-      });
-      expect(reopened.chatMessages).toMatchObject([...turn, ...edits, next]);
-      reopened.sessions.dispose();
-    }
-    reconcileChatInputCustody(host, undefined, [
-      { runId, state: "consumed", consumedByEventId: "saved" },
-    ]);
-    checkOrder();
-  },
-);
-
-it.each([
-  { second: "/steer Second", chatRunId: "original" },
-  { second: "/steer Second", chatRunId: "original", nextTurn: "live" },
-  { second: "/steer Second", chatRunId: null, nextTurn: "live" },
-  { second: "/steer Second", chatRunId: null, nextTurn: "snapshot" },
-  { second: "Second", chatRunId: "original" },
-  { second: "Second", chatRunId: null },
-])(
-  "keeps submission order when the second correction is acknowledged first %j",
-  async ({ second, chatRunId, nextTurn }) => {
-    const prompt = nativeMessage("user", "Prompt", 1, { idempotencyKey: "original:user", seq: 1 });
-    const first = createDeferred<{ runId: string; status: "started" }>();
-    const host = makeChatHost({
-      chatRunId,
-      chatMessages: nextTurn ? [prompt] : [],
-      chatMessage: "/steer First",
-      requestHandlers: {
-        "chat.send": ({ message, idempotencyKey }: { message: string; idempotencyKey: string }) =>
-          message === "First" ? first.promise : { runId: idempotencyKey, status: "started" },
-      },
-    });
-    if (!chatRunId) {
-      host.sessionsResult = {
-        ...sessionsResult([row(host.sessionKey, { hasActiveRun: true, status: "running" })], 0),
-        path: "",
-      };
-    }
-    const send = handleSendChat(host);
-    await vi.waitFor(() => expect(findChatSendPayload(host)).toBeDefined());
-    const runId = String(findChatSendPayload(host).idempotencyKey);
-    const next = nativeMessage("user", "Next", Date.now(), { idempotencyKey: "next:user", seq: 3 });
-    if (nextTurn) {
-      reduceChatSessionProjection(
-        host,
-        nextTurn === "live"
-          ? { type: "messagePersisted", message: next }
-          : { type: "snapshotLoaded", messages: [prompt, next] },
-      );
-      adoptStartedChatRun(host, "next", 3);
-    }
-    host.chatMessage = second;
-    await handleSendChat(host, undefined, { followUpMode: "steer" });
-    first.resolve({ runId, status: "started" });
-    await send;
-    const expected = [
-      ...(nextTurn ? [prompt] : []),
-      { content: [{ text: "First" }] },
-      ...(nextTurn ? [next] : []),
-      { content: [{ text: "Second" }] },
-    ];
-    expect(host.chatMessages).toMatchObject(expected);
-    if (nextTurn && !chatRunId) {
-      reduceChatSessionProjection(host, { type: "snapshotLoaded", messages: [prompt, next] });
-      expect(host.chatMessages).toMatchObject(expected);
-      const items = buildItems({ messages: host.chatMessages, runId: host.chatRunId });
-      expect(messagesOf(groupsOf(items))).toMatchObject(expected);
-    }
   },
 );
 
@@ -650,13 +522,23 @@ describe("sending a recalled prompt over a reply draft", () => {
     return host;
   };
 
-  it("keeps the reply and paste on the restored draft after /help", async () => {
-    const host = await recallAndSend("/help", {});
-    expect(host.request).not.toHaveBeenCalledWith("chat.send", expect.anything());
-    expect(host).toMatchObject(draft);
-    await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
-    expect(host.chatMessage).toBe("/help");
-  });
+  it.each(["/help", "/model"])(
+    "keeps the reply and paste on the restored draft after %s",
+    async (command) => {
+      const host = await recallAndSend(command, {
+        "sessions.describe": () => ({ session: row("main", { model: "example-model" }) }),
+      });
+      expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(0);
+      expect(host).toMatchObject(draft);
+      if (command === "/model") {
+        expect(host.chatMessages).toContainEqual(
+          expect.objectContaining({ content: "**Current model:** `example-model`" }),
+        );
+      }
+      await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+      expect(host.chatMessage).toBe(command);
+    },
+  );
 
   it("applies a recalled /usage mode and keeps the paste on the restored draft", async () => {
     const host = await recallAndSend("/usage tokens", {

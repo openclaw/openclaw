@@ -522,6 +522,19 @@ function busyRefusal() {
   });
 }
 
+it("lists a default steer behind a message written offline", async () => {
+  await saveOffline("anchor", "A");
+  const host = makeAnchoredHost({ "chat.send": () => new Promise(() => {}) });
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  Object.assign(host, { chatRunId: "active-run", chatFollowUpMode: "steer", chatMessage: "B" });
+
+  void handleSendChat(host);
+  await vi.waitFor(() => expect(host.chatQueue.map((item) => item.text)).toEqual(["A", "B"]));
+
+  expect(host.chatQueue[1]?.queueMode).toBeUndefined();
+  expect(host.chatQueue[1]?.waitingForInjection).toBeUndefined();
+});
+
 it("keeps a busy offline message waiting without an error and sends it once the session is idle", async () => {
   useFakeClock();
   const [input] = await saveOffline("anchor", "A");
@@ -2104,6 +2117,82 @@ it("does not use a sibling history or leaf for a recorded background destination
   expect(resolveQueuedChatLeaf(host, item, { routingSessionKey: second })).toBeUndefined();
   expect(requestCalls(host.request, "chat.history")).toEqual([]);
 });
+
+it.each([
+  { reason: "children", holds: true },
+  { reason: "background-command", holds: true },
+  { reason: "message", holds: false },
+] as const)("holds a queued message while the agent waits for $reason: $holds", async (wait) => {
+  const history = idleChatHistory(first);
+  const waiting = {
+    ...history,
+    sessionInfo: { ...history.sessionInfo, yieldWaitReasons: [wait.reason] },
+  };
+  let current: typeof history = waiting;
+  const host = makeChatHost({
+    sessionKey: first,
+    chatQueue: [
+      {
+        ...queued("after-the-turn", "Next task", 1, "waiting-idle"),
+        routingSessionKey: first,
+      },
+    ],
+    requestHandlers: { "chat.send": ack("ok"), "chat.history": () => current },
+  });
+  admitAndSubscribe(host);
+  const changed = () =>
+    resumeStoredChatOutboxes(host, {
+      type: "event",
+      event: "sessions.changed",
+      payload: { sessionKey: first, hasActiveRun: false },
+    });
+  await changed();
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(wait.holds ? 0 : 1);
+  current = history;
+  await changed();
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+});
+
+it.each([
+  { older: "the open chat's snapshot", listed: false },
+  { older: "the chat list", listed: true },
+])(
+  "sends a queued message once a fresh read is idle, even if $older is older",
+  async ({ listed }) => {
+    const history = idleChatHistory(first);
+    const sessionId = "waiting-session";
+    const idle = { ...history, sessionId, sessionInfo: { ...history.sessionInfo, sessionId } };
+    let current: typeof idle = {
+      ...idle,
+      sessionInfo: { ...idle.sessionInfo, yieldWaitReasons: ["background-command"] },
+    };
+    const host = makeChatHost({
+      sessionKey: first,
+      requestHandlers: { "chat.send": ack("ok"), "chat.history": () => current },
+    });
+    await loadChatHistory(host);
+    host.sessionsResult = listed
+      ? sessionsResult([
+          { ...idle.sessionInfo, hasActiveRun: false, yieldWaitReasons: ["background-command"] },
+        ])
+      : null;
+    host.chatQueue = [
+      { ...queued("after-the-turn", "Next task", 1, "waiting-idle"), routingSessionKey: first },
+    ];
+    admitAndSubscribe(host);
+    const changed = () =>
+      resumeStoredChatOutboxes(host, {
+        type: "event",
+        event: "sessions.changed",
+        payload: { sessionKey: first, hasActiveRun: false },
+      });
+    await changed();
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    current = idle;
+    await changed();
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+  },
+);
 
 it("preserves a recorded target across rejected sibling retry and renewed own retry", async () => {
   const host = makeChatHost({

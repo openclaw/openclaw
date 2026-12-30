@@ -7,9 +7,11 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { makeUserMessage as userMessage } from "../../../test/helpers/user-message.js";
+import { keepSqliteWorkersWarm } from "../../../test/setup-removed-databases.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resolveDefaultSessionStorePath } from "../../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { importSqliteSessionRows } from "../../config/sessions/session-accessor.sqlite-import.test-support.js";
 import { readTranscriptEventRows } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { rewriteSqliteTranscriptEventRowsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
 import type { SessionActor } from "../../config/sessions/session-actor-contract.js";
@@ -57,6 +59,7 @@ import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-ag
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withRestoredMocks } from "../../test-utils/vitest-spies.js";
 import { createEnteredGate, waitForGate } from "../entered-gate.test-support.js";
+keepSqliteWorkersWarm();
 import {
   sessionManagerOpenTranscriptCohort,
   sessionManagerReloadTranscriptCohort,
@@ -78,7 +81,7 @@ import {
   sessionManagerReadTranscriptBranch,
   sessionManagerSealModelContext,
 } from "./session-manager-view-types.js";
-import { SessionManager } from "./session-manager.js";
+import { CURRENT_SESSION_VERSION, SessionManager } from "./session-manager.js";
 import { toolResult } from "./session-message-fixtures.test-support.js";
 
 const memoryOwners: Array<{ agentId: string; path: string }> = [];
@@ -547,6 +550,106 @@ it.each([
       }
     });
   }),
+);
+
+it.each([
+  [
+    "the summary before its kept messages",
+    "kept question",
+    ["summary", "kept question", "kept reply", "follow-up", "follow-up 2"],
+    20,
+  ],
+  [
+    "a hidden first kept entry after the summary",
+    "hidden",
+    ["kept question", "kept reply", "summary", "hidden", "follow-up", "follow-up 2"],
+    20,
+  ],
+  [
+    "a kept message before a hidden first kept entry",
+    "hidden",
+    ["kept question", "hidden", "kept reply", "summary", "follow-up", "follow-up 2"],
+    20,
+  ],
+  [
+    "reversed follow-ups under history pressure",
+    "hidden",
+    ["hidden", "kept question", "kept reply", "summary", "follow-up 2", "follow-up"],
+    6,
+  ],
+] as const)(
+  "keeps every kept message with %s in storage",
+  (_name, firstKeptEntryId, stored, maxEvents) =>
+    withTranscriptState("stored-out-of-order", async ({ scope: target }) => {
+      const timestamp = "2026-08-30T00:00:00.000Z";
+      const entry = (id: string, parentId: string | null, fields: object) => ({
+        id,
+        parentId,
+        timestamp,
+        appendMode: "side",
+        ...fields,
+      });
+      const message = (id: string, parentId: string | null, value: object) =>
+        entry(id, parentId, { type: "message", message: value });
+      const recent = {
+        hidden: message("hidden", "old 29", {
+          ...assistantText("hidden"),
+          excludeFromContext: true,
+        }),
+        "kept question": message(
+          "kept question",
+          firstKeptEntryId === "hidden" ? "hidden" : "old 29",
+          userMessage("kept question", 1),
+        ),
+        "kept reply": message("kept reply", "kept question", assistantText("kept reply")),
+        summary: entry("summary", "kept reply", {
+          type: "compaction",
+          firstKeptEntryId,
+          summary: "Earlier work",
+          tokensBefore: 100,
+        }),
+        "follow-up": message("follow-up", "summary", userMessage("follow-up", 1)),
+        "follow-up 2": message("follow-up 2", "follow-up", userMessage("follow-up 2", 1)),
+      };
+      await importSqliteSessionRows({
+        ...target,
+        entry: { sessionId: target.sessionId, updatedAt: 1 },
+        readTranscriptEvents: (append) =>
+          [
+            { type: "session", version: CURRENT_SESSION_VERSION, id: target.sessionId },
+            ...Array.from({ length: 30 }, (_, index) =>
+              message(
+                `old ${index}`,
+                index === 0 ? null : `old ${index - 1}`,
+                userMessage(`old ${index}`, 1),
+              ),
+            ),
+            ...stored.map((id) => recent[id]),
+            {
+              type: "leaf",
+              id: "selected",
+              parentId: "follow-up 2",
+              targetId: "follow-up 2",
+              appendParentId: "follow-up 2",
+              timestamp,
+            },
+          ].forEach(append),
+      });
+      await waitForSessionTranscriptProjection(target);
+      await withActor(target, async () => {
+        const manager = await openCohort(target, maxEvents);
+        const historyGuard = maxEvents === 6;
+        expect(manager.getHistoryGuardPressure(contextLimits).shouldCompact).toBe(historyGuard);
+        const { messages } = await manager[sessionManagerReadInitialContext]({ historyGuard });
+        expect(messages).toMatchObject([
+          { role: "compactionSummary", summary: "Earlier work" },
+          { role: "user", content: "kept question" },
+          { role: "assistant", content: [{ type: "text", text: "kept reply" }] },
+          { role: "user", content: "follow-up" },
+          { role: "user", content: "follow-up 2" },
+        ]);
+      });
+    }),
 );
 
 it("reloads a durable sibling transcript under the parent writer without borrowing its actor", () =>

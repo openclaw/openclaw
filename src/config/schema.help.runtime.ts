@@ -358,9 +358,9 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "nodeHost.agentRuns.claude.enabled":
     "Advertise paired-node Claude session continuation when the local claude binary is available (default: false). Runs still require node exec approval.",
   "nodeHost.workerRuns":
-    "Opt in to full OpenClaw worker session hosting from Gateway-managed bundles. Disabled by default.",
+    "Full OpenClaw session hosting on this paired node. Enabled by default, except on Windows.",
   "nodeHost.workerRuns.enabled":
-    "Allow this paired node to host sessions from exact bundles installed by its Gateway (default: false).",
+    "Allow this paired node to host sessions (default: true, except on Windows). Set false for a node that only runs commands.",
   "nodeHost.workerRuns.folders":
     "Optional directory roots restricting in-place sessions to those roots and their subdirectories. Unset allows any existing directory except filesystem roots and private worker storage; [] disables device-folder sessions. Use absolute or ~/ paths. Existing files stay on the device; session deletion never removes these folders. Requires workerRuns.enabled.",
   "nodeHost.workerRuns.capacity":
@@ -475,6 +475,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Interval in milliseconds for periodic telemetry flush from buffers to the collector. Increase to reduce export chatter, or lower for faster visibility during active incident response.",
   "diagnostics.otel.captureContent":
     "Opt-in OTEL span content capture. Defaults to off; true captures non-system message and tool content.",
+  "diagnostics.otel.captureModelServerAddress":
+    "Include the transport-selected endpoint hostname or IP address in model request spans when known (default: false). This can reveal private network addresses to trace readers. Independent of content capture.",
   "diagnostics.otel.httpTraceparentProxies":
     "IP addresses or CIDRs of proxies that sanitize and supply W3C traceparent headers. The direct peer must also match gateway.trustedProxies. Leave unset to start local traces.",
   "diagnostics.otel.postgresTraceComment":

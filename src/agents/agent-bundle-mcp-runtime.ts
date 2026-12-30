@@ -35,6 +35,7 @@ import type {
   McpRequestOptions,
   SessionMcpRuntime,
 } from "./agent-bundle-mcp-types.js";
+import { scheduledScribe } from "./knowledge-scribe-scope.js";
 import {
   getCatalogListTimeoutMs,
   listAllMcpTools,
@@ -354,7 +355,7 @@ function createServerMcpRuntime(
         client: { Client, SessionMcpClient, traceMcpHandshake, runDetachedMcpCatalogSetup },
         catalog: { projectBundleMcpServerCatalog },
         elicitation: { bindMcpClientElicitation },
-        lifecycle: { ensureMcpSessionConnected, isMcpHttpSessionExpired },
+        lifecycle: { ensureMcpSessionConnected, getMcpStdioLaunchHint, isMcpHttpSessionExpired },
         errors: { isMcpMethodNotFoundError, redactMcpDiagnosticError },
         validator: { createMcpJsonSchemaValidator },
         transport: { resolveMcpTransport },
@@ -542,7 +543,7 @@ function createServerMcpRuntime(
             );
           const probe = observeNativeMcpProbe(session.transport);
           try {
-            await startup.connect(async () => {
+            const handshake = async () => {
               try {
                 await connect(session!);
               } catch (error) {
@@ -567,7 +568,10 @@ function createServerMcpRuntime(
                 currentSession = session;
                 await connect(session);
               }
-            });
+            };
+            await startup.connect(handshake, (error, diagnostic) =>
+              getMcpStdioLaunchHint(session!.transport, error, diagnostic),
+            );
           } finally {
             probe?.detach();
           }
@@ -715,7 +719,10 @@ function createServerMcpRuntime(
     if (catalog && (catalogRetryAfterMs === undefined || monotonicNow() < catalogRetryAfterMs)) {
       return catalog;
     }
-    if (!catalog && !lastListedCatalog) {
+    if (
+      !catalog &&
+      (!lastListedCatalog || (lastListedCatalog.tools.length === 0 && scheduledScribe.getStore()))
+    ) {
       return loadCatalog(discoveryContext);
     }
 
