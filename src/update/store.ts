@@ -266,17 +266,6 @@ export async function switchLink(target: string, prefix = resolvePrefix()): Prom
   if (!(await fs.lstat(slot).catch(ignoreMissingPath))) {
     const temporary = path.join(prefix, `.openclaw.release-link-${process.pid}-${randomUUID()}`);
     await fs.symlink(path.resolve(prefix, target), temporary, "junction");
-    if (process.platform === "win32") {
-      await fs.stat(path.join(temporary, "package.json")).catch(async (cause: unknown) => {
-        await fs.unlink(temporary).catch(ignoreMissingPath);
-        const { UpdatePreMutationError } = await import("../infra/update-pre-mutation-error.js");
-        throw new UpdatePreMutationError(
-          "release-link-unavailable",
-          "Windows could not open the link needed for this update. Your current installation is still in place. If you’re using SSH, retry the update in PowerShell directly on the Windows PC.",
-          { cause },
-        );
-      });
-    }
     await fs.rename(temporary, slot);
     await syncDirectoryIfSupported(prefix);
     return;
