@@ -760,6 +760,14 @@ class GatewaySwitchFixture(GatewayFixture):
         )
         system_cache = alternate / "mimeinfo.cache"
         system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
+        shared = f"[MIME Cache]\n{mime}=missing.desktop;\n".encode()
+        cache.write_bytes(shared)
+        app = restart_for_registration()
+        if generated.read_text() != custom or cache.read_bytes() != shared:
+            raise RuntimeError("Restoring a wrapper ahead of a system router changed the user index")
+        if self.chrome.command("gio", "open", "openclaw://dashboard") != "router openclaw://dashboard":
+            raise RuntimeError("GIO skipped the offline user entry and launched the restored wrapper")
+        cache.unlink()
         app = restart_for_registration()
         expect_handler(system_router.name)
         if generated.read_text() != custom or cache.exists():
@@ -822,7 +830,6 @@ class GatewaySwitchFixture(GatewayFixture):
             desktop = preferences.with_name("xfce-mimeapps.list")
             saved_router = f"[Default Applications]\n{mime}={router.name};\n".encode()
             desktop.write_bytes(saved_router)
-            shared = f"[MIME Cache]\n{mime}=missing.desktop;\n".encode()
             cache.write_bytes(shared)
             os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
             app = restart_for_registration(inner)
@@ -845,11 +852,13 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("A database rebuild displaced a router outside XFCE")
             cache.unlink()
             user_default = desktop.rename(applications / "defaults.list")
+            indented = saved_router.replace(mime.encode(), f"  {mime}".encode())
+            user_default.write_bytes(indented)
             direct = router.read_text()
             router.write_text(direct.replace("/usr/bin/echo", '"/usr/bin/echo"'))
             app = restart_for_registration(inner)
             expect_handler(router.name)
-            if user_default.read_bytes() != saved_router or generated.name not in self.chrome.command("gio", "mime", mime):
+            if user_default.read_bytes() != indented or generated.name not in self.chrome.command("gio", "mime", mime):
                 raise RuntimeError("A saved user defaults.list prevented candidate discovery")
             router.write_text(direct)
             user_default.unlink()

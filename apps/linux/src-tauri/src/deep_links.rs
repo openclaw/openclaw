@@ -543,15 +543,17 @@ fn installed_handler(id: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 fn literal_default(file: &Path, mime: &str, id: &str) -> bool {
-    // Generic xdg-mime looks for a literal key at column zero. GIO also
-    // accepts whitespace around '='. Both can report the same router when
-    // only the system cache makes it visible to xdg-mime.
+    // Generic xdg-mime anchors a mimeapps.list key at column zero but
+    // searches defaults.list without that anchor. Neither permits a space
+    // before '='. Falling through to a system cache can hide this difference.
     let Ok(contents) = std::fs::read_to_string(file) else {
         return false;
     };
     let key = format!("{mime}=");
+    let legacy = file.ends_with("defaults.list");
     let mut defaults = false;
     for line in contents.split('\n') {
+        let line = if legacy { line.trim_start() } else { line };
         if line.starts_with('[') {
             defaults = line.starts_with("[Default Applications]");
         } else if defaults {
@@ -1021,10 +1023,13 @@ pub(crate) fn register_linux(
         // cleared a removal. Recheck on each launch: a system router
         // that kept us out of the user cache may have gone away.
         if association && (exec.is_none() || matches!(action, Registration::Selected { .. })) {
+            // An offline user entry does not protect a system router. GIO
+            // would skip it and launch the newly appended wrapper first.
+            let indexed_router = current_id
+                .as_deref()
+                .is_some_and(|id| prior_order.iter().any(|other| other == id));
             let append = !cached
-                && ((restore && !prior_order.is_empty())
-                    || matches!(action, Registration::Repair)
-                    || offer);
+                && ((restore && indexed_router) || matches!(action, Registration::Repair) || offer);
             if (recover_xdg || append) && (restore || installed_handler(&generated)) {
                 set_position(Some(if recover_xdg { 0 } else { prior_order.len() }))?;
             }
