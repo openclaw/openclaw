@@ -1,3 +1,4 @@
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { EarlyGateway } from "../api/gateway-boot.ts";
 import { GatewayBrowserClient } from "../api/gateway.ts";
 import { routeIdFromPath } from "../app-route-paths.ts";
@@ -70,6 +71,10 @@ export function startEarlyApplicationGateway(
   const transport = new EarlyGateway(
     {
       ...connection,
+      chatTimeouts:
+        gatewayCredentialScope(connection.url) === initial.documentGatewayScope
+          ? initial.embedded?.chatTimeouts
+          : undefined,
       clientName: "openclaw-control-ui",
       clientVersion: CONTROL_UI_BUILD_INFO.version ?? "dev",
       clientBuildId: CONTROL_UI_BUILD_INFO.buildId,

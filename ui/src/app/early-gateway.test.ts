@@ -1,7 +1,8 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://127.0.0.1:18789/new"} */
 import { gatewayCredentialScope, PROTOCOL_VERSION } from "@openclaw/gateway-client/browser";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { takeEarlyGatewaySubscription } from "../api/gateway-boot.ts";
 import {
   getLatestWebSocket,
@@ -193,6 +194,27 @@ it.each(["/dashboard/main", "/dashboard/main/abcdef12"])(
     expect(wsInstances).toHaveLength(0);
   },
 );
+
+it("uses the embedded history budget before the pane takes ownership", async () => {
+  document.documentElement.setAttribute(
+    CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
+    JSON.stringify({ basePath: "", chatTimeouts: { historyMs: 2_000, idleMs: 33_000 } }),
+  );
+  onTestFinished(() =>
+    document.documentElement.removeAttribute(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE),
+  );
+  const warm = prepareWarmSnapshot();
+  await warm.resolve();
+  const socket = await connectWarmGateway();
+  const sent = () => socket.sent.map((frame) => JSON.parse(frame));
+  await vi.advanceTimersByTimeAsync(1_999);
+  expect(sent().map((frame) => frame.method)).toEqual(["connect", "sessions.messages.subscribe"]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(sent().at(-1)).toMatchObject({
+    method: "sessions.messages.unsubscribe",
+    params: { key: "agent:main:warm", subscriptionId: sent()[1].params.subscriptionId },
+  });
+});
 
 it("requests a small first dashboard page with expandable tool output", async () => {
   window.history.replaceState({}, "", "/dashboard/main/dashboard/proof");

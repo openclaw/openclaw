@@ -43,18 +43,36 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 | First automatic retry                                        | About 1 second                                        |
 | Later retries                                                | Up to 15 seconds apart, or longer if the Gateway asks |
 | Retries while the Gateway starts                             | Up to 8 seconds apart, or longer if the Gateway asks  |
-| Silent connection, nothing pending                           | Checked after about 60 seconds                        |
+| Visible browser tab, silent connection, nothing pending      | Check at about 18 seconds; retry at about 33 seconds  |
 | Silent connection, request pending                           | Checked after about 5 seconds                         |
 | Return to the tab, or wake from sleep of more than 3 seconds | Checked at once                                       |
 | Request with no reply or acceptance                          | Connection treated as failed after 60 seconds         |
 
 A missing reply to a presence or viewer update does not disconnect an otherwise
-responsive tab. If a chat history request stalls, the browser checks the
+responsive tab. If a session status check times out, a later successful ping
+keeps that missed reply from disconnecting the tab.
+
+If a chat history request stalls, the browser checks the
 connection before the deadline. A successful check keeps live replies flowing
 while history recovers.
 
 Hidden tabs do not check the connection. They recover when you return to them or
 when the network comes back.
+
+To change the browser waits below, set these keys in the Gateway's
+[`timeouts` map](/gateway/configuration-reference#operation-timeouts) and reload
+its dashboard. Use whole milliseconds. Remove a key to restore its default.
+
+| Key                          | Type    | Default   | What it changes                                                     |
+| ---------------------------- | ------- | --------- | ------------------------------------------------------------------- |
+| `control-ui.idle-socket`     | Integer | 33,000 ms | How long a visible, idle tab tolerates silence before reconnecting. |
+| `control-ui.opening-history` | Integer | 30,000 ms | Wait for history bundled with a subscription, not separate reads.   |
+
+The browser checks idle connections about once a second. A slow connection or
+an actively arriving history response can extend the opening wait, up to eight
+times the history budget or the browser timer limit, whichever comes first.
+A per-request timeout takes precedence. These settings don't change native app
+timeouts or the sign-in deadline.
 
 If a one-time approval command sent during another turn times out, check the
 conversation before you try again. The browser does not resend it.

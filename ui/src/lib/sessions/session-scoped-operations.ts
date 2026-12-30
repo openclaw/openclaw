@@ -1,5 +1,10 @@
-import type { GatewaySessionMessageSubscriptionOptions } from "@openclaw/gateway-client/browser";
+import {
+  GatewayProtocolRequestTimeoutError,
+  type GatewaySessionMessageSubscriptionOptions,
+} from "@openclaw/gateway-client/browser";
+import { sleepWithAbort } from "@openclaw/retry";
 import { takeEarlyGatewaySubscription } from "../../api/gateway-boot.ts";
+import { GatewayRequestError as GatewayError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   SessionsBranchesListResult,
@@ -11,6 +16,7 @@ import type {
   SessionWorkspaceSetResult,
   SessionWorkspaceStatResult,
 } from "../../api/types.ts";
+import { isGatewayAvailable as available } from "../gateway-availability.ts";
 import { areUiSessionKeysEquivalent, normalizeAgentId } from "./session-key.ts";
 import { buildSessionRequestParams } from "./session-requests.ts";
 import type {
@@ -217,6 +223,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       if (!client || disposed) {
         throw new Error("Session message subscription requires an active Gateway connection");
       }
+      const replaced = "Session message subscription completed on a replaced Gateway connection";
       const dispatch = client.connectSent;
       const isCurrent = () =>
         !disposed &&
@@ -224,16 +231,39 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
           ? host.gateway.snapshot.client === client && client.connectSent === dispatch
           : scope !== null && host.connection.isCurrent(scope));
       if (beforeHello && (!(await dispatch) || !isCurrent())) {
-        throw new Error("Session message subscription completed on a replaced Gateway connection");
+        throw new Error(replaced);
       }
       const normalizedKey = key.trim();
       const agentId = options.agentId?.trim() ? normalizeAgentId(options.agentId) : null;
       const { mode, includeApprovals, includeLiveToolOutput, initialHistory, signal } = options;
       const runtime = subscriptionRuntime ?? (await preloadSessionMessageSubscriptions());
       if (!isCurrent()) {
-        throw new Error("Session message subscription completed on a replaced Gateway connection");
+        throw new Error(replaced);
       }
-      const early = takeEarlyGatewaySubscription(client, normalizedKey, options);
+      const drop = (run: () => Promise<void>, retry = true): Promise<void> =>
+        run().catch(async (error: unknown) => {
+          const busy = error instanceof GatewayError && error.code === "UNAVAILABLE";
+          if (!busy || !error.retryable) {
+            if (error instanceof GatewayProtocolRequestTimeoutError && error.requestSent) {
+              retainFailedCleanup(run);
+            }
+            throw error;
+          }
+          const forget = retainFailedCleanup(run);
+          if (!retry && available(host.gateway.snapshot)) {
+            throw error;
+          }
+          await sleepWithAbort(error.retryAfterMs ?? 300);
+          if (isCurrent() && !available(host.gateway.snapshot)) {
+            const { promise, resolve } = Promise.withResolvers<void>();
+            const cancel = retainFailedCleanup(async () => resolve());
+            const off = host.gateway.subscribe((s) => (available(s) || !isCurrent()) && resolve());
+            await promise.finally(off).finally(cancel);
+          }
+          forget();
+          return isCurrent() ? drop(run, false) : Promise.reject(error);
+        });
+      const early = takeEarlyGatewaySubscription(client, normalizedKey, options, isCurrent, drop);
       const subscription =
         (early ? await early : null) ??
         (await runtime
@@ -248,11 +278,12 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
             initialHistory,
             signal,
             retainFailedCleanup,
+            releaseOnTimeout: drop,
           }));
       ownedSubscriptions.add(subscription);
       if (!isCurrent() || (beforeHello && host.gateway.snapshot.phase !== "connected")) {
         void unsubscribeMessages(subscription).catch(() => undefined);
-        throw new Error("Session message subscription completed on a replaced Gateway connection");
+        throw new Error(replaced);
       }
       return subscription;
     },

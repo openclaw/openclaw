@@ -14,6 +14,8 @@ const MAX_BOOT_EVENTS = 256;
 const MAX_BOOT_BYTES = 2 * 1024 * 1024;
 const MAX_BOOT_WAIT_MS = 10_000;
 const boots = new WeakMap<GatewayBrowserClient, EarlyGateway>();
+type SubscriptionOptions = GatewaySessionMessageSubscriptionOptions;
+type Release = (run: () => Promise<void>) => Promise<void>;
 
 export class EarlyGateway {
   readonly client: GatewayBrowserClient;
@@ -24,10 +26,11 @@ export class EarlyGateway {
   private bytes = 0;
   private active = true;
   private draining = false;
-  private subscription: Promise<GatewaySessionMessageSubscription> | undefined;
+  private subscription?: Promise<GatewaySessionMessageSubscription> | null;
   private subscriptionRuntime:
     | typeof import("../lib/sessions/session-message-subscriptions.runtime.ts")
     | undefined;
+  private drop = (run: () => Promise<void>) => run();
   private readonly timeout: ReturnType<typeof setTimeout>;
 
   constructor(
@@ -42,6 +45,9 @@ export class EarlyGateway {
     this.client = new GatewayBrowserClient({
       ...options,
       clientName: options.clientName ?? "openclaw-control-ui",
+      get chatTimeouts() {
+        return currentOptions().chatTimeouts;
+      },
       get knownModelCatalogRevision() {
         return currentOptions().knownModelCatalogRevision;
       },
@@ -107,7 +113,7 @@ export class EarlyGateway {
   }
 
   startHistory(history = this.history): void {
-    if (!history || !this.active || this.draining || this.subscription) {
+    if (!history || !this.active || this.draining || this.subscription !== undefined) {
       return;
     }
     this.history = history;
@@ -122,7 +128,7 @@ export class EarlyGateway {
     this.subscription = import("../lib/sessions/session-message-subscriptions.runtime.ts")
       .then((runtime) => {
         if (
-          !this.active ||
+          this.subscription === undefined ||
           this.client.hello !== hello ||
           (this.options.offlineRecoveryScope &&
             this.client.offlineRecoveryScope !== this.options.offlineRecoveryScope)
@@ -136,11 +142,12 @@ export class EarlyGateway {
           })
           .acquire(this.sessionKey, {
             initialHistory: history,
+            releaseOnTimeout: (run) => this.drop(run),
             includeApprovals: canSubscribeSessionApprovals(hello, this.client.instanceId),
           });
       })
       .then((subscription) => {
-        if (!this.active || !this.retain(subscription)) {
+        if (this.active && !this.retain(subscription)) {
           throw new Error("Early Gateway retired");
         }
         return subscription;
@@ -189,31 +196,47 @@ export class EarlyGateway {
     return this.client;
   }
 
-  async takeSubscription(key: string, options: GatewaySessionMessageSubscriptionOptions) {
-    if (!this.active) {
+  async takeSubscription(
+    key: string,
+    options: SubscriptionOptions,
+    owns?: () => boolean,
+    drop?: Release,
+  ) {
+    const pending = this.subscription;
+    if (this.draining || pending === null) {
       return null;
     }
     if (globalThis.location?.href !== this.location) {
-      this.fallback();
-      throw new Error("Early Gateway route changed");
-    }
-    if (key !== this.sessionKey || options.agentId?.trim() || options.mode) {
+      if (pending || !owns?.()) {
+        this.fallback();
+        throw new Error("Early Gateway route changed");
+      }
+    } else if (key !== this.sessionKey || options.agentId?.trim() || options.mode) {
       return null;
     }
-    const pending = this.subscription;
-    this.subscription = undefined;
     if (!pending) {
       this.drain();
       return null;
     }
+    this.subscription = null;
+    const live = () =>
+      this.subscription === null && (owns ? owns() && !options.signal?.aborted : this.active);
     const historyMatches = JSON.stringify(options.initialHistory) === JSON.stringify(this.history);
+    if (this.owner && owns?.()) {
+      this.drop = drop ?? this.drop;
+      this.drain();
+    }
+    const release: GatewaySessionMessageSubscription[] = [];
     try {
       const subscription = await pending;
       const runtime = this.subscriptionRuntime;
-      if (!this.active || !runtime) {
+      if (!runtime || !live()) {
+        release.push(subscription);
         throw new Error("Early Gateway retired");
       }
       if (options.includeLiveToolOutput) {
+        void (owns?.() && this.drain());
+        release.push(subscription);
         const upgraded = await runtime
           .getGatewaySessionMessageSubscriptionCoordinator(this.client)
           .acquire(this.sessionKey, {
@@ -221,12 +244,12 @@ export class EarlyGateway {
             includeLiveToolOutput: true,
           });
         if (
-          !this.active ||
+          !live() ||
           (upgraded.approvalReplay !== undefined && !this.retain(upgraded.approvalReplay))
         ) {
+          release.push(upgraded);
           throw new Error("Early Gateway connection retired");
         }
-        await runtime.releaseGatewaySessionMessageSubscription(subscription);
         return upgraded;
       }
       if (!historyMatches) {
@@ -235,6 +258,11 @@ export class EarlyGateway {
       return subscription;
     } finally {
       this.drain();
+      for (const subscription of release) {
+        await this.drop(() =>
+          this.subscriptionRuntime!.releaseGatewaySessionMessageSubscription(subscription),
+        );
+      }
     }
   }
 
@@ -297,6 +325,8 @@ export function takeEarlyGatewaySubscription(
   client: GatewayBrowserClient,
   key: string,
   options: GatewaySessionMessageSubscriptionOptions,
+  owns?: () => boolean,
+  drop?: Release,
 ): Promise<GatewaySessionMessageSubscription | null> | undefined {
-  return boots.get(client)?.takeSubscription(key, options);
+  return boots.get(client)?.takeSubscription(key, options, owns, drop);
 }

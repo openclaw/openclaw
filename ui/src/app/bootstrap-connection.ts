@@ -1,4 +1,4 @@
-import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
+import { gatewayCredentialScope, gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { parseControlUiFocusLocation } from "@openclaw/session-url-contract";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { sameRouteLocation } from "../app-route-paths.ts";
@@ -14,7 +14,7 @@ import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import { resolveControlUiDocumentMode } from "./approval-deep-link.ts";
 import { finishBootFrame } from "./boot-composer.ts";
 import type { BootRecord } from "./boot-record.ts";
-import { createBrowserHistory, resolveControlUiPaths } from "./browser.ts";
+import { createBrowserHistory, readDocumentBootstrap, resolveControlUiPaths } from "./browser.ts";
 import { readCredentialBootRecord } from "./gateway-store.credentials.ts";
 import { hasEmbedderTransport, isRemoteControlUiIngress } from "./remote-ingress.ts";
 import {
@@ -122,6 +122,9 @@ export function prepareApplicationStartup() {
           password: startup.password ?? "",
         })
       : null;
+  const documentGatewayScope = gatewayCredentialScope(
+    `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${resourceBasePath}`,
+  );
   let snapshotReadStarted = false;
   return {
     get bootRecord() {
@@ -140,6 +143,8 @@ export function prepareApplicationStartup() {
     history,
     basePath,
     resourceBasePath,
+    documentGatewayScope,
+    embedded: readDocumentBootstrap(resourceBasePath),
     documentMode,
     startup,
     settings,

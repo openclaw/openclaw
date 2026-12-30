@@ -2,9 +2,11 @@ import type { ErrorShape, SessionsMessagesSubscribeParams } from "@openclaw/gate
 import { normalizeAgentIdStrict } from "@openclaw/normalization-core/agent-id";
 import { generateUUID } from "@openclaw/normalization-core/uuid";
 import type { GatewayProtocolRequestOptions } from "./protocol-request.js";
+import { GatewayProtocolRequestTimeoutError as Expiry } from "./protocol-request.js";
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "./timeouts.js";
 
 export type GatewaySessionMessageRequestClient = {
+  readonly managesInitialHistoryTimeout?: boolean;
   request<T = unknown>(
     method: string,
     params: Record<string, unknown>,
@@ -72,6 +74,7 @@ type SessionMessageSubscriptionEntry = {
 type SessionMessageSubscriptionOwner = {
   coordinator: GatewaySessionMessageSubscriptionCoordinator;
   entry: SessionMessageSubscriptionEntry;
+  recoverRelease: boolean;
 };
 
 export type GatewaySessionMessageSubscriptionCoordinatorOptions = {
@@ -116,13 +119,14 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     key: string,
     options: GatewaySessionMessageSubscriptionOptions & {
       retainFailedCleanup?: (retry: () => Promise<void>) => () => void;
+      releaseOnTimeout?: (run: () => Promise<void>) => Promise<void>;
     } = {},
   ): Promise<GatewaySessionMessageSubscription> {
     const normalizedKey = key.trim();
     if (!normalizedKey) {
       throw new Error("Session message subscription requires a session key");
     }
-    const { retainFailedCleanup, ...subscriptionOptions } = options;
+    const { retainFailedCleanup, releaseOnTimeout, ...subscriptionOptions } = options;
     const waiter: PendingSubscription = subscriptionOptions;
     const agentId = waiter.agentId?.trim() || null;
     const scopeAgentId = normalizedAgentScope(agentId);
@@ -198,7 +202,15 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         entry.ready = includeApprovals
           ? this.#startApprovalRequest(entry, waiter, true)
           : this.#requestSubscribe(entry, { waiter });
-        void entry.ready.catch(() => undefined);
+        if (waiter.initialHistory && releaseOnTimeout) {
+          void entry.ready
+            .catch((error: unknown) =>
+              error instanceof Expiry && error.requestSent
+                ? releaseOnTimeout(() => this.#release(entry))
+                : undefined,
+            )
+            .catch(() => {});
+        }
       }
       const result = await this.#acquireCapability(entry, waiter);
       signal?.throwIfAborted();
@@ -232,6 +244,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       sessionMessageSubscriptionOwners.set(subscription, {
         coordinator: this,
         entry,
+        recoverRelease: Boolean(waiter.initialHistory && releaseOnTimeout),
       });
       return subscription;
     } finally {
@@ -318,7 +331,13 @@ export class GatewaySessionMessageSubscriptionCoordinator {
           }
         },
         (error: unknown) => {
-          if (!subscription) {
+          if (
+            !subscription ||
+            (removeEntry &&
+              error instanceof Expiry &&
+              error.requestSent &&
+              sessionMessageSubscriptionOwners.get(subscription)?.recoverRelease)
+          ) {
             entry.admission = "uncertain";
           }
           throw error;
@@ -419,9 +438,12 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       }
       const historyOwner = options.waiter ?? replay?.find((waiter) => waiter.initialHistory);
       const initialHistory = historyOwner?.initialHistory;
+      const abandoned = entry.admission === "uncertain" ? entry.releasing : undefined;
       const includeApprovals =
         replay !== undefined ||
-        (entry.includeApprovals && (entry.admission === "active" || entry.handles.size > 0));
+        (!abandoned &&
+          entry.includeApprovals &&
+          (entry.admission === "active" || entry.handles.size > 0));
       let includeLiveToolOutput = false;
       let hasFullOwner = false;
       for (const pending of entry.pending) {
@@ -431,7 +453,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         }
       }
       for (const handle of entry.handles) {
-        if (handle !== options.releasing) {
+        if (handle !== options.releasing && handle !== abandoned) {
           includeLiveToolOutput ||= handle.includeLiveToolOutput === true;
           hasFullOwner ||= handle.mode !== "narration";
         }
@@ -459,6 +481,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       const responseKey = response && "key" in response ? response.key : undefined;
       entry.key =
         typeof responseKey === "string" && responseKey.trim() ? responseKey.trim() : entry.key;
+      this.#finishRelease(entry, abandoned);
       entry.admission = "active";
       this.#clearCleanupRegistrations(entry);
       const responseAgentId = response && "agentId" in response ? response.agentId : undefined;
@@ -500,6 +523,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     },
   ) {
     const agentId = entry.key === "global" ? (entry.ownerAgentId ?? entry.agentId) : entry.agentId;
+    const history = subscription?.initialHistory;
     return this.#client.request<
       SessionMessageSubscriptionResponse & {
         agentId?: string | null;
@@ -514,11 +538,14 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         mode: subscription?.mode,
         includeApprovals: subscription?.includeApprovals || undefined,
         includeLiveToolOutput: subscription?.includeLiveToolOutput || undefined,
-        initialHistory: subscription?.initialHistory,
+        initialHistory: history,
       },
       {
-        timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
-        ...(subscription?.initialHistory ? { initialHistoryResponseWindow: true } : {}),
+        timeoutMs:
+          history && this.#client.managesInitialHistoryTimeout
+            ? undefined
+            : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+        ...(history ? { initialHistoryResponseWindow: true } : {}),
       },
     );
   }
