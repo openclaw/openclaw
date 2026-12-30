@@ -416,3 +416,124 @@ it.for([
     );
   },
 );
+
+async function promptText(
+  manager: Manager,
+  target: Target,
+  workspaceDir: string,
+  text: string,
+  requestId: string,
+): Promise<string> {
+  const admission = await createAdmittedHostCapabilityTestFixture({
+    config: target.cfg,
+    runId: requestId,
+    agentId: target.agentId,
+    sessionId: requestId,
+    sessionKey: target.sessionKey,
+    workspaceDir,
+    abortSignal: new AbortController().signal,
+  });
+  const chunks: string[] = [];
+  try {
+    await manager.runTurn({
+      ...target,
+      admittedRunContext: admission.admittedRunContext,
+      provenance: "human",
+      text,
+      mode: "prompt",
+      requestId,
+      onEvent(event) {
+        if (event.type === "text_delta") {
+          chunks.push(event.text);
+        }
+      },
+    });
+  } finally {
+    admission.closeHost();
+    admission.closeAdmission();
+  }
+  return chunks.join("");
+}
+
+const CAPTURED_AGY_EXECUTOR_FAILURE =
+  "\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n";
+
+const antigravityNoticeOptions =
+  (
+    notice: string,
+    antigravity = true,
+  ): ((state: OpenClawTestState) => Promise<OwnerRuntimeOptions>) =>
+  async () => ({
+    args: [...(antigravity ? ["--antigravity"] : []), `--antigravity-notice=${notice}`],
+  });
+
+it.for([
+  {
+    kind: "captured executor failure",
+    notice: CAPTURED_AGY_EXECUTOR_FAILURE,
+    antigravity: true,
+    fails: true,
+  },
+  {
+    kind: "trailing backend error notice",
+    notice: "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
+    antigravity: true,
+    fails: true,
+  },
+  {
+    kind: "quoted notice",
+    notice: `\n\`\`\`text${CAPTURED_AGY_EXECUTOR_FAILURE}\`\`\`\n`,
+    antigravity: true,
+    fails: false,
+  },
+  {
+    kind: "notice followed by an answer",
+    notice: `${CAPTURED_AGY_EXECUTOR_FAILURE}\nThe final answer.\n`,
+    antigravity: true,
+    fails: false,
+  },
+  {
+    kind: "same notice from another agent",
+    notice: CAPTURED_AGY_EXECUTOR_FAILURE,
+    antigravity: false,
+    fails: false,
+  },
+] as const)(
+  "background Antigravity turn: $kind",
+  async ({ notice, antigravity, fails }, context) => {
+    await withOwner(
+      context,
+      `acpx-antigravity-background-${fails ? "fail" : "keep"}`,
+      async ({ cfg, manager, state }) => {
+        const target = {
+          cfg,
+          sessionKey: "agent:main:acp:antigravity-background",
+          agentId: "main",
+        };
+        await initialize(manager, target, "persistent");
+        const run = promptText(
+          manager,
+          target,
+          state.workspaceDir,
+          "Reply with exactly: OK",
+          "antigravity-background",
+        );
+        if (fails) {
+          await expect(run).rejects.toMatchObject({
+            code: "ACP_TURN_FAILED",
+            message: expect.stringContaining(
+              antigravity
+                ? notice.trim().replace(/^⚠\s*/, "")
+                : "ACP turn failed before completion.",
+            ),
+          });
+        } else {
+          await expect(run).resolves.toContain("⚠");
+        }
+        await discard(manager, target, "test-cleanup");
+      },
+      antigravityNoticeOptions(notice, antigravity),
+    );
+  },
+  25_000,
+);

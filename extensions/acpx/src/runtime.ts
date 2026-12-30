@@ -23,6 +23,7 @@ import {
   asOptionalRecord,
   normalizeOptionalLowercaseString as normalizeAgentName,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { findCodeRegions, isInsideCode } from "openclaw/plugin-sdk/text-chunking";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   ACPX_STALE_HANDLE,
@@ -132,6 +133,23 @@ type AcpxHandleOperationSnapshot = Readonly<{
 
 const CODEX_WRAPPER_STDERR_LOG_PREFIX = "codex-acp-wrapper.stderr";
 const CODEX_WRAPPER_ERROR_TAIL_MAX_CHARS = 6_000;
+const AGY_COMPLETION_MARKER = "<!-- GOAL_COMPLETE -->";
+const AGY_TURN_FAILURE_NOTICE =
+  /^(?:failed to construct executor: .+|agent executor error: .+|[A-Z][A-Z_]* \(code \d{3}\): .+)$/;
+const AGY_TURN_TEXT_TAIL_MAX_CHARS = 8_192;
+
+// Classic Antigravity streams terminal executor failures as assistant text before a normal
+// end_turn. Native chats handle these in harness-attempt.ts; background turns need the same
+// standing failure signal so the parent does not see a completed run.
+function findAntigravityTurnFailureNotice(text: string): string | undefined {
+  const cleaned = text.replaceAll(AGY_COMPLETION_MARKER, "").trimEnd();
+  const start = cleaned.lastIndexOf("\n⚠") + 1;
+  if (cleaned[start] !== "⚠" || isInsideCode(start, findCodeRegions(cleaned))) {
+    return undefined;
+  }
+  const body = cleaned.slice(start + 1).trim();
+  return AGY_TURN_FAILURE_NOTICE.test(body) ? body : undefined;
+}
 
 function safeDiagnosticFilePart(value: string): string {
   return value.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120) || "unknown";
@@ -1434,8 +1452,61 @@ export class AcpxRuntime implements CompleteAcpRuntime {
                 release();
                 this.scheduleIdleReap(input.handle, generation);
               };
-              void turn.result.then(settle, settle);
-              return { command, turn };
+              let eventsStarted = false;
+              let resolveEventsDone: () => void = () => {};
+              const eventsDone = new Promise<void>((resolve) => {
+                resolveEventsDone = resolve;
+              });
+              let outputTextTail = "";
+              const checkAntigravityFailure =
+                snapshot.record?.agentCapabilities?._meta?.antigravity != null &&
+                resolveBridgeSession(input.handle)?.native !== true;
+              const observedResult = turn.result.then(async (result) => {
+                await Promise.resolve();
+                if (eventsStarted) {
+                  await eventsDone;
+                }
+                if (
+                  checkAntigravityFailure &&
+                  result.status === "completed" &&
+                  result.stopReason === "end_turn"
+                ) {
+                  const notice = findAntigravityTurnFailureNotice(outputTextTail);
+                  if (notice) {
+                    return {
+                      status: "failed",
+                      error: { code: "ACP_TURN_FAILED", message: notice },
+                    } satisfies AcpRuntimeTurnResult;
+                  }
+                }
+                return result;
+              });
+              const observedTurn: typeof turn = {
+                requestId: turn.requestId,
+                promptStarted: turn.promptStarted,
+                events: {
+                  async *[Symbol.asyncIterator]() {
+                    eventsStarted = true;
+                    try {
+                      for await (const event of turn.events) {
+                        if (event.type === "text_delta" && event.stream !== "thought") {
+                          outputTextTail = (outputTextTail + event.text).slice(
+                            -AGY_TURN_TEXT_TAIL_MAX_CHARS,
+                          );
+                        }
+                        yield event;
+                      }
+                    } finally {
+                      resolveEventsDone();
+                    }
+                  },
+                },
+                result: observedResult,
+                cancel: (args) => turn.cancel(args),
+                closeStream: (args) => turn.closeStream(args),
+              };
+              void observedResult.then(settle, settle);
+              return { command, turn: observedTurn };
             }),
           ),
         );

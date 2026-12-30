@@ -31,6 +31,10 @@ const promptGateUrl = process.argv
 const captureWorkerEnv = process.argv.slice(3).includes("--capture-worker-env");
 const forgetConfigOnLoad = process.argv.slice(3).includes("--forget-config-on-load");
 const antigravity = process.argv.slice(3).includes("--antigravity");
+const antigravityNotice = process.argv
+  .slice(3)
+  .find((value) => value.startsWith("--antigravity-notice="))
+  ?.slice("--antigravity-notice=".length);
 const generationError = process.argv
   .slice(3)
   .find((value) => value.startsWith("--generation-error="))
@@ -240,6 +244,20 @@ agent()
       const effectsDirectory = path.join(directory, "effects");
       await fs.mkdir(effectsDirectory, { recursive: true });
       await fs.writeFile(path.join(effectsDirectory, `${sessionId}.txt`), state.history.join("\n"));
+    }
+    if (antigravityNotice && state.history.length === 1) {
+      await client.notify(methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          messageId: "step-1",
+          content: {
+            type: "text",
+            text: antigravityNotice,
+          },
+        },
+      });
+      return { stopReason: "end_turn" };
     }
     if (generationError && state.history.length === 1) {
       const sendUpdate = (update) =>
