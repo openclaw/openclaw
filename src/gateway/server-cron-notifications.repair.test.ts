@@ -1,6 +1,10 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
+import {
+  createTelegramDelivery,
+  setupFailureAlertSuite,
+} from "../cron/service.failure-alert.test-helpers.js";
 
 const mocks = vi.hoisted(() => ({
   enqueueSessionEventForHost: vi.fn(),
@@ -145,4 +149,44 @@ it("hands the notice back when the owner turn failed before replying", async () 
     }),
   ).rejects.toThrow("Cron failure repair did not run: failed");
   expect(onAccepted).toHaveBeenCalledOnce();
+});
+
+describe("alert after a failed repair turn", () => {
+  const { withFailureAlertCron } = setupFailureAlertSuite();
+
+  it.each([
+    { answerConfirmed: undefined, alerts: 1 },
+    { answerConfirmed: true as const, alerts: 0 },
+  ])(
+    "sends $alerts alerts when the answer was confirmed: $answerConfirmed",
+    ({ alerts, ...reply }) =>
+      withFailureAlertCron({}, async (f) => {
+        const context = { cron: f.cron } as unknown as GatewayRequestContext;
+        const { runCronFailureRepair } = createGatewayCronFailureRepair({}, () => context);
+        f.runCronFailureRepair.mockImplementation(runCronFailureRepair);
+        mocks.enqueueSessionEventForHost.mockReturnValue({
+          accepted: Promise.resolve({ ok: true }),
+          settled: Promise.resolve({
+            status: "failed",
+            executionStarted: true,
+            delivered: false,
+            ...reply,
+          }),
+          cancel: () => true,
+        });
+        const job = await f.addJob("daily report", {
+          delivery: createTelegramDelivery(),
+          owner: { agentId: "main", sessionKey: "agent:main:main" },
+          failureAlert: { cooldownMs: 0 },
+        });
+        await f.cron.run(job.id, "force");
+        await vi.waitFor(() => expect(f.runCronFailureRepair).toHaveBeenCalledOnce());
+        await Promise.allSettled(f.runCronFailureRepair.mock.results.map(({ value }) => value));
+        await vi.waitFor(() =>
+          expect(f.cron.getJob(job.id)?.state.lastFailureNotificationId).toBeDefined(),
+        );
+        await vi.advanceTimersByTimeAsync(100);
+        expect(f.sendCronFailureAlert).toHaveBeenCalledTimes(alerts);
+      }),
+  );
 });
