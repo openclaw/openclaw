@@ -91,7 +91,6 @@ function detectFrontmatter(lines: readonly string[]): FrontmatterRange | null {
         if (isScalar(value)) {
           text = scalarText(value);
         } else if (isCollection(value) && value.flow && value.range) {
-          // Preserve tags, anchors and everything inside the flow delimiters.
           const prefix = frontmatterSource
             .slice(key.range[1], value.range[0])
             .replace(/^\s*:\s*/, "");
