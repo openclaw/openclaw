@@ -42,7 +42,7 @@ export class XaiRealtimeVoiceBridge
   extends XaiRealtimeVoiceProtocol
   implements RealtimeVoiceBridge
 {
-  private readonly assistantTranscript = new Map<string, string>();
+  private readonly assistantTranscript = new Map<string | symbol, string>();
   private assistantTranscriptFinalized = false;
   private pendingTranscriptItem?: string;
   private pendingInputTranscript: { key: string; text: string } | undefined;
@@ -418,7 +418,10 @@ export class XaiRealtimeVoiceBridge
         }
         if (this.config.onIncompleteTranscript) {
           if (itemText) {
-            this.assistantTranscript.set(itemId ?? "", itemText);
+            if (!itemId) {
+              this.assistantTranscript.delete("");
+            }
+            this.assistantTranscript.set(itemId || Symbol("completed item"), itemText);
           }
         } else {
           this.flushAssistantTranscript(event.transcript ?? event.text);
@@ -527,6 +530,10 @@ export class XaiRealtimeVoiceBridge
                 continue;
               }
               const id = typeof item.id === "string" && item.id ? item.id : undefined;
+              if (id && !items.has(id) && items.get("") === text) {
+                items.delete("");
+                unmatched.delete("");
+              }
               let confirmed = text;
               if (!id && unmatched.size) {
                 // Match each earlier item at most once. A snapshot can also cover the entire prefix.

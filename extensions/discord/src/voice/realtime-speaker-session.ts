@@ -274,9 +274,9 @@ export class DiscordRealtimeSpeakerSession {
         const previous = id && playbackItems.find((item) => item.id === id);
         if (previous) {
           if (previous.text !== text) {
-            previous.suppressed =
-              previous.suppressed &&
-              normalizeControlSpeechText(previous.text) === normalizeControlSpeechText(text);
+            if (normalizeControlSpeechText(previous.text) !== normalizeControlSpeechText(text)) {
+              previous.suppressed = this.playback.suppressDuplicateControlSpeech(text);
+            }
             previous.text = text;
           }
           return;

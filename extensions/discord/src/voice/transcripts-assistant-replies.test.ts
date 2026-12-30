@@ -84,6 +84,7 @@ defineDiscordVoiceTests((harness) => {
   it.each([
     ["Thursday at two. ", "Thursday at two."],
     ["Thursday at 2. ", "Thursday at two.", "revised"],
+    ["Friday. ", "Friday.", "control-revision"],
     ["Thursday at 2. ", "I said " + controlText, "unkeyed"],
     ["Thursday at 2. ", "I heard " + controlText + " earlier.", "revised"],
     ["Thursday at 2. ", "Thursday at two. See you.", "middle"],
@@ -125,8 +126,13 @@ defineDiscordVoiceTests((harness) => {
         provider.onTranscript?.("assistant", confirmed, true);
       } else if (revision) {
         provider.onAssistantTranscriptItem?.(item, "a");
+        if (revision === "control-revision") {
+          provider.onAssistantTranscriptItem?.("Draft words", "b");
+        }
         provider.onAssistantTranscriptItem?.(controlText, "b");
-        if (revision === "revised") {
+        if (revision === "control-revision") {
+          provider.onTranscript?.("assistant", item + controlText, true);
+        } else if (revision === "revised") {
           provider.onAssistantTranscriptItem?.(confirmed + " ", "a");
           provider.onTranscript?.("assistant", confirmed + " " + controlText, true);
         } else if (revision === "normalized") {

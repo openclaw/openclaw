@@ -510,3 +510,39 @@ it.each([
       .join(""),
   ).toBe(expected);
 });
+it("preserves sequential anonymous item finals", async () => {
+  const result = await captureRealtimeOutcome(
+    [
+      ...["First. ", "Second."].flatMap((text) => [
+        { type: "response.output_text.delta", delta: text },
+        { type: "response.output_text.done", text },
+      ]),
+      terminal("completed"),
+    ],
+    { onIncompleteTranscript: vi.fn(), observeItem: true },
+  );
+  expect(result.transcripts.filter((t) => t.final)).toEqual([
+    { speaker: "assistant", text: "First. Second.", final: true },
+  ]);
+});
+it("does not duplicate an anonymous delta confirmed with an ID", async () => {
+  const result = await captureRealtimeOutcome(
+    [
+      { type: "response.output_text.delta", delta: "Hi" },
+      terminal("completed", {
+        output: [
+          {
+            type: "message",
+            id: "a",
+            role: "assistant",
+            content: [{ type: "output_text", text: "Hi" }],
+          },
+        ],
+      }),
+    ],
+    { onIncompleteTranscript: vi.fn(), observeItem: true },
+  );
+  expect(result.transcripts.filter((t) => t.final)).toEqual([
+    { speaker: "assistant", text: "Hi", final: true },
+  ]);
+});
