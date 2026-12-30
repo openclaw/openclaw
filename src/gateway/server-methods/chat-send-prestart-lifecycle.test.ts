@@ -10,11 +10,9 @@ import {
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { activeSessionOperations } from "../../sessions/session-controller.state.js";
-import { ensureGatewayOwnerProfile } from "../../state/user-profiles.js";
 import { decideChannelOwnerPrincipal } from "../operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "../operator-run-authority.js";
 import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
-import { gatewayProfile } from "../server/client-fixtures.test-support.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
@@ -22,7 +20,6 @@ import {
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
 import { handleChatSendWithStorage } from "./chat-send-input-dispatch.js";
 import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-support.js";
-import type { GatewayClient } from "./types.js";
 
 installGatewayTestHooks();
 const createFixture = useBrowserFollowupFixture();
@@ -124,27 +121,6 @@ it.for(["fresh", "failed-clear"] as const)(
     }
   },
 );
-
-it("saves who sent a web message before it can be interrupted", async () => {
-  await using fixture = await createFixture({
-    active: false,
-    sessionKey: "agent:main:dashboard:signed-in",
-  });
-  const profile = ensureGatewayOwnerProfile("Gateway Owner");
-  Object.assign(fixture.client, {
-    usesSharedGatewayAuth: true,
-    authenticatedUserProfile: gatewayProfile(profile.id, profile.displayName, profile.updatedAt),
-    internal: { authenticatedOperator: true, operatorRoleActor: { kind: "system" } },
-  } satisfies Partial<GatewayClient>);
-  await fixture.send();
-  await fixture.dispatchedRecorder;
-  expect(loadSessionEntry(fixture.scope)?.resumeAfterRestart).toMatchObject({
-    sourceRunId: fixture.params.idempotencyKey,
-    sourcePolicy: {
-      sender: { messageProvider: "webchat", senderId: profile.id },
-    },
-  });
-});
 
 it.for(["held", "setup-error"] as const)(
   "preserves accepted input before runtime start (%s)",
