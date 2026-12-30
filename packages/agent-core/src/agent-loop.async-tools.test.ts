@@ -570,6 +570,24 @@ it("replays both async calls before the first result when the response ends with
   ]);
 });
 
+it("streams ordinary SDK text without holding it for an invalid recovery limit", async () => {
+  const text = { type: "text" as const, text: "Done." };
+  const reply = assistant([text]);
+  const { run, events } = runFixture({
+    config: { toolRepeatRecoveryAttempts: 3 },
+    tools: [fixtures.makeTool("read")],
+    streamFn: () =>
+      fixtures.reply(reply, [
+        { type: "start", partial: assistant([]) },
+        textDelta(0, text.text, reply),
+      ]),
+  });
+  await run;
+  const delta = events.find(isTextDelta);
+  expect(delta).toBeDefined();
+  expect(delta).not.toHaveProperty("holdForToolSettlement", true);
+});
+
 it("does not resume an unfinished provider draft after a terminal lookup", async () => {
   const lookup = call("lookup");
   const draft = { type: "text" as const, text: "Still checking." };

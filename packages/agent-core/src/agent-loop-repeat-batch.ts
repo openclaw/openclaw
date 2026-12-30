@@ -81,7 +81,7 @@ export async function guardToolRepeatBatch(
     return undefined;
   }
   const limit = batch.config.toolRepeatRecoveryAttempts;
-  if (limit === 1 || limit === 2) {
+  if (limit) {
     state.recovery ??= { attempts: 0, blocked: stops, limit };
   }
   if (blocks.size === calls.length) {

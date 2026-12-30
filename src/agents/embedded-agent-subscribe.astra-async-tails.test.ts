@@ -1315,11 +1315,12 @@ it.each([
   { body: "[[reply_to:42]] [[audio_as_voice]]", recover: true, delivered: [answer] },
   { body: "", recover: true, delivered: [answer] },
   { body: "NO_REPLY", recover: false, delivered: [] },
+  { body: "NO_REPLY", bare: true, recover: false, delivered: [] },
   { body: "[[reply_to_current]] Counter B.", recover: false, delivered: ["Counter B."] },
   { body: "`[[reply_to_current]]`", recover: false, delivered: ["`[[reply_to_current]]`"] },
 ])(
-  "settles a tagged reply after the blocked call: $lead $body",
-  async ({ body, lead, recover, delivered }) => {
+  "settles a tagged reply after the blocked call: $lead $body (bare=$bare)",
+  async ({ body, lead, bare, recover, delivered }) => {
     const sent: string[] = [];
     const { emit, subscription } = createSubscribedSessionHarness({
       runId: "tagged-recovery",
@@ -1345,7 +1346,7 @@ it.each([
     });
     const { agent, requests } = captureAgent([makeTool("read", reads)], {}, [
       Array.from({ length: 19 }, (_, i) => lookup(i)),
-      [lookup(19), { type: "text", text: (lead ?? "") + tagged(body).text }],
+      [lookup(19), { type: "text", text: bare ? body : (lead ?? "") + tagged(body).text }],
       [tagged(answer)],
     ]);
     setInternalToolRepeatPolicy(agent, {

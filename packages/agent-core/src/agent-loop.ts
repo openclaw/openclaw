@@ -127,10 +127,15 @@ export async function runAgentLoop(
       throw new TranscriptNotContinuableError(context.messages.at(-1)?.role ?? boundary.role);
     }
   }
+  const attempts = config.toolRepeatRecoveryAttempts;
   return runLoop(
     state,
     newMessages,
-    { ...config, toolRepeatState: repeatState },
+    {
+      ...config,
+      toolRepeatState: repeatState,
+      toolRepeatRecoveryAttempts: attempts === 1 || attempts === 2 ? attempts : undefined,
+    },
     signal,
     emit,
     streamFn,
