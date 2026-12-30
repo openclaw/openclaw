@@ -177,7 +177,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private catalogRelationKey: string | undefined;
   get sessionCatalogProfileRelation(): SessionCatalogProfileRelation | undefined {
     return selectSessionCatalogProfileRelation(
-      this.sessionCatalogs,
+      this.sessionCatalogs.length === 0
+        ? this.sessionCatalogLive.supportsProfileRelation
+        : this.sessionCatalogs.some((catalog) => catalog.capabilities.profileRelation),
       this.inputs.sidebarSessionOwnerFilter(),
       this.context.gateway.snapshot.selfUser?.id,
     );
@@ -507,7 +509,13 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       const previous = this.catalogViewer;
       const { key, displayUser } = gatewayPresentationScope(gateway);
       const profile = gateway.snapshot.hello?.auth?.profileActivityViewerId;
-      const account = gateway.snapshot.selfUser === null ? null : displayUser?.id;
+      const retainedAbsence =
+        previous?.account === null &&
+        previous.presentation === key &&
+        previous.profile === profile &&
+        gateway.snapshot.selfUser === undefined;
+      const account =
+        gateway.snapshot.selfUser === null || retainedAbsence ? null : displayUser?.id;
       const firstHydration = previous?.account === undefined && typeof account === "string";
       viewerChanged =
         previous?.presentation !== key ||

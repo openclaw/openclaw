@@ -71,6 +71,7 @@ export class SessionCatalogLiveState {
   timer: ReturnType<typeof globalThis.setTimeout> | null = null;
   requestGeneration: number | null = null;
   refreshPending = false;
+  supportsProfileRelation = false;
   readonly discoveryPages = new Map<
     string,
     { headCursor: string; nextCursor: string; depth: number; cursors: Set<string> }
@@ -417,12 +418,9 @@ export async function refreshSessionCatalogsLive(params: {
     scope === live.refreshScope &&
     live.isCurrentRequest(progressId);
   try {
-    const sendRelation =
-      params.profileRelation &&
-      params.catalogs().some((catalog) => catalog.capabilities.profileRelation);
     const result = await client.request<SessionsCatalogListResult>("sessions.catalog.list", {
       agentId: params.agentId,
-      ...(sendRelation ? { profileRelation: params.profileRelation } : {}),
+      ...(params.profileRelation ? { profileRelation: params.profileRelation } : {}),
       limitPerHost: 40,
       progressId,
       allowPartialResults: true,
@@ -484,6 +482,7 @@ export async function refreshSessionCatalogsLive(params: {
       pageDepths = changedDepths;
     } while (pageDepths.size > 0);
     live.resetRetry();
+    live.supportsProfileRelation = catalogs.some((catalog) => catalog.capabilities.profileRelation);
     params.applyFinal(catalogs);
     live.requestGeneration = null;
     await params.continueRefresh();

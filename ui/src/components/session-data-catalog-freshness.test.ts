@@ -470,3 +470,75 @@ it("rejects an ordinary hidden-page reply after a new root reuses its cursor", a
   expect(owner.sessionCatalogs[0]?.hosts[0]?.nextCursor).toBe("same-cursor");
   expect(owner.loadingMoreSessionCatalogIds.size).toBe(0);
 });
+
+it("sends the incoming viewer's relation on the first automatic replacement list", async () => {
+  const old = sharedPage("old", "more");
+  old.catalogs[0]!.capabilities.profileRelation = true;
+  const replacement = createDeferred<ReturnType<typeof sharedPage>>();
+  const request = createGatewayRequestMock()
+    .mockResolvedValueOnce(old)
+    .mockResolvedValueOnce(sharedPage("deep"))
+    .mockReturnValueOnce(replacement.promise)
+    .mockResolvedValue(sharedPage("current"));
+  const { owner, gateway } = await mountTab(request, { id: "outgoing", name: "Outgoing" });
+  await owner.loadMoreSessionCatalog("beam");
+  expectRows(owner, ["old", "deep"]);
+  expect(owner.sessionCatalogPageDepths.size).toBe(1);
+  expect(request.mock.calls[0]?.[1]).not.toHaveProperty("profileRelation");
+  storeSidebarSessionOwnerFilter(gateway.gateway.connection.gatewayUrl, "incoming", {
+    ownerId: null,
+    involvingMe: true,
+  });
+  gateway.publish({ selfUser: { id: "incoming", name: "Incoming" } });
+  expect(owner.sessionCatalogs).toEqual([]);
+  expect(owner.sessionCatalogPageDepths.size).toBe(0);
+  owner.refreshPresentation();
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(request.mock.calls[2]?.[0]).toBe("sessions.catalog.list");
+  expect(request.mock.calls[2]?.[1]).not.toHaveProperty("cursors");
+  expect(request.mock.calls[2]?.[1]).toMatchObject({
+    profileRelation: { relationship: "involving", target: { type: "me" } },
+  });
+  expect(owner.sessionCatalogs).toEqual([]);
+  replacement.resolve(sharedPage("current"));
+  await vi.advanceTimersByTimeAsync(0);
+  owner.refreshPresentation();
+  await vi.advanceTimersByTimeAsync(0);
+  expectRows(owner, ["current"]);
+  expect(owner.sessionCatalogProfileRelation).toBeUndefined();
+  await owner.refreshSessionCatalogs();
+  expect(request.mock.calls.at(-1)?.[1]).not.toHaveProperty("profileRelation");
+});
+
+it("keeps profile-less pages while presentation synchronizes during reconnect", async () => {
+  const head = createDeferred<ReturnType<typeof sharedPage>>();
+  const request = createGatewayRequestMock()
+    .mockResolvedValueOnce(sharedPage("head", "more"))
+    .mockResolvedValueOnce(sharedPage("deep"))
+    .mockReturnValueOnce(head.promise)
+    .mockResolvedValueOnce(sharedPage("new-deep"));
+  const { owner, gateway } = await mountTab(request, null);
+  await owner.loadMoreSessionCatalog("beam");
+  expectRows(owner, ["head", "deep"]);
+  const depths = new Map(owner.sessionCatalogPageDepths);
+  expect(depths.size).toBe(1);
+  const generation = owner.sessionScopeGeneration;
+  const { hello } = gateway.gateway.snapshot;
+  gateway.publish({ phase: "reconnecting", hello: null, selfUser: undefined });
+  gateway.publish({ phase: "connected", hello });
+  owner.refreshPresentation();
+  expect(owner.sessionScopeGeneration).toBe(generation + 2);
+  expectRows(owner, ["head", "deep"]);
+  expect(request).toHaveBeenCalledTimes(3);
+  gateway.publish({ selfUser: null });
+  owner.refreshPresentation();
+  expect(owner.sessionScopeGeneration).toBe(generation + 2);
+  expect(owner.sessionCatalogPageDepths).toEqual(depths);
+  expectRows(owner, ["head", "deep"]);
+  expect(request).toHaveBeenCalledTimes(3);
+  head.resolve(sharedPage("new-head", "next"));
+  await vi.advanceTimersByTimeAsync(0);
+  expectRows(owner, ["new-head", "new-deep"]);
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(request.mock.calls[3]?.[1]).toMatchObject({ cursors: { "gateway:local": "next" } });
+});

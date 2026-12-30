@@ -133,6 +133,7 @@ function withdrawFreshSessionCatalogs(
 export function resetSessionCatalogConnection(owner: SessionCatalogResetOwner): void {
   retireSessionCatalogData(owner);
   owner.sessionCatalogRevision += 1;
+  owner.sessionCatalogLive.supportsProfileRelation = false;
   owner.sessionCatalogs = [];
   owner.sessionCatalogRefreshStatus = createPanelRefreshStatus();
   owner.sessionCatalogPageDepths.clear();
@@ -593,14 +594,11 @@ export async function importSessionCatalog(
 }
 
 export function selectSessionCatalogProfileRelation(
-  catalogs: readonly SessionCatalog[],
+  supportsProfileRelation: boolean,
   { ownerId, involvingMe }: { ownerId: string | null; involvingMe: boolean },
   selfId?: string,
 ): SessionCatalogProfileRelation | undefined {
-  if (
-    !catalogs.some((catalog) => catalog.capabilities.profileRelation) ||
-    (!involvingMe && !ownerId)
-  ) {
+  if (!supportsProfileRelation || (!involvingMe && !ownerId)) {
     return undefined;
   }
   return {
