@@ -298,7 +298,7 @@ Up to eight files per message are downloaded, in Slack's order. Files beyond tha
 
 ## Native lists
 
-Markdown lists in replies and edits render as [Slack rich text lists](https://docs.slack.dev/reference/block-kit/blocks/rich-text-block/) with nesting and numbering. Lists that Slack cannot show exactly, such as quoted lists or lists starting at 0, stay as formatted text. A final answer with a list arrives as its own message, below any live progress card.
+Markdown lists in replies and edits render as [Slack rich text lists](https://docs.slack.dev/reference/block-kit/blocks/rich-text-block/) with nesting and numbering. Lists that Slack cannot show exactly, such as quoted lists or lists starting at 0, stay as formatted text. A final list ends inside a native task card's message.
 
 ## Native charts
 
