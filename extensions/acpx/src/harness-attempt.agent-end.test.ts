@@ -1247,11 +1247,11 @@ it.each([
     antigravity: true,
     reply: true,
   },
-  { label: "stays silent when asked to", text: "NO_REPLY", expected: "NO_REPLY" },
+  { label: "stays silent when asked to", text: "NO_REPLY" },
   { label: "adds no failure text to a silent pause", before: "", text: "", lastTool: "failed" },
 ])("announces a paused run once, never cancels it and $label", async (testCase) => {
   const { before = "Checking the build.", text, lastTool = "completed", messageId } = testCase;
-  const expected = testCase.expected ?? (testCase.reply ? text : before);
+  const expected = testCase.reply ? text : before;
   toolsMock.close.mockResolvedValue({
     ...(await loopback().close()),
     yieldDetected: true,
@@ -2687,6 +2687,7 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     input: ReturnType<typeof makeInput>,
     runtime?: CompleteAcpRuntime,
     before = "",
+    after = "",
   ) {
     streamMock.consume.mockImplementation(
       async (params: {
@@ -2694,9 +2695,11 @@ describe("runAcpHarnessAttempt native permission requests", () => {
         onOutputEvent?: (event: unknown) => Promise<void>;
       }) => {
         await params.onOutputEvent?.({ type: "text_delta", text: before });
+        toolsMock.open.mock.calls[0]?.[0].onPause();
         await params.turn.onPermissionRequest(permissionRequest, {
           signal: new AbortController().signal,
         });
+        await params.onOutputEvent?.({ type: "text_delta", text: after });
         return { sawOutput: false, terminalStatus: "completed" };
       },
     );
@@ -2713,15 +2716,19 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
 
-  it.each(["", "Let me start a helper."])(
-    "reports a denied request after a pause without a reply (before it: %j)",
-    async (before) => {
+  it.each([
+    ["", ""],
+    ["Let me start a helper.", ""],
+    ["Let me start a helper.", "NO_REPLY"],
+  ])(
+    "reports a denied request after a pause without a reply (before it: %j, after it: %j)",
+    async (before, after) => {
       toolsMock.close.mockResolvedValue({
         ...(await loopback().close()),
         yieldDetected: true,
         yieldAcknowledgment: "Waiting for the helper.",
       });
-      const result = await runDeniedTurn(withTools(), toolsRuntime(), before);
+      const result = await runDeniedTurn(withTools(), toolsRuntime(), before, after);
       expect(result).toMatchObject({
         terminal: { kind: "ok" },
         yieldDetected: true,
