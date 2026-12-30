@@ -249,7 +249,8 @@ function parseDnsSdResolve(stdout: string, instanceName: string): GatewayBonjour
         beacon.port = parseTcpPort(match[2]) ?? undefined;
       }
       if (match) {
-        const tokens = lines[index + 1]?.match(/(?:\\.|[^ \r\n\\])+/g) ?? [];
+        const record = lines[index + 1];
+        const tokens = record?.startsWith(" ") ? (record.match(/(?:\\.|[^ \r\n\\])+/g) ?? []) : [];
         txt = parseTxtTokens(tokens, decodeDnsSdTxtEscapes);
       }
     }
