@@ -35,56 +35,64 @@ class ChatControllerSessionMessageSubscriptionTest {
       }
 
   @Test
-  fun openChatSubscribesBeforeHistoryAndRendersLiveCustomRow() =
-    runTest {
-      val custom = """{"role":"custom","customType":"plugin.note","content":"Plugin note","display":true,"__openclaw":{"id":"live-custom"}}"""
-      val gateway = backgroundScope.chatControllerTestSetup { respond("chat.history", page("first")) }
-      val (controller, requests) = gateway
-      controller.load(first)
-      runCurrent()
-      val methods = requests.map { it.first }
-      assertTrue(methods.indexOf("sessions.messages.subscribe") in 0 until methods.indexOf("chat.history"))
-      assertEquals(listOf("subscribe $first"), subscriptionCalls(requests))
+  fun openChatSubscribesBeforeHistoryAndRendersLiveCustomRow() = verifyLiveRow(listSnapshotAt = 1, expectedTokens = 200L)
 
-      val roster = CompletableDeferred<String>()
-      gateway.respond("sessions.list") { roster.await() }
-      gateway.respond("chat.history", """{"kind":"delta","messages":[],"deltaCursor":"refreshed","sessionInfo":{"sessionId":"physical-first"}}""")
-      val beforeRefresh = requests.size
-      controller.refresh()
-      runCurrent()
-      assertTrue(requests.drop(beforeRefresh).any { it.first == "sessions.list" })
+  @Test
+  fun newerSessionListKeepsItsUsageAfterLiveHistory() = verifyLiveRow(listSnapshotAt = 3, expectedTokens = 300L)
 
-      val delta = CompletableDeferred<String>()
-      gateway.respond("chat.history") { delta.await() }
-      val event = """{"sessionKey":"$first","agentId":"main","message":$custom}"""
-      controller.handleGatewayEvent("session.message", event)
-      runCurrent()
+  private fun verifyLiveRow(
+    listSnapshotAt: Int,
+    expectedTokens: Long,
+  ) = runTest {
+    val custom = """{"role":"custom","customType":"plugin.note","content":"Plugin note","display":true,"__openclaw":{"id":"live-custom"}}"""
+    val gateway = backgroundScope.chatControllerTestSetup { respond("chat.history", page("first")) }
+    val (controller, requests) = gateway
+    controller.load(first)
+    runCurrent()
+    val methods = requests.map { it.first }
+    assertTrue(methods.indexOf("sessions.messages.subscribe") in 0 until methods.indexOf("chat.history"))
+    assertEquals(listOf("subscribe $first"), subscriptionCalls(requests))
 
-      fun rendered() = controller.messages.value.any { it.entryId == "live-custom" && it.role == "custom" }
-      assertTrue("live row renders before the session list and transcript read settle", rendered())
+    val roster = CompletableDeferred<String>()
+    gateway.respond("sessions.list") { roster.await() }
+    gateway.respond("chat.history", """{"kind":"delta","messages":[],"deltaCursor":"refreshed","sessionInfo":{"sessionId":"physical-first"}}""")
+    val beforeRefresh = requests.size
+    controller.refresh()
+    runCurrent()
+    assertTrue(requests.drop(beforeRefresh).any { it.first == "sessions.list" })
 
-      fun lastCursor(): String? {
-        val request = requests.last { it.first == "chat.history" }.second
-        val params = Json.parseToJsonElement(checkNotNull(request)).jsonObject
-        return params["cursor"]?.jsonPrimitive?.content
-      }
-      assertEquals("refreshed", lastCursor())
-      delta.complete("""{"kind":"delta","messages":[$event],"deltaCursor":"d2","sessionInfo":{"sessionId":"physical-first","activeLeafEntryId":"live-custom","totalTokens":200}}""")
-      runCurrent()
-      assertTrue("the confirming delta keeps the row", rendered())
-      val confirmed = controller.sessions.value.single { it.key == first }
-      assertEquals(200L, confirmed.totalTokens)
+    val delta = CompletableDeferred<String>()
+    gateway.respond("chat.history") { delta.await() }
+    val event = """{"sessionKey":"$first","agentId":"main","message":$custom}"""
+    controller.handleGatewayEvent("session.message", event)
+    runCurrent()
 
-      gateway.respond("chat.history", """{"kind":"delta","messages":[],"deltaCursor":"d3","sessionInfo":{"sessionId":"physical-first"}}""")
-      controller.handleGatewayEvent("session.message", event)
-      runCurrent()
-      assertEquals("d2", lastCursor())
-      roster.complete("""{"sessions":[{"key":"$first","sessionId":"physical-first","totalTokens":100,"label":"Project"}]}""")
-      runCurrent()
-      val selected = controller.sessions.value.single { it.key == first }
-      assertEquals("Project", selected.label)
-      assertEquals(200L, selected.totalTokens)
+    fun rendered() = controller.messages.value.any { it.entryId == "live-custom" && it.role == "custom" }
+    assertTrue("live row renders before the session list and transcript read settle", rendered())
+
+    fun lastCursor(): String? {
+      val request = requests.last { it.first == "chat.history" }.second
+      val params = Json.parseToJsonElement(checkNotNull(request)).jsonObject
+      return params["cursor"]?.jsonPrimitive?.content
     }
+    assertEquals("refreshed", lastCursor())
+    delta.complete("""{"kind":"delta","messages":[$event],"deltaCursor":"d2","sessionInfo":{"sessionId":"physical-first","activeLeafEntryId":"live-custom","snapshotAt":2,"totalTokens":200}}""")
+    runCurrent()
+    assertTrue("the confirming delta keeps the row", rendered())
+    val confirmed = controller.sessions.value.single { it.key == first }
+    assertEquals(200L, confirmed.totalTokens)
+
+    gateway.respond("chat.history", """{"kind":"delta","messages":[],"deltaCursor":"d3","sessionInfo":{"sessionId":"physical-first"}}""")
+    controller.handleGatewayEvent("session.message", event)
+    runCurrent()
+    assertEquals("d2", lastCursor())
+    roster.complete("""{"sessions":[{"key":"$first","sessionId":"physical-first","totalTokens":300,"snapshotAt":$listSnapshotAt,"inputTokens":500,"label":"Project"}]}""")
+    runCurrent()
+    val selected = controller.sessions.value.single { it.key == first }
+    assertEquals("Project", selected.label)
+    assertEquals(expectedTokens, selected.totalTokens)
+    assertEquals(500L, selected.inputTokens)
+  }
 
   @Test
   fun switchingAndReconnectingMoveTheSubscription() =
