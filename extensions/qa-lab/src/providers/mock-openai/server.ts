@@ -1343,7 +1343,9 @@ async function buildResponsesPayload(
           message: buildStrandedFinalRecoveryText(),
         });
       }
-      return buildAssistantEvents("");
+      return buildAssistantEvents(
+        options.completion.messageFailed ? "The previous reply could not be delivered." : "",
+      );
     }
     return buildAssistantEvents(buildStrandedFinalRecoveryText());
   }

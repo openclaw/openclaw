@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { projectPluginMessageDeliveryFact } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "openclaw/plugin-sdk/qa-runtime";
 import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { countImageInputs } from "../shared/image-inputs.js";
@@ -736,7 +737,17 @@ export function readToolOutputState(
   text: string,
   toolName: string | undefined,
 ) {
-  const output = parseCodeModeOutput(text);
+  const native = toolName === "message" ? parseNativeCodeModeOutput(item?.output) : null;
+  const output = native ?? parseCodeModeOutput(text);
+  if (toolName === "message" && output.status !== "waiting") {
+    const payload = output.status === "completed" && "value" in output ? output.value : output;
+    const delivery = projectPluginMessageDeliveryFact(
+      typeof payload === "string" ? parseToolOutputJson(payload) : payload,
+    );
+    if (delivery && delivery.status !== "settled") {
+      return "failed";
+    }
+  }
   if (
     hasReceiptError(item) ||
     hasReceiptError(item?.output) ||

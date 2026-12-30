@@ -455,18 +455,24 @@ describe("qa mock openai server", () => {
     expect(initialText.match(/[.!?]+(?:\s|$)/g) ?? []).toHaveLength(0);
     expectNoTool(initialBody);
 
-    const retryBody = await respondOpenAi(
-      server,
-      [
-        "qa stranded final recovery check.",
-        "Your previous reply was not delivered to the conversation because you did not call message(action=send).",
-        initialText,
-      ].join(" "),
-      { tools: [MESSAGE_TOOL] },
-    );
+    const retryInput = [
+      "qa stranded final recovery check.",
+      "Your previous reply was not delivered to the conversation because you did not call message(action=send).",
+      initialText,
+    ].join(" ");
+    const retryBody = await respondOpenAi(server, retryInput, { tools: [MESSAGE_TOOL] });
 
     const toolCall = findToolCall(retryBody, "message");
     expect(callArgs(toolCall)).toEqual({ action: "send", message: initialText });
+    const result = toolResult(
+      callIdOf(toolCall, "message"),
+      JSON.stringify({ status: "suppressed" }),
+    );
+    const reply = await respondOpenAi(server, userInputs(retryInput, toolCall, result), {
+      tools: [MESSAGE_TOOL],
+    });
+    expectNoTool(reply);
+    expect(outputText(reply)).toBe("The previous reply could not be delivered.");
   });
 
   it.each([
@@ -2736,28 +2742,42 @@ describe("qa mock openai server", () => {
     expectNoTool(await respondOpenAi(server, [read, otherCell, wait, lateWait], options));
   });
 
-  it("accepts the predecessor's late guest wait with a queued subagent notice", async () => {
-    const server = await startMockServer();
-    const options = { tools: CODE_MODE_TOOLS };
-    const start = async () =>
-      callIdOf(
-        findToolCall(await respondOpenAi(server, compactionPrompt, options), "exec"),
-        "exec",
+  it.each(["separate", "replay"])(
+    "accepts a predecessor's late guest wait with a queued notice (%s)",
+    async (mode) => {
+      const server = await startMockServer();
+      const options = { tools: CODE_MODE_TOOLS };
+      const start = async () =>
+        callIdOf(
+          findToolCall(await respondOpenAi(server, compactionPrompt, options), "exec"),
+          "exec",
+        );
+      const first = await start();
+      const waiting = toolResult(first, JSON.stringify({ status: "waiting", runId: "first-run" }));
+      const wait = findToolCall(await respondOpenAi(server, [waiting], options), "wait");
+      const current = await start();
+      const result = (id: string, value: Record<string, boolean>) =>
+        toolResult(id, [textBlock(JSON.stringify(value)), textBlock(subagentNotice)]);
+      const unchanged = result(current, { changed: false });
+      expect(await openAiReply(server, [unchanged], options)).toBe("");
+      const late = result(callIdOf(wait, "wait"), compactionWriteResult.value);
+      if (mode === "replay") {
+        const wrong = toolResult(
+          first,
+          JSON.stringify({ status: "waiting", runId: "another-run" }),
+        );
+        expect(await openAiReply(server, [late, wrong, unchanged], options)).toBe("");
+        expect(await openAiReply(server, [late, waiting, unchanged], options)).toBe(
+          "Protocol note: replay unsafe after write.",
+        );
+        return;
+      }
+      expect(await openAiReply(server, [late], options)).toBe("");
+      expect(await openAiReply(server, [unchanged], options)).toBe(
+        "Protocol note: replay unsafe after write.",
       );
-    const first = await start();
-    const waiting = toolResult(first, JSON.stringify({ status: "waiting", runId: "first-run" }));
-    const wait = findToolCall(await respondOpenAi(server, [waiting], options), "wait");
-    const current = await start();
-    const result = (id: string, value: Record<string, boolean>) =>
-      toolResult(id, [textBlock(JSON.stringify(value)), textBlock(subagentNotice)]);
-    const unchanged = result(current, { changed: false });
-    expect(await openAiReply(server, [unchanged], options)).toBe("");
-    const late = result(callIdOf(wait, "wait"), compactionWriteResult.value);
-    expect(await openAiReply(server, [late], options)).toBe("");
-    expect(await openAiReply(server, [unchanged], options)).toBe(
-      "Protocol note: replay unsafe after write.",
-    );
-  });
+    },
+  );
 
   it("ignores the previous guest write and its wait when the same session writes again", async () => {
     const server = await startMockServer();
@@ -5010,6 +5030,8 @@ describe("qa mock openai server", () => {
       }
       for (const scenario of [
         { native: false, wait: false, status: "failed" },
+        { native: false, wait: true, status: "suppressed" },
+        { native: true, wait: false, status: "suppressed" },
         { native: false, wait: true, status: "completed" },
         { native: true, wait: false, status: "failed" },
         { native: true, wait: true, status: "terminated" },
@@ -5039,20 +5061,30 @@ describe("qa mock openai server", () => {
           ? callIdOf(findToolCall(await respondTo(running), "wait"), "wait")
           : undefined;
         const ok = status === "completed";
+        const suppressed = status === "suppressed";
+        const receipt = suppressed ? { status } : { ok };
         const output = native
           ? [
-              textBlock(`Script ${status}\nWall time 0.1 seconds\nOutput:\n`),
-              textBlock(ok ? '{"ok":true}' : "delivery unavailable"),
+              textBlock(
+                `Script ${suppressed ? "completed" : status}\nWall time 0.1 seconds\nOutput:\n`,
+              ),
+              textBlock(ok || suppressed ? JSON.stringify(receipt) : "delivery unavailable"),
             ]
-          : completedResult({ ok });
+          : completedResult(receipt);
         const response = await respondTo(output, pollId);
         expectNoTool(response);
         expect(outputText(response)).toBe(ok ? "" : "The previous reply could not be delivered.");
       }
       expect(await openAiReply(server, result('{"ok":true}'), options)).toBe("");
-      expect(await openAiReply(server, result('{"ok":false}'), options)).toBe(
-        "The previous reply could not be delivered.",
-      );
+      for (const receipt of [
+        { ok: false },
+        { status: "suppressed" },
+        { ok: true, payload: { status: "suppressed" } },
+      ]) {
+        const reply = await respondOpenAi(server, result(JSON.stringify(receipt)), options);
+        expectNoTool(reply);
+        expect(outputText(reply)).toBe("The previous reply could not be delivered.");
+      }
       findToolCall(
         await respondOpenAi(server, [...result('{"ok":true}'), makeUserInput(first)], {
           tools: [READ_TOOL],

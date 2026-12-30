@@ -871,7 +871,8 @@ export function readScenarioToolCompletion(
   const completedCalls = new Map<string, ResponsesInputItem>();
   const conflictingEcho = Boolean(
     (activeCall && plan?.retired) ||
-    (wait !== undefined && (plan?.retired || !wait.target || (!plan && !currentCall))) ||
+    (wait !== undefined &&
+      ((plan?.retired && !priorWriteId) || !wait.target || (!plan && !currentCall))) ||
     conflictsWithWaitTarget(wait, chain?.args) ||
     recovered === null ||
     (waitTarget && plan && rootCallId !== plan.plannedToolCallId) ||
@@ -964,7 +965,6 @@ export function readScenarioToolCompletion(
     messageFailed:
       completedToolName === "message" &&
       (readToolOutputState(output, rawToolOutput, completedToolName) === "failed" ||
-        toolJson?.ok === false ||
         hasToolErrorOutput(toolJson, toolOutput)),
     readState:
       completedToolName === "read"
