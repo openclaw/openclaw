@@ -440,6 +440,9 @@ async function writeSystemdUnit(
           ...skippedShellReferenceKeys,
         ]);
         if (isNodeSystemdEnvironment(environment ?? env)) {
+          if (environmentValueSources?.NODE_USE_SYSTEM_CA) {
+            stateDirDotEnvVars.delete("NODE_USE_SYSTEM_CA");
+          }
           if (environmentValueSources?.OPENCLAW_PROXY_URL) {
             managedKeysToDrop.add("OPENCLAW_PROXY_URL");
             stateDirDotEnvVars.delete("OPENCLAW_PROXY_URL");

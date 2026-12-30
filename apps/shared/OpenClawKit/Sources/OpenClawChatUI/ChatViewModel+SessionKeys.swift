@@ -5,6 +5,10 @@ struct ChatLiveRunState: Equatable, Sendable {
     var outputTokens: Int?
     var terminal = false
     var hasAgentAssistantText = false
+
+    var hasStarted: Bool {
+        self.sequence > 0 || self.outputTokens != nil || self.hasAgentAssistantText
+    }
 }
 
 extension OpenClawChatViewModel {
@@ -21,18 +25,19 @@ extension OpenClawChatViewModel {
         return self.liveRunStateStorage
     }
 
-    private func mutateLiveRunState(lifecycle: Bool, tokens: Bool, _ update: () -> Void) {
-        func apply() {
-            if lifecycle {
-                self.withMutation(keyPath: \.liveRunStateByRunID, update)
-            } else {
-                update()
-            }
+    var startedRunIDs: Set<String> {
+        self.access(keyPath: \.startedRunIDs)
+        return Set(self.liveRunStateStorage.filter(\.value.hasStarted).keys)
+    }
+
+    private func mutateLiveRunState(lifecycle: Bool, started: Bool, tokens: Bool, _ update: () -> Void) {
+        func publish(_ changed: Bool, _ keyPath: KeyPath<OpenClawChatViewModel, some Any>, _ update: () -> Void) {
+            if changed { self.withMutation(keyPath: keyPath, update) } else { update() }
         }
-        if tokens {
-            self.withMutation(keyPath: \.liveRunOutputTokens, apply)
-        } else {
-            apply()
+        publish(tokens, \.liveRunOutputTokens) {
+            publish(started, \.startedRunIDs) {
+                publish(lifecycle, \.liveRunStateByRunID, update)
+            }
         }
     }
 
@@ -41,6 +46,7 @@ extension OpenClawChatViewModel {
         guard previous != state else { return }
         self.mutateLiveRunState(
             lifecycle: (previous?.terminal == true) != (state?.terminal == true),
+            started: (previous?.hasStarted == true) != (state?.hasStarted == true),
             tokens: previous?.outputTokens != state?.outputTokens)
         {
             self.liveRunStateStorage[runID] = state
@@ -51,6 +57,7 @@ extension OpenClawChatViewModel {
         guard !self.liveRunStateStorage.isEmpty else { return }
         self.mutateLiveRunState(
             lifecycle: self.liveRunStateStorage.values.contains(where: \.terminal),
+            started: self.liveRunStateStorage.values.contains(where: \.hasStarted),
             tokens: self.liveRunStateStorage.values.contains { $0.outputTokens != nil })
         {
             self.liveRunStateStorage.removeAll()
@@ -164,7 +171,7 @@ extension OpenClawChatViewModel {
     }
 
     var hasAdvertisedLiveRun: Bool {
-        !self.liveAdvertisedRunIDs.isEmpty
+        !self.liveAdvertisedRunIDs.isEmpty && !self.hasOnlyHeldRuns
     }
 
     func updateActiveSessionRunIDs(_ runIDs: [String]?) {

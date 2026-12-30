@@ -13,6 +13,7 @@ import {
   resolveExecApprovalAllowedDecisions,
   buildEnforcedShellCommand,
   evaluateShellAllowlistWithAuthorization,
+  execApprovalRenewalHint,
   hasDurableExecApproval,
   hasExactCommandDurableExecApproval,
   minSecurity,
@@ -418,6 +419,7 @@ export async function processGatewayAllowlist(
       ? SHELL_ALLOWLIST_MISS_GUIDANCE
       : `${buildGatewayExecAllowlistDeniedMessage(allowlistEval)}\n${SHELL_ALLOWLIST_MISS_GUIDANCE}`;
   };
+  const renewalHint = () => (hasAllowlistMiss ? execApprovalRenewalHint(approvals.allowlist) : "");
   const denyHeadlessApproval = (): ProcessGatewayAllowlistResult => {
     const text = buildNonInteractiveApprovalDeniedText(
       params.command,
@@ -425,7 +427,11 @@ export async function processGatewayAllowlist(
       params.approvalFollowupText,
     );
     return {
-      deniedResult: buildExecApprovalDeniedToolResult(text, params.workdir, "approval_required"),
+      deniedResult: buildExecApprovalDeniedToolResult(
+        text + renewalHint(),
+        params.workdir,
+        "approval_required",
+      ),
     };
   };
   if (requiresHeredocApproval) {
@@ -1271,10 +1277,10 @@ export async function processGatewayAllowlist(
   if (hasAllowlistMiss) {
     if (commandAllowed && shellRuleMissing) {
       throw execDeniedError(
-        `exec denied: allowlist miss for the configured shell. ${SHELL_ALLOWLIST_MISS_GUIDANCE}`,
+        `exec denied: allowlist miss for the configured shell. ${SHELL_ALLOWLIST_MISS_GUIDANCE}${renewalHint()}`,
       );
     }
-    throw execDeniedError(buildGatewayExecAllowlistDeniedMessage(allowlistEval));
+    throw execDeniedError(buildGatewayExecAllowlistDeniedMessage(allowlistEval) + renewalHint());
   }
 
   await commitExecutionAuthorization({

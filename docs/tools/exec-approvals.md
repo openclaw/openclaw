@@ -268,9 +268,15 @@ with any of these flags.
 
 ### Node host
 
-Apply the same document with `openclaw approvals set --node <id|name|ip> --stdin` (or `--file <path>`), and inspect it
-with `openclaw approvals get --node <id|name|ip>`. `openclaw exec-policy` does not change node approvals, and
-`exec-policy set --host node` is rejected.
+Apply with `openclaw approvals set --node <id|name|ip> --stdin` (or `--file <path>`).
+Inspect with `openclaw approvals get --node <id|name|ip>`. `exec-policy` cannot change node approvals or set `--host node`.
+
+For slow macOS companions, adjust [`timeouts`](/gateway/configuration-reference#operation-timeouts).
+
+| Key                    | Type         | Default | Scope                                                         |
+| ---------------------- | ------------ | ------- | ------------------------------------------------------------- |
+| `exec.node-prepare`    | Integer (ms) | 15000   | Gateway preparation and separate permanent approval recheck   |
+| `exec.companion-probe` | Integer (ms) | 1000    | Each node check uses at most half the caller's remaining time |
 
 ### Session and turn shortcuts
 
@@ -281,23 +287,19 @@ A stricter approvals document on the host still wins, except in a full-permissio
 
 ## Allowlist (per agent)
 
-Allowlist patterns:
-
 - Paths or globs: `/opt/homebrew/bin/rg`, `~/.local/bin/*`, `~/path/to/**/bin/peekaboo`.
 - Bare names: `rg` matches via `PATH` only, never `./rg` or `/tmp/rg`.
 
-For `host=node`, the Gateway cannot see the node's `PATH`. Use a full path or **Always allow here**.
+The Gateway cannot see node `PATH`. Use absolute paths or **Always allow here**.
 
-Use the agent id `main`; writes with `agents.default` are rejected. `openclaw doctor --fix` migrates older policies. See
-[Exec approval policy](/gateway/doctor/config-migrations#exec-approval-policy).
+Use agent ID `main`. Writes to `agents.default` fail. `openclaw doctor --fix`
+[migrates older policies](/gateway/doctor/config-migrations#exec-approval-policy).
 
-Commands that OpenClaw cannot analyze never match automatically. Some are rejected in every mode; see
-[Commands exec rejects](/tools/exec#commands-exec-rejects).
+Commands OpenClaw cannot analyze never match automatically. [Some always fail](/tools/exec#commands-exec-rejects).
 
 ### Restricting arguments with argPattern
 
-`argPattern` tests a JavaScript regular expression against arguments joined with single spaces.
-Use `^` and `$` for an exact match.
+`argPattern` tests arguments joined with single spaces. Anchor exact JavaScript regex matches with `^` and `$`.
 
 ```json
 {
@@ -312,13 +314,17 @@ Use `^` and `$` for an exact match.
 
 Replace path-only `python3` rules (all arguments) to allow only `python3 safe.py`.
 
-**Always allow here** binds arguments and working directory. Reapprove inactive pre-2026.8.1 entries;
-`openclaw update` or `openclaw doctor --fix` removes them.
+Update Gateway, nodes and macOS companion together. On macOS/Linux, `openclaw approvals get`
+marks generated `cwd-argv:v1` rules `renew` (`renew on POSIX` for unknown targets). Pause jobs
+relying solely on them. Review interactively on the same host, agent and directory
+(`ask: "on-miss"`, `allowAlways: true`). **Always allow here** runs the command and binds
+arguments and directory. Verify before resuming.
 
-**POSIX directories containing backslashes:** Older approvals may still match the slash spelling.
-Pause affected jobs. In Devices, remove the old generated entry for the enforcing host and agent, then save.
-With prompts off, retries can fail. Use a session permitting `ask: "on-miss"` and `allowAlways: true`.
-Rerun in the original directory, select **Always allow here**, and verify before resuming.
+Before downgrading, [back up each host](/install/backups) with `openclaw backup create --verify`.
+Older versions cannot use renewed rules, and `openclaw doctor --fix` can delete them.
+After recovery, verify affected jobs before resuming.
+
+`openclaw update` and `openclaw doctor --fix` remove inactive pre-2026.8.1 entries.
 
 | Field              | Meaning                                                              |
 | ------------------ | -------------------------------------------------------------------- |
@@ -335,12 +341,12 @@ Rerun in the original directory, select **Always allow here**, and verify before
 
 In allowlist mode:
 
-- Chains (`&&`, `||`, `;`) require permission for every part.
-- Redirections and command substitution (`$()`, backticks) are unsupported. Single-quote literal text.
-- Assignments (`NAME=value cmd`, `NAME=value; cmd`) and arithmetic loops (`for ((…))`) fail allowlist analysis, even with literal or single-quoted values.
-- OpenClaw denies requests before prompting if it cannot bind approval to the command.
+- Match each command in chains (`&&`, `||`, `;`).
+- Redirections and command substitution (`$()`, backticks) fail. Single-quote literal text.
+- Assignments (`NAME=value cmd`, `NAME=value; cmd`) and arithmetic loops (`for ((…))`) fail allowlist analysis, even with quoted literals.
+- OpenClaw rejects commands it cannot bind before prompting.
 - The macOS app requires an allowlisted shell for shell syntax.
-- Shell wrappers like `bash -c` preserve overrides only for `TERM`, `LANG`, `LC_*`, `COLORTERM`,
+- Wrappers like `bash -c` keep only `TERM`, `LANG`, `LC_*`, `COLORTERM`,
   `NO_COLOR`, and `FORCE_COLOR`.
 
 `allow-always` can unwrap `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` and
@@ -348,17 +354,15 @@ BusyBox/Toybox shell applets. Approve non-system wrappers by exact path.
 After `-` or `--`, only the selected script counts. Commands like `sh - -x report`
 or those with blank arguments may offer only **Allow once** or **Deny**.
 
-Upgrades can interrupt jobs using private interpreters or writable shells like Homebrew Bash.
-Keep command grants. Add a rule for the resolved shell path, exact arguments and working directory.
-Displayed arguments may include `eval` instead of the script. [Apply the complete policy](/cli/approvals)
-with `openclaw approvals set --file policy.json`. Test before resuming.
+Upgrades can pause jobs without deleting grants. For private shells (including Homebrew Bash),
+[separately approve](/cli/approvals) the resolved path, exact arguments (possibly `eval`) and working directory.
 
-For **Allow once**, check the shell, flags, directory and script. Reapprove changes.
-Private Bash invoked as `sh` requires approval every run.
+**Allow once** covers the reviewed shell, flags, directory and script.
+Private Bash invoked as `sh` needs approval each time.
 
-Linux login shells can change directories, affecting relative launchers,
-`PATH`, scripts after `-` or `--` and `./-x`. With `host=node`, `exec` sends
-shell text. Even absolute paths can fail preparation.
+Linux login shells can change directories, affecting relative launchers, `PATH`,
+scripts after `-` or `--` and `./-x`. `host=node` sends shell text.
+Even absolute paths may fail preparation.
 
 For direct integrations, verify both paths. Send `command: ["/bin/sh", "-", "/work/-x", "report"]`
 and `cwd: "/work"` to `system.run.prepare`. Follow normal approval and pass the

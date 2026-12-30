@@ -84,7 +84,7 @@ type AgentHarnessHostTestAttempt = Omit<
 
 type PluginHarnessTestOperatorSource = Pick<
   AdmittedRunOperatorAuthority,
-  "profileId" | "scopes" | "modelPolicy"
+  "profileId" | "scopes" | "modelPolicy" | "rolePolicy"
 >;
 
 async function admitPluginHarnessRunForTest(params: {

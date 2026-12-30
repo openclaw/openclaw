@@ -105,7 +105,7 @@ function createSecondaryHydrationPane(scopes = ["operator.admin"]) {
 
 afterEach(() => vi.restoreAllMocks());
 
-it("acknowledges only the current unread row after the reconnect reply", async () => {
+it.each([true, false])("uses the new marker after reconnect (unread: %s)", async (unread) => {
   const f = createSecondaryHydrationPane();
   const bootstrap = f.pane.context.connectionBootstrap;
   const { sessionKey, client } = f.state;
@@ -117,7 +117,7 @@ it("acknowledges only the current unread row after the reconnect reply", async (
   await f.paintFrame();
   await f.paintFrame();
   const row = { key: sessionKey, kind: "direct", updatedAt: 1, unread: true } as const;
-  f.pane.markSessionRead(row);
+  f.pane.markSessionRead({ ...row, unread });
   expect(f.patch).not.toHaveBeenCalled();
   f.state.sessionsResult = sessionsResult([{ ...row, updatedAt: 2, markedUnreadAt: 2 }]);
   bootstrap.setForegroundPane(f.pane, null);

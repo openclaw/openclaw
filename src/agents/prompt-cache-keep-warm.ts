@@ -470,7 +470,6 @@ async function readPlan(
     entry.forkSource.entryId === undefined &&
     isExplicitChatFork(candidate.sessionKey, entry.createdVia, entry.spawnDepth);
   // A handoff's next turn is its children's results, which an idle summary must not compact.
-  // An early summary keeps everything after its reply, so those results stay in full.
   const summaryCandidate =
     idleEnabled &&
     (settledWindow !== undefined ||

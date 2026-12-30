@@ -31,8 +31,8 @@ Terminal (`pty`) commands are tracked less completely; for long work with child 
 
 ## Host I/O isolation
 
-On Linux, commands also share a disk I/O limit when the Gateway service has CPU, I/O, and memory delegation. If it does not, startup shows
-a warning with instructions. On file systems such as ZFS, only the I/O limit is skipped.
+On Linux, systemd CPU delegation alone lets the Gateway lower CPU weight for ordinary host commands.
+The Gateway warns when it cannot [limit disk I/O](/platforms/linux#agent-exec-resource-isolation).
 
 Commands on a Linux host need `prlimit` from util-linux. They do not write core dumps. Docker sandboxes also default to no core dumps;
 change this with `docker.ulimits`.
