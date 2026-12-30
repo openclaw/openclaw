@@ -517,6 +517,12 @@ export class SessionManagerCore extends SessionManagerNavigation {
           : [],
       ),
     );
+    // The first read linked entries across the gap under the ids that are loaded now.
+    for (const entry of added) {
+      if (entry.type !== "session") {
+        this.opaqueParentsById.delete(entry.id);
+      }
+    }
     for (const key of ["opaqueParentsById", "logicalParentsById", "boundedParentIds"] as const) {
       this[key] = new Map([...this[key], ...read[key]]);
     }
