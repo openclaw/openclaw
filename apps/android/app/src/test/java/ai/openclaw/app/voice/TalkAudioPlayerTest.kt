@@ -1,8 +1,10 @@
 package ai.openclaw.app.voice
 
+import android.content.Intent
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Looper
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -154,6 +156,23 @@ class TalkAudioPlayerTest {
       assertTrue(playback.isCancelled)
       assertEquals(ShadowMediaPlayer.State.END, shadow.get().state)
     }
+
+  @Test
+  fun disconnectedHeadphonesEndSpeechUntilFocusIsReleased() {
+    var lost = 0
+    val release = checkNotNull(requestSpeechAudioFocus(context, onPaused = {}, onLost = { lost += 1 }))
+
+    fun disconnectHeadphones() {
+      context.sendBroadcast(Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+      shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    disconnectHeadphones()
+    release()
+    disconnectHeadphones()
+
+    assertEquals(1, lost)
+  }
 
   @Test
   fun cancelledCompressedPlaybackReleasesMediaPlayer() {

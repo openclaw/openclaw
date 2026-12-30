@@ -129,7 +129,7 @@ internal class MessageSpeechController(
         try {
           val releaseAudioFocus = requestAudioFocus { if (generation.get() == token) stop() }
           if (releaseAudioFocus == null) {
-            _state.value = MessageSpeechState(messageId, MessageSpeechPhase.AudioInUse)
+            if (generation.get() == token) _state.value = MessageSpeechState(messageId, MessageSpeechPhase.AudioInUse)
             return@launch
           }
           try {

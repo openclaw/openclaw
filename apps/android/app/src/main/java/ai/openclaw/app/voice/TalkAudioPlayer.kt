@@ -1,12 +1,16 @@
 package ai.openclaw.app.voice
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaPlayer
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -54,7 +58,23 @@ internal fun requestSpeechAudioFocus(
 ): (() -> Unit)? {
   val audioManager = context.getSystemService(AudioManager::class.java)
   val request = speechAudioFocusRequest(onPaused, onLost)
-  val release: () -> Unit = { audioManager.abandonAudioFocusRequest(request) }
+  val noisyReceiver =
+    object : BroadcastReceiver() {
+      override fun onReceive(
+        context: Context,
+        intent: Intent,
+      ) = onLost()
+    }
+  val release: () -> Unit = {
+    context.unregisterReceiver(noisyReceiver)
+    audioManager.abandonAudioFocusRequest(request)
+  }
+  ContextCompat.registerReceiver(
+    context,
+    noisyReceiver,
+    IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+    ContextCompat.RECEIVER_NOT_EXPORTED,
+  )
   if (audioManager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return release
   release()
   return null

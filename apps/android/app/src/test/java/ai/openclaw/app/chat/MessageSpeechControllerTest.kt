@@ -302,6 +302,22 @@ class MessageSpeechControllerTest {
     }
 
   @Test
+  fun refusedFocusAfterStopStaysIdle() =
+    runTest {
+      lateinit var controller: MessageSpeechController
+      controller =
+        controller(player = FakePlayer(), local = FakeLocalSpeech(), requestAudioFocus = {
+          controller.stop()
+          null
+        })
+
+      controller.toggle(messageId = "m1", text = "Read me aloud")
+      advanceUntilIdle()
+
+      assertNull(controller.state.value)
+    }
+
+  @Test
   fun blankTextStaysIdle() =
     runTest {
       val player = FakePlayer()
