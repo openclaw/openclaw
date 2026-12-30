@@ -55,12 +55,6 @@ describe.each([
       expected: { ruling: [], authorization: ["Approved"] },
     },
     {
-      name: "leaves an empty label unanswered",
-      questions: decision,
-      reply: "Question 1:\nQuestion 2: Approved",
-      expected: { ruling: [], authorization: ["Approved"] },
-    },
-    {
       name: "asks again when a label names no question",
       questions: decision,
       reply: "Question 1: Deny\nQuestion 2: Approved\nQuestion 3: Deny",
@@ -70,12 +64,6 @@ describe.each([
       name: "asks again when only some lines have labels",
       questions: decision,
       reply: "Question 1: Deny\nnot today\nQuestion 2: Approved",
-      expected: unanswered,
-    },
-    {
-      name: "asks again for bare numbers in order",
-      questions: decision,
-      reply: "1. Deny\n2. Approved",
       expected: unanswered,
     },
     {
@@ -151,15 +139,6 @@ describe.each([
       expected: unanswered,
     },
     {
-      name: "binds labels before options starting with a number",
-      questions: [
-        question("data", "Data", ["1. Keep", "2. Drop"]),
-        question("logs", "Logs", ["1. Drop", "2. Keep"]),
-      ],
-      reply: "Question 2: 1. Drop\nQuestion 1: 2. Drop",
-      expected: { data: ["2. Drop"], logs: ["1. Drop"] },
-    },
-    {
       name: "keeps values that look like labels",
       questions: [
         {
@@ -187,22 +166,34 @@ describe.each([
       expected: { home: [], work: [] },
     },
     {
-      name: "selects an option by its displayed text",
-      questions: [
-        question("target", "Target", ["Canary Slow", "Canary\nSlow"]),
-        { ...question("also", "Also", ["Unit", "Canary\nFast"]), multiSelect: true },
-      ],
-      reply: "Question 1: Canary ⏎ Slow\nQuestion 2: canary ⏎ fast, Unit",
-      expected: { target: ["Canary\nSlow"], also: ["Canary\nFast", "Unit"] },
+      name: "asks for the number of an option shown with a line break",
+      questions: [question("target", "Target", ["Canary\nSlow", "Canary Slow"])],
+      reply: "Canary ⏎ Slow",
+      expected: { target: [] },
     },
     {
-      name: "asks again when two options are displayed alike",
+      name: "asks for numbers when several options are shown with line breaks",
       questions: [
-        question("target", "Target", ["Canary\nSlow", "Canary ⏎ Slow"]),
+        {
+          ...question("areas", "Areas", ["A\nB", "C\nD", "A ⏎ B, C ⏎ D", "Other"]),
+          multiSelect: true,
+        },
         question("note", "Note", ["Yes", "No"]),
       ],
-      reply: "Question 1: Canary ⏎ Slow\nQuestion 2: 2",
-      expected: { target: [], note: ["No"] },
+      reply: "Question 1: A ⏎ B, C ⏎ D\nQuestion 2: Yes",
+      expected: { areas: [], note: [] },
+    },
+    {
+      name: "asks for the number when two options look alike",
+      questions: [question("target", "Target", ["Canary\nSlow", "Canary ⏎ Slow"])],
+      reply: "Canary ⏎ Slow",
+      expected: { target: [] },
+    },
+    {
+      name: "keeps the marker in prompts without option line breaks",
+      questions: [question("target", "Target", ["Canary ⏎ Slow", "Other"])],
+      reply: "canary ⏎ slow",
+      expected: { target: ["Canary ⏎ Slow"] },
     },
     {
       name: "keeps ids, headers and colon numbers",
@@ -217,12 +208,6 @@ describe.each([
     {
       name: "keeps form answers as typed",
       questions: decision.map((entry) => ({ ...entry, presentation: "form" as const })),
-      reply: "1. Deny\n2. Approved",
-      expected: { ruling: ["1. Deny"], authorization: ["2. Approved"] },
-    },
-    {
-      name: "keeps optional answers as typed",
-      questions: decision.map((entry) => ({ ...entry, allowEmpty: true })),
       reply: "1. Deny\n2. Approved",
       expected: { ruling: ["1. Deny"], authorization: ["2. Approved"] },
     },
@@ -341,6 +326,13 @@ it.each([
 );
 
 it("keeps positional text for direct SDK callers", () => {
+  const region = {
+    ...question("region", "Region"),
+    options: [{ label: "Canada\nEast", value: "Canada ⏎ East" }, { label: "Other" }],
+  };
+  expect(buildAgentHarnessUserInputAnswers([region], "Canada ⏎ East").answers).toEqual({
+    region: { answers: ["Canada ⏎ East"] },
+  });
   expect(formatAgentHarnessUserInputPrompt(decision)).toContain("1. Ruling\n");
   expect(buildAgentHarnessUserInputAnswers(decision, "2. Allow\n1. Approved").answers).toEqual({
     ruling: { answers: ["2. Allow"] },

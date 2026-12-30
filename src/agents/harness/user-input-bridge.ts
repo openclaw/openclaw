@@ -100,11 +100,15 @@ function toDisplayText(text: string): string {
   return text.trim().replace(/[ \t]*(?:\r\n?|\n)[ \t]*/g, " ⏎ ");
 }
 
-function findDisplayedAs(text: string, { options }: AgentHarnessUserInputQuestion) {
-  const shown = text.trim().toLowerCase();
-  return shown.includes("⏎")
-    ? (options ?? []).filter(({ label }) => toDisplayText(label).toLowerCase() === shown)
-    : [];
+function hasFlattenedOption(questions: readonly AgentHarnessUserInputQuestion[]): boolean {
+  return (
+    questionLabelWord(questions) !== undefined &&
+    questions.some(({ options }) =>
+      options?.some(({ label, description }) =>
+        [label, description ?? ""].some((text) => /[\r\n]/.test(text.trim())),
+      ),
+    )
+  );
 }
 
 function formatOption(
@@ -250,6 +254,13 @@ export function buildAgentHarnessQuestionPromptPayload(params: {
 }
 
 export function questionReplyGuidance(questions: readonly AgentHarnessUserInputQuestion[]): string {
+  const guidance = formatReplyGuidance(questions);
+  return hasFlattenedOption(questions)
+    ? `Choose options shown with ⏎ by number. ${guidance}`
+    : guidance;
+}
+
+function formatReplyGuidance(questions: readonly AgentHarnessUserInputQuestion[]): string {
   if (questions.length !== 1) {
     const labelWord = questionLabelWord(questions);
     return labelWord
@@ -308,6 +319,9 @@ export function buildPendingQuestionAnswers(
   inputText: string,
   isAskUser = false,
 ): AgentHarnessUserInputAnswers {
+  if (inputText.includes("⏎") && hasFlattenedOption(questions)) {
+    return { answers: Object.fromEntries(questions.map(({ id }) => [id, { answers: [] }])) };
+  }
   const readAnswer = isAskUser ? readAskUserAnswer : normalizeAgentHarnessUserInputAnswers;
   const labeled = readLabeledReply(questions, inputText, readAnswer);
   return labeled
@@ -470,10 +484,7 @@ export function normalizeAgentHarnessUserInputAnswer(
   if (declaredAnswer) {
     return declaredAnswer;
   }
-  if (
-    ((question.options?.length ?? 0) > 0 && !question.isOther) ||
-    findDisplayedAs(trimmed, question).length > 1
-  ) {
+  if ((question.options?.length ?? 0) > 0 && !question.isOther) {
     return undefined;
   }
   return trimmed || undefined;
@@ -487,13 +498,8 @@ function normalizeAgentHarnessUserInputOption(
   const options = question.options ?? [];
   const optionIndex = /^\d+$/.test(trimmed) ? Number(trimmed) - 1 : -1;
   const indexed = optionIndex >= 0 ? options[optionIndex] : undefined;
-  const displayed = findDisplayedAs(trimmed, question);
-  if (displayed.length > 1) {
-    return undefined;
-  }
   const selected =
     indexed ||
-    displayed[0] ||
     options.find(
       (option) =>
         option.value === answer ||
@@ -524,13 +530,9 @@ function matchRecommendedOption(
   question: AgentHarnessUserInputQuestion,
 ): string | undefined {
   const typed = answer.trim().toLowerCase();
-  const matches = (question.options ?? []).filter(
-    ({ label }) =>
-      toDisplayText(label)
-        .toLowerCase()
-        .replace(/\s+\(recommended\)$/u, "") === typed,
-  );
-  return matches.length > 1 && typed.includes("⏎") ? undefined : matches[0]?.label;
+  return question.options?.find(
+    (option) => option.label.toLowerCase().replace(/\s+\(recommended\)$/u, "") === typed,
+  )?.label;
 }
 
 function parseKeyedAnswers(inputText: string): Map<string, string> {
