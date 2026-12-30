@@ -660,7 +660,7 @@ This is separate from `approvals.exec`, which forwards prompts to other chats. S
 | Discord     | `channels.discord.execApprovals.*`                                                          |
 | Slack       | `channels.slack.execApprovals.*`                                                            |
 | Telegram    | `channels.telegram.execApprovals.*`                                                         |
-| QQ bot      | Approvers from the user IDs in `channels.qqbot.allowFrom`                                   |
+| QQ bot      | `channels.qqbot.allowFrom`                                                                  |
 | Google Chat | Stable approvers from `channels.googlechat.dm.allowFrom` or `channels.googlechat.defaultTo` |
 | WhatsApp    | Route prompts with `approvals.exec` and `approvals.plugin`                                  |
 | Signal      | Route prompts with `approvals.exec` and `approvals.plugin`                                  |
