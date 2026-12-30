@@ -317,11 +317,27 @@ it("reports an OpenClaw ID member's owner status as unverified when a role catal
     ["profile-1", { role: "contractor", openclawIdAccountIds: ["acct-1"] }],
   ]);
   const text = await noteText({
-    gateway: { roles: { definitions: roleConfig.gateway!.roles!.definitions } },
+    gateway: {
+      openclawId: { enabled: true },
+      roles: { definitions: roleConfig.gateway!.roles!.definitions },
+    },
   });
   expect(text).toContain(ownerTools);
   expect(text).toContain(unverified);
   expect(text).not.toContain(notOwner);
+});
+
+it("does not treat a saved account link as membership when OpenClaw ID is disabled", async () => {
+  mocks.jobs = [
+    jobRow("account-link-disabled", { createdActor: profileActor, sourceConversation: undefined }),
+  ];
+  mocks.profiles = new Map([
+    ["profile-1", { role: "contractor", openclawIdAccountIds: ["acct-1"] }],
+  ]);
+  const text = await noteText({
+    gateway: { roles: { definitions: roleConfig.gateway!.roles!.definitions } },
+  });
+  expect(text).toBeNull();
 });
 
 it("enforces a member-only role catalog for an invited OpenClaw ID profile", async () => {
