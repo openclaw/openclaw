@@ -1,7 +1,5 @@
 import { vi } from "vitest";
 
-// attempt.test.ts imports this module before ./attempt.js, so the mock is registered before the
-// attempt runtime first loads the session transcript runtime.
 type TranscriptAppendParams = Parameters<
   typeof import("openclaw/plugin-sdk/session-transcript-runtime").appendSessionTranscriptMessageByIdentityStrict
 >[0];
@@ -21,9 +19,6 @@ const transcriptRuntime = vi.hoisted(() => ({
     return result ? { kind: "result" as const, result } : { kind: "suppressed" as const };
   }),
   readVisible: vi.fn(async () => []),
-  // Appends are mocked, so the transcript holds nothing a real read could find. Without this
-  // mock, tool-group tests open a real agent database at the relative fixture storePath,
-  // which lands openclaw-agent.sqlite in the checkout root.
   withWrite: vi.fn(async (_target: unknown, run: (context: never) => unknown) =>
     run({
       readMessageFacts: async () => ({
