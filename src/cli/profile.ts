@@ -115,6 +115,23 @@ function selectPairCodeProfile(
   return { ok: true, profile: codeProfile, argv };
 }
 
+const cliProfileProjectedEnvDefaults = new WeakMap<object, Map<string, string>>();
+
+export function readCliProfileProjectedEnvDefaults(
+  env: NodeJS.ProcessEnv = process.env,
+): Map<string, string> {
+  const recorded = cliProfileProjectedEnvDefaults.get(env);
+  const active = new Map<string, string>();
+  if (recorded) {
+    for (const [key, value] of recorded) {
+      if (env[key] === value) {
+        active.set(key, value);
+      }
+    }
+  }
+  return active;
+}
+
 export function applyCliProfileEnv(params: {
   profile: string;
   env?: NodeJS.ProcessEnv;
@@ -126,6 +143,8 @@ export function applyCliProfileEnv(params: {
   if (!profile) {
     return;
   }
+  const projectedDefaults = cliProfileProjectedEnvDefaults.get(env) ?? new Map<string, string>();
+  cliProfileProjectedEnvDefaults.set(env, projectedDefaults);
 
   const inheritedProfile = normalizeOptionalString(env.OPENCLAW_PROFILE) ?? "default";
   const existingStateDir = normalizeOptionalString(env.OPENCLAW_STATE_DIR);
@@ -171,6 +190,7 @@ export function applyCliProfileEnv(params: {
     existingStateDir && !switchesInheritedProfileState ? existingStateDir : selectedProfileStateDir;
   if (!existingStateDir || switchesInheritedProfileState) {
     env.OPENCLAW_STATE_DIR = stateDir;
+    projectedDefaults.set("OPENCLAW_STATE_DIR", stateDir);
   }
 
   if (
@@ -178,6 +198,7 @@ export function applyCliProfileEnv(params: {
     (!existingConfigPath || replacesInheritedProfileConfig)
   ) {
     env.OPENCLAW_CONFIG_PATH = path.join(stateDir, "openclaw.json");
+    projectedDefaults.set("OPENCLAW_CONFIG_PATH", env.OPENCLAW_CONFIG_PATH);
   }
 
   if (switchesInheritedProfile && !inheritedManagedServiceSelectors) {

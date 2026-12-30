@@ -5,6 +5,7 @@ import { tryProcessCwd } from "../infra/safe-cwd.js";
 import { isRemoteAgentDispatchInvocation, resolveCliArgvInvocation } from "./argv-invocation.js";
 import { resolveCliContainerTarget } from "./container-target.js";
 import { isGatewayRunInvocationArgv } from "./gateway-run-argv.js";
+import { readCliProfileProjectedEnvDefaults } from "./profile.js";
 
 export function loadCliDotEnv(opts?: { loadGlobalEnv?: boolean }) {
   const cwd = tryProcessCwd();
@@ -15,9 +16,21 @@ export function loadCliDotEnv(opts?: { loadGlobalEnv?: boolean }) {
   if (opts?.loadGlobalEnv === false) {
     return;
   }
+  const projectedDefaults = readCliProfileProjectedEnvDefaults(process.env);
   loadGlobalRuntimeDotEnvFiles({
     stateEnvPath: path.join(resolveStateDir(process.env), ".env"),
+    overrideKeys: projectedDefaults.keys(),
   });
+  const projectedStateDir = projectedDefaults.get("OPENCLAW_STATE_DIR");
+  const projectedConfigPath = projectedDefaults.get("OPENCLAW_CONFIG_PATH");
+  if (
+    projectedStateDir !== undefined &&
+    projectedConfigPath !== undefined &&
+    process.env.OPENCLAW_STATE_DIR !== projectedStateDir &&
+    process.env.OPENCLAW_CONFIG_PATH === projectedConfigPath
+  ) {
+    delete process.env.OPENCLAW_CONFIG_PATH;
+  }
 }
 
 export async function loadCliDotEnvForEarlyDiagnostic(

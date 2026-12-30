@@ -2,6 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadCliDotEnv } from "../cli/dotenv.js";
+import { applyCliProfileEnv } from "../cli/profile.js";
+import { resolveConfigPath } from "../config/paths.js";
 import { deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 import { loadGlobalRuntimeDotEnvFiles } from "./dotenv-global.js";
 import { loadDotEnv, loadWorkspaceDotEnvFile } from "./dotenv.js";
@@ -209,6 +211,105 @@ describe("loadCliDotEnv", () => {
       OPENCLAW_STATE_DIR: fixture.stateDir,
     });
     expectEnvUndefined(Object.keys(blocked));
+  });
+
+  describe("profile-projected path defaults", () => {
+    beforeEach(() => {
+      clearEnv(["HOME", "OPENCLAW_PROFILE", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"]);
+      setTestEnvValue("HOME", fixture.base);
+    });
+
+    it("lets the selected profile .env override the flag-projected state dir", async () => {
+      const profileDir = path.join(fixture.base, ".openclaw-work");
+      const customStateDir = path.join(fixture.base, "work-state");
+      await writeEnvFile(path.join(profileDir, ".env"), `OPENCLAW_STATE_DIR=${customStateDir}\n`);
+
+      applyCliProfileEnv({ profile: "work" });
+      expect(process.env.OPENCLAW_STATE_DIR).toBe(profileDir);
+      expect(process.env.OPENCLAW_CONFIG_PATH).toBe(path.join(profileDir, "openclaw.json"));
+
+      loadCliDotEnv();
+
+      expect(process.env.OPENCLAW_STATE_DIR).toBe(customStateDir);
+      expect(process.env.OPENCLAW_CONFIG_PATH).toBeUndefined();
+      expect(resolveConfigPath(process.env)).toBe(path.join(customStateDir, "openclaw.json"));
+    });
+
+    it("matches the env-selected profile path for the same profile .env", async () => {
+      const profileDir = path.join(fixture.base, ".openclaw-work");
+      const customStateDir = path.join(fixture.base, "work-state");
+      await writeEnvFile(path.join(profileDir, ".env"), `OPENCLAW_STATE_DIR=${customStateDir}\n`);
+
+      setTestEnvValue("OPENCLAW_PROFILE", "work");
+      loadCliDotEnv();
+
+      expect(process.env.OPENCLAW_STATE_DIR).toBe(customStateDir);
+      expect(process.env.OPENCLAW_CONFIG_PATH).toBeUndefined();
+      expect(resolveConfigPath(process.env)).toBe(path.join(customStateDir, "openclaw.json"));
+    });
+
+    it("keeps an explicit process state dir over the profile .env", async () => {
+      const explicitStateDir = path.join(fixture.base, "explicit-state");
+      const profileDir = path.join(fixture.base, ".openclaw-work");
+      await writeEnvFile(
+        path.join(profileDir, ".env"),
+        `OPENCLAW_STATE_DIR=${path.join(fixture.base, "work-state")}\n`,
+      );
+      setTestEnvValue("OPENCLAW_STATE_DIR", explicitStateDir);
+
+      applyCliProfileEnv({ profile: "work" });
+      loadCliDotEnv();
+
+      expect(process.env.OPENCLAW_STATE_DIR).toBe(explicitStateDir);
+      expect(process.env.OPENCLAW_CONFIG_PATH).toBe(path.join(explicitStateDir, "openclaw.json"));
+    });
+
+    it("keeps the projected defaults when the profile .env sets no paths", async () => {
+      const profileDir = path.join(fixture.base, ".openclaw-work");
+      await writeEnvFile(path.join(profileDir, ".env"), "PROFILE_MARKER=from-profile\n");
+
+      applyCliProfileEnv({ profile: "work" });
+      loadCliDotEnv();
+
+      expect(process.env.OPENCLAW_STATE_DIR).toBe(profileDir);
+      expect(process.env.OPENCLAW_CONFIG_PATH).toBe(path.join(profileDir, "openclaw.json"));
+      expect(process.env.PROFILE_MARKER).toBe("from-profile");
+      deleteTestEnvValue("PROFILE_MARKER");
+    });
+
+    it("lets the profile .env override the projected config path", async () => {
+      const profileDir = path.join(fixture.base, ".openclaw-work");
+      const customConfigPath = path.join(fixture.base, "custom-openclaw.json");
+      await writeEnvFile(
+        path.join(profileDir, ".env"),
+        `OPENCLAW_CONFIG_PATH=${customConfigPath}\n`,
+      );
+
+      applyCliProfileEnv({ profile: "work" });
+      loadCliDotEnv();
+
+      expect(process.env.OPENCLAW_STATE_DIR).toBe(profileDir);
+      expect(process.env.OPENCLAW_CONFIG_PATH).toBe(customConfigPath);
+    });
+
+    it("applies the target profile .env when switching off the inherited default profile", async () => {
+      const defaultStateDir = path.join(fixture.base, ".openclaw");
+      const customStateDir = path.join(fixture.base, "work-state");
+      await writeEnvFile(
+        path.join(fixture.base, ".openclaw-work", ".env"),
+        `OPENCLAW_STATE_DIR=${customStateDir}\n`,
+      );
+      setTestEnvValue("OPENCLAW_PROFILE", "default");
+      setTestEnvValue("OPENCLAW_STATE_DIR", defaultStateDir);
+      setTestEnvValue("OPENCLAW_CONFIG_PATH", path.join(defaultStateDir, "openclaw.json"));
+
+      applyCliProfileEnv({ profile: "work" });
+      loadCliDotEnv();
+
+      expect(process.env.OPENCLAW_STATE_DIR).toBe(customStateDir);
+      expect(process.env.OPENCLAW_CONFIG_PATH).toBeUndefined();
+      expect(resolveConfigPath(process.env)).toBe(path.join(customStateDir, "openclaw.json"));
+    });
   });
 });
 
