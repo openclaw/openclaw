@@ -588,15 +588,22 @@ export async function retireLegacySharedSandboxes(
         retainFailure(recovery(owner, error));
       }
     }
-    const containerName = buildSandboxContainerName(
-      isDocker
-        ? config.containerPrefix
-        : resolvePodmanSandboxContainerPrefix(config.containerPrefix),
-      "shared",
-    );
-    const browserName = isDocker
-      ? buildSandboxContainerName(config.browserPrefix, "shared")
-      : undefined;
+    const sharedNames = new Set<string>();
+    for (const prefixes of config.publishedPrefixes
+      ? [config, config.publishedPrefixes]
+      : [config]) {
+      sharedNames.add(
+        buildSandboxContainerName(
+          isDocker
+            ? prefixes.containerPrefix
+            : resolvePodmanSandboxContainerPrefix(prefixes.containerPrefix),
+          "shared",
+        ),
+      );
+      if (isDocker) {
+        sharedNames.add(buildSandboxContainerName(prefixes.browserPrefix, "shared"));
+      }
+    }
     const previousParentIds = new Set(
       listed
         .filter(({ name, current }) => !current && knownOwner(name)?.kind === "container")
@@ -617,8 +624,7 @@ export async function retireLegacySharedSandboxes(
       !row.current &&
       !knownOwner(row.name) &&
       !(isDocker && unpinned.some(({ entry }) => entry.containerName === row.name)) &&
-      (row.name === containerName ||
-        row.name === browserName ||
+      (sharedNames.has(row.name) ||
         ownStream(row) ||
         (row.streamParent !== undefined && previousParentIds.has(row.streamParent)));
     const streams = listed.filter((row) => unregistered(row) && ownStream(row));

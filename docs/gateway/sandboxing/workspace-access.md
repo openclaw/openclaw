@@ -28,8 +28,10 @@ configured paths, symbolic links, and alternate spellings that the filesystem tr
 same directory. If a configured sandbox root is inside the shared workspace, move any private files to a separate
 root before updating the configuration and using either workspace.
 Stop the Gateway before manually moving or repointing a sandbox root or agent workspace that it
-has opened, or changing host mounts for those directories. Restart it after the change so it can
-check the new layout.
+has opened, changing host mounts, or changing the owner or group of those directories. Restart it
+after the change so it can check the new layout and account. Files reuses the last verified
+ownership until a sandbox prepares the workspace again, the configuration changes, or the Gateway
+restarts.
 
 ### Recover a previous shared workspace
 

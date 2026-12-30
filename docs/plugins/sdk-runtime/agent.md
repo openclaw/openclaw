@@ -605,6 +605,12 @@ Each `SessionTranscriptMessageEntry` contains:
     plugin runtime, or stop the Gateway, wait for embedded runs to finish, and
     retry.
 
+    These calls check the Gateway's configured shared sandbox engines, container
+    and browser names, and protected workspace paths, together with any additional
+    settings in `config`. If different container or browser prefixes would interrupt
+    an active check for the Gateway's own settings, the call fails with an
+    `AbortError` in the error chain. Retry after the active check finishes.
+
   </Accordion>
 </AccordionGroup>
 

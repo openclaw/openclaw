@@ -3,10 +3,6 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import {
-  getPublishedRuntimeConfigSource,
-  getRuntimeConfigCapture,
-} from "../../config/runtime-config-capture-state.js";
 import { runtimeConfigPublication } from "../../config/runtime-config-publication.js";
 import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -278,10 +274,14 @@ export function isLocalSandboxWorkspaceBackend(backend: SandboxConfig["backend"]
   return backend === "docker" || backend === "podman";
 }
 
-export type SandboxWorkspaceAdmissionConfig = {
-  engines: ("docker" | "podman")[];
+type SandboxWorkspacePrefixes = {
   containerPrefix: string;
   browserPrefix: string;
+};
+
+export type SandboxWorkspaceAdmissionConfig = SandboxWorkspacePrefixes & {
+  engines: ("docker" | "podman")[];
+  publishedPrefixes?: SandboxWorkspacePrefixes;
 };
 
 function sandboxWorkspacePrefixes(defaults: AgentSandboxConfig | undefined) {
@@ -291,37 +291,16 @@ function sandboxWorkspacePrefixes(defaults: AgentSandboxConfig | undefined) {
   };
 }
 
-function wasPublishedSandboxConfig(config: OpenClawConfig) {
-  let origin = config;
-  for (
-    let capture = getRuntimeConfigCapture(origin);
-    capture;
-    capture = getRuntimeConfigCapture(origin)
-  ) {
-    if (capture.runtimeOwned) {
-      return true;
-    }
-    origin = capture.origin;
-  }
-  return getPublishedRuntimeConfigSource(origin) !== undefined;
-}
-
 export function resolveSandboxWorkspaceAdmissionConfig(
   cfg?: OpenClawConfig,
   requested?: string,
 ): SandboxWorkspaceAdmissionConfig {
-  const defaults = cfg?.agents?.defaults?.sandbox;
-  const prefixes = sandboxWorkspacePrefixes(defaults);
+  const prefixes = sandboxWorkspacePrefixes(cfg?.agents?.defaults?.sandbox);
   const current = runtimeConfigPublication.current?.config;
-  if (cfg && current && cfg !== current && wasPublishedSandboxConfig(cfg)) {
-    const active = sandboxWorkspacePrefixes(current.agents?.defaults?.sandbox);
-    if (
-      prefixes.containerPrefix !== active.containerPrefix ||
-      prefixes.browserPrefix !== active.browserPrefix
-    ) {
-      throw new DOMException("This operation was aborted", "AbortError");
-    }
-  }
+  const published =
+    current && current !== cfg
+      ? sandboxWorkspacePrefixes(current.agents?.defaults?.sandbox)
+      : undefined;
   const engines = new Set<"docker" | "podman">();
   const add = (backend?: string) => {
     if (backend === "docker" || backend === "podman") {
@@ -329,10 +308,11 @@ export function resolveSandboxWorkspaceAdmissionConfig(
     }
   };
   add(requested);
-  if (cfg) {
-    withAgentRosterFactsBatch(cfg, () => {
-      for (const agentId of listAgentIds(cfg)) {
-        const sandbox = readAgentConfigEntry(cfg, agentId)?.sandbox;
+  const collect = (config: OpenClawConfig) => {
+    const defaults = config.agents?.defaults?.sandbox;
+    withAgentRosterFactsBatch(config, () => {
+      for (const agentId of listAgentIds(config)) {
+        const sandbox = readAgentConfigEntry(config, agentId)?.sandbox;
         const selection = resolveSandboxSelection(defaults, sandbox);
         if (selection.mode !== "off" && selection.scope === "shared") {
           add(
@@ -344,8 +324,22 @@ export function resolveSandboxWorkspaceAdmissionConfig(
         }
       }
     });
+  };
+  if (cfg) {
+    collect(cfg);
   }
-  return { engines: [...engines], ...prefixes };
+  if (current && current !== cfg) {
+    collect(current);
+  }
+  return {
+    engines: [...engines],
+    ...prefixes,
+    ...(published &&
+    (published.containerPrefix !== prefixes.containerPrefix ||
+      published.browserPrefix !== prefixes.browserPrefix)
+      ? { publishedPrefixes: published }
+      : {}),
+  };
 }
 
 type SandboxWorkspaceMountConfig = Pick<

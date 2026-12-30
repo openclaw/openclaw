@@ -1,3 +1,4 @@
+import type { Stats } from "node:fs";
 import type { DirectoryIdentity } from "@openclaw/fs-safe/advanced";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { hasErrnoCode } from "../../infra/errno.js";
@@ -45,7 +46,36 @@ type RuntimeSlot = {
 };
 type EngineId = SandboxContainerEngine["id"];
 export type SandboxWorkspaceFileRoot = { root: Root; identity: DirectoryIdentity };
-type PreparedDirectory = { geometry: string; identity: DirectoryIdentity; fileRoot?: Root };
+export type SandboxWorkspaceOwnership = {
+  workspace: Pick<Stats, "uid" | "gid">;
+  root: Pick<Stats, "uid" | "gid">;
+};
+type PreparedDirectory = {
+  geometry: string;
+  identity: DirectoryIdentity;
+  fileRoot?: Root;
+  ownership?: SandboxWorkspaceOwnership;
+};
+
+function workspaceSelectionKey(config: Omit<SandboxWorkspaceAdmissionConfig, "engines">): string {
+  return JSON.stringify([
+    config.containerPrefix,
+    config.browserPrefix,
+    config.publishedPrefixes?.containerPrefix,
+    config.publishedPrefixes?.browserPrefix,
+    process.env.DOCKER_HOST,
+    process.env.DOCKER_CONTEXT,
+    process.env.DOCKER_CONFIG,
+    process.env.DOCKER_TLS_VERIFY,
+    process.env.DOCKER_CERT_PATH,
+    process.env.CONTAINER_HOST,
+    process.env.CONTAINER_CONNECTION,
+    process.env.CONTAINER_SSHKEY,
+    process.env.CONTAINERS_CONF,
+    process.env.CONTAINERS_STORAGE_CONF,
+    process.env.XDG_RUNTIME_DIR,
+  ]);
+}
 
 function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const key = admission.identity.canonicalPath;
@@ -55,7 +85,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   let workspaceChecks = new Set<EngineId>();
   let workspaceDirectories: LruCache<PreparedDirectory> | undefined;
   let workspaceInventoryComplete = false;
-  let workspaceSelection = "";
+  let workspaceSelection: { key: string; pending: number } | undefined;
   let workspaceCheck:
     | {
         engines: readonly EngineId[];
@@ -74,7 +104,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
     workspaceChecks = new Set();
     workspaceDirectories = undefined;
     workspaceInventoryComplete = false;
-    workspaceSelection = "";
+    workspaceSelection = undefined;
   };
   let housekeeping: Promise<void> | undefined;
   let housekeepingRequested = false;
@@ -170,26 +200,31 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         throw new Error("Sandbox workspaces are unavailable during update validation");
       }
       const { engines } = config;
-      const selection = JSON.stringify([
-        config.containerPrefix,
-        config.browserPrefix,
-        process.env.DOCKER_HOST,
-        process.env.DOCKER_CONTEXT,
-        process.env.DOCKER_CONFIG,
-        process.env.DOCKER_TLS_VERIFY,
-        process.env.DOCKER_CERT_PATH,
-        process.env.CONTAINER_HOST,
-        process.env.CONTAINER_CONNECTION,
-        process.env.CONTAINER_SSHKEY,
-        process.env.CONTAINERS_CONF,
-        process.env.CONTAINERS_STORAGE_CONF,
-        process.env.XDG_RUNTIME_DIR,
-      ]);
-      if (workspaceSelection !== selection) {
+      const selection = workspaceSelectionKey(config);
+      if (workspaceSelection?.key !== selection) {
+        if (
+          config.publishedPrefixes &&
+          workspaceSelection?.key === workspaceSelectionKey(config.publishedPrefixes) &&
+          (workspaceSelection.pending > 0 ||
+            workspaceCheck?.selectionSignal === workspaceController.signal)
+        ) {
+          throw new DOMException("This operation was aborted", "AbortError");
+        }
         resetWorkspaceChecks();
-        workspaceSelection = selection;
+        workspaceSelection = { key: selection, pending: 0 };
       }
       const selectionSignal = workspaceController.signal;
+      if (workspaceInventoryComplete && engines.every((engine) => workspaceChecks.has(engine))) {
+        return true;
+      }
+      const selected = workspaceSelection;
+      selected.pending++;
+      using pending = {
+        [Symbol.dispose]() {
+          selected.pending--;
+        },
+      };
+      void pending;
       for (;;) {
         selectionSignal.throwIfAborted();
         if (workspaceInventoryComplete && engines.every((engine) => workspaceChecks.has(engine))) {
@@ -300,7 +335,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
             !ownerRequired &&
             !startedCheck &&
             check.callerOwned &&
-            workspaceSelection === selection
+            workspaceSelection?.key === selection
           ) {
             admission.assertCurrent();
             continue;

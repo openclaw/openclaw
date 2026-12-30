@@ -276,6 +276,52 @@ it("holds shared and private workspaces when a configured root is inside the sha
   }
 });
 
+it.each(["agent", "sandbox"] as const)(
+  "keeps the Gateway's protected %s workspace in scope for independently configured shared runs",
+  async (protectedKind) => {
+    listed = false;
+    config.agents!.defaults!.sandbox!.scope = "shared";
+    const shared = path.join(root, "shared-a4d26868");
+    const protectedDir = path.join(shared, "private");
+    await fs.mkdir(protectedDir, { recursive: true });
+    await fs.writeFile(path.join(protectedDir, "marker"), "private");
+    config.agents!.entries = {
+      main: {},
+      private:
+        protectedKind === "agent"
+          ? { workspace: protectedDir }
+          : { sandbox: { scope: "session", workspaceRoot: protectedDir } },
+    };
+    setRuntimeConfigSnapshot(config);
+    const detail = /overlaps (?:an agent workspace|a sandbox workspace root)/u;
+    const gateway = prepareSandboxRegistryClose();
+    try {
+      await expectSandboxWorkspaceRecovery(prepare(), detail);
+      const alternate = structuredClone(config);
+      delete alternate.agents!.entries!.private;
+      const params = { config: alternate, sessionKey: "agent:main:private", workspaceDir };
+      await expectSandboxWorkspaceRecovery(ensureSandboxWorkspaceForSession(params), detail);
+      await expectSandboxWorkspaceRecovery(resolveSandboxContext(params), detail);
+      expect(await fs.readFile(path.join(protectedDir, "marker"), "utf8")).toBe("private");
+      const callerProtected = structuredClone(config);
+      const restored = path.join(state.root, "restored");
+      await fs.rename(protectedDir, restored);
+      config.agents!.entries!.private =
+        protectedKind === "agent"
+          ? { workspace: restored }
+          : { sandbox: { scope: "session", workspaceRoot: restored } };
+      setRuntimeConfigSnapshot(config);
+      await expectSandboxWorkspaceRecovery(
+        ensureSandboxWorkspaceForSession({ ...params, config: callerProtected }),
+        detail,
+      );
+      await expect(ensureSandboxWorkspaceForSession(params)).resolves.toBeDefined();
+    } finally {
+      await gateway.drain();
+    }
+  },
+);
+
 it("reserves former shared names in configured and resolved sandbox roots", async () => {
   listed = false;
   const shared = path.join(root, "shared-a4d26868");
@@ -619,6 +665,16 @@ it("ignores an independent Gateway, and rechecks when either owned prefix change
     return original(engine, args, options);
   });
   await expect(prepare()).resolves.toBeDefined();
+  const alternate = structuredClone(config);
+  alternate.agents!.defaults!.sandbox!.browser = { containerPrefix: "independent-" };
+  await expectSandboxWorkspaceRecovery(
+    ensureSandboxWorkspaceForSession({
+      config: alternate,
+      sessionKey: "agent:main:private",
+      workspaceDir,
+    }),
+    /independent-shared.*no matching registry owner/u,
+  );
   const sandbox = config.agents!.defaults!.sandbox!;
   sandbox.browser = { containerPrefix: "independent-" };
   await expectSandboxWorkspaceRecovery(
@@ -652,6 +708,64 @@ it("ignores an independent Gateway, and rechecks when either owned prefix change
   );
   expect(running).toBe(true);
 });
+
+it.each(["prefix", "engine"] as const)(
+  "keeps the Gateway's unregistered shared runtime in scope for SDK calls with a different %s",
+  async (selection) => {
+    const sharedBackend = selection === "engine" ? "podman" : "docker";
+    config.agents!.entries = {
+      main: {},
+      shared: { sandbox: { scope: "shared", backend: sharedBackend } },
+    };
+    setRuntimeConfigSnapshot(config);
+    let listedOnPodman = selection === "engine";
+    if (selection === "engine") {
+      listed = false;
+      const original = vi.mocked(execContainer).getMockImplementation()!;
+      vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+        if (engine.id === "podman" && args[0] === "info") {
+          return result("false\tfalse\t\t5.0.0");
+        }
+        if (engine.id === "podman" && args[0] === "ps") {
+          return result(listedOnPodman ? `${id}\told-podman-shared\tlegacy-config\n` : "");
+        }
+        return original(engine, args, options);
+      });
+    }
+    const detail = /old-(?:podman-)?shared.*no matching registry owner/u;
+    const gateway = prepareSandboxRegistryClose();
+    try {
+      await expectSandboxWorkspaceRecovery(prepare(), detail);
+      const alternate = structuredClone(config);
+      if (selection === "engine") {
+        alternate.agents!.entries!.shared!.sandbox!.backend = "docker";
+      } else {
+        alternate.agents!.defaults!.sandbox!.docker!.containerPrefix = "alternate-";
+      }
+      const attempted = resolveSandboxContext({
+        config: alternate,
+        sessionKey: "agent:main:private",
+        workspaceDir,
+      });
+      const sandbox = await attempted.catch(() => undefined);
+      sandbox?.[Symbol.dispose]?.();
+      expect(await fs.readdir(root)).toEqual([]);
+      await expectSandboxWorkspaceRecovery(attempted, detail);
+      expect(running).toBe(true);
+      listed = false;
+      listedOnPodman = false;
+      await expect(
+        ensureSandboxWorkspaceForSession({
+          config: alternate,
+          sessionKey: "agent:main:private",
+          workspaceDir,
+        }),
+      ).resolves.toBeDefined();
+    } finally {
+      await gateway.drain();
+    }
+  },
+);
 
 it("checks the configured Podman shared name, including its engine suffix", async () => {
   config.agents!.defaults!.sandbox!.backend = "podman";

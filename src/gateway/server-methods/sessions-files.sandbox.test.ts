@@ -4,14 +4,20 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
-import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
+import {
+  resolveSandboxConfigForAgent,
+  resolveSandboxWorkspaceAdmissionConfig,
+} from "../../agents/sandbox/config.js";
 import { execEmptySandboxContainerInventory } from "../../agents/sandbox/container-engine.inventory.test-support.js";
 import * as engine from "../../agents/sandbox/container-engine.js";
 import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox/context.js";
 import * as sourceNamespace from "../../agents/sandbox/docker-mount-source.js";
 import { hashTextSha256 } from "../../agents/sandbox/hash.js";
 import { mockStoppedWorkspaceContainer } from "../../agents/sandbox/mount-plan.test-helpers.js";
-import { prepareSandboxRegistryClose } from "../../agents/sandbox/registry-lifecycle.js";
+import {
+  prepareSandboxRegistryClose,
+  prepareSandboxWorkspaceAdmission,
+} from "../../agents/sandbox/registry-lifecycle.js";
 import { removeRegistryEntry } from "../../agents/sandbox/registry.js";
 import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.js";
@@ -553,8 +559,14 @@ it("keeps real guest file requests in their session's private sandbox", async ()
                 fresh,
                 "the new Files request did not cancel the previous inventory",
               );
+              const whileDraining = prepareSandboxWorkspaceAdmission(
+                resolveSandboxWorkspaceAdmissionConfig(originalConfig, "docker"),
+                () => {},
+              ).catch((failure: unknown) => failure);
+              requests.push(whileDraining);
               pendingInventory.release();
               await currentInventory.waitForEntry(fresh, "current Files did not start inventory");
+              expect(await whileDraining).toMatchObject({ name: "AbortError" });
               lateSelection.release();
               const delayedResult = await Promise.race([
                 late.then(
@@ -583,11 +595,33 @@ it("keeps real guest file requests in their session's private sandbox", async ()
                 name: "AbortError",
                 message: "This operation was aborted",
               });
+              const projectedParams = {
+                config: captureRuntimeConfigWithSource(
+                  { ...originalConfig, agents: { ...originalConfig.agents } },
+                  originalConfig,
+                ),
+                agentId: "main",
+                sessionKey: adminKey,
+                workspaceDir: state.workspaceDir,
+              };
+              const projected = ensureSandboxWorkspaceForSession(projectedParams);
+              requests.push(projected);
+              const projectedResult = await Promise.race([
+                projected.then(
+                  () => "fulfilled",
+                  (failure: unknown) => failure,
+                ),
+                currentCanceled.promise.then(() => "current inventory canceled"),
+              ]);
+              expect(projectedResult).toMatchObject({ name: "AbortError" });
               currentInventory.release();
               const [superseded, current] = await settled;
               expect(superseded.status).toBe("rejected");
               expect(current.status).toBe("fulfilled");
-              expect(lists).toBe(2);
+              await expect(
+                ensureSandboxWorkspaceForSession(projectedParams),
+              ).resolves.toBeDefined();
+              expect(lists).toBe(3);
               expect(
                 openedRoots.mock.calls.filter(([file]) => file === shared.sandboxWorkspaceDir),
               ).toHaveLength(0);
@@ -602,9 +636,15 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             }
           }
           const stat = fs.stat.bind(fs);
+          let ownerChanged = true;
           const workspaceOwnerStat = vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
             const result = await stat(...args);
-            if (args[0] === shared.workspaceRoot && result && typeof result.uid === "number") {
+            if (
+              ownerChanged &&
+              args[0] === shared.workspaceRoot &&
+              result &&
+              typeof result.uid === "number"
+            ) {
               Reflect.set(result, "uid", result.uid + 1);
             }
             return result;
@@ -614,6 +654,21 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             defaults.sandbox.workspaceAccess = "none";
             await expect(request("list", { sessionKey: adminKey }, admin)).rejects.toThrow(
               /would change the container user.*agents\.defaults\.sandbox\.docker\.user/u,
+            );
+            ownerChanged = false;
+            await ok("list", { sessionKey: adminKey }, admin);
+            ownerChanged = true;
+            await ok("list", { sessionKey: adminKey }, admin);
+            await expect(
+              ensureSandboxWorkspaceForSession({
+                config: cfg,
+                agentId: "main",
+                sessionKey: adminKey,
+                workspaceDir: state.workspaceDir,
+              }),
+            ).rejects.toThrow(/This sandbox workspace needs attention/u);
+            await expect(request("list", { sessionKey: adminKey }, admin)).rejects.toThrow(
+              /would change the container user/u,
             );
           } finally {
             workspaceOwnerStat.mockRestore();
@@ -629,6 +684,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
               "shared-a4d26868",
             );
             using layoutRead = vi.spyOn(fs, "lstat");
+            using parentRead = vi.spyOn(fs, "stat");
             using resolvedPaths = vi.spyOn(safeFs, "resolveAbsolutePathForRead");
             layoutRead.mockClear();
             openedRoots.mockClear();
@@ -643,6 +699,16 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             expect(layoutRead.mock.calls.filter(([file]) => file === reservedSibling)).toHaveLength(
               0,
             );
+            expect(
+              layoutRead.mock.calls.filter(
+                ([file, options]) => file === shared.sandboxWorkspaceDir && !options,
+              ),
+            ).toHaveLength(0);
+            expect(
+              parentRead.mock.calls.filter(
+                ([file, options]) => file === shared.workspaceRoot && !options,
+              ),
+            ).toHaveLength(0);
             {
               using syncLstat = vi.spyOn(syncFs, "lstatSync");
               using syncRealpath = vi.spyOn(syncFs.realpathSync, "native");

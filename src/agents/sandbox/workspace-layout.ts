@@ -1,4 +1,4 @@
-import type { BigIntStats, Stats } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -7,13 +7,20 @@ import {
   readDirectoryIdentity,
   sameFileIdentity,
 } from "@openclaw/fs-safe/advanced";
-import { getRuntimeConfigSnapshotMetadata } from "../../config/runtime-snapshot.js";
+import {
+  getRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshotMetadata,
+} from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../../gateway/workspace-file-limits.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode, isMissingPathError } from "../../infra/errno.js";
-import { resolveAbsolutePathForRead, root as openFsSafeRoot } from "../../infra/fs-safe.js";
+import {
+  resolveAbsolutePathForRead,
+  root as openFsSafeRoot,
+  type Root,
+} from "../../infra/fs-safe.js";
 import { resolveUserPath } from "../../infra/home-dir.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -39,6 +46,7 @@ import {
   acquireSandboxRuntimeUse,
   getSandboxWorkspaceDirectoryCache,
   type SandboxWorkspaceFileRoot,
+  type SandboxWorkspaceOwnership,
 } from "./registry-lifecycle.js";
 import type { resolveSandboxSession } from "./session-selection.js";
 import { resolveSandboxWorkspaceLayoutPaths, slugifySessionKey } from "./shared.js";
@@ -122,7 +130,7 @@ async function openSandboxWorkspaceFileRoot(workspaceDir: string, identity: Dire
   ) {
     throw new Error(`Managed sandbox workspace ${workspaceDir} changed during admission.`);
   }
-  return root;
+  return { root, stat: current };
 }
 
 export async function prepareManagedSandboxWorkspaceDirectory(params: {
@@ -144,19 +152,26 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
     const sandboxRoots = new Set<string>();
     if (params.shared) {
       const { config, agentWorkspaceDir } = params.shared;
-      if (config) {
+      const collect = (settings: OpenClawConfig) => {
         sandboxRoots.add(
-          config.agents?.defaults?.sandbox?.workspaceRoot ?? DEFAULT_SANDBOX_WORKSPACE_ROOT,
+          settings.agents?.defaults?.sandbox?.workspaceRoot ?? DEFAULT_SANDBOX_WORKSPACE_ROOT,
         );
-        withAgentRosterFactsBatch(config, () => {
-          for (const agentId of listAgentIds(config)) {
-            agentWorkspaces.add(resolveAgentWorkspaceDir(config, agentId));
-            const root = readAgentConfigEntry(config, agentId)?.sandbox?.workspaceRoot;
+        withAgentRosterFactsBatch(settings, () => {
+          for (const agentId of listAgentIds(settings)) {
+            agentWorkspaces.add(resolveAgentWorkspaceDir(settings, agentId));
+            const root = readAgentConfigEntry(settings, agentId)?.sandbox?.workspaceRoot;
             if (root) {
               sandboxRoots.add(root);
             }
           }
         });
+      };
+      if (config) {
+        collect(config);
+      }
+      const published = getRuntimeConfigSnapshot();
+      if (published && published !== config) {
+        collect(published);
       }
       agentWorkspaces.add(agentWorkspaceDir);
     }
@@ -172,7 +187,13 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
           configuredRoots,
         ])
       : "";
-    const assertAccount = async (existing?: Stats | BigIntStats) => {
+    const assertAccount = async (
+      cached: SandboxWorkspaceOwnership | undefined,
+      identity: DirectoryIdentity | undefined,
+      existing?: BigIntStats | Awaited<ReturnType<Root["stat"]>>,
+      pinned?: Root,
+    ) => {
+      let ownership = cached;
       const sandbox = params.shared?.sandbox;
       if (
         params.create !== false &&
@@ -180,19 +201,43 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
         (sandbox.backend === "docker" || sandbox.backend === "podman") &&
         !sandbox.docker.user?.trim()
       ) {
-        const workspace = existing ?? (await fs.lstat(params.workspaceDir));
-        const parent = await fs.stat(params.rootDir);
+        if (!ownership) {
+          const workspace =
+            existing ??
+            (pinned
+              ? await pinned.stat(".")
+              : await fs.lstat(params.workspaceDir, { bigint: true }));
+          if (
+            identity &&
+            process.platform === "win32" &&
+            (workspace.dev === 0 ||
+              workspace.dev === 0n ||
+              workspace.ino === 0 ||
+              workspace.ino === 0n)
+          ) {
+            assertDirectoryIdentitySync(params.workspaceDir, identity);
+          } else if (identity && !sameFileIdentity(identity, workspace)) {
+            throw new Error(
+              `Managed sandbox workspace ${params.workspaceDir} changed during admission.`,
+            );
+          }
+          const parent = await fs.stat(params.rootDir);
+          ownership = {
+            workspace: { uid: Number(workspace.uid), gid: Number(workspace.gid) },
+            root: { uid: parent.uid, gid: parent.gid },
+          };
+        }
         if (
-          sandboxDockerUserForWorkspaceOwner(sandbox.backend, {
-            uid: Number(workspace.uid),
-            gid: Number(workspace.gid),
-          }) !== sandboxDockerUserForWorkspaceOwner(sandbox.backend, parent)
+          sandboxDockerUserForWorkspaceOwner(sandbox.backend, ownership.workspace) !==
+          sandboxDockerUserForWorkspaceOwner(sandbox.backend, ownership.root)
         ) {
+          directories?.delete(params.workspaceDir);
           throw new Error(
             `Shared sandbox workspace ${params.workspaceDir} would change the container user. Set its owner and group to match ${params.rootDir}, or set agents.defaults.sandbox.docker.user and give that account access to the workspace.`,
           );
         }
       }
+      return ownership;
     };
     const prepared = directories?.get(params.workspaceDir);
     if (
@@ -203,13 +248,18 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
       return undefined;
     }
     if (params.fileAccess === "read" && prepared?.geometry === geometry) {
-      await assertAccount();
-      const root =
-        prepared.fileRoot ??
-        (await openSandboxWorkspaceFileRoot(params.workspaceDir, prepared.identity));
+      let root = prepared.fileRoot;
+      let observed: Awaited<ReturnType<Root["stat"]>> | undefined;
+      if (!root) {
+        const opened = await openSandboxWorkspaceFileRoot(params.workspaceDir, prepared.identity);
+        root = opened.root;
+        observed = opened.stat;
+      }
+      const ownership = await assertAccount(prepared.ownership, prepared.identity, observed, root);
       assertCurrent();
       if (directories?.peek(params.workspaceDir) === prepared) {
         prepared.fileRoot = root;
+        prepared.ownership = ownership;
         return { root, identity: prepared.identity };
       }
     }
@@ -232,9 +282,12 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
         workspace = undefined;
       }
       if (workspace && directories?.peek(params.workspaceDir) === prepared) {
-        await assertAccount(workspace);
+        const ownership = await assertAccount(prepared.ownership, prepared.identity, workspace);
         assertCurrent();
-        return undefined;
+        if (directories?.peek(params.workspaceDir) === prepared) {
+          prepared.ownership = ownership;
+          return undefined;
+        }
       }
     }
     directories?.delete(params.workspaceDir);
@@ -326,7 +379,7 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
       await root.mkdir(path.relative(params.rootDir, params.workspaceDir));
       await assertSharedRoots?.(true);
     }
-    await assertAccount(existing);
+    const ownership = await assertAccount(undefined, identity, existing);
     if ((directories || params.fileAccess === "read") && (existing || params.create !== false)) {
       identity ??=
         params.fileAccess === "refresh"
@@ -345,10 +398,10 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
             ? prepared.fileRoot
             : undefined;
         if (params.fileAccess === "read") {
-          fileRoot ??= await openSandboxWorkspaceFileRoot(params.workspaceDir, identity);
+          fileRoot ??= (await openSandboxWorkspaceFileRoot(params.workspaceDir, identity)).root;
         }
         assertCurrent();
-        directories?.set(params.workspaceDir, { geometry, identity, fileRoot });
+        directories?.set(params.workspaceDir, { geometry, identity, fileRoot, ownership });
         if (fileRoot && params.fileAccess === "read") {
           return { root: fileRoot, identity };
         }
