@@ -9,6 +9,7 @@ import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-id
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isRealUserInput, normalizeMessage } from "../../lib/chat/message-normalizer.ts";
+import type { ChatSteerFeedback } from "./chat-pending-inputs.types.ts";
 import { buildMessageItems, isPendingSendMessage } from "./chat-thread-item-identity.ts";
 import { readPendingSendStatus } from "./chat-thread-items.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
@@ -55,7 +56,7 @@ export function preparePendingInputQueueItems(
   inputs: import("./chat-pending-inputs.types.ts").ChatPendingInputView["queuedInputs"],
   preparation: PendingInputPreparation,
   cancelling?: ReadonlySet<string>,
-  steerFeedback?: ReadonlyMap<string, string>,
+  steerFeedback?: ChatSteerFeedback,
 ): ChatQueueDisplayItem[] {
   return inputs
     .filter(
@@ -81,7 +82,7 @@ export function preparePendingInputQueueItems(
         waitingFor: input.waitingFor,
         sendError: input.stuck
           ? preparation.t("chat.pendingInputs.stuck")
-          : steerFeedback?.get(input.runId ?? ""),
+          : steerFeedback?.get(input.runId ?? "")?.text,
         removing: cancelling?.has(input.id),
         cancelled: input.state === "cancelled" ? true : undefined,
         sender: normalizedMessage.sender ?? undefined,
@@ -236,7 +237,7 @@ const presentedSteers = new WeakMap<PendingInput, PendingSteer>();
 export function createPendingSteerLookup(
   inputs: ChatPendingInputsPage["items"] | undefined,
   messages: readonly unknown[] = [],
-  steerFeedback?: ReadonlyMap<string, string>,
+  steerFeedback?: ChatSteerFeedback,
 ) {
   if (!inputs?.length) {
     return undefined;
@@ -260,7 +261,7 @@ export function createPendingSteerLookup(
   for (const input of steers) {
     let steer: PendingSteer = input;
     const sendNow = input === sendable || undefined;
-    const feedback = steerFeedback?.get(input.runId ?? "");
+    const feedback = steerFeedback?.get(input.runId ?? "")?.text;
     if (sendNow || feedback) {
       const previous = presentedSteers.get(input);
       steer =

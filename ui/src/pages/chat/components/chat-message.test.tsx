@@ -153,7 +153,7 @@ describe("grouped chat rendering", () => {
     const lookup = createPendingSteerLookup(
       [refused, other],
       [],
-      new Map([["send", "The reply ended."]]),
+      new Map([["send", { text: "The reply ended." }]]),
     );
     const options = { pendingSteer: lookup, onSteerNow: vi.fn() };
     renderGroupedMessage(message("steer"), "user", options);

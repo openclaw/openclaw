@@ -183,7 +183,7 @@ export type ChatThreadProps = Omit<
     queue: ChatQueueItem[];
     initialTurnId?: string;
     pendingInputs?: ChatPendingInputsPage["items"];
-    steerFeedback?: ReadonlyMap<string, string>;
+    steerFeedback?: import("../chat-pending-inputs.types.ts").ChatSteerFeedback;
     canResend?: boolean;
     chatBubbleMode?: boolean;
     showThinking: boolean;

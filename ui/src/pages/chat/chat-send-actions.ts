@@ -76,9 +76,8 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     }
     const { runId } = input;
     setSteerFeedback(view, runId);
-    const connectionIsCurrent = captureChatConnectionOwner(host, false);
-    const current = () => connectionIsCurrent() && getChatPendingInputs(host) === view;
     const client = host.client;
+    const current = () => host.client === client && getChatPendingInputs(host) === view;
     const steering: typeof input = {
       ...input,
       queued: undefined,
@@ -107,7 +106,7 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
       return;
     }
     if (!result) {
-      setSteerFeedback(view, runId, describeUnconfirmedSteer(requestError));
+      setSteerFeedback(view, runId, describeUnconfirmedSteer(requestError), true);
     } else if (result.status === "queued") {
       const key =
         result.reason === "no_active_run"

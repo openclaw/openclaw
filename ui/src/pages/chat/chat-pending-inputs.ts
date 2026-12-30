@@ -178,12 +178,13 @@ export function getChatPendingInputs(state: ChatState): ChatPendingInputView | u
 export function setSteerFeedback(
   view: ChatPendingInputView,
   runId: string,
-  feedback?: string,
+  text?: string,
+  untilJoined?: true,
 ): void {
   const next = new Map(view.steerFeedback);
   next.delete(runId);
-  if (feedback) {
-    next.set(runId, feedback);
+  if (text) {
+    next.set(runId, { text, untilJoined });
     view.receiptRunIds = [runId, ...view.receiptRunIds.filter((id) => id !== runId)];
   }
   view.steerFeedback = next;
@@ -200,7 +201,7 @@ function settleSteerFeedback(
   receipts: ChatInputReceipts | undefined,
   queriedRunIds: readonly string[] | undefined,
 ): void {
-  for (const runId of view.steerFeedback?.keys() ?? []) {
+  for (const [runId, { untilJoined }] of view.steerFeedback ?? []) {
     const receipt = receipts?.find((item) => item.runId === runId);
     const pending = page?.items.find((item) => item.runId === runId);
     const absent =
@@ -208,6 +209,7 @@ function settleSteerFeedback(
     if (
       receipt?.state === "consumed" ||
       receipt?.cancelled ||
+      (untilJoined && receipt && !receipt.queued) ||
       (pending ? pending.state !== "queued" : absent)
     ) {
       setSteerFeedback(view, runId);
@@ -546,14 +548,20 @@ export async function mutateChatPendingInput(
       );
     }
   } catch (error) {
+    if (
+      action.kind === "steer" &&
+      state.client === client &&
+      getChatPendingInputs(state) === view
+    ) {
+      setSteerFeedback(view, action.runId, describeUnconfirmedSteer(error));
+      void requestPendingInputPage(state, view.before, "after-steer");
+      return;
+    }
     if (!current()) {
       return;
     }
     if (action.kind === "copy") {
       showToast({ severity: "error", message: formatUiError(error) });
-    } else if (action.kind === "steer") {
-      setSteerFeedback(view, action.runId, describeUnconfirmedSteer(error));
-      void requestPendingInputPage(state, view.before, "after-steer");
     } else {
       view.error = formatUiError(error);
     }

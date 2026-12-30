@@ -5,6 +5,7 @@ import {
   preparePendingInputItems,
   preparePendingInputQueueItems,
 } from "./chat-pending-input-display.ts";
+import type { ChatSteerFeedback } from "./chat-pending-inputs.types.ts";
 import { describeChatQueueAttachmentLabels } from "./chat-send-presentation.ts";
 import { projectChatSystemNotice } from "./chat-system-notice.ts";
 
@@ -13,7 +14,7 @@ const preparation = { t, describeChatQueueAttachmentLabels, projectChatSystemNot
 export function buildPendingInputQueueItems(
   inputs: ChatPendingInputsPage["items"],
   cancelling?: ReadonlySet<string>,
-  steerFeedback?: ReadonlyMap<string, string>,
+  steerFeedback?: ChatSteerFeedback,
 ) {
   return preparePendingInputQueueItems(inputs, preparation, cancelling, steerFeedback);
 }
