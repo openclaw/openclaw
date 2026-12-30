@@ -451,6 +451,7 @@ export async function prepareShellReceiver(params: {
   return {
     ok: true as const,
     installed,
+    invocationPath: resolvedPath,
     realPath: resolvedRealPath,
     receiverRuleKey: match ? buildExecApprovalPolicyRuleKey(match) : undefined,
     binding: prepared.binding,

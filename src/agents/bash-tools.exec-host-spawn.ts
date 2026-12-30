@@ -81,7 +81,7 @@ export async function prepareHostExecSpawn(params: {
     const commandWithShellSnapshot = await maybeWrapCommandWithShellSnapshot({
       enabled: params.execCommand === undefined,
       command: withShellPath(command, env, pathPrepend),
-      shell,
+      shell: params.shellConfig?.invocationPath ?? shell,
       shellArgs,
       cwd: params.workdir,
       env,

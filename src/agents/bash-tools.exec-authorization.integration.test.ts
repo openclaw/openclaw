@@ -7,6 +7,7 @@ import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js
 import { loadExecApprovalsReadOnly } from "../infra/exec-approvals.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
+import * as shellEnv from "../infra/shell-env.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
@@ -114,7 +115,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     });
   }
 
-  function approve(decision: "allow-once" | "allow-always", beforeDecision?: () => void) {
+  function approve(decision: "allow-once" | "allow-always" | "deny", beforeDecision?: () => void) {
     vi.mocked(callGatewayTool).mockImplementation(async (method) => {
       if (method === "exec.approval.request") {
         return { status: "accepted", id: "fixture-approval" };
@@ -351,6 +352,34 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     const fresh = await tool(review, "ask").execute("fresh", input);
     expect(fresh.details.status).toBe("completed");
     expect(boundary.spawn).toHaveBeenCalledOnce();
+  });
+
+  it("shows one masked private launch in the initiating approval prompt", async () => {
+    const shell = path.join(root, "bash");
+    fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/bash "$@"\n', { mode: 0o755 });
+    vi.stubEnv("SHELL", shell);
+    approve("deny");
+    const exec = createExecTool({
+      agentId: "main",
+      host: "gateway",
+      mode: "ask",
+      cwd: root,
+      messageProvider: "webchat",
+      approvalFollowupMode: "direct",
+      approvalWarningText: "Keep this warning",
+    });
+    const result = await exec.execute("prompt", {
+      command: `PGPASSWORD=fixture_private /usr/bin/printf ${"a".repeat(9150)}END_MARKER`,
+    });
+    if (result.details.status !== "approval-pending") {
+      throw new Error(`Unexpected exec status: ${result.details.status}`);
+    }
+    const prompt = result.content[0];
+    expect(prompt?.type === "text" && prompt.text.match(/END_MARKER/g)?.length).toBe(1);
+    expect(result.details.command).toContain(shell);
+    expect(result.details.command).toContain("PGPASSWORD=***");
+    expect(result.details.warningText?.trim()).toBe("Keep this warning");
+    expect(JSON.stringify(result)).not.toContain("fixture_private");
   });
 
   it("can save a command independently of an already allowed private shell", async () => {
@@ -929,27 +958,60 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(result.details.aggregated).toBe("approved-content\n");
   });
 
-  it.each(["off", "on-miss"] as const)(
+  it.each(["off", "on-miss", "always"] as const)(
     "preserves full-mode shell startup with ask=%s",
     async (ask) => {
       saveExecApprovals({ version: 1, defaults: { security: "full", ask }, agents: {} });
-      if (ask === "on-miss") {
+      if (ask !== "off") {
         const bash = path.join(root, "bash");
         fs.writeFileSync(bash, '#!/bin/sh\nexec /bin/bash "$@"\n', { mode: 0o755 });
         vi.stubEnv("SHELL", bash);
       }
+      if (ask === "always") {
+        approve("allow-once");
+      }
       fs.writeFileSync(path.join(root, ".bashrc"), "ls() { printf 'CUSTOMIZED\\n'; }\n");
       const review = reviewer();
       const result = await tool(review, "full").execute("full-customization", {
-        command: "ls *.txt",
+        command: ask === "always" ? "command -v ls && ls" : "ls *.txt",
       });
       expect(review.mock.calls.length).toBe(0);
       if (result.details.status !== "completed") {
         throw new Error(`Unexpected exec status: ${result.details.status}`);
       }
-      expect(result.details.aggregated).toBe("CUSTOMIZED\n");
+      if (ask === "always") {
+        expect(vi.mocked(callGatewayTool).mock.calls[0]?.[2]).toMatchObject({
+          systemRunPlan: { commandText: "command -v ls && ls" },
+          warningText: expect.stringContaining("shell startup files"),
+        });
+      }
+      expect(result.details.aggregated).toBe(
+        ask === "always" ? "ls\nCUSTOMIZED\n" : "CUSTOMIZED\n",
+      );
     },
   );
+
+  it("captures startup with the same bare Bash selected for launch", async () => {
+    saveExecApprovals({ version: 1, defaults: { security: "full", ask: "on-miss" }, agents: {} });
+    vi.stubEnv("SHELL", "bash");
+    vi.spyOn(shellEnv, "getShellPathFromLoginShell").mockReturnValue(root);
+    fs.writeFileSync(
+      path.join(root, "bash"),
+      '#!/bin/sh\nexport SELECTED_BASH=1\nexec /bin/bash "$@"\n',
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      path.join(root, ".bashrc"),
+      'if [ "$SELECTED_BASH" = 1 ]; then report_status() { printf ready; }; fi\n',
+    );
+    const result = await tool(reviewer(), "full").execute("startup", { command: "report_status" });
+    expect(result.details).toMatchObject({ status: "completed", aggregated: "ready" });
+    expect(boundary.spawn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        argv: ["bash", "--noprofile", "--norc", "-c", expect.any(String)],
+      }),
+    );
+  });
 
   it("finishes an admitted launch when policy is revoked during supervisor admission", async () => {
     fs.writeFileSync(path.join(root, "approved.txt"), "fixture");

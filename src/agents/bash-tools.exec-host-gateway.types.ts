@@ -33,6 +33,7 @@ export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
 export type GatewayShell = {
   shell: string;
   args: string[];
+  invocationPath?: string;
   beforeSnapshot?: () => Promise<AgentToolResult<ExecToolDetails> | undefined>;
 };
 

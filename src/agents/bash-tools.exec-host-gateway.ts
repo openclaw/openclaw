@@ -192,7 +192,10 @@ export async function processGatewayAllowlist(
     env: params.env,
   };
   const revalidateShell = () => revalidateGatewayExecApprovalBinding(approvalContext);
-  const shellConfig = shell && receiver ? { ...shell, beforeSnapshot: revalidateShell } : undefined;
+  const shellConfig =
+    shell && receiver
+      ? { ...shell, invocationPath: receiver.invocationPath, beforeSnapshot: revalidateShell }
+      : undefined;
   const analysisOk = allowlistEval.analysisOk;
   const allowlistAuthorizationSatisfied =
     receiverAllowed && analysisOk && allowlistEval.allowlistSatisfied;
@@ -283,6 +286,8 @@ export async function processGatewayAllowlist(
       commandText: allowlistEval.uncertainCwd ? undefined : params.command,
     });
   const enforcedCommand = allowlistSatisfied ? plannedCommand : undefined;
+  const policyCommand =
+    enforcedCommand ?? (hostSecurity === "allowlist" && privateShell ? params.command : undefined);
   const allowlistPlanUnavailable = allowlistSatisfied && !enforcedCommand;
   const fallbackEnforcedCommand =
     fallbackSecurity === "allowlist" && allowlistAuthorizationSatisfied
@@ -749,8 +754,7 @@ export async function processGatewayAllowlist(
       return denyHeadlessApproval();
     }
 
-    const approvedCommand =
-      boundApprovedCommand ?? enforcedCommand ?? (privateShell ? params.command : undefined);
+    const approvedCommand = boundApprovedCommand ?? policyCommand;
     const launch =
       privateShell && shellConfig
         ? resolveHostShellCommand(
@@ -769,16 +773,20 @@ export async function processGatewayAllowlist(
           sessionKey: params.sessionKey ?? null,
         }
       : undefined;
-    if (shellPlan && privateShell) {
-      params.warnings.push(
-        formatShellApproval(
-          shellPlan.argv,
-          receiver.realPath,
-          shellPlan.cwd,
-          shellPlan.commandText,
-        ),
-      );
-    }
+    const shellDisplay =
+      shellPlan && privateShell
+        ? formatShellApproval(
+            shellPlan.argv,
+            receiver.realPath,
+            shellPlan.cwd,
+            shellPlan.commandText,
+          )
+        : undefined;
+    const displayCommand = shellDisplay ?? params.command;
+    const approvalWarnings =
+      privateShell && approvedCommand === undefined
+        ? [...params.warnings, "This command may use functions and paths from shell startup files."]
+        : params.warnings;
     bindApprovalExecution(approvedCommand);
     const registerGatewayApproval = async (approvalId: string) =>
       await registerExecApprovalRequestForHostOrThrow({
@@ -794,7 +802,7 @@ export async function processGatewayAllowlist(
         ask: hostAsk,
         ...unavailableDecisionRequestParams,
         commandHighlighting: params.commandHighlighting,
-        warningText: params.warnings.join("\n").trim() || undefined,
+        warningText: [...approvalWarnings, shellDisplay].join("\n").trim() || undefined,
         agentId: params.agentId,
         sessionKey: params.sessionKey,
         sessionId: params.sessionId,
@@ -813,7 +821,7 @@ export async function processGatewayAllowlist(
         ...buildExecApprovalTurnSourceContext(params),
       });
     const approvalRoute = await createExecApprovalRequestRoute({
-      warnings: params.warnings,
+      warnings: approvalWarnings,
       approvalRunningNoticeMs: params.approvalRunningNoticeMs,
       createApprovalSlug,
       turnSourceChannel: params.turnSourceChannel,
@@ -1005,7 +1013,7 @@ export async function processGatewayAllowlist(
               phase,
               approvalId,
               toolCallId: params.toolCallId,
-              ...(phase === "waiting-approval" ? { command: params.command, host: "gateway" } : {}),
+              ...(phase === "waiting-approval" ? { command: displayCommand, host: "gateway" } : {}),
             },
           });
         }
@@ -1223,7 +1231,7 @@ export async function processGatewayAllowlist(
     return {
       pendingResult: buildExecApprovalPendingToolResult({
         host: "gateway",
-        command: params.command,
+        command: displayCommand,
         cwd: params.workdir,
         warningText,
         approvalId,
@@ -1257,9 +1265,7 @@ export async function processGatewayAllowlist(
 
   return {
     shellConfig,
-    execCommandOverride:
-      enforcedCommand ??
-      (hostSecurity === "allowlist" && privateShell ? params.command : undefined),
+    execCommandOverride: policyCommand,
     assertCurrent,
     ...(approvedCwdSnapshot ? { revalidateBeforeExecution: revalidateShell } : {}),
   };
