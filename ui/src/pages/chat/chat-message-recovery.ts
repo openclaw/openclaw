@@ -4,6 +4,7 @@ import { extractTextCached, extractThinkingCached } from "../../lib/chat/message
 import { normalizeMessage, normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { resolveMessageVisibleContent } from "../../lib/chat/message-visibility.ts";
 import type { ChatDisplayFacts } from "../../lib/chat/row-display-facts.ts";
+import { assistantMessageIsInterrupted } from "./chat-assistant-reply.ts";
 
 export type AssistantMessageExpansionState =
   | { status: "loading"; revision: number }
@@ -64,10 +65,29 @@ function partitionReasoning(message: unknown) {
   return { reasoning, visible };
 }
 
+function partitionRevealedReasoning(message: unknown, recovered: unknown) {
+  const record = asNullableRecord(message);
+  const full = asNullableRecord(recovered);
+  if (
+    !record ||
+    !full ||
+    !resolveCappedMessageId(record, "assistant") ||
+    full.stopReason === "error" ||
+    assistantMessageIsInterrupted(full)
+  ) {
+    return null;
+  }
+  const revealed = partitionReasoning(full);
+  const reasoning =
+    revealed && partitionReasoning({ ...record, content: revealed.reasoning.content });
+  return reasoning ? { reasoning: reasoning.reasoning, visible: { ...record } } : null;
+}
+
 export function splitReasoningContent(
   message: unknown,
+  recovered?: unknown,
 ): { reasoning: Record<string, unknown>; visible?: Record<string, unknown> } | null {
-  const parts = partitionReasoning(message);
+  const parts = partitionReasoning(message) ?? partitionRevealedReasoning(message, recovered);
   if (!parts) {
     return null;
   }

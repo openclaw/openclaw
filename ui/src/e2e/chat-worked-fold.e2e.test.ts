@@ -299,113 +299,136 @@ suite.define(() => {
       await expect.poll(() => thread.getByText("Interrupted", { exact: true }).count()).toBe(1);
     }));
 
-  it("keeps recovered mixed reply identity, attachment, and reaction outside Worked", () =>
-    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
-      const sessionKey = "agent:main:dashboard:worked-fold-recovery";
-      const messageId = "recovered-mixed-reply";
-      const runId = "recovered-run";
-      const now = Date.now();
-      const attachment = {
-        path: "/workspace/recovered-proof.txt",
-        contentType: "text/plain",
-        fileName: "recovered-proof.txt",
-      };
-      const messages = [
-        {
-          role: "user",
-          content: "Recover the full saved note.",
-          timestamp: now - 5_000,
-          __openclaw: { id: "recovery-prompt", seq: 1 },
-        },
-        {
-          role: "assistant",
-          ...provider,
-          content: [
-            { type: "thinking", thinking: "Saved reasoning preview." },
-            { type: "text", text: "Answer preview." },
-          ],
-          timestamp: now - 4_000,
-          __openclaw: { id: messageId, seq: 2, runId, truncated: true, media: [attachment] },
-        },
-      ];
-      const gateway = await installMockGateway(page, {
-        sessionKey,
-        sessionInfo: { reasoningLevel: "on" },
-        sessions: [
+  it.each([
+    {
+      placeholder: "mixed preview",
+      preview: [
+        { type: "thinking", thinking: "Saved reasoning preview." },
+        { type: "text", text: "Answer preview." },
+      ],
+      reason: undefined,
+      proof: "recovered-mixed",
+    },
+    {
+      placeholder: "oversized placeholder",
+      preview: [{ type: "text", text: "[chat.history omitted: message too large]" }],
+      reason: "oversized",
+      proof: "recovered-oversized",
+    },
+  ])(
+    "keeps recovered $placeholder identity, attachment, and reaction outside Worked",
+    ({ preview, reason, proof }) =>
+      suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+        const sessionKey = "agent:main:dashboard:worked-fold-recovery";
+        const messageId = "recovered-mixed-reply";
+        const runId = "recovered-run";
+        const now = Date.now();
+        const attachment = {
+          path: "/workspace/recovered-proof.txt",
+          contentType: "text/plain",
+          fileName: "recovered-proof.txt",
+        };
+        const messages = [
           {
-            key: sessionKey,
-            sessionId: "worked-fold-recovery",
-            label: "Recovered mixed reply",
-            kind: "direct",
-            status: "done",
-            hasActiveRun: false,
-            contextTokens: 40000,
-            totalTokens: 12000,
-            updatedAt: now,
-            model: provider.model,
-            modelProvider: provider.provider,
-            reasoningLevel: "on",
+            role: "user",
+            content: "Recover the full saved note.",
+            timestamp: now - 5_000,
+            __openclaw: { id: "recovery-prompt", seq: 1 },
           },
-        ],
-        deferredMethods: ["chat.message.get"],
-        methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
-        sessionReactions: {
-          [sessionKey]: {
-            [messageId]: [
-              { emoji: "👍", count: 1, identities: [{ id: "peer:reviewer", label: "Peer" }] },
-            ],
+          {
+            role: "assistant",
+            ...provider,
+            content: preview,
+            timestamp: now - 4_000,
+            __openclaw: {
+              id: messageId,
+              seq: 2,
+              runId,
+              truncated: true,
+              reason,
+              media: [attachment],
+            },
           },
-        },
-      });
-      await page.route("**/__openclaw__/assistant-media**", (route) => {
-        const url = new URL(route.request().url());
-        if (url.searchParams.get("meta") === "1") {
-          return route.fulfill({ json: mediaTicketPayload("recovered-proof-ticket") });
-        }
-        return route.fulfill({
-          body: "Recovered proof attachment.\n",
-          contentType: "text/plain; charset=utf-8",
-          headers: { "content-disposition": 'attachment; filename="recovered-proof.txt"' },
-        });
-      });
-      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-      const request = await gateway.waitForRequest("chat.message.get");
-      expect(request.params).toMatchObject({ sessionKey, messageId });
-      await gateway.resolveDeferred("chat.message.get", {
-        ok: true,
-        message: {
-          role: "assistant",
-          content: [
-            { type: "thinking", thinking: "Recovered full reasoning." },
-            { type: "text", text: "Recovered full answer." },
+        ];
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          sessionInfo: { reasoningLevel: "on" },
+          sessions: [
+            {
+              key: sessionKey,
+              sessionId: "worked-fold-recovery",
+              label: "Recovered mixed reply",
+              kind: "direct",
+              status: "done",
+              hasActiveRun: false,
+              contextTokens: 40000,
+              totalTokens: 12000,
+              updatedAt: now,
+              model: provider.model,
+              modelProvider: provider.provider,
+              reasoningLevel: "on",
+            },
           ],
-          stopReason: "stop",
-          __openclaw: { id: messageId, media: [attachment] },
-        },
-      });
-      const thread = page.locator(".chat-thread");
-      await thread.getByText("Recovered full answer.", { exact: true }).waitFor();
-      const worked = thread.locator(".chat-work-group > button");
-      await expect.poll(() => worked.count()).toBe(1);
-      const attachmentHosts = thread.locator(".chat-assistant-attachments");
-      const reactions = thread.locator(`.chat-message-reactions[data-message-id="${messageId}"]`);
-      const answer = thread.getByText("Recovered full answer.", { exact: true });
-      await expect.poll(() => thread.locator(".chat-thinking").count()).toBe(0);
-      await expect.poll(() => attachmentHosts.count()).toBe(1);
-      await expect.poll(() => reactions.count()).toBe(1);
-      await expect.poll(() => answer.count()).toBe(1);
-      await worked.first().click();
-      await expect.poll(() => thread.locator(".chat-thinking").count()).toBe(1);
-      const recoveredReasoning = (await thread.locator(".chat-thinking").allTextContents()).join(
-        " ",
-      );
-      expect(recoveredReasoning).toContain("Recovered full reasoning.");
-      expect(recoveredReasoning).not.toContain("Recovered full answer.");
-      await expect.poll(() => attachmentHosts.count()).toBe(1);
-      await expect.poll(() => reactions.count()).toBe(1);
-      await expect.poll(() => answer.count()).toBe(1);
-      await captureProof(page, "recovered-mixed");
-    }));
+          deferredMethods: ["chat.message.get"],
+          methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+          sessionReactions: {
+            [sessionKey]: {
+              [messageId]: [
+                { emoji: "👍", count: 1, identities: [{ id: "peer:reviewer", label: "Peer" }] },
+              ],
+            },
+          },
+        });
+        await page.route("**/__openclaw__/assistant-media**", (route) => {
+          const url = new URL(route.request().url());
+          if (url.searchParams.get("meta") === "1") {
+            return route.fulfill({ json: mediaTicketPayload("recovered-proof-ticket") });
+          }
+          return route.fulfill({
+            body: "Recovered proof attachment.\n",
+            contentType: "text/plain; charset=utf-8",
+            headers: { "content-disposition": 'attachment; filename="recovered-proof.txt"' },
+          });
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const request = await gateway.waitForRequest("chat.message.get");
+        expect(request.params).toMatchObject({ sessionKey, messageId });
+        await gateway.resolveDeferred("chat.message.get", {
+          ok: true,
+          message: {
+            role: "assistant",
+            content: [
+              { type: "thinking", thinking: "Recovered full reasoning." },
+              { type: "text", text: "Recovered full answer." },
+            ],
+            stopReason: "stop",
+            __openclaw: { id: messageId, media: [attachment] },
+          },
+        });
+        const thread = page.locator(".chat-thread");
+        await thread.getByText("Recovered full answer.", { exact: true }).waitFor();
+        const worked = thread.locator(".chat-work-group > button");
+        await expect.poll(() => worked.count()).toBe(1);
+        const attachmentHosts = thread.locator(".chat-assistant-attachments");
+        const reactions = thread.locator(`.chat-message-reactions[data-message-id="${messageId}"]`);
+        const answer = thread.getByText("Recovered full answer.", { exact: true });
+        await expect.poll(() => thread.locator(".chat-thinking").count()).toBe(0);
+        await expect.poll(() => attachmentHosts.count()).toBe(1);
+        await expect.poll(() => reactions.count()).toBe(1);
+        await expect.poll(() => answer.count()).toBe(1);
+        await worked.first().click();
+        await expect.poll(() => thread.locator(".chat-thinking").count()).toBe(1);
+        const recoveredReasoning = (await thread.locator(".chat-thinking").allTextContents()).join(
+          " ",
+        );
+        expect(recoveredReasoning).toContain("Recovered full reasoning.");
+        expect(recoveredReasoning).not.toContain("Recovered full answer.");
+        await expect.poll(() => attachmentHosts.count()).toBe(1);
+        await expect.poll(() => reactions.count()).toBe(1);
+        await expect.poll(() => answer.count()).toBe(1);
+        await captureProof(page, proof);
+      }),
+  );
 
   it("folds reasoning from an earlier mixed reply while keeping both answers visible", () =>
     suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {

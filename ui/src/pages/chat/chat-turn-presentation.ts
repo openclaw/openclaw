@@ -216,9 +216,6 @@ function failedAttemptGroups(turn: TurnRenderItem[]): ReadonlySet<MessageGroup> 
   for (let index = groups.length - 1; index >= 0; index -= 1) {
     const group = groups[index]!;
     const ownOutcome = boundaryFailed(group);
-    if (ownOutcome !== undefined && group.runId === undefined) {
-      later.clear();
-    }
     if (ownOutcome !== undefined) {
       later.set(group.runId, ownOutcome);
     }
@@ -280,6 +277,7 @@ function hasWorkAuthor(turn: TurnRenderItem[], start: number, end: number): bool
 
 function splitMixedWorkGroup(
   group: MessageGroup,
+  recoveredMessage?: (message: unknown) => unknown,
 ): { reasoning: MessageGroup; visible: MessageGroup } | null {
   const item: TurnRenderItem = group;
   if (
@@ -293,7 +291,7 @@ function splitMixedWorkGroup(
   const reasoningMessages: MessageGroup["messages"] = [];
   const visibleMessages: MessageGroup["messages"] = [];
   for (const source of group.messages) {
-    const parts = splitReasoningContent(source.message);
+    const parts = splitReasoningContent(source.message, recoveredMessage?.(source.message));
     if (!parts) {
       visibleMessages.push(source);
       continue;
@@ -405,6 +403,7 @@ export function collapseCompletedTurnWork(
     runDurations?: ReadonlyMap<string, number>;
     showReasoning?: boolean;
     drawsGroup?: (group: MessageGroup) => boolean;
+    recoveredMessage?: (message: unknown) => unknown;
   },
 ): Array<TurnRenderItem | WorkGroupRenderItem> {
   const [scope, agentId, kind, sessionId, ...extraParts] = normalizeLowercaseStringOrEmpty(
@@ -558,7 +557,8 @@ export function collapseCompletedTurnWork(
     for (let index = segmentStart; index <= segmentEnd; index += 1) {
       const item = turn[index]!;
       const group = item.kind === "group" ? item : undefined;
-      const split = showReasoning && group ? splitMixedWorkGroup(group) : null;
+      const split =
+        showReasoning && group ? splitMixedWorkGroup(group, opts.recoveredMessage) : null;
       const workAllowed =
         group !== undefined &&
         !failedGroups.has(group) &&

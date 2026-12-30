@@ -362,7 +362,6 @@ extension ChatTranscriptRow {
             let runID = message.workRunID
             let ownOutcome = boundaryFailed(message)
             if let ownOutcome {
-                if runID == nil { later.removeAll() }
                 later[runID] = ownOutcome
             }
             if ownOutcome != nil || runID != nil { followingRunID = runID }
@@ -538,8 +537,12 @@ extension ChatTranscriptRow {
             }
             let canFold = (finalIndex.map { cursor < $0 } ?? true) ||
                 (!source.hasUnresolvedWork && !source.endsRunInFailure)
-            segments[segments.count - 1] += source.workPresentationParts.map { message in
-                (.message(message), canFold && message.isCollapsibleWork && !(standsAlone && message.standsAlone))
+            for message in source.workPresentationParts {
+                if standsAlone, message.standsAlone {
+                    bound(.message(message))
+                } else {
+                    segments[segments.count - 1].append((.message(message), canFold && message.isCollapsibleWork))
+                }
             }
             if cursor == finalIndex { segments.append([]) }
         }

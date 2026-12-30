@@ -7,6 +7,8 @@ private struct ChatWorkedScenario: Decodable, CustomTestStringConvertible {
     struct Outcome: Decodable {
         let worked: [String]
         let inline: [String]
+        var disclosures: Int?
+        var order: [String]?
     }
 
     let name: String
@@ -61,14 +63,20 @@ struct ChatWorkedScenarioTests {
         var folded: [OpenClawChatMessage] = []
         var visible: [OpenClawChatMessage] = []
         var disclosures = 0
+        var presented: [OpenClawChatMessage] = []
         for row in rows {
             switch row {
-            case let .message(message): visible.append(message)
+            case let .message(message):
+                visible.append(message)
+                presented.append(message)
             // An activity run is a plain tool log, not the Worked disclosure.
-            case let .completedWork(work) where work.isActivityRun: visible += work.messages
+            case let .completedWork(work) where work.isActivityRun:
+                visible += work.messages
+                presented += work.messages
             case let .completedWork(work):
                 disclosures += 1
                 folded += work.messages
+                presented += work.messages
             default: break
             }
         }
@@ -76,7 +84,7 @@ struct ChatWorkedScenarioTests {
         let inline = String(decoding: try JSONEncoder().encode(visible), as: UTF8.self)
         let expected = scenario.swift ??
             ChatWorkedScenario.Outcome(worked: scenario.worked, inline: scenario.inline)
-        if let count = scenario.disclosures {
+        if let count = expected.disclosures ?? scenario.disclosures {
             #expect(disclosures == count)
         }
         for token in expected.worked {
@@ -86,6 +94,12 @@ struct ChatWorkedScenarioTests {
         for token in expected.inline {
             #expect(inline.contains("\"\(token)\""), "\(token) should be inline")
             #expect(!worked.contains("\"\(token)\""), "\(token) should be outside Worked")
+        }
+        if let order = expected.order {
+            let transcript = String(decoding: try JSONEncoder().encode(presented), as: UTF8.self)
+            let positions = order.compactMap { transcript.range(of: "\"\($0)\"")?.lowerBound }
+            #expect(positions.count == order.count, "\(order) should all be shown")
+            #expect(positions == positions.sorted(), "\(order) should keep their order")
         }
     }
 }

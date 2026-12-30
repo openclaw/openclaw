@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
+import type { ChatDisplayFacts } from "../../lib/chat/row-display-facts.ts";
 import { resolveFullMessageRecovery } from "./chat-message-recovery.ts";
 import { message, toolResult } from "./chat-thread-fixtures.test-support.ts";
 import { groupMessages } from "./chat-thread-grouping.ts";
@@ -21,8 +22,12 @@ function tool(id: string, timestamp: number, extra: object = {}) {
   return toolResult(id, "read", "Evidence", timestamp, extra);
 }
 
-function collapse(messages: unknown[]) {
-  return collapseCompletedTurnWork(groupHistory(messages, true), { sessionKey, runWorking: false });
+function collapse(messages: unknown[], recoveredMessage?: (message: unknown) => unknown) {
+  return collapseCompletedTurnWork(groupHistory(messages, true), {
+    sessionKey,
+    runWorking: false,
+    recoveredMessage,
+  });
 }
 
 it("keeps a failed attempt's work beside its partial reply before a later completed answer", () => {
@@ -211,8 +216,26 @@ function cappedReply(extra: object) {
   });
 }
 
-function recoveredRows(reply: unknown, content: unknown) {
-  const items = collapse([message("user", "Recover it.", 1), reply]);
+function recoveredRows(reply: unknown, content: unknown, outcome: object = {}) {
+  const full = {
+    role: "assistant",
+    content,
+    ...outcome,
+    __openclaw: { id: "capped-reply", media },
+  };
+  const expansion = () => ({
+    status: "loaded" as const,
+    markdown: "Full answer.",
+    revision: 2,
+    message: full,
+  });
+  const items = collapse([message("user", "Recover it.", 1), reply], (row) => {
+    const state = resolveFullMessageRecovery(row, "assistant", {
+      canFetchFullMessage: true,
+      getAssistantMessageExpansion: expansion,
+    })?.state;
+    return state?.status === "loaded" ? state.message : undefined;
+  });
   const rows = items.flatMap((item) => {
     const groups = item.kind === "work-group" ? item.groups : item.kind === "group" ? [item] : [];
     return groups
@@ -227,12 +250,7 @@ function recoveredRows(reply: unknown, content: unknown) {
   return rows.map((row) => {
     const recovery = resolveFullMessageRecovery(row.message, "assistant", {
       canFetchFullMessage: true,
-      getAssistantMessageExpansion: () => ({
-        status: "loaded",
-        markdown: "Full answer.",
-        revision: 2,
-        message: { role: "assistant", content, __openclaw: { id: "capped-reply", media } },
-      }),
+      getAssistantMessageExpansion: expansion,
     });
     const state = recovery?.state;
     const shown = state?.status === "loaded" ? state.message : row.message;
@@ -259,6 +277,29 @@ it("keeps the saved reasoning when the recovered record has none", () => {
   expect(rows[1]?.shown).toContain("Full answer.");
 });
 
+const omitted = [{ type: "text", text: "[chat.history omitted: message too large]" }];
+
+it("folds thinking first revealed by full-message recovery", () => {
+  const reply = cappedReply({ content: omitted, stopReason: undefined });
+  const rows = recoveredRows(reply, [fullThinking, fullAnswer], { stopReason: "stop" });
+
+  expect(rows.map((row) => row.worked)).toEqual([true, false]);
+  expect(rows[0]?.shown).toContain("Full reasoning.");
+  expect(rows[0]?.shown).not.toContain("Full answer.");
+  expect(rows[1]?.shown).toContain("Full answer.");
+  expect(rows[1]?.shown).not.toContain("Full reasoning.");
+});
+
+it.each([
+  ["stopped", { stopReason: "aborted", openclawAbort: { aborted: true } }],
+  ["failed", { stopReason: "error", errorMessage: "Provider failed." }],
+])("keeps a %s reply first revealed by recovery inline", (_outcome, extra) => {
+  const reply = cappedReply({ content: omitted });
+  const rows = recoveredRows(reply, [fullThinking, fullAnswer], extra);
+
+  expect(rows.map((row) => row.worked)).toEqual([false]);
+});
+
 it.each([
   ["stopped", { stopReason: "aborted", openclawAbort: { aborted: true } }],
   ["failed", { stopReason: "error", errorMessage: "Provider failed." }],
@@ -280,15 +321,23 @@ it("partitions a retained full reply after the live expansion is gone", () => {
         ? item.messages
         : [],
   );
-  const facts = {
-    recoveredMessage: {
-      source: "Saved answer.",
-      message: { role: "assistant", content: [fullThinking, fullAnswer] },
-    },
+  const displayFacts: ChatDisplayFacts = {
+    forRow: () => ({
+      read: () => ({
+        scope: "recovery",
+        facts: {
+          recoveredMessage: {
+            source: "Saved answer.",
+            message: { role: "assistant", content: [fullThinking, fullAnswer] },
+          },
+        },
+      }),
+      write: () => {},
+    }),
   };
   const shown = rows.map((row) => {
     const state = resolveFullMessageRecovery(row.message, "assistant", {
-      displayFacts: { forRow: () => ({ read: () => ({ facts }), write: () => {} }) } as never,
+      displayFacts,
     })?.state;
     return JSON.stringify(state?.status === "loaded" ? state.message : null);
   });
