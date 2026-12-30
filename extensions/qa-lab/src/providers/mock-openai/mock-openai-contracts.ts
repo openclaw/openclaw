@@ -192,6 +192,7 @@ export type MockToolPlan = MockCallIdentity & {
     failedReadMarker?: string;
     priorReadCodes?: string[];
     handoff?: boolean;
+    delivery?: true;
   };
 } & Pick<
     MockOpenAiRequestSnapshot,

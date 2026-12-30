@@ -162,7 +162,10 @@ export function buildModelSwitchAnswer(
   previousCode: string | undefined,
   code: string | undefined,
 ) {
-  const prefix = handoff ? "Protocol note: model switch handoff confirmed. " : "";
+  const prefix =
+    handoff && previousCode && code && previousCode !== code
+      ? "Protocol note: model switch handoff confirmed. "
+      : "";
   return `${prefix}${QA_MODEL_SWITCH_MISSION} ${previousCode ? `${previousCode} ` : ""}${code ?? ""}`.trim();
 }
 
@@ -217,10 +220,21 @@ function completedModelSwitchRead(
   handoff: boolean,
   receipt: ModelSwitchReceipt | undefined,
 ) {
-  const required = handoff ? previous[0] : undefined;
   const codes = answer.match(/\b[a-f0-9]+(?:-[a-f0-9]+)+\b/gu) ?? [];
   const code = receipt === undefined ? codes.at(-1) : receipt.code;
-  if (!code || previous.includes(code) || (required && !codes.includes(required))) {
+  if (!code || previous.includes(code)) {
+    return false;
+  }
+  const required = handoff ? previous[0] : undefined;
+  if (handoff && !required) {
+    return (
+      !receipt?.task &&
+      codes.length === 2 &&
+      codes[0] !== code &&
+      answer === buildModelSwitchAnswer(true, codes[0], code)
+    );
+  }
+  if (required && !codes.includes(required)) {
     return false;
   }
   if (receipt) {
@@ -335,6 +349,7 @@ export function resolveActiveScenarioTask(
   let readAnswered = false;
   let answer: string | undefined;
   let retryPrompt: string | undefined;
+  let latestRequest = false;
   let readReceipt: ModelSwitchReceipt | undefined;
   const history = scenarioHistory(input, boundary);
   for (const turn of history) {
@@ -400,8 +415,9 @@ export function resolveActiveScenarioTask(
     } else if (role === "user") {
       const instruction = scenarioInstruction(text);
       const continuation = classifyScenarioContinuation(instruction);
-      if ("latestRequest" in turn && turn.latestRequest) {
+      if ("latestRequest" in turn && retryPrompt === undefined) {
         retryPrompt = text.trim();
+        latestRequest = turn.latestRequest === true;
       }
       pastReadRetry ||= /^retry[.!?]?$/iu.test(instruction);
       retryUnexecutedCall ||= continuation === "tool-retry";
@@ -420,7 +436,7 @@ export function resolveActiveScenarioTask(
         const answered = previous
           ? completedModelSwitchRead(answer ?? "", previous, handoff, readReceipt)
           : readAnswered;
-        const undeliveredRead =
+        const readDelivery =
           answered &&
           answer &&
           (previous
@@ -433,7 +449,13 @@ export function resolveActiveScenarioTask(
         return {
           prompt: text,
           readAnswered: answered,
-          undeliveredRead,
+          readDelivery,
+          undeliveredRead: latestRequest ? readDelivery : undefined,
+          retryingRead:
+            latestRequest &&
+            retryPrompt?.startsWith(
+              "[System] Your previous reply was not delivered because you did not call message(action=send).",
+            ),
           priorReadCodes: previous,
           handoff,
           failedReadMarker: QA_FAILED_READ_PROMPT_RE.test(text)

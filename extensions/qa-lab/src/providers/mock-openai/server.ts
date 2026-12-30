@@ -1847,8 +1847,28 @@ async function buildResponsesPayload(
     return assistantReply();
   }
   const readPrompt = options.activeTask.prompt ?? currentPrompt;
-  const { undeliveredRead } = options.activeTask;
-  if (undeliveredRead && requestedReadPath(readPrompt, providerVariant)) {
+  const { readDelivery, undeliveredRead, retryingRead } = options.activeTask;
+  if (
+    completedToolName === "message" &&
+    (options.completion.readReply?.delivery ||
+      (readDelivery &&
+        isDeepStrictEqual(options.completion.completedToolArgs, {
+          action: "send",
+          message: readDelivery,
+        })))
+  ) {
+    return buildAssistantEvents(
+      options.completion.toolOutputStructuredError ||
+        toolJson?.ok === false ||
+        hasToolErrorOutput(toolJson, toolOutput)
+        ? "The previous reply could not be delivered."
+        : "",
+    );
+  }
+  if (retryingRead && requestedReadPath(readPrompt, providerVariant)) {
+    if (!undeliveredRead) {
+      return buildAssistantEvents("");
+    }
     return canCallMessage
       ? buildToolCallEventsWithArgs("message", { action: "send", message: undeliveredRead })
       : buildAssistantEvents(undeliveredRead);
@@ -2438,7 +2458,17 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         if (rejectionAck) {
           rejectionAck.acknowledged = true;
         }
-        task.issued.set(recorded, plan.plannedToolName === "read" ? readReply : undefined);
+        task.issued.set(
+          recorded,
+          plan.plannedToolName === "read"
+            ? readReply
+            : plan.plannedToolName === "message" &&
+                activeTask.undeliveredRead &&
+                plannedTool.args?.action === "send" &&
+                plannedTool.args.message === activeTask.undeliveredRead
+              ? { delivery: true }
+              : undefined,
+        );
         task.started = true;
         task.promptDigest ??= promptDigest;
       }

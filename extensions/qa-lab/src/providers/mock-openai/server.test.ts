@@ -4771,32 +4771,85 @@ describe("qa mock openai server", () => {
       const answer =
         "Protocol note: model switch handoff confirmed. QA mission: understand this OpenClaw repo from source + docs before acting. aaaaaaaa-1111 bbbbbbbb-2222";
       const options = { model: "gpt-5.6-luna-alt", tools: [MESSAGE_TOOL] };
-      const retry = (quoted: string, prefix = "[System] ") => {
+      const retry = (
+        quoted: string,
+        prefix = "[System] ",
+        retained = answer,
+        includeFirst = true,
+      ) => {
         const request = `${prefix}Your previous reply was not delivered because you did not call message(action=send). Your reply text was: "${quoted}". If the user should see a reply, send it now with message(action=send). If no reply is needed, answer exactly NO_REPLY.`;
         const final = (text: string) => ({
           role: "assistant",
           phase: "final_answer",
           content: [{ type: "output_text", text }],
         });
+        const history = includeFirst ? `[user]\n${first}\n\n[assistant]\n${primary}\n\n` : "";
         return mode === "wire"
-          ? userInputs(first, final(primary), next, final(answer), request)
-          : userInputs(
-              project(
-                `[user]\n${first}\n\n[assistant]\n${primary}\n\n[user]\n${next}\n\n[assistant]\n${answer}`,
-                request,
-              ),
-            );
+          ? userInputs(
+              ...(includeFirst ? [first, final(primary)] : []),
+              next,
+              final(retained),
+              request,
+            )
+          : userInputs(project(`${history}[user]\n${next}\n\n[assistant]\n${retained}`, request));
       };
+      for (const partial of [
+        answer.replace("aaaaaaaa-1111 ", ""),
+        answer.replace("aaaaaaaa-1111", "bbbbbbbb-2222"),
+      ]) {
+        const incomplete = await respondOpenAi(
+          server,
+          retry(partial, "[System] ", partial, false),
+          options,
+        );
+        expectNoTool(incomplete);
+        expect(outputText(incomplete)).toBe("");
+      }
+      expect(
+        callArgs(
+          findToolCall(
+            await respondOpenAi(server, retry(answer, "[System] ", answer, false), options),
+            "message",
+          ),
+        ),
+      ).toEqual({ action: "send", message: answer });
       for (const role of [undefined, "user", "developer", "system"]) {
         const context = role ? [{ ...makeDeveloperInput(TEST_RUNTIME_CONTEXT_CARRIER), role }] : [];
         const input = [...retry(answer), ...context];
         const delivery = findToolCall(await respondOpenAi(server, input, options), "message");
         expect(callArgs(delivery)).toEqual({ action: "send", message: answer });
         const receipt = toolResult(callIdOf(delivery, "message"), '{"ok":true}');
-        expectNoTool(
-          await respondOpenAi(server, [...input, delivery, receipt, ...context], options),
-        );
+        const full = [...input, delivery, receipt, ...context];
+        const cold = { ...options, client_metadata: { session_id: `recovered-${role ?? "none"}` } };
+        for (const reply of [
+          await respondOpenAi(server, full, options),
+          await respondOpenAi(server, [receipt], options),
+          await respondOpenAi(server, full, cold),
+        ]) {
+          expectNoTool(reply);
+          expect(outputText(reply)).toBe("");
+        }
       }
+      const delivered = functionCall(
+        "dispatch_action",
+        { id: "message", args: { action: "send", message: answer } },
+        "dispatch",
+      );
+      const result = (output: string) => [
+        ...retry(answer),
+        delivered,
+        toolResult("dispatch", output),
+      ];
+      expect(await openAiReply(server, result('{"ok":true}'), options)).toBe("");
+      expect(await openAiReply(server, result('{"ok":false}'), options)).toBe(
+        "The previous reply could not be delivered.",
+      );
+      findToolCall(
+        await respondOpenAi(server, [...result('{"ok":true}'), makeUserInput(first)], {
+          tools: [READ_TOOL],
+        }),
+        "read",
+      );
       expectNoTool(await respondOpenAi(server, retry(primary), options));
       expectNoTool(await respondOpenAi(server, retry(answer, ""), options));
     },
@@ -5138,6 +5191,7 @@ describe("qa mock openai server", () => {
     const withoutHistory = await reply(server, userInputs(followup, currentRead));
     expect(withoutHistory).toContain("aaaaaaaa-2222");
     expect(withoutHistory).not.toContain("aaaaaaaa-1111");
+    expect(withoutHistory).not.toContain("handoff confirmed");
   });
 
   it("returns the Codex remote-compaction-v2 response shape", async () => {
