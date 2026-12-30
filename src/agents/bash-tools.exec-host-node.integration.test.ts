@@ -1258,8 +1258,13 @@ it.skipIf(process.platform === "win32")(
     saveRules([child], policy);
     await expect(run("nice -n 1")).rejects.toThrow("allowlist");
     expect((await run("env")).details.status).toBe("completed");
-    saveRules([child, { pattern: "/usr/bin/*" }], policy);
+    const allowlistOnly = { security: "allowlist", ask: "off" } as const;
+    saveRules([child], allowlistOnly);
+    expect((await run("/usr/bin/./env")).details.status).toBe("completed");
+    await expect(run("/usr/bin/./nice -n 1")).rejects.toThrow("allowlist");
+    saveRules([child, { pattern: "/usr/bin/*" }], allowlistOnly);
     expect((await run("/usr/bin/nice -n 1")).details.status).toBe("completed");
+    expect((await run("/usr/bin/./nice -n 1")).details.status).toBe("completed");
     saveRules([child, { pattern: "nice" }], policy);
     expect((await run("nice -n 1")).details.status).toBe("completed");
     saveRules([child, { pattern: "/usr/bin/nice" }], policy);
@@ -1303,7 +1308,57 @@ it.skipIf(process.platform === "win32")(
     await expect(run("nice -n 1")).rejects.toThrow("allowlist");
     await expect(run("env")).rejects.toThrow("installed path for env");
     expect((await run("/usr/bin/env")).details.status).toBe("completed");
-    expect(invokeCount).toBe(7);
+    expect(invokeCount).toBe(9);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "checks a parent component on the node and rechecks it before launch",
+  async () => {
+    const invoke = rpc.getMockImplementation();
+    if (!invoke) {
+      throw new Error("missing node transport fixture");
+    }
+    const root = request.workdir;
+    const bin = path.join(root, "bin");
+    const launcher = path.join(root, "nice");
+    await fs.mkdir(bin);
+    await fs.writeFile(launcher, '#!/bin/sh\nprintf "selected "\nshift 2\nexec "$@"\n', {
+      mode: 0o700,
+    });
+    const command = `/usr/bin/env ${quoteCliArg(bin + "/../nice")} -n 1 ${request.command}`;
+    const run = () => execute({ security: "allowlist", ask: "off", command });
+    const policy = { security: "allowlist", ask: "off" } as const;
+    saveRules([{ pattern: printfRealPath }], policy);
+    await expect(run()).rejects.toThrow("allowlist");
+    saveRules([{ pattern: launcher }, { pattern: printfRealPath }], policy);
+    const other = path.join(root, "other");
+    await fs.mkdir(path.join(other, "bin"), { recursive: true });
+    await fs.copyFile(launcher, path.join(other, "nice"));
+    let retarget = false;
+    afterPrepare = () => fs.rmdir(bin);
+    rpc.mockImplementation(async (method, options, params) => {
+      if (method === "node.invoke" && params.command === "system.run") {
+        if (retarget) {
+          await fs.symlink(path.join(other, "bin"), bin);
+        } else {
+          await fs.mkdir(bin);
+        }
+      }
+      return invoke(method, options, params);
+    });
+    expect((await run()).details).toMatchObject({
+      status: "completed",
+      aggregated: "selected node-policy-proof",
+    });
+    retarget = true;
+    expect((await run()).details).toMatchObject({
+      status: "failed",
+      code: "SYSTEM_RUN_DENIED",
+      failureKind: "policy-denied",
+    });
+    expect(invokeCount).toBe(2);
+    expect(calledRpc("exec.approval.request")).toBe(false);
   },
 );
 

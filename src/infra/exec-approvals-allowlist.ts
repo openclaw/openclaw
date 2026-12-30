@@ -40,6 +40,7 @@ import {
 import {
   type CommandResolution,
   type ShellLauncher,
+  hasLauncherParent,
   isInstalledGitShell,
   installedNodeLauncherName,
   isInstalledPowerShell,
@@ -387,6 +388,9 @@ async function matchDispatch(resolution: CommandResolution | null, context: Exec
   const matches = [];
   for (const selected of resolution?.dispatch ?? []) {
     const prepared = context.preparedDispatch?.get(JSON.stringify(selected.argv));
+    if (context.preparedDispatch && !prepared && hasLauncherParent(selected.rawExecutable)) {
+      return null;
+    }
     const launcher = prepared ?? selected;
     const installed = prepared && installedNodeLauncherName(prepared);
     if (prepared ? installed === "env" : await isTransparentEnv(launcher)) {
@@ -399,7 +403,10 @@ async function matchDispatch(resolution: CommandResolution | null, context: Exec
       process.platform !== "win32" &&
       path.posix.isAbsolute(launcher.rawExecutable);
     const target = remote ? launcher.rawExecutable : launcher.resolvedRealPath;
-    if (!target || (await isAmbiguousShellScriptPath(launcher.rawExecutable, context.cwd))) {
+    if (
+      !target ||
+      (!prepared && (await isAmbiguousShellScriptPath(launcher.rawExecutable, context.cwd)))
+    ) {
       return null;
     }
     const trusted = prepared

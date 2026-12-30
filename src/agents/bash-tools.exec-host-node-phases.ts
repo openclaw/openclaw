@@ -37,6 +37,7 @@ import {
   resolveAllowAlwaysPatternCoverage,
 } from "../infra/exec-approvals.js";
 import {
+  hasLauncherParent,
   installedNodeLauncherName,
   matchesCwdBoundArgPattern,
   preparedLauncherBinding,
@@ -140,6 +141,10 @@ function resolveNodeDispatch(
   for (const [index, launcher] of launchers.entries()) {
     const { rawExecutable, argv } = launcher;
     const claim = claims?.[index];
+    const parent = hasLauncherParent(rawExecutable);
+    if (parent && !claim) {
+      return null;
+    }
     const absolute = path.posix.isAbsolute(rawExecutable);
     const invocation =
       claim?.invocation ?? (absolute ? rawExecutable : `/usr/bin/${rawExecutable}`);
@@ -154,7 +159,8 @@ function resolveNodeDispatch(
       const reported = explicitPath ? invocation : path.posix.basename(invocation);
       if (
         reported !== requested ||
-        claim.binding !== preparedLauncherBinding(prepared.argv, cwd, index, selected)
+        claim.binding !==
+          preparedLauncherBinding(prepared.argv, cwd, index, selected, parent ? target : undefined)
       ) {
         return null;
       }
@@ -561,6 +567,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   const approvalCommand = params.prepared.rawCommand;
   const approvalCwd = params.prepared.cwd ?? params.request.workdir;
   const analysisEnv = { ...params.target.env, PATH: "", Path: "" };
+  const unresolvedDispatch = new Map<string, ShellLauncher>();
   const evaluateCommand = (
     command: string,
     cwd: string | undefined,
@@ -577,7 +584,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       unknownInheritedEnv: params.hostSecurity === "allowlist",
       platform: params.target.platform,
       remoteAbsolutePaths,
-      preparedDispatch,
+      preparedDispatch: preparedDispatch ?? unresolvedDispatch,
       trustedSafeBinDirs: params.request.trustedSafeBinDirs,
     });
   const baseAllowlistEval = await evaluateCommand(approvalCommand, approvalCwd);

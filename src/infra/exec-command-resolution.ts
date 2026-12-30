@@ -35,12 +35,23 @@ export type ExecutableResolution = {
 
 export type ShellLauncher = ExecutableResolution & { argv: string[] };
 
-export function installedNodeLauncherName(launcher: ShellLauncher) {
-  const name = path.posix.basename(launcher.rawExecutable);
+export function installedNodeLauncherName(launcher: ExecutableResolution) {
+  const raw = launcher.rawExecutable;
+  if (
+    raw.includes("/") &&
+    (!path.posix.isAbsolute(raw) || path.posix.normalize(raw) !== launcher.resolvedPath)
+  ) {
+    return undefined;
+  }
+  const name = path.posix.basename(raw);
   const installed = (value?: string) => value === `/usr/bin/${name}` || value === `/bin/${name}`;
   return installed(launcher.resolvedPath) && installed(launcher.resolvedRealPath)
     ? name
     : undefined;
+}
+
+export function hasLauncherParent(raw: string) {
+  return /(?:^|\/)\.\.(?:\/|$)/u.test(raw);
 }
 
 export function preparedLauncherBinding(
@@ -48,6 +59,7 @@ export function preparedLauncherBinding(
   cwd: string,
   index: number,
   launcher: ShellLauncher,
+  rawTarget?: string,
 ) {
   return crypto
     .createHash("sha256")
@@ -59,6 +71,7 @@ export function preparedLauncherBinding(
         launcher.argv,
         launcher.resolvedPath,
         launcher.resolvedRealPath,
+        ...(rawTarget ? [rawTarget] : []),
       ]),
     )
     .digest("hex");
@@ -204,10 +217,16 @@ export async function isTrustedSystemExecutable(
       return true;
     }
   }
-  if (
-    (token.includes("/") && (!path.isAbsolute(token) || path.normalize(token) !== token)) ||
-    !(await isTrustedSafeBinPath({ resolvedPath: execution.resolvedPath }))
-  ) {
+  if (token.includes("/") && (!path.isAbsolute(token) || path.normalize(token) !== token)) {
+    if (
+      !isDispatchWrapperExecutable(token) ||
+      !installedNodeLauncherName(execution) ||
+      (await resolveExecutableRealPath(token)) !== target
+    ) {
+      return false;
+    }
+  }
+  if (!(await isTrustedSafeBinPath({ resolvedPath: execution.resolvedPath }))) {
     return false;
   }
   return (
@@ -296,7 +315,11 @@ export async function resolveCommandResolutionFromArgv(
   cwd?: string,
   env?: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
-  options?: { useCache?: boolean; literalArgv?: boolean },
+  options?: {
+    useCache?: boolean;
+    literalArgv?: boolean;
+    preparedDispatch?: ReadonlyMap<string, ShellLauncher>;
+  },
 ): Promise<CommandResolution | null> {
   const plan = resolveExecWrapperTrustPlan(argv, undefined, platform);
   const effectiveArgv = plan.argv;
@@ -319,6 +342,21 @@ export async function resolveCommandResolutionFromArgv(
   const dispatch: ShellLauncher[] = [];
   for (const { wrapper, sourceArgv } of plan.wrapperInvocations) {
     if (dispatch.length || isDispatchWrapperExecutable(wrapper)) {
+      const prepared = options?.preparedDispatch?.get(JSON.stringify(sourceArgv));
+      if (prepared) {
+        dispatch.push(prepared);
+        continue;
+      }
+      const raw = sourceArgv[0] ?? "";
+      if (options?.preparedDispatch && hasLauncherParent(raw)) {
+        dispatch.push({
+          kind: "executable",
+          rawExecutable: raw,
+          executableName: wrapper,
+          argv: sourceArgv,
+        });
+        continue;
+      }
       dispatch.push(
         await resolveExternalLauncher(sourceArgv, {
           cwd,

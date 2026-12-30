@@ -26,6 +26,7 @@ import {
   shellWrapperPreludeReasons,
   stepReasons,
 } from "./exec-authorization-risks.js";
+import type { ShellLauncher } from "./exec-command-resolution.js";
 import {
   extractBindableShellWrapperInlineCommand,
   normalizeExecutableToken,
@@ -100,6 +101,7 @@ type CommandStepWithSegment = {
 
 type PlanningContext = {
   cwd?: string;
+  preparedDispatch?: ReadonlyMap<string, ShellLauncher>;
   env?: NodeJS.ProcessEnv;
   unknownInheritedEnv?: boolean;
   localFileBinding?: boolean;
@@ -258,12 +260,19 @@ async function commandSegmentFromStep(
     (programIndex !== null &&
       !homeScript &&
       (!source || hasUnquotedShellExpansionSource(source, step.zshEquals)));
-  for (const [token] of chain ?? [step.argv, argv]) {
+  for (const invocation of chain ?? [step.argv, argv]) {
+    const [token] = invocation;
+    const nodeLauncher =
+      context.preparedDispatch &&
+      segment.resolution?.dispatch?.some((entry) => entry.argv.length === invocation.length);
     if (
       !isExactShellPath(token) ||
       (token.startsWith("~") &&
         !(homeExecutable && token === executable && !/\/\.\.(?:\/|$)/u.test(token))) ||
-      (token.includes("/..") && !(await resolveShellScriptPath(token, context.cwd)))
+      (token.includes("/..") &&
+        (nodeLauncher
+          ? !context.preparedDispatch?.has(JSON.stringify(invocation))
+          : !(await resolveShellScriptPath(token, context.cwd))))
     ) {
       blocked = true;
       break;
@@ -342,6 +351,7 @@ async function commandSegmentFromArgv(
       context.cwd,
       context.env,
       normalizePlanningPlatform(context.platform),
+      { preparedDispatch: context.preparedDispatch },
     ),
   };
 }

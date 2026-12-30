@@ -35,7 +35,11 @@ import {
   type ExecApprovalsSnapshot,
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
-import { preparedLauncherBinding } from "../infra/exec-command-resolution.js";
+import {
+  hasLauncherParent,
+  preparedLauncherBinding,
+  resolveExecutableRealPath,
+} from "../infra/exec-command-resolution.js";
 import { supportsExecHostApprovalFormat } from "../infra/exec-host.js";
 import {
   extractShellWrapperCommand,
@@ -173,21 +177,28 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
     ...(segments[0]?.resolution?.transport ?? []),
     ...segments.flatMap(({ resolution }) => resolution?.dispatch ?? []),
   ];
-  const dispatch =
-    cwd && process.platform !== "win32"
-      ? launchers.flatMap((launcher, index) => {
-          const { resolvedPath: invocation, resolvedRealPath: target } = launcher;
-          return invocation && target
-            ? [
-                {
-                  invocation,
-                  target,
-                  binding: preparedLauncherBinding(params.argv, cwd, index, launcher),
-                },
-              ]
-            : [];
-        })
-      : [];
+  const dispatch = [];
+  if (cwd && process.platform !== "win32") {
+    for (const [index, launcher] of launchers.entries()) {
+      const { resolvedPath: invocation, resolvedRealPath: target, rawExecutable } = launcher;
+      if (!invocation || !target) {
+        break;
+      }
+      let rawTarget: string | undefined;
+      if (hasLauncherParent(rawExecutable)) {
+        const raw = rawExecutable.startsWith("/") ? rawExecutable : `${cwd}/${rawExecutable}`;
+        rawTarget = await resolveExecutableRealPath(raw);
+        if (rawTarget !== target) {
+          throw new Error("Cannot verify the launcher path. Use its absolute path without '..'.");
+        }
+      }
+      dispatch.push({
+        invocation,
+        target,
+        binding: preparedLauncherBinding(params.argv, cwd, index, launcher, rawTarget),
+      });
+    }
+  }
   return {
     ...coverage,
     complete: coverage.complete && complete,
