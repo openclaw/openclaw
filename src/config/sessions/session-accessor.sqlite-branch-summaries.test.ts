@@ -357,7 +357,6 @@ it.each([
     if (!last) {
       const next = advanceSessionBranchScan(database.path, scope.sessionKey, previous, result);
       expect(next).toMatchObject({ maxSeq: result.maxSeq, headlineSearch: result.headlineSearch });
-      // A late copy of the older position does not replace the newer one.
       expect(
         advanceSessionBranchScan(database.path, scope.sessionKey, listed, {
           ...result,

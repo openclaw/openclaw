@@ -201,7 +201,6 @@ export function readSessionBranchSummaries(
         const limit = typeof lastSeq === "number" ? MIN_BRANCH_SCAN_ROWS : Infinity;
         headlineSearch = undefined;
         let searched = 0;
-        // Newest first; an earlier part already found no headline in (through, previous.maxSeq].
         for (const row of iterateSqliteQuerySync(
           database.db,
           navigationQuery
