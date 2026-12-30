@@ -10,6 +10,7 @@ import { t } from "../i18n/index.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { projectSource } from "../lib/reactive/projection.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
+import { resolveSessionChannelDetails } from "../lib/session-channel-details.ts";
 import {
   sessionProgressCardsForGateway,
   type SessionProgressCardStore,
@@ -20,11 +21,13 @@ import {
 } from "../lib/session-pull-requests.ts";
 import { parseAgentSessionKey, scopedSessionArtifactKey } from "../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
+import { installCatalogHovercardProjector } from "./app-sidebar-session-lookup.ts";
 import type { AppSidebarElement, AppSidebarMethods } from "./app-sidebar.tsx";
 import { registryFor } from "./overlay-registry.ts";
 import { personActivityRouting } from "./person-activity-link.ts";
 import { controlsForHovercard, HovercardControlsContext } from "./portaled-hovercard-focus.ts";
 import { createPortaledHovercard, createPortaledHovercardOwner } from "./portaled-hovercard.ts";
+import { findCatalogSessionHovercardRow } from "./session-hovercard-catalog.ts";
 import { SessionHovercard, type SessionHovercardInput } from "./session-hovercard-solid.tsx";
 import { SessionLinkTitler } from "./session-link-titling.ts";
 import {
@@ -318,7 +321,13 @@ function createSessionProgressHovercard(
     if (!force && !hovercard.held) {
       return current;
     }
-    const sidebarRow = host.lookupSidebarRow?.(sessionKey);
+    const projected = host.lookupSidebarRow?.(sessionKey);
+    const sidebarRow = projected?.channelPresentation
+      ? {
+          ...projected,
+          channelPresentation: resolveSessionChannelDetails(projected.channelPresentation),
+        }
+      : projected;
     const title = activeTarget.classList.contains("markdown-session-link--stored")
       ? sessionLinkTitler.readTitle(sessionKey, activeTarget.dataset.sessionHref ?? "")
       : undefined;
@@ -650,6 +659,8 @@ function createSessionProgressHovercard(
     </>
   );
 }
+
+installCatalogHovercardProjector(findCatalogSessionHovercardRow);
 
 export const SessionProgressHovercard = defineSolidBridge<
   SessionProgressHovercardProps,

@@ -211,6 +211,14 @@ export function createSessionEventReplyDelivery(params: {
       if (!route) {
         if (
           terminalAnswer &&
+          state.shownInSession &&
+          params.options.source === "cron_failure_repair" &&
+          (metadata?.assistantTranscriptOwned || metadata?.assistantMessageIndex !== undefined)
+        ) {
+          state.delivered = true;
+        }
+        if (
+          terminalAnswer &&
           !saved &&
           params.options.deliver !== false &&
           params.target()?.deliver !== false &&

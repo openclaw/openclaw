@@ -100,7 +100,9 @@ function deliveryCase(
     sourceReplyDeliveryMode: "message_tool_only",
     disableMessageTool: false,
     expectedDisableTools: !messageAllowed,
-    ...(messageAllowed ? { expectedToolsAllow: ["message"] } : {}),
+    ...(messageAllowed
+      ? { expectedToolsAllow: overrides.runtimeToolsAllow ?? REQUESTER_TOOLS }
+      : {}),
     ...overrides,
   };
 }
@@ -153,9 +155,7 @@ export const SUBAGENT_ANNOUNCE_CLAUDE_CLI_DELIVERY_CASES = [
   deliveryCase("an untrusted completion handoff", { trustedInternalHandoff: false }),
 ];
 
-export const SUBAGENT_ANNOUNCE_EMBEDDED_DELIVERY_CASES = [
-  { ...messageOnly, expectedToolsAllow: REQUESTER_TOOLS },
-];
+export const SUBAGENT_ANNOUNCE_EMBEDDED_DELIVERY_CASES = [messageOnly];
 
 export function createSubagentAnnounceSessionStore(
   requesterSessionKey: string,

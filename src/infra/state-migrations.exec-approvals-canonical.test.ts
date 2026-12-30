@@ -2,7 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { runClientCredentialOperation } from "./client-credential-store.js";
 import { ExecApprovalsMigrationRequiredError } from "./exec-approvals-migration-gate.js";
@@ -120,6 +123,42 @@ it.each([false, true])(
       expect(await readExecApprovalsPolicyReadOnlyAsync({ env })).toEqual(first);
       expect(readRow()).toEqual(canonical);
       expect(backups()).toEqual(retained);
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32").each([false, true])(
+  "Doctor keeps independent working-directory rules across reopen (manual first: %s)",
+  async (manualFirst) => {
+    await withOpenClawTestState({ scenario: "empty" }, async ({ env, stateDir }) => {
+      const manual = {
+        id: "manual",
+        pattern: "/usr/bin/echo",
+        lastUsedAt: 12,
+        argPattern:
+          "sha256:cwd-argv:v1:a2bd9cb51129dbd16e8bd653ae0eaafd990108a84abf4da7af2e76dbfdfc7fff",
+      };
+      const saved = { ...manual, id: "saved", source: "allow-always", lastUsedAt: 37 };
+      const [first, second] = manualFirst ? [manual, saved] : [saved, manual];
+      const agents = {
+        main: { allowlist: [first] },
+        default: { allowlist: [second, { ...first, id: "duplicate" }] },
+      };
+      fs.writeFileSync(
+        path.join(stateDir, "exec-approvals.json"),
+        JSON.stringify({ version: 1, agents }),
+      );
+      const migrate = () =>
+        migrateLegacyExecApprovals({
+          env,
+          stateDir,
+          detected: detectLegacyExecApprovals({ stateDir, doctorOnlyStateMigrations: true }),
+        });
+      expect((await migrate()).warnings).toEqual([]);
+      await closeOpenClawStateDatabaseAsync();
+      const reopened = await readExecApprovalsPolicyReadOnlyAsync({ env });
+      expect(reopened.file.agents).toEqual({ main: { allowlist: [first, second] } });
+      expect(await migrate()).toEqual({ changes: [], warnings: [] });
     });
   },
 );

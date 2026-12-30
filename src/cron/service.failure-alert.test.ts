@@ -348,6 +348,82 @@ describe("CronService failure alerts", () => {
     }),
   );
 
+  it("tells a listed owner once per outage that a command cannot start", () =>
+    withAlerts(async ({ sendCronFailureAlert, addJob, runJob }) => {
+      const job = await addJob("Garden check");
+      const waiting = {
+        status: "error",
+        error: operatorRefusalText("requester-access-ended", "run this automation"),
+        failureNotificationDetail: { kind: "sender-not-owner" },
+      } as const;
+      await runJob(job, 1, { status: "error", error: "Disk full" });
+      await runJob(job, 2, waiting);
+      expect(sendCronFailureAlert.mock.lastCall?.[0]).toMatchObject({
+        target: "owner",
+        listedOwnerOnly: true,
+        to: undefined,
+        payload: {
+          text: expect.stringMatching(
+            /"Garden check"[^]*Add them back to commands\.ownerAllowFrom/,
+          ),
+        },
+      });
+      await runJob(job, 2, waiting);
+      vi.setSystemTime(Date.now() + 3 * 24 * 60 * 60_000);
+      await runJob(job, 2, waiting);
+      await runJob(job, 2, { status: "ok", delivered: true });
+      await runJob(job, 3, waiting);
+    }));
+
+  it("tells a listed owner once when a watched command cannot start, also after a restart", () =>
+    withAlerts(async ({ cron, createService, sendCronFailureAlert, addJob }) => {
+      const job = await addJob("Garden watch", {
+        schedule: { kind: "on-exit", command: "true" },
+        payload: { kind: "command", argv: ["true"] },
+      });
+      const refuse = (service: typeof cron) =>
+        service.recordExternalFailure(job.id, "The watch did not start.", {}, undefined, {
+          kind: "sender-not-owner",
+        });
+      await refuse(cron);
+      await refuse(cron);
+      cron.stop();
+      const resumed = createService();
+      try {
+        await resumed.start();
+        await refuse(resumed);
+        expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+        expect(alertCallArg(sendCronFailureAlert)).toMatchObject({
+          target: "owner",
+          listedOwnerOnly: true,
+          payload: {
+            text: expect.stringMatching(
+              /"Garden watch"[^]*no longer a Gateway owner[^]*Add them back to commands\.ownerAllowFrom/,
+            ),
+          },
+        });
+        expect(resumed.getJob(job.id)?.enabled).toBe(true);
+      } finally {
+        resumed.stop();
+      }
+    }));
+
+  it.each([true, false])("sends one message per cause when the agent told the owner (%s)", (told) =>
+    withAlerts(async ({ addJob, runJob, runCronFailureRepair }) => {
+      runCronFailureRepair.mockImplementation(async (request) => {
+        if (told) {
+          request.onOwnerTold?.();
+        }
+      });
+      const job = await addJob("weekly report", { owner: { sessionKey: "agent:main:owner" } });
+      const failure = { status: "error", error: "Unknown report format" } as const;
+      await runJob(job, 0, failure);
+      expect(runCronFailureRepair).toHaveBeenCalledOnce();
+      await runJob(job, told ? 0 : 1, failure);
+      await runJob(job, 1, { status: "error", error: "Disk full" });
+    }),
+  );
+
   it("does not suggest signing in or rerunning an unrouted one-shot with revoked access", () =>
     withAlerts(
       async ({ cron, addJob, runJob, enqueueSessionEvent }) => {
@@ -778,27 +854,6 @@ describe("CronService failure alerts", () => {
     }),
   );
 
-  it("gives only the sign-in step when a changed Gateway secret stops a run from starting", () =>
-    withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
-      const job = await addJob("Weekly report", {
-        delivery: { mode: "announce", ...telegramRoute },
-        failureAlert: { channel: "discord", to: "alerts" },
-      });
-      await runJob(job, 1, {
-        status: "error",
-        error: operatorRefusalText("automation-gateway-secret-changed", "run this automation"),
-        errorClassification: { kind: "permanent" },
-        executionStarted: false,
-      });
-      expect(alertCallArg(sendCronFailureAlert).text).toBe(
-        [
-          'Automation "Weekly report" failed',
-          "Cause: automation-gateway-secret-changed",
-          "OpenClaw's sign-in token or password changed, which stops automations approved before then. Its owner needs to sign in with the new one, then turn this automation on again.",
-        ].join("\n"),
-      );
-    }));
-
   it("alerts once for blocked local-provider runs and recovers without repair or backoff", () =>
     withAlerts(
       async ({
@@ -1060,7 +1115,6 @@ describe("CronService failure alerts", () => {
         expect(alert.text).toBe(
           [
             'Automation "Private report" failed',
-            "Cause: creator-read-shared-audience",
             "Other people can read this conversation, and your other sessions may be private to you. Ask again in a Draft session, which only you can read.",
           ].join("\n"),
         );

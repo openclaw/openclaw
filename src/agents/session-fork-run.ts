@@ -1178,6 +1178,7 @@ export async function forkSessionLatestTurn<T>(
     /** Appended to the refusal the fork model reads for a tool outside its allowlist. */
     toolRefusalNote?: string;
     operatorAuthority: AdmittedRunOperatorAuthority | undefined;
+    senderIsOwner?: boolean;
     runId: string;
     timeoutMs: number;
     maxTokens?: number;
@@ -1256,7 +1257,7 @@ export async function forkSessionLatestTurn<T>(
   }
   const requester = input.requester ?? {
     ...turn?.requester,
-    senderIsOwner: input.operatorAuthority?.grant.owner === true,
+    senderIsOwner: input.senderIsOwner ?? input.operatorAuthority?.grant.owner === true,
   };
   const ownModel =
     !override?.profile &&

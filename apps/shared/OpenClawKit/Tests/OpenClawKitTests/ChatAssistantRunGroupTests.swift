@@ -67,6 +67,22 @@ struct ChatAssistantRunGroupTests {
         #expect(frames[1].includesLive)
     }
 
+    @Test(arguments: [true, false])
+    func `a line inside a turn never joins the next turn`(startsTurn: Bool) {
+        let line = ChatDelegatedActivity(
+            id: UUID(), runID: "run", timestamp: 2, kind: .resumed(yieldedAt: nil, resumedAt: nil), elapsed: nil)
+        func group(_ row: ChatTranscriptRow, run: String?, _ index: Int) -> ChatAssistantRunGroup {
+            ChatAssistantRunGroup(id: .run(run ?? "line", UUID(), index), runID: run, parts: [.row(row)])
+        }
+        let cells = ChatAssistantListCell.cells([
+            group(.message(Self.message("assistant", at: 1)), run: "run", 0),
+            group(.delegatedActivity(line), run: nil, 1),
+            group(.message(Self.message("assistant", at: 3, boundary: startsTurn)), run: "next", 2),
+        ][...])
+        #expect(cells.map(\.joinsAbove) == [false, true, !startsTurn])
+        #expect(cells.map(\.joinsBelow) == [true, !startsTurn, false])
+    }
+
     @Test
     func `resumed work shows one frame below the line that says what woke it`() throws {
         let wire = Data(#"""
@@ -94,6 +110,11 @@ struct ChatAssistantRunGroupTests {
             Issue.record("The wake line must stay above the resumed frame")
             return
         }
+        let cells = ChatAssistantListCell.cells(settled[...])
+        #expect(cells.map(\.joinsAbove) == [false, false, true, true, true, true])
+        #expect(cells.map(\.joinsBelow) == [false, true, true, true, true, false])
+        let trimmed = ChatAssistantListCell.cells(settled[2...])
+        #expect(trimmed.map(\.joinsAbove) == [false, false, true, true])
         let live = ChatAssistantRunGroup.build(
             rows, liveRunID: "second", hasLiveContent: true, searchActive: false)
         #expect(live.map(\.id) == settled.map(\.id))
