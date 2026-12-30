@@ -174,6 +174,7 @@ enum ChatQueuedMessagesMetrics {
 /// show as one stacked bubble that opens all of them.
 struct ChatQueuedMessagesStrip: View {
     let viewModel: OpenClawChatViewModel
+    let bottomGap: CGFloat
     let onEdit: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsList = false
@@ -193,7 +194,7 @@ struct ChatQueuedMessagesStrip: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.bottom, held.isEmpty ? 0 : ChatQueuedMessagesMetrics.bottomGap)
+        .padding(.bottom, held.isEmpty ? 0 : self.bottomGap)
         .animation(Self.animation(reduceMotion: self.reduceMotion), value: held.map(\.id))
         .onChange(of: held.count < 2) { _, single in
             if single { self.showsList = false }
