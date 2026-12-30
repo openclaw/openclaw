@@ -684,8 +684,6 @@ export type ChannelMessageActionAdapter = {
   }) => ChannelToolSend | null;
   /** @internal Forward the host-resolved message-action source to the send adapter. */
   forwardMessageActionSource?: boolean;
-  /** Add provider-specific fields to a confirmed core send's message-tool result. */
-  projectSendResult?: (result: MessageReceiptSourceResult) => Record<string, unknown>;
   prepareSendPayload?: (params: {
     ctx: ChannelMessageActionContext;
     to: string;

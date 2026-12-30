@@ -357,14 +357,9 @@ export async function executeSendAction(params: SendActionParams): Promise<{
           .join("\n")
       : "";
 
-  const projected =
-    result.deliveryStatus === "sent" && result.result
-      ? channelPlugin.actions?.projectSendResult?.(result.result)
-      : undefined;
   return {
     handledBy: "core",
-    // Core status and routing fields remain authoritative over provider projection.
-    payload: projected ? { ...projected, ...result } : result,
+    payload: result,
     ...(deliveredText ? { deliveredText } : {}),
     deliveredPayloads,
     sendResult: result,

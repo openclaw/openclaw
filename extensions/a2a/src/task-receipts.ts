@@ -83,6 +83,10 @@ export function getTaskReceipt(peerScope: string, taskId: string): TaskReceipt |
   return receipts.get(taskReceiptKey(peerScope, taskId));
 }
 
+export function revokeTaskReceipt(peerScope: string, taskId: string): void {
+  receipts.delete(taskReceiptKey(peerScope, taskId));
+}
+
 export function recordAcceptedSend(input: {
   peerScope: string;
   taskId: string | undefined;

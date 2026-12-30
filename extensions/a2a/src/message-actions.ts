@@ -27,13 +27,6 @@ export const a2aMessageActions: ChannelMessageActionAdapter = {
   supportsAction: ({ action }) => action === "read",
   prepareSendPayload: ({ payload }) => payload,
   forwardMessageActionSource: true,
-  projectSendResult: (result) => ({
-    ok: true,
-    messageId: result.messageId,
-    taskId: result.meta?.taskId,
-    ...(result.meta?.contextId !== undefined ? { contextId: result.meta.contextId } : {}),
-    readAvailable: result.meta?.readAvailable === true,
-  }),
   handleAction: async (ctx) => {
     if (ctx.action !== "read") {
       throw new Error(`Unsupported A2A action: ${ctx.action}`);

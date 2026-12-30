@@ -16,6 +16,7 @@ import {
   currentReceiptGeneration,
   isStorableContextId,
   recordAcceptedSend,
+  revokeTaskReceipt,
 } from "./task-receipts.js";
 
 const A2A_OUTBOUND_TIMEOUT_MS = 30_000;
@@ -103,6 +104,9 @@ export async function requestA2aPeer(params: {
   method: "SendMessage" | "GetTask";
   rpcParams: unknown;
   beforeRequest?: () => void;
+  onRejectedResult?: (result: unknown) => void;
+  timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<{ result: unknown; correlated: boolean }> {
   const { peer } = params;
   const reading = params.method === "GetTask";
@@ -119,12 +123,14 @@ export async function requestA2aPeer(params: {
     method: params.method,
     params: params.rpcParams,
   };
-  const signal = AbortSignal.timeout(A2A_OUTBOUND_TIMEOUT_MS);
+  const timeoutMs = params.timeoutMs ?? A2A_OUTBOUND_TIMEOUT_MS;
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const signal = params.signal ? AbortSignal.any([params.signal, deadline]) : deadline;
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const { response, release } = await fetchWithSsrFGuard({
       url: peer.url,
-      timeoutMs: A2A_OUTBOUND_TIMEOUT_MS,
+      timeoutMs,
       signal,
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(peer.url),
       auditContext: reading ? "a2a.outbound_read" : "a2a.outbound_send",
@@ -144,13 +150,13 @@ export async function requestA2aPeer(params: {
           : new Error(message);
       }
 
-      const parsed = A2aOutboundResponseSchema.safeParse(
-        await readProviderJsonResponse(response, `peer ${peer.name} A2A response`, {
-          requestHeaders: headers,
-          ...(reading ? { maxBytes: A2A_TASK_READ_MAX_BYTES } : {}),
-        }),
-      );
+      const body = await readProviderJsonResponse(response, `peer ${peer.name} A2A response`, {
+        requestHeaders: headers,
+        ...(reading ? { maxBytes: A2A_TASK_READ_MAX_BYTES } : {}),
+      });
+      const parsed = A2aOutboundResponseSchema.safeParse(body);
       if (!parsed.success) {
+        params.onRejectedResult?.(z.object({ result: z.unknown() }).safeParse(body).data?.result);
         throw new Error(`peer ${peer.name} returned an invalid A2A JSON-RPC response`);
       }
 
@@ -172,6 +178,7 @@ export async function requestA2aPeer(params: {
         if (reading) {
           throw taskReadRejection(error);
         }
+        params.onRejectedResult?.(result);
         const detail = redactProviderResponseErrorText(error.message, headers);
         throw new Error(`outbound A2A request to peer ${peer.name} failed: ${detail}`);
       }
@@ -220,6 +227,14 @@ export async function sendA2aChannelText(params: {
       configuration: { returnImmediately: true },
     },
     beforeRequest: params.assertDirectAdapterHandoff,
+    // A failed send can still name a task the peer has reassigned. The session that
+    // held its receipt must not read the new work as its own answer.
+    onRejectedResult: (rejected) => {
+      const taskId = A2aSendResultSchema.safeParse(rejected).data?.task?.id;
+      if (taskId) {
+        revokeTaskReceipt(peer.scope, taskId);
+      }
+    },
   });
   const accepted = A2aSendResultSchema.safeParse(result);
   if (!accepted.success) {

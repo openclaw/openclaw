@@ -1,6 +1,11 @@
-import { jsonResult, readStringParam } from "openclaw/plugin-sdk/channel-actions";
+import {
+  jsonResult,
+  readPositiveIntegerParam,
+  readStringParam,
+} from "openclaw/plugin-sdk/channel-actions";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import { captureChannelReadAuthority } from "openclaw/plugin-sdk/fetch-runtime";
+import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import { z } from "zod";
 import { A2aPeerReadError, requestA2aPeer, resolveA2aOutboundPeer } from "./outbound.js";
@@ -46,6 +51,7 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   }
   const assertAuthority = captureChannelReadAuthority();
   const peer = resolveA2aOutboundPeer({ cfg: ctx.cfg, accountId: ctx.accountId, to });
+  const timeoutMs = clampPositiveTimerTimeoutMs(readPositiveIntegerParam(ctx.params, "timeoutMs"));
   const directOperator = ctx.conversationReadOrigin === "direct-operator";
   assertAuthority?.();
   ctx.assertDirectAdapterHandoff?.();
@@ -68,8 +74,11 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
       peer,
       method: "GetTask",
       rpcParams: { id: taskId, historyLength: 0 },
+      timeoutMs,
+      signal: ctx.abortSignal,
     });
   } catch (error) {
+    ctx.abortSignal?.throwIfAborted();
     const retryable =
       error instanceof A2aPeerReadError ? error.retryable : isTransientNetworkError(error);
     const hint = retryable

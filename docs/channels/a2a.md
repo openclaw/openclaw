@@ -153,7 +153,7 @@ An agent can read the status and answer of a task it sent with the message tool:
 { "action": "send", "channel": "a2a", "target": "hermes", "message": "Summarize this report." }
 ```
 
-When the result has `readAvailable: true`, pass its `taskId` as `messageId`:
+When `result.meta.readAvailable` is `true`, pass `result.meta.taskId` as `messageId`:
 
 ```json
 { "action": "read", "channel": "a2a", "target": "hermes", "messageId": "<task-id>" }
@@ -163,7 +163,7 @@ The read returns `state`, `terminal`, `inputRequired`, the answer as `text`, and
 
 Only the session that sent the task can read it. OpenClaw checks this when each read starts. Access ends after 24 hours, when that session is reset, when the Gateway or the channel restarts, or when you change the peer's URL or token. OpenClaw keeps the 500 most recent tasks. After that, ask an operator to check the task with the peer. Don't send it again, because the peer may already have done the work.
 
-A read has 30 seconds to finish and accepts up to 1 MiB of JSON. Answer and status text are each limited to 64 KiB. Attachments and task history aren't returned.
+A read has 30 seconds to finish, or the `timeoutMs` you pass with it, and accepts up to 1 MiB of JSON. Answer and status text are each limited to 64 KiB. Attachments and task history aren't returned.
 
 ## Configuration reference
 

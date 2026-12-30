@@ -403,8 +403,6 @@ describe("A2A task reads through real host action admission", () => {
       kind: "send",
       handledBy: "core",
       payload: {
-        taskId,
-        readAvailable: true,
         result: { messageId: taskId, meta: { taskId, readAvailable: true } },
       },
     });
@@ -432,12 +430,11 @@ describe("A2A task reads through real host action admission", () => {
 
       const { result, details } = await sendThroughCore(f.context);
       const accepted = { taskId: "accepted-task", readAvailable: readable };
-      expect(result.payload).toMatchObject({ ...accepted, result: { meta: accepted } });
+      expect(result.payload).toMatchObject({ result: { meta: accepted } });
       expect(details.messageId).toBe("accepted-task");
       if (readable) {
-        expect(result.payload).toMatchObject({ contextId, result: { meta: { contextId } } });
+        expect(result.payload).toMatchObject({ result: { meta: { contextId } } });
       } else {
-        expect(result.payload).not.toHaveProperty("contextId");
         expect(result.payload).not.toHaveProperty("result.meta.contextId");
         if (typeof contextId === "string") {
           expect(JSON.stringify(result)).not.toContain(contextId);

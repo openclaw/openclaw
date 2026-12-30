@@ -753,6 +753,54 @@ describe("A2A source-bound task reads", () => {
     expect(f.fetchMock).not.toHaveBeenCalled();
   });
 
+  it("refuses a prior session once a rejected send reports its task as reassigned", async () => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    f.fetchMock.mockImplementationOnce(async (_url, init) => {
+      const { id } = JSON.parse(requestBodyText(init?.body)) as { id: string };
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32000, message: "Peer refused" },
+        result: { task: { id: "task-1", contextId: "ctx-oc-alpha" } },
+      });
+    });
+    const other = { sessionKey: "agent:main:webchat:other", sessionId: "incarnation-5" };
+    await expect(handleA2aTaskAction({ ...f.context, ...other })).rejects.toThrow("Peer refused");
+    f.fetchMock.mockClear();
+    await expect(f.read()).rejects.toThrow("SendMessage receipt");
+    expect(f.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("gives the peer the read's own deadline and keeps the default for sends", async () => {
+    const f = fixture();
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    await handleA2aTaskAction({ ...f.context, params: { ...f.context.params, timeoutMs: 60_000 } });
+    await f.read("task-1", { params: { timeoutMs: 60_000 } });
+    await f.read();
+    expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([30_000, 60_000, 30_000]);
+  });
+
+  it("stops a slow read at its deadline or when the caller cancels", async () => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    f.fetchMock.mockImplementation(
+      async (_url, init) =>
+        new Promise((_resolve, reject) => {
+          const { signal } = init!;
+          signal!.addEventListener("abort", () => reject(signal!.reason as Error), { once: true });
+        }),
+    );
+    await expect(f.read("task-1", { params: { timeoutMs: 20 } })).rejects.toThrow(
+      /Retry reading the same task ID/,
+    );
+    const caller = new AbortController();
+    const cancelled = f.read("task-1", { abortSignal: caller.signal });
+    await vi.waitFor(() => expect(f.fetchMock).toHaveBeenCalledTimes(3));
+    caller.abort(new Error("caller cancelled"));
+    await expect(cancelled).rejects.toThrow("caller cancelled");
+  });
+
   it("normalizes a conforming unknown state as nonterminal instead of rejecting the task", async () => {
     const f = fixture();
     await handleA2aTaskAction(f.context);
