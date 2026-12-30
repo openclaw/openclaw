@@ -9643,13 +9643,28 @@ private val internalReasoningTypes = setOf("thinking", "reasoning", "redacted_th
 
 private fun JsonObject.skipsCommentaryProjection(): Boolean = this["stopReason"].asJsonStringOrNull() == "error" || this["errorMessage"].asJsonStringOrNull() != null
 
+private fun String.isBlankForGallery(): Boolean = isBlank() && all(::isGatewayTrimChar)
+
+private fun JsonObject.isBlankFinalMarker(): Boolean {
+  val text = this["text"].asJsonStringOrNull() ?: return false
+  val signature = this["textSignature"].asJsonStringOrNull() ?: return false
+  return text.isBlankForGallery() && signature.startsWith("{") && parseTextSignature(signature)?.get("phase").asJsonStringOrNull() == "final_answer"
+}
+
+private fun ChatMessage.galleryMedia(): List<ChatMessageContent> = content.filterNot { it.type == "text" }
+
 private fun ChatMessage.isUncaptionedGallery(obj: JsonObject): Boolean {
-  if (role != "assistant" || isSyntheticDisplay || phase == "final_answer" || privateCommandRedactedContent != null) return false
-  if (obj["display"] != JsonPrimitive(true) || obj.skipsCommentaryProjection() || content.isEmpty()) return false
-  if (!content.all { it.type == "image" && (!it.base64.isNullOrBlank() || !it.url.isNullOrBlank() || !it.artifactId.isNullOrBlank()) }) return false
-  return obj["content"].asArrayOrNull()?.all { block ->
-    val type = block.asObjectOrNull()?.get("type").asJsonStringOrNull()
-    type == "image" || type in internalReasoningTypes
+  if (role != "assistant" || isSyntheticDisplay || obj["phase"].asJsonStringOrNull() == "final_answer" || privateCommandRedactedContent != null) return false
+  if (obj["display"] != JsonPrimitive(true) || obj.skipsCommentaryProjection() || isChatToolError(obj)) return false
+  val images = galleryMedia()
+  if (images.isEmpty() || !images.all { it.type == "image" && (!it.base64.isNullOrBlank() || !it.url.isNullOrBlank() || !it.artifactId.isNullOrBlank()) }) return false
+  return obj["content"].asArrayOrNull()?.all { element ->
+    val block = element.asObjectOrNull() ?: return@all false
+    when (block["type"].asJsonStringOrNull()) {
+      "image", in internalReasoningTypes -> true
+      "text", "input_text", "output_text" -> block.isBlankFinalMarker()
+      else -> false
+    }
   } == true
 }
 
@@ -10129,12 +10144,15 @@ private val ChatMessage.recapAnchorId: String
   get() = entryId ?: id
 
 private fun ChatMessage.savedGalleryIn(history: List<ChatMessage>): ChatMessage? {
+  val images = galleryMedia()
   var match: ChatMessage? = null
   for (row in history) {
-    if (row.entryId != entryId || row.content.isEmpty()) continue
+    if (row.entryId != entryId) continue
+    if (row.privateCommandRedactedContent != null || (row.isError && !isError)) return null
+    if (row.content.all { it.type == "text" && it.text?.isBlankForGallery() == true }) continue
     if (row.streamFallbackItemId == null) return null
-    if (row.content.filterNot { it.type == "text" } != content) continue
-    if (match != null || !row.isSyntheticDisplay || row.phase != "commentary") return null
+    if (row.galleryMedia() != images) continue
+    if (match != null || !row.isSyntheticDisplay || row.isError || row.phase != "commentary") return null
     match = row
   }
   return match

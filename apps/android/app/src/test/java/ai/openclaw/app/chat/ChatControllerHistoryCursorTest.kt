@@ -588,6 +588,38 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
+  fun blankFinalMarkersLeaveTheGalleryWithItsSavedOwner() =
+    runTest {
+      val images = galleryImages.joinToString(",")
+      val marker = """{"type":"text","text":"","textSignature":"{\"v\":1,\"id\":\"answer\",\"phase\":\"final_answer\"}"}"""
+      val caption = """{"type":"text","text":"Reading the index."}"""
+      val gallery = savedNote("a", "$caption,$images")
+
+      fun displayed(blocks: String) = """{"role":"assistant","display":true,"stopReason":"stop","content":[$blocks],"__openclaw":{"id":"message-1"}}"""
+
+      fun checkOwner(
+        blocks: String,
+        history: String,
+        vararg items: String?,
+      ) {
+        val (live, controller) = resetLiveNote(displayed(blocks), history)
+        assertEquals("final_answer", live.phase)
+        assertNull(live.streamFallbackItemId)
+        val saved = controller.messages.value
+        assertEquals(items.toList(), saved.map { it.streamFallbackItemId })
+        assertEquals(items.size, saved.map { it.id }.distinct().size)
+        val owner = saved.single { row -> row.content.any { it.type == "image" } }
+        assertEquals((1..5).map { "/media/proof-$it.png" }, owner.content.filter { it.type == "image" }.map { it.url })
+        assertEquals(live.id, owner.id)
+      }
+
+      checkOwner("$images,$marker", gallery, "a")
+      val leading = "$marker,$images"
+      checkOwner(leading, gallery, "a")
+      checkOwner(leading, "${savedNote("a", caption)},${displayed(leading)}", "a", null)
+    }
+
+  @Test
   fun refreshAndOverlappingHistoryKeepEachPartOfOneReply() =
     runTest {
       val first = savedNote("fragment-a")
