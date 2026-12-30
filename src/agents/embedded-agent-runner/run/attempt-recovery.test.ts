@@ -1778,6 +1778,139 @@ describe("recoverEmbeddedRunAttempt", () => {
     },
   );
 
+  it.each(
+    (["error", "body", "data"] as const).flatMap((carrier) =>
+      [false, true].flatMap((projected) =>
+        [
+          { source: "headers", stale: false, wait: 75_000 },
+          { source: "headers", stale: true, wait: 2_000 },
+          { source: "unlabelled companion", stale: false, wait: 75_000 },
+          { source: "unlabelled companion", stale: true, wait: 2_000 },
+          { source: "selected upstream", stale: false, wait: 75_000 },
+          { source: "selected upstream", stale: true, wait: 2_000 },
+        ].map((test) => Object.assign({ carrier, projected }, test)),
+      ),
+    ),
+  )(
+    "applies Google SDK envelope status to $source (stale $stale, response.$carrier, projected $projected)",
+    async ({ source, stale, carrier, projected, wait }) => {
+      const message = "Provider temporarily unavailable";
+      const headline = { message };
+      const timing = {
+        details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+      };
+      const upstream = (detail: object) => ({
+        attempts: [
+          { ...googleQuota, details: { error: { ...headline, ...googleQuota, ...detail } } },
+        ],
+      });
+      const primary = source === "selected upstream" ? upstream({}) : headline;
+      const companion =
+        source === "selected upstream"
+          ? upstream(timing)
+          : source === "headers"
+            ? headline
+            : { ...headline, ...timing };
+      const error = Object.assign(new Error(message), {
+        status: 503,
+        headers: { "retry-after": "2" },
+        ...(source !== "headers" && { errorBody: primary }),
+        response: {
+          ...(stale ? googleQuota : googleUnavailable),
+          ...(source === "headers" && { headers: new Headers({ "retry-after": "75" }) }),
+          [carrier]: carrier === "error" ? companion : { error: companion },
+        },
+      });
+      const projection = projected ? projectProviderError(error) : undefined;
+      const fixture = await recoverAfterTransportDrop({
+        ...(projection
+          ? { assistant: buildEmbeddedRunnerAssistant(projection) }
+          : promptError(error)),
+        noTools: true,
+        replaySafe: true,
+        providerRetryMaxRetries: 1,
+        providerRetryMaxDelayMs: 80_000,
+      });
+      expect(fixture.recovery.action).toBe("retry");
+      if (projection) {
+        await expect(fixture.recover()).resolves.toMatchObject({ action: "proceed" });
+        expect.soft(projection.retryAfterMs).toBe(wait);
+        expect(projection.errorBody).toContain(message);
+      } else {
+        await expect(fixture.recover()).rejects.toBe(error);
+      }
+      expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(wait, undefined);
+    },
+  );
+
+  it.each(
+    [false, true].flatMap((projected) =>
+      [
+        { name: "stale numeric response", status: 503, envelope: { status: 429 } },
+        { name: "stale Google response", status: 503, envelope: googleQuota },
+        {
+          name: "stale diagnostic inside a matching response",
+          status: 503,
+          envelope: { status: 503 },
+        },
+        { name: "matching quota", status: 429, envelope: { status: 429 } },
+      ].map((test) => Object.assign({ projected }, test)),
+    ),
+  )(
+    "paces active recovery without treating $name as new quota (projected $projected)",
+    async ({ status, envelope, projected }) => {
+      const retry = status === 503;
+      const quotaMessage = "Monthly usage limit reached";
+      const error = Object.assign(new Error(retry ? "503 status code (no body)" : quotaMessage), {
+        status,
+        headers: { "retry-after": "2" },
+        response: {
+          ...envelope,
+          error: {
+            ...googleQuota,
+            type: "usage_limit_reached",
+            message: quotaMessage,
+            authorization: "Bearer synthetic-provider-credential",
+            zPadding: "provider detail ".repeat(55),
+          },
+        },
+      });
+      const scenario = {
+        noTools: true,
+        replaySafe: true,
+        providerRetryMaxRetries: 1,
+        providerRetryMaxDelayMs: 80_000,
+      };
+      if (projected) {
+        const projection = projectProviderError(error);
+        const { requests } = await countRequests({
+          ...scenario,
+          assistant: buildEmbeddedRunnerAssistant(projection),
+        });
+        expect.soft(requests).toBe(retry ? 2 : 1);
+        expect.soft(projection.errorType).toBe(retry ? undefined : "usage_limit_reached");
+        expect.soft(projection.errorCode).toBe(retry ? "503" : "429");
+        expect(projection.errorBody).toContain(quotaMessage);
+        expect(projection.errorBody).toContain("[truncated]");
+        expect(projection.errorBody?.length).toBeLessThan(520);
+        expect(JSON.stringify(projection)).not.toContain("synthetic-provider-credential");
+      } else if (retry) {
+        const fixture = await recoverAfterTransportDrop({ ...scenario, ...promptError(error) });
+        expect(fixture.recovery.action).toBe("retry");
+        await expect(fixture.recover()).rejects.toBe(error);
+      } else {
+        await expect(
+          recoverAfterTransportDrop({ ...scenario, ...promptError(error) }),
+        ).rejects.toBe(error);
+      }
+      if (retry) {
+        expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(2_000, undefined);
+      } else {
+        expect(sleepWithAbort).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   const pacingNow = Date.parse("2026-06-11T00:00:00.000Z");
   const shortWait = { "retry-after": "2" };
   const rejectedBatch = JSON.stringify([

@@ -205,7 +205,7 @@ export function parseRetryAfterErrorTiming(
   try {
     const status = httpTimingStatus(error);
     const response = ownDataValue(error, "response");
-    const responseStatus = httpTimingStatus(response);
+    const responseStatus = httpDiagnosticTimingStatus(response);
     const direct = parseRetryAfterHeadersTiming(ownDataValue(error, "headers"), nowMs, status);
     // A nested response for a different HTTP status cannot extend the active wait.
     const responseTiming = httpTimingStatusesConflict(status, responseStatus)
@@ -604,12 +604,17 @@ function normalizeHttpDetails(
   return selected.map(normalize);
 }
 
-export function httpTimingStatus(record: unknown): number | undefined {
-  const raw = ownDataValue(record, "status") ?? ownDataValue(record, "statusCode");
+function numericHttpTimingStatus(raw: unknown): number | undefined {
   const status = typeof raw === "string" && /^[1-5]\d{2}$/u.test(raw.trim()) ? Number(raw) : raw;
   return typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599
     ? status
     : undefined;
+}
+
+export function httpTimingStatus(record: unknown): number | undefined {
+  return numericHttpTimingStatus(
+    ownDataValue(record, "status") ?? ownDataValue(record, "statusCode"),
+  );
 }
 
 export function httpTimingStatusesConflict(
@@ -619,22 +624,23 @@ export function httpTimingStatusesConflict(
   return active !== undefined && declared !== undefined && active !== declared;
 }
 
-function googleRestHttpTimingStatus(record: unknown): number | undefined {
-  if (ownDataValue(record, "statusCode") !== undefined) {
-    return undefined;
-  }
+export function httpDiagnosticTimingStatus(
+  record: unknown,
+  includeNumericStatus = true,
+): number | undefined {
+  const status = ownDataValue(record, "status");
   // AIP-193 represents these Google REST errors as a numeric HTTP code
   // paired with its canonical RPC status.
-  const code = ownDataValue(record, "code");
-  const rpcStatus = ownDataValue(record, "status");
-  return (code === 429 && rpcStatus === "RESOURCE_EXHAUSTED") ||
-    (code === 503 && rpcStatus === "UNAVAILABLE")
-    ? code
+  if (status === "RESOURCE_EXHAUSTED" || status === "UNAVAILABLE") {
+    if (ownDataValue(record, "statusCode") !== undefined) {
+      return undefined;
+    }
+    const code = status === "RESOURCE_EXHAUSTED" ? 429 : 503;
+    return ownDataValue(record, "code") === code ? code : undefined;
+  }
+  return includeNumericStatus
+    ? numericHttpTimingStatus(status ?? ownDataValue(record, "statusCode"))
     : undefined;
-}
-
-export function httpDiagnosticTimingStatus(record: unknown): number | undefined {
-  return httpTimingStatus(record) ?? googleRestHttpTimingStatus(record);
 }
 
 function normalizeHttpRetryRecord(
@@ -649,7 +655,7 @@ function normalizeHttpRetryRecord(
     remaining <= 0 ||
     httpTimingStatusesConflict(
       transportStatus,
-      checkResponseStatus ? httpDiagnosticTimingStatus(record) : googleRestHttpTimingStatus(record),
+      httpDiagnosticTimingStatus(record, checkResponseStatus),
     )
   ) {
     return undefined;

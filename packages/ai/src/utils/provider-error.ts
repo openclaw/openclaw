@@ -152,7 +152,7 @@ function projectionSource(snapshot: unknown) {
     selected.body != null
       ? selected.fromResponse
       : responseError !== undefined && nestedError === responseError;
-  return { error, response, nestedError, bodyValue, primaryFromResponse };
+  return { error, response, responseError, nestedError, bodyValue, primaryFromResponse };
 }
 
 export function providerTimingBody(snapshot: unknown): {
@@ -172,12 +172,12 @@ export function providerTimingBody(snapshot: unknown): {
     preview ?? { message: bodyValue },
   );
   const activeHttpStatus = httpTimingStatus(error) ?? httpTimingStatus(response);
+  const conflicts = (candidate: unknown) =>
+    httpTimingStatusesConflict(activeHttpStatus, httpDiagnosticTimingStatus(candidate));
+  const staleResponse = conflicts(response);
   if (
     primaryFromResponse &&
-    activeHttpStatus !== undefined &&
-    [response, preview, selectedAttempt ? undefined : record].some((carrier) =>
-      httpTimingStatusesConflict(activeHttpStatus, httpDiagnosticTimingStatus(carrier)),
-    )
+    (staleResponse || conflicts(preview) || (!selectedAttempt && conflicts(record)))
   ) {
     // The SDK can preserve a previous response here even when it is the only body available.
     return { body: undefined, excludedPrimaryTiming: true };
@@ -208,11 +208,7 @@ export function providerTimingBody(snapshot: unknown): {
       return [];
     }
     // A matching upstream attempt cannot make a different SDK response current.
-    if (
-      transport &&
-      (httpTimingStatusesConflict(activeHttpStatus, httpTimingStatus(transport)) ||
-        httpTimingStatusesConflict(activeHttpStatus, httpDiagnosticTimingStatus(envelope)))
-    ) {
+    if (transport && (staleResponse || conflicts(envelope))) {
       return [];
     }
     const {
@@ -220,12 +216,7 @@ export function providerTimingBody(snapshot: unknown): {
       payload: sdkPayload,
       selectedAttempt: sdkAttempt,
     } = selectedTimingRecord(envelope);
-    if (
-      !Array.isArray(sdk.details) ||
-      (transport &&
-        !sdkAttempt &&
-        httpTimingStatusesConflict(activeHttpStatus, httpDiagnosticTimingStatus(sdk)))
-    ) {
+    if (!Array.isArray(sdk.details) || (transport && !sdkAttempt && conflicts(sdk))) {
       return [];
     }
     const message = readProviderErrorField(sdk, "message");
@@ -254,8 +245,15 @@ export function providerTimingBody(snapshot: unknown): {
   return { body: companionDetails.length ? [body, ...companionDetails] : body };
 }
 
-function buildProjection(snapshot: unknown, signal?: AbortSignal) {
-  const { error, response, nestedError, bodyValue } = projectionSource(snapshot);
+function buildProjection(
+  snapshot: unknown,
+  signal: AbortSignal | undefined,
+  excludedPrimaryTiming: true | undefined,
+) {
+  const { error, response, responseError, nestedError, bodyValue } = projectionSource(snapshot);
+  // A rejected SDK body remains visible, but cannot supply failure labels.
+  const activeError =
+    excludedPrimaryTiming && nestedError === responseError ? undefined : nestedError;
   const status = [error?.status, error?.statusCode, response?.status, response?.statusCode].find(
     (value): value is number => typeof value === "number" && Number.isFinite(value),
   );
@@ -286,10 +284,11 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal) {
   const explicitCode =
     readProviderErrorField(error, "errorCode") ??
     readProviderErrorField(error, "code") ??
-    readProviderErrorField(nestedError, "code") ??
+    readProviderErrorField(activeError, "code") ??
     (error?.cause ? readCauseCode(error) : undefined);
   let errorCode = explicitCode ?? (status === undefined ? undefined : String(status));
   if (
+    !excludedPrimaryTiming &&
     (status === undefined || status === 401 || status === 403) &&
     isGenericTransportCode(explicitCode)
   ) {
@@ -324,7 +323,7 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal) {
   const errorType =
     readProviderErrorField(error, "errorType") ??
     readProviderErrorField(error, "type") ??
-    readProviderErrorField(nestedError, "type");
+    readProviderErrorField(activeError, "type");
   const projection: ProviderErrorProjection = {
     stopReason: signal?.aborted ? "aborted" : "error",
     errorMessage: stringifyField(errorMessage, 4096) ?? "Unknown provider error",
@@ -334,15 +333,18 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal) {
   };
   // The redacted object still has the selected status even when the JSON
   // formatter has to omit the entire body. Never keep the SDK response.
-  const diagnostic = asOptionalRecord(bodyValue) ?? body;
-  const failure = captureApiRejection(providerMessage, {
+  const diagnostic = excludedPrimaryTiming ? undefined : (asOptionalRecord(bodyValue) ?? body);
+  const activeMessage = excludedPrimaryTiming
+    ? readProviderErrorField(error, "message")
+    : providerMessage;
+  const failure = captureApiRejection(activeMessage, {
     status: rejectionStatus(error),
-    error: diagnostic === nestedError ? undefined : nestedError,
+    error: diagnostic === activeError ? undefined : activeError,
     errorBody: diagnostic,
     errorCode,
     errorType,
     param: error?.param,
-    message: providerMessage,
+    message: activeMessage,
   });
   if (isRedactedDiagnosticJson(diagnostic)) {
     // Without the original details a wrapper alone cannot confirm rejection.
@@ -358,7 +360,7 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal) {
     // redacted object still identifies its final attempt.
     const info = apiErrorInfo(nestedError, undefined, "rejection");
     failure.rejection = { ...info, message: info.message ?? "" };
-  } else if (!failure.rejection && rawMetadata) {
+  } else if (!excludedPrimaryTiming && !failure.rejection && rawMetadata) {
     failure.rejection = { message: providerMessage, code: errorCode, type: errorType };
   }
   return { projection, failure };
@@ -403,7 +405,7 @@ export function projectProviderError(
     try {
       snapshot = providerErrorRedactor?.(localSnapshot) ?? localSnapshot;
     } catch {}
-    const { projection, failure } = buildProjection(snapshot, signal);
+    const { projection, failure } = buildProjection(snapshot, signal, timing.excludedPrimaryTiming);
     const hasRetryTiming = retryAfterMsOverride !== undefined && projection.stopReason === "error";
     // Preserve the retry note used by existing readers. The selected floor
     // owns its value, including explicit absence after discarding a preview.
