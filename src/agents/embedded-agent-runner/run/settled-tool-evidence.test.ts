@@ -357,6 +357,40 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
     },
   );
 
+  it.each(["responseId", "turnId"] as const)(
+    "answers after a new %s reuses a skipped streamed write ID",
+    (identity) => {
+      const write = (id: string) =>
+        textAssistant(undefined, {
+          [identity]: id,
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id: "shared", name: "write", arguments: {}, async: true }],
+        });
+      const current = write("next");
+      const stopped = textAssistant();
+      const attempt = makeAttempt({
+        lastAssistant: stopped,
+        messagesSnapshot: [
+          write("first"),
+          write("first"),
+          makeTextToolResult("shared", "write", "Saved first", false, 1),
+          current,
+          makeTextToolResult("shared", "write", "Saved next", false, 2),
+          stopped,
+        ],
+        itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
+        toolMetas: [
+          { toolCallId: "shared", toolName: "write", replaySafe: false },
+          { toolCallId: "shared", toolName: "write", replaySafe: false },
+        ],
+      });
+      expect(continuation(attempt, { allowEmptyStopContinuation: true })).toEqual({
+        instruction: CONTINUATION,
+        disableTools: true,
+      });
+    },
+  );
+
   it.each([false, true])(
     "keeps a late read from consuming a same-ID result or terminal flag (terminal=%s)",
     (terminate) => {

@@ -327,22 +327,29 @@ function readSettledToolCalls(
   });
 }
 
-function isClosingToolFragment(
-  issued: EmbeddedRunAttemptResult["currentAttemptAssistant"],
-  fragment: NonNullable<EmbeddedRunAttemptResult["currentAttemptAssistant"]>,
-): boolean {
-  if (
-    !issued?.content.some((block) => block?.type === "toolCall" && block.async) ||
-    readSettledToolCalls(fragment).length > 0
-  ) {
-    return false;
-  }
+type ToolBatchAssistant = NonNullable<EmbeddedRunAttemptResult["currentAttemptAssistant"]>;
+
+function sameToolResponse(
+  issued: ToolBatchAssistant,
+  fragment: ToolBatchAssistant,
+): boolean | undefined {
   const responseId = issued.responseId?.trim();
   if (responseId && fragment.responseId?.trim()) {
     return responseId === fragment.responseId.trim();
   }
   const turnId = issued.turnId?.trim();
-  return Boolean(turnId && turnId === fragment.turnId?.trim());
+  return turnId && fragment.turnId?.trim() ? turnId === fragment.turnId.trim() : undefined;
+}
+
+function isClosingToolFragment(
+  issued: EmbeddedRunAttemptResult["currentAttemptAssistant"],
+  fragment: ToolBatchAssistant,
+): boolean {
+  return (
+    issued?.content.some((block) => block?.type === "toolCall" && block.async) === true &&
+    readSettledToolCalls(fragment).length === 0 &&
+    sameToolResponse(issued, fragment) === true
+  );
 }
 
 /** Runtime notice that resumes a transcript cut off at the provider's output limit. */
@@ -453,6 +460,9 @@ export function resolveSettledToolBatchEvidence(
   for (let i = latestUserIndex + 1; i < assistantIndex; i++) {
     const message = snapshot[i];
     if (message?.role === "assistant" && Array.isArray(message.content)) {
+      if (assistant && sameToolResponse(message, assistant) === false) {
+        continue;
+      }
       for (const block of message.content) {
         if (block?.type === "toolCall" && block.async && block.id && block.name) {
           unresolvedAsync.add(toolOccurrenceKey(block.id, block.name), block);
