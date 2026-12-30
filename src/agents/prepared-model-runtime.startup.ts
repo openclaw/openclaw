@@ -43,11 +43,11 @@ export class PreparedModelRuntimeStartup {
   update(
     event: "stage" | "publish" | "rejected" = "stage",
     uncommittedProfiles?: ReadonlySet<PreparedModelRuntimeOwner>,
-  ): void {
+  ): boolean {
     const current = this.host.isCurrent();
     const settling = event === "rejected" && this.host.background;
     if (!current && !settling) {
-      return;
+      return false;
     }
     const ready = PreparedModelRuntimeStartup.record(
       this.host.owners(),
@@ -65,14 +65,17 @@ export class PreparedModelRuntimeStartup {
           this.host.refreshCatalogs(retained);
         }
       }
+      return true;
     }
+    return false;
   }
 
-  static updateRemaining(owners: Iterable<PreparedModelRuntimeOwner>, settling: boolean): void {
+  static updateRemaining(owners: Iterable<PreparedModelRuntimeOwner>, settling: boolean) {
     const status = getPreparedModelRuntimeStartupStatus();
     if (status && (status.degraded || status.pendingAgents.length > 0)) {
-      PreparedModelRuntimeStartup.record(owners, status, settling);
+      return PreparedModelRuntimeStartup.record(owners, status, settling);
     }
+    return undefined;
   }
 
   private static record(

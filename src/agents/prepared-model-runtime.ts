@@ -57,7 +57,10 @@ import {
   type PreparedModelRuntimeSnapshot,
 } from "./prepared-model-runtime.owner.js";
 import { releasePreparedPluginPublication } from "./prepared-model-runtime.plugin-lifetime.js";
-import { notifyPreparedModelRuntimePublication } from "./prepared-model-runtime.publication-events.js";
+import {
+  failInvalidatedModelRuntimePublication,
+  notifyPreparedModelRuntimePublication,
+} from "./prepared-model-runtime.publication-events.js";
 import { PreparedModelRuntimePublicationQueue } from "./prepared-model-runtime.publication-queue.js";
 import {
   createPublishedModelRuntimeAccess,
@@ -604,9 +607,12 @@ export function refreshPreparedModelRuntimeSnapshots(
           replyDispatchPublication.remove(deferredAgentIds);
         }
         if (replacement.degraded) {
-          const published = authPublication.rejectReplacement(replacement, error);
-          startup?.update("rejected", published);
+          const settledProfiles = authPublication.rejectReplacement(replacement, error);
+          const restored = startup?.update("rejected", settledProfiles);
           pendingModelRuntimeReplacement = undefined;
+          if (settledProfiles && !restored) {
+            failInvalidatedModelRuntimePublication(error);
+          }
           return;
         }
       }
@@ -648,9 +654,15 @@ export function refreshPreparedModelRuntimeSnapshots(
         }
       }
     }
-    replyDispatchPublication.rebuild(owners.values());
+    const ready =
+      deferredAgentIds?.size && replacement.degraded
+        ? PreparedModelRuntimeStartup.updateRemaining(owners.values(), true)
+        : undefined;
+    replyDispatchPublication.rebuild(ready ?? owners.values());
     pendingModelRuntimeReplacement = undefined;
-    startup?.complete();
+    if (!ready) {
+      startup?.complete();
+    }
     const authOwners =
       adoptedAuthTransaction && authPublication.finishPublication(adoptedAuthTransaction, owners);
     replacement.resolve();

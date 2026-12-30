@@ -385,6 +385,8 @@ async function withInheritedProjection(
     snapshot: (agentId: string) => ReturnType<typeof getPreparedModelRuntimeSnapshot>;
     admission: () => ReturnType<typeof readAgentDatabaseAdmissionRefusal>;
     expectVisible: (agentId: string) => Promise<void>;
+    readMetadata: () => Promise<unknown>;
+    beginShutdown: () => void;
     releaseStartup: () => Promise<void>;
     preparation: Promise<unknown>;
     releaseProjection: (failProfile?: boolean) => Promise<void>;
@@ -396,7 +398,7 @@ async function withInheritedProjection(
   await withDeferredAgents(
     ["first", "observer", "second"],
     signal,
-    async ({ context, env, config, prepared, advanceConfig }) => {
+    async ({ context, env, config, prepared, advanceConfig, beginShutdown }) => {
       const { deferred } = scenario;
       const input = (agentId: string) => fixture.agentInput(agentId, config());
       const snapshot = (agentId: string) => getPreparedModelRuntimeSnapshot(input(agentId));
@@ -506,6 +508,8 @@ async function withInheritedProjection(
         await withinTest(projecting.promise, signal);
         await run({
           advanceConfig,
+          readMetadata: () => metadata.read({ agentId: "observer", includeModels: false }),
+          beginShutdown,
           profile,
           waitForProfile,
           snapshot,
@@ -659,6 +663,71 @@ it.for(["before", "after"] as const)(
   },
 );
 
+it.for(["waiting", "restored"] as const)(
+  "settles %s chat metadata when startup loses admission after grace",
+  async (state, { signal }) => {
+    await withInheritedProjection(
+      signal,
+      { deferred: "first", earlyFailure: true },
+      async ({
+        profile,
+        readMetadata,
+        beginShutdown,
+        releaseStartup,
+        releaseProjection,
+        snapshot,
+      }) => {
+        await releaseStartup();
+        const profileFailure = profile("first").catch((error: unknown) => error);
+        if (state === "restored") {
+          await profile("observer");
+          await nextEventLoopTurn();
+        }
+        const phases: string[] = [];
+        const unregister = registerPreparedModelRuntimePublicationListener(({ phase }) => {
+          if (phase === "failed" || phase === "published") {
+            phases.push(phase);
+          }
+        });
+        try {
+          let result: unknown;
+          const reading = readMetadata().then(
+            () => {
+              result = "published";
+            },
+            (error: unknown) => {
+              result = error;
+            },
+          );
+          await nextEventLoopTurn();
+          if (state === "waiting") {
+            expect(result).toBeUndefined();
+          } else {
+            await withinTest(reading, signal);
+            expect(result).toBe("published");
+          }
+          beginShutdown();
+          await releaseProjection();
+          const failure = await profileFailure;
+          expect(failure).toBeInstanceOf(Error);
+          await nextEventLoopTurn();
+          if (state === "waiting") {
+            expect(result).toBe(failure);
+            await reading;
+            expect(phases).toEqual(["failed"]);
+          } else {
+            expect(phases).toEqual([]);
+            expect(await withinTest(readMetadata(), signal)).toBeDefined();
+          }
+          expect(snapshot("first")).toBeUndefined();
+        } finally {
+          unregister();
+        }
+      },
+    );
+  },
+);
+
 it("publishes independent profile changes while another agent's admission is pending", async ({
   signal,
 }) => {
@@ -725,6 +794,7 @@ async function expectDispatch(signal: AbortSignal, agentId: string) {
 
 it.for([
   "commits",
+  "commits after the independent profile times out",
   "fails",
   "fails with a pre-grace profile",
   "reloads during pre-grace profile replay",
@@ -739,7 +809,8 @@ it.for([
     const shutdown = cancelAdopted || outcome === "shuts down during post-grace profile replay";
     const beforeGrace = reload || cancelAdopted || outcome === "fails with a pre-grace profile";
     const partial = outcome === "fails with another pending agent";
-    const reject = outcome !== "commits";
+    const profileTimeout = outcome === "commits after the independent profile times out";
+    const reject = outcome !== "commits" && !profileTimeout;
     const deferred = reject && !partial ? "second" : "first";
     const refresh = vi.spyOn(configuredRefresh, "refreshPreparedModelRuntimeSnapshotsNow");
     const updating = createDeferredCore();
@@ -864,6 +935,25 @@ it.for([
           expect(settled).toBe(false);
           expect(snapshot("observer")).toBeUndefined();
           expect(snapshot(deferred)).toBeUndefined();
+          if (profileTimeout) {
+            const expired = expect(independent).rejects.toThrow("timed out");
+            await vi.advanceTimersByTimeAsync(120_001);
+            await Promise.all([expired, finishing]);
+            expect(admission()).toBeUndefined();
+            expect(snapshot(deferred)).toBeDefined();
+            expect(snapshot("observer")).toBeUndefined();
+            expect(getPreparedModelRuntimeStartupStatus()).toMatchObject({
+              degraded: true,
+              pendingAgents: ["observer"],
+            });
+            await expectDispatch(signal, deferred);
+            hold.resolve();
+            await writer;
+            await expectDispatch(signal, "observer");
+            expect(snapshot("observer")).toBeDefined();
+            expect(getPreparedModelRuntimeStartupStatus()).toBeUndefined();
+            return;
+          }
           republished = false;
         } finally {
           hold.resolve();

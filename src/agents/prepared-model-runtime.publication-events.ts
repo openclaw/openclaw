@@ -51,6 +51,7 @@ export function notifyPreparedModelCatalogPublication(
 
 const publicationListeners = new Set<(event: PreparedModelRuntimePublicationEvent) => void>();
 let modelFactsRevision = 0;
+let publicationInvalidated = false;
 
 export const getPreparedModelFactsRevision = () => modelFactsRevision;
 
@@ -216,9 +217,18 @@ export function registerPreparedModelRuntimePublicationListener(
   return registerListener(publicationListeners, listener);
 }
 
+export function failInvalidatedModelRuntimePublication(error: Error): void {
+  if (publicationInvalidated) {
+    notifyPreparedModelRuntimePublication({ phase: "failed", error });
+  }
+}
+
 export function notifyPreparedModelRuntimePublication(
   event: PreparedModelRuntimePublicationEvent,
 ): void {
+  if (event.phase === "invalidated" || event.phase === "published" || event.phase === "failed") {
+    publicationInvalidated = event.phase === "invalidated";
+  }
   if (event.phase === "failed" || event.modelFactsChanged !== false) {
     modelFactsRevision++;
   }
