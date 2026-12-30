@@ -72,6 +72,11 @@ Keep the returned `jobId`. The other actions are:
 - `{ "action": "status" | "result" | "resume" | "cancel", "jobId": "..." }`
 - `{ "action": "capabilities" }`: lists the available engines. It does not test your account.
 
+If the Google capability check times out, retry it. A timeout does not mean Google research is disabled.
+The check uses the caller's cancellation signal when supplied. Without one, it waits up to 10 seconds.
+Set `plugin.deep-research.capabilities` in the [timeout map](/gateway/configuration-reference#operation-timeouts)
+to limit the check in milliseconds even when the caller supplies a signal. Earlier cancellation still wins.
+
 Starting again with the same key returns the existing job. A different request with the same key is
 rejected. The plugin returns results to the agent and never sends a channel message itself.
 

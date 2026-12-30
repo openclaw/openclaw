@@ -106,17 +106,17 @@ A command in `plugins.entries.acpx.config.agents.antigravity` replaces both laun
 
 ## Agent sessions in native chat
 
-A chat that uses an `acp-…` model can continue a session the agent saved itself, for example one you started in its terminal app. These commands need an owner or an `operator.admin` connection:
+Chats using an `acp-…` model can continue sessions saved by the agent, including terminal sessions. These commands require an owner or `operator.admin` connection:
 
-| Command                            | Effect                                                                                                                                                             |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `/acpx threads [filter]`           | Lists up to 10 of the agent's sessions for the chat's working directory. The filter matches titles and session IDs. The reply says when the search did not finish. |
-| `/acpx resume <session-id>`        | Attaches this chat to that session. Later messages use the agent's own history.                                                                                    |
-| `/acpx resume <session-id> --fork` | Forks the session and attaches to the fork. The original stays unchanged.                                                                                          |
+| Command                            | Effect                                                                                                         |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `/acpx threads [filter]`           | Searches titles and IDs in the chat's working directory. Lists up to 10 matches and flags incomplete searches. |
+| `/acpx resume <session-id>`        | Attaches this chat to that session. Later messages use the agent's own history.                                |
+| `/acpx resume <session-id> --fork` | Forks the session and attaches to the fork. The original stays unchanged.                                      |
 
-- In a chat that has not used an agent yet, add `--agent <id>`, for example `--agent antigravity`.
+- If this chat has not used an agent yet, add `--agent <id>`, for example `--agent antigravity`.
 - Attaching does not send this chat's earlier messages or startup instructions to the session, or import the agent's history into the transcript.
-- `/acpx resume` refuses while a turn is running. Run it again when the turn finishes.
+- `/acpx resume` refuses while a turn is running. Try again when it finishes.
 - An agent that does not support ACP `session/list` or `session/fork` says so in the reply. Attaching needs `session/resume` or `session/load`.
 - The working directory is the session's own, else the OpenClaw agent's `cwd`, else its workspace. The `agents.entries` key must match the agent id exactly, including letter case; otherwise `agents.defaults.cwd` or the workspace is used.
 - When a chat's tool access is restricted, Antigravity uses a private session store instead of the attached session, and `/acpx` notes this.
@@ -360,13 +360,15 @@ Each turn then gets an MCP server named `openclaw-tools`. With both settings on,
 
 ### Runtime operation timeout configuration
 
-Runtime startup and control operations have 120 seconds by default. For a slower host or harness:
+Startup and control requests default to 120 seconds. An explicit `timeoutSeconds` overrides `plugin.acpx.runtime-operation` for each request:
 
 ```bash
 openclaw config set plugins.entries.acpx.config.timeoutSeconds 180
 ```
 
-Turns use OpenClaw's agent and run timeouts instead, including `/acp timeout`, and can run longer than this limit. For `sessions_spawn`, use [`runTimeoutSeconds`](/tools/acp-agents/sessions) to limit each turn, including later turns in a persistent session. Omit it to use `agents.defaults.subagents.runTimeoutSeconds`. A value of `0` leaves the normal ACP agent timeout in effect.
+For `/acpx threads`, `timeoutSeconds` applies per page. Two four-second pages can finish with `timeoutSeconds: 7`. To change the whole search or fork deadline (default 120 seconds), set `plugin.acpx.native-session-command` in the [timeout map](/gateway/configuration-reference#operation-timeouts) in milliseconds.
+
+Turns can run longer under separate limits, including `/acp timeout`. For `sessions_spawn`, [`runTimeoutSeconds`](/tools/acp-agents/sessions) limits each turn, including later turns in persistent sessions. Omit it for `agents.defaults.subagents.runTimeoutSeconds` or set `0` for the normal ACP agent timeout.
 
 ### Idle agent processes
 

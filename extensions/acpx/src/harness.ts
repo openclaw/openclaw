@@ -174,7 +174,7 @@ export type AcpNativeSessionChat = Record<
   string
 >;
 
-type AcpInspectionBudget = { signal: AbortSignal; timeoutMs: number };
+export type AcpNativeSessionBudget = { commandSignal: AbortSignal; requestTimeoutMs: number };
 
 export function createAcpNativeSessionControls(params: {
   agent: keyof typeof NATIVE_TOOL_REQUIREMENTS;
@@ -192,17 +192,29 @@ export function createAcpNativeSessionControls(params: {
   };
   return {
     installed: () => inspect()?.launch.kind === "installed",
-    async list(chat: AcpNativeSessionChat, budget: AcpInspectionBudget, cursor?: string) {
+    async list(chat: AcpNativeSessionChat, budget: AcpNativeSessionBudget, cursor?: string) {
       const { listAgentSessions } = await import("acpx/runtime");
       return await listAgentSessions({
-        ...agentInspectionOptions(params.api, launch(), budget.signal, chat.cwd, budget.timeoutMs),
+        ...agentInspectionOptions(
+          params.api,
+          launch(),
+          budget.commandSignal,
+          chat.cwd,
+          budget.requestTimeoutMs,
+        ),
         cursor,
       });
     },
-    async fork(chat: AcpNativeSessionChat, sessionId: string, budget: AcpInspectionBudget) {
+    async fork(chat: AcpNativeSessionChat, sessionId: string, budget: AcpNativeSessionBudget) {
       const { forkAgentSession } = await import("acpx/runtime");
       return await forkAgentSession({
-        ...agentInspectionOptions(params.api, launch(), budget.signal, chat.cwd, budget.timeoutMs),
+        ...agentInspectionOptions(
+          params.api,
+          launch(),
+          budget.commandSignal,
+          chat.cwd,
+          budget.requestTimeoutMs,
+        ),
         sessionId,
       });
     },

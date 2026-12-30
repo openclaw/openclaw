@@ -9,9 +9,14 @@ import {
   escapeChatDisplayText,
   sanitizeChatDisplayText,
 } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { OpenClawPluginApi } from "../runtime-api.js";
 import { resolveAcpxOperationTimeoutMs } from "./config.js";
-import type { AcpNativeSessionChat, createAcpNativeSessionControls } from "./harness.js";
+import type {
+  AcpNativeSessionBudget,
+  AcpNativeSessionChat,
+  createAcpNativeSessionControls,
+} from "./harness.js";
 
 const COMMAND = "acpx";
 const LIST_LIMIT = 10;
@@ -36,9 +41,13 @@ export function createAcpxNativeSessionCommand(params: {
   api: OpenClawPluginApi;
   agents: ReadonlyMap<string, AcpxSessionAgent>;
 }): OpenClawPluginCommandDefinition {
-  function commandBudget(ctx: PluginCommandContext) {
-    const timeoutMs = resolveAcpxOperationTimeoutMs(params.api.pluginConfig, ctx.config);
-    return { signal: AbortSignal.timeout(timeoutMs), timeoutMs };
+  function commandBudget(ctx: PluginCommandContext): AcpNativeSessionBudget {
+    return {
+      commandSignal: AbortSignal.timeout(
+        resolveTimeoutMs("plugin.acpx.native-session-command", 120_000, ctx.config),
+      ),
+      requestTimeoutMs: resolveAcpxOperationTimeoutMs(params.api.pluginConfig, ctx.config),
+    };
   }
 
   async function resolveChat(ctx: PluginCommandContext, args: string[]) {
@@ -103,7 +112,7 @@ export function createAcpxNativeSessionCommand(params: {
     do {
       let page: AcpAgentSessionPage;
       try {
-        budget.signal.throwIfAborted();
+        budget.commandSignal.throwIfAborted();
         page = await agent.controls.list(chat, budget, cursor);
       } catch (error) {
         if (sessions.length === 0) {

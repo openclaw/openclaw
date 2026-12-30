@@ -11,6 +11,18 @@ import { parseValue } from "./validation.js";
 
 const RESULT_ENVELOPE_BYTES = 24_000;
 
+function capabilitySignal(config: OpenClawPluginApi["config"], caller?: AbortSignal) {
+  const timeoutMs = resolveTimeoutMs(
+    "plugin.deep-research.capabilities",
+    caller ? 0 : 10_000,
+    config,
+  );
+  if (!caller) {
+    return AbortSignal.timeout(timeoutMs);
+  }
+  return timeoutMs ? AbortSignal.any([caller, AbortSignal.timeout(timeoutMs)]) : caller;
+}
+
 export function createResearchTool(
   api: OpenClawPluginApi,
   context: OpenClawPluginToolContext<2>,
@@ -28,22 +40,28 @@ export function createResearchTool(
       signal?.throwIfAborted();
       const input = parseValue(researchToolSchema, args);
       if (input.action === "capabilities") {
-        let managed: unknown = {
-          available: false,
-          reason: "Google research is not activated for this conversation.",
-        };
+        const describeSignal = capabilitySignal(api.config, signal);
+        let managed: unknown;
         try {
-          const deadline = AbortSignal.timeout(
-            resolveTimeoutMs("plugin.deep-research.capabilities", 10_000, api.config),
-          );
           const descriptor = await managedClient(api, context)(
             { version: 1, action: "describe" },
-            signal ? AbortSignal.any([signal, deadline]) : deadline,
+            describeSignal,
           );
           managed = descriptor.ok ? descriptor : { available: false, reason: descriptor.reason };
         } catch {
           context.assertInvocationCurrent();
           signal?.throwIfAborted();
+          managed = describeSignal.aborted
+            ? {
+                available: false,
+                retryable: true,
+                reason:
+                  "Managed research capability check timed out. Retry the capabilities action.",
+              }
+            : {
+                available: false,
+                reason: "Google research is not activated for this conversation.",
+              };
         }
         return jsonResult({
           version: 1,

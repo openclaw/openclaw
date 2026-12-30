@@ -135,6 +135,7 @@ it("registers lazily and scans bounded recovery state without network, invokes w
       throw new Error("Expected one tool");
     }
     vi.mocked(runtime.gateway.request).mockRejectedValue(new Error("method unavailable"));
+    api.config.timeouts = { "plugin.deep-research.capabilities": 10_000 };
     const caller = new AbortController();
     const deadline = new AbortController();
     using timer = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
@@ -147,7 +148,10 @@ it("registers lazily and scans bounded recovery state without network, invokes w
     expect(caller.signal.aborted).toBe(false);
     expect(response.details).toMatchObject({
       portable: { runtime: "isolated-agent-runtime", nativeFunctionCallingRequired: false },
-      managed: { available: false },
+      managed: {
+        available: false,
+        reason: "Google research is not activated for this conversation.",
+      },
     });
     expect(runtime.llm.complete).not.toHaveBeenCalled();
     expect(open).toHaveBeenCalledTimes(1);

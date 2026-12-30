@@ -116,13 +116,18 @@ Use the ACP docs for harness-specific setup, permission modes, and model/runtime
 
 Use positive milliseconds in the top-level `timeouts` map. For example,
 `{ "timeouts": { "plugin.acpx.runtime-operation": 180000 } }` allows three
-minutes for native control operations. If set, the existing
-`plugins.entries.acpx.config.timeoutSeconds` takes precedence. Neither
-setting extends a turn deadline or disables cancellation.
+minutes per native control request. If set, `plugins.entries.acpx.config.timeoutSeconds`
+takes precedence over `plugin.acpx.runtime-operation`.
+
+`/acpx threads` has a separate deadline for searching across pages. With
+`timeoutSeconds: 7`, each page gets up to seven seconds, and the search still
+gets 120 seconds in total. Set `plugin.acpx.native-session-command` to change
+that total. Neither setting extends a turn deadline or disables cancellation.
 
 | Key (prefix each with `plugin.acpx.`) |   Default (ms) | What it controls                                                                                                             |
 | ------------------------------------- | -------------: | ---------------------------------------------------------------------------------------------------------------------------- |
-| `runtime-operation`                   |         120000 | Startup health check, native control requests, catalog inspection, and native session listing/forking                        |
+| `runtime-operation`                   |         120000 | Startup health check, native control requests, catalog inspection, and each native session list or fork request              |
+| `native-session-command`              |         120000 | Total search time for `/acpx threads`, or time to create the fork for `/acpx resume --fork`                                  |
 | `activity-grace` / `tool-liveness`    | 60000 / 900000 | How long normal activity or an active tool counts as recent progress                                                         |
 | `final-usage`                         |           1000 | Final usage lookup, also bounded by the remaining turn budget                                                                |
 | `approval-transport`                  |         130000 | Wait for the approval transport; does not extend an approval's validity                                                      |
