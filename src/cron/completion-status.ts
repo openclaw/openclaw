@@ -1,11 +1,31 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core";
-import { markdownToIRWithMeta } from "../../packages/markdown-core/src/ir.js";
+import {
+  collectMarkdownImageDestinations,
+  markdownToIRWithMeta,
+} from "../../packages/markdown-core/src/ir.js";
 import { stripHeartbeatToken } from "../auto-reply/heartbeat.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
 import { isSilentReplyText } from "../auto-reply/tokens.js";
 
+function isRenderableMarkdownImageSrc(raw: string): boolean {
+  const src = raw.trim();
+  if (!src) {
+    return false;
+  }
+  if (/^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+$/iu.test(src)) {
+    return true;
+  }
+  const url = URL.parse(src);
+  return url?.protocol === "https:" || url?.protocol === "http:";
+}
+
+function hasRenderableMarkdownImage(text: string): boolean {
+  return collectMarkdownImageDestinations(text).some(isRenderableMarkdownImageSrc);
+}
+
 function extractVisibleMarkdownText(text: string): string {
   const { ir, tables } = markdownToIRWithMeta(text, {
+    allowAllLinkSchemes: true,
     autolink: false,
     blockquotePrefix: "",
     enableTaskLists: true,
@@ -59,21 +79,27 @@ export function normalizeCronCompletionText(value: unknown): string | undefined 
   if (!text) {
     return undefined;
   }
+  const hasRenderableImage = hasRenderableMarkdownImage(text);
   const visible = extractVisibleMarkdownText(text);
-  if (!visible || isSilentReplyText(text) || isSilentReplyText(visible)) {
+  if (!hasRenderableImage && (!visible || isSilentReplyText(text) || isSilentReplyText(visible))) {
     return undefined;
   }
-  const visibleStripped = stripHeartbeatToken(visible, { mode: "message" });
-  if (visibleStripped.shouldSkip) {
+  const visibleStripped = visible
+    ? stripHeartbeatToken(visible, { mode: "message" })
+    : { shouldSkip: true, didStrip: false, text: "" };
+  if (!hasRenderableImage && visibleStripped.shouldSkip) {
     return undefined;
   }
   const stripped = stripHeartbeatToken(text, { mode: "message" });
-  if (stripped.shouldSkip) {
+  if (!hasRenderableImage && stripped.shouldSkip) {
     return undefined;
   }
   return (
-    (stripped.didStrip ? stripped.text : visibleStripped.didStrip ? visibleStripped.text : text) ||
-    undefined
+    (stripped.didStrip && stripped.text
+      ? stripped.text
+      : visibleStripped.didStrip && visibleStripped.text
+        ? visibleStripped.text
+        : text) || undefined
   );
 }
 

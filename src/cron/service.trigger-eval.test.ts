@@ -1912,6 +1912,14 @@ describe("cron trigger cadence", () => {
       })
       .mockResolvedValueOnce({
         status: "ok",
+        result: { outcome: "done", summary: "![](https://example.test/backup-chart.png)" },
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        result: { outcome: "done", summary: "![]()" },
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
         result: { outcome: "no_change", summary: "No delta" },
       })
       .mockResolvedValueOnce({
@@ -1942,7 +1950,7 @@ describe("cron trigger cadence", () => {
           payload: { kind: "script", script: "return {};" },
         }),
       );
-      for (let i = 0; i < 11; i += 1) {
+      for (let i = 0; i < 13; i += 1) {
         await h.cron.run(noneJob.id, "force");
       }
       const announcedJob = await h.cron.add(
@@ -1969,6 +1977,8 @@ describe("cron trigger cadence", () => {
         false,
         false,
         true,
+        true,
+        false,
         true,
         false,
         false,

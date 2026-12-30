@@ -72,6 +72,44 @@ describe("normalizeCronCompletionText", () => {
       label: "heartbeat prefix before fenced report",
       input: "HEARTBEAT_OK\n\n```\nBackup complete\n```",
     },
+    { label: "image-only HTTPS report", input: "![](https://example.test/backup-chart.png)" },
+    { label: "image-only HTTP report", input: "![](http://example.test/backup-chart.png)" },
+    {
+      label: "image-only base64 PNG report",
+      input: "![](data:image/png;base64,iVBORw0KGgo=)",
+    },
+    {
+      label: "image-only base64 SVG report",
+      input: "![](data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=)",
+    },
+    {
+      label: "reference-style image-only report",
+      input: "![][chart]\n\n[chart]: https://example.test/backup-chart.png",
+    },
+    {
+      label: "linked image-only report",
+      input: "[![](https://example.test/backup-chart.png)](https://example.test/dashboard)",
+    },
+    {
+      label: "table-cell image-only report",
+      input: "| ![](https://example.test/backup-chart.png) |\n| --- |",
+    },
+    {
+      label: "list-nested image-only report",
+      input: "- ![](https://example.test/backup-chart.png)",
+    },
+    {
+      label: "blockquoted image-only report",
+      input: "> ![](https://example.test/backup-chart.png)",
+    },
+    {
+      label: "heartbeat prefix before image-only report",
+      input: "HEARTBEAT_OK\n\n![](https://example.test/backup-chart.png)",
+    },
+    {
+      label: "heartbeat alt text on renderable image",
+      input: "![HEARTBEAT_OK](https://example.test/backup-chart.png)",
+    },
   ])("preserves visible content for $label", ({ input }) => {
     expect(normalizeCronCompletionText(input)).toBeDefined();
   });
@@ -103,6 +141,11 @@ describe("normalizeCronCompletionText", () => {
     { label: "silent-reply markdown table", input: "| NO_REPLY |\n| --- |" },
     { label: "empty task list item", input: "- [ ]" },
     { label: "task-list heartbeat token", input: "- [ ] HEARTBEAT_OK" },
+    { label: "empty markdown image", input: "![]()" },
+    { label: "whitespace-only markdown image destination", input: "![](   )" },
+    { label: "unsafe javascript markdown image", input: "![](javascript:alert(1))" },
+    { label: "empty base64 markdown image", input: "![](data:image/png;base64,)" },
+    { label: "heartbeat prefix before empty markdown image", input: "HEARTBEAT_OK\n\n![]()" },
   ])("suppresses silent or empty text for $label", ({ input }) => {
     expect(normalizeCronCompletionText(input)).toBeUndefined();
   });
