@@ -125,7 +125,9 @@ describeTelegramDispatch("dispatchTelegramMessage presentation and fallback poli
     });
     await dispatchWithContext({ context: createContext(), streamMode: "off" });
     expect(
-      deliverReplies.mock.calls.flatMap(([params]) => params.replies.map(({ text }) => text)),
+      deliverReplies.mock.calls.flatMap(([params]) =>
+        params.replies.map((reply: { text?: string }) => reply.text),
+      ),
     ).toEqual(["Visible answer"]);
   });
   it("does not send visible error fallbacks for room events", async () => {
