@@ -231,22 +231,22 @@ function MeetingRow(
 
 function Library(props: TranscriptsViewProps) {
   const sessions = createProjection(() => props.list?.sessions ?? [], [], { key: "selector" });
-  const formats = createMemo(
-    () => {
+  const formats = createMemo<{ day: Intl.DateTimeFormat; time: Intl.DateTimeFormat }>(
+    (previous) => {
       void props.list;
+      if (previous) {
+        const current = new Intl.DateTimeFormat().resolvedOptions();
+        const active = previous.day.resolvedOptions();
+        if (current.locale === active.locale && current.timeZone === active.timeZone) {
+          return previous;
+        }
+      }
       return {
         day: new Intl.DateTimeFormat(undefined, { year: "numeric", month: "long", day: "numeric" }),
         time: new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }),
       };
     },
-    {
-      lazy: true,
-      equals: (previous, next) => {
-        const before = previous.day.resolvedOptions();
-        const after = next.day.resolvedOptions();
-        return before.locale === after.locale && before.timeZone === after.timeZone;
-      },
-    },
+    { lazy: true },
   );
   const days = createMemo(() => {
     if (!sessions.length) {

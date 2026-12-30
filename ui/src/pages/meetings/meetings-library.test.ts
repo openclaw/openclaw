@@ -173,6 +173,7 @@ it("does not reformat unchanged rows on refresh and still presents changed meeti
   expect(time).toHaveBeenCalledTimes(3);
   date.mockClear();
   time.mockClear();
+  formatters.mockClear();
 
   button(page, "Refresh").click();
   await waitForSolid(() => {
@@ -182,6 +183,8 @@ it("does not reformat unchanged rows on refresh and still presents changed meeti
   expect(page.querySelector(".meetings-row")).toBe(row);
   expect(date).not.toHaveBeenCalled();
   expect(time).not.toHaveBeenCalled();
+  expect(formatters.mock.calls.every(([, options]) => options === undefined)).toBe(true);
+  expect(formatters.mock.calls.length).toBeLessThanOrEqual(1);
 
   sessions[0] = {
     ...sessions[0]!,
