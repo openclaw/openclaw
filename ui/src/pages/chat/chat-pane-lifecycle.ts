@@ -12,6 +12,7 @@ import {
   disposeQuestionPromptState,
   handleQuestionPromptEvent,
 } from "../../app/question-prompt.ts";
+import { patchSettings } from "../../app/settings.ts";
 import { readPresenceEntries } from "../../app/user-profile.ts";
 import { BROWSER_ANNOTATION_EVENT } from "../../components/browser/browser-annotation-event.ts";
 import { hasModalSurface } from "../../components/overlay-registry.ts";
@@ -722,11 +723,18 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       }
     }
     if (this.state) {
+      const board = this.resolveBoardView();
       const layout = resolveSidebarLayoutForBoard({
-        board: this.resolveBoardView(),
+        board,
         layout: this.state.sidebarLayout,
         paneWidth: () => this.paneWidth,
       });
+      if (
+        this.context.gateway.snapshot.hello &&
+        board.available === Boolean(this.state.settings.dashboardPanelUnavailable)
+      ) {
+        this.state.settings = patchSettings({ dashboardPanelUnavailable: !board.available });
+      }
       this.setConversationVisible(this.isSlotShown(layout, "conversation"));
       if (
         this.context.gateway.snapshot.hello &&

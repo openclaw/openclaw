@@ -137,6 +137,7 @@ export class ShellChromeOwner {
   private readonly navDrawerSwipe: NavDrawerSwipeLoader;
   private contentWidth: number | undefined;
   private restoredLayoutPending = true;
+  private restoredSessionKey: string | undefined;
   private navDrawerFocusFrame: number | undefined;
   constructor(private readonly host: ShellChromeHost) {
     this.palette = new ShellCommandPaletteOwner(host, {
@@ -407,12 +408,17 @@ export class ShellChromeOwner {
 
   private reserveRestoredLayout(): boolean {
     const host = this.host;
-    const { routeId, renderedSessionKey } = host.routeState;
+    const { routeId, routeFailed, renderedSessionKey } = host.routeState;
     if (routeId === undefined) {
       return false;
     }
-    if (!isSessionRouteId(routeId)) {
+    const movedOn =
+      this.restoredSessionKey !== undefined &&
+      renderedSessionKey !== undefined &&
+      renderedSessionKey !== this.restoredSessionKey;
+    if (!isSessionRouteId(routeId) || routeFailed || renderedSessionKey === null || movedOn) {
       this.restoredLayoutPending = false;
+      this.restoredSessionKey = undefined;
       reserveRestoredPanel(null);
       return false;
     }
@@ -426,6 +432,7 @@ export class ShellChromeOwner {
       return false;
     }
     this.restoredLayoutPending = false;
+    this.restoredSessionKey = reservation?.sessionKey;
     reserveRestoredPanel(reservation);
     return reservation !== null;
   }

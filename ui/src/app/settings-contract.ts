@@ -213,6 +213,7 @@ export type UiSettings = {
   sessionFilesDisplay?: SessionFilesDisplay;
   sidebarSessionLayouts?: SidebarSessionLayouts;
   sidebarSessionActivePanels?: SidebarSessionActivePanels;
+  dashboardPanelUnavailable?: boolean;
   navCollapsed: boolean;
   navWidth: number;
   sidebarAgentsMode?: "chip" | "roster";

@@ -24,6 +24,7 @@ import "../../styles/chat/mobile-host.css";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { projectPresentation } from "../../lib/reactive/presentation.ts";
 import type { ElementProperties } from "../../types/solid-elements.d.ts";
 import { reserveRestoredChatPanel } from "./components/chat-sidebar-region-geometry.ts";
 import type {
@@ -183,8 +184,9 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
     const [first] = props.layout.columns;
     return width && first ? { ...props.layout, columns: [{ ...first, width }] } : props.layout;
   });
+  const presented = createMemo(() => projectPresentation(props.visualPresentation ?? true));
   const restoredPanel = createMemo(() =>
-    props.layout.open === true && props.visualPresentation?.isPresented() !== false
+    props.layout.open === true && presented().read()
       ? { layout: restoredLayout(), presentation: props.presentation }
       : null,
   );
