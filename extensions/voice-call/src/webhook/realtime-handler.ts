@@ -83,6 +83,12 @@ const RECENT_FINAL_USER_TRANSCRIPT_TTL_MS = 2_000;
 const BARGE_IN_REQUIRED_LOUD_CHUNKS = 2;
 const CALLER_SPEECH_RMS_THRESHOLD = 0.035;
 
+function hasResultError(result: unknown): result is { error: unknown } {
+  return (
+    result !== null && typeof result === "object" && !Array.isArray(result) && "error" in result
+  );
+}
+
 function withFallbackConsultQuestion(args: unknown, fallback: string | undefined): unknown {
   const providerQuestion = readRealtimeVoiceConsultQuestion(args);
   const question = fallback?.trim();
@@ -206,6 +212,7 @@ type RealtimeCallEndCause = "completed" | "disconnect" | "shutdown" | "inactivit
 type RealtimeTelephonyBinding = {
   bridge: ActiveRealtimeVoiceBridge;
   acknowledgeCarrierMark: (markName?: string) => void;
+  sendDtmf: (digits: string) => Promise<void>;
   close: (cause?: RealtimeCallEndCause) => Promise<void>;
   endCall: () => void;
   noteMediaActivity: () => void;
@@ -531,6 +538,10 @@ export class RealtimeCallHandler {
       return { success: false, error: "This realtime provider cannot speak a mid-call prompt." };
     }
     return speakOnRealtimeBridge(this.activeBridgesByCallId, callId, instructions);
+  }
+
+  sendDtmf(callId: string, digits: string): Promise<void> | undefined {
+    return this.activeTelephonyBindingsByCallId.get(callId)?.sendDtmf(digits);
   }
 
   playVoicemail(callId: string, instructions: string): Promise<void> | undefined {
@@ -1019,6 +1030,9 @@ export class RealtimeCallHandler {
                 if (sessionClosed || !this.isActiveBridgeOwner(callId, owner)) {
                   throw new Error("Realtime call delegation owner is no longer active");
                 }
+                if (hasResultError(result)) {
+                  throw new Error("Agent consultation failed");
+                }
                 const text = readSpeakableRealtimeVoiceToolResult(result, {
                   keys: ["text", "output"],
                   maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
@@ -1191,6 +1205,7 @@ export class RealtimeCallHandler {
       onEvent: (event) => {
         if (event.direction === "client" && event.type === "session.continuity.reset") {
           outboundGreeting.resetSession();
+          activity.resetPacedReplay();
           audioController.finishGreeting();
           const turnId = harness.talk.activeTurnId;
           const owner = nativeConsultOwner;
@@ -1338,17 +1353,15 @@ export class RealtimeCallHandler {
         return;
       }
       outboundGreeting.noteInputAudio(audio);
-      if (
-        outboundGreeting.isBlocked() ||
-        hostSpeech.blocksInput() ||
-        audioController.isGreetingPlaying()
-      ) {
+      if (outboundGreeting.isBlocked() || hostSpeech.blocksInput()) {
+        return;
+      }
+      if (audioController.isGreetingPlaying()) {
+        audioController.holdCallerAudio(audio);
         return;
       }
       const inputRms = calculateMulawRms(audio);
-      if (inputRms >= CALLER_SPEECH_RMS_THRESHOLD) {
-        activity.noteSpeech();
-      }
+      activity.noteInputAudio(audio.length, inputRms >= CALLER_SPEECH_RMS_THRESHOLD);
       if (speechDetector.accept({ rms: inputRms, peak: 0 })) {
         audioController.noteCallerSpeech();
         outboundGreeting.claim();
@@ -1427,6 +1440,18 @@ export class RealtimeCallHandler {
     };
     const telephonyBinding: RealtimeTelephonyBinding = {
       bridge: session,
+      sendDtmf: (digits) =>
+        new Promise((resolve, reject) => {
+          if (!/^[0-9A-D*#wW]+$/.test(digits)) {
+            throw new Error("DTMF digits must be 0-9, A-D, *, #, w or W.");
+          }
+          if (bindingClosed || ws.readyState !== WebSocket.OPEN) {
+            throw new Error("No open realtime DTMF stream; do not retry.");
+          }
+          ws.send(JSON.stringify({ event: "dtmf", streamSid, dtmf: { digits } }), (error) =>
+            error ? reject(new Error("DTMF outcome unknown; do not retry.")) : resolve(),
+          );
+        }),
       acknowledgeCarrierMark: (markName) => {
         audioPacer.acknowledgeMark(markName);
         if (!markName) {
@@ -1609,11 +1634,6 @@ export class RealtimeCallHandler {
     }
     const handler = this.toolHandlers.get(name);
     const startedAt = Date.now();
-    const hasResultError = (result: unknown): result is { error: unknown } => {
-      return (
-        result !== null && typeof result === "object" && !Array.isArray(result) && "error" in result
-      );
-    };
     const submitFinalToolResult = async (result: unknown): Promise<unknown> => {
       if (!delegation) {
         await bridge.submitToolResult(bridgeCallId, result);

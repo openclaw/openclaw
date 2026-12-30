@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanupEmbeddedAttemptSessionPhase } from "../agents/embedded-agent-runner/run/attempt-session-settle.js";
+import { flushEmbeddedAttemptTrajectoryRecorder } from "../agents/embedded-agent-runner/run/attempt-trajectory-flush.js";
 import { createEmbeddedAttemptDeferredLifecycleOwner } from "../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
@@ -17,10 +18,16 @@ import {
 import { sessionSharingTestContext } from "../gateway/server-methods/sessions-sharing.test-support.js";
 import { trajectoryArchiveHandlers } from "../gateway/server-methods/sessions-trajectory-archive.js";
 import type { RespondFn } from "../gateway/server-methods/types.js";
+import { collectAgentCleanupMetrics } from "../infra/agent-cleanup-metrics.js";
 import * as databaseEngine from "../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
+import {
+  readSqliteDatabaseScopedWriteToken,
+  sqliteSessionIdWriteScope,
+} from "../infra/sqlite-database-admission.js";
 import { createDiagnosticEmbeddedRunOwner } from "../logging/diagnostic-run-activity.js";
 import { fileLogTransport } from "../logging/logger-file-transport.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -122,7 +129,7 @@ async function eventTypes(target: Target) {
   return (await loadSqliteTrajectoryRuntimeEvents(target)).map((event) => event.type);
 }
 
-it("preserves legacy text and compressed events across two recorders and retires the old rows", async () => {
+it("preserves legacy text and compressed events across two recorders and retires the old rows without invalidating transcript receipts", async () => {
   await withTrajectoryState("upgrade", async ({ target }) => {
     const events = [0, 1].map((seq) =>
       createTrajectoryEvent({ type: "old", seq, sessionId: target.sessionId }),
@@ -137,10 +144,14 @@ it("preserves legacy text and compressed events across two recorders and retires
       .get()?.bytes;
     assert(typeof stored === "number" && stored > 0);
     const pageSize = Number(database.db.prepare("PRAGMA page_size").get()?.page_size);
+    const scopes = [target.sessionKey, sqliteSessionIdWriteScope(target.sessionId)];
+    const receipt = readSqliteDatabaseScopedWriteToken(database.db, scopes);
+    expect(receipt).toBeTypeOf("string");
     const recorder = await createRecorder(target);
     recorder.recordEvent("new");
     await recorder.flush();
     await retention.accepted;
+    expect(readSqliteDatabaseScopedWriteToken(database.db, scopes)).toBe(receipt);
     expect(loadSqliteTrajectoryRuntimeEventRowsSync({ ...target, afterSeq: 0 })).toEqual([
       { seq: 1, event: events[1] },
       { seq: 2, event: expect.objectContaining({ type: "new" }) },
@@ -570,6 +581,75 @@ it("persists repeated events and retains the worker owner without a main-thread 
     expect(await loadSqliteTrajectoryRuntimeEvents(target)).toEqual([event, event, event]);
     expect([scans.mock.calls.length, publications.mock.calls.length]).toEqual([1, 1]);
     expect(getOpenClawAgentDatabaseIfOpen(databaseOptions)).toBeUndefined();
+  });
+});
+
+it("reports which trajectory flush is queued and commits both attempts after cleanup times out", async () => {
+  await withTrajectoryState("trajectory-flush-steps", async ({ target }) => {
+    const runId = "trajectory-run";
+    const first = await createRecorder(target, { runId });
+    const next = await createRecorder(target, { runId });
+    first.recordEvent("first");
+    next.recordEvent("next");
+
+    const capture = execution.captureOpenClawAgentDatabaseExecutionAsync;
+    const resume = createDeferredCore();
+    let releasing: string | undefined;
+    vi.spyOn(execution, "captureOpenClawAgentDatabaseExecutionAsync").mockImplementationOnce(
+      async (...args) => {
+        await resume.promise;
+        const owner = await capture(...args);
+        return {
+          ...owner,
+          release: () => {
+            releasing = first.describeFlushState();
+            return owner.release();
+          },
+        };
+      },
+    );
+
+    const scope = new AsyncWorkScope();
+    const metrics = collectAgentCleanupMetrics();
+    const counts = () =>
+      metrics.read()?.steps.find(({ step }) => step === "openclaw-trajectory-flush");
+    const warnings: string[] = [];
+    const log = { warn: (message: string) => warnings.push(message) };
+    const cleanup = (trajectoryRecorder: typeof first) =>
+      flushEmbeddedAttemptTrajectoryRecorder({
+        runId,
+        sessionId: target.sessionId,
+        trajectoryRecorder,
+        log,
+      });
+
+    try {
+      vi.stubEnv("OPENCLAW_TRAJECTORY_FLUSH_TIMEOUT_MS", "5");
+      vi.useFakeTimers();
+      try {
+        const result = scope.run(() =>
+          Promise.all([cleanup(first), cleanup(first), cleanup(next)]),
+        );
+        await vi.advanceTimersByTimeAsync(5);
+        await result;
+        expect(counts()).toMatchObject({ pending: 3, timeouts: 3, success: 0 });
+        expect(warnings.filter((line) => line.includes("flushStage=capture"))).toHaveLength(2);
+        expect(warnings.filter((line) => line.includes("flushStage=queue"))).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+        resume.resolve();
+        await scope.drain();
+      }
+      expect(counts()).toMatchObject({ pending: 0, timeouts: 3, success: 3, rejection: 0 });
+    } finally {
+      metrics.stop();
+    }
+    expect(releasing).toContain("pendingRows=0 queuedBytes=0");
+    expect(releasing).toContain("flushStage=release");
+    expect(first.describeFlushState()).toBeUndefined();
+    expect(next.describeFlushState()).toBeUndefined();
+    expect(await eventTypes(target)).toEqual(["first", "next"]);
   });
 });
 
@@ -1052,6 +1132,7 @@ it("bounds 2,000 queued events while a background append awaits settlement", asy
       recordCalls(0, 32);
       await committed.promise;
       recordCalls(32, 1_000);
+      expect(recorder.describeFlushState()).toContain("flushStage=append");
       recordCalls(1_000, 2_000);
     } finally {
       release.resolve();

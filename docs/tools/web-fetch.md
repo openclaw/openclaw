@@ -54,7 +54,7 @@ Hooks and Code Mode do. `text`, `title`, and `warning` share the `maxChars` limi
 1. OpenClaw sends an HTTP GET with a Chrome-like User-Agent. It blocks private and internal hosts, and checks every redirect.
 2. It extracts the main content with Readability.
 3. If that fails, or the page needs JavaScript, it tries a fetch provider such as Firecrawl when one is available.
-4. It caches the result for 15 minutes. Set `tools.web.fetch.cacheTtlMinutes: 0` to turn the cache off. A provider can have its own cache, such as Firecrawl's `maxAgeMs`.
+4. It caches results for 15 minutes by default. If a direct download is interrupted, `web_fetch` skips caching the partial response so you can retry the same URL. Set `tools.web.fetch.cacheTtlMinutes: 0` to turn the cache off. A provider can have its own cache, such as Firecrawl's `maxAgeMs`.
 
 If a fetch takes more than five seconds, the channel shows
 `Fetching page content...`.

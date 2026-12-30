@@ -360,6 +360,7 @@ export function resolveFinalDoctorHealthContributions(params: {
             const runWithPluginMetadataSnapshot = (ctx as DoctorHealthCheckContext)
               .runWithPluginMetadataSnapshot;
             return collectWorkspaceStatusHealthFindings(ctx.cfg, {
+              env: ctx.env,
               pluginVersionReadiness,
               ...(runWithPluginMetadataSnapshot ? { runWithPluginMetadataSnapshot } : {}),
             });
@@ -375,6 +376,7 @@ export function resolveFinalDoctorHealthContributions(params: {
         const { collectWorkspaceStatusHealthFindings } =
           await import("../commands/doctor-workspace-status.js");
         const findings = collectWorkspaceStatusHealthFindings(ctx.cfg, {
+          env: ctx.env,
           pluginVersionReadiness,
           ...(ctx.runWithPluginMetadataSnapshot
             ? { runWithPluginMetadataSnapshot: ctx.runWithPluginMetadataSnapshot }
@@ -667,9 +669,14 @@ export function resolveFinalDoctorHealthContributions(params: {
         const { note } = await import("../../packages/terminal-core/src/note.js");
         for (const { agentId, workspaceDir, labelAgent } of resolveDoctorWorkspaceSuggestionScopes(
           ctx.cfg,
+          ctx.env,
         )) {
           const prefix = labelAgent ? `Agent "${agentId}": ` : "";
-          for await (const suggestion of collectWorkspaceSuggestionNotes(workspaceDir)) {
+          for await (const suggestion of collectWorkspaceSuggestionNotes(workspaceDir, {
+            cfg: ctx.cfg,
+            env: ctx.env,
+            agentId,
+          })) {
             note(`${prefix}${suggestion}`, "Workspace");
           }
         }

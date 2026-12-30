@@ -123,6 +123,8 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   githubPublicationAvailable?: boolean;
   disableToolSearch?: true;
   compactionForbidden?: boolean;
+  reuseChatPrompt?: boolean;
+  onlyAccount?: import("../../prompt-cache-keep-warm-candidates.js").ServedAccount;
   sessionReadScopeKey?: string;
   admittedRunContext: NonNullable<RunEmbeddedAgentParams["admittedRunContext"]>;
   prepareSessionProjectGuidance?: (canCreateSessions?: boolean) => Promise<string | undefined>;

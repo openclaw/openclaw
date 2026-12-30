@@ -4,6 +4,7 @@ import type {
   SystemAgentChatResult,
   SystemAgentSetupDetectResult,
   SystemAgentSetupVerifyResult,
+  WizardNextParams,
   WizardNextResult,
   WizardStartResult,
 } from "../../packages/gateway-protocol/src/index.js";
@@ -20,9 +21,10 @@ import type {
   ActivateSetupInferenceResult,
   SetupInferenceDetection,
 } from "../system-agent/setup-inference.js";
+import { sleep } from "../utils/sleep.js";
 import { t } from "../wizard/i18n/index.js";
 import { WizardCancelledError, type WizardPrompter } from "../wizard/prompts.js";
-import { answerGatewayWizardStep } from "./gateway-wizard-step.js";
+import { answerGatewayWizardStep, completeGatewayBrowserStep } from "./gateway-wizard-step.js";
 import { requestOnboardingWelcome } from "./onboard-welcome.js";
 
 const GATEWAY_SETUP_DETECT_TIMEOUT_MS = 40_000;
@@ -31,6 +33,8 @@ const GATEWAY_CODEX_SETUP_ACTIVATE_TIMEOUT_MS = 480_000;
 const GATEWAY_SETUP_VERIFY_TIMEOUT_MS = 30_000;
 const GATEWAY_SYSTEM_AGENT_CHAT_TIMEOUT_MS = 190_000;
 const GATEWAY_RESTART_WAIT_TIMEOUT_MS = 45_000;
+const GATEWAY_SIGN_IN_POLL_TIMEOUT_MS = 30_000;
+const GATEWAY_OFFLINE_CANCEL_TIMEOUT_MS = 5_000;
 const GATEWAY_RESTART_IDENTITY_ERROR =
   "Inference settings were saved, but the Gateway did not provide a boot identity. Update and restart the remote Gateway, then run onboarding again.";
 
@@ -121,18 +125,69 @@ export async function runRemoteGatewayInferenceOnboarding(
     const prompter: WizardPrompter =
       params.prompter ?? (await import("../wizard/clack-prompter.js")).createClackPrompter();
     let result: WizardNextResult | undefined;
+    let shownDeviceCode: string | undefined;
+    let gatewayOffline = false;
     try {
+      // The Gateway starts a new provider sign-in through its own method; the other one refuses it.
+      const signIn = params.kind === "provider-auth";
+      let lastContact = 0;
+      const contact = () => {
+        if (signIn) {
+          lastContact = performance.now();
+        }
+      };
+      const offlineBudgetMs = () =>
+        lastContact + GATEWAY_RESTART_WAIT_TIMEOUT_MS - performance.now();
+      const send = async (answer?: WizardNextParams["answer"]) => {
+        const current = await request<WizardNextResult>({
+          method: "wizard.next",
+          params: { sessionId, ...(answer ? { answer } : {}) },
+          signal: params.signal,
+          timeoutMs: signIn
+            ? Math.max(1, Math.min(GATEWAY_SIGN_IN_POLL_TIMEOUT_MS, offlineBudgetMs()))
+            : activationTimeoutMs(params.kind),
+          onHelloOk: contact,
+        });
+        contact();
+        return current;
+      };
+      const poll = async (answer?: WizardNextParams["answer"]) => {
+        try {
+          return await send(answer);
+        } catch (error) {
+          if (!signIn || !isGatewayTransportError(error)) {
+            throw error;
+          }
+          gatewayOffline = offlineBudgetMs() <= 0;
+          if (gatewayOffline) {
+            throw error;
+          }
+          return undefined;
+        }
+      };
+      const advance = async (answer?: WizardNextParams["answer"]) => {
+        let current = await poll(answer);
+        while (!current) {
+          await sleep(1_000, params.signal);
+          current = await poll();
+        }
+        return current;
+      };
       result = await request<WizardStartResult>({
-        method: "openclaw.setup.activate.start",
+        method: signIn ? "openclaw.setup.auth.start" : "openclaw.setup.activate.start",
         params: {
           sessionId,
-          kind: params.kind,
           ...(params.modelTarget ? { modelTarget: params.modelTarget } : {}),
           ...(params.agentId ? { agentId: params.agentId } : {}),
-          ...(params.modelRef !== undefined ? { modelRef: params.modelRef } : {}),
           ...(params.authChoice !== undefined ? { authChoice: params.authChoice } : {}),
-          ...(params.apiKey !== undefined ? { apiKey: params.apiKey } : {}),
           ...(gatewayWorkspace ? { workspace: gatewayWorkspace } : {}),
+          ...(signIn
+            ? {}
+            : {
+                kind: params.kind,
+                ...(params.modelRef !== undefined ? { modelRef: params.modelRef } : {}),
+                ...(params.apiKey !== undefined ? { apiKey: params.apiKey } : {}),
+              }),
         },
         timeoutMs: activationTimeoutMs(params.kind),
         onHelloOk: (hello) => {
@@ -150,6 +205,21 @@ export async function runRemoteGatewayInferenceOnboarding(
           if (step.externalUrl) {
             await prompter.note(step.externalUrl, "Open this URL to continue");
           }
+          if (step.deviceCode && step.deviceCode.code !== shownDeviceCode) {
+            shownDeviceCode = step.deviceCode.code;
+            await prompter.note(step.message ?? shownDeviceCode, step.title ?? "Device code");
+          }
+          if (step.type === "text" && step.externalUrl) {
+            contact();
+            result = await completeGatewayBrowserStep({
+              step,
+              signal: params.signal,
+              prompt: async (signal) => await answerGatewayWizardStep(step, prompter, { signal }),
+              poll,
+              submit: advance,
+            });
+            continue;
+          }
           const value: unknown =
             (step.type === "confirm" || step.type === "action") && step.executor === "gateway"
               ? undefined
@@ -158,12 +228,8 @@ export async function runRemoteGatewayInferenceOnboarding(
             answer = { stepId: step.id, value };
           }
         }
-        result = await request<WizardNextResult>({
-          method: "wizard.next",
-          params: { sessionId, ...(answer ? { answer } : {}) },
-          signal: params.signal,
-          timeoutMs: activationTimeoutMs(params.kind),
-        });
+        contact();
+        result = await advance(answer);
       }
     } catch (error) {
       if (!result?.done && (result !== undefined || !isGatewayClientRequestError(error))) {
@@ -171,7 +237,9 @@ export async function runRemoteGatewayInferenceOnboarding(
           await request({
             method: "wizard.cancel",
             params: { sessionId, closeInput: true },
-            timeoutMs: activationTimeoutMs(params.kind),
+            timeoutMs: gatewayOffline
+              ? GATEWAY_OFFLINE_CANCEL_TIMEOUT_MS
+              : activationTimeoutMs(params.kind),
           });
         } catch (cancelError) {
           throw new AggregateError(
@@ -281,6 +349,8 @@ export async function runRemoteGatewayInferenceOnboarding(
   await runGuidedOnboarding({}, runtime, {
     detect,
     activate,
+    listSavedCandidates: async () =>
+      (await detect()).candidates.filter((entry) => entry.kind.startsWith("saved-auth:")),
     handoffMode: "chat",
     runSetupMemoryImportStep: async () => ({ status: "skipped", providers: [] }),
     runSystemAgentChat: async () => {

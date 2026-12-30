@@ -4,7 +4,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { resolveEnvelopeFormatOptions } from "../../auto-reply/envelope.js";
 import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
-import { MessageInjectionWithdrawnError } from "../../auto-reply/reply/message-injection-authority.js";
+import {
+  MessageInjectionAcceptedUnconfirmedError,
+  MessageInjectionWithdrawnError,
+} from "../../auto-reply/reply/message-injection-authority.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "../../auto-reply/reply/reply-tool-authority-inbound.js";
 import {
   prepareSteeringDelivery,
@@ -206,6 +209,8 @@ type SessionsSendDeliveryParams = {
   requestedSessionKey?: string;
   workerMessageOwner?: string;
   workerMessageAuthority?: AdmittedRunOperatorAuthority;
+  /** The sender is the target itself or its own child. */
+  mayCutStep?: boolean;
   targetSessionEntry?: SessionEntry;
   allowActiveRunQueueDelivery?: boolean;
   onSteerPending?: (pending: boolean) => void;
@@ -514,6 +519,8 @@ export async function trySessionsSendActiveRunDelivery(
             debounceMs: 0,
             ...(childReport ? { childReport } : {}),
             ...ownerSteer?.options,
+            // Another session waits for the step. A session's own child doesn't: it may need an answer.
+            ...(childReport || params.mayCutStep ? {} : { steeringTiming: "after-step" as const }),
             withdrawalSignal: access?.signal,
             onInputSubmitted: () => params.onSteerPending?.(true),
             onQueueAccepted: (value) => {
@@ -526,11 +533,13 @@ export async function trySessionsSendActiveRunDelivery(
             onQueueSettled: (error, closeReason) => {
               releaseAccess?.();
               const restarted = readAgentRunAbortCause(closeReason) === "restart";
+              const unconfirmed =
+                restarted && error instanceof MessageInjectionAcceptedUnconfirmedError;
               if (
                 !context ||
                 childReport ||
                 !accepted ||
-                !(error instanceof MessageInjectionWithdrawnError) ||
+                (!unconfirmed && !(error instanceof MessageInjectionWithdrawnError)) ||
                 (!access && !restarted)
               ) {
                 return;
@@ -553,6 +562,7 @@ export async function trySessionsSendActiveRunDelivery(
                           }
                         : inputProvenance,
                       turnStopped: !restarted,
+                      unconfirmed,
                       sourceAgentId: caller?.agentId,
                       inputId: buildRunUserTurnIdempotencyKey(params.runId),
                       runId: params.runId,
@@ -561,9 +571,7 @@ export async function trySessionsSendActiveRunDelivery(
                   ),
                 )
                 .catch((cause: unknown) =>
-                  context.logGateway.warn(
-                    `Could not record a withdrawn steering notice: ${String(cause)}`,
-                  ),
+                  context.logGateway.warn(`Could not record a steering notice: ${String(cause)}`),
                 )
                 .finally(release);
             },

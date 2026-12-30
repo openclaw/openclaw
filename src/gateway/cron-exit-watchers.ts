@@ -1,12 +1,13 @@
-import { isDeepStrictEqual } from "node:util";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
+import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
+import { CronHostRefusalError } from "../cron/host-refusal.js";
 import { assertCronHumanOwner, CronHumanOwnerUnavailableError } from "../cron/human-owner.js";
-import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import { hasCanonicalCronDeliveryMode } from "../cron/store/delivery-codec.js";
 import type { CronJob, CronStoredJob } from "../cron/types.js";
 import { waitForAbortSignal } from "../infra/abort-signal.js";
 import type { GatewayScheduledJob, GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { markOpenClawExecEnv } from "../infra/openclaw-exec-env.js";
+import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import type { ManagedRun, ProcessSupervisor } from "../process/supervisor/index.js";
@@ -37,7 +38,7 @@ export type CronExitResult = {
 
 export type CronExitWatcherHandlers = {
   getDefaultAgentId?: () => string | undefined;
-  runUnderSource?: <T>(
+  runAsOwner?: <T>(
     job: CronStoredJob,
     sourceGuard: () => void,
     run: (signal?: AbortSignal) => Promise<T>,
@@ -57,6 +58,7 @@ export type CronExitWatcherHandlers = {
   updateWatcherState?: (
     job: OnExitCronJob,
     patch: Pick<CronJob["state"], "lastError" | "consecutiveErrors">,
+    senderNotOwner?: boolean,
   ) => Promise<CronJob | void>;
   logger: Logger;
 };
@@ -121,7 +123,7 @@ export function createCronExitWatchers(
     cwd: string | undefined;
     consecutiveFailures: number;
     retryJob: GatewayScheduledJob | undefined;
-    ownerBlocked?: true;
+    ownerBlockedRevision?: string;
   };
   const active = new Map<string, WatcherSlot>();
   const settlingSlots = new Set<WatcherSlot>();
@@ -188,13 +190,16 @@ export function createCronExitWatchers(
     const owns = () => active.get(job.id) === slot;
     const persistWatcherState = async (
       patch: Pick<CronJob["state"], "lastError" | "consecutiveErrors">,
+      senderNotOwner = false,
     ) => {
       const owner = handlers;
       if (!owner.updateWatcherState) {
         return;
       }
       try {
-        const updated = await settleOwnerCallback(owner.updateWatcherState(slot.job, patch));
+        const updated = await settleOwnerCallback(
+          owner.updateWatcherState(slot.job, patch, senderNotOwner),
+        );
         if (owns() && updated && isWatchableExitJob(updated, handlers.getDefaultAgentId?.())) {
           slot.job = updated;
         }
@@ -228,10 +233,13 @@ export function createCronExitWatchers(
       }
       slot.consecutiveFailures += 1;
       const errorText = `${phase} failed: ${String(error)}`;
-      await persistWatcherState({
-        lastError: `cron on-exit watcher ${errorText}`,
-        consecutiveErrors: slot.consecutiveFailures,
-      });
+      await persistWatcherState(
+        {
+          lastError: `cron on-exit watcher ${errorText}`,
+          consecutiveErrors: slot.consecutiveFailures,
+        },
+        error instanceof CronHostRefusalError && error.senderNotOwner,
+      );
       if (!owns() || slot.cancelled) {
         return;
       }
@@ -287,9 +295,7 @@ export function createCronExitWatchers(
                   ) {
                     throw new Error("cron on-exit watcher no longer owns this launch");
                   }
-                  if (!slot.job.operatorSource) {
-                    assertCronHumanOwner(current);
-                  }
+                  assertCronHumanOwner(current);
                   return launch();
                 },
                 scopeKey: scopeKey(job.id),
@@ -317,12 +323,8 @@ export function createCronExitWatchers(
               signal?.removeEventListener("abort", stop);
             }
           };
-          if (slot.job.operatorSource) {
-            const runUnderSource = handlers.runUnderSource;
-            if (!runUnderSource) {
-              throw new CronOperatorSourceError("Scheduled host-process admission is unavailable");
-            }
-            exit = await runUnderSource(
+          if (handlers.runAsOwner) {
+            exit = await handlers.runAsOwner(
               slot.job,
               () => {
                 if (!owns() || slot.cancelled) {
@@ -337,7 +339,9 @@ export function createCronExitWatchers(
         } catch (err) {
           await closeScope();
           if (
-            err instanceof CronOperatorSourceError ||
+            (err instanceof CronHostRefusalError &&
+              !err.senderNotOwner &&
+              !isOperatorAuthorityUnavailable(err)) ||
             (err instanceof CronHumanOwnerUnavailableError && !err.retryable)
           ) {
             if (owns() && !slot.cancelled) {
@@ -345,8 +349,8 @@ export function createCronExitWatchers(
                 { jobId: job.id, err: err.message },
                 "cron-exit: owner unavailable",
               );
+              slot.ownerBlockedRevision = resolveCronJobConfigRevision(slot.job);
               await persistWatcherState({ lastError: err.message });
-              slot.ownerBlocked = true;
             }
             return;
           }
@@ -491,8 +495,8 @@ export function createCronExitWatchers(
           slot.cwd === cwd &&
           (slot.run !== undefined ||
             (slot.job.ownerProfileId === job.ownerProfileId &&
-              (!slot.ownerBlocked ||
-                isDeepStrictEqual(slot.job.operatorSource, job.operatorSource))))
+              (slot.ownerBlockedRevision === undefined ||
+                slot.ownerBlockedRevision === resolveCronJobConfigRevision(job))))
         ) {
           slot.job = job;
           continue;
@@ -526,7 +530,7 @@ export function createCronExitWatchers(
       Array.from(
         new Set([
           ...Array.from(active.entries())
-            .filter(([, slot]) => !slot.fired && !slot.ownerBlocked)
+            .filter(([, slot]) => !slot.fired && slot.ownerBlockedRevision === undefined)
             .map(([jobId]) => jobId),
           ...Array.from(settlingSlots, (slot) => slot.job.id),
         ]),

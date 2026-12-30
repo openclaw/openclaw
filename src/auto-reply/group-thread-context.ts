@@ -62,6 +62,11 @@ export async function captureGroupThreadToolReply<T>(
   return { result, observed: capture.observed, text: capture.text };
 }
 
+export function bindGroupThreadToolReply<T>(run: () => T): () => T {
+  const capture = toolReplies.getStore();
+  return capture ? () => toolReplies.run(capture, run) : run;
+}
+
 export function finalizeGroupThreadToolReply(
   text: string | undefined,
   event: PluginHookMessageSendingEvent,

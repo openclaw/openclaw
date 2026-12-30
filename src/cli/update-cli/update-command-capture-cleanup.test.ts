@@ -55,7 +55,7 @@ function writeCapture(root: string, name: string, sealed: boolean, marked = true
 }
 
 function writeSealedCapture(root: string, runId: string, createdAt: string): string {
-  const directory = writeCapture(root, runId, true);
+  const directory = writeCapture(root, runId, false);
   const stateDir = root.slice(0, -".update-captures".length);
   writeFixtureJsonSync(
     path.join(directory, "manifest.json"),
@@ -70,9 +70,23 @@ function writeSealedCapture(root: string, runId: string, createdAt: string): str
   return directory;
 }
 
-async function withCaptureHistory(
-  run: (captures: Record<string, string>, root: string) => Promise<void>,
+function writeDoctorCapture(root: string, ageDays: number, now?: number) {
+  const runId = `doctor-${randomUUID()}`;
+  const createdAt = new Date((now ?? Date.now()) - ageDays * 86_400_000).toISOString();
+  return writeSealedCapture(root, runId, createdAt);
+}
+
+const verified = () => ({
+  serviceRunning: true,
+  versionMatch: true,
+  settled: true,
+  coreReady: true,
+  pluginErrors: [],
+});
+
+async function withCaptureRoot(
   location: "current" | "pre-migration",
+  run: (root: string, env: NodeJS.ProcessEnv) => Promise<void>,
 ) {
   const home = fs.realpathSync(dirs.make("update-capture-cleanup-"));
   const stateDir = path.join(home, ".openclaw");
@@ -93,6 +107,15 @@ async function withCaptureHistory(
       path.join(root, UPDATE_CAPTURE_PRIVACY_MARKER),
       UPDATE_CAPTURE_PRIVACY_MARKER_CONTENT,
     );
+    await run(root, env);
+  });
+}
+
+async function withCaptureHistory(
+  run: (captures: Record<string, string>, root: string) => Promise<void>,
+  location: "current" | "pre-migration",
+) {
+  await withCaptureRoot(location, async (root, env) => {
     const clock = vi.spyOn(Date, "now");
     const captures: Record<string, string> = {};
     let now = Date.UTC(2026, 8, 30);
@@ -129,17 +152,7 @@ async function withCaptureHistory(
         );
       }
       if (status === "succeeded" && label !== "unverified") {
-        recordUpdateRunVerification(
-          runId,
-          {
-            serviceRunning: true,
-            versionMatch: true,
-            settled: true,
-            coreReady: true,
-            pluginErrors: [],
-          },
-          { env },
-        );
+        recordUpdateRunVerification(runId, verified(), { env });
       }
       if (status) {
         clock.mockReturnValue((now += 60_000));
@@ -190,34 +203,20 @@ async function runCleanup(options: {
   };
 }
 
+const candidate = (reason: string, bytes: number) => ({ outcome: "candidate", reason, bytes });
+
 const expectedPreview = (captures: Record<string, string>) => ({
-  [captures.superseded!]: {
-    outcome: "candidate",
-    reason: "superseded-update-capture",
-    bytes: 1038,
-  },
-  [captures.unsealed!]: { outcome: "candidate", reason: "unsealed-update-capture", bytes: 1035 },
-  [captures.alreadyCurrent!]: {
-    outcome: "candidate",
-    reason: "superseded-update-capture",
-    bytes: 1038,
-  },
-  [captures.failedBaseline!]: {
-    outcome: "candidate",
-    reason: "superseded-by-verified-update",
-    bytes: 1038,
-  },
-  [captures.latest!]: { outcome: "candidate", reason: "verified-update-capture", bytes: 1035 },
+  [captures.superseded!]: candidate("superseded-update-capture", 1038),
+  [captures.unsealed!]: candidate("unsealed-update-capture", 1035),
+  [captures.alreadyCurrent!]: candidate("superseded-update-capture", 1038),
+  [captures.failedBaseline!]: candidate("superseded-by-verified-update", 1038),
+  [captures.latest!]: candidate("verified-update-capture", 1035),
   [captures.unverified!]: {
     outcome: "protected",
     reason: "awaiting-later-verified-update",
     bytes: 1035,
   },
-  [captures.neverActivated!]: {
-    outcome: "candidate",
-    reason: "never-activated-update-capture",
-    bytes: 1038,
-  },
+  [captures.neverActivated!]: candidate("never-activated-update-capture", 1038),
   [captures.repairedBeforeActivation!]: {
     outcome: "protected",
     reason: "unresolved-failed-update",
@@ -305,12 +304,9 @@ it.each(["current", "pre-migration"] as const)(
 it.each(["current", "pre-migration"] as const)(
   "lists standalone Doctor captures and retires only older %s captures through cleanup",
   async (location) => {
-    await withCaptureHistory(async (_captures, root) => {
+    await withCaptureRoot(location, async (root) => {
       const now = Date.now();
-      const doctors = [5, 4, 3, 2, 1].map((age) => {
-        const runId = `doctor-${randomUUID()}`;
-        return writeSealedCapture(root, runId, new Date(now - age * 86_400_000).toISOString());
-      });
+      const doctors = [5, 4, 3, 2, 1].map((age) => writeDoctorCapture(root, age, now));
       const preview = await runCleanup({ dryRun: true });
       for (const [index, directory] of doctors.entries()) {
         expect(preview.captures[directory]).toMatchObject({
@@ -328,7 +324,7 @@ it.each(["current", "pre-migration"] as const)(
         false,
         true,
       ]);
-    }, location);
+    });
   },
 );
 
@@ -336,13 +332,7 @@ it("reclaims historical incomplete captures only after a verified successor and 
   await withCaptureHistory(async (_captures, root) => {
     const historical = writeCapture(root, `doctor-${randomUUID()}`, false);
     const orphan = writeSealedCapture(root, randomUUID(), "2026-08-01T00:00:00.000Z");
-    const doctors = [40, 39].map((age) =>
-      writeSealedCapture(
-        root,
-        `doctor-${randomUUID()}`,
-        new Date(Date.now() - age * 86_400_000).toISOString(),
-      ),
-    );
+    const doctors = [40, 39].map((age) => writeDoctorCapture(root, age));
     fs.writeFileSync(path.join(historical, "manifest.json.partial"), "interrupted seal");
     for (const directory of [historical, orphan]) {
       fs.utimesSync(directory, new Date("2026-10-20"), new Date("2026-10-20"));
@@ -354,13 +344,7 @@ it("reclaims historical incomplete captures only after a verified successor and 
     });
     await runCleanup({ yes: true });
     expect(fs.existsSync(historical)).toBe(true);
-    recordUpdateRunVerification(runId, {
-      serviceRunning: true,
-      versionMatch: true,
-      settled: true,
-      coreReady: true,
-      pluginErrors: [],
-    });
+    recordUpdateRunVerification(runId, verified());
     const preview = await runCleanup({ dryRun: true });
     expect(preview.captures[historical]).toMatchObject({
       outcome: "protected",

@@ -3,12 +3,19 @@
 import { createComponent } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
+import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { untimedMessage } from "../chat-thread-fixtures.test-support.ts";
+import { nativeMessage, untimedMessage } from "../chat-thread-fixtures.test-support.ts";
 import { AgentRunFrame } from "./chat-agent-run-frame.tsx";
 import { MessageGroup as NativeMessageGroup } from "./chat-message-group-view.tsx";
 import { createMessageGroupHarness } from "./chat-message-native.test-support.tsx";
+import { StreamGroup } from "./chat-message-stream-view.tsx";
 import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
+import {
+  createTranscriptActions,
+  createTranscriptMessageOptions,
+} from "./chat-transcript-actions.ts";
+import { requireElement, threadProps } from "./chat-transcript.test-support.ts";
 
 const alice = { id: "alice", name: "Alice" };
 function userPrompt(id: string, content: string, senderId: string, senderName: string) {
@@ -666,5 +673,69 @@ it.each(ownReplyCases)(
     );
     expect(strip?.querySelector(".chat-reply-attribution__name")?.textContent).toBe(name);
     expect(container.querySelector(".chat-reply-attribution--pending")).toBeNull();
+  },
+);
+
+it.each([
+  { conversationRef: "conv_4898ea97a354bb4308edb47ee0c9c1b1", photo: true },
+  { conversationRef: undefined, photo: false },
+])(
+  "renders a standalone streaming reply to a stored DM (photo: $photo)",
+  ({ conversationRef, photo }) => {
+    const key = "agent:main:global";
+    const senderIdentity = {
+      type: "observation",
+      senderKind: "human",
+      pluginId: "telegram",
+      accountId: "sample-bot",
+      id: "1000000001",
+    };
+    const stored = nativeMessage("user", "Check the date", 1000, {
+      id: "p2",
+      senderIdentity,
+      senderName: "Alex Lee",
+      senderId: senderIdentity.id,
+      transport: { channel: "telegram", conversationRef },
+    });
+    const props = threadProps("stored-dm", key, [stored], {
+      channelAvatar: {
+        key,
+        origin: {
+          provider: "telegram",
+          accountId: "sample-bot",
+          chatType: "direct",
+          from: "telegram:1000000001",
+        },
+        channelAvatarUrl: `/__openclaw__/channel-avatar/${encodeURIComponent(key)}?v=portrait-1`,
+      },
+    });
+    const context = {};
+    const { actions } = createTranscriptActions(context, props);
+    const options = createTranscriptMessageOptions(props, actions, context, {});
+    container = document.body.appendChild(document.createElement("div"));
+    mountSolid(
+      () =>
+        createComponent(StreamGroup, {
+          options,
+          parts: [
+            {
+              kind: "stream",
+              key: "stream",
+              startedAt: 2000,
+              isStreaming: true,
+              text: "Checking Friday",
+              replyToSender: normalizeMessage(stored).sender,
+            },
+          ],
+        }),
+      { container },
+    );
+    expect(container.textContent).toContain("Checking Friday");
+    const line = requireElement(container, ".chat-reply-attribution__person");
+    expect(requireElement(line, ".chat-reply-attribution__name").title).toBe("Alex Lee");
+    expect(line.querySelectorAll("openclaw-channel-avatar")).toHaveLength(photo ? 1 : 0);
+    if (!photo) {
+      expect(line.textContent).toContain("AL");
+    }
   },
 );

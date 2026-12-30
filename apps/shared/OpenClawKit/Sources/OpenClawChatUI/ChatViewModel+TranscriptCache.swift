@@ -88,6 +88,11 @@ extension OpenClawChatViewModel {
         if reconciled.changed { self.narration = narration }
         guard self.messages != reconciled.messages || reconciled.changed else { return }
         self.retireStreamingSource(for: reconciled.messages)
+        if let cut = reconciled.messages.last(where: \.isTruncated),
+           let shown = self.messages.last(where: { $0.id == cut.id }), !shown.isTruncated
+        {
+            self.shownReply = shown
+        }
         self.seedInputHistory(from: reconciled.messages, restoringCache: restoringCache)
         self.messages = reconciled.messages
         #if os(iOS)
@@ -108,7 +113,21 @@ extension OpenClawChatViewModel {
         {
             guard self.streamingRetiredFinalIDs.insert(message.id).inserted else { continue }
             self.streamingRetiredSource = (message.id, raw, self.displayedStreamingAssistantTextUntracked)
+            self.shownReply = OpenClawChatMessage(
+                id: message.id, role: "assistant", content: [.init(type: "text", text: raw)], timestamp: nil)
         }
+    }
+
+    func refreshShownReply(with final: OpenClawChatMessage, runID: String?) {
+        guard let id = self.shownReply?.id, !final.isTruncated, final.inlinePreview().content == final.content,
+              let row = self.messages.first(where: { $0.id == id }),
+              row.workRunID == nil || row.workRunID == runID else { return }
+        self.shownReply = final
+        self.shownReply?.id = id
+    }
+
+    func shownReply(for message: OpenClawChatMessage) -> OpenClawChatMessage? {
+        self.shownReply?.id == message.id ? self.shownReply : nil
     }
 
     /// A structural read must not subscribe the whole transcript to every new word.
