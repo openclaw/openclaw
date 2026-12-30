@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   captureDiagnosticToolExecutionAwaiting,
   recordDiagnosticToolExecutionDeadline,
@@ -282,6 +283,9 @@ export async function runExecProcess({
   const shellRuntimeEnv: Record<string, string> = {
     ...opts.env,
     OPENCLAW_SHELL: "exec",
+    ...(getRuntimeConfigSnapshot()?.worktreeAcceleration === false
+      ? { OPENCLAW_WORKTREE_ACCELERATION: "off" }
+      : {}),
   };
 
   const taskCleanup =

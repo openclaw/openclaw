@@ -1,6 +1,10 @@
 import { readFile } from "node:fs/promises";
 import os from "node:os";
 import { afterEach, expect, test, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { deleteSession, markBackgrounded } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { runExecFixture } from "./bash-tools.exec-fixture.test-support.js";
@@ -80,6 +84,26 @@ async function stopProcess(run: Awaited<ReturnType<typeof runExecProcess>>) {
   }
   await run.promise;
 }
+
+test.each([
+  { acceleration: undefined, expected: "snapshots=" },
+  { acceleration: true, expected: "snapshots=" },
+  { acceleration: false, expected: "snapshots=off" },
+])(
+  "tells commands about disabled worktree acceleration ($acceleration)",
+  async ({ acceleration, expected }) => {
+    setRuntimeConfigSnapshot({ worktreeAcceleration: acceleration });
+    try {
+      const { run } = await startPtySession(
+        "console.log('snapshots=' + (process.env.OPENCLAW_WORKTREE_ACCELERATION || ''))",
+        { usePty: false },
+      );
+      expect((await run.promise).aggregated.trim()).toBe(expected);
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  },
+);
 
 test("exec supports pty output, OPENCLAW_SHELL, send-keys, and submit", async () => {
   const { processTool, sessionId, run } = await startPtySession(

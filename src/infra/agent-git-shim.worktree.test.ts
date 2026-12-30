@@ -205,7 +205,7 @@ exit 1
       expect(git(repo, "worktree", "list")).not.toContain(name);
     };
     git(template, "checkout", "-q", "--detach", "main");
-    const expectNativeOutput = async (name: string, prefix = "") => {
+    const expectNativeOutput = async (name: string, prefix = "", writesOutput = true) => {
       const args = ["-c", `${prefix}${add}`, shim, `../${name}`, "HEAD"];
       const added = run("sh", args, repo);
       expect(added.status, added.output).toBe(0);
@@ -213,7 +213,7 @@ exit 1
       if (name !== "post-index-change") {
         expect((await fs.stat(target)).ino).not.toBe(256);
       }
-      expect((await fs.readFile(path.join(target, "ignored"), "utf8")).length).toBeGreaterThan(0);
+      expect((await fs.readdir(target)).includes("ignored")).toBe(writesOutput);
     };
     git(repo, "config", "filter.stop.smudge", "tee ignored");
     await expectNativeOutput("filtered");
@@ -232,6 +232,21 @@ exit 1
     expect(agentGit("worktree", "add", "--detach", "../configured", "HEAD").status).toBe(0);
     expect((await fs.stat(path.join(root, "configured"))).ino).not.toBe(256);
     git(repo, "config", "--remove-section", "hook.setup");
+    await expectNativeOutput("disabled", "OPENCLAW_WORKTREE_ACCELERATION=off ", false);
+    git(repo, "config", "core.hooksPath", "project-hooks");
+    const projectHook = path.join(repo, "project-hooks", "post-checkout");
+    await fs.mkdir(path.dirname(projectHook));
+    await fs.writeFile(projectHook, `#!/bin/sh\n${writeOutput}\n`, { mode: 0o755 });
+    git(repo, "checkout", "-qb", "with-hook");
+    git(repo, "add", "project-hooks");
+    git(repo, "commit", "-qm", "hook");
+    git(repo, "checkout", "-q", "main");
+    git(repo, "worktree", "add", "-q", "--detach", "../native-hook", "with-hook");
+    expect(agentGit("worktree", "add", "--detach", "../shim-hook", "with-hook").status).toBe(0);
+    expect((await fs.readdir(path.join(root, "shim-hook"))).toSorted()).toEqual(
+      (await fs.readdir(path.join(root, "native-hook"))).toSorted(),
+    );
+    git(repo, "config", "--unset", "core.hooksPath");
     git(repo, "config", "extensions.worktreeConfig", "true");
     expect(agentGit("worktree", "add", "--detach", "../reused", "HEAD").status).toBe(0);
     expect((await fs.stat(path.join(root, "reused"))).ino).toBe(256);

@@ -1276,6 +1276,7 @@ worktree_destination() {
   [ ! -e "$worktree_path" ] && [ ! -L "$worktree_path" ]
 }
 worktree_template() {
+  case :\${OPENCLAW_WORKTREE_ACCELERATION-}:\${OPENCLAW_FS_SAFE_NATIVE_MODE-}:\${FS_SAFE_NATIVE_MODE-}: in *:off:*) return 1 ;; esac
   command -p -v btrfs >/dev/null 2>&1 || return 1
   common=$(query_repository common "$@") && [ -d "$common/worktrees" ] || return 1
   hook=$(query_repository post_checkout_hook "$@") && [ ! -x "$hook" ] || return 1

@@ -88,6 +88,8 @@ To turn it off, set `worktreeAcceleration: false`, `FS_SAFE_NATIVE_MODE=off`, or
 - **Windows:** point `worktreeRoot` at a ReFS volume, such as `D:\worktrees`. You do not need administrator access. ReFS can be slower than Git for many small files.
 - **macOS:** folders with inherited ACLs use normal Git checkout.
 
+On Btrfs, `git worktree add` in an agent's Gateway command also uses a snapshot when the result matches a normal checkout.
+
 Allow space for one more copy of the tracked files, or two on Btrfs.
 
 ## Repository source profiles
