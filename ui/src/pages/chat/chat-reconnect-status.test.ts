@@ -7,8 +7,9 @@ import { syncSelectedSessionMessageSubscription } from "./chat-history-subscript
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
-import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { renderChatInto, renderChatView } from "./chat-view.test-helpers.ts";
@@ -17,6 +18,47 @@ import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 useTranscriptDom(resetChatViewState);
 useChatSendBrowserFixture();
+
+it("explains how to keep or discard an unconfirmed copy without resending", async () => {
+  const host = makeChatHost({
+    currentSessionId: "conversation",
+    chatDisplayedLeafEntryId: "origin",
+    chatMessage: "Did the file arrive?",
+    requestHandlers: {
+      "chat.send": vi.fn().mockRejectedValue(new Error("gateway closed (1006)")),
+      "chat.history": () => ({
+        ...idleChatHistory(),
+        sessionId: "conversation",
+        inputReceipts: [],
+      }),
+    },
+  });
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  await handleSendChat(host);
+  const item = host.chatQueue[0]!;
+  await retryQueuedChatMessage(host, item.id, { source: "user" });
+  expect(requestCalls(host.request, "chat.history").at(-1)?.[1]).toMatchObject({
+    inputRunIds: [item.sendRunId],
+  });
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+  const view = renderChatView({
+    sessionKey: host.sessionKey,
+    historyState: host,
+    messages: host.chatMessages,
+    queue: host.chatQueue,
+    connected: true,
+    canSend: true,
+    onDiscardQueuedMessage: vi.fn(),
+    onQueueRetry: vi.fn(),
+  });
+  const status = view.querySelector(".chat-send-status [role=status]");
+  expect(status?.textContent).toContain("Delivery unknown");
+  expect(status?.textContent).toContain("without resending");
+  expect(status?.textContent).toContain("local copy");
+  expect(
+    Array.from(view.querySelectorAll(".chat-send-status button"), (button) => button.textContent),
+  ).toEqual(["Check delivery", "Discard"]);
+});
 
 it("resumes an unanchored turn with its original session and key after reconnect", async () => {
   const host = makeChatHost({

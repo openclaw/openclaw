@@ -85,7 +85,11 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
       return t("chat.queue.notSent");
     }
     if (state === "held") {
-      return t("chat.queue.states.needsReview");
+      return t(
+        props.status?.checkDelivery
+          ? "chat.queue.deliveryUnknown"
+          : "chat.queue.states.needsReview",
+      );
     }
     return t(
       reconnecting() ? "chat.queue.states.waitingForReconnect" : "chat.queue.states.waitingToSend",
