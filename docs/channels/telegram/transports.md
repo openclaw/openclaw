@@ -28,6 +28,16 @@ By default, the watchdog waits at least as long as the active request allows. Af
 
 When you link your account during setup, each check allows 20 seconds for response headers and another 20 seconds for the body (at most 10 seconds between chunks). Set `plugin.telegram.owner-link-request` to share one budget across headers and body. `plugin.telegram.owner-link-long-poll` controls how long Telegram waits (default 5000 ms), with the same five-second reserve.
 
+## API requests and uploads
+
+| Key under `timeouts`          | Type         | Default          | Description                                                                            |
+| ----------------------------- | ------------ | ---------------- | -------------------------------------------------------------------------------------- |
+| `plugin.telegram.api-request` | Milliseconds | Varies by method | Sets the base timeout for sending messages and media. It does not change `getUpdates`. |
+
+Telegram confirms an upload only after it receives the file. OpenClaw uses the longer of the request timeout and an upload allowance of one second per 2 MiB (rounded up) plus 15 seconds. The allowance uses the total size of an album and tops out at 30 minutes.
+
+For example, sending a 40 MiB document allows 35 seconds even if you set `plugin.telegram.api-request` to `32000`. Setting it to `60000` allows 60 seconds.
+
 ## Webhook mode
 
 Point your public HTTPS address at the Gateway HTTP port (default `18789`) and `webhookPath`.

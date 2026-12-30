@@ -83,10 +83,11 @@ export function resolveTelegramRequestTimeoutMs(
   const baseTimeoutMs =
     TELEGRAM_REQUEST_TIMEOUTS_MS[method as keyof typeof TELEGRAM_REQUEST_TIMEOUTS_MS] ??
     TELEGRAM_DEFAULT_REQUEST_TIMEOUT_MS;
-  const fallback = Math.max(baseTimeoutMs, resolveTelegramUploadTimeoutMs(uploadBytes));
-  return typeof timeoutSeconds === "number" && Number.isFinite(timeoutSeconds)
-    ? resolveConfiguredTimeoutMs(timeoutSeconds, fallback)
-    : resolveTimeoutMs("plugin.telegram.api-request", fallback, cfg);
+  const methodTimeoutMs =
+    typeof timeoutSeconds === "number" && Number.isFinite(timeoutSeconds)
+      ? resolveConfiguredTimeoutMs(timeoutSeconds, baseTimeoutMs)
+      : resolveTimeoutMs("plugin.telegram.api-request", baseTimeoutMs, cfg);
+  return Math.max(methodTimeoutMs, resolveTelegramUploadTimeoutMs(uploadBytes));
 }
 
 export function resolveTelegramClientBackstopSeconds(cfg?: TelegramTimeoutConfig): number {

@@ -16,6 +16,23 @@ describe("resolveTelegramRequestTimeoutMs", () => {
     expect(resolveTelegramRequestTimeoutMs("sendmediagroup", undefined, 200 * MIB)).toBe(115_000);
   });
 
+  it.each([
+    ["senddocument", 40, 32_000, undefined, 35_000],
+    ["senddocument", 40, 90_000, undefined, 90_000],
+    ["sendphoto", 1, 20_000, undefined, 20_000],
+    ["sendmessage", 0, 5_000, undefined, 5_000],
+    ["sendvideo", 8 * 1024, 32_000, undefined, 1_800_000],
+    ["sendvideo", 40, 90_000, 20, 35_000],
+    ["sendvideo", 40, 32_000, 45, 45_000],
+    ["getupdates", 40, 32_000, undefined, 45_000],
+  ] as const)(
+    "%s with %i MiB, API timeout %i ms and explicit timeout %s s allows %i ms",
+    (method, size, apiMs, seconds, expected) => {
+      const cfg = { timeouts: { "plugin.telegram.api-request": apiMs } };
+      expect(resolveTelegramRequestTimeoutMs(method, seconds, size * MIB, cfg)).toBe(expected);
+    },
+  );
+
   it("caps upload guards at 30 minutes", () => {
     expect(resolveTelegramRequestTimeoutMs("sendvideo", undefined, 8 * 1024 * MIB)).toBe(1_800_000);
   });
