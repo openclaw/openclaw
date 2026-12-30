@@ -42,6 +42,7 @@ import {
   listDevicePairing,
   requestDevicePairing,
 } from "../infra/device-pairing.js";
+import { saveMediaBuffer } from "../media/store.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -1438,14 +1439,15 @@ test("keeps a native device-token reconnect within its device and identity grant
     expect(responseAuth(connected)?.scopes).toContain("operator.admin");
     expect((await rpcReq(ws, "exec.approvals.get", {})).ok).toBe(true);
 
+    const photo = readFileSync(
+      new URL("../../test/fixtures/media/roof-camera-sky.jpg", import.meta.url),
+    );
     const upload = await rpcReq<{ asset: { assetId: string } }>(ws, "users.background.upload", {
       expectedAssetId: null,
       expectedPreference: null,
-      imageBase64: readFileSync(
-        new URL("../../test/fixtures/media/roof-camera-sky.jpg", import.meta.url),
-        "base64",
-      ),
+      imageBase64: photo.toString("base64"),
     });
+    const sent = await saveMediaBuffer(photo, "image/jpeg");
     const assetId = expectDefined(upload.payload?.asset.assetId, "saved background");
     const { host, port } = tailscaleEndpoint(server);
     const origin = `http://${host}:${port}/__openclaw__`;
@@ -1461,12 +1463,22 @@ test("keeps a native device-token reconnect within its device and identity grant
         },
       });
     const background = `/users/background/${assetId}`;
-    const media = `/assistant-media?source=${encodeURIComponent("media://inbound/missing.jpg")}`;
+    const media = `/assistant-media?source=${encodeURIComponent(`media://inbound/${sent.id}`)}`;
     expect((await nativeRead(background)).status).toBe(200);
-    expect((await nativeRead(media)).status).toBe(404);
-    expect(
-      (await nativeRead(background, login, { origin: "https://untrusted.example.test" })).status,
-    ).toBe(401);
+    const thumbnail = await nativeRead(`${media}&variant=thumbnail&width=480`);
+    expect(thumbnail.status).toBe(200);
+    expect(thumbnail.headers.get("content-type")).toMatch(/^image\//);
+    const meta = await nativeRead(`${media}&meta=1`);
+    expect(meta.status).toBe(200);
+    const metadata = (await meta.json()) as { available?: boolean; mediaTicket?: string };
+    expect(metadata.available).toBe(true);
+    expect(metadata.mediaTicket).toBeUndefined();
+    for (const browser of [
+      { origin: "https://untrusted.example.test" },
+      { "sec-fetch-site": "cross-site" },
+    ]) {
+      expect((await nativeRead(background, login, browser)).status).toBe(401);
+    }
 
     testTailscaleWhois.value = { login: "other@example.com", name: "Other" };
     expect((await nativeRead(background, "other@example.com")).status).toBe(401);

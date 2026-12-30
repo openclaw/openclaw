@@ -108,6 +108,7 @@ type GatewayHttpRequestAuthCheckParams = Omit<GatewayHttpRequestAuthParams, "res
 export type AuthorizedControlUiReadRequest = AuthenticatedHttpUserProfile & {
   authMethod: NonNullable<GatewayAuthResult["method"]>;
   operatorScopes: string[];
+  connectionBound?: true;
 };
 
 type ControlUiReadAuthParams = Omit<GatewayHttpRequestAuthParams, "auth"> & {
@@ -166,6 +167,7 @@ type HttpOperatorCredentialResult = {
   authResult: GatewayAuthResult;
   authGeneration?: string;
   deviceToken?: HttpOperatorDeviceToken;
+  connectionBound?: true;
 };
 
 async function checkHttpOperatorCredentials(
@@ -241,6 +243,7 @@ async function checkHttpOperatorCredentials(
     const authGeneration = resolveSharedGatewaySessionGeneration(auth, params.trustedProxies);
     let resolvedAuthResult = authResult;
     let deviceToken: HttpOperatorDeviceToken | undefined;
+    let nativeAppLogin: GatewayAuthResult | undefined;
     const personalProxyCredential =
       personalCredential &&
       authResult.ok &&
@@ -296,7 +299,6 @@ async function checkHttpOperatorCredentials(
               ? ""
               : tailscaleIdentity?.login,
         );
-        let nativeAppLogin: GatewayAuthResult | undefined;
         if (
           verified &&
           !verified.person &&
@@ -311,6 +313,8 @@ async function checkHttpOperatorCredentials(
               browserOriginPolicy,
               isLocalClient: false,
               reason: "origin_not_allowed",
+              requireSameOriginFetchWithoutOrigin: browserOriginPolicy.fetchSite !== undefined,
+              allowWildcardOrigin: false,
             });
             nativeAppLogin = nativeOriginFailure
               ? nativeOriginFailure
@@ -358,6 +362,7 @@ async function checkHttpOperatorCredentials(
       authResult: resolvedAuthResult,
       authGeneration,
       ...(deviceToken ? { deviceToken } : {}),
+      ...(deviceToken && nativeAppLogin?.ok ? { connectionBound: true as const } : {}),
     };
   };
 
@@ -438,17 +443,18 @@ export async function authorizeControlUiReadRequestOrReply(
   const bearer = selected.token;
   const token =
     bearer ?? (params.allowQueryToken ? readControlUiQueryToken(params.req) : undefined);
-  const { authResult, authGeneration, deviceToken } = await checkHttpOperatorCredentials(
-    {
-      ...params,
-      cfg,
-      auth,
-      token,
-      usesQueryToken: Boolean(token && !bearer),
-      rateLimiter: token ? params.rateLimiter : undefined,
-    },
-    authorizeControlUiReadHttpGatewayConnect,
-  );
+  const { authResult, authGeneration, deviceToken, connectionBound } =
+    await checkHttpOperatorCredentials(
+      {
+        ...params,
+        cfg,
+        auth,
+        token,
+        usesQueryToken: Boolean(token && !bearer),
+        rateLimiter: token ? params.rateLimiter : undefined,
+      },
+      authorizeControlUiReadHttpGatewayConnect,
+    );
   if (!authResult.ok) {
     if (params.replyOnFailure !== false) {
       sendGatewayAuthFailure(params.res, authResult, selected.dedicated);
@@ -505,17 +511,20 @@ export async function authorizeControlUiReadRequestOrReply(
     ...(deviceToken?.pairedDeviceAccess
       ? { pairedDeviceAccess: deviceToken.pairedDeviceAccess }
       : {}),
+    ...(connectionBound ? { connectionBound } : {}),
   };
   params.onPluginFrameGrants?.(
-    setControlUiPluginAuthCookieForRequest(
-      params.req,
-      params.res,
-      authGeneration,
-      cfg,
-      operatorScopes,
-      authenticatedProfile.authenticatedUserProfile?.profileId,
-      deviceToken?.pairedDeviceAccess,
-    ),
+    connectionBound
+      ? []
+      : setControlUiPluginAuthCookieForRequest(
+          params.req,
+          params.res,
+          authGeneration,
+          cfg,
+          operatorScopes,
+          authenticatedProfile.authenticatedUserProfile?.profileId,
+          deviceToken?.pairedDeviceAccess,
+        ),
   );
   return requestAuth;
 }
