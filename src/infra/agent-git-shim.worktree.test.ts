@@ -172,6 +172,9 @@ exit 1
       await expect(fs.stat(path.join(root, name))).rejects.toMatchObject({ code: "ENOENT" });
       expect(git(repo, "worktree", "list")).not.toContain(name);
     };
+    git(repo, "config", "filter.stop.smudge", "tee ignored");
+    expect(agentGit("worktree", "add", "--detach", "../filtered", "HEAD").status).toBe(0);
+    expect(await fs.readFile(path.join(root, "filtered", "ignored"), "utf8")).toBe("kept\n");
     git(repo, "config", "filter.stop.smudge", stop);
     await expectStopped("during-files");
     git(repo, "config", "--remove-section", "filter.stop");

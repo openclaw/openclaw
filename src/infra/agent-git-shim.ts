@@ -1334,6 +1334,7 @@ fill_worktree() {
     command -p mkdir -p "$worktree_path" && command -p cp "$worktree_snapshot/.git" "$worktree_path/.git"
   fi
   command -p rm -f "$worktree_index"
+  return 1
 }
 discard_worktree() {
   command -p rm -rf -- "$worktree_snapshot"
@@ -1362,9 +1363,10 @@ add_worktree() {
   worktree_added=1
   trap 'exit 1' HUP INT TERM
   [ -z "$worktree_stopped" ] || exit 1
-  fill_worktree
-  worktree_git reset --hard --no-recurse-submodules $worktree_quiet &&
-    worktree_git clean -ffdxq || exit "$?"
+  worktree_filled=
+  if fill_worktree; then worktree_filled=1; fi
+  worktree_git reset --hard --no-recurse-submodules $worktree_quiet || exit "$?"
+  [ -z "$worktree_filled" ] || worktree_git clean -ffdxq || exit "$?"
   worktree_added=
   exit 0
 }
