@@ -730,6 +730,10 @@ fn lists_handler(entry: &KeyFile, group: &str, mime: &str, id: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 impl LegacyProfile {
+    fn leads(&self, gio: &str, cache: &[String]) -> bool {
+        self.live && self.id == gio && cache.first() == Some(&self.id)
+    }
+
     // Resolve the old ID in priority order. A choice for the separate
     // launcher can live in a different file and supersedes inheritance.
     fn observe(&mut self, entry: &KeyFile, mime: &str, generated: &str, associations: bool) {
@@ -738,10 +742,11 @@ impl LegacyProfile {
         {
             self.removal = Some(false);
         } else if associations && self.removal.is_none() {
-            if lists_handler(entry, "Removed Associations", mime, &self.id) {
-                self.removal = Some(true);
-            } else if lists_handler(entry, "Added Associations", mime, &self.id) {
+            // If a broken file lists both, GIO reads additions first.
+            if lists_handler(entry, "Added Associations", mime, &self.id) {
                 self.removal = Some(false);
+            } else if lists_handler(entry, "Removed Associations", mime, &self.id) {
+                self.removal = Some(true);
             }
         }
     }
@@ -757,7 +762,7 @@ fn saved_registration(
     (installed, may_offer, mut legacy_profile): (bool, bool, Option<LegacyProfile>),
     (user_cache, advertises): (&[String], bool),
 ) -> Result<Registration, Box<dyn std::error::Error>> {
-    let unresolved = xdg.is_none() && gio.is_empty() && user_cache.is_empty();
+    let query_failed = xdg.is_none();
     let xdg = xdg.unwrap_or_default();
     let bare = matches!(launcher, PackageLauncher::DropsUrl).then_some(package);
     let installed_xdg = std::cell::LazyCell::new(|| installed_handler(xdg));
@@ -934,8 +939,16 @@ fn saved_registration(
                     // preference protects the router across desktops.
                     let user_defaults = name == "defaults.list"
                         && dir == glib::user_data_dir().join("applications");
-                    let agreed =
-                        !higher_default && first.as_str() == gio && gio != package && gio == xdg;
+                    // A test alternative only appends behind a live,
+                    // selected legacy ID that already leads the index.
+                    let agreed = !higher_default
+                        && first.as_str() == gio
+                        && gio != package
+                        && (gio == xdg
+                            || (query_failed
+                                && legacy_profile
+                                    .as_ref()
+                                    .is_some_and(|old| old.leads(gio, user_cache))));
                     // A lone desktop choice can be repeated in the shared
                     // list. Only that confirmation makes a new offer safe.
                     if agreed && desktop_only && rest.is_empty() {
@@ -1097,7 +1110,9 @@ fn saved_registration(
     // After a failed query the first index can displace a cacheless
     // router even if our launcher file survived a partial installation.
     // The offline stock test entry is the one being recovered.
-    if unresolved
+    if query_failed
+        && user_cache.is_empty()
+        && (gio.is_empty() || gio == generated || Some(gio) == bare)
         && declared_backup(application_directories(), mime, |id| {
             id != generated
                 && (id != package || matches!(launcher, PackageLauncher::Other))
@@ -1306,7 +1321,6 @@ pub(crate) fn register_linux(
         let path = applications.join(&id);
         let old = legacy_test_target(&path, name, product, &mime)?;
         let command = format!("\"{}\" %u", old.display());
-        let target = old.symlink_metadata();
         owns_entry(&id, Some(&path), Some(OsStr::new(&command)))
             .ok()?
             .then(|| LegacyProfile {
@@ -1314,28 +1328,24 @@ pub(crate) fn register_linux(
                 removal: None,
                 // A missing target behind a linked directory still needs
                 // a fallback. Neither the link nor the old ID is rewritten.
-                live: target.as_ref().is_ok_and(|file| file.is_file()),
-                offline: target.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+                live: old.symlink_metadata().is_ok_and(|file| file.is_file()),
+                offline: matches!(old.try_exists(), Ok(false)),
             })
     });
     // Both builds used the same ID. Its live command might belong to
     // either one. Offer the test handler behind the selected legacy slot
     // so the user can separate the schemes without changing ordinary links.
-    let indexed_legacy = legacy_profile.as_ref().is_some_and(|old| {
-        old.live
-            && current_id.as_deref() == Some(old.id.as_str())
-            && prior_order.first() == Some(&old.id)
-    });
+    let gio = current_id.as_deref().unwrap_or_default();
+    let indexed_legacy = legacy_profile
+        .as_ref()
+        .is_some_and(|old| old.leads(gio, &prior_order));
     let may_offer = appimage.is_some() || indexed_legacy;
     let action = saved_registration(
         &mime,
         &generated,
         &launcher,
         &package,
-        (
-            default.as_deref().ok(),
-            current_id.as_deref().unwrap_or_default(),
-        ),
+        (default.as_deref().ok(), gio),
         (installed, may_offer, legacy_profile),
         (&prior_order, advertises),
     )?;
@@ -1404,7 +1414,7 @@ pub(crate) fn register_linux(
     let quoted_fallback = exec.as_deref().is_some_and(|line| line.starts_with('"'))
         && match action {
             Registration::Offer { protect_backup, .. } => protect_backup,
-            Registration::Selected { .. } => default.as_deref().is_ok_and(|id| {
+            Registration::Selected { .. } => default.as_deref().map_or(true, |id| {
                 !id.is_empty()
                     && id != generated
                     && (id != launcher || !drops_url)
@@ -1823,6 +1833,13 @@ mod tests {
         entry.set_value("Removed Associations", mime, "shared.desktop;");
         legacy.observe(&entry, mime, "test.desktop", true);
         assert_eq!(legacy.removal, Some(true));
+        assert!(legacy.leads("shared.desktop", &["shared.desktop".into()]));
+        assert!(!legacy.leads("shared.desktop", &["other.desktop".into()]));
+        entry.set_value("Added Associations", mime, "shared.desktop;");
+        legacy.removal = None;
+        legacy.observe(&entry, mime, "test.desktop", true);
+        assert_eq!(legacy.removal, Some(false));
+        entry.remove_key("Added Associations", mime).unwrap();
         for group in [DEFAULTS, "Added Associations"] {
             let isolated = KeyFile::new();
             isolated.set_value(group, mime, "test.desktop;");
