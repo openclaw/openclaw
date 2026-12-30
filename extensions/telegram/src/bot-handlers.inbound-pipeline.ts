@@ -88,7 +88,7 @@ export function createTelegramInboundPipeline({
     recordMessageForReplyChain,
   } = messageRuntime;
   const { authorizeInboundMessage, isTelegramAbortAuthorized } = authorizationRuntime;
-  const { cancelPending, inboundDebouncer, resolveTelegramDebounceLane } =
+  const { cancelPending, flushPending, inboundDebouncer, resolveTelegramDebounceLane } =
     createTelegramInboundBuffers({ params: handlerParams, message: messageRuntime });
 
   const {
@@ -332,9 +332,7 @@ export function createTelegramInboundPipeline({
           ...mediaInput,
           channelIngressResolvers: [gate.resolveChannelIngress],
           precedingBatch:
-            normalizedMsg.media_group_id && debounceKey
-              ? inboundDebouncer.flushKey(debounceKey)
-              : undefined,
+            normalizedMsg.media_group_id && debounceKey ? flushPending(debounceKey) : undefined,
         })
       ) {
         return { kind: "buffered", buffer: "media-group" };

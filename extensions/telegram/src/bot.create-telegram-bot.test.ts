@@ -1184,7 +1184,10 @@ describe("createTelegramBot", () => {
     }
   });
 
-  it("answers a comment with a slow forwarded photo before the album sent after them", async () => {
+  it.each([
+    { name: "while the forward still waits", pauseMs: 0 },
+    { name: "while its photo is already downloading", pauseMs: 2_000 },
+  ])("answers a comment with a slow forward before an album sent $name", async ({ pauseMs }) => {
     configureOpenDm({ debounceMs: INBOUND_DEBOUNCE_MS, userTimezone: "UTC" });
     const download = createDeferred<ReturnType<typeof writeSavedPhoto>>();
     const resolveMedia = vi
@@ -1205,6 +1208,7 @@ describe("createTelegramBot", () => {
         photo: [{ file_id: "photo-475", file_unique_id: "unique-475", width: 1, height: 1 }],
         forward_origin: { type: "hidden_user", date: 500, sender_user_name: "Original A" },
       });
+      await vi.advanceTimersByTimeAsync(pauseMs);
       await send(476, "", {
         text: undefined,
         media_group_id: "later-album",
@@ -1224,7 +1228,13 @@ describe("createTelegramBot", () => {
     }
   });
 
-  it("keeps a forwarded voice note apart from typed text in a group", async () => {
+  it.each([
+    { name: "voice note", media: { voice: { file_id: "a", file_unique_id: "b", duration: 1 } } },
+    {
+      name: "audio document",
+      media: { document: { file_id: "a", file_unique_id: "b", mime_type: "audio/mpeg" } },
+    },
+  ])("keeps a forwarded $name apart from typed text in a group", async ({ media }) => {
     configureNativeGroupStop();
     const resolveMedia = vi
       .spyOn(telegramMediaResolver, "resolveMedia")
@@ -1245,7 +1255,7 @@ describe("createTelegramBot", () => {
       await send(477, "listen to this", {});
       await send(478, "", {
         text: undefined,
-        voice: { file_id: "voice-478", file_unique_id: "unique-478", duration: 1 },
+        ...media,
         forward_origin: { type: "hidden_user", date: 500, sender_user_name: "Original A" },
       });
       await vi.advanceTimersByTimeAsync(10_000);
