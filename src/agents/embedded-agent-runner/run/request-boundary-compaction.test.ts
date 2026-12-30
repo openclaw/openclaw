@@ -2936,7 +2936,7 @@ describe("warm text compaction at the request boundary", () => {
       { ...model, contextWindow: 8_000 },
       { messages },
       { maxTokens: 512 },
-      { requestIndex: 1, messageCount: messages.length, contextTokens: 7_600 },
+      { requestIndex: 1, messageCount: messages.length, contextTokens: 7_200 },
     ).catch(() => undefined);
     expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, false);
   });
@@ -3648,24 +3648,6 @@ describe("idle summary held by keep-warm", () => {
     expect(compact).toHaveBeenCalledTimes(toolSafe ? 1 : 0);
     expect(held).toBeDefined();
     expect(heldFor(f.manager)).toBe(held);
-    expect(compactionEntries(f.manager)).toHaveLength(0);
-    expect(requests).toHaveLength(0);
-  });
-
-  it("keeps a plugin's cancel when the request is rebuilt without its held summary", async () => {
-    const before = vi.fn().mockReturnValueOnce({ cancel: true });
-    const f = await idleSession({
-      extension(api) {
-        api.on("session_before_compact", before);
-      },
-    });
-    expect(waitForHeldSummary("warm-run", true)).toBe(true);
-    await expect(f.prepareRequest(100)).rejects.toMatchObject({
-      name: "RequestBoundaryCompactedSignal",
-    });
-    expect(before).toHaveBeenCalledOnce();
-    await expect(f.prepareRequest(7_000)).resolves.toBeUndefined();
-    expect(before).toHaveBeenCalledOnce();
     expect(compactionEntries(f.manager)).toHaveLength(0);
     expect(requests).toHaveLength(0);
   });

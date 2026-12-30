@@ -567,6 +567,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
     >
       <div class="side-panel__header-tabs">
         <PanelTabStrip
+          ariaLabel={t("chat.sessionHeader.panels")}
           focusOwner={props.tabFocus}
           presentation={props.presentation}
           renderIcon={(tab) => (
