@@ -12,7 +12,12 @@ import {
   type ChannelSetupWizard,
 } from "openclaw/plugin-sdk/setup-runtime";
 import { inspectSlackAccount, type InspectedSlackAccount } from "./account-inspect.js";
-import { resolveDefaultSlackAccountId, resolveSlackAccountAllowFrom } from "./accounts.js";
+import {
+  resolveDefaultSlackAccountId,
+  resolveSlackAccountAllowFrom,
+  resolveSlackOperationToken,
+} from "./accounts.js";
+import { formatSlackError, getSlackWebApiErrorData } from "./errors.js";
 import { resolveSlackChannelAllowlist, type SlackChannelResolution } from "./resolve-channels.js";
 import { resolveSlackUserAllowlist } from "./resolve-users.js";
 import { createSlackSetupWizardBase } from "./setup-core.js";
@@ -91,7 +96,16 @@ async function resolveSlackGroupAllowlist(params: {
   if (params.entries.every((entry) => previousKeys.includes(entry))) {
     return { entries: params.entries, resolved };
   }
-  const auth = resolveSlackSetupAuth(accountWithTokens, params.credentialValues) || "";
+  const auth =
+    resolveSlackOperationToken(
+      {
+        ...accountWithTokens,
+        identity: accountWithTokens.config.postAs ?? "bot",
+        botToken: params.credentialValues.botToken || accountWithTokens.botToken,
+        userToken: params.credentialValues.userToken || accountWithTokens.userToken,
+      },
+      "read",
+    ) ?? "";
   const entries = [...new Set([...previousKeys, ...params.entries])].filter(
     (entry) => entry !== "*",
   );
@@ -122,6 +136,15 @@ async function resolveSlackGroupAllowlist(params: {
           label: t("wizard.slack.channelsLabel"),
           error,
         });
+      } else {
+        const guidance =
+          getSlackWebApiErrorData(error)?.error === "missing_scope"
+            ? " Grant the required Slack read permissions and reinstall the app, then try again."
+            : "";
+        await params.prompter.note(
+          `Channel lookup failed: ${formatSlackError(error)}.${guidance}`,
+          t("wizard.slack.channelsLabel"),
+        );
       }
     }
   }

@@ -25,14 +25,23 @@ function lookup(entries: string[], channels: ReturnType<typeof channel>[] = []) 
   });
 }
 
-async function configureChannels(cfg: OpenClawConfig, entries: string[], accountId = "default") {
+async function configureChannels(
+  cfg: OpenClawConfig,
+  entries: string[],
+  options: {
+    accountId?: string;
+    credentialValues?: { botToken?: string; userToken?: string };
+    note?: (message: string, title?: string) => Promise<void>;
+  } = {},
+) {
+  const accountId = options.accountId ?? "default";
   const access = slackSetupWizard.groupAccess!;
   const resolved = await access.resolveAllowlist!({
     cfg,
     accountId,
-    credentialValues: {},
+    credentialValues: options.credentialValues ?? {},
     entries,
-    prompter: { note: async () => {} },
+    prompter: { note: options.note ?? (async () => {}) },
   });
   return access.applyAllowlist!({
     cfg: access.setPolicy({ cfg, accountId, policy: "allowlist" }),
@@ -124,7 +133,7 @@ it.each([
       ).toEqual({ deny: ["exec"] });
       if (explicitDefault) {
         expect(slack?.channels).toEqual(before.channels?.slack?.channels);
-        expect(slack?.groupPolicy).toBe("open");
+        expect(slack?.groupPolicy).toBe("allowlist");
         expect(slack?.accounts?.work).toEqual({});
         expect(slack?.accounts?.default?.groupPolicy).toBe("allowlist");
       }
@@ -152,7 +161,7 @@ it.each(["Default", "Work"])("keeps access edits under the stored %s account key
       },
     },
   };
-  const next = await configureChannels(cfg, ["C01234567", "CNEW00001"], accountId);
+  const next = await configureChannels(cfg, ["C01234567", "CNEW00001"], { accountId });
   expect(next.channels?.slack?.accounts?.[key]).toMatchObject({
     ...account,
     groupPolicy: "allowlist",
@@ -161,7 +170,7 @@ it.each(["Default", "Work"])("keeps access edits under the stored %s account key
   expect(next.channels?.slack?.accounts?.[accountId]).toBeUndefined();
   expect(next.channels?.slack?.accounts?.sibling).toEqual({});
   expect(next.channels?.slack?.channels).toBeUndefined();
-  expect(next.channels?.slack?.groupPolicy).toBe("open");
+  expect(next.channels?.slack?.groupPolicy).toBe(key === "Default" ? "allowlist" : "open");
   expect(
     resolveSlackGroupToolPolicy({
       cfg: next,
@@ -170,6 +179,83 @@ it.each(["Default", "Work"])("keeps access edits under the stored %s account key
       senderId: "U12345678",
     }),
   ).toEqual({ deny: ["exec"] });
+});
+
+it.each([undefined, "xoxp-staged"])(
+  "uses the account read credential for channel verification (staged=%s)",
+  async (userToken) => {
+    const expectedToken = userToken ?? "xoxp-saved";
+    const rule = { users: ["U12345678"], tools: { deny: ["exec"] } };
+    const cfg: OpenClawConfig = {
+      channels: {
+        slack: {
+          botToken: "xoxb-test",
+          userToken: "xoxp-saved",
+          channels: { "#private": rule },
+        },
+      },
+    };
+    createClient.mockImplementation((token: string) => ({
+      conversations: {
+        list: async () => ({
+          channels: token === expectedToken ? [channel("C01234567", "private")] : [],
+        }),
+      },
+    }));
+    const next = await configureChannels(cfg, ["#private", "CNEW00001"], {
+      credentialValues: { botToken: "xoxb-staged", userToken },
+    });
+    expect(createClient).toHaveBeenCalledWith(expectedToken);
+    expect(next.channels?.slack?.channels).toEqual({
+      "#private": rule,
+      CNEW00001: { enabled: true },
+    });
+  },
+);
+
+it("carries a sole enabled name rule to its selected stable ID", async () => {
+  const rule = {
+    enabled: true,
+    requireMention: false,
+    users: ["U12345678"],
+    systemPrompt: "Keep the channel instructions.",
+    tools: { deny: ["exec"] },
+    toolsBySender: { "id:U12345678": { allow: ["read"] } },
+  };
+  const cfg: OpenClawConfig = {
+    channels: { slack: { botToken: "xoxb-test", channels: { "#general": rule } } },
+  };
+  list.mockResolvedValue({ channels: [channel("C01234567", "general")] });
+  const next = await configureChannels(cfg, ["C01234567"]);
+  expect(next.channels?.slack?.channels).toEqual({ C01234567: rule });
+  expect(
+    resolveSlackChannelConfig({ channelId: "C01234567", channels: next.channels?.slack?.channels }),
+  ).toMatchObject({ allowed: true, users: ["u12345678"], requireMention: false });
+});
+
+it("explains missing Slack scopes when refusing an existing named allowlist edit", async () => {
+  const cfg: OpenClawConfig = {
+    channels: {
+      slack: { botToken: "xoxb-test", channels: { "#general": { users: ["U12345678"] } } },
+    },
+  };
+  const before = structuredClone(cfg);
+  const note = vi.fn(async (_message: string) => {});
+  list.mockRejectedValue(
+    Object.assign(new Error("An API error occurred: missing_scope"), {
+      data: { error: "missing_scope", needed: "groups:read" },
+    }),
+  );
+  await expect(configureChannels(cfg, ["#general", "CNEW00001"], { note })).rejects.toThrow(
+    "Channel access changes were not saved",
+  );
+  const diagnostic = note.mock.calls.map(([message]) => message).join("\n");
+  expect(diagnostic).toContain("missing_scope");
+  expect(diagnostic).toContain("groups:read");
+  expect(diagnostic).toMatch(/grant.*read permissions/i);
+  expect(diagnostic).toMatch(/reinstall/i);
+  expect(diagnostic).not.toContain("keeping entries as typed");
+  expect(cfg).toEqual(before);
 });
 
 it("refuses an unresolved name replacing a restricted channel ID", async () => {

@@ -256,8 +256,15 @@ export function setSlackChannelAllowlist(
         `Several saved rules apply to ${input}. Channel access changes were not saved. Edit the channel settings directly instead of combining the rules. ${formatDocsLink("/channels/slack/access-control", "Learn more")}`,
       );
     }
-    if (same || overlapping.some(([, entry]) => entry.enabled === false)) {
+    if (overlapping.some(([, entry]) => entry.enabled === false)) {
       continue;
+    }
+    if (same) {
+      const existing = overlapping[0];
+      if (overlapping.length !== 1 || !existing || channelKeys.includes(existing[0])) {
+        continue;
+      }
+      channels.delete(existing[0]);
     }
     channels.set(targets.get(input)?.raw ?? input, overlapping[0]?.[1] ?? { enabled: true });
   }

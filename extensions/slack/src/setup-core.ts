@@ -1,3 +1,4 @@
+import { normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
 import { createChannelDmPolicy } from "openclaw/plugin-sdk/channel-dm-policy";
 import {
   defineChannelSetupContract,
@@ -439,8 +440,16 @@ export function createSlackSetupWizardBase(handlers: {
         applyAllowlist: ({ cfg, accountId, resolved }) =>
           setSlackChannelAllowlist(cfg, accountId, resolved.entries, resolved.resolved),
       }),
-      setPolicy: ({ cfg, accountId, policy }) =>
-        patchSlackSetupAccount(cfg, accountId, { groupPolicy: policy }),
+      setPolicy: ({ cfg, accountId, policy }) => {
+        const next = patchSlackSetupAccount(cfg, accountId, { groupPolicy: policy });
+        return normalizeAccountId(accountId) === DEFAULT_ACCOUNT_ID
+          ? patchTopLevelChannelConfigSection({
+              cfg: next,
+              channel,
+              patch: { groupPolicy: policy },
+            })
+          : next;
+      },
     },
     disable: (cfg: OpenClawConfig) => setSetupChannelEnabled(cfg, channel, false),
   } satisfies ChannelSetupWizard;

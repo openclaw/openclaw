@@ -9,8 +9,11 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { WizardPrompter } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createMonitorTestContext } from "./monitor/monitor-context.test-support.js";
+import { resolveSlackMonitorPolicy } from "./monitor/runtime-policy.js";
 import { createSlackSetupWizardBase, slackSetupContract } from "./setup-core.js";
 import { buildSlackSetupLines } from "./setup-shared.js";
+import { slackSetupWizard as channelSetupWizard } from "./setup-surface.js";
 
 function slackConfig(slack: NonNullable<OpenClawConfig["channels"]>["slack"]): OpenClawConfig {
   return { channels: { slack } };
@@ -35,7 +38,10 @@ const credentialOnlySlackSetupWizard = {
   finalize: undefined,
 };
 
-function createConfigure(accountId = "default") {
+function createConfigure(
+  accountId = "default",
+  wizard: Parameters<typeof createSetupWizardAdapter>[0]["wizard"] = credentialOnlySlackSetupWizard,
+) {
   return createSetupWizardAdapter({
     plugin: {
       id: "slack",
@@ -46,7 +52,7 @@ function createConfigure(accountId = "default") {
       },
       setupContract: slackSetupContract,
     } as never,
-    wizard: credentialOnlySlackSetupWizard,
+    wizard,
   }).configure;
 }
 
@@ -58,6 +64,62 @@ const baseCfg = slackConfig({
   botToken: "xoxb-test",
   appToken: "xapp-test",
 });
+
+it.each([
+  { key: "default", policy: "allowlist" as const },
+  { key: "Default", policy: "open" as const },
+])(
+  "preserves shared default policy through wizard promotion ($key, $policy)",
+  async ({ key, policy }) => {
+    const sibling = {
+      botToken: "xoxb-sibling",
+      appToken: "xapp-sibling",
+      channels: { CSIB00001: { users: ["U12345678"], tools: { deny: ["exec"] } } },
+    };
+    const cfg = slackConfig({
+      defaultAccount: "default",
+      groupPolicy: "allowlist",
+      accounts: {
+        [key]: {
+          botToken: "xoxb-default",
+          appToken: "xapp-default",
+          groupPolicy: "allowlist",
+          channels: { CMAIN0001: { users: ["U12345678"] } },
+        },
+        sibling,
+      },
+    });
+    const siblingContext = (current: OpenClawConfig) =>
+      createMonitorTestContext({
+        cfg: current,
+        accountId: "sibling",
+        ...resolveSlackMonitorPolicy(current, "sibling"),
+      });
+    const unknownRoom = { channelId: "COUTSIDE1", channelType: "channel" as const };
+    expect(siblingContext(cfg).isChannelAllowed(unknownRoom)).toBe(false);
+    const queued = createQueuedWizardPrompter({
+      confirmValues: [true, true, true],
+      selectValues: [policy],
+      textValues: ["CMAIN0001, CNEW00001"],
+    });
+    const result = await runSetupWizardConfigure({
+      configure: createConfigure("default", {
+        ...credentialOnlySlackSetupWizard,
+        groupAccess: channelSetupWizard.groupAccess,
+      }),
+      cfg,
+      prompter: queued.prompter,
+      options: { secretInputMode: "plaintext" as const },
+    });
+    const after = siblingContext(result.cfg);
+    expect(after.isChannelAllowed(unknownRoom)).toBe(policy === "open");
+    expect(after.isChannelAllowed({ channelId: "CSIB00001", channelType: "channel" })).toBe(true);
+    expect(after.groupPolicy).toBe(policy);
+    expect(result.cfg.channels?.slack?.groupPolicy).toBe(policy);
+    expect(result.cfg.channels?.slack?.accounts?.[key]?.groupPolicy).toBe(policy);
+    expect(result.cfg.channels?.slack?.accounts?.sibling).toEqual(sibling);
+  },
+);
 
 function requireFirstStringArg(mock: ReturnType<typeof vi.fn>, label: string): string {
   const [call] = mock.mock.calls;
