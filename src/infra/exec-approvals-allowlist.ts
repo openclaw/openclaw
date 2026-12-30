@@ -1355,7 +1355,7 @@ export async function resolveLiteralWindowsFileDispatch(
     argv[2]?.toLowerCase() !== "-noninteractive" ||
     argv[3]?.toLowerCase() !== "-command"
   ) {
-    return;
+    return undefined;
   }
   const analysis = await analyzeWindowsShellCommand({ command, cwd });
   const segment = analysis.segments[0];
@@ -1368,7 +1368,7 @@ export async function resolveLiteralWindowsFileDispatch(
     !isResolvedWindowsDispatchPayload(command, segment) ||
     !resolvePowerShellFileScriptArgv({ segment: { ...segment, argv: receiver }, cwd })
   ) {
-    return;
+    return undefined;
   }
   const outer = await resolveCommandResolutionFromArgv([shell], cwd);
   return outer && (await isInstalledPowerShell(outer.execution)) ? segment.argv : undefined;
