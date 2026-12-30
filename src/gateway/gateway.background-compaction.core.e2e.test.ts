@@ -103,9 +103,7 @@ describe("shared default gateway (200k)", () => {
     for (let turn = 1; turn <= 25 && !reached(); turn++) {
       await send(key, `Question ${turn}`, BELOW_EARLY_MARK);
       await waitForSessionMaintenance(key);
-      await until(() =>
-        expect(held.length > 0 || pendingEarlySummaries.size === 0).toBe(true),
-      );
+      await until(() => expect(held.length > 0 || pendingEarlySummaries.size === 0).toBe(true));
     }
     expect(reached()).toBe(true);
   };
@@ -113,23 +111,27 @@ describe("shared default gateway (200k)", () => {
   it.each([
     ["a later message", 800_000],
     ["the reply before it", 390_000],
-  ])("has the summary ready when %s takes the stored history to its size limit", async (_, max) => {
-    await start();
-    const key = `agent:main:large-history-${max}`;
-    limitStoredHistory(max);
-    fx.summaries = "write";
-    await sendUntil(key, () => requests.includes("summary"));
-    expect(compactions(key)).toBe(0);
-    expect(compactionPhases).toEqual([]);
-    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  ])(
+    "has the summary ready when %s takes the stored history to its size limit",
+    async (_, max) => {
+      await start();
+      const key = `agent:main:large-history-${max}`;
+      limitStoredHistory(max);
+      fx.summaries = "write";
+      await sendUntil(key, () => requests.includes("summary"));
+      expect(compactions(key)).toBe(0);
+      expect(compactionPhases).toEqual([]);
+      await until(() => expect(stored(key)?.idleSummary).toBeDefined());
 
-    await sendUntil(key, () => compactions(key) > 0);
-    expect(requests.filter((kind) => kind === "summary")).toHaveLength(1);
-    expect(answers.at(-1)).toContain("carried-by-checkpoint");
-    expect(answers.at(-1)).toContain("[m:1 User] Question 1");
-    expect(compactions(key)).toBe(1);
-    expect(chat.errors).toEqual([]);
-  }, 180_000);
+      await sendUntil(key, () => compactions(key) > 0);
+      expect(requests.filter((kind) => kind === "summary")).toHaveLength(1);
+      expect(answers.at(-1)).toContain("carried-by-checkpoint");
+      expect(answers.at(-1)).toContain("[m:1 User] Question 1");
+      expect(compactions(key)).toBe(1);
+      expect(chat.errors).toEqual([]);
+    },
+    180_000,
+  );
 
   it("waits at the size limit for a summary that is still being written", async () => {
     await start();
