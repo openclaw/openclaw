@@ -89,7 +89,7 @@ async function welcomeHarness(grants: VisitorGrant[], config: OpenClawConfig = g
     assert(grant, "welcome fixture requires a grant");
     return welcome.ensure(guestClient(grant.grantId!, profile));
   };
-  return { fixture, sessions, messages, gateway, creates, welcome, restart, ensure };
+  return { fixture, sessions, messages, gateway, logger, creates, welcome, restart, ensure };
 }
 
 describe("visitor-access.welcome.ensure", () => {
@@ -350,6 +350,9 @@ describe("visitor-access.welcome.ensure", () => {
       message:
         "Guest access is not configured correctly. Ask your Gateway administrator to check the guest role.",
     });
+    expect(h.logger.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("Set modelPolicy explicitly."),
+    );
     expect(h.gateway.request).not.toHaveBeenCalled();
     expect(h.fixture.grants.get(EMAIL)).toEqual(grant);
 
