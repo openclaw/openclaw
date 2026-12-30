@@ -144,7 +144,8 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
   const showAnalytics = () => overview().hasOverviewData && !isEmpty();
   const keepAnalytics = () =>
     showAnalytics() || (retainedCharts() && Boolean(retainedChartSnapshot()));
-  const hideCreators = () => keepAnalytics() && !showAnalytics();
+  const hideCreators = () =>
+    (keepAnalytics() && !showAnalytics()) || Boolean(props.data.creatorModelScope?.retained);
   const controls = createUsageControls(props, {
     loading,
     phone,

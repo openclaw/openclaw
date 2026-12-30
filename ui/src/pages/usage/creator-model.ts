@@ -78,23 +78,27 @@ export function createCreatorModelScope(
         notify();
       }
     },
-    refresh() {
-      if (model) {
-        report = undefined;
-        load();
-      }
-    },
+    refresh: load,
     read() {
       if (!model) {
         return null;
       }
-      const current = report && isCurrent(report.query) ? report : undefined;
+      const loading = overviewLoading() || request.pending;
+      const matches = report && isCurrent(report.query);
+      const retained = Boolean(
+        report &&
+        !matches &&
+        loading &&
+        isCurrent({ ...report.query, query: currentQuery().query }),
+      );
+      const current = matches || retained ? report : undefined;
       return {
         model,
         rows: current?.usage.rows,
         partial: current?.partial,
         groups: current?.groups,
-        loading: overviewLoading() || request.pending,
+        loading,
+        retained,
       };
     },
   };

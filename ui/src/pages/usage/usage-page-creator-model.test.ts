@@ -18,7 +18,10 @@ import { usageTotals } from "./view.test-support.ts";
 
 afterEach(cleanupUsagePageTest);
 
-function session(id: string, entries: [string | undefined, number, string?][]): SessionUsageEntry {
+function session(
+  id: string,
+  entries: [string | undefined, number, (string | null)?][],
+): SessionUsageEntry {
   return {
     key: `agent:main:${id}`,
     creatorKey: id,
@@ -30,7 +33,7 @@ function session(id: string, entries: [string | undefined, number, string?][]): 
       ),
       modelUsage: entries.map(([provider, count, model = "shared"]) => ({
         provider,
-        model,
+        model: model ?? undefined,
         count: 1,
         totals: usageTotals(count, 0),
       })),
@@ -109,28 +112,77 @@ it.each([false, true])(
   },
 );
 
-it("retains the expanded creators while a text query hides the old analytics", async () => {
-  const many = Array.from({ length: 9 }, (_, i) => session("Person" + i, [["first", i + 1]]));
-  const held = Promise.withResolvers<ReturnType<typeof report>>();
+it.each([false, true])(
+  "retains expanded creators through both stages of a search (scoped: %s)",
+  async (scoped) => {
+    const many = Array.from({ length: 9 }, (_, i) => session("Person" + i, [["first", i + 1]]));
+    const held = Promise.withResolvers<ReturnType<typeof report>>();
+    const breakdown = Promise.withResolvers<ReturnType<typeof report>>();
+    const pair = { model: "shared", provider: "first" };
+    const query = "model:shared";
+    const { page } = await loadUsagePage(async (method: string, params?: Params) => {
+      if (method !== "sessions.usage") {
+        return { providers: [] };
+      }
+      if (!params?.query) {
+        return report(params, many);
+      }
+      return params.creatorModel ? breakdown.promise : held.promise;
+    });
+    if (scoped) {
+      await pick(page.element, "shared, first");
+      await waitForSolid(() => expect(cells(page.element)).toHaveLength(9));
+    }
+    const more = page.querySelector<HTMLDetailsElement>(".usage-creators-more")!;
+    more.open = true;
+    page.read().callbacks.filters.onQueryDraftChange(query);
+    page.read().callbacks.filters.onApplyQuery();
+    await page.updateComplete;
+    expect(more.isConnected).toBe(true);
+    expect(more.closest("[hidden][inert]")).not.toBeNull();
+    held.resolve(report({ query }, many));
+    await settleUsagePage(page);
+    if (scoped) {
+      expect(more.isConnected).toBe(true);
+      expect(more.closest("[hidden][inert]")).not.toBeNull();
+      breakdown.resolve(report({ query, creatorModel: pair }, many));
+      await waitForSolid(() => expect(page.read().data.creatorModelScope?.loading).toBe(false));
+    }
+    expect(page.querySelector(".usage-creators-more")).toBe(more);
+    expect(more.open).toBe(true);
+    expect(more.closest("[hidden]")).toBeNull();
+    const focused = more.querySelector("button")!;
+    focused.focus();
+    await page.refresh();
+    await waitForSolid(() => expect(document.activeElement).toBe(focused));
+    expect(page.querySelector(".usage-creators-more")).toBe(more);
+    expect(more.open).toBe(true);
+  },
+);
+
+it("distinguishes a recorded unknown ID from missing metadata in either dimension", async () => {
+  const mixed = [
+    session("A", [
+      ["cloud", 80, "unknown"],
+      ["unknown", 7],
+    ]),
+    session("B", [
+      ["cloud", 20, null],
+      [undefined, 3],
+    ]),
+  ];
   const { page } = await loadUsagePage(async (method: string, params?: Params) =>
-    method !== "sessions.usage"
-      ? { providers: [] }
-      : params?.query
-        ? held.promise
-        : report(params, many),
+    method === "sessions.usage" ? report(params, mixed) : { providers: [] },
   );
-  const more = page.querySelector<HTMLDetailsElement>(".usage-creators-more")!;
-  more.open = true;
-  page.read().callbacks.filters.onQueryDraftChange("model:shared");
-  page.read().callbacks.filters.onApplyQuery();
-  await page.updateComplete;
-  expect(more.isConnected).toBe(true);
-  expect(more.closest("[hidden][inert]")).not.toBeNull();
-  held.resolve(report({ query: "model:shared" }, many));
-  await settleUsagePage(page);
-  expect(page.querySelector(".usage-creators-more")).toBe(more);
-  expect(more.open).toBe(true);
-  expect(more.closest("[hidden]")).toBeNull();
+  for (const [label, tokens] of [
+    ["unknown, cloud", "80"],
+    ["Model not recorded, cloud", "20"],
+    ["shared, unknown", "7"],
+    ["shared, Provider not recorded", "3"],
+  ] as const) {
+    await pick(page.element, label);
+    await waitForSolid(() => expect(cells(page.element)).toEqual([tokens]));
+  }
 });
 
 it("keeps exact provider/model token rankings local to Started by and restores all columns without a read", async () => {

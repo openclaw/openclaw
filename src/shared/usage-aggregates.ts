@@ -30,20 +30,21 @@ type CreatorAccumulator = Omit<CreatorUsage, "daily" | "sessionActivity"> & {
   sessionActivity: Map<string, CreatorUsage["sessionActivity"][number]>;
 };
 
-const modelIdentities = new Map<string, Map<string, string>>();
+const modelIdentities = new Map<string | undefined, Map<string | undefined, string>>();
 
 export function usageModelIdentity(provider?: string, model?: string): string {
-  const providerKey = provider ?? "unknown";
-  const modelKey = model ?? "unknown";
-  let models = modelIdentities.get(providerKey);
+  if (provider === undefined && model === undefined) {
+    return usageModelIdentity("unknown", "unknown");
+  }
+  let models = modelIdentities.get(provider);
   if (!models) {
     models = new Map();
-    modelIdentities.set(providerKey, models);
+    modelIdentities.set(provider, models);
   }
-  let identity = models.get(modelKey);
+  let identity = models.get(model);
   if (identity === undefined) {
-    identity = JSON.stringify([providerKey, modelKey]);
-    models.set(modelKey, identity);
+    identity = JSON.stringify([provider, model]);
+    models.set(model, identity);
   }
   return identity;
 }

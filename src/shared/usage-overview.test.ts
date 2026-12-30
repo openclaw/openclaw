@@ -43,6 +43,8 @@ it("builds collision-free model identities with legacy unknown grouping", () => 
     usageModelIdentity("fixture", "bedrock\0arn"),
   );
   expect(usageModelIdentity()).toBe(usageModelIdentity("unknown", "unknown"));
+  expect(usageModelIdentity("cloud")).not.toBe(usageModelIdentity("cloud", "unknown"));
+  expect(usageModelIdentity(undefined, "shared")).not.toBe(usageModelIdentity("unknown", "shared"));
 });
 
 it("accounts for every supplied row without conflating matching session IDs or mutating usage", () => {
