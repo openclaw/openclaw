@@ -1,8 +1,9 @@
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   isPendingBackgroundResultMessage,
   readBackgroundResultPlacement,
+  retiresPendingBackgroundResults,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { getLogger } from "../../logging/logger.js";
 
@@ -21,61 +22,34 @@ export function fitBackgroundResultDependencies(
   rows: { seq: number; serialized_bytes: number }[];
   serializedBytes: number;
   truncated: boolean;
-  unavailablePlacementResultIds: readonly string[];
+  unavailableResultId?: string;
+  firstBackgroundId?: string;
 } {
-  return fitBackgroundResultDependencyFacts(
-    selected,
-    candidates.map((row) => {
-      const entry = asOptionalRecord(row.event);
-      return {
-        ...row,
-        type: entry?.type,
-        id: entry?.id,
-        pending: entry?.type === "message" && isPendingBackgroundResultMessage(entry.message),
-        placement: readBackgroundResultPlacement(entry)?.resultEntryIds,
-      };
-    }),
-    headerBytes,
-    maxBytes,
-    reservedSeq,
-  );
-}
-
-/** The native compaction reader supplies navigation facts, never payload-shaped entries. */
-function fitBackgroundResultDependencyFacts(
-  selected: readonly { seq: number; serialized_bytes: number }[],
-  candidates: readonly {
-    seq: number;
-    serialized_bytes: number;
-    type: unknown;
-    id: unknown;
-    pending: boolean;
-    placement?: readonly string[];
-  }[],
-  headerBytes: number,
-  maxBytes?: number,
-  reservedSeq?: number,
-): {
-  rows: { seq: number; serialized_bytes: number }[];
-  serializedBytes: number;
-  truncated: boolean;
-  unavailablePlacementResultIds: readonly string[];
-} {
-  const placements = new Map<number, readonly string[]>();
-  const unavailablePlacementResultIds = new Set<string>();
-  const sources = new Map<string, (typeof candidates)[number]>();
+  // Candidates follow the active branch. A side append can store a child before its
+  // parent, so only use branch positions to decide which results a marker can see.
+  const placements = new Map<number, { ids: readonly string[]; after: number; before: number }>();
+  let after = -1;
+  const sources = new Map<string, number>();
   const pending = new Map<string, (typeof candidates)[number]>();
-  for (const row of candidates) {
-    if (row.type === "reset" || row.type === "branch_summary") {
+  for (const [position, row] of candidates.entries()) {
+    const entry = asOptionalRecord(row.event);
+    if (retiresPendingBackgroundResults(entry?.type)) {
+      after = position;
       pending.clear();
     }
-    if (row.pending && typeof row.id === "string") {
-      sources.set(row.id, row);
-      pending.set(row.id, row);
+    if (
+      entry?.type === "message" &&
+      typeof entry.id === "string" &&
+      isPendingBackgroundResultMessage(entry.message)
+    ) {
+      sources.set(entry.id, position);
+      pending.set(entry.id, row);
     }
-    if (row.placement) {
-      placements.set(row.seq, row.placement);
-      for (const id of row.placement) {
+    const placement = readBackgroundResultPlacement(entry);
+    if (placement) {
+      // Fitting runs newest first, but each marker resolves in its own original scope.
+      placements.set(row.seq, { ids: placement.resultEntryIds, after, before: position });
+      for (const id of placement.resultEntryIds) {
         pending.delete(id);
       }
     }
@@ -86,7 +60,6 @@ function fitBackgroundResultDependencyFacts(
       serializedBytes:
         headerBytes + selected.reduce((total, row) => total + row.serialized_bytes, 0),
       truncated: false,
-      unavailablePlacementResultIds: [],
     };
   }
   const retained = new Map<number, { seq: number; serialized_bytes: number }>();
@@ -106,20 +79,26 @@ function fitBackgroundResultDependencyFacts(
     retained.set(boundary.seq, boundary);
     serializedBytes += boundary.serialized_bytes;
   }
+  let unavailableResultId: string | undefined;
   let truncated = false;
   for (const row of selected.toSorted((left, right) => right.seq - left.seq)) {
     const additions = new Map<number, { seq: number; serialized_bytes: number }>();
     if (!retained.has(row.seq)) {
       additions.set(row.seq, row);
     }
-    for (const id of placements.get(row.seq) ?? []) {
-      const source = sources.get(id);
-      if (!source) {
-        unavailablePlacementResultIds.add(id);
-        continue;
-      }
-      if (!retained.has(source.seq)) {
-        additions.set(source.seq, source);
+    let missing: string | undefined;
+    const placement = placements.get(row.seq);
+    if (placement) {
+      for (const id of placement.ids) {
+        const position = sources.get(id);
+        if (position === undefined || position <= placement.after || position >= placement.before) {
+          missing ??= id;
+          continue;
+        }
+        const source = candidates[position]!;
+        if (!retained.has(source.seq)) {
+          additions.set(source.seq, source);
+        }
       }
     }
     const bytes = [...additions.values()].reduce(
@@ -130,71 +109,84 @@ function fitBackgroundResultDependencyFacts(
       truncated = true;
       break;
     }
+    // A marker cut by the byte budget never entered the read.
+    unavailableResultId ??= missing;
     for (const addition of additions.values()) {
       retained.set(addition.seq, addition);
     }
     serializedBytes += bytes;
   }
+  let firstBackgroundId: string | undefined;
+  for (const [id, position] of sources) {
+    if (retained.has(candidates[position]!.seq)) {
+      firstBackgroundId = id;
+      break;
+    }
+  }
   return {
     rows: [...retained.values()].toSorted((left, right) => left.seq - right.seq),
     serializedBytes,
     truncated,
-    unavailablePlacementResultIds: [...unavailablePlacementResultIds],
+    unavailableResultId,
+    firstBackgroundId,
   };
 }
 
-export function reportUnavailableBackgroundResultPlacementIds(
-  identity: { sessionId?: string; sessionKey?: string },
-  resultEntryIds: readonly string[],
-): void {
-  if (resultEntryIds.length === 0) {
+/** Storage and byte ranges keep raw order. A missing parent links to the preceding
+ * retained entry on the active branch, even for side appends stored out of order.
+ */
+export function collectBoundedContextOpaqueParents(
+  rows: readonly { event: unknown; activePosition?: number }[],
+  parents: ReadonlyMap<string, string | null>,
+  leafId: string | null | undefined,
+  injected: unknown,
+  firstBackgroundId: string | undefined,
+): Map<string, string | null> {
+  const links = new Map<string, string | null>();
+  // Unpositioned fork metadata uses the existing ordered fork read.
+  const ordered =
+    firstBackgroundId !== undefined && rows.every((row) => row.activePosition !== undefined)
+      ? rows.toSorted((a, b) => a.activePosition! - b.activePosition!)
+      : rows;
+  let previousId: string | undefined;
+  let hasBackground = false;
+  for (const { event } of ordered) {
+    const entry = asOptionalRecord(event);
+    if (typeof entry?.id !== "string") {
+      continue;
+    }
+    // Only a retained result requires a path across an injected compaction.
+    // A reset or detached settings alone must never restore earlier history.
+    const connect = event !== injected || (hasBackground && entry.type === "compaction");
+    const parentId = parents.has(entry.id) ? parents.get(entry.id) : entry.parentId;
+    if (
+      connect &&
+      previousId !== undefined &&
+      typeof parentId === "string" &&
+      parentId !== previousId
+    ) {
+      links.set(parentId, previousId);
+    }
+    hasBackground ||= entry.id === firstBackgroundId;
+    previousId = entry.id;
+  }
+  if (leafId && leafId !== previousId) {
+    links.set(leafId, previousId ?? null);
+  }
+  return links;
+}
+
+/** Bound diagnostics to one opaque identifier per read, even for a long stale list. */
+export function reportUnavailableBackgroundResult(id?: string): void {
+  if (id === undefined) {
     return;
   }
   try {
     getLogger().warn({
       event: "background-result-placement-unavailable",
-      ...identity,
-      resultEntryIds: [...resultEntryIds],
+      resultEntryIdHash: redactIdentifier(id),
     });
-  } catch {}
-}
-
-export function findUnavailableBackgroundResultPlacementResultIds(
-  entries: readonly unknown[],
-): readonly string[] {
-  const byId = new Map<string, unknown>();
-  for (const entry of entries) {
-    const record = asOptionalRecord(entry);
-    if (record && typeof record.id === "string") {
-      byId.set(record.id, record);
-    }
+  } catch {
+    // A diagnostic sink must not make a recoverable session unreadable again.
   }
-  const unavailable = new Set<string>();
-  for (const entry of entries) {
-    for (const id of scanPlacementResultIds(entry)) {
-      const result = byId.get(id);
-      const record = asOptionalRecord(result);
-      if (record?.type !== "message" || !isPendingBackgroundResultMessage(record.message)) {
-        unavailable.add(id);
-      }
-    }
-  }
-  return [...unavailable];
-}
-
-function scanPlacementResultIds(entry: unknown): readonly string[] {
-  const record = asOptionalRecord(entry);
-  if (record?.type !== "custom" || record.customType !== BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) {
-    return [];
-  }
-  const data = asOptionalRecord(record.data);
-  const afterEntryId = data?.afterEntryId;
-  if (afterEntryId !== null && typeof afterEntryId !== "string") {
-    return [];
-  }
-  const ids = data?.resultEntryIds;
-  if (!Array.isArray(ids) || ids.length === 0) {
-    return [];
-  }
-  return ids.filter((id): id is string => typeof id === "string" && id.length > 0);
 }

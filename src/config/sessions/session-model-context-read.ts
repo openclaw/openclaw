@@ -3,11 +3,13 @@ import {
   isPendingBackgroundResultMessage,
   projectPlacedBackgroundResultMessage,
   readBackgroundResultPlacement,
+  retiresPendingBackgroundResults,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
+import { reportUnavailableBackgroundResult } from "./session-background-result-dependencies.js";
 import type {
   SessionModelContextLimits,
   SessionTranscriptModelContext,
@@ -22,9 +24,12 @@ import {
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 
 /** Canonical request membership is shared by cold reads and committed append deltas. */
-export function collectSessionModelContextRequests(entries: ContextEntry[]): ModelContextRequest[] {
+export function collectSessionModelContextRequests(
+  entries: ContextEntry[],
+  onUnavailableResult?: (id: string) => void,
+): ModelContextRequest[] {
   const requests: ModelContextRequest[] = [];
-  for (const { entry, placement } of iterateSessionContextEntries(entries)) {
+  for (const { entry, placement } of iterateSessionContextEntries(entries, onUnavailableResult)) {
     const omitCheckpoint =
       entry.type === "message" &&
       entry.message.role === "assistant" &&
@@ -40,7 +45,7 @@ export function collectSessionPendingBackgroundResultRequests(
 ): ModelContextRequest[] {
   const pending = new Map<string, ModelContextRequest>();
   for (const entry of entries) {
-    if (entry.type === "reset" || entry.type === "branch_summary") {
+    if (retiresPendingBackgroundResults(entry.type)) {
       pending.clear();
     }
     if (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)) {
@@ -74,7 +79,9 @@ export function projectSessionModelContext(
   },
   limits?: SessionModelContextLimits,
 ): SessionTranscriptModelContext {
-  const requests = prepared?.requests ?? collectSessionModelContextRequests(entries);
+  const requests =
+    prepared?.requests ??
+    collectSessionModelContextRequests(entries, reportUnavailableBackgroundResult);
   const pending = collectSessionPendingBackgroundResultRequests(entries);
   const pendingBytes =
     limits && pending.length

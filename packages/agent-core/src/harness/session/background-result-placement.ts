@@ -8,6 +8,11 @@ export type BackgroundResultPlacement = {
   resultEntryIds: string[];
 };
 
+/** Compaction keeps pending deliveries. A reset or a branch summary starts a new conversation. */
+export function retiresPendingBackgroundResults(type: unknown): boolean {
+  return type === "reset" || type === "branch_summary";
+}
+
 /** Pending artifacts remain displayable, but only their placement enters model context. */
 export function isPendingBackgroundResultMessage(message: unknown): message is Extract<
   AgentMessage,

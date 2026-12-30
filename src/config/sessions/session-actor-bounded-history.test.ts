@@ -1,8 +1,15 @@
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { Logger } from "tslog";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import { readSessionActorBoundedHistory } from "./session-actor-bounded-history.js";
 import type { SessionActorHotState } from "./session-actor-state.types.js";
+import { isIndexedSessionEntry } from "./session-entry-codec.js";
+import {
+  readSessionEntryBranch,
+  resolveSessionCanonicalParentId,
+} from "./session-entry-navigation.js";
 import { timedMessageEvent } from "./transcript-message.test-support.js";
 
 const timestamp = "2026-10-12T00:00:00.000Z";
@@ -234,6 +241,93 @@ it.each(["none", "fits", "crowds"] as const)(
   },
 );
 
+it.each([false, true])(
+  "links a placed result across an injected compaction (stored before its parent: %s)",
+  (reversed) => {
+    const header = { type: "session", id: "session", version: 3 };
+    const pending = {
+      type: "message",
+      id: "pending",
+      parentId: null,
+      timestamp,
+      message: {
+        role: "assistant",
+        provider: "openclaw",
+        model: "automation-result",
+        content: [{ type: "text", text: "Background accepted" }],
+        excludeFromContext: true,
+        openclawModelPlacement: "pending",
+      },
+    };
+    const boundary = {
+      type: "compaction",
+      id: "boundary",
+      parentId: "kept",
+      firstKeptEntryId: "kept",
+      summary: "Earlier work.",
+      tokensBefore: 100,
+      timestamp,
+    };
+    const placement = {
+      type: "custom",
+      id: "placement",
+      parentId: "boundary",
+      timestamp,
+      customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+      data: { afterEntryId: "kept", resultEntryIds: ["pending"] },
+    };
+    const next = message("next", "placement");
+    const kept = message("kept", "pending");
+    const stored = reversed
+      ? [
+          { ...boundary, appendMode: "side" },
+          { ...kept, appendMode: "side" },
+          { ...pending, appendMode: "side" },
+          {
+            type: "leaf",
+            id: "selected",
+            parentId: "boundary",
+            targetId: "boundary",
+            appendParentId: "boundary",
+            timestamp,
+          },
+        ]
+      : [pending, kept, boundary];
+    const events = [header, ...stored, placement, next];
+    const { snapshot } = readSessionActorBoundedHistory(
+      {
+        hot: hotState(events.length - 1),
+        events: events.map((event, rawSeq) => ({
+          event,
+          rawSeq,
+          serializedBytes: Buffer.byteLength(JSON.stringify(event)) + 1,
+        })),
+      },
+      { maxEvents: 2, maxBytes: 16384 },
+    );
+    expect(snapshot.events).toEqual([header, stored[0], stored[2], placement, next]);
+    expect(snapshot.opaqueParents.get("kept")).toBe("pending");
+    const endIndex = reversed ? 1 : 2;
+    expect(snapshot.firstKeptRanges.get("boundary")).toEqual({ startIndex: endIndex, endIndex });
+    const byId = new Map(
+      snapshot.events.filter(isIndexedSessionEntry).map((entry) => [entry.id, entry]),
+    );
+    const branch = readSessionEntryBranch("next", (id) => ({
+      entry: byId.get(id),
+      parentId: resolveSessionCanonicalParentId(
+        snapshot.parents.get(id) ?? null,
+        byId,
+        snapshot.opaqueParents,
+      ),
+    }));
+    expect(buildSessionContext(branch).messages).toMatchObject([
+      { role: "compactionSummary", summary: "Earlier work." },
+      { role: "assistant", content: pending.message.content },
+      { role: "user", content: "next" },
+    ]);
+  },
+);
+
 it("reports an unavailable background-result placement while fitting the window", () => {
   const header = { type: "session", id: "session", version: 3 };
   const first = message("entry-0", null);
@@ -259,15 +353,12 @@ it("reports an unavailable background-result placement while fitting the window"
       { maxEvents: 10, maxBytes: 16384 },
     );
     const reports = warn.mock.calls
-      .map(
-        ([record]) => record as { event?: string; sessionKey?: string; resultEntryIds?: string[] },
-      )
+      .map(([record]) => record as { event?: string })
       .filter((record) => record?.event === "background-result-placement-unavailable");
     expect(reports).toEqual([
       {
         event: "background-result-placement-unavailable",
-        sessionKey: "k",
-        resultEntryIds: ["ghost-result"],
+        resultEntryIdHash: redactIdentifier("ghost-result"),
       },
     ]);
   } finally {

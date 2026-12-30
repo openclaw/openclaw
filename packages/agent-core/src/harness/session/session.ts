@@ -13,6 +13,7 @@ import {
   isPendingBackgroundResultMessage,
   projectPlacedBackgroundResultMessage,
   readBackgroundResultPlacement,
+  retiresPendingBackgroundResults,
 } from "./background-result-placement.js";
 import { selectResetKeptMessageFacts, type ToolPairingMessageFact } from "./tool-pairing-facts.js";
 import { collectToolPairingMessageFact, selectResetKeptEntries } from "./tool-result-pairing.js";
@@ -135,6 +136,7 @@ export function selectResetKeptContextEntryFacts<T extends SessionContextEntryFa
 
 type ContextEntry = Pick<SessionContextEntryFact, "id" | "type" | "firstKeptEntryId">;
 type ContextSelectionSource<T> = {
+  onUnavailableResult?: (id: string) => void;
   promptBoundary: (entry: T) => boolean;
   placement: (entry: T) => readonly string[] | undefined;
   pending: (entry: T) => boolean;
@@ -146,8 +148,10 @@ type ContextSelectionSource<T> = {
 /** Array callers preserve entry identities and lazy projection/validation timing. */
 export function* iterateSessionContextEntries<T extends SessionTreeEntry>(
   pathEntries: readonly T[],
+  onUnavailableResult?: (id: string) => void,
 ) {
   yield* iterateContextSource(pathEntries, {
+    onUnavailableResult,
     promptBoundary: isSystemPromptUpdateBoundary,
     placement: (entry) => readBackgroundResultPlacement(entry)?.resultEntryIds,
     pending: (entry) => entry.type === "message" && isPendingBackgroundResultMessage(entry.message),
@@ -189,19 +193,35 @@ function* iterateContextSource<T extends ContextEntry>(
   // A rebuilt prefix retires prompt overrides; retained turns still own their runtime facts.
   const operatorBoundaryIndex = pathEntries.findLastIndex(source.promptBoundary);
   const boundary = pathEntries[boundaryIndex];
-  let byId: Map<string, T> | undefined;
-  const placedEntries = (entry: T) => {
+  const pending = new Map<string, T>();
+  let cursor = 0;
+  let { onUnavailableResult } = source;
+  const placedEntries = (entry: T, at: number) => {
     const placement = source.placement(entry);
     if (!placement) {
       return undefined;
     }
-    const sourcesById = (byId ??= new Map(
-      pathEntries.map((candidate) => [candidate.id, candidate]),
-    ));
+    // Resolve only preceding results in this conversation. Reset retention visits
+    // its kept range twice, so rewind the pending index if selection starts over.
+    if (at < cursor) {
+      cursor = 0;
+      pending.clear();
+    }
+    for (; cursor < at; cursor++) {
+      const candidate = pathEntries[cursor]!;
+      if (retiresPendingBackgroundResults(candidate.type)) {
+        pending.clear();
+      } else if (candidate.type === "message" && source.pending(candidate)) {
+        pending.set(candidate.id, candidate);
+      }
+    }
     const resolved: T[] = [];
     for (const id of placement) {
-      const result = sourcesById.get(id);
-      if (result?.type !== "message" || !source.pending(result)) {
+      const result = pending.get(id);
+      if (!result) {
+        // Keep one diagnostic per read, even when reset selection visits the marker twice.
+        onUnavailableResult?.(id);
+        onUnavailableResult = undefined;
         continue;
       }
       resolved.push(result);
@@ -214,8 +234,8 @@ function* iterateContextSource<T extends ContextEntry>(
           pathEntries
             .slice(firstKeptIndex, boundaryIndex)
             .flatMap(
-              (entry) =>
-                placedEntries(entry) ??
+              (entry, offset) =>
+                placedEntries(entry, firstKeptIndex + offset) ??
                 (entry.type === "message" && source.pending(entry) ? [] : [entry]),
             ),
         )
@@ -232,7 +252,7 @@ function* iterateContextSource<T extends ContextEntry>(
       continue;
     }
     const context = retained ? (resetKept ? "reset-retained" : "retained") : "current";
-    const results = placedEntries(entry);
+    const results = placedEntries(entry, index);
     if (results) {
       for (const result of results) {
         if ((!retained || !resetKept || resetKept.has(result)) && !placed.has(result.id)) {
@@ -270,8 +290,9 @@ function* iterateContextSource<T extends ContextEntry>(
 export function* iterateSessionContextMessages<T extends SessionTreeEntry>(
   pathEntries: readonly T[],
   readEntry: (entry: T) => SessionTreeEntry = (entry) => entry,
+  onUnavailableResult?: (id: string) => void,
 ): Generator<AgentMessage> {
-  for (const selected of iterateSessionContextEntries(pathEntries)) {
+  for (const selected of iterateSessionContextEntries(pathEntries, onUnavailableResult)) {
     const message = projectSessionContextMessage(selected, readEntry);
     if (message) {
       yield message;

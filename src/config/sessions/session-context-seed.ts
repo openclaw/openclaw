@@ -5,6 +5,7 @@ import {
   projectSessionContextMessage,
 } from "../../../packages/agent-core/src/harness/session/session.js";
 import { estimateCompactionHistoryTokens } from "../../agents/sessions/context-token-pressure.js";
+import { reportUnavailableBackgroundResult } from "./session-background-result-dependencies.js";
 import { selectBoundedContextStart } from "./session-bounded-context-selection.js";
 import type {
   SessionContextSeedRequest,
@@ -17,7 +18,9 @@ export function readSessionContextSeed<T extends SessionTreeEntry>(
   request: SessionContextSeedRequest,
   readEntry: (entry: T) => SessionTreeEntry = (entry) => entry,
 ): Pick<SessionTranscriptContextSnapshot, "messages" | "seed"> {
-  const selected = Array.from(iterateSessionContextEntries(entries)).flatMap((selection) => {
+  const selected = Array.from(
+    iterateSessionContextEntries(entries, reportUnavailableBackgroundResult),
+  ).flatMap((selection) => {
     const message = projectSessionContextMessage(selection);
     return message ? [{ selection, message }] : [];
   });

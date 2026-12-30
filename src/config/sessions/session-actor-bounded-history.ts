@@ -3,8 +3,9 @@ import { selectResetKeptEntries } from "../../../packages/agent-core/src/harness
 import type { SessionTranscriptBoundedActiveContext } from "./session-accessor.sqlite-contract.js";
 import type { SessionActorHotState } from "./session-actor-state.types.js";
 import {
+  collectBoundedContextOpaqueParents,
   fitBackgroundResultDependencies,
-  reportUnavailableBackgroundResultPlacementIds,
+  reportUnavailableBackgroundResult,
 } from "./session-background-result-dependencies.js";
 import {
   normalizeBoundedContextLimits,
@@ -121,10 +122,7 @@ export function readSessionActorBoundedHistory(
     boundedLimits?.maxBytes,
     boundaryReserved ? boundary?.rawSeq : undefined,
   );
-  reportUnavailableBackgroundResultPlacementIds(
-    { sessionKey: state.hot.target.sessionKey },
-    fitted.unavailablePlacementResultIds,
-  );
+  reportUnavailableBackgroundResult(fitted.unavailableResultId);
   const bySequence = new Map(active.map((row) => [row.rawSeq, row]));
   rows.splice(0, rows.length, ...fitted.rows.map((row) => bySequence.get(row.seq)!));
   const serializedBytes = fitted.serializedBytes;
@@ -135,26 +133,13 @@ export function readSessionActorBoundedHistory(
   const parents = new Map(
     rows.map((row) => [row.node.id, active[row.activePosition - 1]?.node.id ?? null]),
   );
-  const opaqueParents = new Map<string, string | null>();
-  let previousId: string | undefined;
-  for (const row of rows) {
-    const event = row.event;
-    if (row === injected) {
-      previousId = row.node.id;
-    } else if (isRecord(event) && "parentId" in event) {
-      if (
-        previousId !== undefined &&
-        typeof event.parentId === "string" &&
-        event.parentId !== previousId
-      ) {
-        opaqueParents.set(event.parentId, previousId);
-      }
-      previousId = row.node.id;
-    }
-  }
-  if (navigation.leafId && navigation.leafId !== previousId) {
-    opaqueParents.set(navigation.leafId, previousId ?? null);
-  }
+  const opaqueParents = collectBoundedContextOpaqueParents(
+    rows,
+    parents,
+    navigation.leafId,
+    injected?.event,
+    fitted.firstBackgroundId,
+  );
   const headerOffset = header ? 1 : 0;
   const firstKeptRanges: SessionTranscriptBoundedActiveContext["firstKeptRanges"] = new Map();
   for (const [endIndex, row] of rows.entries()) {

@@ -3,6 +3,7 @@ import {
   isPendingBackgroundResultMessage,
   projectPlacedBackgroundResultMessage,
   readBackgroundResultPlacement,
+  retiresPendingBackgroundResults,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
 import {
@@ -67,7 +68,7 @@ export function createBackgroundResultPlacement(manager: SessionManager) {
       inspectedId = manager.getLeafId();
       for (let index = entries.length - 1; index >= 0; index--) {
         const entry = entries[index]!;
-        if (entry.type === "reset" || entry.type === "branch_summary") {
+        if (retiresPendingBackgroundResults(entry.type)) {
           pending.clear();
         }
         if (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)) {

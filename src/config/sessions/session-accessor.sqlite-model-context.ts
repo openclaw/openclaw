@@ -42,10 +42,7 @@ import {
   type TranscriptSourceAuthority,
 } from "./session-accessor.sqlite-transcript-anchor.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
-import {
-  findUnavailableBackgroundResultPlacementResultIds,
-  reportUnavailableBackgroundResultPlacementIds,
-} from "./session-background-result-dependencies.js";
+import { reportUnavailableBackgroundResult } from "./session-background-result-dependencies.js";
 import { readSessionContextSeed } from "./session-context-seed.js";
 import type {
   SessionContextSeedRequest,
@@ -546,10 +543,6 @@ function withTranscriptContextSnapshot<T>(
             );
           const readEntry = (entry: ContextEntry) =>
             hydrateContextEntry(readPayload(entry).rows[0]!.event_json, entry);
-          reportUnavailableBackgroundResultPlacementIds(
-            { sessionId: resolved.sessionId },
-            findUnavailableBackgroundResultPlacementResultIds(entries),
-          );
           return read({
             prepared,
             header: header ? JSON.parse(header.event_json) : undefined,
@@ -559,10 +552,17 @@ function withTranscriptContextSnapshot<T>(
             *readMessages() {
               // PostgreSQL's synchronous adapter buffers a whole result, unlike SQLite's cursor.
               if (isPostgresSqlConnection(database.db)) {
-                yield* iterateSessionContextMessages(entries, readEntry);
+                yield* iterateSessionContextMessages(
+                  entries,
+                  readEntry,
+                  reportUnavailableBackgroundResult,
+                );
                 return;
               }
-              const selections = iterateSessionContextEntries(entries);
+              const selections = iterateSessionContextEntries(
+                entries,
+                reportUnavailableBackgroundResult,
+              );
               let next = selections.next();
               while (!next.done) {
                 const batch: Array<

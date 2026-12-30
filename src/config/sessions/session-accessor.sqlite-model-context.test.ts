@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { Logger } from "tslog";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
@@ -134,18 +135,55 @@ it("reports an unavailable background-result placement on the synchronous read p
         maxEvents: 10,
       });
       const reports = warn.mock.calls
-        .map(
-          ([record]) => record as { event?: string; sessionId?: string; resultEntryIds?: string[] },
-        )
+        .map(([record]) => record as { event?: string })
         .filter((record) => record?.event === "background-result-placement-unavailable");
       expect(reports.length).toBeGreaterThanOrEqual(2);
       for (const report of reports) {
-        expect(report.sessionId).toBe(scope.sessionId);
-        expect(report.resultEntryIds).toContain("never-persisted-result");
+        expect(report).toEqual({
+          event: "background-result-placement-unavailable",
+          resultEntryIdHash: redactIdentifier("never-persisted-result"),
+        });
       }
     } finally {
       warn.mockRestore();
     }
+  }));
+
+it("keeps a valid placed result reachable across an injected compaction and an omitted parent", () =>
+  withOpenClawTestState({ label: "bounded-placed-result" }, async (state) => {
+    const scope = await seedScope(state, "bounded-placement");
+    const manager = await SessionManager.openAsync(scope);
+    const result = makeAgentAssistantMessage({
+      provider: "openclaw",
+      model: "automation-result",
+      content: [{ type: "text", text: "Deferred result" }],
+    });
+    const pending = { ...result, excludeFromContext: true, openclawModelPlacement: "pending" };
+    const id = await manager.appendMessageAsync(pending);
+    const kept = await manager.appendMessageAsync(
+      makeAgentUserMessage({ content: "Question", timestamp: 1 }),
+    );
+    assert(id && kept);
+    await manager.appendCompactionAsync("Summary", kept, 100);
+    await manager.appendCustomEntryAsync(BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE, {
+      afterEntryId: kept,
+      resultEntryIds: ["missing", id, id],
+    });
+    const next = makeAgentUserMessage({ content: "Continue", timestamp: 2 });
+    await manager.appendMessageAsync(next);
+    await waitForSessionTranscriptProjection(scope);
+
+    const limits = { maxBytes: 16384, maxEvents: 2 };
+    const snapshot = readSessionTranscriptBoundedActiveContextCore(scope, limits);
+    expect(snapshot.opaqueParents.get(kept)).toBe(id);
+    const bounded = await SessionManager.openBoundedAsync(scope, limits);
+    expect(bounded.getBranch().some((entry) => entry.id === id)).toBe(true);
+    expect(bounded.buildSessionContext().messages).toEqual([
+      expect.objectContaining({ role: "compactionSummary", summary: "Summary" }),
+      result,
+      next,
+    ]);
+    expect(manager.getEntry(id)).toMatchObject({ message: pending });
   }));
 
 it("retains accepted background artifacts across bounded placement and compaction without rewriting legacy history", () =>

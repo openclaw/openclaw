@@ -1,6 +1,7 @@
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { projectPlacedBackgroundResultMessage } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import {
   buildSessionContext,
   iterateSessionContextEntries,
@@ -18,6 +19,7 @@ import {
   type SessionTranscriptRuntimeTarget,
 } from "../../config/sessions/session-accessor.js";
 import { captureSessionActorTranscriptRead } from "../../config/sessions/session-actor-transcript-read.js";
+import { reportUnavailableBackgroundResult } from "../../config/sessions/session-background-result-dependencies.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { SessionTranscriptStorageUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
@@ -271,12 +273,22 @@ function loadCliMemoryEntries(sessionManager: SessionManager, hooks = false): Se
   if (hooks) {
     entries = entries.filter((entry) => entry.type === "message");
   } else {
-    // Canonical selection owns reset retention and exclusion. Budget its eligible
-    // entries in branch order so excluded payloads cannot displace useful history.
-    const contextEntries = new Set(
-      Array.from(iterateSessionContextEntries(branch), ({ entry }) => entry),
-    );
-    entries = branch.filter((entry) => contextEntries.has(entry));
+    // Selection emits the boundary first. Put retained turns before it for the next
+    // branch read and materialize placements in marker order before dropping markers.
+    const retained: SessionEntry[] = [];
+    const current: SessionEntry[] = [];
+    for (const { entry, placement, context } of iterateSessionContextEntries(
+      branch,
+      reportUnavailableBackgroundResult,
+    )) {
+      const target = context === "current" ? current : retained;
+      target.push(
+        placement && entry.type === "message"
+          ? { ...entry, message: projectPlacedBackgroundResultMessage(entry.message) }
+          : entry,
+      );
+    }
+    entries = retained.concat(current);
   }
   const limit = hooks ? MAX_CLI_SESSION_HISTORY_MESSAGES : MAX_CLI_SESSION_HISTORY_EVENTS;
   const selected: SessionEntry[] = [];

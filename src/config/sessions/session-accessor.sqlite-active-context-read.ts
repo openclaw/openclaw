@@ -32,8 +32,9 @@ import {
 } from "./session-accessor.sqlite-reset-window.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import {
+  collectBoundedContextOpaqueParents,
   fitBackgroundResultDependencies,
-  reportUnavailableBackgroundResultPlacementIds,
+  reportUnavailableBackgroundResult,
 } from "./session-background-result-dependencies.js";
 import {
   normalizeBoundedContextLimits,
@@ -465,7 +466,7 @@ export function createSessionTranscriptActiveContextReader(
                 ),
           )
           .selectFrom("dependency")
-          .select(["event_seq", "navigation_json", "serialized_bytes"])
+          .select(["active_position", "event_seq", "navigation_json", "serialized_bytes"])
           .where((eb) =>
             eb.or([
               ...(postgres ? [eb.not(dependencyNative)] : []),
@@ -497,6 +498,7 @@ export function createSessionTranscriptActiveContextReader(
       ),
       (row) => ({
         seq: row.event_seq,
+        activePosition: row.active_position,
         serialized_bytes: row.serialized_bytes,
         event: JSON.parse(row.navigation_json) as unknown,
       }),
@@ -519,10 +521,7 @@ export function createSessionTranscriptActiveContextReader(
       limits?.maxBytes,
       boundaryReserved ? boundary?.seq : undefined,
     );
-    reportUnavailableBackgroundResultPlacementIds(
-      { sessionId: projection.resolved.sessionId },
-      fitted.unavailablePlacementResultIds,
-    );
+    reportUnavailableBackgroundResult(fitted.unavailableResultId);
     contextSequences.splice(0, contextSequences.length, ...fitted.rows.map((row) => row.seq));
     const serializedBytes = fitted.serializedBytes;
     if (
@@ -609,25 +608,18 @@ export function createSessionTranscriptActiveContextReader(
       ? readUnindexedLogicalParents(projection, contextSequences, payloads)
       : readIndexedLogicalParents(projection, contextSequences);
     const events = materializeEvents && header ? [payloads.get(header.seq)!] : [];
-    const rows = contextSequences.map((seq) => ({ event: payloads.get(seq)!, seq }));
-    const opaqueParents = new Map<string, string | null>();
-    let previousId: unknown;
-    for (const { event, seq } of rows) {
-      const entry = asOptionalRecord(event);
-      if (seq === injectedBoundarySeq) {
-        previousId = entry?.id;
-      } else if (entry && "id" in entry && "parentId" in entry) {
-        // Omitted display payloads retain an opaque ancestry link, never a fabricated event.
-        if (
-          typeof previousId === "string" &&
-          typeof entry.parentId === "string" &&
-          entry.parentId !== previousId
-        ) {
-          opaqueParents.set(entry.parentId, previousId);
-        }
-        previousId = entry.id;
-      }
-      if (materializeEvents) {
+    const activePositions = new Map([
+      ...selectedRows.map((row) => [row.event_seq, row.active_position] as const),
+      ...dependencyCandidates.map((row) => [row.seq, row.activePosition] as const),
+      ...(boundary ? [[boundary.seq, boundary.active_position] as const] : []),
+    ]);
+    const rows = contextSequences.map((seq) => ({
+      event: payloads.get(seq)!,
+      seq,
+      activePosition: activePositions.get(seq),
+    }));
+    if (materializeEvents) {
+      for (const { event } of rows) {
         events.push(event);
       }
     }
@@ -656,9 +648,13 @@ export function createSessionTranscriptActiveContextReader(
     const activeLeafEntryId = fence
       ? fence.admission.effectiveParentId
       : projection.state.leafEventId;
-    if (activeLeafEntryId && previousId !== activeLeafEntryId) {
-      opaqueParents.set(activeLeafEntryId, typeof previousId === "string" ? previousId : null);
-    }
+    const opaqueParents = collectBoundedContextOpaqueParents(
+      rows,
+      parents,
+      activeLeafEntryId,
+      injectedBoundarySeq === undefined ? undefined : payloads.get(injectedBoundarySeq),
+      fitted.firstBackgroundId,
+    );
     // Retention moves forward from a cut; append ancestry moves backward. Keep both
     // outside the byte-counted events so excluded payloads cannot change either boundary.
     const firstKeptRanges = readBoundedRetentionRanges(projection, rows, header ? 1 : 0);
