@@ -47,10 +47,17 @@ export type SystemEvent = {
 };
 
 const MAX_EVENTS = 20;
-export const AUTOMATION_NOTICE_PROMPT_CHARS = 2000;
-const AUTOMATION_NOTICE_PROMPT_LIMIT_ERROR =
-  `Deferred automation notices for this scheduled occurrence exceed the prompt limit of ${AUTOMATION_NOTICE_PROMPT_CHARS} weighted characters. ` +
-  'Shorten the notice or use mode "now".';
+const AUTOMATION_NOTICE_PROMPT_CHARS = 2000;
+
+export class AutomationNoticeLimitError extends Error {
+  constructor() {
+    super(
+      `Deferred automation notices for this scheduled occurrence exceed the prompt limit of ${AUTOMATION_NOTICE_PROMPT_CHARS} weighted characters. ` +
+        'Shorten the notice or use mode "now".',
+    );
+    this.name = "AutomationNoticeLimitError";
+  }
+}
 
 export class SystemEventQueueFullError extends Error {
   constructor() {
@@ -102,6 +109,7 @@ type AutomationNoticeOwner = {
   notBeforeRunAtMs?: number;
   durableKey?: string;
   restored?: boolean;
+  canOverflow?: boolean;
   onSettled?: (adopted: boolean) => void;
   assertCurrent: () => void;
   prepare?: () => Promise<PreparedAutomationNotice>;
@@ -527,7 +535,7 @@ export function enqueueAutomationSystemEvent(
     }
   }
   let pendingChars = estimateStringChars(text.trim());
-  if (!automation.restored && !automation.separateTurn) {
+  if (!automation.restored && !automation.separateTurn && !automation.canOverflow) {
     for (const pending of getSessionQueue(options.sessionKey)?.queue ?? []) {
       const owner = turnOwners.get(pending)?.automation;
       if (
@@ -541,7 +549,7 @@ export function enqueueAutomationSystemEvent(
     }
   }
   if (pendingChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
-    throw new Error(AUTOMATION_NOTICE_PROMPT_LIMIT_ERROR);
+    throw new AutomationNoticeLimitError();
   }
   const event = enqueueOwnedSystemEventEntry(text, options, {
     allowDuplicate: true,
@@ -603,7 +611,7 @@ export async function prepareAutomationSystemEvents(
     const nextChars = promptChars + (selected.length ? 1 : 0) + estimateStringChars(event.text);
     if (overflowIds || nextChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
       if (selected.length === 0 || singleOccurrence) {
-        throw new Error(AUTOMATION_NOTICE_PROMPT_LIMIT_ERROR);
+        throw new AutomationNoticeLimitError();
       }
       overflowIds ??= new Set();
       if (owner.durableKey) {

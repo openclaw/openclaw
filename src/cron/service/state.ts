@@ -46,6 +46,7 @@ import type {
   CronStoredJob,
   CronStoreFile,
 } from "../types.js";
+import type { DeferredHookAction } from "../wake-contract.js";
 import type { CronAddOptions } from "./job-options.types.js";
 import type { CronJobsSortBy, CronSortDir } from "./list-page-types.js";
 import type {
@@ -106,6 +107,13 @@ export type CronIdleAdmissionWait = (
   ownReplyOperation?: ReplyOperationObservation,
 ) => Promise<void>;
 export type CronIdleAdmissionSource = { signal: AbortSignal; assertCurrent: () => void };
+
+type DeferredNoticeCoalescing = {
+  revision: string;
+  hookAction?: DeferredHookAction;
+  assertCurrent: () => void;
+  onOutcome: (outcome: "queued" | "coalesced") => void;
+};
 
 export type DeferredNoticePickup =
   | number
@@ -196,11 +204,7 @@ export type CronServiceDeps = {
     expectedTarget: SessionEventTarget | undefined,
     assertCurrent: () => void,
     notBeforeRunAtMs: number,
-    coalescing?: {
-      revision: string;
-      assertCurrent: () => void;
-      onOutcome: (outcome: "queued" | "coalesced") => void;
-    },
+    coalescing?: DeferredNoticeCoalescing,
     createIfMissing?: true,
   ) => void | Promise<void>;
   restoreDeferredSessionEvents?: (
@@ -221,8 +225,9 @@ export type CronServiceDeps = {
   ) => Promise<void>;
   moveDeferredSessionEvents?: (
     from: CronStoredJob,
-    to: CronStoredJob,
+    to: CronJob,
     notBeforeRunAtMs: number,
+    coalescing: DeferredNoticeCoalescing,
   ) => Promise<void>;
   planDeferredSessionEventEdit?: (
     job: CronStoredJob,

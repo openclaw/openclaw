@@ -1,6 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { isSubagentSessionKey, normalizeOptionalAgentId } from "../../routing/session-key.js";
+import {
+  isSubagentSessionKey,
+  normalizeAgentId,
+  normalizeOptionalAgentId,
+} from "../../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import {
   ACTIVE_WINDOW_LOOKAHEAD_MS,
@@ -295,7 +299,12 @@ function findDeferredReceiver(
       continue;
     }
     const occurrence = resolveDeferredReceiver(state, candidate, nowMs, userTimezone, hookAction);
-    if (!target?.agentId || !target.sessionKey || !occurrence) {
+    if (
+      !target?.agentId ||
+      !target.sessionKey ||
+      !occurrence ||
+      (candidate.agentId && normalizeAgentId(candidate.agentId) !== target.agentId)
+    ) {
       continue;
     }
     const jobTarget = state.deps.resolveSessionEventTarget?.({
@@ -371,25 +380,67 @@ function findDeferredReceiver(
   return { receiver, awaitingNextCheck };
 }
 
+function requireCurrentReceiver(
+  state: CronServiceState,
+  jobId: string,
+  revision: string,
+  destination: { agentId?: string; sessionKey?: string },
+  target: { agentId?: string; sessionKey?: string } | undefined,
+  userTimezone: string | undefined,
+  hookAction: DeferredHookAction | undefined,
+) {
+  const currentJob = state.store?.jobs.find((candidate) => candidate.id === jobId);
+  const currentReceiver = currentJob
+    ? resolveDeferredReceiver(state, currentJob, state.deps.nowMs(), userTimezone, hookAction)
+    : undefined;
+  if (
+    !currentJob ||
+    isRunningOnceReceiver(currentJob) ||
+    currentReceiver === undefined ||
+    currentReceiver.awaitingNextCheck ||
+    resolveCronJobConfigRevision(currentJob) !== revision
+  ) {
+    throw new Error("Scheduled wake receiver changed during admission; retry the wake");
+  }
+  const currentTarget = state.deps.resolveSessionEventTarget?.(destination);
+  const receiverTarget = state.deps.resolveSessionEventTarget?.({
+    agentId: currentJob.agentId,
+    sessionKey: currentJob.sessionTarget.startsWith("session:")
+      ? currentJob.sessionTarget.slice(8)
+      : undefined,
+  });
+  if (
+    currentTarget?.agentId !== target?.agentId ||
+    currentTarget?.sessionKey !== target?.sessionKey ||
+    receiverTarget?.agentId !== target?.agentId ||
+    receiverTarget?.sessionKey !== target?.sessionKey
+  ) {
+    throw new Error("Scheduled wake destination changed during admission; retry the wake");
+  }
+  return { job: currentJob, ...currentReceiver };
+}
+
 export async function moveDeferredNotices(state: CronServiceState, previousJob: CronStoredJob) {
-  const target = state.deps.resolveSessionEventTarget?.({
+  const destination = {
     agentId: previousJob.agentId,
     sessionKey: resolveCronSessionTargetSessionKey(previousJob.sessionTarget),
-  });
-  const { receiver } = findDeferredReceiver(
-    state,
-    target,
-    state.deps.nowMs(),
-    state.deps.resolveUserTimezone?.(),
-    "wake",
-  );
-  if (receiver) {
-    await state.deps.moveDeferredSessionEvents?.(
-      previousJob,
-      receiver.job,
-      receiver.notBeforeRunAtMs,
-    );
+  };
+  const target = state.deps.resolveSessionEventTarget?.(destination);
+  const zone = state.deps.resolveUserTimezone?.();
+  const { receiver } = findDeferredReceiver(state, target, state.deps.nowMs(), zone, "wake");
+  if (!receiver) {
+    return;
   }
+  const { job, notBeforeRunAtMs } = receiver;
+  const revision = resolveCronJobConfigRevision(job);
+  await state.deps.moveDeferredSessionEvents?.(previousJob, job, notBeforeRunAtMs, {
+    revision,
+    hookAction: "wake",
+    assertCurrent: () => {
+      requireCurrentReceiver(state, job.id, revision, destination, target, zone, "wake");
+    },
+    onOutcome: () => {},
+  });
 }
 
 export async function enqueueCronNotification(
@@ -588,38 +639,18 @@ export async function wake(
   const generation = state.lifecycleGeneration;
   const revision = resolveCronJobConfigRevision(job);
   const assertReceiverCurrent = () => {
-    const currentJob = state.store?.jobs.find((candidate) => candidate.id === job.id);
-    const currentReceiver = currentJob
-      ? resolveDeferredReceiver(state, currentJob, state.deps.nowMs(), userTimezone, hookAction)
-      : undefined;
-    if (
-      state.lifecycleGeneration !== generation ||
-      !state.deps.cronEnabled ||
-      state.stopped ||
-      !currentJob ||
-      isRunningOnceReceiver(currentJob) ||
-      currentReceiver === undefined ||
-      currentReceiver.awaitingNextCheck ||
-      resolveCronJobConfigRevision(currentJob) !== revision
-    ) {
+    if (state.lifecycleGeneration !== generation || !state.deps.cronEnabled || state.stopped) {
       throw new Error("Scheduled wake receiver changed during admission; retry the wake");
     }
-    const currentTarget = state.deps.resolveSessionEventTarget?.(requestedTarget);
-    const receiverTarget = state.deps.resolveSessionEventTarget?.({
-      agentId: currentJob.agentId,
-      sessionKey: currentJob.sessionTarget.startsWith("session:")
-        ? currentJob.sessionTarget.slice(8)
-        : undefined,
-    });
-    if (
-      currentTarget?.agentId !== target?.agentId ||
-      currentTarget?.sessionKey !== target?.sessionKey ||
-      receiverTarget?.agentId !== target?.agentId ||
-      receiverTarget?.sessionKey !== target?.sessionKey
-    ) {
-      throw new Error("Scheduled wake destination changed during admission; retry the wake");
-    }
-    return { job: currentJob, ...currentReceiver };
+    return requireCurrentReceiver(
+      state,
+      job.id,
+      revision,
+      requestedTarget,
+      target,
+      userTimezone,
+      hookAction,
+    );
   };
   opts.commitGuard?.();
   const expectedTarget = opts.captureWakeTarget
@@ -643,7 +674,7 @@ export async function wake(
     () => assertCurrent(current.notBeforeRunAtMs),
     current.notBeforeRunAtMs,
     opts.coalescing
-      ? { ...opts.coalescing, revision, assertCurrent: assertReceiverCurrent }
+      ? { ...opts.coalescing, revision, hookAction, assertCurrent: assertReceiverCurrent }
       : undefined,
     createIfMissing,
   );

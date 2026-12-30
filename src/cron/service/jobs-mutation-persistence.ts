@@ -311,7 +311,7 @@ export async function persistUpdatedJob(params: {
   if (discardAll || (!wasEnabled && pending)) {
     await discardCommittedJobNotices(state, committedJob.id, "live");
   } else if (touchesReceiver && wasEnabled) {
-    if (!previousJob.trigger && committedJob.trigger) {
+    if (edit.trigger && committedJob.trigger) {
       await moveDeferredNotices(state, previousJob);
     }
     if (
