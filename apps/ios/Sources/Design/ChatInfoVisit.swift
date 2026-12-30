@@ -118,6 +118,11 @@ struct ChatInfoCheckoutChanges: Equatable {
     }
 }
 
+struct ChatInfoCheckoutRefresh: Hashable {
+    let read: ChatInfoCheckoutRead?
+    let hasActiveRun: Bool
+}
+
 /// Preload one summary for the selected checkout. Each visit freezes the available counts before showing the page.
 struct ChatInfoCheckoutRead: Hashable {
     let target: OpenClawChatSessionTarget
