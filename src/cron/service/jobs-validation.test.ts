@@ -39,6 +39,24 @@ describe("cron target and payload guidance", () => {
       assertSupportedJobSpec({ sessionTarget: "main", payload: { kind: "agentTurn" } }),
     ).not.toThrow();
   });
+
+  it.each(["main", "current", "session:agent:main:dashboard:continuation"] as const)(
+    "rejects a token budget the %s route would never enforce",
+    (sessionTarget) => {
+      expect(() =>
+        assertSupportedJobSpec({
+          sessionTarget,
+          payload: { kind: "agentTurn", tokenBudget: 5_000 },
+        }),
+      ).toThrow(`cron sessionTarget "${sessionTarget}" cannot use tokenBudget`);
+      expect(() =>
+        assertSupportedJobSpec({
+          sessionTarget: "isolated",
+          payload: { kind: "agentTurn", tokenBudget: 5_000 },
+        }),
+      ).not.toThrow();
+    },
+  );
 });
 
 describe("event source schedule validation", () => {

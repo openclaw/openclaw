@@ -327,7 +327,7 @@ export async function startControlUiE2eServer(
   };
 }
 
-function controlUiE2eGatewayAssetPathPlugin(outDir: string): Plugin {
+function controlUiE2eGatewayAssetPathPlugin(outDir: string, assetEncoding?: "identity"): Plugin {
   const assetRoot = `${path.resolve(outDir, "assets")}${path.sep}`;
   return {
     name: "control-ui-e2e-gateway-asset-paths",
@@ -343,6 +343,9 @@ function controlUiE2eGatewayAssetPathPlugin(outDir: string): Plugin {
           void stat(assetPath).then(
             (file) => {
               if (file.isFile()) {
+                if (assetEncoding) {
+                  req.headers["accept-encoding"] = assetEncoding;
+                }
                 res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
               }
               next();
@@ -536,6 +539,7 @@ export async function startBuiltControlUiE2eServer(
   outDir: string,
   bootstrapConfig?: Record<string, unknown>,
   port?: number,
+  assetEncoding?: "identity",
 ): Promise<ControlUiE2eProductionServer> {
   const [{ preview }, { default: controlUiViteConfig }] = await Promise.all([
     import("vite"),
@@ -548,7 +552,7 @@ export async function startBuiltControlUiE2eServer(
     plugins: [
       publication.plugin,
       ...(sharedConfig.plugins ?? []),
-      controlUiE2eGatewayAssetPathPlugin(outDir),
+      controlUiE2eGatewayAssetPathPlugin(outDir, assetEncoding),
       controlUiE2ePreviewConfigPlugin(bootstrapConfig),
     ],
     preview: {
@@ -571,7 +575,7 @@ export async function startBuiltControlUiE2eServer(
 
 export async function startBundledControlUiE2eServer(outDir: string): Promise<ControlUiE2eServer> {
   await buildControlUiE2e(outDir, DEFAULT_CONTROL_UI_E2E_BUILD_INFO.buildId, {}, "--bundled-build");
-  return startBuiltControlUiE2eServer(outDir);
+  return startBuiltControlUiE2eServer(outDir, undefined, undefined, "identity");
 }
 
 export async function startProductionControlUiE2eServer(

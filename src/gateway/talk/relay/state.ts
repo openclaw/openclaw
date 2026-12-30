@@ -380,6 +380,7 @@ export type RelayAgentRunRegistration = {
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
   speakSteeredResult?: (text: string, progress: boolean, sentReply: boolean) => void;
+  onSteeredLineSent?: () => void;
   steering?: Set<string>;
   awaitingSteeredAnswer?: true;
 };

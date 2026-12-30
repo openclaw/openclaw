@@ -223,24 +223,16 @@ export async function preflight(params: {
         if (hasErrnoCode(error, "EROFS")) {
           message = `'${ancestor}' is on a read-only filesystem.`;
         } else if (process.platform !== "win32") {
-          const owner = await fs.stat(ancestor);
+          const { uid } = await fs.stat(ancestor);
           const user = os.userInfo();
-          if (owner.uid === user.uid) {
-            message = `'${ancestor}' is owned by you but not writable; check its permissions or read-only filesystem.`;
-          } else if (user.uid !== 0 && owner.uid !== 0) {
-            const account = await resolveServiceAccountName(String(owner.uid)).catch(
-              () => `uid ${owner.uid}`,
-            );
-            message = `'${ancestor}' is owned by ${account}; update as that user, or run sudo openclaw update.`;
-          } else if (user.uid !== 0) {
+          if (user.uid !== 0 && uid !== user.uid) {
             const home = await fs.realpath(user.homedir).catch(() => null);
-            const relative =
-              home && home !== path.parse(home).root && path.relative(home, ancestor);
-            const outsideHome =
-              !relative || relative === ".." || relative.startsWith(`..${path.sep}`);
-            message = outsideHome
-              ? `The installation at '${ancestor}' is owned by root. Run: sudo openclaw update`
-              : `Files in '${ancestor}' are not writable by ${user.username}. Fix ownership with: sudo chown -R ${shellEscape(user.username)} ${shellEscape(ancestor)}. Then retry the update.`;
+            if (uid === 0 && ancestor.startsWith(`${home}${path.sep}`)) {
+              message = `Files in '${ancestor}' are not writable by ${user.username}. Fix ownership with: sudo chown -R ${shellEscape(user.username)} ${shellEscape(ancestor)}. Then retry the update.`;
+            } else {
+              const owner = await resolveServiceAccountName(String(uid)).catch(() => `uid ${uid}`);
+              message = `'${ancestor}' is owned by ${owner}. Retry the same update from the account that runs OpenClaw, or ask an administrator to give ${user.username} write access.`;
+            }
           }
         }
         return refuse("prefix-not-writable", message);

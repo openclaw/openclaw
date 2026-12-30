@@ -76,7 +76,8 @@ export function currentPushDevice(
   let principal: OpenClawIdTunnelPrincipal | undefined;
   let tokenScopes: readonly string[] | undefined;
   if (binding.openclawIdPrincipal) {
-    principal = admitRecordedOpenClawIdPrincipal(binding.openclawIdPrincipal) ?? undefined;
+    principal =
+      admitRecordedOpenClawIdPrincipal(binding.openclawIdPrincipal, "device") ?? undefined;
     if (!principal) {
       return undefined;
     }
@@ -375,7 +376,11 @@ export function pushDeviceClient(
   const version = `${platform}-push`;
   return {
     preparedSessionProfile: target.profile,
-    ...(target.principal ? { internal: { openclawIdPrincipal: target.principal } } : {}),
+    ...(target.principal
+      ? {
+          internal: { openclawIdPrincipal: target.principal, verifiedPushRecipient: true as const },
+        }
+      : {}),
     connect: {
       minProtocol: 1,
       maxProtocol: 1,

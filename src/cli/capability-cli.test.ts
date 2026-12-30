@@ -696,6 +696,19 @@ describe("capability cli", () => {
     );
   });
 
+  it.each(["客服", "main!"])(
+    "rejects an invalid explicit provider agent %j before inspecting main",
+    async (agent) => {
+      mocks.loadConfig.mockReturnValue({
+        agents: { ownership: "explicit", entries: { main: {}, beta: {} } },
+      });
+      await expect(runCapability("model", "providers", "--agent", agent, "--json")).rejects.toThrow(
+        "Invalid --agent id",
+      );
+      expect(mocks.loadModelCatalog).not.toHaveBeenCalled();
+    },
+  );
+
   it("requires an explicit owner for agent-backed provider state in explicit fleets", async () => {
     mocks.loadConfig.mockReturnValue({
       agents: {
@@ -1213,6 +1226,22 @@ describe("capability cli", () => {
       }
     },
   );
+
+  it.each([
+    ["without --model", []],
+    ["with --model", ["--model", "openai/gpt-4o"]],
+  ])("rejects image describe when image understanding is disabled %s", async (_label, extra) => {
+    mocks.loadConfig.mockReturnValue({ tools: { media: { image: { enabled: false } } } });
+    await expect(
+      runCapability("image", "describe", "--file", "photo.jpg", ...extra, "--json"),
+    ).rejects.toThrow("exit 1");
+    expectRuntimeErrorContains(
+      "Image understanding is disabled (tools.media.image.enabled is false). Set tools.media.image.enabled to true, or ask the person who manages this installation to enable it.",
+    );
+    expect(mocks.describeImageFile).not.toHaveBeenCalled();
+    expect(mocks.prepareImageDescriptionInput).not.toHaveBeenCalled();
+    expect(mocks.describePreparedImageWithModel).not.toHaveBeenCalled();
+  });
 
   it("rewrites mismatched explicit image output extensions to the detected file type", async () => {
     const jpegBase64 =

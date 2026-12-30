@@ -122,8 +122,10 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Optional Fast mode for OpenClaw approval reviews: true requests priority processing on supported OpenAI Responses and ChatGPT/OAuth routes; false requests standard processing. Omit to preserve provider defaults. Fast mode may cost more and is subject to provider availability. Does not configure native Codex Guardian.",
   "tools.exec.reviewer.timeoutMs":
     "Per-stage exec reviewer timeout in milliseconds for model preparation and completion before falling back to human approval (default: 30000).",
+  "tools.exec.allowMachines":
+    'Saved SSH machines that agents can use by default. List machine names, matching capital letters exactly, or use ["*"] for all saved machines, including ones added later. Unset or [] allows none. An agent’s own list replaces this one. Does not restrict paired nodes. Command rules still apply.',
   "agents.entries.*.tools.exec.allowMachines":
-    "Names of saved SSH machines this agent can use. Match capital letters exactly. Leave unset to inherit all saved machines, or use an empty list to allow none. Command rules still apply.",
+    'Saved SSH machines this agent can use, replacing tools.exec.allowMachines. List machine names, matching capital letters exactly, or use ["*"] for all saved machines. Use [] to allow none. Leave unset to use the default for all agents. Does not restrict paired nodes. Command rules still apply.',
   "gateway.nodes.ssh":
     "SSH machines available by name for individual exec commands. Save each host, user, and port in Settings → Devices. The computer running OpenClaw must already trust the host key and have SSH access.",
   "tools.exec.node":
@@ -356,9 +358,9 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "nodeHost.agentRuns.claude.enabled":
     "Advertise paired-node Claude session continuation when the local claude binary is available (default: false). Runs still require node exec approval.",
   "nodeHost.workerRuns":
-    "Opt in to full OpenClaw worker session hosting from Gateway-managed bundles. Disabled by default.",
+    "Full OpenClaw session hosting on this paired node. Enabled by default, except on Windows.",
   "nodeHost.workerRuns.enabled":
-    "Allow this paired node to host sessions from exact bundles installed by its Gateway (default: false).",
+    "Allow this paired node to host sessions (default: true, except on Windows). Set false for a node that only runs commands.",
   "nodeHost.workerRuns.folders":
     "Optional directory roots restricting in-place sessions to those roots and their subdirectories. Unset allows any existing directory except filesystem roots and private worker storage; [] disables device-folder sessions. Use absolute or ~/ paths. Existing files stay on the device; session deletion never removes these folders. Requires workerRuns.enabled.",
   "nodeHost.workerRuns.capacity":

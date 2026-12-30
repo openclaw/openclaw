@@ -3,7 +3,6 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runtimeProcessEntrypoints } from "../../src/infra/runtime-process-entrypoints.ts";
-import { createCompactModuleLabelsPlugin } from "./compact-module-labels.mts";
 import { createFsSafeWindowsHelperAssetPlugin } from "./fs-safe-windows-helper-asset.mts";
 import { createManagedHandoffBuildConfigs } from "./managed-handoff-build-config.mts";
 import { vitestWorkerRuntimeAssets } from "./package-root-modules.mts";
@@ -27,7 +26,7 @@ import {
 } from "./runtime-process-core-build-entries.mts";
 import { createSqliteSchemaAssetsPlugin } from "./sqlite-schema-assets.mts";
 import { createStateSchemaInlinePlugin } from "./state-schema-inline-plugin.mts";
-import { isCiLikeEnv } from "./vitest-local-scheduling.mts";
+import { isCiLikeEnv } from "./vitest-child-env.mts";
 import { batchVitestWork, sendVitestWork } from "./vitest-work-progress.mts";
 import {
   hashVitestWorkerArtifact,
@@ -448,12 +447,7 @@ async function compileVitestWorkerArtifacts(
   const compileShared = async () => {
     await build({
       ...config,
-      ...(preset === "tooling"
-        ? {}
-        : {
-            minify: getSharedRuntimeProcessMinify(),
-            plugins: [createCompactModuleLabelsPlugin(), config.plugins],
-          }),
+      ...(preset === "tooling" ? {} : { minify: getSharedRuntimeProcessMinify() }),
       outputOptions: { chunkFileNames: sharedRuntimeChunkFileNames },
     });
     reportPhase("shared entries compiled");

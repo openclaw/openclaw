@@ -430,6 +430,8 @@ export function submitTalkRealtimeRelayToolResult(params: {
     }
     if (text) {
       speak?.(text, !final, asOptionalRecord(settled)?.sentReply === true);
+    } else if (!final && readSpeakableRealtimeVoiceToolResult(settled)) {
+      session.activeAgentToolCalls.get(params.callId)?.onSteeredLineSent?.();
     }
     broadcastToolResultToOwner(session, {
       callId: params.callId,
