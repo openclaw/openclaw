@@ -598,7 +598,9 @@ fn menu_conflict(mime: &str, conflicts: impl Fn(&str) -> bool) -> std::io::Resul
                 continue;
             }
             let menu = KeyFile::new();
-            if !item.file_type()?.is_file()
+            // Follow defaults symlinks like xdg-mime. Defer registration
+            // if the target is unreadable or a special file.
+            if !item.path().is_file()
                 || menu
                     .load_from_file(item.path(), KeyFileFlags::NONE)
                     .is_err()
@@ -716,9 +718,10 @@ fn saved_registration(
             let Some((first, rest)) = ids.split_first() else {
                 continue;
             };
-            // A backup in a lower shared list still needs its existing slot.
-            // Only the higher list can authorize moving it ahead of another.
-            let shared = name == "mimeapps.list"
+            // Legacy defaults.list can also name a shared backup. Membership
+            // protects its existing slot independently of cache promotion.
+            let desktop_only = name != "mimeapps.list" && name != "defaults.list";
+            let shared = !desktop_only
                 && matches!(
                     selected,
                     Some(Registration::Selected {
@@ -754,7 +757,6 @@ fn saved_registration(
             }
             let fallback =
                 (shared || gio != first.as_str()) && rest.iter().any(|id| id.as_str() == generated);
-            let desktop_only = name != "mimeapps.list" && name != "defaults.list";
             if first.as_str() != generated && !fallback {
                 // Even an older package that loses the URL is an explicit
                 // choice. Overriding it would survive a package upgrade.
@@ -810,7 +812,9 @@ fn saved_registration(
                 desktop_only,
                 shared_fallback: fallback
                     && no_xdg
-                    && !higher_default
+                    // A confirmed stale slot cannot deliver to the higher
+                    // offline choice. That choice wins on its return.
+                    && (!higher_default || stale_index)
                     && name == "mimeapps.list"
                     // GIO can fall through to a cached router while the
                     // command is offline. Preserve any earlier saved choice.
@@ -861,9 +865,17 @@ fn saved_registration(
                 return Ok(Registration::Keep);
             }
             Registration::Selected {
-                shared_fallback, ..
-            } if *shared_fallback && user_cache.is_empty() => {
-                *shared_fallback = !menu_conflict(mime, other)?;
+                shared_fallback,
+                promote_quoted,
+                ..
+            } if user_cache.is_empty()
+                && (*shared_fallback || *promote_quoted)
+                && menu_conflict(mime, other)? =>
+            {
+                // Generic XDG can skip a quoted command. Keep its working
+                // menu route even when GIO selects the quoted command.
+                *shared_fallback = false;
+                *promote_quoted = false;
             }
             _ => {}
         }

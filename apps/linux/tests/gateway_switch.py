@@ -864,27 +864,42 @@ class GatewaySwitchFixture(GatewayFixture):
             preferences.unlink()
             if not stale:
                 cache.unlink(missing_ok=True)
-        for user_index in (False, True):
+        viewer = alternate / "viewer.list"
+        viewer.write_text("[Default Applications]\nimage/jpeg=viewer.desktop;\n")
+        menu = alternate / "kde-defaults.list"
+        menu.symlink_to(viewer.name)
+        for index in ("system", "user", "lower"):
             cache.unlink(missing_ok=True)
-            if user_index:
+            if index == "user":
                 implicit = applications / "next.desktop"
                 implicit.write_text(
                     f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo other %u\nMimeType={mime};\n"
                 )
                 cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;next.desktop;{generated.name};\n")
             generated.write_text(old_entry)
-            preferences.write_bytes(fallback)
-            if user_index:
+            if index == "lower":
+                preferences.write_text(f"[Default Applications]\n{mime}=earlier.desktop;\n")
+                lower = applications / "mimeapps.list"
+                lower.write_bytes(fallback)
+            else:
+                preferences.write_bytes(fallback)
+            if index == "user":
                 expect_handler(implicit.name)
             app = restart_for_registration()
             expect_current_handler()
             if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
                 raise RuntimeError("A stale index masked the returning backup on first launch")
-            if user_index:
+            if index == "user":
                 if f"{mime}={generated.name};deleted.desktop;next.desktop;" not in cache.read_text().splitlines():
                     raise RuntimeError("Repairing a named backup changed unrelated cache order")
                 implicit.unlink()
+            if index == "lower":
+                if lower.read_bytes() != fallback:
+                    raise RuntimeError("Restoring the lower backup changed its preference")
+                lower.unlink()
             preferences.unlink()
+        menu.unlink()
+        viewer.unlink()
         system_cache.unlink()
 
         router = applications / "z-router.desktop"
@@ -1189,13 +1204,13 @@ class GatewaySwitchFixture(GatewayFixture):
         # A generic backup selected independently in XFCE needs its
         # existing slot on older xdg-utils, even on the first repair.
         primary = applications / "missing.desktop"
-        for case in ("offline", "online", "lower"):
+        for case in ("offline", "online", "lower", "legacy"):
             if case == "online":
                 primary.write_bytes(system_router.read_bytes())
             saved = fallback
-            if case == "lower":
+            if case in ("lower", "legacy"):
                 saved = f"[Default Applications]\n{mime}=earlier.desktop;\n".encode()
-                lower = applications / "mimeapps.list"
+                lower = applications / "mimeapps.list" if case == "lower" else launcher.with_name("defaults.list")
                 lower.write_bytes(fallback)
             preferences.write_bytes(saved)
             generated.write_text(old_entry)
@@ -1212,7 +1227,7 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("XFCE startup removed the shared backup")
             if desktop.read_bytes() != single_default or preferences.read_bytes() != saved:
                 raise RuntimeError("The shared backup changed a saved selection")
-            if case == "lower":
+            if case in ("lower", "legacy"):
                 if lower.read_bytes() != fallback:
                     raise RuntimeError("Desktop startup changed the lower preference")
                 lower.unlink()
