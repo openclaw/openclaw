@@ -161,6 +161,7 @@ export function stripBlockToolResults(
   for (const match of source.matchAll(TOOL_RESULT_HEADER)) {
     const start = match.index;
     const lineStart = source.lastIndexOf("\n", start) + 1;
+    const previousEnd = hidden.at(-1)?.end;
     if (
       INTERNAL_TRACE_LINE_RE.test(source.slice(lineStart, start).trim()) ||
       isInsideCode(start, hidden) ||
@@ -168,6 +169,13 @@ export function stripBlockToolResults(
         (region) =>
           start >= region.start && start < region.end && !isInsideCode(region.start, hidden),
       )
+    ) {
+      continue;
+    }
+    if (
+      previousEnd !== undefined &&
+      isInsideCode(start, regions) &&
+      isInsideCode(start - previousEnd, findCodeRegions(source.slice(previousEnd)))
     ) {
       continue;
     }

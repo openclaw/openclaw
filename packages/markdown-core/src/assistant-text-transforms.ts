@@ -374,12 +374,17 @@ export function stripRelevantMemoriesTags(
   return result;
 }
 
-export function stripAssistantInternalTraceLines(text: string, preserveClosers = false): string {
+const isTrace = (line: string) => INTERNAL_TRACE_LINE_RE.test(line.trim());
+
+export function stripAssistantInternalTraceLines(text: string): string {
+  return INTERNAL_TRACE_HEAD_RE.test(text) ? stripLinesOutsideCode(text, isTrace) : text;
+}
+
+export function stripTraceLinesBeforeDelivery(text: string): string {
   if (!INTERNAL_TRACE_HEAD_RE.test(text)) {
     return text;
   }
-  const isTrace = (line: string) => INTERNAL_TRACE_LINE_RE.test(line.trim());
-  if (!preserveClosers || !/<\s*\//.test(text)) {
+  if (!/<\s*\//.test(text)) {
     return stripLinesOutsideCode(text, isTrace);
   }
   let cursor = 0;

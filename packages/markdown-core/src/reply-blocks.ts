@@ -1,3 +1,4 @@
+import { consumeJsonish } from "./assistant-text-transforms.js";
 import { buildCodeSpanIndex } from "./code-spans.js";
 import { stripBlockToolResults } from "./downgraded-tool-call-text.js";
 import {
@@ -86,7 +87,7 @@ type ReplyBlockState = {
 export function replyBlockSeparator(
   state: ReplyBlockState,
   next: string,
-  remaining?: () => string,
+  remaining?: (width?: number) => string,
 ): string {
   if (state.pendingTagFragment) {
     return "";
@@ -109,7 +110,7 @@ export function replyBlockSeparator(
     if (!remaining || next !== line || !/^(?:`+|~+)$/.test(line)) {
       return "\n";
     }
-    const rest = remaining().split("\n", 1)[0] ?? "";
+    const rest = remaining(open.markerLen).split("\n", 1)[0] ?? "";
     return scanFenceSpans(state.pendingFenceFragment + rest, state.fence).state.open ? "\n" : "";
   }
   if (scanFenceSpans(state.pendingFenceFragment, state.fence).state.open) {
@@ -118,8 +119,8 @@ export function replyBlockSeparator(
   return isMarkdownFenceOpener(line) && startsCompleteFence(remaining?.() ?? next) ? "\n" : "";
 }
 
-export function joinFenceLookahead(blocks: readonly string[]): string {
-  const width = blocks[0]?.match(/^ {0,3}(`{3,}|~{3,})/)?.[1]?.length ?? 3;
+export function joinFenceLookahead(blocks: readonly string[], activeWidth?: number): string {
+  const width = activeWidth ?? blocks[0]?.match(/^ {0,3}(`{3,}|~{3,})/)?.[1]?.length ?? 3;
   let text = "";
   for (const block of blocks) {
     const pending = splitTrailingFenceFragment(text, true).pendingFenceFragment?.trim();
@@ -145,10 +146,10 @@ function replyBlockSeparators(
     };
     const separator =
       index > 0
-        ? replyBlockSeparator(state, block, () =>
+        ? replyBlockSeparator(state, block, (width) =>
             remainingFromLast
-              ? joinFenceLookahead([...source.slice(index, -1), remainingFromLast()])
-              : joinFenceLookahead(source.slice(index)),
+              ? joinFenceLookahead([...source.slice(index, -1), remainingFromLast()], width)
+              : joinFenceLookahead(source.slice(index), width),
           )
         : "";
     separators.push(separator);
@@ -197,10 +198,16 @@ function controlSeparators(
         continue;
       }
       end = tag.end;
+      if (!tag.isClose && !tag.isSelfClosing && /^\s*[{[]/.test(text.slice(end))) {
+        end = consumeJsonish(text, end) ?? end;
+      }
     } else if (match[0] === "[[") {
       end = matchDeliveryAudioDirectiveEnd(text, start) ?? reply(start)?.end;
     } else {
       end = start + match[0].length;
+      if (!match[0].includes("/") && /^\s*[{[]/.test(text.slice(end))) {
+        end = consumeJsonish(text, end) ?? end;
+      }
     }
     if (end === undefined) {
       continue;

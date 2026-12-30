@@ -1355,6 +1355,31 @@ it.each<{
   { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
   { text: "NO_REPLY", recover: false, delivered: [] },
   {
+    text: ["~~~ts\nexample\n~~~", "[Tool Result for ID hidden]\nhidden"],
+    enforce: false,
+    recover: false,
+    delivered: ["~~~ts\nexample\n~~~"],
+  },
+  {
+    text: ['<tool_call>{"value":"escaped \\', '""}</tool_call><final>Counter B.</final>'],
+    recover: false,
+    delivered: ["Counter B."],
+  },
+  {
+    text: ["<final>\n~~~~~~~~~md\nfirst\n~~~", "~~~", "~~~\n</final>"],
+    recover: false,
+    delivered: ["~~~~~~~~~md\nfirst\n~~~~~~~~~"],
+  },
+  {
+    text: [
+      "[Tool Result for ID hidden]\n~~~text",
+      "~~~text\n[Tool Result for ID example]\nliteral\n~~~",
+    ],
+    enforce: false,
+    recover: false,
+    delivered: ["~~~text\n[Tool Result for ID example]\nliteral\n~~~"],
+  },
+  {
     text: ["~~~~~~md\n~~~", "~~", "After\n~~~~~~"],
     enforce: false,
     recover: false,

@@ -5,6 +5,7 @@ import {
   stripLegacyBracketToolCallBlocks,
   stripMinimaxToolCallXml,
   stripRelevantMemoriesTags,
+  stripTraceLinesBeforeDelivery,
 } from "./assistant-text-transforms.js";
 import { orderDeliveryStages } from "./delivery-stages.js";
 import {
@@ -56,17 +57,18 @@ function filterDeliveryText(source: string, stages = delivery): string {
 function prepareDeliveryText(source: string): string {
   const text =
     source.includes("<") || source.includes("[") ? filterDeliveryText(source, closed) : source;
-  return stripAssistantInternalTraceLines(text, true);
+  return stripTraceLinesBeforeDelivery(text);
 }
 
 export function prepareDeliveryBlocks(blocks: readonly string[]): readonly string[] {
-  if (!blocks.some((block) => block.includes("<") || block.includes("["))) {
-    return assembleReplyFences(blocks);
+  const markup = blocks.some((block) => block.includes("<") || block.includes("["));
+  const assembled = markup ? assembleReplyBlocks(blocks) : assembleReplyFences(blocks);
+  if (!markup && assembled === blocks) {
+    return blocks;
   }
-  const assembled = assembleReplyBlocks(blocks);
   const source = assembled.filter(Boolean).join("\n");
-  const text = prepareDeliveryText(source);
-  if (source === text) {
+  const text = markup ? prepareDeliveryText(source) : source;
+  if (source === text && (assembled.at(-1) || !source)) {
     return assembled;
   }
   return blocks.map((_, index) => (index === blocks.length - 1 ? text : ""));
