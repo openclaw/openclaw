@@ -36,7 +36,7 @@ Other runtimes:
 - The structured controls `tool_search`, `tool_describe`, and `dispatch_action`.
 - Full schemas for direct-only tools (`catalogMode: "direct-only"`), core coding primitives, and tools the run's delivery policy requires.
 - `web_search`, when configured, enabled, and allowed. Local models on the native Ollama transport also keep `web_fetch`, `memory_search`, and `memory_get` direct.
-- `progress_card` on the default runner, and the `message` tool, when enabled.
+- `progress_card` on the default runner, and the `message` tool, when enabled. On the default runner, `message` lists its everyday fields and names the rest; `tool_describe` returns its full schema. Calls are checked against the full schema. If `tools.toolSearch` selectors keep `message` out of the catalog, its full schema is listed.
 - In `tools` mode, a separate [MCP tool directory](#mcp-tool-directory).
 
 Client-provided tools can only be found by search.
@@ -56,8 +56,6 @@ exclude it:
   }
 }
 ```
-
-Setting `exclude` also turns off [plugin loading hints](#plugin-tools-that-stay-loaded).
 
 The optional [usage-ranked tool index](/concepts/experimental-features#usage-ranked-tool-index)
 can prioritize frequently and recently used tools in both directories. It is off by
@@ -141,7 +139,9 @@ This applies to the plugin's own servers, not an operator-configured replacement
 Marked tools from all plugins share a 13,000-byte budget. A tool that does not fit stays
 deferred, and the Gateway log names it.
 
-When `tools.toolSearch` sets `include` or `exclude`, plugin hints are ignored.
+When `tools.toolSearch` sets `include`, plugin hints are ignored. With only `exclude`,
+native plugin tools keep their hints and excluded tools stay loaded as well. Marked tools
+from a plugin's MCP servers stay deferred unless excluded.
 
 ## MCP tool directory
 

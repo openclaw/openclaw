@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { pickSandboxToolPolicy } from "../../../agents/sandbox-tool-policy.js";
 import type { SandboxToolPolicy } from "../../../agents/sandbox/types.js";
 import { createToolPolicyMatcher } from "../../../agents/tool-policy-match.js";
+import { findLegacyConfigIssues } from "../../../config/legacy.js";
 import { getRecord } from "../../../config/legacy.shared.js";
 import { widenOfficialExternalChannelSecretSchema } from "../../../config/official-external-channel-secret-schema.js";
 import { ToolPolicySchema } from "../../../config/zod-schema.agent-runtime.js";
@@ -10,8 +11,17 @@ import { LEGACY_CONFIG_MIGRATIONS_QQBOT } from "./legacy-config-migrations.qqbot
 import { maybeRepairOpenPolicyAllowFrom } from "./open-policy-allowfrom.js";
 
 const locked = ["openclaw:approval-disabled"];
+const groupsOff = { groupPolicy: "disabled" };
+const installed = vi.hoisted(() => ({ load: (): Record<string, unknown> => ({}) }));
+vi.mock("../../../plugins/installed-plugin-index-record-reader.js", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  loadInstalledPluginIndexInstallRecordsSync: () => installed.load(),
+}));
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  installed.load = () => ({});
+});
 
 function migrate(raw: Record<string, unknown>) {
   const config = structuredClone(raw);
@@ -46,6 +56,118 @@ describe("Tencent QQBot 2.0 config migrations", () => {
         value: qqbot,
       }).ok,
     ).toBe(true);
+  });
+
+  const onlyM1 = { groupSenderAllowFrom: ["M1"] };
+  it.each([
+    [{}, { groupPolicy: "open" }],
+    [{ allowFrom: [] }, { groupPolicy: "open" }],
+    [{ allowFrom: ["*"] }, { groupPolicy: "open" }],
+    [{ allowFrom: ["M1", "*"] }, { groupPolicy: "open" }],
+    [{ groupPolicy: "allowlist", allowFrom: ["*"] }, { groupPolicy: "open" }],
+    [{ allowFrom: ["qqbot:m1"] }, onlyM1],
+    [{ allowFrom: ["M1", ...locked] }, onlyM1],
+    [{ groupPolicy: "allowlist", allowFrom: ["M1"] }, onlyM1],
+    [{ allowFrom: ["*"], groupAllowFrom: ["M1"] }, onlyM1],
+    [{ groupPolicy: "allowlist", allowFrom: ["M2"], groupAllowFrom: ["M1"] }, onlyM1],
+    [{ allowFrom: locked }, { groupPolicy: "disabled" }],
+    [{ dmPolicy: "open", allowFrom: locked }, {}],
+    [{ groupPolicy: "allowlist" }, { groupPolicy: "disabled" }],
+    [
+      { groupPolicy: "allowlist", groupAllowFrom: ["*"] },
+      { groupPolicy: "allowlist", groupAllowFrom: ["*"] },
+    ],
+    [{ groupPolicy: "open", allowFrom: ["M1"] }, { groupPolicy: "open" }],
+    [{ groupPolicy: "disabled", allowFrom: ["M1"] }, { groupPolicy: "disabled" }],
+  ])("keeps who can use the bot in groups: %j", (entry, expected) => {
+    installed.load = () => ({ qqbot: {} });
+    const { config, qqbot } = migrateChannel({ ...entry, accounts: { work: entry } });
+    const work = getRecord(getRecord(qqbot?.accounts)?.work) ?? {};
+    for (const { groupPolicy, groupAllowFrom, groupSenderAllowFrom } of [qqbot ?? {}, work]) {
+      expect({ groupPolicy, groupAllowFrom, groupSenderAllowFrom }).toEqual(expected);
+    }
+    const again = migrate(config);
+    expect(again.changes).toEqual([]);
+    expect(again.config).toEqual(config);
+  });
+
+  it.each([
+    [{ groupPolicy: "allowlist", execApprovals: {} }, "disabled"],
+    [{ dmPolicy: "open", allowFrom: locked, execApprovals: {} }, undefined],
+  ])("keeps command users out of the group settings: %j", (qqbot, groupPolicy) => {
+    installed.load = () => ({ qqbot: {} });
+    const raw = { commands: { allowFrom: { qqbot: ["M9"] } }, channels: { qqbot } };
+    const first = migrate(raw).config;
+    const entry = getRecord(getRecord(first.channels)?.qqbot);
+    expect(entry?.groupPolicy).toBe(groupPolicy);
+    expect(entry?.groupSenderAllowFrom).toBeUndefined();
+    expect(migrate(first).config).toEqual(first);
+  });
+
+  it.each([
+    [{}, undefined, false],
+    [{}, "2026.12.23", false],
+    [{}, "2026.7.35", true],
+    [{ qqbot: {} }, "2026.12.23", true],
+    [{ "openclaw-qqbot": { version: "2.0.5" } }, "2026.7.35", false],
+    [{ qqbot: {}, "openclaw-qqbot": { version: "2.0.5" } }, "2026.12.23", false],
+    [{ qqbot: {}, "openclaw-qqbot": { version: "2.0.5" } }, "2026.7.35", true],
+    [{ "openclaw-qqbot": { resolvedName: "@openclaw/qqbot" } }, "2026.12.23", true],
+  ])("knows if a group list names people: records %j, version %s", (records, version, people) => {
+    installed.load = () => records;
+    const groups = { groupPolicy: "allowlist", groupAllowFrom: ["ID1"] };
+    const raw = { meta: { lastTouchedVersion: version }, channels: { qqbot: groups } };
+    expect(migrate(raw).qqbot).toMatchObject(people ? { groupSenderAllowFrom: ["ID1"] } : groups);
+    expect(
+      findLegacyConfigIssues(raw).some((issue) => issue.message.includes("group access")),
+    ).toBe(people);
+  });
+
+  it.each([
+    [{ allowFrom: ["M1"] }, {}, true],
+    [{ allowFrom: ["M1"], groupPolicy: "allowlist" }, {}, true],
+    [{ allowFrom: ["M1"], groupSenderAllowFrom: ["M1"] }, {}, false],
+    [{ ...groupsOff, allowFrom: ["M1"], accounts: { work: { allowFrom: ["M1"] } } }, {}, true],
+    [{ allowFrom: ["M1"] }, { "openclaw-qqbot": {} }, false],
+    [
+      { allowFrom: ["M1"], groupPolicy: "allowlist" },
+      { "openclaw-qqbot": { version: "2.0.3" } },
+      true,
+    ],
+  ])("finds group access to convert in %j with records %j", (qqbot, records, found) => {
+    installed.load = () => records;
+    expect(findLegacyConfigIssues({ channels: { qqbot } })).toHaveLength(found ? 1 : 0);
+  });
+
+  it.each([
+    ["2.0.3", { groupPolicy: "allowlist" }, "open"],
+    ["2.0.4", { groupPolicy: "allowlist", groupAllowFrom: [] }, "open"],
+    ["2.0.5", { groupPolicy: "allowlist" }, "allowlist"],
+    ["2.0.3", { groupPolicy: "allowlist", groupAllowFrom: ["GROUP1"] }, "allowlist"],
+    ["2.0.3", { groupPolicy: "disabled" }, "disabled"],
+  ])("keeps the groups QQBot %s answers in: %j", (version, groups, expected) => {
+    installed.load = () => ({ "openclaw-qqbot": { version } });
+    const entry = { dmPolicy: "allowlist", ...groups };
+    const { config, qqbot } = migrateChannel({ ...entry, accounts: { work: entry } });
+    const converted = { ...entry, groupPolicy: expected, allowFrom: locked };
+    expect(qqbot).toEqual({ ...converted, accounts: { work: converted } });
+    expect(migrate(config).changes).toEqual([]);
+  });
+
+  it("keeps access groups that could use the bot in groups", () => {
+    installed.load = () => ({ qqbot: {} });
+    const { qqbot } = migrateChannel({ groupAllowFrom: ["accessGroup:oncall", "m1"] });
+    expect(qqbot).toMatchObject({ groupSenderAllowFrom: ["accessGroup:oncall", "M1"] });
+    expect(migrateChannel({ allowFrom: ["accessGroup:oncall"] }).qqbot).toEqual({
+      allowFrom: ["ACCESSGROUP:ONCALL"],
+      groupSenderAllowFrom: ["accessGroup:oncall"],
+    });
+  });
+
+  it("leaves group access alone once QQBot 2 is installed", () => {
+    installed.load = () => ({ "openclaw-qqbot": {} });
+    const { changes } = migrateChannel({ dmPolicy: "allowlist", allowFrom: ["M1"] });
+    expect(changes).toEqual([]);
   });
 
   it("allocates distinct file SecretRefs for root and colliding account aliases", () => {
@@ -135,6 +257,212 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(migrate(config).changes).toEqual([]);
   });
 
+  const operatorsM9 = { allowFrom: { qqbot: ["M9"] } };
+  const needsReconcile = (raw: { channels: { qqbot: unknown } }) =>
+    LEGACY_CONFIG_MIGRATIONS_QQBOT[0]?.legacyRules
+      ?.find((rule) => rule.message.includes("commands.allowFrom approval operators"))
+      ?.match?.(raw.channels.qqbot, raw);
+
+  it.each<[string, () => Record<string, unknown>, boolean]>([
+    ["only the Tencent plugin", () => ({ "openclaw-qqbot": {} }), true],
+    ["only the previous plugin", () => ({ qqbot: {} }), false],
+    ["both plugins", () => ({ qqbot: {}, "openclaw-qqbot": {} }), false],
+    [
+      "the previous plugin under the new ID",
+      () => ({ "openclaw-qqbot": { spec: "@openclaw/qqbot@1.9.0" } }),
+      false,
+    ],
+    ["no plugin", () => ({}), false],
+    [
+      "unreadable records",
+      () => {
+        throw new Error("unreadable");
+      },
+      false,
+    ],
+  ])("keeps people the owner added later with %s: %s", (_name, load, kept) => {
+    installed.load = load;
+    const raw = {
+      commands: operatorsM9,
+      channels: {
+        qqbot: {
+          ...groupsOff,
+          allowFrom: ["M9", "M1", "M3"],
+          accounts: { work: { ...groupsOff, allowFrom: ["M1"] } },
+        },
+      },
+    };
+    expect(needsReconcile(raw)).toBe(!kept);
+    const { config, qqbot } = migrate(raw);
+    expect(qqbot).toEqual(
+      kept
+        ? raw.channels.qqbot
+        : {
+            ...groupsOff,
+            allowFrom: ["M9"],
+            accounts: { work: { ...groupsOff, allowFrom: locked } },
+          },
+    );
+    const second = migrate(config);
+    expect(second.changes).toEqual([]);
+    expect(second.config).toEqual(config);
+  });
+
+  it("ignores a leftover record of the previous plugin in recent settings", () => {
+    installed.load = () => ({ qqbot: {}, "openclaw-qqbot": { version: "2.0.3" } });
+    const { config, qqbot } = migrate({
+      meta: { lastTouchedVersion: "2026.12.23" },
+      commands: operatorsM9,
+      channels: { qqbot: { allowFrom: ["M9", "M1"], groupPolicy: "allowlist" } },
+    });
+    expect(qqbot).toEqual({ allowFrom: ["M9", "M1"], groupPolicy: "open" });
+    expect(migrate(config).changes).toEqual([]);
+  });
+
+  it("leaves group access alone in recent settings without install records", () => {
+    const raw = {
+      meta: { lastTouchedVersion: "2026.12.23" },
+      channels: { qqbot: { allowFrom: ["M1"] } },
+    };
+    expect(findLegacyConfigIssues(raw)).toEqual([]);
+    expect(migrate(raw).config).toEqual(raw);
+  });
+
+  it.each([{ qqbot: {} }, { "openclaw-qqbot": {} }])(
+    "limits converted approvers to command operators in one pass with %j",
+    (records) => {
+      installed.load = () => records;
+      const { config, qqbot } = migrate({
+        commands: operatorsM9,
+        channels: {
+          qqbot: {
+            ...groupsOff,
+            allowFrom: ["M1", "M9"],
+            execApprovals: { approvers: ["M1", "M9"] },
+            accounts: {
+              work: { ...groupsOff, allowFrom: ["M1"], execApprovals: { approvers: ["M1"] } },
+            },
+          },
+        },
+      });
+      expect(qqbot).toEqual({
+        ...groupsOff,
+        allowFrom: ["M9"],
+        accounts: { work: { ...groupsOff, allowFrom: locked } },
+      });
+      expect(migrate(config).changes).toEqual([]);
+    },
+  );
+
+  it.each<[string, Record<string, unknown>]>([
+    ["accounts.default", { accounts: { default: { allowFrom: ["M9", "M1"] } } }],
+    ["defaultAccount", { defaultAccount: "default" }],
+    ["a prefixed ID", { allowFrom: ["M9", "qqbot:M1"] }],
+    ["a lowercase ID", { allowFrom: ["m9", "M1"] }],
+    ["clientSecretFile", { clientSecretFile: "/run/secrets/qqbot" }],
+    ["nativeTransport", { streaming: { nativeTransport: true } }],
+    ["commandLevel", { groups: { "*": { commandLevel: "all" } } }],
+    ["tools", { groups: { G1: { tools: { deny: ["*"] } } } }],
+    ["toolsBySender", { groups: { G1: { toolsBySender: { M9: { deny: ["*"] } } } } }],
+  ])("still limits an old config with %s after the Tencent plugin is installed", (_name, old) => {
+    installed.load = () => ({ "openclaw-qqbot": {} });
+    const { config, qqbot } = migrate({
+      commands: operatorsM9,
+      channels: { qqbot: { allowFrom: ["M9", "M1"], ...old } },
+    });
+    expect(qqbot?.allowFrom).toEqual(["M9"]);
+    expect(migrate(config).changes).toEqual([]);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["execApprovals", { execApprovals: { approvers: ["M1", "M9"] } }],
+    ["clientSecretFile", { clientSecretFile: "/run/secrets/work" }],
+    ["tools", { groups: { G1: { tools: { deny: ["*"] } } } }],
+  ])("keeps the owner's root list when only accounts.work still has %s", (_name, old) => {
+    installed.load = () => ({ "openclaw-qqbot": {} });
+    const { changes, config, qqbot } = migrate({
+      commands: operatorsM9,
+      channels: {
+        qqbot: {
+          allowFrom: ["M9", "M1"],
+          accounts: { work: { allowFrom: ["M9", "M1"], ...old } },
+        },
+      },
+    });
+    expect(qqbot?.allowFrom).toEqual(["M9", "M1"]);
+    expect(qqbot?.accounts).toMatchObject({ work: { allowFrom: ["M9"] } });
+    expect(changes.filter((change) => change.startsWith("Removed from"))).toEqual([
+      expect.stringContaining("channels.qqbot.accounts.work.allowFrom: M1. "),
+    ]);
+    const second = migrate(config);
+    expect(second.changes).toEqual([]);
+    expect(second.config).toEqual(config);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["defaultAccount selects it", { defaultAccount: "work" }],
+    ["it takes over old root group tools", { groups: { G1: { tools: { deny: ["*"] } } } }],
+  ])("limits accounts.work when %s", (_name, old) => {
+    installed.load = () => ({ "openclaw-qqbot": {} });
+    const { config, qqbot } = migrate({
+      commands: operatorsM9,
+      channels: { qqbot: { ...old, accounts: { work: { allowFrom: ["M9", "M1"] } } } },
+    });
+    expect(qqbot?.accounts).toMatchObject({ work: { allowFrom: ["M9"] } });
+    expect(migrate(config).changes).toEqual([]);
+  });
+
+  it("keeps the owner's accounts.work list when only the root still has an old field", () => {
+    installed.load = () => ({ "openclaw-qqbot": {} });
+    const { changes, config, qqbot } = migrate({
+      commands: operatorsM9,
+      channels: {
+        qqbot: {
+          allowFrom: ["M9", "M1", "M3"],
+          clientSecretFile: "/run/secrets/qqbot",
+          accounts: { work: { allowFrom: ["M9", "M1"] } },
+        },
+      },
+    });
+    expect(qqbot?.allowFrom).toEqual(["M9"]);
+    expect(qqbot?.accounts).toEqual({ work: { allowFrom: ["M9", "M1"] } });
+    expect(changes).toContainEqual(
+      expect.stringContaining("Removed from channels.qqbot.allowFrom: M1, M3. "),
+    );
+    const second = migrate(config);
+    expect(second.changes).toEqual([]);
+    expect(second.config).toEqual(config);
+  });
+
+  it("names people dropped when accounts.default replaces the root list", () => {
+    installed.load = () => ({ "openclaw-qqbot": {} });
+    const { changes, config, qqbot } = migrateChannel({
+      allowFrom: ["M9", "M5"],
+      accounts: { default: { allowFrom: ["M9"] } },
+    });
+    expect(qqbot?.allowFrom).toEqual(["M9"]);
+    expect(changes).toContainEqual(expect.stringContaining("channels.qqbot.allowFrom: M5. "));
+    expect(migrate(config).changes).toEqual([]);
+  });
+
+  it("names people removed because they weren't approvers", () => {
+    const { changes, qqbot } = migrateChannel({
+      allowFrom: ["M9", "M1"],
+      execApprovals: { approvers: ["M9"] },
+    });
+    expect(qqbot?.allowFrom).toEqual(["M9"]);
+    expect(changes).toContainEqual(expect.stringContaining("channels.qqbot.allowFrom: M1. "));
+  });
+
+  it("still separates an open list from approvals with the Tencent plugin installed", () => {
+    installed.load = () => ({ "openclaw-qqbot": {} });
+    const { qqbot } = migrate({
+      commands: operatorsM9,
+      channels: { qqbot: { allowFrom: ["*"] } },
+    });
+    expect(qqbot).toEqual({ dmPolicy: "open", allowFrom: ["M9"] });
+  });
+
   it("flattens default-account overrides without opening an empty allowlist", () => {
     const { qqbot } = migrateChannel({
       dmPolicy: "open",
@@ -142,7 +470,12 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       defaultAccount: "default",
       accounts: { default: { appId: "default-app", dmPolicy: "allowlist" } },
     });
-    expect(qqbot).toEqual({ appId: "default-app", dmPolicy: "allowlist", allowFrom: locked });
+    expect(qqbot).toEqual({
+      appId: "default-app",
+      dmPolicy: "allowlist",
+      allowFrom: locked,
+      groupPolicy: "open",
+    });
   });
 
   const closed = { dmPolicy: "allowlist", allowFrom: locked };
@@ -175,13 +508,23 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     ["null", { allowFrom: null }, open],
     ["a missing value", {}, open],
     ["one usable entry", { allowFrom: ["OWNER1", {}] }, { allowFrom: ["OWNER1", {}] }],
-  ])("repairs direct-message access for %s", (_name, entry, expected) => {
+  ])("repairs direct-message access for %s", (_name, direct, access) => {
+    const entry = { ...groupsOff, ...direct };
+    const expected = { ...groupsOff, ...access };
     const root = migrateChannel(entry);
     expect(root.qqbot).toEqual(expected);
     expect(migrateChannel(root.qqbot ?? {}).changes).toEqual([]);
 
-    const named = migrateChannel({ allowFrom: ["OWNER1"], accounts: { second: entry } });
-    expect(named.qqbot).toEqual({ allowFrom: ["OWNER1"], accounts: { second: expected } });
+    const named = migrateChannel({
+      ...groupsOff,
+      allowFrom: ["OWNER1"],
+      accounts: { second: entry },
+    });
+    expect(named.qqbot).toEqual({
+      ...groupsOff,
+      allowFrom: ["OWNER1"],
+      accounts: { second: expected },
+    });
   });
 
   it.each([
@@ -195,10 +538,10 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       const { config, qqbot, changes } = migrate({
         commands: { allowFrom: { qqbot: ["OPERATOR"] } },
         channels: {
-          qqbot: { ...(dmPolicy ? { dmPolicy } : {}), allowFrom: "OWNER1" },
+          qqbot: { ...groupsOff, ...(dmPolicy ? { dmPolicy } : {}), allowFrom: "OWNER1" },
         },
       });
-      expect(qqbot).toEqual({ dmPolicy: expectedPolicy, allowFrom: locked });
+      expect(qqbot).toEqual({ ...groupsOff, dmPolicy: expectedPolicy, allowFrom: locked });
       expect(changes).toEqual([
         `${summary} and locked native approvals for channels.qqbot because channels.qqbot.allowFrom is not a usable list. To allow someone, set it to a list of their QQ OpenIDs${policyHint}; anyone listed can also approve actions and run admin commands.`,
       ]);
@@ -210,15 +553,20 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     const { qqbot } = migrateChannel({
       defaultAccount: "Ops",
       accounts: {
-        Ops: { appId: "uppercase-app", allowFrom: ["qqbot:upper"] },
-        ops: { appId: "lowercase-app", dmPolicy: "allowlist", allowFrom: ["*", "QQBot:ops-user"] },
+        Ops: { ...groupsOff, appId: "uppercase-app", allowFrom: ["qqbot:upper"] },
+        ops: {
+          ...groupsOff,
+          appId: "lowercase-app",
+          dmPolicy: "allowlist",
+          allowFrom: ["*", "QQBot:ops-user"],
+        },
       },
     });
     expect(Object.keys(getRecord(qqbot?.accounts) ?? {})).toEqual(["ops", "Ops"]);
     expect(qqbot).not.toHaveProperty("defaultAccount");
     expect(qqbot).toHaveProperty("accounts", {
-      ops: { appId: "lowercase-app", dmPolicy: "open", allowFrom: ["OPS-USER"] },
-      Ops: { appId: "uppercase-app", allowFrom: ["UPPER"] },
+      ops: { ...groupsOff, appId: "lowercase-app", dmPolicy: "open", allowFrom: ["OPS-USER"] },
+      Ops: { ...groupsOff, appId: "uppercase-app", allowFrom: ["UPPER"] },
     });
   });
 
@@ -619,7 +967,7 @@ describe("Tencent QQBot 2.0 config migrations", () => {
         strict: { groupPolicy: "disabled", groups: { "*": {} } },
       },
     });
-    expect(qqbot).not.toHaveProperty("accounts.unrestricted.groupPolicy");
+    expect(qqbot).toHaveProperty("accounts.unrestricted.groupPolicy", "open");
     expect(JSON.stringify(config)).not.toContain("commandLevel");
   });
 });
