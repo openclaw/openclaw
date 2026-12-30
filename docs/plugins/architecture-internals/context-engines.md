@@ -116,16 +116,16 @@ export default function (api) {
       return await delegateCompactionToRuntime(params);
     },
     async commitTurn({ advancementKey, messages }) {
-      // Store the turn and key atomically; return "duplicate" for a repeated key.
+      // Resolves to { status: "committed" }, or { status: "duplicate" } for a repeated key.
       return await commitAcceptedTurn({ advancementKey, messages });
     },
   }));
 }
 ```
 
-Without the `transcriptSemantics` declarations and `commitTurn`, the engine uses
-the legacy path on every turn. See
-[Context engine](/concepts/context-engine#plugin-engines) for the full contract.
+`commitTurn` must store the turn and key in one atomic write. If it or either
+`transcriptSemantics` declaration is missing, durable turns use the `legacy` engine. See
+[Durable turns](/concepts/context-engine#durable-turns) for the full contract.
 
 ### Recovery request boundary
 
