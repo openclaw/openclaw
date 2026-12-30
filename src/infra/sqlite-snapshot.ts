@@ -12,6 +12,7 @@ import {
   syncDirectory,
 } from "./directory-durability.js";
 import { formatErrorMessage } from "./errors.js";
+import { readProcessMemory } from "./host-memory.js";
 import { openNodeSqliteDatabase, resolveSqliteFilesystemPath } from "./node-sqlite.js";
 import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 import { copySqliteFile } from "./sqlite-file-copy.js";
@@ -57,11 +58,27 @@ import type {
 } from "./sqlite-snapshot.types.js";
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import { configureSqliteSnapshotPragmas } from "./sqlite-wal.js";
+import { readThreadDiskReadBytes } from "./thread-disk-io.js";
 
 export type { SqliteSnapshotValidator } from "./sqlite-snapshot.types.js";
 
-export function configureSqliteSnapshotReadCache(database: DatabaseSync): void {
-  database.exec("PRAGMA cache_size = -16384; PRAGMA mmap_size = 268435456;");
+const SNAPSHOT_MMAP_BYTES = 256 * 1024 ** 2;
+
+export function configureSqliteSnapshotReadCache(
+  database: DatabaseSync,
+  publication?: { sourceBytes: number; sourceDiskReadBytes: number; publishedBytes: number },
+): void {
+  // mmap covers only the file prefix. If the first check fetched at least twice the
+  // image from disk, favor reusable index pages and leave room for pager overhead.
+  const repeatedReads =
+    publication &&
+    publication.sourceBytes > SNAPSHOT_MMAP_BYTES &&
+    publication.publishedBytes > SNAPSHOT_MMAP_BYTES &&
+    publication.sourceDiskReadBytes >= 2 * publication.sourceBytes &&
+    (readProcessMemory().availableBytes ?? 0) >= 1024 ** 3;
+  const cacheKiB = repeatedReads ? 65536 : 16384;
+  const mmapBytes = repeatedReads ? 192 * 1024 ** 2 : SNAPSHOT_MMAP_BYTES;
+  database.exec(`PRAGMA cache_size = -${cacheKiB}; PRAGMA mmap_size = ${mmapBytes};`);
 }
 
 export type SqliteReplacementReceipt = SqliteFileContent & {
@@ -593,12 +610,15 @@ async function verifyAndPublishSqliteSnapshot(
   const stagedPath = privateSourcePath;
   let outputPath = stagedPath;
   let sourceBytes = 0;
+  const measureReads =
+    process.platform === "linux" && !options.preserveRowIds && options.integrity?.check !== "quick";
+  let sourceDiskReadBytes = 0;
   let stagedIdentity: BigIntStats | undefined;
   try {
     await withSqliteSnapshotSource(
       privateSourcePath,
       async (snapshotSourcePath) => {
-        if (options.onStage) {
+        if (options.onStage || measureReads) {
           sourceBytes = (await fs.stat(snapshotSourcePath)).size;
         }
         const source = openNodeSqliteDatabase(snapshotSourcePath, {
@@ -614,11 +634,18 @@ async function verifyAndPublishSqliteSnapshot(
                 : undefined;
             if (autoVacuum !== 0 && autoVacuum !== 2) {
               options.onStage?.("source-integrity", "start", sourceBytes);
+              const before =
+                measureReads && sourceBytes > SNAPSHOT_MMAP_BYTES
+                  ? readThreadDiskReadBytes()
+                  : undefined;
               const { staleFts } = assertSqliteIntegrity(
                 source,
                 options.sourcePath,
                 options.integrity,
               );
+              if (before !== undefined) {
+                sourceDiskReadBytes = (readThreadDiskReadBytes() ?? before) - before;
+              }
               options.onStage?.("source-integrity", "done", sourceBytes);
               if (!staleFts) {
                 recordSourceIntegrity?.();
@@ -678,7 +705,11 @@ async function verifyAndPublishSqliteSnapshot(
               readOnly: true,
             });
             try {
-              configureSqliteSnapshotReadCache(published);
+              configureSqliteSnapshotReadCache(published, {
+                sourceBytes,
+                sourceDiskReadBytes,
+                publishedBytes,
+              });
               published.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF;");
               options.onStage?.("published-integrity", "start", publishedBytes);
               assertSqliteIntegrity(published, options.targetPath, options.integrity);

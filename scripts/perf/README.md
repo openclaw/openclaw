@@ -6081,6 +6081,31 @@ and cached reads; they are distinct from logical archive bytes. Record host load
 archive size, and complete CLI wall/CPU with `/usr/bin/time -l` as well. Keep
 compression-level experiments separate from the default-settings comparison.
 
+### Indexed SQLite snapshot reads
+
+On Linux with Python 3, use a disk-backed temporary directory with 3 GiB free.
+The synthetic database has 393,216 interleaved 1 KiB entries, three secondary indexes,
+and a foreign key.
+
+```sh
+(
+  set -e
+  scratch=$(mktemp -d)
+  trap 'rm -r -- "$scratch"' EXIT
+  node scripts/perf/backup-verify-fixture.mjs --indexed "$scratch/state"
+  db="$scratch/state/agents/main/agent/openclaw-agent.sqlite"
+  for mode in warm cold pressure; do
+    node --import ./scripts/tsx.mjs scripts/perf/backup-verify-measure.mjs snapshot "$db" "$mode"
+  done
+)
+```
+
+Compare identical SHA-256 values and alternate baseline and candidate runs.
+Warm leaves caches alone. Cold requests eviction before each integrity check.
+Pressure repeats the request every 200 ms on the private staged image only.
+Compare read calls, physical reads, and elapsed time for each check separately.
+The OS can ignore eviction requests, so check the measured disk bytes.
+
 ### Session usage request work
 
 `sessions-usage-measure.ts` sends `sessions.usage` through an isolated Gateway and

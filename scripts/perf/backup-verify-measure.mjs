@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,7 +20,145 @@ const phases = new Set([
   "assertSqliteIntegrity",
 ]);
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+async function measureSnapshot(sourcePath, mode) {
+  if (!sourcePath || process.platform !== "linux" || !["warm", "cold", "pressure"].includes(mode)) {
+    throw new Error("Use snapshot <synthetic-SQLite-file> <warm|cold|pressure> on Linux.");
+  }
+  const { installDatabaseProcessRole } =
+    await import("../../src/infra/database-engine/admission-scope.ts");
+  installDatabaseProcessRole("cli-oneshot");
+  const { createVerifiedSqliteSnapshot } = await import("../../src/infra/sqlite-snapshot.ts");
+  const { listDirectoryTreeStrictSync } = await import("../../src/infra/directory-walk.ts");
+  const { evictLinuxFilePageCache } = await import("../lib/linux-page-cache.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "backup-snapshot-"));
+  const load = os.loadavg();
+  const started = performance.now();
+  const cpuStart = process.cpuUsage();
+  const measurements = [];
+  const helpers = [];
+  const readers = [];
+  let stop;
+  let start;
+  try {
+    const receipt = await createVerifiedSqliteSnapshot({
+      sourcePath,
+      targetPath: path.join(dir, "output.sqlite"),
+      validate(db) {
+        readers.push({
+          cacheKiB: -Number(db.prepare("PRAGMA cache_size").get()?.cache_size),
+          mmapBytes: db.prepare("PRAGMA mmap_size").get()?.mmap_size,
+        });
+      },
+      onStage(stage, phase, bytes) {
+        if (stage !== "source-integrity" && stage !== "published-integrity") {
+          return;
+        }
+        if (phase === "start") {
+          if (mode !== "warm") {
+            const files = listDirectoryTreeStrictSync(dir)
+              .filter(
+                ({ dirent, relativePath }) =>
+                  dirent.isFile() &&
+                  (stage === "published-integrity") ===
+                    path.dirname(relativePath).startsWith(".sqlite-publish-"),
+              )
+              .map(({ relativePath }) => path.join(dir, relativePath))
+              .filter((file) => fs.statSync(file).size === bytes);
+            if (files.length !== 1) {
+              throw new Error("Expected one private staged SQLite image.");
+            }
+            evictLinuxFilePageCache(files[0]);
+            if (mode === "pressure") {
+              // The check blocks the JS thread. A separate reader can drop clean pages from
+              // this one disposable image until closing stdin signals the end of the check.
+              const child = spawn(
+                "python3",
+                [
+                  "-c",
+                  `
+import os, select, sys
+with open(sys.argv[1], "rb") as db:
+    while not select.select([sys.stdin], [], [], 0.2)[0]:
+        os.posix_fadvise(db.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+`,
+                  files[0],
+                ],
+                { stdio: ["pipe", "ignore", "inherit"] },
+              );
+              helpers.push(once(child, "exit").catch(() => [null]));
+              stop = () => child.stdin.end();
+            }
+          }
+          start = { io: threadIo(), cpu: process.cpuUsage(), time: performance.now() };
+          return;
+        }
+        const wallMs = performance.now() - start.time;
+        const cpu = process.cpuUsage(start.cpu);
+        const io = threadIo();
+        stop?.();
+        stop = undefined;
+        measurements.push({
+          stage,
+          bytes,
+          wallMs,
+          cpuMs: (cpu.user + cpu.system) / 1000,
+          readCalls: io.syscr - start.io.syscr,
+          logicalReadBytes: io.rchar - start.io.rchar,
+          diskReadBytes: io.read_bytes - start.io.read_bytes,
+          diskWriteBytes: io.write_bytes - start.io.write_bytes,
+        });
+      },
+    });
+    const cpu = process.cpuUsage(cpuStart);
+    const wallMs = performance.now() - started;
+    if (measurements.length !== 2 || readers.length !== 2 || !receipt.sha256) {
+      throw new Error("Incomplete snapshot measurement.");
+    }
+    if ((await Promise.all(helpers)).some(([code]) => code !== 0)) {
+      throw new Error("Page eviction failed.");
+    }
+    console.log(
+      JSON.stringify({
+        mode,
+        load,
+        wallMs,
+        cpuMs: (cpu.user + cpu.system) / 1000,
+        readers,
+        measurements,
+        sha256: receipt.sha256,
+        peakRssBytes: process.resourceUsage().maxRSS * 1024,
+      }),
+    );
+  } finally {
+    stop?.();
+    await Promise.all(helpers);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function threadIo() {
+  const counters = Object.fromEntries(
+    fs
+      .readFileSync("/proc/thread-self/io", "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => {
+        const [key, value] = line.split(": ");
+        return [key, Number(value)];
+      }),
+  );
+  for (const name of ["syscr", "rchar", "read_bytes", "write_bytes"]) {
+    if (!Number.isSafeInteger(counters[name])) {
+      throw new Error(`Missing or invalid thread I/O counter: ${name}`);
+    }
+  }
+  return counters;
+}
+
+const invoked = process.argv[1] === fileURLToPath(import.meta.url);
+if (invoked && process.argv[2] === "snapshot") {
+  await measureSnapshot(process.argv[3], process.argv[4]);
+} else if (invoked) {
   if (process.argv[2] !== "instrument" || !process.argv[3]) {
     throw new Error("Usage: backup-verify-measure.mjs instrument <disposable-dist-directory>");
   }
