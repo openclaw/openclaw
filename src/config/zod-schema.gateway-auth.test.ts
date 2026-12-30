@@ -263,6 +263,10 @@ test.each([
   ["trajectoryMaxBytes", "0b"],
   ["trajectoryMaxBytes", -1],
   ["trajectoryMaxBytes", false],
+  ["trajectoryMaxAge", "forever"],
+  ["trajectoryMaxAge", "0d"],
+  ["trajectoryMaxAge", -1],
+  ["trajectoryMaxAge", false],
 ])("reports invalid %s maintenance values", (key, value) => {
   const result = SessionSchema.safeParse({ maintenance: { [key]: value } });
   expect(result.success).toBe(false);
@@ -272,6 +276,12 @@ test.each([
 test.each(["2gb", 2 ** 31])("accepts trajectory byte budgets of %s", (value) => {
   expect(SessionSchema.parse({ maintenance: { trajectoryMaxBytes: value } })).toEqual({
     maintenance: { trajectoryMaxBytes: value },
+  });
+});
+
+test.each(["3d", "12h", 7])("accepts a trajectory age limit of %s", (value) => {
+  expect(SessionSchema.parse({ maintenance: { trajectoryMaxAge: value } })).toEqual({
+    maintenance: { trajectoryMaxAge: value },
   });
 });
 

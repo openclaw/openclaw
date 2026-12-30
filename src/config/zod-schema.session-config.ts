@@ -88,6 +88,7 @@ export const SessionSchema = z
         resetArchiveRetention: z.union([PositiveDurationSchema, z.literal(false)]).optional(),
         maxDiskBytes: z.union([z.string(), z.number(), z.literal(false)]).optional(),
         highWaterBytes: z.union([z.string(), z.number()]).optional(),
+        trajectoryMaxAge: PositiveDurationSchema.optional(),
         trajectoryMaxBytes: z.union([z.string(), z.number()]).optional(),
         trajectoryArchiveGuard: z.boolean().optional(),
       })
