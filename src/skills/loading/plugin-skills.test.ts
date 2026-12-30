@@ -7,6 +7,7 @@ import {
   testing as acpRuntimeTesting,
   registerAcpRuntimeBackend,
 } from "../../acp/runtime/registry.js";
+import { readCodeModeSkill } from "../../agents/code-mode-skills.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import { loggingState } from "../../logging/state.js";
@@ -23,7 +24,7 @@ import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.j
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
 import { closeSkillsWatchers } from "../runtime/refresh.js";
-import { prepareSkillResourceDelivery } from "../runtime/resources.js";
+import { materializeSkillResources, prepareSkillResourceDelivery } from "../runtime/resources.js";
 import { captureWarningLogger } from "./loading.test-support.js";
 import { readPluginSkill, resolvePluginSkillRoots } from "./plugin-skills.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
@@ -338,8 +339,17 @@ describe("resolvePluginSkillRoots", () => {
     const agents = path.join(f.p, "agents");
     const body = "---\nname: reviewer\ndescription: Review code\n---\nReview instructions.\n";
     await write(agents, body, "review.md");
-    await write(agents, "---\ndescription: Filename fallback\n---\n", "fallback.md");
-    await write(path.join(agents, "directory"), "---\ndescription: Directory control\n---\n");
+    await write(
+      agents,
+      "---\ndescription: Filename fallback\n---\nFallback instructions.\n",
+      "fallback.md",
+    );
+    const directory = await write(
+      path.join(agents, "directory"),
+      "---\ndescription: Directory control\n---\n",
+    );
+    const companion = "Directory companion instructions.\n";
+    await fs.writeFile(path.join(directory, "reference.txt"), companion);
     await write(f.s, "---\nname: ignored\ndescription: Unrelated Markdown\n---\n", "ignored.md");
     const plugin = makePlugin(f.p, {
       format: "bundle",
@@ -370,20 +380,113 @@ describe("resolvePluginSkillRoots", () => {
       },
     });
     expect(snapshot.resolvedSkills).toEqual([]);
+    const ordinary = await prepareSkillResourceDelivery(snapshot, () => {}, [], f.w);
     for (const explicit of [false, true]) {
-      const delivery = await prepareSkillResourceDelivery(
-        snapshot,
-        () => {},
-        explicit ? [{ name: "reviewer", path: path.join(agents, "review.md") }] : [],
-        f.w,
-      );
+      const delivery = explicit
+        ? await prepareSkillResourceDelivery(
+            snapshot,
+            () => {},
+            [{ name: "reviewer", path: path.join(agents, "review.md") }],
+            f.w,
+          )
+        : ordinary;
       const delivered = delivery?.skills.find((skill) => skill.name === "reviewer");
       expect(delivered?.description).toBe("Review code");
       expect(delivered?.files).toContainEqual({ path: "SKILL.md", content: body });
     }
+    const worker = await materializeSkillResources(ordinary!, () => {});
+    try {
+      for (const source of snapshot.discoverySkills ?? []) {
+        const original = await fs.readFile(source.filePath, "utf8");
+        const location = worker.rewriteReferences(source.filePath);
+        const target = worker.snapshot.resolvedSkills.find((skill) => skill.name === source.name)!;
+        const registered = worker.snapshot.resolvedSkills.find(
+          (skill) => skill.name === source.name && skill.filePath === location,
+        );
+        const content = registered
+          ? await readCodeModeSkill({
+              name: registered.name,
+              description: registered.description,
+              location,
+              source: registered,
+            })
+          : undefined;
+        expect.soft({ name: source.name, location, content }).toEqual({
+          name: source.name,
+          location: target.filePath,
+          content: original,
+        });
+        if (source.name === "directory") {
+          const reference = worker.rewriteReferences(path.join(source.baseDir, "reference.txt"));
+          expect(await fs.readFile(reference, "utf8")).toBe(companion);
+        } else {
+          expect
+            .soft(
+              ordinary!.skills
+                .find((skill) => skill.name === source.name)
+                ?.files.map((file) => file.path),
+            )
+            .toEqual(["SKILL.md"]);
+        }
+      }
+    } finally {
+      await worker.cleanup();
+    }
+    expect(fsSync.existsSync(worker.directory)).toBe(false);
     expect(await fs.readFile(path.join(agents, "review.md"), "utf8")).toBe(body);
     expect(fsSync.existsSync(path.join(agents, "SKILL.md"))).toBe(false);
   });
+  it.each(["flat", "directory"] as const)(
+    "delivers explicitly selected hidden Claude %s instructions",
+    async (layout) => {
+      const agents = path.join(f.p, "agents");
+      const body =
+        "---\ndescription: Hidden instructions\ndisable-model-invocation: true\n---\nComplete hidden instructions: https://example.test/hidden\n";
+      const directory = layout === "flat" ? agents : path.join(agents, "hidden");
+      await write(directory, body, layout === "flat" ? "hidden.md" : "SKILL.md");
+      if (layout === "directory") {
+        await fs.writeFile(path.join(directory, "reference.txt"), "Hidden directory companion.\n");
+      }
+      register(makePlugin(f.p, { format: "bundle", bundleFormat: "claude", skills: ["agents"] }));
+      const entries = loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m }).filter(
+        ({ skill }) => skill.filePath.startsWith(f.p) || skill.filePath.startsWith(f.m),
+      );
+      expect(entries.map(({ skill }) => skill.name)).toEqual(["hidden"]);
+      const snapshot = await buildSkillSnapshot(f.w, {
+        entries,
+        config: { ...f.config, skills: { load: { watch: false } } },
+      });
+      expect(snapshot.skills.map((skill) => skill.name)).toEqual(["hidden"]);
+      expect(snapshot.resolvedSkills).toEqual([]);
+      expect(snapshot.discoverySkills).toEqual([]);
+      const source = entries[0]!.skill;
+      const before = structuredClone(snapshot);
+      const delivery = await prepareSkillResourceDelivery(
+        snapshot,
+        () => {},
+        [{ name: source.name, path: source.filePath }],
+        f.w,
+      );
+      expect(delivery?.skills.map((skill) => skill.name)).toEqual(["hidden"]);
+      expect(delivery?.skills[0]?.modelVisible).toBe(true);
+      expect(snapshot).toEqual(before);
+      const worker = await materializeSkillResources(delivery!, () => {});
+      try {
+        const location = worker.rewriteReferences(source.filePath);
+        const target = worker.snapshot.resolvedSkills.find((skill) => skill.name === "hidden")!;
+        expect(location).toBe(target.filePath);
+        expect(await fs.readFile(location, "utf8")).toBe(body);
+        if (layout === "directory") {
+          const reference = worker.rewriteReferences(path.join(source.baseDir, "reference.txt"));
+          expect(await fs.readFile(reference, "utf8")).toBe("Hidden directory companion.\n");
+        }
+      } finally {
+        await worker.cleanup();
+      }
+      expect(fsSync.existsSync(worker.directory)).toBe(false);
+      expect(await fs.readFile(source.filePath, "utf8")).toBe(body);
+    },
+  );
   it.each([
     ["agent", "shared-guide", "a-alias", false, "none"],
     ["claude", "z-guide", "shared-guide", false, "none"],
