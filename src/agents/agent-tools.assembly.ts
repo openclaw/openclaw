@@ -451,7 +451,7 @@ export function* assembleOpenClawCodingTools(
     includeOpenClawTools &&
     options?.videoView &&
     capabilityProfile.policy.explicitToolAllowlist.includes("video_view")
-      ? [createVideoViewTool(options.videoView)]
+      ? [createVideoViewTool({ ...options.videoView, config: options.config })]
       : [];
   const channelTools =
     !skipOrdinaryToolConstruction && includeChannelTools

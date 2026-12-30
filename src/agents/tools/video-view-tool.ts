@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { Type, type Static } from "typebox";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ImageContent, TextContent } from "../../llm/types.js";
 import type { ReadToolOptions } from "../sessions/tools/read.js";
 import type { AnyAgentTool } from "./common.js";
@@ -41,9 +42,11 @@ const parameters = Type.Object(
 
 export function createVideoViewTool({
   owner,
+  config,
   onAudio,
 }: {
   owner: AbortSignal;
+  config?: OpenClawConfig;
   onAudio?: ReadToolOptions["onReadAudio"];
 }): AnyAgentTool {
   turns.set(owner, new Map());
@@ -69,7 +72,12 @@ export function createVideoViewTool({
       }
       const active = signal ? AbortSignal.any([owner, signal]) : owner;
       const { readVideoPart } = await import("../../media/video-view.js");
-      const part = await readVideoPart(await load(active), { show, start, end, fps }, active);
+      const part = await readVideoPart(
+        await load(active),
+        { show, start, end, fps },
+        active,
+        config,
+      );
       active.throwIfAborted();
       const content: (TextContent | ImageContent)[] = [{ type: "text", text: part.summary }];
       for (const frame of part.frames) {

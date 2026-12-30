@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { runCommandBuffered } from "../process/exec.js";
 import { resolveFfmpegBin, resolveFfprobeBin } from "./ffmpeg-exec.js";
@@ -22,8 +24,8 @@ type VideoPart = {
   sound?: Buffer;
 };
 
-async function run(argv: string[], signal: AbortSignal): Promise<string> {
-  const result = await runCommandBuffered(argv, { signal, timeoutMs: 30_000 });
+async function run(argv: string[], signal: AbortSignal, timeoutMs: number): Promise<string> {
+  const result = await runCommandBuffered(argv, { signal, timeoutMs });
   signal.throwIfAborted();
   if (result.termination === "timeout") {
     throw new VideoViewError("Decoding took too long. Ask for a shorter part.");
@@ -38,7 +40,9 @@ async function decodePart(
   bytes: Buffer,
   request: { show: "frames" | "sound"; start: number; end?: number; fps: number },
   signal: AbortSignal,
+  config?: OpenClawConfig,
 ): Promise<VideoPart> {
+  const timeoutMs = resolveTimeoutMs("video-view", 30_000, config);
   const { show, start, fps } = request;
   return await withTempWorkspace(
     { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-video-view-" },
@@ -46,7 +50,11 @@ async function decodePart(
       const input = path.join(dir, "input");
       await fs.writeFile(input, bytes, { signal, mode: 0o600 });
       const probed = JSON.parse(
-        await run([resolveFfprobeBin(), ...`${LOCAL_VIDEO} ${PROBE}`.split(" "), input], signal),
+        await run(
+          [resolveFfprobeBin(), ...`${LOCAL_VIDEO} ${PROBE}`.split(" "), input],
+          signal,
+          timeoutMs,
+        ),
       ) as {
         format?: { duration?: string };
         streams?: {
@@ -94,6 +102,7 @@ async function decodePart(
             path.join(dir, file),
           ],
           signal,
+          timeoutMs,
         );
       }
       const frames: VideoPart["frames"] = [];
@@ -129,7 +138,7 @@ async function decodePart(
 
 /** Decodes frames or sound from part of a local video. Errors never carry local paths. */
 export async function readVideoPart(
-  ...[bytes, request, signal]: Parameters<typeof decodePart>
+  ...[bytes, request, signal, config]: Parameters<typeof decodePart>
 ): Promise<VideoPart> {
   if (request.end !== undefined && request.end <= request.start) {
     throw new VideoViewError("end must be later than start.");
@@ -138,7 +147,7 @@ export async function readVideoPart(
   resolveFfprobeBin();
   resolveFfmpegBin();
   try {
-    return await decodePart(bytes, request, signal);
+    return await decodePart(bytes, request, signal, config);
   } catch (error) {
     signal.throwIfAborted();
     throw error instanceof VideoViewError
