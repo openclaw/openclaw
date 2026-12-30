@@ -2834,6 +2834,39 @@ describe("qa mock openai server", () => {
         resumedAnswer,
       );
       expect(await openAiReply(server, [directReceipt], directReplay)).toBe(resumedAnswer);
+      const answered = userInputs(
+        {
+          role: "assistant",
+          phase: "final_answer",
+          content: [{ type: "output_text", text: resumedAnswer }],
+        },
+        "Continue after compaction.",
+      );
+      const restoredAlternate = { ...options("restored-answer"), model: alternate.model };
+      expectNoTool(
+        await respondOpenAi(
+          server,
+          [...history, issued, owned, resumedWait, completed, ...answered],
+          restoredAlternate,
+        ),
+      );
+      expect(await openAiReply(server, [completed], restoredAlternate)).toBe(resumedAnswer);
+      const restoredDirect = {
+        ...options("restored-direct-answer"),
+        tools: [READ_TOOL],
+        model: alternate.model,
+      };
+      expectNoTool(
+        await respondOpenAi(
+          server,
+          [...history, echoedRead, directReceipt, ...answered],
+          restoredDirect,
+        ),
+      );
+      expect(await openAiReply(server, [directReceipt], restoredDirect)).toBe(resumedAnswer);
+      expect(await openAiReply(server, [directReceipt], options("unrelated"))).not.toContain(
+        "aaaaaaaa-1111",
+      );
       const next = toolResult(callIdOf(poll, "wait"), output);
       const marker = "Protocol note: replay unsafe after write.";
       for (const mode of [

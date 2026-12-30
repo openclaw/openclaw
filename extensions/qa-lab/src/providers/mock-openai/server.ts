@@ -2152,7 +2152,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         !compactionTask &&
         !compactionWrite &&
         ((echoedPlan.plannedWireToolName === "exec" && codeModeControlJson?.status === "waiting") ||
-          (echoedPlan.plannedToolName === "read" && bringsRequestedCall))
+          (echoedPlan.plannedToolName === "read" &&
+            (bringsRequestedCall ||
+              (requestedCall && readReply && completion.readState === "completed"))))
       ) {
         task.exec =
           echoedPlan.plannedToolName === "read"
