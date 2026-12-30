@@ -4,6 +4,7 @@ import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-ar
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { seedChatSettings } from "./chat-layout-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { cloudWorkspaceResponses } from "./new-session-startup-family.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Unfolded layout" });
 
@@ -120,7 +121,7 @@ suite.define(() => {
         for (const [before, after] of [
           [965, 600],
           [858, 820],
-        ]) {
+        ] as const) {
           await page.setViewportSize({ width: portrait.width, height: before });
           await editor.tap();
           await page.setViewportSize({ width: portrait.width, height: after });
@@ -181,6 +182,51 @@ suite.define(() => {
         expect(draft.y).toBeGreaterThanOrEqual(0);
         expect(draft.y + draft.height).toBeLessThanOrEqual(280);
         await page.screenshot({ path: `${dir}/keyboard.png`, animations: "disabled" });
+      },
+    );
+  });
+
+  it("tracks focused portrait growth without carrying chat navigation into session creation", async () => {
+    const width = 844;
+    await suite.withPage(
+      { viewport: { width, height: 858 }, hasTouch: true, isMobile: true },
+      async ({ page }) => {
+        const sessionKey = "agent:cloud:layout";
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          workspaceGit: true,
+          methodResponses: cloudWorkspaceResponses(),
+          historyMessages: [{ role: "assistant", content: "Ready to continue." }],
+          heldMethods: ["sessions.create"],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        await page.getByText("Ready to continue.").first().waitFor();
+        const editor = page
+          .locator("openclaw-chat-pane .agent-chat__composer-combobox textarea")
+          .first();
+        await editor.tap();
+        for (const height of [965, 820, 600]) {
+          await page.setViewportSize({ width, height });
+          await waitForLayoutSettled(page, ".shell, .agent-chat__composer-shell");
+          expect(await editor.evaluate((element) => document.activeElement === element)).toBe(true);
+          expect.soft(await page.locator(".shell--mobile-nav").isVisible()).toBe(true);
+        }
+        await page.evaluate((url) => {
+          history.pushState(null, "", url);
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        }, `${suite.server.baseUrl}new`);
+        const draft = page.locator(".new-session-page__message");
+        await draft.waitFor();
+        await page.locator(".shell:not(.shell--mobile-nav) .shell-nav").waitFor();
+        await gateway.waitForRequest("environments.list");
+        await page.locator("#new-session-where-trigger").click();
+        await page.locator('[data-value="cloud:aws"]').click();
+        await draft.fill("Check the creation layout.");
+        await page.getByRole("button", { name: "Start session", exact: true }).click();
+        await gateway.waitForRequest("sessions.create");
+        const followup = page.locator(".creation-composer .agent-chat__composer-shell");
+        await followup.waitFor();
+        expect(await followup.getAttribute("data-mobile-composer")).toBeNull();
       },
     );
   });

@@ -15,7 +15,7 @@ type ShellViewportSnapshot = Readonly<{
 }>;
 
 let snapshot: ShellViewportSnapshot | undefined;
-let portraitInput: { width: number; height: number } | undefined;
+let portraitInput: { width: number; height: number; isChatRoute: () => boolean } | undefined;
 const listeners = new Set<() => void>();
 
 export const shellViewport = {
@@ -23,7 +23,8 @@ export const shellViewport = {
     return (
       portraitInput !== undefined &&
       portraitInput.width === window.innerWidth &&
-      portraitInput.height - window.innerHeight >= KEYBOARD_MIN_SHRINK
+      portraitInput.height - window.innerHeight >= KEYBOARD_MIN_SHRINK &&
+      portraitInput.isChatRoute()
     );
   },
   get snapshot(): ShellViewportSnapshot | undefined {
@@ -168,7 +169,7 @@ function refreshStandaloneViewportFit(): (() => void) | undefined {
   };
 }
 
-export function connectShellViewport(): () => void {
+export function connectShellViewport(isChatRoute?: () => boolean): () => void {
   const viewport = window.visualViewport;
   if (!viewport) {
     return () => {};
@@ -184,6 +185,16 @@ export function connectShellViewport(): () => void {
   let dismissal: number | undefined;
   let width = root.clientWidth || window.innerWidth;
   let unlockPan: (() => void) | null = null;
+  const trackChatInput = (inputWidth: number, inputHeight: number) => {
+    if (!hasChatComposerFocus() || !isChatRoute?.()) {
+      portraitInput = undefined;
+    } else if (
+      inputHeight >= inputWidth &&
+      (portraitInput?.width !== inputWidth || inputHeight > portraitInput.height)
+    ) {
+      portraitInput = { width: inputWidth, height: inputHeight, isChatRoute };
+    }
+  };
   const update = () => {
     frame = null;
     const layoutHeight = root.clientHeight || window.innerHeight;
@@ -198,10 +209,10 @@ export function connectShellViewport(): () => void {
     if (focused || layoutHeight >= nextWidth || !shellViewport.portraitKeyboard) {
       window.clearTimeout(dismissal);
       dismissal = undefined;
-      if (!focused || !hasChatComposerFocus()) {
+      if (focused) {
+        trackChatInput(nextWidth, layoutHeight);
+      } else {
         portraitInput = undefined;
-      } else if (layoutHeight >= nextWidth && portraitInput?.width !== nextWidth) {
-        portraitInput = { width: nextWidth, height: layoutHeight };
       }
     } else if (dismissal === undefined) {
       dismissal = window.setTimeout(() => {
@@ -270,9 +281,7 @@ export function connectShellViewport(): () => void {
     listen(document, "focusin", () => {
       if (hasKeyboardFocus()) {
         focusHeight ??= viewport.height;
-        if (hasChatComposerFocus() && window.innerHeight >= window.innerWidth) {
-          portraitInput = { width: window.innerWidth, height: window.innerHeight };
-        }
+        trackChatInput(window.innerWidth, window.innerHeight);
       }
       schedule();
     }),
