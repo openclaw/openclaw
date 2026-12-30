@@ -2343,6 +2343,7 @@ describe("ci workflow guards", () => {
     expect(mainPushRatchets.run).toBe("source scripts/ci-main-push-checks.sh ratchets");
     const mainPushChecks = readFileSync("scripts/ci-main-push-checks.sh", "utf8");
     expect(mainPushChecks).toContain('prepare_ratchet_base_args "$BASE_SHA"');
+    expect(mainPushChecks).toContain('pnpm check:source-comments "${ratchet_base_args[@]}"');
     expect(mainPushChecks).toContain(
       'pnpm check:test-timeout-race-ratchet "${ratchet_base_args[@]}"',
     );
