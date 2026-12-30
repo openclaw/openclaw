@@ -14,6 +14,35 @@ const bob = { type: "human", id: "profile-bob", label: "Bob" } as const;
 const catalogSelector = '[data-session-section="catalog:codex"]';
 
 describe("AppSidebar session catalog ownership", () => {
+  it("does not substitute a promoted child for its catalog parent", async () => {
+    const parent = "agent:main:parent";
+    const child = "agent:main:child";
+    const harness = createSessionsHarness("main", [parent, child]);
+    const result = harness.sessions.state.result!;
+    result.owners = [ada, bob];
+    Object.assign(result.sessions[0]!, { owner: { actor: bob }, childSessions: [child] });
+    Object.assign(result.sessions[1]!, { owner: { actor: ada }, spawnedBy: parent });
+    const { sidebar } = await mountSidebar(
+      createGateway({} as GatewayBrowserClient),
+      harness.sessions,
+    );
+    sidebar.setSessionOwnerFilter(ada.id);
+    await settleRoster(sidebar);
+    const { catalogs } = catalogPage([
+      { threadId: "root", name: "Native title", sessionKey: parent },
+    ]);
+    catalogs[0]!.hosts[0]!.profileRelation = {
+      relationship: "owned",
+      target: { type: "local-profile", id: ada.id },
+    };
+    sidebar.sessionData.sessionCatalogs = catalogs;
+    sidebar.sessionData.requestSessionDataUpdate();
+    await settleRoster(sidebar);
+
+    expect(sidebar.catalogSessionRows().has(parent)).toBe(false);
+    expect(sidebar.querySelector(catalogSelector)?.textContent).toContain("Native title");
+  });
+
   it("ignores excluded catalog activity while admitting visible rows, errors, and pagination", async () => {
     const sessions = createSessionsHarness("main", ["agent:main:main"]);
     sessions.sessions.state.result!.owners = [ada, bob];
