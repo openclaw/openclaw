@@ -13,6 +13,7 @@ import {
 import { projectSessionGoal } from "../config/sessions/goals-transitions.js";
 import { buildGroupDisplayName, buildGroupDisplayTitle } from "../config/sessions/group-display.js";
 import { isRouteIdentityOriginLabel } from "../config/sessions/metadata-projection.js";
+import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import {
   type prepareProjectedAgentRunProgressState,
   resolveProjectedAgentRunProgressState,
@@ -201,7 +202,9 @@ export function projectGatewaySessionRunState(params: {
     const collectorStatus =
       typeof endedAt === "number" &&
       runId !== undefined &&
-      (runId === subagent.runId || runId === subagent.swarmRunId)
+      (matchesPersistedClientRunId(runId, subagent.runId) ||
+        (subagent.swarmRunId !== undefined &&
+          matchesPersistedClientRunId(runId, subagent.swarmRunId)))
         ? subagent.collectorStatus
         : undefined;
     fields.status = liveSubagentRunActive

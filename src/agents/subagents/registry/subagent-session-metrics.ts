@@ -2,6 +2,7 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSameSubagentTask } from "./subagent-run-generation.js";
 
 type SubagentSessionStartRecord = Pick<SubagentRunRecord, "sessionStartedAt"> & {
   execution: Pick<SubagentRunRecord["execution"], "startedAt">;
@@ -76,7 +77,9 @@ export function isSubagentRunPausedForContinuation(entry: SubagentSessionStatusR
 export function resolveSubagentCollectorCompletion(
   entry: Pick<SubagentRunRecord, "taskRunId" | "swarmRunId" | "collectorCompletion">,
 ) {
-  return entry.taskRunId && entry.swarmRunId && entry.taskRunId !== entry.swarmRunId
+  return entry.taskRunId &&
+    entry.swarmRunId &&
+    !isSameSubagentTask({ runId: entry.taskRunId }, { runId: entry.swarmRunId })
     ? undefined
     : entry.collectorCompletion;
 }
