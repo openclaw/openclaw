@@ -1,5 +1,10 @@
 import { observeIsolatedCompletionUsage } from "../../../../src/agents/isolated-completion-diagnostics.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../../../../src/agents/run-termination.js";
 import { runUtilityCompletion } from "../../../../src/agents/utility-completion.js";
+import { throwIfDispatchInterrupted } from "../../../../src/auto-reply/reply/dispatch-from-config.abort.js";
 import { noteDispatchProcessedOutcome } from "../../../../src/auto-reply/reply/dispatch-processed-outcome.js";
 import { finalizeInboundContext } from "../../../../src/auto-reply/reply/inbound-context.js";
 import {
@@ -145,6 +150,9 @@ export async function sendOtelChannelReply(
     | "untracked"
     | "failed"
     | "failed-after-processing"
+    | "reset"
+    | "restart"
+    | "settlement-after-skip"
     | "reported-error"
     | "recovered"
     | "refused",
@@ -199,6 +207,20 @@ export async function sendOtelChannelReply(
         );
       }
       lifecycle.markProcessing();
+      if (phase === "reset" || phase === "restart" || phase === "settlement-after-skip") {
+        const reason = "reply_operation_aborted";
+        noteDispatchProcessedOutcome({ outcome: "skipped", reason });
+        lifecycle.markProcessed("skipped", { reason });
+        lifecycle.markIdle();
+        if (phase === "settlement-after-skip") {
+          throw new Error("dispatch failed");
+        }
+        throwIfDispatchInterrupted(
+          phase === "reset"
+            ? createAgentRunDirectAbortError("reset")
+            : createAgentRunRestartAbortError(),
+        );
+      }
       if (phase === "reported-error") {
         lifecycle.markProcessed("error", { error: "delivery unavailable" });
         lifecycle.markIdle();

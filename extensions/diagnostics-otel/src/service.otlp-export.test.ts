@@ -835,24 +835,44 @@ test("links channel deliveries to their exported turn or marks a missing parent"
   }
 });
 
-test.each(["failed", "failed-after-processing", "reported-error"] as const)(
-  "ends a channel turn once when dispatch %s",
+test.each(["reset", "restart"] as const)(
+  "preserves a skipped channel turn on %s",
   async (phase) => {
     await startOtelService({ traces: true });
-    await expect(sendOtelChannelReply("telegram", phase)).rejects.toThrow("dispatch failed");
+    await expect(sendOtelChannelReply("telegram", phase)).rejects.toMatchObject({
+      name: "AbortError",
+    });
     await waitForDiagnosticEventsDrained();
     expect(sdk.exporter.getFinishedSpans()).toMatchObject([
       {
         name: "openclaw.message.processed",
-        status: {
-          code: SpanStatusCode.ERROR,
-          ...(phase === "reported-error" ? { message: "delivery unavailable" } : {}),
-        },
-        attributes: { "openclaw.outcome": "error" },
+        status: { code: SpanStatusCode.UNSET },
+        attributes: { "openclaw.outcome": "skipped", "openclaw.reason": "reply_operation_aborted" },
       },
     ]);
   },
 );
+
+test.each([
+  "failed",
+  "failed-after-processing",
+  "reported-error",
+  "settlement-after-skip",
+] as const)("ends a channel turn once when dispatch %s", async (phase) => {
+  await startOtelService({ traces: true });
+  await expect(sendOtelChannelReply("telegram", phase)).rejects.toThrow("dispatch failed");
+  await waitForDiagnosticEventsDrained();
+  expect(sdk.exporter.getFinishedSpans()).toMatchObject([
+    {
+      name: "openclaw.message.processed",
+      status: {
+        code: SpanStatusCode.ERROR,
+        ...(phase === "reported-error" ? { message: "delivery unavailable" } : {}),
+      },
+      attributes: { "openclaw.outcome": "error" },
+    },
+  ]);
+});
 
 test("delivers without exporting a turn when process diagnostics are off", async () => {
   await startOtelService({ traces: true });

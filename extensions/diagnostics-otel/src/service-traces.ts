@@ -366,14 +366,15 @@ export function createDiagnosticsTraceRuntime(
     const turn: ChannelTurn = {};
     channelTurnSpans.set(span, turn);
     activeTrustedSpans.set(id, span);
-    return (failed: boolean, note?: TurnOutcome) => {
+    return (failed: boolean, note?: TurnOutcome, aborted?: boolean) => {
       if (activeTrustedSpans.get(id) !== span) {
         return;
       }
       const attrs = turn.attributes ?? {};
-      const outcome = failed
-        ? "error"
-        : (note?.outcome ?? attrs["openclaw.outcome"] ?? "completed");
+      const reported = note?.outcome ?? attrs["openclaw.outcome"];
+      const interrupted =
+        aborted && reported === "skipped" && attrs["openclaw.reason"] === "reply_operation_aborted";
+      const outcome = failed && !interrupted ? "error" : (reported ?? "completed");
       attrs["openclaw.outcome"] = outcome;
       if (note?.reason) {
         attrs["openclaw.reason"] = normalizeDiagnosticValue(note.reason);

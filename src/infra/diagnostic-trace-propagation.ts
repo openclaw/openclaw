@@ -1,6 +1,7 @@
 import type { DispatchProcessedNote } from "../auto-reply/reply/dispatch-processed-outcome.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { isAbortError } from "./abort-signal.js";
 import {
   createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
@@ -20,6 +21,7 @@ type McpRequest = {
 };
 
 type EndMcpRequest = (failure?: { type: string; rpcCode?: string }) => void;
+type EndDiagnosticSpan = (failed: boolean, note?: DispatchProcessedNote, aborted?: boolean) => void;
 
 type PropagatedTraceContext = DiagnosticTraceContext & {
   readonly exportEligible?: boolean;
@@ -35,7 +37,7 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
   startChannelTurn?: (
     trace: DiagnosticTraceContext,
     channel: string,
-  ) => ((failed: boolean, note?: DispatchProcessedNote) => void) | undefined;
+  ) => EndDiagnosticSpan | undefined;
   startMcpRequest?: (
     trace: DiagnosticTraceContext,
     request: McpRequest,
@@ -84,7 +86,7 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
 );
 
 async function withDiagnosticSpan<T>(
-  start: () => ((failed: boolean, note?: DispatchProcessedNote) => void) | undefined,
+  start: () => EndDiagnosticSpan | undefined,
   run: () => Promise<T>,
   readOutcome?: (result: T) => DispatchProcessedNote | undefined,
 ): Promise<T> {
@@ -93,15 +95,19 @@ async function withDiagnosticSpan<T>(
     end = start();
   } catch {}
   let failed = true;
+  let aborted = false;
   let note: DispatchProcessedNote | undefined;
   try {
     const result = await run();
     failed = false;
     note = readOutcome?.(result);
     return result;
+  } catch (error) {
+    aborted = isAbortError(error);
+    throw error;
   } finally {
     try {
-      end?.(failed, note);
+      end?.(failed, note, aborted);
     } catch {}
   }
 }
