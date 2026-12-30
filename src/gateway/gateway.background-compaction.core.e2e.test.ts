@@ -168,6 +168,19 @@ describe("shared default gateway (200k)", () => {
     expect(chat.errors).toEqual([]);
   }, 180_000);
 
+  it("still summarizes for the token limit when recent messages fill most of the size limit", async () => {
+    await start();
+    const key = "agent:main:near-both-limits";
+    vi.spyOn(SessionManager.prototype, "isNearHistoryGuard").mockReturnValue(true);
+    vi.spyOn(SessionManager.prototype, "fitsHistoryGuardFrom").mockReturnValue(false);
+    await fillWithSummary(key);
+    await send(key, "Asked at the token limit", ABOVE_TRIGGER);
+    await send(key, "Asked past the token limit", 5_000);
+    expect(requests).toEqual(["answer", "answer"]);
+    expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    expect(compactions(key)).toBe(1);
+  }, 180_000);
+
   it("does not wait for a running summary that would keep too much", async () => {
     await start();
     const key = "agent:main:large-history-outgrown";
@@ -685,7 +698,7 @@ describe("shared default gateway (200k)", () => {
         storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
       },
       route: { provider: provider!, model: model! },
-      write: { onUsage: () => {} },
+      write: { authProfileId: undefined, onUsage: () => {} },
       signal: AbortSignal.timeout(60_000),
       timeoutMs: 60_000,
       onProgress: () => {},

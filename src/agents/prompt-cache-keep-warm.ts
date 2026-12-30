@@ -909,7 +909,6 @@ async function summarizeIdleSession(params: {
   series: Pick<Series, "promptTokens" | "ttlMs" | "nextView" | "windowCovers">;
   signal: AbortSignal;
   owner?: string;
-  /** Written ahead because of the stored history's size, not for a token limit or on request. */
   nearHistoryGuard?: boolean;
   /** Runs when an attempt is queued, and again with its history size once its model call starts. */
   onAttempt?: (cut?: SummaryCut) => void;
@@ -1810,7 +1809,7 @@ export async function startEarlySummary(
   if (!session) {
     return undefined;
   }
-  const nearHistoryGuard = !compacting && state.nearHistoryGuard.delete(key);
+  let nearHistoryGuard = !compacting && state.nearHistoryGuard.delete(key);
   if (!compacting?.previous) {
     const promptTokens = resolveFreshSessionTotalTokens(session.entry);
     const contextWindow = session.entry.contextTokens;
@@ -1823,15 +1822,14 @@ export async function startEarlySummary(
       session.entry.sessionId,
       contextWindow,
     );
-    if (
-      !compacting &&
-      !nearHistoryGuard &&
-      promptTokens <
-        resolveCompactionTrigger(contextWindow, reserveTokens) -
-          resolveEarlySummaryLead(contextWindow)
-    ) {
+    const nearTokenLimit =
+      promptTokens >=
+      resolveCompactionTrigger(contextWindow, reserveTokens) -
+        resolveEarlySummaryLead(contextWindow);
+    if (!compacting && !nearHistoryGuard && !nearTokenLimit) {
       return undefined;
     }
+    nearHistoryGuard &&= !nearTokenLimit;
   }
   const compactionCount = session.entry.compactionCount ?? 0;
   const model =
