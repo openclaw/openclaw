@@ -1033,6 +1033,19 @@ class GatewaySwitchFixture(GatewayFixture):
             offline.rename(system_router)
             if generated.exists() or cache.exists() or preferences.read_bytes() != primary:
                 raise RuntimeError("AppImage startup changed the unindexed system route")
+            # GIO now omits the backup. The on-disk declaration is
+            # enough for generic XDG once the program returns.
+            backup.write_text(backup_entry.replace("/usr/bin/echo", str(program)))
+            app = restart_for_registration(inner)
+            program.symlink_to("/usr/bin/echo")
+            offline = system_router.rename(system_router.with_suffix(".offline"))
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "backup openclaw://dashboard":
+                raise RuntimeError("A fresh image displaced a returning unindexed backup")
+            offline.rename(system_router)
+            if generated.exists() or cache.exists() or preferences.read_bytes() != primary:
+                raise RuntimeError("Startup changed the returning backup's discovery order")
+            backup.write_text(backup_entry)
+            program.unlink()
             system_cache.write_text(f"[MIME Cache]\n{mime}={backup.name};{system_router.name};\n")
             saved_prefix = os.environ.get("XDG_MENU_PREFIX")
             # An interrupted withdrawal leaves the old index slot. It

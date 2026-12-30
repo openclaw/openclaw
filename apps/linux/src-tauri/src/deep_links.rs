@@ -617,13 +617,76 @@ fn menu_conflict(mime: &str, conflicts: impl Fn(&str) -> bool) -> std::io::Resul
 }
 
 #[cfg(target_os = "linux")]
+fn declared_backup(
+    roots: impl Iterator<Item = PathBuf>,
+    mime: &str,
+    candidate: impl Fn(&str) -> bool,
+) -> std::io::Result<bool> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+
+    // Generic xdg-mime searches desktop files recursively when there is
+    // no index. GIO omits even valid declarations while Exec is offline.
+    // Bound synchronous work and defer a new offer on incomplete evidence.
+    let mut remaining = 16 * 1024 * 1024;
+    let mut count = 0;
+    let mut bytes = Vec::new();
+    for root in roots.filter(|dir| dir.is_dir()) {
+        let mut directories = vec![root.clone()];
+        while let Some(dir) = directories.pop() {
+            for item in std::fs::read_dir(dir)? {
+                let item = item?;
+                count += 1;
+                if count > 4096 {
+                    return Ok(true);
+                }
+                let path = item.path();
+                if item.file_type()?.is_dir() {
+                    directories.push(path);
+                    continue;
+                }
+                if path.extension() != Some(OsStr::new("desktop")) || !path.is_file() {
+                    continue;
+                }
+                let id = path
+                    .strip_prefix(&root)
+                    .expect("entry below application directory")
+                    .to_string_lossy()
+                    .replace('/', "-");
+                if !candidate(&id) {
+                    continue;
+                }
+                let file = std::fs::File::options()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+                    .open(path)?;
+                bytes.clear();
+                let limit = remaining.min(1024 * 1024);
+                file.take(limit + 1).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 > limit {
+                    return Ok(true);
+                }
+                remaining -= bytes.len() as u64;
+                if String::from_utf8_lossy(&bytes).lines().any(|line| {
+                    line.split_once('=').is_some_and(|(key, value)| {
+                        key.trim() == "MimeType" && value.split(';').any(|ty| ty.trim() == mime)
+                    })
+                }) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(target_os = "linux")]
 fn saved_registration(
     mime: &str,
     generated: &str,
     package: &str,
     launcher: PackageLauncher,
     (xdg, gio): (&str, &str),
-    installed: bool,
+    (installed, portable): (bool, bool),
     (user_cache, advertises): (&[String], bool),
 ) -> Result<Registration, Box<dyn std::error::Error>> {
     let bare = matches!(launcher, PackageLauncher::DropsUrl).then_some(package);
@@ -695,9 +758,7 @@ fn saved_registration(
                 .skip(1)
                 .any(|dir| cached_handlers(&dir, mime).is_some_and(|ids| has_slot(&ids)))
             || AppInfo::all_for_type(mime).iter().any(other)
-            || AppInfo::all()
-                .iter()
-                .any(|app| other(app) && app.supported_types().iter().any(|ty| ty.as_str() == mime))
+            || declared_backup(application_directories(), mime, candidate).unwrap_or(true)
     };
     let mut selected = None;
     let mut higher_default = false;
@@ -816,6 +877,7 @@ fn saved_registration(
                     // user slot can hide a backup, but repairing a command
                     // in an existing slot preserves the previous order.
                     let eligible = agreed
+                        && (installed || portable)
                         && (name == "mimeapps.list" || user_defaults)
                         && literal_default(&file, mime, gio)
                         && (existing_slot || !rest.iter().any(|id| backup(id.as_str())));
@@ -1101,6 +1163,7 @@ pub(crate) fn register_linux(
     let advertises = types.split(';').any(|value| value == mime);
     let drops_url = matches!(package, PackageLauncher::DropsUrl);
     let prior_order = cached_handlers(&applications, &mime).unwrap_or_default();
+    let appimage = app.env().appimage;
     let action = saved_registration(
         &mime,
         &generated,
@@ -1110,7 +1173,7 @@ pub(crate) fn register_linux(
             default.as_deref().unwrap_or_default(),
             current_id.as_deref().unwrap_or_default(),
         ),
-        installed,
+        (installed, appimage.is_some()),
         (&prior_order, advertises),
     )?;
     let mut cached = prior_order.contains(&generated);
@@ -1123,7 +1186,6 @@ pub(crate) fn register_linux(
             &[],
         )
     };
-    let appimage = app.env().appimage;
     let keep = matches!(action, Registration::Keep | Registration::Offer { .. });
     // Generic XDG takes the user's defaults.list before the cache without
     // probing Exec. In mimeapps.list it can skip even a valid quoted path.
@@ -1599,6 +1661,36 @@ mod tests {
         entry.set_boolean("Desktop Entry", "Terminal", false);
         entry.set_string("Desktop Entry", "MimeType", &format!("{mime};"));
         entry
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cacheless_backup_uses_the_full_desktop_id_and_exact_scheme() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let vendor = root.join("vendor");
+        std::fs::create_dir_all(&vendor).unwrap();
+        let mime = "x-scheme-handler/openclaw";
+        let inspect = || {
+            declared_backup(std::iter::once(root.clone()), mime, |id| {
+                id != "vendor-primary.desktop"
+            })
+            .unwrap()
+        };
+        let declaration = format!("[Desktop Entry]\nType=Application\nName=Backup\nExec=/missing %u\nMimeType=text/plain;{mime};\n");
+        std::fs::write(vendor.join("primary.desktop"), &declaration).unwrap();
+        std::fs::write(vendor.join("backup.desktop.old"), &declaration).unwrap();
+        let backup = vendor.join("backup.desktop");
+        std::fs::write(&backup, declaration.replace(mime, &format!("{mime}-aot"))).unwrap();
+        std::os::unix::fs::symlink(&root, vendor.join("loop")).unwrap();
+        assert!(!inspect());
+        std::fs::write(&backup, &declaration).unwrap();
+        assert!(inspect());
+        std::fs::File::create(&backup)
+            .unwrap()
+            .set_len(1024 * 1024 + 1)
+            .unwrap();
+        assert!(inspect());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(target_os = "linux")]
