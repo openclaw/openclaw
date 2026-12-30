@@ -140,7 +140,7 @@ it("does not reformat unchanged rows on refresh and still presents changed meeti
     .spyOn(Intl, "DateTimeFormat")
     .mockImplementation(function (locale, options) {
       const formatter = new NativeDateTimeFormat(locale, options);
-      const format = formatter.format;
+      const format = formatter.format.bind(formatter);
       const record = options?.minute ? time : date;
       return Object.defineProperty(formatter, "format", {
         value(value: Date) {
