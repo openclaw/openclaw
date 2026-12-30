@@ -32,51 +32,61 @@ function modelMatchRank(
   asciiQuery: string | undefined,
 ): number | null {
   const reference = normalizeSearch(row.reference);
-  const referenceId = normalizeId(row.reference);
-  const exactReference = reference === query || referenceId === asciiQuery;
-  if (row.modelId !== undefined && exactReference && reference.includes("/")) {
+  const qualified = row.modelId !== undefined && reference.includes("/");
+  if (qualified && reference === query) {
     return 0;
   }
   const name = normalizeSearch(row.name);
   if (
     name === query ||
     (row.catalogName && normalizeSearch(row.catalogName) === query) ||
-    exactReference ||
-    (row.modelId &&
-      (normalizeSearch(row.modelId) === query || normalizeId(row.modelId) === asciiQuery))
+    reference === query ||
+    (row.modelId && normalizeSearch(row.modelId) === query)
   ) {
     return 1;
   }
-  if (name.startsWith(query)) {
+  const referenceId = normalizeId(row.reference);
+  if (qualified && referenceId === asciiQuery) {
     return 2;
   }
-  if (name.includes(query)) {
+  if (referenceId === asciiQuery || (row.modelId && normalizeId(row.modelId) === asciiQuery)) {
     return 3;
+  }
+  if (name.startsWith(query)) {
+    return 4;
+  }
+  if (name.includes(query)) {
+    return 5;
   }
   const keywords = normalizeSearch(row.keywords ?? "");
   if (keywords.includes(query)) {
-    return 4;
+    return 6;
   }
   const providerLabel = normalizeSearch(row.providerLabel);
   if (providerLabel.startsWith(query)) {
-    return 5;
+    return 7;
   }
   if (providerLabel.includes(query)) {
-    return 6;
+    return 8;
   }
-  if (reference.includes(query) || (asciiQuery && referenceId.includes(asciiQuery))) {
-    return 7;
+  if (reference.includes(query)) {
+    return 9;
+  }
+  if (asciiQuery && referenceId.includes(asciiQuery)) {
+    return 10;
   }
   if (terms.length > 1) {
     const text = [name, keywords, providerLabel, reference].join(" ");
-    const asciiTerms = asciiQuery?.split(/\s+/u) ?? [];
+    if (terms.every((term) => text.includes(term))) {
+      return 11;
+    }
+    const asciiTerms = asciiQuery?.split(/\s+/u);
     if (
-      terms.every((term, index) => {
-        const asciiTerm = asciiTerms[index];
-        return text.includes(term) || (asciiTerm && referenceId.includes(asciiTerm));
-      })
+      asciiTerms?.every(
+        (term, index) => referenceId.includes(term) || text.includes(terms[index] ?? term),
+      )
     ) {
-      return 8;
+      return 12;
     }
   }
   return null;
@@ -124,7 +134,10 @@ export function createChatModelSearchView(
       const rawTerm = query().trim();
       const term = normalizeSearch(rawTerm);
       const terms = term.split(/\s+/u);
-      const asciiTerm = /^\p{ASCII}+$/u.test(rawTerm) ? rawTerm.toLowerCase() : undefined;
+      const canonicalTerm = rawTerm.normalize("NFC");
+      const asciiTerm = /^\p{ASCII}+$/u.test(canonicalTerm)
+        ? canonicalTerm.toLowerCase()
+        : undefined;
       const buckets: ChatModelSearchRow[][] = [];
       for (const row of read().rows) {
         const score = term

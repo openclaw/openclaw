@@ -161,6 +161,9 @@ it("matches uppercase ASCII references under Turkish locale while keeping locali
       model("custom", "οσ", "Demo", "favorite"),
       model("custom", "ος", "Demo"),
       model("LIMITED", "IŞIK", "Demo"),
+      model("vendor", "MINI", "Demo", "favorite"),
+      model("vendor", "mini", "Demo"),
+      model("vendor", "kit", "Demo"),
     ],
   };
   const fixture = createRoot((dispose) => {
@@ -188,6 +191,11 @@ it("matches uppercase ASCII references under Turkish locale while keeping locali
       ["LIMITED/IŞIK", ["LIMITED/IŞIK"]],
       ["limited demo", ["LIMITED/IŞIK"]],
       ["isik", []],
+      ["vendor/mini", ["vendor/mini", "vendor/MINI"]],
+      ["VENDOR/MINI", ["vendor/MINI", "vendor/mini"]],
+      ["mini", ["vendor/mini", "vendor/MINI"]],
+      ["VENDOR/KIT", ["vendor/kit"]],
+      ["VENDOR/\u212aIT", ["vendor/kit"]],
     ] satisfies [string, string[]][]) {
       fixture.query(query);
       flush();
