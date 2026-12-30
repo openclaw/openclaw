@@ -224,9 +224,9 @@ export function resolveApplicationStartupSettings(
   const token = remoteIngress ? undefined : normalizeOptionalString(hashToken ?? queryToken);
   const hasBootstrapTokenParam = !remoteIngress && hashParams.has("bootstrapToken");
   const bootstrapToken = normalizeOptionalString(hashParams.get("bootstrapToken"));
+  const explicitGatewayUrl = normalizeOptionalString(gatewayUrlRaw);
   const nextGatewayUrl =
-    normalizeOptionalString(gatewayUrlRaw) ??
-    (token || bootstrapToken ? matchedNativeGateway : null);
+    explicitGatewayUrl ?? (token || bootstrapToken ? matchedNativeGateway : null);
   const requiresConfirmation = Boolean(
     nextGatewayUrl &&
     (pendingNativeControlAuth?.deferBrowserStart || nextGatewayUrl !== settings.gatewayUrl),
@@ -297,6 +297,7 @@ export function resolveApplicationStartupSettings(
   return {
     settings,
     password,
+    implicitPageSignIn: Boolean(pendingGatewayUrl && !explicitGatewayUrl),
     pendingGatewayUrl,
     pendingGatewayToken,
     pendingBootstrapToken,

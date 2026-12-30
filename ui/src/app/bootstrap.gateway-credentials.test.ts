@@ -575,53 +575,68 @@ describe("pending Gateway credentials", () => {
     expect(localStorage.getItem("openclaw-device-identity-v1")).toBeNull();
   });
 
-  it("activates the native handoff through the application runtime after port admission", async () => {
-    vi.stubGlobal("navigator", {
-      language: "en-US",
-      platform: "Linux armv8l",
-      userAgent:
-        "Mozilla/5.0 (Linux; Android 10; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/153.0.0.0 Mobile Safari/537.36",
-    });
-    vi.stubGlobal("WebSocket", MockWebSocket);
-    vi.stubGlobal("crypto", webcrypto);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => Response.json({ basePath: "" })),
-    );
-    const seen: GatewayBrowserClientOptions[] = [];
-    captureGatewayClients((_client, options) => {
-      seen.push(options);
-    });
-    const routeGatewayUrl = "wss://gateway.example/openclaw//";
-    window.history.replaceState(
-      {},
-      "",
-      `/openclaw/settings/appearance#nativeControlAuth=${encodeURIComponent(routeGatewayUrl)}`,
-    );
-    runtime = bootstrapApplication();
-    vi.spyOn(runtime.router, "start").mockResolvedValue(undefined);
-    await runtime.start();
-    expect(seen).toHaveLength(0);
-    const channel = new MessageChannel();
-    try {
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          data: JSON.stringify({
-            type: "openclaw.native-control-auth",
-            gatewayUrl: routeGatewayUrl,
-          }),
-          origin: "",
-          ports: [channel.port2 as unknown as MessagePort],
-        }),
+  it.each([
+    { suffix: "", explicit: false },
+    { suffix: "&token=synthetic", explicit: false },
+    { suffix: "&bootstrapToken=synthetic", explicit: false },
+    { suffix: "&gatewayUrl=wss://gateway.example/openclaw", explicit: true },
+  ])(
+    "preserves native route spelling and settles only implicit choices: $suffix",
+    async ({ suffix, explicit }) => {
+      vi.stubGlobal("navigator", {
+        language: "en-US",
+        platform: "Linux armv8l",
+        userAgent:
+          "Mozilla/5.0 (Linux; Android 10; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/153.0.0.0 Mobile Safari/537.36",
+      });
+      vi.stubGlobal("WebSocket", MockWebSocket);
+      vi.stubGlobal("crypto", webcrypto);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Response.json({ basePath: "" })),
       );
-      await vi.waitFor(() => expect(seen).toHaveLength(1));
-      expect(seen[0]?.nativeConnectAuth).toBeTypeOf("function");
-      expect(seen[0]?.url).toBe(routeGatewayUrl);
-    } finally {
-      channel.port1.close();
-      channel.port2.close();
-    }
-  });
+      const seen: GatewayBrowserClientOptions[] = [];
+      captureGatewayClients((_client, options) => {
+        seen.push(options);
+      });
+      const routeGatewayUrl = "wss://gateway.example/openclaw//";
+      window.history.replaceState(
+        {},
+        "",
+        `/openclaw/settings/appearance#nativeControlAuth=${encodeURIComponent(routeGatewayUrl)}${suffix}`,
+      );
+      runtime = bootstrapApplication();
+      vi.spyOn(runtime.router, "start").mockResolvedValue(undefined);
+      await runtime.start();
+      expect(seen).toHaveLength(0);
+      const pageUrl = "wss://gateway.example/openclaw";
+      expect(runtime.pendingGatewayConnection?.gatewayUrl).toBe(suffix ? pageUrl : undefined);
+      const channel = new MessageChannel();
+      try {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: JSON.stringify({
+              type: "openclaw.native-control-auth",
+              gatewayUrl: routeGatewayUrl,
+            }),
+            origin: "",
+            ports: [channel.port2 as unknown as MessagePort],
+          }),
+        );
+        await vi.waitFor(() => expect(seen).toHaveLength(1));
+        expect(seen[0]?.nativeConnectAuth).toBeTypeOf("function");
+        expect(seen[0]?.url).toBe(routeGatewayUrl);
+        expect(runtime.pendingGatewayConnection?.gatewayUrl).toBe(explicit ? pageUrl : undefined);
+        if (!explicit) {
+          expect(runtime.confirmPendingGatewayConnection()).toBe(false);
+          expect(seen).toHaveLength(1);
+        }
+      } finally {
+        channel.port1.close();
+        channel.port2.close();
+      }
+    },
+  );
 
   it.each([
     { path: "/", savedSessionKey: "main", expected: "admitted" },

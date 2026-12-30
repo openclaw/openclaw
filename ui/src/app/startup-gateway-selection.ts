@@ -35,8 +35,9 @@ export function createStartupGatewaySelection(
       if (!native || decision || (native.deferBrowserStart && !gateway.isConnectionDeferred?.())) {
         return false;
       }
-      if (link?.gatewayUrl === gatewayUrl) {
-        link = null;
+      decision = { kind: "native", url: gatewayUrl };
+      if (link && (startup.implicitPageSignIn || sameEndpoint(link.gatewayUrl, gatewayUrl))) {
+        consume();
       }
       decision = { kind: "native", url: gatewayUrl };
       setNativeControlHost(true);
