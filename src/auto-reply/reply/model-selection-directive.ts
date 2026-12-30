@@ -284,7 +284,9 @@ export function resolveModelDirectiveSelection(params: {
     `Then retry: ${retryCommand}`,
   ];
   if (rawRuntime && normalizeProviderId(rawRuntime) === "codex") {
-    lines.push("If the Codex runtime is missing, run: openclaw plugins enable codex");
+    lines.push(
+      "If the Codex runtime is missing, install it (openclaw plugins install @openclaw/codex), or enable an existing install (openclaw plugins enable codex).",
+    );
   }
   return { error: lines.join("\n") };
 }
