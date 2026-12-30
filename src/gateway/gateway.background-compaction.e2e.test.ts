@@ -2047,7 +2047,9 @@ const switchModel = async (key: string) => {
 };
 /** The text is as large as the reported size: another model's report is not reused. */
 const fillTasks = async (key: string, size: number) => {
-  answerText = "detail ".repeat(Math.floor(((size / 1.2 - 32_000) * 4) / 7));
+  answerText = Array.from({ length: Math.ceil(((size / 1.2 - 32_000) * 4) / 37) }, () =>
+    randomUUID(),
+  ).join("\n");
   await send(key, TASKS[0]!, 1_000);
   answerText = "Short answer.";
   for (const task of TASKS.slice(1, -1)) {
