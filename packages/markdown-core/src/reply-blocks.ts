@@ -1,5 +1,10 @@
 import { buildCodeSpanIndex } from "./code-spans.js";
-import { isMarkdownFenceOpener, scanFenceSpans, type FenceScanState } from "./fences.js";
+import {
+  isMarkdownFenceOpener,
+  scanFenceSpans,
+  startsCompleteFence,
+  type FenceScanState,
+} from "./fences.js";
 import { parseReasoningTagAt } from "./reasoning-tag-syntax.js";
 
 function isPotentialTrailingFinalTagFragment(fragment: string): boolean {
@@ -93,13 +98,7 @@ export function replyBlockSeparator(
   ) {
     return "\n";
   }
-  if (isMarkdownFenceOpener(line)) {
-    const following = scanFenceSpans(remaining?.() ?? next);
-    if (following.spans.length > 1 || !following.state.open) {
-      return "\n";
-    }
-  }
-  return "";
+  return isMarkdownFenceOpener(line) && startsCompleteFence(remaining?.() ?? next) ? "\n" : "";
 }
 
 export function assembleReplyBlocks(

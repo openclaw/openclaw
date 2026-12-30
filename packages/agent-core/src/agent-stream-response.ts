@@ -894,7 +894,17 @@ export async function streamAgentResponse(
             };
           };
           if (split) {
-            commitAnswer = (message) => commitFragment(settleReply(message));
+            commitAnswer = (message) => {
+              if (
+                !answer &&
+                message.stopReason === "stop" &&
+                message.endTurn !== false &&
+                message.content.some((block) => block.type === "text" && block.text.trim())
+              ) {
+                return commitFragment({ ...message, endTurn: false, openclawToolTurnEnded: true });
+              }
+              return commitFragment(settleReply(message));
+            };
             if (
               partialIndex === undefined &&
               !signal?.aborted &&

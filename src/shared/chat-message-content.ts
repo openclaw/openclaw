@@ -261,7 +261,7 @@ export function resolveAssistantMessagePhase(message: unknown): AssistantPhase |
     return "commentary";
   }
   const direct = normalizeAssistantPhase(entry?.phase);
-  if (direct || Boolean(blocks.commentary.length) === Boolean(blocks.final_answer.length)) {
+  if (Boolean(blocks.commentary.length) === Boolean(blocks.final_answer.length)) {
     return direct;
   }
   return blocks.commentary.length ? "commentary" : "final_answer";

@@ -465,16 +465,17 @@ it.each(["stop", "toolUse", "commentary", "signed", "stop-commentary"] as const)
   },
 );
 
-it.each(["lead", "commentary", "signed", "preview"] as const)(
+it.each(["lead", "commentary", "signed", "preview", "terminal-commentary"] as const)(
   "saves the async call before its result and settles a done-only %s once",
   async (kind) => {
     const lookup = call("lookup");
     const lead = { type: "text" as const, text: "Checking." };
-    const terminal = kind === "lead" || kind === "preview";
+    const narration = kind === "terminal-commentary";
+    const terminal = kind === "lead" || kind === "preview" || narration;
     const draft = {
       type: "text" as const,
       text: "Draft.",
-      ...(kind === "signed" || kind === "commentary"
+      ...(kind === "signed" || kind === "commentary" || narration
         ? {
             textSignature: JSON.stringify({
               v: 1,
@@ -492,7 +493,7 @@ it.each(["lead", "commentary", "signed", "preview"] as const)(
     const release = createDeferred();
     const preview = createDeferred();
     const snapshots: AgentMessage[] = [];
-    const { run } = runFixture({
+    const { run, events } = runFixture({
       config: { toolRepeatRecoveryAttempts: 1 },
       streamFn,
       tools: [
@@ -528,11 +529,25 @@ it.each(["lead", "commentary", "signed", "preview"] as const)(
       { role: "toolResult", toolCallId: lookup.id },
     ]);
     expect(streamFn).toHaveBeenCalledTimes(terminal ? 1 : 2);
+    if (narration) {
+      expect(snapshots.at(-1)).toMatchObject({
+        content: [draft],
+        endTurn: false,
+        openclawToolTurnEnded: true,
+      });
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "message_end",
+          message: snapshots.at(-1),
+          holdForToolSettlement: true,
+        }),
+      );
+    }
     const visible = assistants(snapshots)
       .filter((row) => row.stopReason === "stop" && row.endTurn !== false)
       .flatMap((row) => row.content);
     expect(visible).toEqual(
-      kind === "lead" ? [] : terminal ? [draft] : [{ type: "text", text: "done" }],
+      kind === "lead" || narration ? [] : terminal ? [draft] : [{ type: "text", text: "done" }],
     );
   },
 );

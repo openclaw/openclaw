@@ -6,6 +6,7 @@ import {
   isSilentAssistantTranscriptMessage,
   parseAssistantTextSignature as signature,
   resolveAssistantMessagePhase as messagePhase,
+  resolveAssistantEventPhase,
 } from "./chat-message-content.js";
 
 function phasedText(text: string, phase: "commentary" | "final_answer", id: string) {
@@ -60,6 +61,22 @@ it.each([
     }),
   ).toBe(false);
 });
+
+it.each(["commentary", "final_answer"] as const)(
+  "prefers a signed %s block to the settled split row phase",
+  (phase) => {
+    const message = {
+      ...assistant([phasedText("Selected.", phase, "selected")]),
+      openclawSplitAnswer: true,
+      phase: phase === "commentary" ? "final_answer" : "commentary",
+      stopReason: "stop",
+    };
+    expect(extract(message, { phase })).toBe("Selected.");
+    expect(messagePhase(message)).toBe(phase);
+    expect(resolveAssistantEventPhase({ message })).toBe(phase);
+    expect(messagePhase({ ...message, endTurn: false })).toBe("commentary");
+  },
+);
 
 it("keeps unsigned split text in the message's explicit commentary phase", () => {
   const message = {
