@@ -35,7 +35,7 @@ class ChatControllerSessionMessageSubscriptionTest {
       }
 
   @Test
-  fun openChatSubscribesBeforeHistoryAndRendersLiveCustomRow() = verifyLiveRow(listSnapshotAt = 1, expectedTokens = 200L)
+  fun openChatSubscribesBeforeHistoryAndRendersLiveCustomRow() = verifyLiveRow(listSnapshotAt = 1, expectedTokens = 200L, expectedInput = 800L)
 
   @Test
   fun newerSessionListKeepsItsUsageAfterLiveHistory() = verifyLiveRow(listSnapshotAt = 3, expectedTokens = 300L)
@@ -46,6 +46,7 @@ class ChatControllerSessionMessageSubscriptionTest {
   private fun verifyLiveRow(
     listSnapshotAt: Int,
     expectedTokens: Long,
+    expectedInput: Long = 500L,
     listFirst: Boolean = false,
   ) = runTest {
     val custom = """{"role":"custom","customType":"plugin.note","content":"Plugin note","display":true,"__openclaw":{"id":"live-custom"}}"""
@@ -82,11 +83,11 @@ class ChatControllerSessionMessageSubscriptionTest {
     assertEquals("refreshed", lastCursor())
 
     fun finishList() {
-      roster.complete("""{"sessions":[{"key":"$first","sessionId":"physical-first","totalTokens":300,"snapshotAt":$listSnapshotAt,"inputTokens":500,"label":"Project"}]}""")
+      roster.complete("""{"sessions":[{"key":"$first","sessionId":"physical-first","totalTokens":300,"snapshotAt":$listSnapshotAt,"inputTokens":500,"outputTokens":50,"label":"Project"}]}""")
       runCurrent()
     }
     if (listFirst) finishList()
-    delta.complete("""{"kind":"delta","messages":[$event],"deltaCursor":"d2","sessionInfo":{"sessionId":"physical-first","activeLeafEntryId":"live-custom","snapshotAt":2,"totalTokens":200}}""")
+    delta.complete("""{"kind":"delta","messages":[$event],"deltaCursor":"d2","sessionInfo":{"sessionId":"physical-first","activeLeafEntryId":"live-custom","snapshotAt":2,"totalTokens":200,"inputTokens":800}}""")
     runCurrent()
     assertTrue("the confirming delta keeps the row", rendered())
     if (!listFirst) {
@@ -101,7 +102,8 @@ class ChatControllerSessionMessageSubscriptionTest {
     val selected = controller.sessions.value.single { it.key == first }
     assertEquals("Project", selected.label)
     assertEquals(expectedTokens, selected.totalTokens)
-    assertEquals(500L, selected.inputTokens)
+    assertEquals(expectedInput, selected.inputTokens)
+    assertEquals(50L, selected.outputTokens)
   }
 
   @Test

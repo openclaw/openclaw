@@ -406,18 +406,29 @@ class ChatController internal constructor(
       entry: ChatSessionEntry,
       sequence: Long,
     ): Boolean {
-      if (entry.key != row.key || (row.sessionId != null && entry.sessionId != null && entry.sessionId != row.sessionId)) return false
+      if (entry.key != row.key) return false
       val historyAt = entry.snapshotAtMs
       val listAt = row.snapshotAtMs
-      return if (historyAt != null && listAt != null && historyAt != listAt) historyAt > listAt else sequence > historyAtRequest
+      if (historyAt != null && listAt != null) return historyAt > listAt || (historyAt == listAt && sequence > historyAtRequest)
+      return sequence > historyAtRequest && !replacesSession(row, entry)
     }
 
-    fun preserveListUsage(entry: ChatSessionEntry): ChatSessionEntry =
-      if (!row.hasSessionUsageMetadata) {
-        entry
-      } else {
-        entry.copy(inputTokens = row.inputTokens, outputTokens = row.outputTokens, estimatedCostUsd = row.estimatedCostUsd, hasSessionUsageMetadata = true)
-      }
+    fun replacesSession(
+      current: ChatSessionEntry,
+      history: ChatSessionEntry,
+    ): Boolean = current.sessionId != null && history.sessionId != null && current.sessionId != history.sessionId
+
+    fun fillMissingUsage(
+      current: ChatSessionEntry,
+      history: ChatSessionEntry,
+    ): ChatSessionEntry {
+      if (!current.hasSessionUsageMetadata || (history.hasTotalTokensMetadata && (history.totalTokens ?: 0L) == 0L)) return history
+      return history.copy(
+        inputTokens = history.inputTokens ?: current.inputTokens,
+        outputTokens = history.outputTokens ?: current.outputTokens,
+        estimatedCostUsd = history.estimatedCostUsd ?: current.estimatedCostUsd,
+      )
+    }
   }
 
   private class SessionSettingsRead(
@@ -432,15 +443,19 @@ class ChatController internal constructor(
       for ((sequence, history) in historyUpdates) {
         if (!sample.acceptsHistory(history, sequence)) continue
         selected =
-          mergeChatSessionEntry(
-            selected,
-            history,
-            preserveExistingContextUsageWithoutTotal = true,
-            replaceRunActivity = true,
-            preserveSessionSettings = true,
-          )
+          if (sample.replacesSession(selected, history)) {
+            history
+          } else {
+            mergeChatSessionEntry(
+              selected,
+              sample.fillMissingUsage(selected, history),
+              preserveExistingContextUsageWithoutTotal = true,
+              replaceRunActivity = true,
+              preserveSessionSettings = true,
+            )
+          }
       }
-      return if (selected === sample.row) selected else sample.preserveListUsage(selected)
+      return selected
     }
 
     fun observe(snapshot: SessionSettingsSnapshot) {
@@ -9353,8 +9368,10 @@ class ChatController internal constructor(
         if (read.gatewayScope == gatewayScope && read.ownerAgentId == ownerAgentId) read.historyUpdates.add(sequence to entry)
       }
     }
+    val replace = list?.replacesSession(list.row, entry) == true
     return upsertSessionEntry(
-      list?.preserveListUsage(entry) ?: entry,
+      if (list == null || replace) entry else list.fillMissingUsage(list.row, entry),
+      replace = replace,
       preserveExistingContextUsageWithoutTotal = true,
       replaceRunActivity = hasSessionInfo,
       publishRunState = publishRunState,
