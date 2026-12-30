@@ -918,19 +918,34 @@ test("exports a Workshop review trigger on its parent and harness without using 
     };
     emit({ type: "harness.run.started", ...harness });
     emit({ type: "harness.run.completed", ...harness, ...completed });
+    const fork = {
+      ...harness,
+      trigger: "subagent",
+      trace: createDiagnosticTraceContextFromActiveScope(),
+    };
+    emit({ type: "harness.run.started", ...fork });
+    emit({ type: "harness.run.completed", ...fork, ...completed });
+    emit({
+      type: "harness.run.completed",
+      ...harness,
+      trace: createDiagnosticTraceContextFromActiveScope(),
+      ...completed,
+    });
   });
   await waitForDiagnosticEventsDrained();
   await service.stop?.(ctx);
   const spans = receiver.capturedSpans;
-  expect(spans).toHaveLength(2);
+  expect(spans).toHaveLength(4);
   const root = spans.find((span) => !span.parentSpanId);
   const attributes = { "openclaw.trigger": "skill-workshop-review" };
   expect(root).toMatchObject({ name: "openclaw.skill_workshop_review.run", attributes });
-  expect(spans.find((span) => span.name === "openclaw.harness.run")).toMatchObject({
-    parentSpanId: root?.spanId,
-    traceId: root?.traceId,
-    attributes,
-  });
+  const harnesses = spans.filter((span) => span.name === "openclaw.harness.run");
+  expect(harnesses).toHaveLength(3);
+  for (const harness of harnesses) {
+    expect
+      .soft(harness)
+      .toMatchObject({ parentSpanId: root?.spanId, traceId: root?.traceId, attributes });
+  }
 });
 
 test("keeps label attempts on the requesting turn even after it ends", async () => {

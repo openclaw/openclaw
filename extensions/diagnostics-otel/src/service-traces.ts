@@ -24,6 +24,7 @@ import { redactOtelAttributes } from "./service-attributes.js";
 import { MAX_RETAINED_TRUSTED_SPAN_CONTEXTS } from "./service-constants.js";
 import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
+import type { HarnessRunDiagnosticEvent } from "./service-types.js";
 
 const HTTP_METHODS = new Set([
   "CONNECT",
@@ -345,13 +346,6 @@ export function createDiagnosticsTraceRuntime(
         span.isRecording()
       ) {
         owners.set(span, { kind: "turn", trace: context });
-        if (
-          evt.type === "harness.run.started" &&
-          !evt.trigger &&
-          ownerFor(context, context.parentSpanId)?.kind === "skill-workshop-review"
-        ) {
-          span.setAttribute("openclaw.trigger", "skill-workshop-review");
-        }
       }
     }
     return span;
@@ -501,6 +495,18 @@ export function createDiagnosticsTraceRuntime(
     }
   };
 
+  const addHarnessRunAttrs = (
+    attrs: Record<string, string | number | boolean>,
+    evt: HarnessRunDiagnosticEvent,
+    metadata: DiagnosticEventMetadata,
+  ) => {
+    addRunAttrs(attrs, evt);
+    const context = trustedTraceContext(evt, metadata);
+    if (context && ownerFor(context, context.parentSpanId)?.kind === "skill-workshop-review") {
+      attrs["openclaw.trigger"] = "skill-workshop-review";
+    }
+  };
+
   const paramsSummaryAttrs = (
     summary: Extract<DiagnosticEventPayload, { type: "tool.execution.started" }>["paramsSummary"],
   ): Record<string, string | number> => {
@@ -538,6 +544,7 @@ export function createDiagnosticsTraceRuntime(
     setSpanAttrs,
     completeTrackedLifecycleSpan,
     addRunAttrs,
+    addHarnessRunAttrs,
     paramsSummaryAttrs,
     stopActiveTrustedSpans,
   };
