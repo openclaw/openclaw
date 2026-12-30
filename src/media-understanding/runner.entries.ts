@@ -415,14 +415,15 @@ export async function runProviderEntry(params: {
           providerId,
           authEntry.profile,
           provider.isAudioConfigured &&
-            ((profile, authDir) =>
+            ((authDir) =>
               provider.isAudioConfigured!({
                 ...transport,
                 model,
                 cfg,
                 agentDir: authDir,
                 workspaceDir: params.workspaceDir,
-                profile,
+                profile: entry.profile,
+                preferredProfile: entry.preferredProfile,
               })),
         )
       : params.agentDir;

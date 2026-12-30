@@ -143,6 +143,12 @@ describe("audio preflight attachment handoff", () => {
       expected: undefined,
     },
     {
+      name: "a login its provider accepts only when pinned",
+      login: "fixture",
+      configured: "pinned",
+      expected: undefined,
+    },
+    {
       name: "a subscription login its provider accepts",
       provider: "openai",
       login: "openai",
@@ -202,7 +208,10 @@ describe("audio preflight attachment handoff", () => {
               [provider]: {
                 id: provider,
                 capabilities: ["audio"],
-                isAudioConfigured: configured === undefined ? undefined : () => configured,
+                isAudioConfigured:
+                  configured === undefined
+                    ? undefined
+                    : (request) => (configured === "pinned" ? !!request.profile : configured),
                 transcribeAudioWithContext: async (request) => {
                   loginDirs.push(request.agentDir);
                   return { ok: false, error: new Error("login rejected") };

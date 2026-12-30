@@ -139,7 +139,7 @@ const loadModelAuth = createLazyRuntimeModule(async () => {
 export type ResolveAudioAuthDir = (
   provider: string,
   profile?: string,
-  isConfigured?: (profile: string, agentDir: string) => boolean | Promise<boolean>,
+  isConfigured?: (agentDir: string) => boolean | Promise<boolean>,
 ) => Promise<string | undefined>;
 
 export function createAudioAuthDirResolver(
@@ -158,17 +158,10 @@ export function createAudioAuthDirResolver(
     const { resolveScopedAuthProfileStoreAsync } = await import("../agents/model-auth-provider.js");
     const store = await resolveScopedAuthProfileStoreAsync({ provider, cfg, agentDir });
     const lookup = { cfg, store, provider, includePendingOAuthRefresh: true };
-    const eligible = profile
+    const hasLogin = profile
       ? resolveAuthProfileEligibility({ ...lookup, profileId: profile }).eligible
-        ? [profile]
-        : []
-      : resolveAuthProfileOrder(lookup);
-    for (const id of eligible) {
-      if (!isConfigured || (await isConfigured(id, agentDir))) {
-        return agentDir;
-      }
-    }
-    return undefined;
+      : resolveAuthProfileOrder(lookup).length > 0;
+    return hasLogin && (!isConfigured || (await isConfigured(agentDir))) ? agentDir : undefined;
   };
 }
 
