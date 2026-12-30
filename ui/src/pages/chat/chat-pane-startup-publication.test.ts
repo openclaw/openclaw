@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
@@ -96,6 +96,10 @@ async function mountPlacement(
 it.each(["recover", "retry"] as const)(
   "keeps the placement attempt clock through %s acknowledgment and timed history",
   async (mode) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     using clock = vi.spyOn(Date, "now").mockReturnValue(38_000);
     const row = session(`placement-${mode}`);
     const runId = "first-input";
@@ -117,6 +121,7 @@ it.each(["recover", "retry"] as const)(
     const { pane, mounted, start, sent } = await mountPlacement(row, history);
     await start(runId, mode, mode === "retry" ? 1_000 : 38_000);
     clock.mockReturnValue(100_000);
+    vi.advanceTimersByTime(1_000);
     if (mode === "retry") {
       handleChatGatewayEvent(pane.state, {
         sessionKey: row.key,

@@ -8,7 +8,7 @@ import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-
 import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
-import { isContextCompactionMessage } from "./chat-progress.ts";
+import { isContextCompactionMessage, workingStartTime } from "./chat-progress.ts";
 import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
@@ -83,13 +83,18 @@ export function readRunProjections(state: ChatState, sessionKey: string, agentId
   ).runs;
 }
 
+export const receivedTails = new WeakMap<object, unknown>();
+export { projectedPrompts } from "./chat-outbox-owner.ts";
+export const submittedChatLeaves = new WeakMap<object, (leaf?: string | null) => boolean>();
 export function applyHistoryRun(
   state: ChatHistoryHost,
   {
+    kind,
+    messages: rows,
     inFlightRun: run,
     sessionInfo,
     observation: { run: historyRun },
-  }: Pick<ObservedChatHistoryResult, "inFlightRun" | "sessionInfo" | "observation">,
+  }: ObservedChatHistoryResult & { kind?: "delta" },
   [previousRunProjections, runProjectionsBeforeApply, currentRunProjections]: [
     atRead: ReturnType<typeof readRunProjections>,
     beforeApply: ReturnType<typeof readRunProjections>,
@@ -117,6 +122,7 @@ export function applyHistoryRun(
     ) {
       return;
     }
+    receivedTails.set(sessionInfo, kind ? asOptionalRecord(rows?.at(-1))?.message : rows?.at(-1));
     const localRunId = state.chatRunId?.trim();
     if (
       localRunId &&
@@ -235,7 +241,7 @@ export function applyHistoryRun(
     run?.startedAt,
   );
   const startedAt =
-    start?.startedAt ??
+    workingStartTime(state.sessionKey, start) ??
     (state.chatRunId === inFlightRunId ? asFiniteNumber(state.chatStreamStartedAt) : undefined);
   if (
     (resetStream &&
@@ -250,8 +256,8 @@ export function applyHistoryRun(
   if (!run || state.chatRunId !== inFlightRunId) {
     return;
   }
-  if (start?.source === "snapshot") {
-    state.chatSnapshotStart = { ...start, sessionKey: state.sessionKey };
+  if (start?.source === "snapshot" && startedAt != null) {
+    state.chatSnapshotStart = { ...start, startedAt, sessionKey: state.sessionKey };
   }
   const live = runProjectionsBeforeApply[inFlightRunId];
   applyStream?.(

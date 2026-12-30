@@ -124,7 +124,10 @@ export default definePluginEntry({
       defaultPlatforms: ["macos"],
       handle: async (ctx) => await ctx.invokeNode(),
     });
-    api.registerTool((ctx) => createLazyCanvasTool(ctx.sessionKey));
+    api.registerTool((ctx) => createLazyCanvasTool(ctx.sessionKey), {
+      name: canvasToolDefinition.name,
+      nodeToolOffer: { commands: [CANVAS_PRESENT_COMMAND], platform: "macos" },
+    });
     api.registerNodeCliFeature(
       async ({ program }) => {
         const { registerNodesCanvasCommands } = await import("./src/cli.js");

@@ -10,6 +10,11 @@
   gap: 40px;
 }
 
+.ocid-access:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
 .ocid-access h1 {
   margin: 0;
   color: var(--text-strong);
@@ -103,15 +108,6 @@
 .ocid-access__form,
 .ocid-access__actions {
   flex-wrap: wrap;
-}
-
-.ocid-access__kit-action {
-  display: grid;
-  gap: var(--space-1);
-  justify-items: start;
-  flex: 1 1 220px;
-  align-self: flex-start;
-  min-width: 0;
 }
 
 .ocid-access__profile-select {
@@ -661,6 +657,10 @@
 
 .ocid-access__error p {
   margin: 0;
+}
+
+.ocid-access__error > .btn {
+  margin-top: var(--space-2);
 }
 
 .ocid-access__error code {

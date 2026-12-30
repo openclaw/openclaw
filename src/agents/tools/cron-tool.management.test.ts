@@ -42,6 +42,7 @@ async function withAdminTool(
     | "creatorToolAllowlistCaptureRef"
     | "currentDeliveryContext"
     | "currentChatType"
+    | "repairsAutomation"
   > = {},
 ) {
   const runId = "admin-management-tool-run";
@@ -103,8 +104,8 @@ it.each([
   });
 });
 
-const MANAGEMENT_ONLY_REFUSAL =
-  "This turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.";
+const managementOnlyRefusal = (action: string) =>
+  `OpenClaw did not run the automation ${action} action. This turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.`;
 const COMMAND_EDIT_REFUSAL =
   "OpenClaw did not change this automation. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.";
 
@@ -208,7 +209,7 @@ describe("refuses full-definition calls the turn's authority does not cover", ()
   ])("on a management-only turn: %s", async (action, fields) => {
     await withAdminTool("unknown", undefined, async (tool, calls) => {
       await expect(tool.execute(action, { action, ...fields })).rejects.toMatchObject({
-        message: MANAGEMENT_ONLY_REFUSAL,
+        message: managementOnlyRefusal(action),
       });
       expect(calls).toEqual([]);
     });
@@ -270,6 +271,29 @@ it.each<
     },
     { config, creatorToolAllowlist: tools, creatorToolAllowlistCaptureRef: capture },
   );
+});
+
+it.each([true, false])("confirms a change unless it is a repair (repair=%s)", async (repair) => {
+  using _ = vi.spyOn(sessionNotice, "captureSessionGeneration").mockResolvedValue({
+    agentId: "main",
+    storePath: "/store",
+    sessionKey: "s",
+    sessionId: "id",
+    lifecycleRevision: null,
+  });
+  using post = vi
+    .spyOn(sessionNotice, "postSessionNotice")
+    .mockResolvedValue({ status: "posted", delivered: false });
+  await withAdminTool(
+    "channel-owner",
+    undefined,
+    async (tool) => {
+      await tool.execute("update", { action: "update", jobId, job: { name: "Prices" } });
+    },
+    { name: "Competitor prices" },
+    { repairsAutomation: repair },
+  );
+  expect(post).toHaveBeenCalledTimes(repair ? 0 : 1);
 });
 
 it("tells the chat when it turns an automation off or deletes it", async () => {

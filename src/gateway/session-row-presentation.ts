@@ -358,7 +358,7 @@ export function prepareProjectedSessionPresentation(
     (executingCandidates ??= projectRun?.candidateSessionIdsOrKeys?.());
   const isExecutionCandidate = (row: { key: string; entry: { sessionId: string } }) => {
     const candidates = executionCandidates();
-    return !candidates || candidates.has(row.key) || candidates.has(row.entry.sessionId);
+    return !candidates || candidates.has(row.key) || candidates.has(row.entry.sessionId.trim());
   };
   let sidebarAncestors: ReadonlySet<string> | undefined;
   let executionAncestors: ReadonlySet<string> | undefined;
@@ -919,7 +919,7 @@ export function prepareProjectedSessionPresentation(
       const waiting = readBackgroundActivity.candidateSessionIdsOrKeys();
       return candidates && (waiting.size ? new Set([...candidates, ...waiting]) : candidates);
     },
-    activeCandidate(record: Parameters<typeof active>[0]) {
+    activeCandidate(this: void, record: Parameters<typeof active>[0]) {
       return isExecutionCandidate(record) ? active(record) : INACTIVE_RUN;
     },
     sharing,

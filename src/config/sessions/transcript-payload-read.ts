@@ -128,16 +128,7 @@ export function readTranscriptPayload(row: {
   return row.event_json ?? decodeCompressedTranscriptPayload(row.event_zstd, row.event_utf8_bytes);
 }
 
-export function transcriptEventJsonSql(
-  database: EngineConnection,
-  alias: TranscriptPayloadAlias = "transcript_events",
-): RawBuilder<string> {
-  if (isPostgresSqlConnection(database)) {
-    return /* kysely-allow-raw: closed transcript aliases select PostgreSQL's canonical text. */ sql.ref<string>(
-      `${alias}.event_json`,
-    );
-  }
-  registerDecoder(database);
+function transcriptPayloadColumns(alias: TranscriptPayloadAlias) {
   const identity =
     /* kysely-allow-raw: closed transcript aliases select the canonical identity column. */ sql.ref(
       `${alias}.event_json`,
@@ -150,6 +141,20 @@ export function transcriptEventJsonSql(
     /* kysely-allow-raw: closed transcript aliases select recorded canonical byte counts. */ sql.ref(
       `${alias}.event_utf8_bytes`,
     );
+  return { identity, compressed, bytes };
+}
+
+export function transcriptEventJsonSql(
+  database: EngineConnection,
+  alias: TranscriptPayloadAlias = "transcript_events",
+): RawBuilder<string> {
+  if (isPostgresSqlConnection(database)) {
+    return /* kysely-allow-raw: closed transcript aliases select PostgreSQL's canonical text. */ sql.ref<string>(
+      `${alias}.event_json`,
+    );
+  }
+  registerDecoder(database);
+  const { identity, compressed, bytes } = transcriptPayloadColumns(alias);
   const decode = getNodeSqliteKysely<Record<string, never>>(database).fn<string>(DECODE_FUNCTION, [
     compressed,
     bytes,
@@ -165,18 +170,7 @@ export function transcriptEventFieldSql<T>(
 ): RawBuilder<T | null> {
   registerDecoder(database);
   parseFieldPath(path);
-  const identity =
-    /* kysely-allow-raw: closed transcript aliases select the canonical identity column. */ sql.ref(
-      `${alias}.event_json`,
-    );
-  const compressed =
-    /* kysely-allow-raw: closed transcript aliases select the canonical compressed column. */ sql.ref(
-      `${alias}.event_zstd`,
-    );
-  const bytes =
-    /* kysely-allow-raw: closed transcript aliases select recorded canonical byte counts. */ sql.ref(
-      `${alias}.event_utf8_bytes`,
-    );
+  const { identity, compressed, bytes } = transcriptPayloadColumns(alias);
   const jsonPath = sql.val(path);
   const value = jsonPathValue<T>(database, identity, jsonPath);
   const plain = options.number
@@ -197,18 +191,7 @@ export function transcriptEventFieldsSql(
   for (const projection of projections) {
     parseFieldPath(projection.path);
   }
-  const identity =
-    /* kysely-allow-raw: closed transcript aliases select the canonical identity column. */ sql.ref(
-      `${alias}.event_json`,
-    );
-  const compressed =
-    /* kysely-allow-raw: closed transcript aliases select the canonical compressed column. */ sql.ref(
-      `${alias}.event_zstd`,
-    );
-  const bytes =
-    /* kysely-allow-raw: closed transcript aliases select recorded canonical byte counts. */ sql.ref(
-      `${alias}.event_utf8_bytes`,
-    );
+  const { identity, compressed, bytes } = transcriptPayloadColumns(alias);
   const plainFields = jsonObjectValue(
     database,
     Object.fromEntries(

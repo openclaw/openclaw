@@ -12,7 +12,7 @@ import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeRequestMock } from "./chat-host.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
-import { enqueueChatMessage } from "./chat-queue.ts";
+import { enqueueChatMessage, updateQueuedMessage } from "./chat-queue.ts";
 import { sendQueuedChatMessage } from "./chat-send-delivery.ts";
 import { renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
@@ -47,12 +47,13 @@ function workingTimer(
     startedAt: 25_000,
     activeRunStart: { runId: "live", startedAt: 25_000 },
   };
+  const history: { messages: unknown[]; inputReceipts?: unknown[] } = { messages: [] };
   const client = createTestGatewayClient(
     makeRequestMock({
       "chat.history": () => {
         const startedAt = starts.shift();
         const inFlightRun = startedAt === null ? undefined : { runId: "live", text: "", startedAt };
-        return { sessionInfo, messages: [], inFlightRun };
+        return { sessionInfo, ...history, inFlightRun };
       },
       "chat.send": async ({ idempotencyKey }: { idempotencyKey: string }) => {
         await beforeAck?.();
@@ -74,7 +75,7 @@ function workingTimer(
       );
     });
   };
-  return { state, render, clock, sessionInfo };
+  return { state, render, clock, sessionInfo, client, history };
 }
 
 it.each([-120_000, 120_000])(
@@ -203,26 +204,64 @@ it("keeps a queued follow-up's elapsed time through acknowledgment and a later r
   await render("1m 2s");
 });
 
-it.each([false, true])(
-  "keeps a retained follow-up's wait on first render with snapshot=%s",
-  async (snapshot) => {
-    const { state, render, sessionInfo } = workingTimer([98_000]);
+it.each(["row", "snapshot", "receipt", "canonical"])(
+  "keeps a retained follow-up's wait on first render with %s",
+  async (source) => {
+    const { state, render, sessionInfo, history, clock } = workingTimer([98_000]);
     sessionInfo.activeRunStart = { runId: "live", startedAt: 98_000 };
     state.sessionsResult = sessionsResult([sessionInfo]);
-    state.chatQueue = ["other", "live"].map((sendRunId, index) => ({
-      id: sendRunId,
-      text: "Follow up",
-      createdAt: index === 0 ? 1_000 : 38_000,
-      sendState: "waiting-reconnect",
-      sendRunId,
-      sendAttempts: 1,
-    }));
-    if (snapshot) {
+    for (const sendRunId of ["other", "live"]) {
+      clock.mockReturnValue(sendRunId === "live" ? 38_000 : 1_000);
+      const item = expectDefined(enqueueChatMessage(state, "Follow up"), "queued follow-up");
+      updateQueuedMessage(state, item.id, (queued) => ({
+        ...queued,
+        sendState: "waiting-reconnect",
+        sendRunId,
+        sendAttempts: 1,
+      }));
+    }
+    clock.mockReturnValue(100_000);
+    expect(state.chatQueue.map((item) => item.sendRunId)).toEqual(["other", "live"]);
+    if (source === "receipt") {
+      history.inputReceipts = [{ runId: "live", state: "consumed", consumedByEventId: "input" }];
+    } else if (source === "canonical") {
+      history.messages = [
+        {
+          role: "user",
+          content: "Follow up",
+          __openclaw: { id: "input", seq: 1, idempotencyKey: "live:user" },
+        },
+      ];
+    }
+    if (source !== "row") {
       await loadChatHistory(state);
+      if (source !== "snapshot") {
+        expect(state.chatQueue.map((item) => item.sendRunId)).toEqual(["other"]);
+      }
     } else {
       expect(state.chatRunId).toBeNull();
     }
     await render("1m 2s");
+  },
+);
+
+it.each(["row", "snapshot"])(
+  "keeps %s timing when reconnect repeats the same start",
+  async (source) => {
+    const { state, render, client, clock } = workingTimer(
+      source === "snapshot" ? [25_000, 25_000, 70_000] : [25_000, 70_000],
+    );
+    if (source === "snapshot") {
+      await loadChatHistory(state);
+    }
+    await render("1m 15s");
+    clock.mockReturnValue(102_000);
+    client.toBrowserTimestamp = (ts) => ts + 3_000;
+    await loadChatHistory(state);
+    await render("1m 17s");
+    expect(state.chatStreamStartedAt).toBe(25_000);
+    await loadChatHistory(state);
+    await render("29s");
   },
 );
 

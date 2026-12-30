@@ -1198,7 +1198,7 @@ struct ChatViewModelBusySendTests {
 
     @Test(
         arguments: [OpenClawChatQueueMode.steer, .followup],
-        ["explicit", "preference", "override"])
+        ["explicit", "preference", "override", "promised result"])
     @MainActor
     func `send mode survives reopening and explicit choices override the host preference`(
         mode: OpenClawChatQueueMode,
@@ -1212,11 +1212,18 @@ struct ChatViewModelBusySendTests {
         await vm.bootstrapTask?.value
         await waitForObservedState { vm.hasRestoredOutboxMessages }
         vm.input = "use the shorter approach"
-        if source != "explicit" {
+        let usesPreference = source == "preference" || source == "promised result"
+        if source == "promised result" {
+            var row = OpenClawChatSessionEntry(key: "main")
+            row.yieldWaitReasons = ["background-command"]
+            vm.sessions = [row]
+        } else if source != "explicit" {
             vm.hasActiveSessionRunWithoutChatSnapshot = true
-            vm.defaultFollowUpMode = source == "preference" ? mode : (mode == .steer ? .followup : .steer)
         }
-        let explicitMode: OpenClawChatQueueMode? = source == "preference" ? nil : mode
+        if source != "explicit" {
+            vm.defaultFollowUpMode = usesPreference ? mode : (mode == .steer ? .followup : .steer)
+        }
+        let explicitMode: OpenClawChatQueueMode? = usesPreference ? nil : mode
         let send = try #require(vm.send(queueMode: explicitMode))
         #expect(vm.send(queueMode: explicitMode) == nil)
         await send.value
@@ -1697,6 +1704,7 @@ struct ChatViewModelOutboxTests {
         let relaunched = await makeOutboxViewModel(transport: transport, outbox: store, retryDelaysMs: [60000])
         defer { relaunched.detachTransport() }
         relaunched.load()
+        try await waitForOutboxState { !relaunched.isLoading && relaunched.sessions.count == 2 }
         try await waitForOutboxState { relaunched.outboxStatesByMessageID.values.first?.isFailed == true }
         let messageID = try #require(relaunched.outboxStatesByMessageID.keys.first)
         relaunched.retryOutboxMessage(messageID)
@@ -1709,7 +1717,6 @@ struct ChatViewModelOutboxTests {
             $0.branchListingBehavior = replaced
             $0.branchListGate = lookup
         }
-        try await waitForOutboxState { relaunched.sessions.count == 2 }
         relaunched.retryOutboxMessage(messageID)
         await lookup.waitUntilStarted()
         relaunched.switchSession(to: "other")

@@ -4,7 +4,12 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 
 export { isSessionRunStateActive };
-export { isSessionWorking, isUnfinishedSubagent } from "../../../src/shared/session-run-state.js";
+export {
+  isSessionAwaitingResult,
+  isSessionTurnOpen,
+  isSessionWorking,
+  isUnfinishedSubagent,
+} from "../../../src/shared/session-run-state.js";
 
 export function isSessionRunVisuallyActive(active: boolean, phase?: string): boolean {
   return active && phase !== "finishing" && phase !== "answer";
@@ -36,6 +41,7 @@ export function sessionRunStartedAt(
 export type ChatRunStart = {
   runId: string;
   startedAt: number;
+  gatewayStartedAt?: number;
   source: "local" | "snapshot" | "row";
 };
 
@@ -59,7 +65,8 @@ export function gatewayRunStart(
   if (
     saved?.sessionKey === sessionKey &&
     saved.runId === target &&
-    (saved.source === "local" || (saved.source === "snapshot" && exact == null))
+    (saved.source === "local" ||
+      (saved.source === "snapshot" && (exact == null || saved.gatewayStartedAt === exact)))
   ) {
     return saved;
   }
@@ -69,6 +76,7 @@ export function gatewayRunStart(
   }
   return {
     runId: target,
+    gatewayStartedAt: startedAt,
     startedAt: state?.client?.toBrowserTimestamp?.(startedAt) ?? startedAt,
     source: exact == null ? "row" : "snapshot",
   };

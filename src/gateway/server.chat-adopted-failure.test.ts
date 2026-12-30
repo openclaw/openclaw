@@ -15,10 +15,16 @@ import {
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { upsertAuthProfile } from "../agents/auth-profiles.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../agents/failover/user-copy.js";
+import {
+  mockRouteResolverFactory,
+  platformRoute,
+  routeResolverFactory,
+} from "../agents/model-auth-availability.test-support.js";
+import { modelDefinition, providerEntry } from "../agents/model-auth.fixtures.test-support.js";
 import { withFullRuntimeReplyConfig } from "../auto-reply/reply/get-reply-fast-path.js";
 import * as replyRun from "../auto-reply/reply/get-reply-run.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
-import { getRuntimeConfig, readConfigFileSnapshot } from "../config/config.js";
+import { getRuntimeConfig, readConfigFileSnapshot, writeConfigFile } from "../config/config.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
@@ -28,7 +34,6 @@ import { handleGatewayRequest } from "./server-methods.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
 import { gatewayConnect } from "./server/client-fixtures.test-support.js";
 import {
-  agentDiscoveryMock,
   connectOk,
   createGatewaySuiteHarness,
   dispatchInboundMessageMock,
@@ -122,6 +127,7 @@ describe("chat.send quoted model profiles", () => {
   const sessionKey = "agent:main:main";
   const sessionId = "quoted-profile-session";
   const siblingKey = "agent:main:sibling";
+  const platform = { ...platformRoute, baseUrl: "https://openai.example.test/v1" };
   const priorSelection = {
     providerOverride: "openai",
     modelOverride: "current-model",
@@ -163,14 +169,25 @@ describe("chat.send quoted model profiles", () => {
         "sample/model name@20260101": {},
       },
     };
-    agentDiscoveryMock.enabled = true;
-    agentDiscoveryMock.models = [
-      { provider: "openai", id: "default-model", name: "Default model", reasoning: false },
-      { provider: "openai", id: "current-model", name: "Current model", reasoning: false },
-      { provider: "openai", id: "test-model", name: "Test model", reasoning: false },
-      { provider: "openai", id: "alias-model", name: "Alias model", reasoning: false },
-      { provider: "sample", id: "model name@20260101", name: "Versioned model", reasoning: false },
-    ];
+    const provider = (baseUrl: string, ids: string[]) =>
+      providerEntry(baseUrl, {
+        api: platform.api,
+        models: ids.map((id) => modelDefinition(id, { reasoning: false })),
+      });
+    await writeConfigFile({
+      ...getRuntimeConfig(),
+      models: {
+        providers: {
+          openai: provider(platform.baseUrl, [
+            "default-model",
+            "current-model",
+            "test-model",
+            "alias-model",
+          ]),
+          sample: provider("https://sample.example.test/v1", ["model name@20260101"]),
+        },
+      },
+    });
     await writeSessionStore({
       entries: {
         main: { sessionId, updatedAt: Date.now(), ...priorSelection },
@@ -195,7 +212,6 @@ describe("chat.send quoted model profiles", () => {
     await settle();
     testState.agentConfig = undefined;
     runPreparedReply.mockRestore();
-    Object.assign(agentDiscoveryMock, { enabled: false, models: [] });
   });
 
   async function sendChat(message: string) {
@@ -241,6 +257,9 @@ describe("chat.send quoted model profiles", () => {
     "persists the exact model and profile only in this session: %s",
     async (command, profile, provider, model) => {
       addProfile(profile, provider);
+      if (provider === "openai") {
+        mockRouteResolverFactory(routeResolverFactory({ kind: "routes", routes: [platform] }));
+      }
       await sendChat(command);
       expect(loadSessionEntry({ sessionKey, storePath })).toMatchObject({
         sessionId,
@@ -257,23 +276,35 @@ describe("chat.send quoted model profiles", () => {
     String.raw`openai/test@"work\N"`,
     'openai/test@"unfinished',
     String.raw`"sample/model\N"@"work"`,
+    String.raw`"sample/model\q"@"work"`,
   ])(
-    "preserves malformed quoted input without selecting its trailing alias: %s",
+    "rejects malformed accounts without running the task or selecting a trailing alias: %s",
     async (reference) => {
-      const command = `/model ${reference} -s /opus -g`;
-      await sendChat(command);
-      expect(runPreparedReply).toHaveBeenCalledOnce();
-      expect(runPreparedReply.mock.calls[0]?.[0]).toMatchObject({
-        provider: "openai",
-        model: "current-model",
-        sessionCtx: { agentText: command, BodyForAgent: command },
-        directives: { hasModelDirective: false, cleaned: command },
+      await sendChat(`/model ${reference} -s /opus -g summarize this`);
+      const reply = await gatewayReplyMock.mock.results.at(-1)?.value;
+      expect(reply).toMatchObject({
+        isError: true,
+        text: expect.stringContaining("complete account ID"),
       });
-      const directives = runPreparedReply.mock.calls[0]?.[0].directives;
-      expect(directives?.rawModelDirective).toBeUndefined();
-      expect(directives?.rawModelProfile).toBeUndefined();
-      expect(directives?.modelScope).toBeUndefined();
+      expect(runPreparedReply).not.toHaveBeenCalled();
       expect(loadSessionEntry({ sessionKey, storePath })).toMatchObject(priorSelection);
     },
   );
+
+  it("preserves an unrecognized quoted model without selecting its trailing alias", async () => {
+    const command = String.raw`/model "sample/model\q" -s /opus -g`;
+    await sendChat(command);
+    expect(runPreparedReply).toHaveBeenCalledOnce();
+    expect(runPreparedReply.mock.calls[0]?.[0]).toMatchObject({
+      provider: "openai",
+      model: "current-model",
+      sessionCtx: { agentText: command, BodyForAgent: command },
+      directives: { hasModelDirective: false, cleaned: command },
+    });
+    const directives = runPreparedReply.mock.calls[0]?.[0].directives;
+    expect(directives?.rawModelDirective).toBeUndefined();
+    expect(directives?.rawModelProfile).toBeUndefined();
+    expect(directives?.modelScope).toBeUndefined();
+    expect(loadSessionEntry({ sessionKey, storePath })).toMatchObject(priorSelection);
+  });
 });

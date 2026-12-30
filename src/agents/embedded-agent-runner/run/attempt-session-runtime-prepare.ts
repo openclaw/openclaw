@@ -470,6 +470,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         const pinned = prepareSessionToolSurface({
           ...toolScope(),
           tools,
+          mobileUiUnavailable: input.bundleTools.absentMobileUiRoute !== undefined,
+          absentPluginNodeOffers: input.bundleTools.absentPluginNodeOffers,
           sessionToolDenylist: toolBase.runtimeCapabilityProfile.policy.sessionToolDenylist,
           legacyRefusalAliases: input.toolCatalog.legacyRefusalAliases,
           clientTools,
@@ -508,6 +510,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               codeModeControlsEnabledForRun,
               deferredDirectoryToolsCallable: input.toolCatalog.deferredDirectoryToolsCallable,
               effectiveTools,
+              mobileUiUnavailable: input.bundleTools.absentMobileUiRoute !== undefined,
+              absentPluginNodeOffers: input.bundleTools.absentPluginNodeOffers,
               pinTools,
               readReservedMcpNames: usesSystemPromptSeries
                 ? () => readReservedMcpNames(forkPin ?? toolScope())
@@ -570,6 +574,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             transcriptPolicy.preserveSignedThinkingBeforeCompaction,
           abortSignal: runAbortSignal,
           activeSession,
+          historyGuard: preparedAgentSession.historyGuard,
           attempt,
           ...preparedSessionManager.userMessageBoundary,
           isRawModelRun: input.isRawModelRun,

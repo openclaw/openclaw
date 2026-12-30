@@ -17,6 +17,9 @@ public enum ChatTranscriptExporter {
         for row in ChatTranscriptRow.build(from: messages.map(\.retiringPrivateCommandDisplay)) {
             switch row {
             case let .message(message):
+                #if os(iOS)
+                if ChatTaskNotice.finishedChildren(in: message) != nil { continue }
+                #endif
                 guard let body = self.body(for: message) else { continue }
                 let timestamp = self.timestamp(message.timestamp, formatter: timestampFormatter)
                 let heading = "### \(self.displayRole(message.role)) — \(timestamp)"

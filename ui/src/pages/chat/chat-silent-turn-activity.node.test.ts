@@ -4,7 +4,16 @@ import { expect, it } from "vitest";
 import { projectChatDisplayMessagesWithState } from "../../../../src/gateway/chat-display-projection.ts";
 import { MemoryCliSessionHistoryIndex } from "../../../../src/gateway/cli-session-history-index-memory.ts";
 import { mergeImportedChatHistoryMessages } from "../../../../src/gateway/cli-session-history.test-support.ts";
+import {
+  joinedSessionMessageTurn,
+  sessionMessageDuringTool,
+  sessionMessageTurns,
+  sessionMessagesAroundTool,
+} from "../../test-helpers/session-message-turns.ts";
 import { displayChatHistory } from "./chat-thread-facts.ts";
+
+const idOf = (row: unknown) => asOptionalRecord(asOptionalRecord(row)?.["__openclaw"])?.id;
+
 it.each(["silent", "delivered", "error"] as const)(
   "shows only activity outside a settled silent turn with a %s neighbor",
   (neighbor) => {
@@ -141,3 +150,74 @@ it.each(["silent", "delivered", "error"] as const)(
     }
   },
 );
+
+it.each([
+  {
+    name: "starts",
+    turns: sessionMessageTurns,
+    shown: ["request", "work", "work-result", "notice"],
+  },
+  {
+    name: "starts and an empty row ends",
+    turns: (startedAt: number) =>
+      sessionMessageTurns(startedAt).map((row) =>
+        asOptionalRecord(row["__openclaw"])?.id === "notice-end"
+          ? Object.assign(row, { stopReason: "end_turn", content: [] })
+          : row,
+      ),
+    shown: ["request", "work", "work-result", "notice", "notice-end"],
+  },
+  {
+    name: "joins",
+    turns: joinedSessionMessageTurn,
+    shown: ["joined", "later", "later-result"],
+  },
+  {
+    name: "arrives while a tool runs in",
+    turns: sessionMessageDuringTool,
+    shown: ["joined"],
+  },
+  {
+    name: "arrives while a tool for an earlier message runs in",
+    turns: sessionMessagesAroundTool,
+    shown: ["first", "check", "second", "check-result"],
+  },
+])("keeps what a chat wrote after another session's message $name a silent turn", (example) => {
+  const { messages } = projectChatDisplayMessagesWithState(example.turns(1700000000000));
+  const history = displayChatHistory({ messages });
+  expect(history.map(idOf)).toEqual(example.shown);
+});
+
+it.each([
+  "from a subagent marked hidden",
+  "labelled as a subagent",
+  "from a subagent known only by its session",
+  "that is an old delivery failure",
+])("keeps silent work hidden after a message %s", (kind) => {
+  const rows = joinedSessionMessageTurn(1700000000000).map((row) => {
+    if (idOf(row) !== "joined") {
+      return row;
+    }
+    if (kind === "that is an old delivery failure") {
+      return Object.assign(row, {
+        content:
+          "sessions_send delivery to agent:main:other failed. The target may not have received the message; retry or report the failure instead of assuming delivery succeeded.",
+      });
+    }
+    if (kind === "from a subagent marked hidden") {
+      return Object.assign(row, { display: false });
+    }
+    return kind === "labelled as a subagent"
+      ? Object.assign(row, {
+          provenance: { ...asOptionalRecord(row.provenance), sourceRole: "subagent" },
+        })
+      : row;
+  });
+  const { messages } = projectChatDisplayMessagesWithState(rows, {
+    subagentCoordination: {
+      isSubagentSession: () => kind === "from a subagent known only by its session",
+      isSubagentRunMessage: () => false,
+    },
+  });
+  expect(displayChatHistory({ messages })).toEqual([]);
+});

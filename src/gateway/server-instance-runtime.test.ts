@@ -233,15 +233,14 @@ it("sends delivery notices through normal outbound without invoking plugin actio
       let ownerCurrent = true;
       const platformDispatch = createDeferred();
       platformDispatchHold = platformDispatch.promise;
+      const staleNoticeId = "main-session-restart-recovery:run-2:failed-notice";
       const staleDelivery = runtime.lifecycle.sendNotice({
         ...notice,
-        idempotencyKey: "main-session-restart-recovery:run-2:failed-notice",
+        idempotencyKey: staleNoticeId,
         isCurrent: () => ownerCurrent,
       });
       await vi.waitFor(() => expect(sendText).toHaveBeenCalledTimes(2));
-      const queuedResumption = await findDeliveryIntentOwner(
-        "main-session-restart-recovery:run-2:failed-notice",
-      );
+      const queuedResumption = await findDeliveryIntentOwner(staleNoticeId);
       ownerCurrent = false;
       platformDispatch.resolve();
 
@@ -249,6 +248,7 @@ it("sends delivery notices through normal outbound without invoking plugin actio
 
       expect(visibleSend).toHaveBeenCalledOnce();
       expect(queuedResumption).toMatchObject({ namespace: "prepared", retired: false });
+      expect(await findDeliveryIntentOwner(staleNoticeId)).toMatchObject({ status: "failed" });
       expect(sendText).toHaveBeenCalledWith(expect.objectContaining(target));
       expect(handleAction).not.toHaveBeenCalled();
 

@@ -28,6 +28,7 @@ import type { ContextWindowInfo } from "../context-window-guard.js";
 import type { EmbeddedAgentExecutionPhase } from "../embedded-agent-runner/execution-phase.js";
 import type { RunEmbeddedAgentParams } from "../embedded-agent-runner/run/params.js";
 import type { MediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
+import type { RunModelWorkState } from "../embedded-agent-runner/run/retry-budget.js";
 import type { SessionForkRequest } from "../embedded-agent-runner/session-fork-request.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import type { AgentExecutionAuthBinding } from "../execution-auth-binding.js";
@@ -83,6 +84,7 @@ export type RunCliAgentParams = Pick<
   | "disableTrajectory"
   | "progressCardVisibleInChat"
   | "toolBindings"
+  | "onToolResult"
 > & {
   /** The provisional choice travels with the route until the final backend and wire model are known. */
   preparedModelProfile?: import("../model-profile.types.js").PreparedCandidateModelProfile;
@@ -106,6 +108,7 @@ export type RunCliAgentParams = Pick<
   isolatedCompletionPurpose?: IsolatedCompletionPurpose;
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
   controlOperation?: "compact" | "fork";
+  modelWorkState?: RunModelWorkState;
   onToolResultTaint?: () => void;
   persistAssistantTranscript?: boolean;
   storePath?: string;
@@ -128,7 +131,10 @@ export type RunCliAgentParams = Pick<
   cliSessionResumeAt?: string;
   claimCliSessionFork?: () => Promise<boolean>;
   persistCliSessionForkSuccessor?: (sessionId: string) => Promise<void>;
-  persistStoppedFirstCliSession?: (binding: CliSessionBinding) => Promise<void>;
+  persistStoppedFirstCliSession?: (
+    binding: CliSessionBinding,
+    options?: { replacesInvalidatedSessionId?: string },
+  ) => Promise<void>;
   onBeforeForkedCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
   onSuccessfulAuthBinding?: (binding: AgentExecutionAuthBinding) => void;
   onBeforeFreshCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;

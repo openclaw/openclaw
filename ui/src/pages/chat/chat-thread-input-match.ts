@@ -28,6 +28,7 @@ export function sameChatItemsStructuralInput(
     previous.runId === next.runId &&
     previous.soleActiveRunId === next.soleActiveRunId &&
     previous.gatewayStart?.runId === next.gatewayStart?.runId &&
+    previous.gatewayStart?.gatewayStartedAt === next.gatewayStart?.gatewayStartedAt &&
     previous.gatewayStart?.source === next.gatewayStart?.source &&
     previous.gatewayStart?.startedAt === next.gatewayStart?.startedAt &&
     previous.compactionStatus === next.compactionStatus &&
@@ -37,6 +38,7 @@ export function sameChatItemsStructuralInput(
     previous.toolMessages === next.toolMessages &&
     previous.guardianNotices === next.guardianNotices &&
     previous.liveContextHandoff === next.liveContextHandoff &&
+    previous.liveContinuation === next.liveContinuation &&
     previous.fallbackRunError === next.fallbackRunError &&
     previous.streamSegments === next.streamSegments &&
     previous.streamStartedAt === next.streamStartedAt &&
@@ -64,7 +66,6 @@ export function sameChatItemsStructuralInput(
     (ignoreWorkingPhase ||
       (previous.runWorking === next.runWorking && previous.runFinalizing === next.runFinalizing)) &&
     previous.runActive === next.runActive &&
-    previous.runFinishing === next.runFinishing &&
     previous.subagentWait?.startedAt === next.subagentWait?.startedAt &&
     previous.subagentWait?.runId === next.subagentWait?.runId &&
     (previous.subagentWait === undefined) === (next.subagentWait === undefined) &&

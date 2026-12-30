@@ -21,6 +21,7 @@ import type { NodeListNode } from "../shared/node-list-types.js";
 import { sshNodeId } from "../shared/ssh-nodes.js";
 import { VERSION } from "../version.js";
 import { resolveSshNodeCommands } from "./node-command-policy.js";
+import { canUpdateNodePackage } from "./node-package-update.js";
 import {
   canRequestNodeUpdate,
   collectNodeCatalogRuntimeState,
@@ -200,9 +201,10 @@ export async function readKnownNodeCatalog(
         compareOpenClawVersions(live?.coreVersion ?? live?.version, VERSION) ?? 0;
       const updateOffered =
         live &&
-        canRequestNodeUpdate(registry, live) &&
-        (versionOrder < 0 ||
-          (versionOrder === 0 && issues?.some((issue) => issue.code === "update-required")));
+        (canRequestNodeUpdate(registry, live)
+          ? versionOrder < 0 ||
+            (versionOrder === 0 && issues?.some((issue) => issue.code === "update-required"))
+          : canUpdateNodePackage(registry, live));
       const lastSeen = resolveEffectiveLastSeen(live, devicePairing, nodePairing);
       const lastConnectedAtMs = maxDefinedTimestamp(
         nodePairing?.lastConnectedAtMs,

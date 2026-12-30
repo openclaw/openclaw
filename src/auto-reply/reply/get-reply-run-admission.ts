@@ -17,12 +17,15 @@ import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
 } from "../../cron/inference-binding.js";
-import { transferredCronAuthContext } from "../../cron/owner-transfer-account.js";
+import { cronOwnerAuthContext } from "../../cron/owner-account.js";
 import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { logWarn } from "../../logger.js";
-import { replyRunInterruptTargetOperation } from "../../sessions/session-controller.contracts.js";
+import {
+  replyRunInterruptTargetOperation,
+  waitsForChatResult,
+} from "../../sessions/session-controller.contracts.js";
 import {
   REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
   getSessionControllerOperation,
@@ -62,6 +65,7 @@ import { resolveFallbackThinkingPolicy } from "./model-runtime-normalization.js"
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { hasPendingFollowupQueueWork } from "./queue/state.js";
+import type { QueueSettings } from "./queue/types.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
 import {
   isSlackDirectRoutedThreadTurn,
@@ -133,7 +137,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     const operation = sessionKey ? getSessionControllerOperation(sessionKey, target) : undefined;
     return operation ? getSessionControllerEntryForOperation(operation) : undefined;
   };
-  const resolvedQueue =
+  let resolvedQueue: QueueSettings =
     sourceInput?.policy ??
     (useFastReplyRuntime
       ? { mode: "collect" as const, debounceMs: 0, cap: 1, dropPolicy: "summarize" as const }
@@ -145,7 +149,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
           inlineMode: effectiveQueueMode,
           inlineOptions: perMessageQueueOptions,
         }));
-  const activeRunQueueMode = effectiveResetTriggered ? "interrupt" : resolvedQueue.mode;
+  let activeRunQueueMode = effectiveResetTriggered ? "interrupt" : resolvedQueue.mode;
   const prioritySource =
     activeRunQueueMode === "interrupt" && !isRoomEvent ? sourceInput : undefined;
   if (sourceInput) {
@@ -463,9 +467,8 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         isNewSession,
         assertCommitAllowed: assertPreparationActive,
         requesterProfileId: readSessionInputProfileId(ctx),
-        ...transferredCronAuthContext(
+        ...cronOwnerAuthContext(
           job,
-          opts?.operatorAuthority,
           preparedSessionState.sessionEntry,
           authSessionKey,
           selectedProfileId,
@@ -538,6 +541,11 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     !applySlackRouteThreadSteeringGuard ||
     routeThreadIdsMatch(activeOperation?.routeThreadId, currentRouteThreadId);
 
+  if (sourceInput?.withdrawalHolds && activeRunQueueMode === "interrupt") {
+    activeRunQueueMode = "followup";
+    resolvedQueue = { ...resolvedQueue, mode: activeRunQueueMode };
+    updateSessionControllerSourcePolicy(sourceInput, resolvedQueue);
+  }
   const shouldSteer =
     !isRoomEvent &&
     activeRunAcceptsCurrentThread &&
@@ -552,7 +560,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   const activeRunQueueAction = resolveActiveRunQueueAction({
     hasQueuedFollowups,
     interrupt: activeRunQueueMode === "interrupt" && !isRoomEvent,
-    isActive,
+    isActive: isActive || (sourceInput !== undefined && waitsForChatResult(sourceInput)),
     shouldFollowup,
     resetTriggered: effectiveResetTriggered,
   });

@@ -143,7 +143,7 @@ export function createSteeredCliMessageInjection(params: {
           ...(images.length > 0 ? { images } : {}),
           onInputWritten: () => {
             options?.onInputSubmitted?.();
-            if (fromUser) {
+            if (fromUser && options?.steeringTiming !== "after-step") {
               markInputRead ??= endLoopbackToolWaitsUntilRead(params.context.params.runId);
             }
           },

@@ -5,13 +5,15 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
-import { copyToClipboard } from "../../lib/clipboard.ts";
+import { writeClipboardText } from "../../lib/clipboard.ts";
 import {
   resolveStoredUiConversationIdentity,
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
+import { showToast } from "../../lib/toast.ts";
 import type { ChatHistoryResult, ChatHistoryDeltaResult } from "./chat-history-snapshot.ts";
 import {
   cancelledInputFromReceipt,
@@ -46,6 +48,7 @@ import {
 import { surfaceChatDeliveryFailure } from "./chat-send-support.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 
+registerChatMessageMetadataEnglish();
 registerChatSessionEnglish();
 
 export async function executePendingInputAction(
@@ -72,8 +75,15 @@ export async function executePendingInputAction(
       ...scope,
       inputId: action.inputId,
     });
-    if (current() && result.text !== null) {
-      await copyToClipboard(result.text, current);
+    if (!current()) {
+      return;
+    }
+    if (result.text === null) {
+      showToast({ severity: "error", message: t("chat.messages.replyOriginalUnavailable") });
+    } else if (result.text === "") {
+      showToast({ severity: "info", message: t("chat.pendingInputs.untitledInput") });
+    } else if (!(await writeClipboardText(result.text, current)) && current()) {
+      showToast({ severity: "error", message: t("common.copyFailed") });
     }
     return;
   }
@@ -173,7 +183,7 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
         },
       };
     },
-    apply(this: void, commit?: "foreground" | "recovered") {
+    apply(this: void, commit?: "foreground" | "recovered", activeRunId?: string) {
       if (!owned()) {
         return;
       }
@@ -237,6 +247,8 @@ export function preparePartialInputs<Response extends ChatHistoryResult | ChatHi
           state,
           accepted?.length ? { items: accepted, total: accepted.length } : undefined,
           confirmed,
+          undefined,
+          activeRunId,
         );
       }
       const items = settleHeld

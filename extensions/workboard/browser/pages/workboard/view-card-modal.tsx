@@ -471,7 +471,7 @@ function CardModalContent(props: WorkboardProps) {
               </section>
             ) : undefined}
           </div>
-          <openclaw-modal-actions class="workboard-modal__actions">
+          <openclaw-modal-actions class="modal-actions--wide workboard-modal__actions">
             <button
               class="btn"
               type="button"

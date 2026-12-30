@@ -2472,6 +2472,92 @@ struct ChatViewModelTests {
         #expect(viewModel.swarmSessions.isEmpty)
     }
 
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `chats of one agent share the Swarm answer until it can have changed`() async {
+        let answers = AsyncCounter()
+        let childReads = AsyncCounter()
+        let transport = TestChatTransport(
+            historyResponses: [],
+            swarmEnabledHook: { _ in
+                _ = await answers.increment()
+                return true
+            },
+            listChildSessionsHook: { _ in
+                _ = await childReads.increment()
+                return OpenClawChatChildSessionsResult(rows: [], isComplete: true)
+            })
+        let owner = OpenClawWebConversation()
+        owner.mode = .native
+        let viewModel = OpenClawChatViewModel(
+            sessionKey: "agent:main:a", transport: transport, webConversation: owner, activeAgentId: "main")
+        func open(_ key: String) async {
+            let reads = await childReads.current()
+            viewModel.switchSession(to: key)
+            await childReads.wait { $0 > reads }
+        }
+
+        await viewModel.refreshSwarmCapability()
+        #expect(await answers.current() == 1)
+        await open("agent:main:b")
+        await open("agent:main:a")
+        #expect(await answers.current() == 1)
+
+        await viewModel.handleTransportEvent(.chatMetadataChanged())?.value
+        #expect(await answers.current() == 2)
+        await open("agent:main:b")
+        #expect(await answers.current() == 2)
+
+        await open("agent:work:c")
+        #expect(await answers.current() == 3)
+
+        var reads = await childReads.current()
+        viewModel.load()
+        await childReads.wait { [reads] in $0 > reads }
+        #expect(await answers.current() == 4)
+
+        reads = await childReads.current()
+        viewModel.setWebConversationMode(.web)
+        viewModel.setWebConversationMode(.native)
+        await childReads.wait { [reads] in $0 > reads }
+        #expect(await answers.current() == 5)
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `a Swarm answer from before missed events is not reused in the next chat`() async throws {
+        let answers = AsyncCounter()
+        let childReads = AsyncCounter()
+        let answerGate = SessionSubscribeGate()
+        let recoveryGate = SessionSubscribeGate()
+        let transport = TestChatTransport(
+            historyResponses: [],
+            historyResponseHook: { _, _, _ in
+                await recoveryGate.wait()
+                return nil
+            },
+            swarmEnabledHook: { _ in
+                guard await answers.increment() == 1 else { return true }
+                await answerGate.wait()
+                return false
+            },
+            listChildSessionsHook: { _ in
+                _ = await childReads.increment()
+                return OpenClawChatChildSessionsResult(rows: [], isComplete: true)
+            })
+        let viewModel = OpenClawChatViewModel(sessionKey: "agent:main:a", transport: transport, activeAgentId: "main")
+        let older = Task { await viewModel.refreshSwarmCapability() }
+        await answerGate.waitUntilBlocked()
+        viewModel.handleTransportEvent(.seqGap)
+        await answerGate.release()
+        await older.value
+        try #require(viewModel.knownSwarmSupport == nil)
+
+        viewModel.switchSession(to: "agent:main:b")
+        await childReads.wait { $0 > 0 }
+        #expect(await answers.current() == 2)
+        viewModel.detachTransport()
+        await recoveryGate.release()
+    }
+
     @Test @MainActor func `route change clears and revalidates Swarm state`() async {
         let script = SwarmCapabilityScript([.value(true), .value(true)])
         var child = sessionEntry(key: "agent:main:child", updatedAt: 1)
@@ -4753,6 +4839,37 @@ struct ChatViewModelTests {
                 runId: "run-live",
                 message: assistantText("same reply", at: 4)))?.value
         #expect(vm.messages.count { $0.content.first?.text == "same reply" } == 2)
+    }
+
+    @Test @MainActor func `opening history says what woke a reply whose text arrived first`() async throws {
+        let historyGate = AsyncGate()
+        let historyCalls = AsyncCounter()
+        let start = OpenClawAgentEventPayload(
+            runId: "run-live",
+            seq: 1,
+            stream: "lifecycle",
+            ts: 1000,
+            data: ["phase": AnyCodable("start"), "continuation": AnyCodable(["source": "exec"])])
+        let (_, vm) = await makeViewModel(
+            historyResponses: [historyPayload(
+                messages: [userText("current", at: 1)],
+                inFlightRun: OpenClawChatInFlightRun(runId: "run-live", text: "live", events: [start]))],
+            requestHistoryHook: { _ in
+                _ = await historyCalls.increment()
+                await historyGate.wait()
+            })
+
+        vm.load()
+        await historyCalls.wait { $0 >= 1 }
+        await vm.handleTransportEvent(
+            deltaChatEvent(runId: "run-live", sessionKey: "main", message: assistantText("live partial", at: 1)))?.value
+        let pendingOwner = try #require(vm.pendingRunOwnerTasks["run-live"])
+        pendingOwner.cancel()
+        await pendingOwner.value
+        await historyGate.open()
+        await vm.bootstrapTask?.value
+        #expect(vm.liveWake?.source == "exec")
+        #expect(vm.streamingAssistantText == "live partial")
     }
 
     @Test @MainActor func `global chat delta adopts only selected agent run`() async throws {
@@ -11160,7 +11277,8 @@ struct ChatViewModelTests {
                     assistantText("reply from later fallback", at: responseTime + 1))
             },
             sendMessageStatus: "pending")
-        vm.pendingRunRefreshDelaysMs = [20, 20, 60000]
+        vm.pendingRunRefreshDelaysMs = []
+        vm.pendingRunSteadyRefreshDelayMs = 20
 
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
 

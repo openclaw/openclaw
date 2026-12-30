@@ -20,6 +20,7 @@ import { resolveSessionChannelModelOverride } from "../../channels/model-overrid
 import { type OpenClawConfig, getRuntimeConfig } from "../../config/config.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { resolveCronSessionWorkspaceOwnershipError } from "../../cron/run-authority.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
@@ -920,10 +921,7 @@ async function resolveReplyFromConfig(
         throw new Error(ownershipError);
       }
       if (worktreeEntry.worktree) {
-        await scheduledAutomation.occurrence.admitRequester({
-          agentId,
-          operatorAuthority: preparedReplyOpts?.operatorAuthority,
-        });
+        await scheduledAutomation.occurrence.admitRequester({ agentId });
       }
     }
     if (sessionKey && worktreeEntry.worktree) {
@@ -1043,7 +1041,7 @@ async function resolveReplyFromConfig(
         sessionCtx,
         workspaceDir,
         stagedAttachmentCount: stagedAttachmentPaths.size,
-        spawnedBy: sessionEntry.spawnedBy,
+        spawnedBy: resolveSessionLimitSource(sessionEntry).sessionKey,
         senderIsOwner: command.senderIsOwner,
         modelProvider: runProvider,
         modelId: runModel,

@@ -438,4 +438,56 @@ describe("origin warnings", () => {
     const qqbot = { appId: "1", groups: { abc1: { toolPolicy: "restricted" } } };
     expect(await collectWarnings({ channels: { qqbot } })).toHaveLength(count);
   });
+
+  it.each<[string, Record<string, unknown>, string | undefined]>([
+    ["one other account", { work: { appId: "app-2" } }, "its other account (work) is off too"],
+    [
+      "two other accounts",
+      {
+        work: { appId: "app-2" },
+        team: { appId: "app-3", enabled: true },
+        off: { appId: "app-4", enabled: false },
+      },
+      "its other accounts (work, team) are off too",
+    ],
+    ["an account without an app ID", { work: { enabled: true } }, undefined],
+    ["an account that is off itself", { work: { appId: "app-2", enabled: false } }, undefined],
+    ["only the main account", { default: { appId: "app-1" } }, undefined],
+  ])("names QQBot accounts that are off with the channel: %s", async (_name, accounts, text) => {
+    const main = { appId: "app-1", clientSecret: "main-secret" };
+    const off = await collectWarnings({
+      channels: { qqbot: { ...main, enabled: false, accounts } },
+    });
+    expect(off).toEqual(text ? [expect.stringContaining(text)] : []);
+    expect(off.join("\n")).not.toMatch(/app-\d|main-secret/);
+    noteMock.mockClear();
+    expect(await collectWarnings({ channels: { qqbot: { enabled: true, accounts } } })).toEqual([]);
+  });
+
+  it("notes QQBot accounts whose allowFrom names no one", async () => {
+    const locked = "openclaw:approval-disabled";
+    const silent = { appId: "app-1", dmPolicy: "allowlist", allowFrom: [locked] };
+    const accounts = {
+      work: { ...silent, dmPolicy: undefined, allowFrom: [locked, locked] },
+      named: { ...silent, allowFrom: [locked, "M1"] },
+      open: { ...silent, dmPolicy: "open" },
+      off: { ...silent, enabled: false },
+    };
+    expect(await collectWarnings({ channels: { qqbot: { ...silent, accounts } } })).toEqual([
+      expect.stringContaining("channels.qqbot.allowFrom names no one"),
+      expect.stringContaining("channels.qqbot.accounts.work.allowFrom names no one"),
+    ]);
+  });
+
+  it.each([
+    [undefined, false],
+    [{ discord: ["D1"] }, false],
+    [{ "*": ["M9"] }, true],
+    [{ "*": ["M9"], qqbot: [] }, true],
+  ])("names the command list that limits QQBot allowFrom: %j", async (allowFrom, limited) => {
+    const qqbot = { appId: "app-1", allowFrom: ["openclaw:approval-disabled"] };
+    const [text] = await collectWarnings({ commands: { allowFrom }, channels: { qqbot } });
+    expect(text).toContain("channels.qqbot.allowFrom names no one");
+    expect(text?.includes("Doctor removes them again if commands.allowFrom")).toBe(limited);
+  });
 });

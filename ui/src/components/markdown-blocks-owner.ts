@@ -1,13 +1,16 @@
+import { lazyModule } from "solid-js";
+import { ignoreOptionalImportFailure } from "../app/stale-chunk-reload.ts";
 import { t } from "../i18n/index.ts";
 import { registerCodeBlocksEnglish } from "../i18n/locales/en-code-blocks.ts";
 import { cancelLayout, scheduleLayout } from "../lib/layout-frame.ts";
 import { subscribeDocumentVisibility } from "../lib/reactive/platform.ts";
 import { measureCodeBlockWidthOverflow } from "./markdown-code-blocks.ts";
-import { MarkdownCodeHighlights } from "./markdown-code-highlight.ts";
+import type { MarkdownCodeHighlights } from "./markdown-code-highlight.ts";
 import { enhanceMarkdownTables, releaseMarkdownTables } from "./markdown-tables.ts";
 
 registerCodeBlocksEnglish();
 
+const loadHighlights = lazyModule(() => import("./markdown-code-highlight.ts"));
 let codeBlockRegionSequence = 0;
 const blockSelector = ".code-block-wrapper, .markdown-mermaid";
 const fileLinkSelector = "a[data-file-path], span[data-file-path]";
@@ -19,6 +22,7 @@ export class MarkdownBlocks {
   #active = false;
   #disposed = false;
   #codeHighlights: MarkdownCodeHighlights | undefined;
+  #loadingHighlights = false;
 
   readonly #stopVisibility: () => void;
 
@@ -148,6 +152,22 @@ export class MarkdownBlocks {
     });
   }
 
+  async #prepareHighlights(root: HTMLElement): Promise<void> {
+    this.#loadingHighlights = true;
+    try {
+      await loadHighlights();
+    } catch (error) {
+      ignoreOptionalImportFailure(error);
+      return;
+    } finally {
+      this.#loadingHighlights = false;
+    }
+    if (this.#active && !this.#disposed && root.isConnected) {
+      this.#collectBlocks(root, ".code-block-wrapper");
+      this.#scheduleScan();
+    }
+  }
+
   #scan(root: HTMLElement): void {
     enhanceMarkdownTables(root);
     if (!this.#observing) {
@@ -194,7 +214,13 @@ export class MarkdownBlocks {
         continue;
       }
       if (code.hasAttribute("data-code-highlight")) {
-        (this.#codeHighlights ??= new MarkdownCodeHighlights(root)).sync(wrapper, viewport, code);
+        const loaded = loadHighlights.peek();
+        if (loaded) {
+          this.#codeHighlights ??= new loaded.MarkdownCodeHighlights(root);
+          this.#codeHighlights.sync(wrapper, viewport, code);
+        } else if (!this.#loadingHighlights) {
+          void this.#prepareHighlights(root);
+        }
       }
       const expandButton = wrapper.querySelector<HTMLButtonElement>(".code-block-expand");
       if (expandButton) {

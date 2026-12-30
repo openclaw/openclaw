@@ -2,12 +2,14 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { RETIRED_SKILL_COLLECTION_REVIEW_DECLARATION_PREFIX } from "../system-owned-declaration.js";
+import { hasCanonicalCronDeliveryMode } from "./delivery-codec.js";
 import {
   deleteCronJobRowInDatabase,
   fingerprintCronJobRows,
   fingerprintCronRuntimeRows,
   loadedCronStoreFromRows,
   loadCronRows,
+  upsertCronJobRow,
 } from "./row-codec.js";
 import {
   loadCronRuntimeAuthorities,
@@ -32,26 +34,31 @@ function isRetiredCollectionReview(row: CronJobReadRow): boolean {
   );
 }
 
+function readGuestJobStillOn(row: CronJobReadRow) {
+  const job = row.enabled === 1 ? loadedCronStoreFromRows([row]).store.jobs[0] : undefined;
+  return job?.enabled === false && hasCanonicalCronDeliveryMode(job.delivery) ? job : undefined;
+}
+
 export function loadCronStoreFromDatabase(
   database: EngineConnection,
   storeKey: string,
   writer?: CronLoadWriter,
 ): LoadedCronStore {
   let rows = loadCronRows(database, storeKey);
-  const retiredIds = new Set(rows.filter(isRetiredCollectionReview).map((row) => row.job_id));
   if (!writer) {
-    rows = rows.filter((row) => !retiredIds.has(row.job_id));
-  } else if (retiredIds.size > 0) {
-    const removed = writer.write((db) => {
-      const current = loadCronRows(db, storeKey, retiredIds).filter(isRetiredCollectionReview);
-      for (const row of current) {
-        deleteCronJobRowInDatabase(db, storeKey, row.job_id);
+    rows = rows.filter((row) => !isRetiredCollectionReview(row));
+  } else if (rows.some((row) => isRetiredCollectionReview(row) || readGuestJobStillOn(row))) {
+    writer.write((db) => {
+      for (const row of loadCronRows(db, storeKey)) {
+        const guestJob = readGuestJobStillOn(row);
+        if (isRetiredCollectionReview(row)) {
+          deleteCronJobRowInDatabase(db, storeKey, row.job_id);
+        } else if (guestJob) {
+          upsertCronJobRow(db, storeKey, guestJob, row.sort_order);
+        }
       }
-      return current.length;
-    }, "cron.retire-collection-review");
-    if (removed > 0) {
-      writer.committed();
-    }
+    }, "cron.retire-outdated-jobs");
+    writer.committed();
     rows = loadCronRows(database, storeKey);
   }
   const loaded = loadedCronStoreFromRows(rows);

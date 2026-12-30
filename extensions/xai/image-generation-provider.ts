@@ -73,6 +73,7 @@ export function buildXaiImageGenerationProvider(): ImageGenerationProvider {
     resolveAllowPrivateNetwork: ({ providerConfig }) =>
       providerConfig?.request?.allowPrivateNetwork === true,
     defaultTimeoutMs: XAI_IMAGE_DEFAULT_TIMEOUT_MS,
+    response: { sniffMimeType: true },
     buildGenerateRequest: buildRequest,
     buildEditRequest: buildRequest,
     missingApiKeyError: "xAI API key missing",

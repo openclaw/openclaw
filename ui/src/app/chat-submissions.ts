@@ -5,12 +5,6 @@ import type { CreationComposer } from "../pages/new-session/creation-composer.ts
 
 type RetainedMessage = NonNullable<ReturnType<typeof buildLocalUserMessage>>;
 
-export type ChatSubmissionOrder = {
-  sequence: number;
-  afterKey: string | null;
-  targetRunId?: string;
-};
-
 type Submission = {
   message: RetainedMessage;
   pendingRunId: string;
@@ -23,7 +17,6 @@ type Submission = {
       deliveryKey: string;
       agentId?: string;
       sessionId?: string;
-      requestOrder?: ChatSubmissionOrder;
     }
 );
 type RetainedInitialSubmission = Omit<Extract<Submission, { kind: "initial" }>, "message"> &
@@ -57,7 +50,6 @@ type AcceptedChatCreate = Omit<PendingChatCreate, "message" | "composer" | "draf
 
 export type ApplicationChatSubmissions = ReturnType<typeof createChatSubmissions>;
 export function createChatSubmissions() {
-  let nextOrder = 0;
   const initial = new Map<string, RetainedChatSubmission>();
   let pendingCreate: PendingChatCreate | undefined;
   let acceptedCreate: AcceptedChatCreate | undefined;
@@ -119,11 +111,6 @@ export function createChatSubmissions() {
   };
   return {
     retain,
-    reserveOrder: (afterKey: string | null, targetRunId?: string): ChatSubmissionOrder => ({
-      sequence: nextOrder++,
-      afterKey,
-      targetRunId,
-    }),
     beginCreate: (pending: PendingChatCreate) => {
       if (pendingCreate && pendingCreate.composer?.canRecover()) {
         backgroundCreates.set(pendingCreate.creation.sessionKey, pendingCreate);

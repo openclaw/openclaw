@@ -140,11 +140,11 @@ let instance: OpenClawTestInstance;
 let provider: Awaited<ReturnType<typeof startProvider>>;
 const { resources, getClient } = createChatGatewayFixture(() => instance);
 
-async function queuedInputCount(runId: unknown) {
+async function waitingInputCount(runId: unknown) {
   const history = record(
     await getClient().request("chat.history", { sessionKey, inputRunIds: [runId] }),
   );
-  return record(history?.pendingInputs)?.queuedCount ?? 0;
+  return record(history?.pendingInputs)?.total ?? 0;
 }
 
 const suite = createControlUiE2eSuite({
@@ -203,7 +203,7 @@ suite.define(() => {
             const sent = wire.requests("chat.send")[0]!;
             const queuedRunId = sent.type === "req" ? record(sent.params)?.idempotencyKey : null;
             await expect.poll(() => wire.response(sent.id)).toMatchObject({ ok: true });
-            await expect.poll(() => queuedInputCount(queuedRunId)).toBe(1);
+            await expect.poll(() => waitingInputCount(queuedRunId)).toBe(1);
             await page.reload();
             await waitForControlUiGatewayReady(page);
             await stop.waitFor();

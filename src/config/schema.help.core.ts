@@ -7,6 +7,10 @@ import { STORAGE_FIELD_HELP } from "./zod-schema.storage.js";
 import { TELEMETRY_FIELD_HELP } from "./zod-schema.telemetry.js";
 
 export const CORE_FIELD_HELP: Record<string, string> = {
+  timeouts:
+    "Default time limits by operation in milliseconds. Omit an operation to keep its built-in limit. Explicit request and feature settings take precedence.",
+  "timeouts.*":
+    "Positive whole milliseconds for the named operation, up to 2147000000. For example, session-title controls automatic chat naming.",
   repositoryBranchPrefix:
     "Prefix for new remote repository session branches. Defaults to openclaw; branches use <prefix>/<workspace GUID>. Existing branches are unchanged.",
   worktreeRoot:

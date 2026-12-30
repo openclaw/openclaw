@@ -51,7 +51,7 @@ export function resolveLegacyCompactionMatch(
   };
 }
 
-const workingProgressBySession = new Map<string, WorkingProgress & { hasRowStart: boolean }>();
+const workingProgressBySession = new Map<string, WorkingProgress & { gatewayStartedAt?: number }>();
 const idleObservedAtBySession = new Map<string, number>();
 let anonymousWorkingProgressId = 0;
 
@@ -140,12 +140,22 @@ export function isQueuedSendInlineState(item: ChatQueueItem): boolean {
 
 export function shouldRenderQueuedSendInThread(item: ChatQueueItem): boolean {
   return (
+    !item.waitingForInjection &&
     hasInlineSubmission(item) &&
     (item.sendState === "waiting-model" ||
       item.sendState === "submitting" ||
       item.sendState === "sending" ||
       isQueuedSendInlineState(item))
   );
+}
+
+export function workingStartTime(sessionKey: string, start: ChatRunStart | undefined) {
+  const cached = workingProgressBySession.get(sessionKey);
+  return start?.gatewayStartedAt !== undefined &&
+    cached?.runId === start.runId &&
+    cached.gatewayStartedAt === start.gatewayStartedAt
+    ? cached.startedAt
+    : start?.startedAt;
 }
 
 export function resolveWorkingProgress(
@@ -183,7 +193,6 @@ export function resolveWorkingProgress(
     .findLast(
       (candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
     );
-  // During an interrupt the active stream can still belong to the previous turn.
   const pending = queuedProgress && (!runId || queuedProgress.queueMode === "interrupt");
   const explicitRunId = pending
     ? queuedRunId
@@ -234,16 +243,13 @@ export function resolveWorkingProgress(
       ? streamStartedAt
       : localSend?.createdAt;
   const displayedRunId = explicitRunId ?? compatibleCached?.runId ?? null;
-  // Keep the first row timing stable across reconnect clock recalibration.
-  const hasRowStart =
-    displayedRunId !== null &&
-    compatibleCached?.runId === displayedRunId &&
-    compatibleCached.hasRowStart;
+  const previous =
+    displayedRunId && compatibleCached?.runId === displayedRunId ? compatibleCached : null;
   const startedAt =
     (start?.source === "local" ? start.startedAt : undefined) ??
     submittedAt ??
-    (start?.source === "snapshot" ? start.startedAt : undefined) ??
-    (hasRowStart ? compatibleCached.startedAt : start?.startedAt) ??
+    workingStartTime(sessionKey, start) ??
+    (previous?.gatewayStartedAt !== undefined ? previous.startedAt : undefined) ??
     (candidates.length > 0 ? Math.min(...candidates) : Date.now());
   const key =
     compatibleCached?.key ??
@@ -254,7 +260,10 @@ export function resolveWorkingProgress(
   const progress = { key, runId: displayedRunId, startedAt };
   setSessionCacheValue(workingProgressBySession, sessionKey, {
     ...progress,
-    hasRowStart: hasRowStart || start?.source === "row",
+    gatewayStartedAt:
+      submittedAt == null && start?.source !== "local"
+        ? (start?.gatewayStartedAt ?? previous?.gatewayStartedAt)
+        : undefined,
   });
   return progress;
 }

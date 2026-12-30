@@ -51,6 +51,7 @@ it.each([false, true])("AppSidebar replacement sessions (delegates: %s)", async 
       widgets: new Map(),
       inlineViews: new Map(),
       noticeViews: new Map(),
+      filePreviewRenderers: new Map(),
       replacements: new Map(),
     },
     selections: new Map(),
