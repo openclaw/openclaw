@@ -494,7 +494,11 @@ export async function publishPreparedModelRuntimeOwnerBatch(
       owner: PreparedModelRuntimeOwner,
     ) => PreparedModelRuntimePluginGeneration | undefined;
     pluginMetadataSnapshot?: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"];
-    progress?: { onStage: (stage: string) => void; onPublished: () => void };
+    progress?: {
+      onStage: (stage: string) => void;
+      onPublished: () => void;
+      deferredAgentIds?: ReadonlySet<string>;
+    };
     acquisitionSignal?: AbortSignal;
   },
   settleSingleOwner?: {
@@ -502,6 +506,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     failed: (error: Error, isCurrent: () => boolean) => void;
   },
 ): Promise<void> {
+  const { progress } = params;
   const catalogGeneration = captureRemoteModelCatalogStartupSnapshot();
   const candidates = params.ownersToPublish.map((owner) => {
     const input = owner.input;
@@ -583,14 +588,17 @@ export async function publishPreparedModelRuntimeOwnerBatch(
         params.onBuildStats,
         params.pluginMetadataSnapshot,
         params.includeCredentialProviders,
-        params.progress
+        progress
           ? {
-              onStage: params.progress.onStage,
+              onStage: progress.onStage,
               onPrepared: (input, result) => {
                 const candidate = currentGroup.find((entry) => entry.input === input)!;
                 results.set(candidate.owner, result);
+                if (input.agentId && progress.deferredAgentIds?.has(input.agentId)) {
+                  return;
+                }
                 publishCandidate(candidate);
-                params.progress!.onPublished();
+                progress.onPublished();
               },
             }
           : undefined,
@@ -638,7 +646,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
       if (!candidate.isCurrent()) {
         continue;
       }
-      if (params.progress && candidate.owner.snapshot && !candidate.owner.needsRefresh) {
+      if (progress && candidate.owner.snapshot && !candidate.owner.needsRefresh) {
         continue;
       }
       candidate.owner.needsRefresh = true;

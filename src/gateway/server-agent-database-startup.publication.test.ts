@@ -3,23 +3,30 @@ import { usePreparedModelRuntimeHarness } from "../agents/prepared-model-runtime
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
+import * as modelsJsonState from "../agents/models-config-state.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
 import {
+  advancePreparedModelRuntimeConfig,
   cancelPreparedModelRuntimeRefresh,
+  ensureGatewayPreparedModelRuntimeReady,
+  getPendingPreparedModelRuntimeReplacement,
   getPreparedModelRuntimeSnapshot,
   refreshPreparedModelRuntimeSnapshots,
   registerPreparedModelRuntimePublicationListener,
 } from "../agents/prepared-model-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import { createDeferredCore } from "../shared/deferred.js";
+import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import {
   readAgentDatabaseAdmissionRefusal,
   recordAgentDatabaseAdmissions,
 } from "../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { activateGatewayAgentDatabaseStartup } from "./server-agent-database-startup.js";
+import { createGatewayChatMetadataLifecycle } from "./server-chat-metadata-lifecycle.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import { createGatewaySidecarStopOwner } from "./server-sidecar-owners.js";
+import { publishConfiguredModelRuntimeSnapshots } from "./server-startup-model-runtime.js";
 
 const external = vi.hoisted(() => ({
   snapshot: vi.fn(),
@@ -76,11 +83,14 @@ async function withDeferredAgents(
   agentIds: string[],
   signal: AbortSignal,
   run: (deferred: {
+    context: ReturnType<typeof createContext>;
     env: NodeJS.ProcessEnv;
     config: () => OpenClawConfig;
+    advanceConfig: () => void;
     prepared: Promise<void>[];
     stop: () => Promise<void>;
   }) => Promise<void>,
+  inspection?: { agentId: string; ready: Deferred },
 ) {
   fixture.mocks.configuredAgentIds = agentIds;
   const env = fixture.state.env;
@@ -90,16 +100,18 @@ async function withDeferredAgents(
       defaults: { systemAgent: { agentId: agentIds[0]! } },
     },
   };
-  const databasePaths = await Promise.all(
-    agentIds.map((agentId) =>
-      fixture.state.writeAuthProfiles({ version: 1, profiles: {} }, agentId),
-    ),
+  const targets = await Promise.all(
+    agentIds.map(async (agentId) => ({
+      agentId,
+      path: await fixture.state.writeAuthProfiles({ version: 1, profiles: {} }, agentId),
+    })),
   );
+  const deferred = inspection ? targets.filter((t) => t.agentId === inspection.agentId) : targets;
   let revision = 0;
   external.revision.mockImplementation(() => revision);
   external.snapshot.mockImplementation(() => ({
     sourceConfig: cfg,
-    authStores: databasePaths.map((databasePath) => ({ databasePath })),
+    authStores: targets.map(({ path: databasePath }) => ({ databasePath })),
   }));
   external.refresh.mockImplementation(async ({ assertCurrent }: { assertCurrent: () => void }) => {
     assertCurrent();
@@ -113,9 +125,12 @@ async function withDeferredAgents(
       admission.defer({
         env,
         reason: "synthetic foreground inspection budget expired",
-        inspections: agentIds.map((agentId, index) => ({
-          target: { agentId, path: databasePaths[index]! },
-          result: Promise.resolve({ incompatible: [], indeterminate: [] }),
+        inspections: deferred.map((target) => ({
+          target,
+          result: Promise.resolve(inspection?.ready.promise).then(() => ({
+            incompatible: [],
+            indeterminate: [],
+          })),
         })),
       }),
       { env, source: "startup" },
@@ -135,15 +150,26 @@ async function withDeferredAgents(
       isCurrent: () => !admission.isStopped,
       log: { info: vi.fn(), warn: vi.fn() },
     });
-    const prepared = agentIds.map((agentId) =>
+    const prepared = deferred.map(({ agentId }) =>
       admission.waitForAgentPreparation(agentId, { env })!,
     );
     for (const preparation of prepared) {
       void preparation.catch(() => {});
     }
     try {
-      await run({ env, config: () => cfg, prepared, stop: () => withinTest(owner.stop(), signal) });
+      await run({
+        context,
+        env,
+        config: () => cfg,
+        advanceConfig: () => {
+          cfg = { ...cfg, logging: { level: "debug" } };
+          advancePreparedModelRuntimeConfig(cfg);
+        },
+        prepared,
+        stop: () => withinTest(owner.stop(), signal),
+      });
     } finally {
+      inspection?.ready.resolve();
       await owner.stop();
       vi.useRealTimers();
     }
@@ -323,3 +349,355 @@ it("releases the background publication queue after startup grace without publis
     vi.useRealTimers();
   }
 });
+
+async function withInheritedProjection(
+  signal: AbortSignal,
+  scenario: { deferred: "first" | "second"; earlyFailure?: boolean },
+  run: (projection: {
+    profile: (agentId: string, inherited?: boolean) => Promise<void>;
+    snapshot: (agentId: string) => ReturnType<typeof getPreparedModelRuntimeSnapshot>;
+    admission: () => ReturnType<typeof readAgentDatabaseAdmissionRefusal>;
+    expectVisible: (agentId: string) => Promise<void>;
+    releaseStartup: () => Promise<void>;
+    releaseProjection: (failProfile?: boolean) => Promise<void>;
+    advanceConfig: () => void;
+    stall: () => Promise<void>;
+  }) => Promise<void>,
+) {
+  const inspected = createDeferredCore();
+  await withDeferredAgents(
+    ["first", "observer", "second"],
+    signal,
+    async ({ context, env, config, prepared, advanceConfig }) => {
+      const { deferred } = scenario;
+      const input = (agentId: string) => fixture.agentInput(agentId, config());
+      const snapshot = (agentId: string) => getPreparedModelRuntimeSnapshot(input(agentId));
+      const admission = () => readAgentDatabaseAdmissionRefusal(deferred, { env });
+      const profile = (agentId: string, inherited = false) => {
+        fixture.mocks.mutationListener!({
+          agentDir: fixture.state.agentDir(agentId),
+          affectsInheritedStores: inherited,
+        });
+        const pending = getPendingPreparedModelRuntimeReplacement(input(agentId));
+        expect(pending).toBeDefined();
+        return withinTest(pending!, signal);
+      };
+      const firstRead = createDeferredCore();
+      const resume = createDeferredCore();
+      const replacing = createDeferredCore();
+      const projecting = createDeferredCore();
+      const unblock = createDeferredCore();
+      const published = createDeferredCore();
+      const sidecars = createGatewaySidecarStopOwner();
+      const sibling = deferred === "first" ? "second" : "first";
+      context.broadcast = (event) => {
+        if (event === "chat.metadata.changed" && snapshot(sibling)) {
+          published.resolve();
+        }
+      };
+      const metadata = await createGatewayChatMetadataLifecycle({
+        getConfig: config,
+        log: context.logGateway,
+      });
+      const expectVisible = async (agentId: string) => {
+        await withinTest(published.promise, signal);
+        const result = await withinTest(
+          metadata.readModelsList({
+            agentId,
+            params: { view: "configured", preparedOnly: true },
+            includeManualSelection: false,
+          }),
+          signal,
+        );
+        expect(result?.models).toBeDefined();
+      };
+      const dir = fixture.state.agentDir("second");
+      const writer = modelsJsonState.MODELS_JSON_STATE.writeQueue.enqueue(
+        path.join(dir, "models.json"),
+        () => unblock.promise,
+      );
+      const reads: Promise<unknown>[] = [writer];
+      let interruptProjection = scenario.earlyFailure;
+      let failProfile = false;
+      const capture = modelsJsonState.captureModelsJsonSource;
+      const spy = vi
+        .spyOn(modelsJsonState, "captureModelsJsonSource")
+        .mockImplementation((agentDir) => {
+          if (agentDir === dir) {
+            projecting.resolve();
+            if (interruptProjection) {
+              interruptProjection = false;
+              return unblock.promise.then(() => {
+                throw new Error("projection interrupted before grace");
+              });
+            }
+          }
+          if (failProfile && agentDir === fixture.state.agentDir("first")) {
+            failProfile = false;
+            return Promise.reject(new Error("deferred profile projection interrupted"));
+          }
+          const source = capture(agentDir);
+          reads.push(source);
+          return source;
+        });
+      let invalidations = 0;
+      const unregister = registerPreparedModelRuntimePublicationListener(({ phase }) => {
+        if (phase === "invalidated" && ++invalidations === 2) {
+          replacing.resolve();
+        }
+      });
+      let startup: Promise<void> | undefined;
+      try {
+        await metadata.attachContext(context, sidecars.publish);
+        let foreground = false;
+        let metadataReady = false;
+        startup = publishConfiguredModelRuntimeSnapshots({
+          cfg: config(),
+          getConfig: async () => {
+            const original = config();
+            firstRead.resolve();
+            await resume.promise;
+            return original;
+          },
+          workspaceDir: path.join(env.OPENCLAW_STATE_DIR!, "workspace"),
+        }).then(async () => {
+          foreground = true;
+          await metadata.refresh();
+          metadataReady = true;
+        });
+        void startup.catch(() => {});
+        await withinTest(firstRead.promise, signal);
+        await vi.advanceTimersByTimeAsync(1_000);
+        inspected.resolve();
+        await withinTest(replacing.promise, signal);
+        resume.resolve();
+        await withinTest(projecting.promise, signal);
+        await run({
+          advanceConfig,
+          profile,
+          snapshot,
+          admission,
+          expectVisible,
+          releaseStartup: async () => {
+            await vi.advanceTimersByTimeAsync(119_001);
+            expect(foreground).toBe(true);
+            expect(metadataReady).toBe(false);
+            await vi.advanceTimersByTimeAsync(1_000);
+            await withinTest(startup!, signal);
+            expect(admission()?.code).toBe("agent-database-inspection-pending");
+          },
+          releaseProjection: async (fail = false) => {
+            failProfile = fail;
+            unblock.resolve();
+            await withinTest(Promise.allSettled([...prepared, startup]), signal);
+            expect(failProfile).toBe(false);
+          },
+          stall: async () => {
+            await vi.advanceTimersByTimeAsync(480_000);
+            await withinTest(Promise.allSettled(prepared), signal);
+            unblock.resolve();
+          },
+        });
+      } finally {
+        unblock.resolve();
+        inspected.resolve();
+        resume.resolve();
+        unregister();
+        spy.mockRestore();
+        await Promise.allSettled([startup, ...prepared]);
+        await Promise.allSettled(reads);
+        await sidecars.stop();
+      }
+    },
+    { agentId: scenario.deferred, ready: inspected },
+  );
+}
+
+it.for(["first", "second"] as const)(
+  "keeps the %s admission private after a sibling timeout",
+  async (deferred, { signal }) => {
+    await withInheritedProjection(
+      signal,
+      { deferred },
+      async ({ releaseStartup, stall, admission, snapshot, expectVisible }) => {
+        await releaseStartup();
+        expect(snapshot(deferred)).toBeUndefined();
+        if (deferred === "second") {
+          await expectVisible("first");
+        }
+        await stall();
+        const reason = admission()?.reason;
+        expect(reason).toContain("configured model projection");
+        expect(reason).toContain("agent second");
+        expect(reason).toContain("timed out");
+        expect(snapshot(deferred)).toBeUndefined();
+      },
+    );
+  },
+);
+
+it.for(["before", "after"] as const)(
+  "holds profile changes %s grace until admission succeeds",
+  async (timing, { signal }) => {
+    await withInheritedProjection(
+      signal,
+      { deferred: "first" },
+      async ({
+        profile,
+        snapshot,
+        releaseStartup,
+        releaseProjection,
+        expectVisible,
+        admission,
+      }) => {
+        const pending = timing === "before" ? profile("first") : undefined;
+        await releaseStartup();
+        const gate = pending ?? profile("first");
+        await profile("observer");
+        expect(snapshot("observer")).toBeDefined();
+        expect(snapshot("first")).toBeUndefined();
+        await releaseProjection();
+        await gate;
+        expect(admission()).toBeUndefined();
+        await expectVisible("second");
+        await expectVisible("first");
+      },
+    );
+  },
+);
+
+it.for(["before", "after"] as const)(
+  "rejects a profile change %s grace when its deferred owner times out",
+  async (timing, { signal }) => {
+    await withInheritedProjection(
+      signal,
+      { deferred: "first" },
+      async ({ profile, snapshot, releaseStartup, stall, admission }) => {
+        const pending =
+          timing === "before"
+            ? profile("first").then(
+                () => true,
+                () => false,
+              )
+            : undefined;
+        await releaseStartup();
+        const gate =
+          pending ??
+          profile("first").then(
+            () => true,
+            () => false,
+          );
+        await profile("observer");
+        expect(snapshot("first")).toBeUndefined();
+        await stall();
+        expect(admission()?.reason).toContain("timed out");
+        if (!pending) {
+          expect(await gate).toBe(false);
+        }
+        expect(snapshot("first")).toBeUndefined();
+      },
+    );
+  },
+);
+
+it("publishes independent profile changes while another agent's admission is pending", async ({
+  signal,
+}) => {
+  await withInheritedProjection(
+    signal,
+    { deferred: "second" },
+    async ({ profile, releaseStartup, stall, snapshot, expectVisible }) => {
+      const pending = profile("first");
+      await releaseStartup();
+      await pending;
+      await expectVisible("first");
+      expect(snapshot("second")).toBeUndefined();
+      await stall();
+    },
+  );
+});
+
+it.for(["shared", "unrelated"] as const)(
+  "keeps %s profile owners recoverable after admission fails",
+  async (mode, { signal }) => {
+    const earlyFailure = mode === "unrelated";
+    await withInheritedProjection(
+      signal,
+      { deferred: "first", earlyFailure },
+      async ({ profile, admission, snapshot, releaseStartup, releaseProjection, stall }) => {
+        const pending = (earlyFailure ? profile("observer") : profile("first", true)).catch(
+          () => undefined,
+        );
+        if (earlyFailure) {
+          await releaseProjection();
+          expect(admission()?.reason).toContain("projection interrupted before grace");
+        } else {
+          await releaseStartup();
+          await stall();
+          expect(admission()?.reason).toContain("timed out");
+        }
+        await pending;
+        await withinTest(ensureGatewayPreparedModelRuntimeReady({ agentId: "observer" }), signal);
+        expect(snapshot("observer")).toBeDefined();
+        expect(snapshot("first")).toBeUndefined();
+      },
+    );
+  },
+);
+
+it("does not revive a failed admission after a config-only reload during startup", async ({
+  signal,
+}) => {
+  await withInheritedProjection(
+    signal,
+    { deferred: "first" },
+    async ({ releaseStartup, advanceConfig, stall, profile, admission, snapshot }) => {
+      await releaseStartup();
+      advanceConfig();
+      await stall();
+      expect(admission()?.reason).toContain("timed out");
+      await profile("observer", true);
+      expect(snapshot("observer")).toBeDefined();
+      expect(snapshot("first")).toBeUndefined();
+    },
+  );
+});
+
+it.for(["projection", "profile"] as const)(
+  "does not replay a rejected admission on a later profile change (%s)",
+  async (phase, { signal }) => {
+    const earlyFailure = phase === "projection";
+    await withInheritedProjection(
+      signal,
+      { deferred: "first", earlyFailure },
+      async ({ profile, snapshot, releaseStartup, releaseProjection, admission }) => {
+        if (!earlyFailure) {
+          await releaseStartup();
+        }
+        const pending = profile("first").then(
+          () => true,
+          () => false,
+        );
+        if (!earlyFailure) {
+          await profile("observer");
+        }
+        await releaseProjection(!earlyFailure);
+        expect(await pending).toBe(false);
+        expect(admission()?.reason).toContain(
+          earlyFailure
+            ? "projection interrupted before grace"
+            : "deferred profile projection interrupted",
+        );
+        if (earlyFailure) {
+          await profile("observer");
+        } else {
+          expect(snapshot("second")).toBeDefined();
+        }
+        expect(snapshot("first")).toBeUndefined();
+        await profile("observer", true);
+        expect(snapshot("observer")).toBeDefined();
+        expect(snapshot("first")).toBeUndefined();
+      },
+    );
+  },
+);
