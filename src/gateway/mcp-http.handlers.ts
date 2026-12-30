@@ -8,7 +8,7 @@ import { USER_TOOL_INTERRUPTION_MESSAGE } from "../../packages/agent-core/src/to
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
 import { executeAgentToolGate } from "../agents/agent-tool-availability.js";
 import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.before-tool-call.js";
-import { isProcessControl, readRunningProcessOutput } from "../agents/bash-tools.process-output.js";
+import { isProcessControl, readProcessOutput } from "../agents/bash-tools.process-output.js";
 import { runLoopbackTool } from "../agents/cli-runner/loopback-tool-interruption.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
@@ -186,7 +186,7 @@ export async function handleMcpJsonRpc(params: {
       const handlers = resultArgs
         ? listAgentToolResultMiddlewareRegistrations("openclaw", toolName)
         : [];
-      const live = readRunningProcessOutput(raw.details);
+      const segment = readProcessOutput(raw.details);
       let result = raw;
       if (resultArgs && handlers.length > 0) {
         const { agentId, sessionId, sessionKey, runId } = params.hookContext ?? {};
@@ -196,16 +196,16 @@ export async function handleMcpJsonRpc(params: {
         );
         try {
           const middlewareDetails = copyMiddlewareDetails(raw.details);
-          if (live && isRecord(middlewareDetails)) {
-            middlewareDetails.output = live.output;
+          if (segment && isRecord(middlewareDetails)) {
+            middlewareDetails.output = segment.output;
           }
           result =
             (await apply({
               ...errorSource,
               args: copyMiddlewareValue(resultArgs),
               result: {
-                content: live
-                  ? [{ type: "text", text: live.output }]
+                content: segment
+                  ? [{ type: "text", text: segment.output }]
                   : copyMiddlewareValue(raw.content),
                 details: middlewareDetails,
               },
@@ -223,18 +223,18 @@ export async function handleMcpJsonRpc(params: {
         return toolError(presentToolError({ ...errorSource, text }));
       }
       const details = readToolResultDetails(result);
-      if (live && result !== raw && details?.middlewareError !== true) {
+      if (segment && result !== raw && details?.middlewareError !== true) {
         const first = content[0];
         const last = content.at(-1);
         if (first?.type === "text" && last?.type === "text") {
-          first.text = live.prefix + first.text;
-          last.text += live.suffix;
+          first.text = segment.prefix + first.text;
+          last.text += segment.suffix;
         } else {
-          if (live.prefix) {
-            content.unshift({ type: "text", text: live.prefix });
+          if (segment.prefix) {
+            content.unshift({ type: "text", text: segment.prefix });
           }
-          if (live.suffix) {
-            content.push({ type: "text", text: live.suffix });
+          if (segment.suffix) {
+            content.push({ type: "text", text: segment.suffix });
           }
         }
       }
@@ -427,7 +427,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       !denied &&
       !isProcessControl(result.details) &&
       status !== "approval-unavailable" &&
-      (status !== "running" || Boolean(readRunningProcessOutput(result.details))) &&
+      (status !== "running" || Boolean(readProcessOutput(result.details))) &&
       status !== "approval-pending" &&
       status !== "invalid";
     return {

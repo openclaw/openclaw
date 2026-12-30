@@ -1,4 +1,4 @@
-type RunningProcessOutput = {
+type ProcessOutput = {
   prefix: string;
   output: string;
   suffix: string;
@@ -17,23 +17,26 @@ export function isProcessControl(details: unknown): boolean {
   return Boolean(details && typeof details === "object" && controlReplies.has(details));
 }
 
-const runningOutput = new WeakMap<object, RunningProcessOutput>();
+const processOutput = new WeakMap<object, ProcessOutput>();
 
-export function markRunningProcessOutput(
+export function markProcessOutput(
   details: object,
   text: string,
   prefix: string,
   output: string,
 ): void {
   if (output && text.startsWith(prefix + output)) {
-    runningOutput.set(details, {
+    processOutput.set(details, {
       prefix,
       output,
       suffix: text.slice(prefix.length + output.length),
     });
+  } else {
+    // A poll or log with no command output contains only process guidance.
+    controlReplies.add(details);
   }
 }
 
-export function readRunningProcessOutput(details: unknown): RunningProcessOutput | undefined {
-  return details && typeof details === "object" ? runningOutput.get(details) : undefined;
+export function readProcessOutput(details: unknown): ProcessOutput | undefined {
+  return details && typeof details === "object" ? processOutput.get(details) : undefined;
 }

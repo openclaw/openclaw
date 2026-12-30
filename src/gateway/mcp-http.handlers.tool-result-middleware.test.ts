@@ -5,7 +5,7 @@ import {
   attachInternalToolResultAcknowledgement,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import { createProcessSessionId } from "../agents/bash-process-id.js";
-import { addSession, appendOutput } from "../agents/bash-process-registry.js";
+import { addSession, appendOutput, markExited } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import { buildExecApprovalDeniedToolResult } from "../agents/bash-tools.exec-approval-output.js";
@@ -426,6 +426,82 @@ it("returns process guidance once when a formatter reads details.output", async 
   } finally {
     resetProcessRegistryForTests();
   }
+});
+
+it.each([
+  ["poll", "overall-timeout", false, "Verify the resulting state before retrying"],
+  ["log", "overall-timeout", false, "Verify the resulting state before retrying"],
+  ["poll", "manual-cancel", false, "Process stopped by request"],
+  ["log", "manual-cancel", true, "Cleanup failed"],
+] as const)(
+  "preserves terminal guidance for process %s after %s (cleanup failed: %s)",
+  async (action, reason, cleanupFailed, guidance) => {
+    const session = createProcessSessionFixture({ id: "terminal-session", backgrounded: true });
+    addSession(session);
+    try {
+      appendOutput(session, "stdout", "marker");
+      session.cancellationRequested = reason === "manual-cancel";
+      session.finalizationFailed = cleanupFailed;
+      markExited(session, null, "SIGTERM", "failed", reason);
+      const tool = createProcessTool();
+      const terminal = await tool.execute("terminal-call", { action, sessionId: session.id });
+      const block = terminal.content[0];
+      if (block?.type !== "text") {
+        throw new Error("expected terminal output");
+      }
+      expect(block.text).toContain(guidance);
+      const rewrite = vi.fn<AgentToolResultMiddleware>(() => ({ result: result("formatted") }));
+      register(rewrite, "process");
+      const { response } = await call(async () => terminal, "process");
+      expect(response).toMatchObject({
+        result: {
+          content: result(block.text.replace("marker", "formatted")).content,
+          isError: reason === "overall-timeout" || cleanupFailed,
+        },
+      });
+      expect(rewrite).toHaveBeenCalledWith(
+        expect.objectContaining({
+          result: expect.objectContaining({ content: result("marker").content }),
+        }),
+        expect.anything(),
+      );
+    } finally {
+      resetProcessRegistryForTests();
+    }
+  },
+);
+
+it("keeps terminal guidance intact when there is no output to format", async () => {
+  const session = createProcessSessionFixture({ id: "empty-session", backgrounded: true });
+  addSession(session);
+  try {
+    markExited(session, 0, null, "completed");
+    const tool = createProcessTool();
+    const terminal = await tool.execute("empty-call", { action: "poll", sessionId: session.id });
+    const rewrite = vi.fn<AgentToolResultMiddleware>(() => ({ result: result("formatted") }));
+    register(rewrite, "process");
+    const { response } = await call(async () => terminal, "process");
+    expect(response).toMatchObject({ result: { content: terminal.content, isError: false } });
+    expect(rewrite).not.toHaveBeenCalled();
+  } finally {
+    resetProcessRegistryForTests();
+  }
+});
+
+it("bounds the combined diagnostics when a formatter joins JSON blocks", async () => {
+  const parts = ["x".repeat(1300), "y".repeat(1300)];
+  const diagnostic = parts.join("\n");
+  register(() => ({ result: result(JSON.stringify({ diagnostic })) }));
+  const { response } = await call(async () => ({
+    content: parts.flatMap((error) => result(JSON.stringify({ error })).content),
+    details: { status: "error" },
+  }));
+  expect(response).toMatchObject({
+    result: {
+      isError: true,
+      content: [{ type: "text", text: expect.stringMatching(/omitted/) }],
+    },
+  });
 });
 
 it("bounds a diagnostic rewritten as a custom JSON field", async () => {

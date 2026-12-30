@@ -318,28 +318,31 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
     }
   }
   const plainText = blocks.flatMap(({ text, json }) => (json ? [] : [text])).join("\n");
-  const originalPlainText = source.originalContent
-    ? joinText(
-        source.originalContent.filter((block) => isTextBlock(block) && !parseErrorJson(block.text)),
-      )
-    : undefined;
-  const diagnostic = originalPlainText ?? plainText;
+  const originalPlain: string[] = [];
+  const originalErrors: string[] = [];
+  for (const block of source.originalContent ?? []) {
+    if (!isTextBlock(block)) {
+      continue;
+    }
+    const json = parseErrorJson(block.text);
+    if (json) {
+      const fields = readErrorFields(json.value);
+      if (Object.keys(fields).length > 0) {
+        originalErrors.push(JSON.stringify(fields));
+      }
+    } else {
+      originalPlain.push(block.text);
+    }
+  }
+  const diagnostic = source.originalContent ? originalPlain.join("\n") : plainText;
   if (diagnostic && details.status !== "error" && details.error !== diagnostic) {
     return bounded;
   }
+  // A formatter can combine several diagnostics under an unrelated key.
   const whole =
     typeof details.mcpServer === "string" ||
-    Boolean(originalPlainText) ||
-    source.originalContent?.some((block) => {
-      if (!isTextBlock(block)) {
-        return false;
-      }
-      const json = parseErrorJson(block.text);
-      return (
-        json !== undefined &&
-        isOversizedToolErrorText(JSON.stringify(readErrorFields(json.value)), limit)
-      );
-    }) === true;
+    originalPlain.length > 0 ||
+    isOversizedToolErrorText(originalErrors.join("\n"), limit);
   const shown = new Map<number, string>();
   let remaining = limit - encodedLength("\n") * (blocks.length - 1);
   for (const [position, { index, text, json }] of blocks

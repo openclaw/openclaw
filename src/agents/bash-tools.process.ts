@@ -41,7 +41,7 @@ import {
   renderExecExitLabel,
 } from "./bash-tools.exec-output.js";
 import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
-import { markProcessControl, markRunningProcessOutput } from "./bash-tools.process-output.js";
+import { markProcessControl, markProcessOutput } from "./bash-tools.process-output.js";
 import { ProcessToolOutputSchema } from "./bash-tools.process-schema.js";
 import {
   isProcessObservationAction,
@@ -218,6 +218,15 @@ export function collectFinishedProcess(
   reader: Pick<ProcessToolDefaults, "agentId" | "sessionKey"> | undefined,
   pollScope = currentPollScope(),
 ) {
+  const { text, details, acknowledge } = prepareFinishedProcess(finished, reader, pollScope);
+  return { text, details, acknowledge };
+}
+
+function prepareFinishedProcess(
+  finished: ProcessSession,
+  reader: Pick<ProcessToolDefaults, "agentId" | "sessionKey"> | undefined,
+  pollScope = currentPollScope(),
+) {
   resetPollRetrySuggestion(finished.id);
   const delivery = prepareSessionPoll(finished, pollScope);
   const { output: unreadOutput, outputDropped } = delivery;
@@ -227,15 +236,14 @@ export function collectFinishedProcess(
       ? "[earlier output is omitted from this poll; use action=log with offset and limit to inspect retained output]\n\n"
       : "[earlier output is omitted from this poll; omitted output is no longer available through action=log]\n\n"
     : "";
+  const prefix = renderExecDroppedOutputNote(finished) + retainedOutputNote;
   const text = appendExecTimeoutRetryGuidance(
-    renderExecDroppedOutputNote(finished) +
-      retainedOutputNote +
-      (output || "(no new output)") +
-      `\n\n${finishedSessionText(finished)}`,
+    prefix + (output || "(no new output)") + `\n\n${finishedSessionText(finished)}`,
     finished.exitReason,
   );
   return {
     text,
+    segment: { prefix, output },
     details: finishedSessionDetails(finished.id, finished),
     acknowledge: () => {
       delivery.acknowledge();
@@ -309,10 +317,10 @@ function processOutputResult(
   session: Pick<ProcessSession, "mcpTask"> | undefined,
   text: string,
   details: Record<string, unknown>,
-  live?: { prefix: string; output: string },
+  segment?: { prefix: string; output: string },
 ): AgentToolResult<unknown> {
-  if (live && details.status === "running") {
-    markRunningProcessOutput(details, text, live.prefix, live.output);
+  if (segment) {
+    markProcessOutput(details, text, segment.prefix, segment.output);
   }
   const result = textResult(text, details);
   return session?.mcpTask ? attachInternalToolResultContentSource(result, "network") : result;
@@ -323,13 +331,22 @@ function finishedProcessResult(
   reader: Pick<ProcessToolDefaults, "agentId" | "sessionKey"> | undefined,
   pollScope: object | undefined,
 ): AgentToolResult<unknown> {
-  const { text, details, acknowledge } = collectFinishedProcess(finished, reader, pollScope);
+  const { text, details, acknowledge, segment } = prepareFinishedProcess(
+    finished,
+    reader,
+    pollScope,
+  );
   return attachInternalToolResultAcknowledgement(
-    processOutputResult(finished, text, {
-      ...details,
-      output: text,
-      aggregated: finished.aggregated,
-    }),
+    processOutputResult(
+      finished,
+      text,
+      {
+        ...details,
+        output: text,
+        aggregated: finished.aggregated,
+      },
+      segment,
+    ),
     acknowledge,
   );
 }
