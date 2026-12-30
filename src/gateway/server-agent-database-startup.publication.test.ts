@@ -22,6 +22,7 @@ import {
   refreshPreparedModelRuntimeSnapshots,
   registerPreparedModelRuntimePublicationListener,
 } from "../agents/prepared-model-runtime.js";
+import * as refreshScope from "../agents/prepared-model-runtime.refresh-scope.js";
 import { getPreparedModelRuntimeStartupStatus } from "../agents/prepared-model-runtime.startup-status.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -586,9 +587,26 @@ it.for(["before", "after"] as const)(
         const pending = timing === "before" ? profile("first") : undefined;
         await releaseStartup();
         const gate = pending ?? profile("first");
-        await profile("observer");
-        expect(snapshot("observer")).toBeDefined();
-        expect(snapshot("first")).toBeUndefined();
+        const observer = vi.fn();
+        const unregister = registerPreparedModelRuntimePublicationListener(({ phase }) => {
+          if (phase === "published" && snapshot("observer")) {
+            observer();
+          }
+        });
+        using catalogs = vi.spyOn(refreshScope, "refreshCommittedProviderCatalogs");
+        try {
+          await profile("observer");
+          await nextEventLoopTurn();
+          expect(snapshot("observer")).toBeDefined();
+          expect(snapshot("first")).toBeUndefined();
+          expect(admission()?.code).toBe("agent-database-inspection-pending");
+          expect(observer).toHaveBeenCalledOnce();
+          expect(
+            catalogs.mock.calls.map(([owners]) => [...owners].map((owner) => owner.input.agentId)),
+          ).toEqual([["observer"]]);
+        } finally {
+          unregister();
+        }
         await releaseProjection();
         await gate;
         expect(admission()).toBeUndefined();

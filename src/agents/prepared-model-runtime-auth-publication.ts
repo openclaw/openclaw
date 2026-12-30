@@ -153,15 +153,20 @@ export class PreparedModelRuntimeAuthPublicationOwner {
     return undefined;
   }
 
-  resolve(
+  finishPublication(
     transaction: PreparedModelRuntimeAuthTransaction,
     owners: Map<string, PreparedModelRuntimeOwner>,
-  ): boolean {
+  ): ReadonlySet<PreparedModelRuntimeOwner> | undefined {
     if (this.#transaction !== transaction) {
-      return false;
+      return undefined;
     }
     if (!transaction.adoptedBy && transaction.ownerGates.size > 0) {
-      return false;
+      const { publishedOwners } = transaction;
+      if (!publishedOwners.size) {
+        return undefined;
+      }
+      transaction.publishedOwners = new Set();
+      return publishedOwners;
     }
     this.#transaction = undefined;
     this.clearOwnerGates(transaction);
@@ -179,7 +184,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
         );
       }
     }
-    return true;
+    return transaction.publishedOwners;
   }
 
   settleComponent(

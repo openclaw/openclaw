@@ -554,12 +554,11 @@ export function refreshPreparedModelRuntimeSnapshots(
                   return;
                 }
                 await drainPendingAuthMutations(() => {
-                  if (pendingModelRuntimeReplacement === replacement) {
-                    publish();
-                    return;
-                  }
                   if (requestEpoch === refreshRequestEpoch) {
-                    commitAuthPublication(transaction);
+                    commitAuthPublication(
+                      transaction,
+                      pendingModelRuntimeReplacement === replacement ? publish : undefined,
+                    );
                   }
                 }, options.pluginMetadataSnapshot);
               })
@@ -643,12 +642,10 @@ export function refreshPreparedModelRuntimeSnapshots(
     replyDispatchPublication.rebuild(owners.values());
     pendingModelRuntimeReplacement = undefined;
     startup?.complete();
-    if (adoptedAuthTransaction) {
-      authPublication.resolve(adoptedAuthTransaction, owners);
-    }
+    const authOwners =
+      adoptedAuthTransaction && authPublication.finishPublication(adoptedAuthTransaction, owners);
     replacement.resolve();
     notifyPreparedModelRuntimePublication({ phase: "published" });
-    const authOwners = adoptedAuthTransaction?.publishedOwners;
     refreshCommittedProviderCatalogs(
       authOwners?.size ? new Set([...configuredOwners, ...authOwners]) : configuredOwners,
     );
@@ -787,26 +784,30 @@ async function drainPendingAuthMutations(
   });
 }
 
-function commitAuthPublication(transaction: PreparedModelRuntimeAuthTransaction): void {
+function commitAuthPublication(
+  transaction: PreparedModelRuntimeAuthTransaction,
+  publishStartup?: () => void,
+): void {
   const replacement = getBlockingReplacement();
   if (replacement) {
     authPublication.adoptTransaction(transaction, replacement.gateId);
     return;
   }
-  if (!authPublication.resolve(transaction, owners)) {
-    return;
-  }
-  const recoveredDuringStartup =
-    getPreparedModelRuntimeStartupStatus()?.pendingAgents.length &&
-    [...transaction.publishedOwners].some((owner) => owner.provenance === "configured");
-  if (
-    pendingModelRuntimeReplacement?.degraded ||
-    recoveredDuringStartup ||
-    configuredOwnersAreRequestVisible(owners)
+  const publishedOwners = authPublication.finishPublication(transaction, owners);
+  if (publishStartup) {
+    publishStartup();
+  } else if (
+    publishedOwners &&
+    (pendingModelRuntimeReplacement?.degraded ||
+      (getPreparedModelRuntimeStartupStatus()?.pendingAgents.length &&
+        [...publishedOwners].some((owner) => owner.provenance === "configured")) ||
+      configuredOwnersAreRequestVisible(owners))
   ) {
     notifyPreparedModelRuntimePublication({ phase: "published" });
   }
-  refreshCommittedProviderCatalogs(transaction.publishedOwners);
+  if (publishedOwners?.size) {
+    refreshCommittedProviderCatalogs(publishedOwners);
+  }
 }
 
 function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): void {
