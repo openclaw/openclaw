@@ -12,7 +12,7 @@ index b6336e1eb18d5b229187ef0e58e7b6c84043841a..0d04106dde0f0613ba6757b375a0a689
              case 'tag': {
                  if (tag)
 diff --git a/browser/dist/parse/lexer.js b/browser/dist/parse/lexer.js
-index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..4b4cf566fd47cabbb96eeea88b1c81f770a7f490 100644
+index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..88e072ee2146dbaff89131ff5d34912a9fccc638 100644
 --- a/browser/dist/parse/lexer.js
 +++ b/browser/dist/parse/lexer.js
 @@ -101,6 +101,7 @@ const isNotAnchorChar = (ch) => !ch || invalidAnchorChars.has(ch);
@@ -72,6 +72,15 @@ index 6a8fc1b15c4d335c18c6fda1e2267348dfe3f3f7..4b4cf566fd47cabbb96eeea88b1c81f7
                  return 'flow';
              case '"':
              case "'":
+@@ -423,7 +425,7 @@ class Lexer {
+                 return yield* this.parseQuotedScalar();
+             case ':': {
+                 const next = this.charAt(1);
+-                if (this.flowKey || isEmpty(next) || next === ',') {
++                if (this.pyYaml || this.flowKey || isEmpty(next) || next === ',') {
+                     this.flowKey = false;
+                     yield* this.pushCount(1);
+                     yield* this.pushSpaces(true);
 @@ -459,12 +461,14 @@ class Lexer {
          let nl = qb.indexOf('\n', this.pos);
          if (nl !== -1) {
@@ -236,7 +245,7 @@ index 4c01430d7adbe2149483984d13261ead72cf56a4..42b7b2cb1ea507abacd8d5f3d27d4f78
      private pushUntil;
  }
 diff --git a/dist/parse/lexer.js b/dist/parse/lexer.js
-index 01d8643bfb9056375737344e6095bc789fe0cd4b..c5da42fa2518c6998f094fa7cf277f99ccc65dfd 100644
+index 01d8643bfb9056375737344e6095bc789fe0cd4b..289497919dbe5640e1c470a5c9651f66cca1bf2f 100644
 --- a/dist/parse/lexer.js
 +++ b/dist/parse/lexer.js
 @@ -103,6 +103,7 @@ const isNotAnchorChar = (ch) => !ch || invalidAnchorChars.has(ch);
@@ -296,6 +305,15 @@ index 01d8643bfb9056375737344e6095bc789fe0cd4b..c5da42fa2518c6998f094fa7cf277f99
                  return 'flow';
              case '"':
              case "'":
+@@ -425,7 +427,7 @@ class Lexer {
+                 return yield* this.parseQuotedScalar();
+             case ':': {
+                 const next = this.charAt(1);
+-                if (this.flowKey || isEmpty(next) || next === ',') {
++                if (this.pyYaml || this.flowKey || isEmpty(next) || next === ',') {
+                     this.flowKey = false;
+                     yield* this.pushCount(1);
+                     yield* this.pushSpaces(true);
 @@ -461,12 +463,14 @@ class Lexer {
          let nl = qb.indexOf('\n', this.pos);
          if (nl !== -1) {
