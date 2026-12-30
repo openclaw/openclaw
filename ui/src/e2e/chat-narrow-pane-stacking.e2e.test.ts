@@ -171,6 +171,7 @@ suite.define(() => {
         await region.getByRole("tab", { name: "Context" }).click();
         await expect.poll(() => lower.getAttribute("id")).toMatch(/context$/);
         expect(await chat.isVisible()).toBe(true);
+        expect(await savedColumn(page)).toMatchObject({ width: 430 });
       },
     );
   });

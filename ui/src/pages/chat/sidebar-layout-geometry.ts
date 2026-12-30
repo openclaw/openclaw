@@ -120,6 +120,7 @@ export function stackSidebarLayout(
   const conversationInMain = (sidebarMainPanel(layout)?.slot ?? "conversation") === "conversation";
   if (
     !column ||
+    layout.open === false ||
     layout.expanded ||
     dock === "bottom" ||
     stackedPanelHeightLimit(paneHeight) < SIDEBAR_MIN_HEIGHT_PX ||

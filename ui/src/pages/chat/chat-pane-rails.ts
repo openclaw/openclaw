@@ -80,17 +80,17 @@ export function createChatPaneRails(params: {
   const { state, sidebarLayout } = params;
   const isPanelVisible = (slot: SidebarSlotId) =>
     isSidebarSlotVisible(params.visibleLayout ?? sidebarLayout, slot);
-  const openPanelSlot = (slot: SidebarSlotId) => {
+  const openPanelSlot = (slot: SidebarSlotId, base = sidebarLayout) => {
     if (slot === "companion") {
       void state.openSessionCompanion?.("");
       return;
     }
-    params.updateSidebarLayout(openPreferredSidebarPanel(state, sidebarLayout, slot));
+    params.updateSidebarLayout(openPreferredSidebarPanel(state, base, slot));
     params.onOpenPanel?.(slot);
   };
-  const closePanelSlot = (slot: SidebarSlotId) => {
+  const closePanelSlot = (slot: SidebarSlotId, base = sidebarLayout) => {
     releaseAttachmentWorkspaceOwner(state, slot);
-    params.updateSidebarLayout(closeSlot(sidebarLayout, slot));
+    params.updateSidebarLayout(closeSlot(base, slot));
   };
   const togglePanelSlot = (slot: SidebarSlotId) =>
     isPanelVisible(slot) ? closePanelSlot(slot) : openPanelSlot(slot);

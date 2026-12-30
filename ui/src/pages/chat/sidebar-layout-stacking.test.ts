@@ -41,6 +41,7 @@ describe("narrow pane stacking", () => {
     ["swapped chat clipped below 312 px", layout("workspace", 430), 323, "bottom"],
     ["swapped chat fitted below 312 px", layout("workspace", 430), 600, "bottom"],
     ["swapped chat at its saved 270 px", layout("workspace", 270), 320, undefined],
+    ["closed swapped dock", layout("workspace", 430, { open: false }), 600, undefined],
   ] as const)("presents a %s", (_name, saved, paneWidth, dock) => {
     expect(stackSidebarLayout(saved, paneWidth).dock).toBe(dock);
   });
