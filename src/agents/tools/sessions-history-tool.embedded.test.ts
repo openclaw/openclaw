@@ -175,10 +175,7 @@ it("recovers older messages from a cursor-free retained archive at the Gateway b
     const sessionId = "legacy-history-recovery";
     const key = "agent:main:legacy-history-recovery";
     await captureRuntimeConfigAsyncReader()();
-    await replaceSessionEntry(
-      { agentId: "main", sessionKey: key },
-      { sessionId, updatedAt: 3 },
-    );
+    await replaceSessionEntry({ agentId: "main", sessionKey: key }, { sessionId, updatedAt: 3 });
     const target = "x".repeat(6000);
     const messages = [
       { role: "user", timestamp: 1, content: target },
