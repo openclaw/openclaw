@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { withStateDatabaseColdAdmissionAsync } from "../infra/gateway-state-owner-cold-admission.js";
 import {
   throwSqliteLifecycleErrors,
@@ -53,7 +54,14 @@ export function prepareStateReadAdmission<T>(
   return isStartupConfigStateRead()
     ? () =>
         withStateDatabaseColdAdmissionAsync(
-          { databasePath, signal, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
+          {
+            databasePath,
+            signal,
+            busyTimeoutMs: resolveTimeoutMs(
+              "database.sqlite.busy",
+              OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            ),
+          },
           prepare,
         )
     : prepare;

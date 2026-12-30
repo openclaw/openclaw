@@ -2,6 +2,7 @@ import {
   findNormalizedProviderValue,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -331,7 +332,10 @@ export async function loadSelectedProviderAccountCatalog(params: {
     workspaceDir: params.workspaceDir,
     env: process.env,
     authStore: selectedStore,
-    timeoutMs: 5_000,
+    timeoutMs: resolveTimeoutMs(
+      "agents.models-config-providers-catalog-context.selected-provider-account-catalog",
+      5_000,
+    ),
     resolveProviderAuth: (
       requested: string | undefined,
       options: Parameters<typeof lockedAuth>[1],

@@ -1,4 +1,5 @@
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { materializeErrorStack, throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -101,7 +102,13 @@ export type { PreparedModelCatalogRefreshOptions } from "./prepared-model-runtim
 
 const log = createSubsystemLogger("agents/prepared-model-runtime");
 const DEFAULT_MODEL_RUNTIME_BUILD_TIMEOUT_MS = 120_000;
-let modelRuntimeBuildTimeoutMs = DEFAULT_MODEL_RUNTIME_BUILD_TIMEOUT_MS;
+let testBuildTimeoutMs: number | undefined;
+const modelRuntimeBuildTimeoutMs = () =>
+  testBuildTimeoutMs ??
+  resolveTimeoutMs(
+    "agents.prepared-model.model-runtime-build",
+    DEFAULT_MODEL_RUNTIME_BUILD_TIMEOUT_MS,
+  );
 
 const owners = new Map<string, PreparedModelRuntimeOwner>();
 const agentBuildCompletions = new Map<string, Promise<void>>();
@@ -297,8 +304,8 @@ export async function publishPreparedModelRuntimeSnapshot(
     owners,
     agentBuildCompletions,
     options.providerDiscoveryTimeoutMs === undefined
-      ? modelRuntimeBuildTimeoutMs
-      : modelRuntimeBuildTimeoutMs + options.providerDiscoveryTimeoutMs,
+      ? modelRuntimeBuildTimeoutMs()
+      : modelRuntimeBuildTimeoutMs() + options.providerDiscoveryTimeoutMs,
     existing,
     options.provenance,
     options.catalogMode,
@@ -354,7 +361,7 @@ const preparedModelRuntimeLeaseContext = {
   retainedDirectRunOwners,
   retainedGatewayRunOwners,
   replyDispatchPublication,
-  getBuildTimeoutMs: () => modelRuntimeBuildTimeoutMs,
+  getBuildTimeoutMs: modelRuntimeBuildTimeoutMs,
   getGatewayLifecycleActive: isPreparedModelRuntimeGatewayLifecycleActive,
   getPendingReplacement: getAdmissionReplacement,
   ensureReady: (params: { agentId: string; abortSignal?: AbortSignal }) =>
@@ -517,7 +524,7 @@ export function refreshPreparedModelRuntimeSnapshots(
           replacement,
           owners: () => owners.values(),
           isCurrent: () => pendingModelRuntimeReplacement === replacement && isPublicationCurrent(),
-          timeoutMs: modelRuntimeBuildTimeoutMs,
+          timeoutMs: modelRuntimeBuildTimeoutMs(),
           warn: (message) => log.warn(message),
           publish: (readyOwners) => {
             replyDispatchPublication.rebuild(readyOwners);
@@ -592,7 +599,7 @@ export function refreshPreparedModelRuntimeSnapshots(
           agentBuildCompletions,
           gatewayLifecycleActive: isPreparedModelRuntimeGatewayLifecycleActive(),
           isPublicationCurrent,
-          buildTimeoutMs: modelRuntimeBuildTimeoutMs,
+          buildTimeoutMs: modelRuntimeBuildTimeoutMs(),
           progress: startup?.progress,
           acquisitionSignal,
           onPluginGenerationRetired: modelRuntimeRecovery.recoverPlugin,
@@ -663,7 +670,7 @@ async function drainPendingAuthMutations(
         isBuildCurrent,
         owners,
         agentBuildCompletions,
-        buildTimeoutMs: modelRuntimeBuildTimeoutMs,
+        buildTimeoutMs: modelRuntimeBuildTimeoutMs(),
         pluginMetadataSnapshot,
         ...(includeCredentialProviders ? { includeCredentialProviders: true } : {}),
         selectPluginGeneration: reuseGenerations ? (owner) => owner.pluginGeneration : undefined,
@@ -757,7 +764,7 @@ bindPreparedRuntimeAuthMaterializationPublisher(owners, notifyPreparedModelRunti
 
 async function resetPreparedModelRuntimeSnapshotsForTest(): Promise<void> {
   await closePreparedModelRuntimeSnapshots();
-  modelRuntimeBuildTimeoutMs = DEFAULT_MODEL_RUNTIME_BUILD_TIMEOUT_MS;
+  testBuildTimeoutMs = undefined;
 }
 
 if (process.env.VITEST || process.env.NODE_ENV === "test") {
@@ -766,7 +773,7 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
       resetPreparedModelRuntimeSnapshotsForTest,
       getPreparedModelRuntimeOwnerCountForTest: () => owners.size,
       setModelRuntimeBuildTimeoutMsForTest: (timeoutMs: number) => {
-        modelRuntimeBuildTimeoutMs = timeoutMs;
+        testBuildTimeoutMs = timeoutMs;
       },
     };
 }

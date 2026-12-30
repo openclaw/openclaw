@@ -218,7 +218,7 @@ function parseGatewayHealthRouteArgs(argv: string[]) {
       url,
       token: values.get("--token"),
       password: values.get("--password"),
-      timeout: timeout ?? "10000",
+      timeout,
       expectFinal: hasFlag(argv, "--expect-final"),
       json: true as const,
     },

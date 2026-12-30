@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 import { isRecord } from "./record-shared.mjs";
 import { fetchReleaseMain } from "./release-stable-phases.mts";
 import {
@@ -51,7 +52,7 @@ export async function syncBeta(ctx: ReleaseContext): Promise<void> {
       try {
         await pollRelease(ctx, {
           label,
-          timeoutMs: 20 * MINUTE,
+          timeoutMs: resolveTimeoutMs("release.beta-tag.sync", 20 * MINUTE),
           probe: async () => ((await betaSynced(ctx, true)) ? true : undefined),
         });
         synced = true;
@@ -79,7 +80,7 @@ export async function syncBeta(ctx: ReleaseContext): Promise<void> {
       }
       await pollRelease(ctx, {
         label: "beta dist-tag sync",
-        timeoutMs: 20 * MINUTE,
+        timeoutMs: resolveTimeoutMs("release.beta-tag.sync", 20 * MINUTE),
         next: [
           shellCommand("gh", ["run", "view", state.syncBeta.runId, "--repo", state.releasesRepo]),
           ctx.resume("sync-beta"),
@@ -127,7 +128,7 @@ export async function flipGithub(ctx: ReleaseContext): Promise<void> {
   ];
   const release = await pollRelease(ctx, {
     label: `GitHub release ${state.tag}`,
-    timeoutMs: 10 * MINUTE,
+    timeoutMs: resolveTimeoutMs("release.github.visibility", 10 * MINUTE),
     next,
     probe: () => readGithubRelease(ctx, true),
   });
@@ -262,7 +263,7 @@ export async function macos(ctx: ReleaseContext): Promise<void> {
     state.releasesRepo,
     state.macos.publishRunId,
     "macos",
-    2 * HOUR,
+    resolveTimeoutMs("release.macos.publish", 2 * HOUR),
     true,
   );
   if (published.conclusion !== "success") {
@@ -416,7 +417,13 @@ export async function closeout(ctx: ReleaseContext): Promise<void> {
   const { state } = ctx;
   ctx.log("closeout", "waiting for the publish parent and checking the shipped state on main");
   const publishId = required(state.publish.publishRunId, "publish parent run");
-  const parent = await waitForRun(ctx, state.repo, publishId, "closeout", 3 * HOUR);
+  const parent = await waitForRun(
+    ctx,
+    state.repo,
+    publishId,
+    "closeout",
+    resolveTimeoutMs("release.publish-parent", 3 * HOUR),
+  );
   state.closeout.publishRunConclusion = String(parent.conclusion);
   ctx.save();
   if (parent.conclusion !== "success") {
@@ -476,7 +483,13 @@ export async function closeout(ctx: ReleaseContext): Promise<void> {
     state.closeout.runId = dispatched.id;
     ctx.save();
   }
-  const run = await waitForRun(ctx, state.repo, state.closeout.runId, "closeout", HOUR);
+  const run = await waitForRun(
+    ctx,
+    state.repo,
+    state.closeout.runId,
+    "closeout",
+    resolveTimeoutMs("release.closeout", HOUR),
+  );
   if (run.conclusion !== "success" || !(await closeoutAssetsPresent(ctx))) {
     throw new ReleaseRefusal(
       run.conclusion !== "success"

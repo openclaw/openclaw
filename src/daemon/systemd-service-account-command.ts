@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { execFileUtf8 } from "./exec-file.js";
 
 const RUNUSER_PATHS = ["/usr/sbin/runuser", "/sbin/runuser"] as const;
@@ -22,7 +23,9 @@ export async function resolveServiceAccountName(account: string): Promise<string
   if (!/^\d+$/u.test(account)) {
     return account;
   }
-  const result = await execFileUtf8("/usr/bin/getent", ["passwd", account], { timeout: 1_000 });
+  const result = await execFileUtf8("/usr/bin/getent", ["passwd", account], {
+    timeout: resolveTimeoutMs("daemon.systemd-service-account-command.service-account-name", 1_000),
+  });
   const fields = result.stdout.trim().split(":");
   const name = fields[0];
   if (

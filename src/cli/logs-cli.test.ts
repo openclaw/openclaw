@@ -537,7 +537,11 @@ it("reuses one Gateway connection for --follow polls and keeps the --timeout dea
   expectText(stderr, ["stop after reconnect"]);
 });
 
-it("stops --follow when the reused connection closes for auth", async () => {
+it("applies the configured deadline to each follow poll and stops on an auth close", async () => {
+  readGatewayDispatchConfig.mockReturnValueOnce({
+    timeouts: { "cli.logs-cli-gateway.parse-logs-timeout": 75_000 },
+  });
+  const deadlines = vi.spyOn(AbortSignal, "timeout");
   const message = "gateway closed (4001): client invalidated";
   const request = vi.fn().mockRejectedValueOnce(new Error(message));
   callGatewayFromCli.mockImplementationOnce(async (_method, _opts, _params, extra) => {
@@ -548,6 +552,7 @@ it("stops --follow when the reused connection closes for auth", async () => {
   const { stderr } = await runFailure(follow);
 
   expect(callGatewayFromCli).toHaveBeenCalledTimes(1);
+  expect(deadlines.mock.calls).toEqual([[75_000], [75_000]]);
   expectText(stderr, [message], ["gateway disconnected"]);
 });
 

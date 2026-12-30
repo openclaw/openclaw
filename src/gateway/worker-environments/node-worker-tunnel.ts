@@ -1,4 +1,5 @@
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { sleepWithAbort } from "../../infra/backoff.js";
 import {
   NODE_WORKER_SANDBOX_EXEC_COMMAND,
@@ -21,6 +22,7 @@ import {
   type NodeWorkerSandboxExecRequest,
 } from "../../worker/node-sandbox-exec-protocol.js";
 import {
+  NODE_WORKER_WORKSPACE_TIMEOUT_MAX_MS,
   NODE_WORKSPACE_VALIDATE_DEVICE_FOLDER_COMMAND,
   parseNodeWorkerWorkspaceExecResult,
   type NodeWorkerWorkspaceExecInput,
@@ -75,7 +77,11 @@ import {
 import { boundedWorkerError } from "./worker-error.js";
 import { workerWorkspaceCommandSucceeded } from "./workspace-sync-helpers.js";
 
-const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
+const getDefaultCommandTimeoutMs = () =>
+  Math.min(
+    resolveTimeoutMs("gateway.node-worker-tunnel.command", 60_000),
+    NODE_WORKER_WORKSPACE_TIMEOUT_MAX_MS,
+  );
 const COMMAND_RESULT_GRACE_MS = 5_000;
 const RETRY_DELAY_MS = 100;
 const WORKSPACE_DIAGNOSTIC_MAX_CHARS = 500;
@@ -145,7 +151,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     drainNodeWorkerWorkspace({
       ...entry,
       gatewayNamespace,
-      timeoutMs: DEFAULT_COMMAND_TIMEOUT_MS,
+      timeoutMs: getDefaultCommandTimeoutMs(),
       findNode: (signal) => findNode(entry, signal),
       isAuthorized,
     });
@@ -165,9 +171,18 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       }
       command.assertCurrent?.();
     };
-    const commandTimeoutMs = command.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+    const requestedTimeoutMs = command.timeoutMs ?? getDefaultCommandTimeoutMs();
+    const commandTimeoutMs = command.transfer
+      ? requestedTimeoutMs
+      : Math.min(requestedTimeoutMs, NODE_WORKER_WORKSPACE_TIMEOUT_MAX_MS);
     const transportTimeoutMs =
-      addTimerTimeoutGraceMs(commandTimeoutMs, COMMAND_RESULT_GRACE_MS) ?? commandTimeoutMs;
+      addTimerTimeoutGraceMs(
+        commandTimeoutMs,
+        resolveTimeoutMs(
+          "gateway.node-worker-tunnel.command-result-grace",
+          COMMAND_RESULT_GRACE_MS,
+        ),
+      ) ?? commandTimeoutMs;
     const deadline = performance.now() + transportTimeoutMs;
     const signals = [entry.abortController.signal, AbortSignal.timeout(transportTimeoutMs)];
     if (command.signal) {
@@ -188,7 +203,9 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         ? [NODE_WORKSPACE_GIT_INSPECTION_COMMAND, ...command.argv.slice(3)]
         : [...command.argv],
       ...(command.input === undefined ? {} : { input: command.input }),
-      timeoutMs: commandTimeoutMs,
+      ...(command.transfer && commandTimeoutMs > NODE_WORKER_WORKSPACE_TIMEOUT_MAX_MS
+        ? {}
+        : { timeoutMs: commandTimeoutMs }),
       ...(command.resetWorkspace === undefined ? {} : { resetWorkspace: command.resetWorkspace }),
       ...(command.transfer === undefined ? {} : { transfer: command.transfer }),
       ...(command.seed === undefined ? {} : { seed: command.seed }),
@@ -254,6 +271,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           command: NODE_WORKER_WORKSPACE_EXEC_COMMAND,
           params,
           timeoutMs: remainingMs,
+          ...(input.transfer ? { workTimeoutMs: commandTimeoutMs } : {}),
           signal,
           onDispatchReady: () => {
             if (input.quiescence?.action === "acquire") {
@@ -434,7 +452,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           {
             ...entry,
             gatewayNamespace,
-            timeoutMs: DEFAULT_COMMAND_TIMEOUT_MS,
+            timeoutMs: getDefaultCommandTimeoutMs(),
             signal: shutdown.signal,
             findNode: (signal) => findNode(entry, signal),
             isAuthorized: () => stopping && retiredEntries.has(entry),

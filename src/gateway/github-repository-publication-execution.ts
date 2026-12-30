@@ -4,6 +4,7 @@ import path from "node:path";
 import { resolveGitHubHost } from "../agents/github-host-runtime.js";
 import { githubRepositoryUrl } from "../agents/github-host.js";
 import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { gitNullConfigPath } from "../infra/git-exec.js";
@@ -83,7 +84,7 @@ async function materializeRepositoryCheckpoint(params: {
       cwd: dir,
       env: options.index ? { ...env, GIT_INDEX_FILE: options.index } : env,
       input: options.input,
-      timeoutMs: 180_000,
+      timeoutMs: resolveTimeoutMs("gateway.github-repository-publication-execution.git", 180_000),
     });
     if (result.code !== 0) {
       throw new Error(`git ${args[0]} failed while preparing the repository checkpoint.`);
@@ -171,7 +172,14 @@ async function materializeRepositoryCheckpoint(params: {
       integrated,
       checkpoint,
     ],
-    { cwd: dir, env, timeoutMs: 180_000 },
+    {
+      cwd: dir,
+      env,
+      timeoutMs: resolveTimeoutMs(
+        "gateway.github-repository-publication-execution.materialize-repository-checkpoint",
+        180_000,
+      ),
+    },
   );
   if (merged.code !== 0) {
     throw new GitHubPublicationKnownFailure(

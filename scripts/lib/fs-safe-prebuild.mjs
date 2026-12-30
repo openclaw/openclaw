@@ -24,9 +24,8 @@ import {
 import { buildCmdExeCommandLine, resolveWindowsCmdExePath } from "../windows-cmd-helpers.mjs";
 import { FS_SAFE_NPM_CLI_PRELOAD_DATA_URL } from "./fs-safe-npm-cli-preload.generated.mjs";
 import { NPM_CLI_REPORT } from "./fs-safe-npm-cli-protocol.mjs";
+import { resolvePackageLifecycleTimeoutMs } from "./package-lifecycle-marker.mjs";
 
-const PROBE_TIMEOUT_MS = 10_000;
-const INSTALL_TIMEOUT_MS = 60_000;
 const scriptPath = fileURLToPath(resolveRuntimeBootstrapExternalEntrypointUrl("fsSafePrebuild"));
 
 async function probePrebuild(packageRoot) {
@@ -87,7 +86,7 @@ function runProbe(packageRoot, env) {
   const result = spawnSync(process.execPath, [scriptPath, "--probe", packageRoot], {
     encoding: "utf8",
     env,
-    timeout: PROBE_TIMEOUT_MS,
+    timeout: resolvePackageLifecycleTimeoutMs("install.native.probe", 10_000, env),
     windowsHide: true,
     maxBuffer: 64 * 1024,
   });
@@ -115,7 +114,7 @@ function inspectNpmCli(launcher, env, cwd) {
         .join(" "),
     },
     encoding: "utf8",
-    timeout: PROBE_TIMEOUT_MS,
+    timeout: resolvePackageLifecycleTimeoutMs("install.native.probe", 10_000, env),
     windowsHide: true,
     maxBuffer: 64 * 1024,
   });
@@ -202,7 +201,7 @@ function runNpmInstall(npmCli, ownerRoot, stageRoot, spec, env) {
     cwd: ownerRoot,
     env: childEnv,
     encoding: "utf8",
-    timeout: INSTALL_TIMEOUT_MS,
+    timeout: resolvePackageLifecycleTimeoutMs("install.native.download", 60_000, env),
     windowsHide: true,
     maxBuffer: 64 * 1024,
   });

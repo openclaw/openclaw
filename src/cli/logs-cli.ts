@@ -22,6 +22,7 @@ import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text
 import { createSafeStreamWriter } from "../../packages/terminal-core/src/stream-writer.js";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { readGatewayDispatchConfig } from "../config/gateway-dispatch-config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   buildGatewayConnectionDetails,
@@ -44,12 +45,9 @@ import { resolveGatewayLocalPortOverride } from "./gateway-port-option.js";
 import { addGatewayClientOptions } from "./gateway-rpc.js";
 import type { GatewayRpcOpts } from "./gateway-rpc.types.js";
 import { formatDocsHelp } from "./help-format.js";
-import {
-  parseLogsTimeoutMs,
-  requestLogsTail,
-  type LogsFollowConnection,
-} from "./logs-cli.gateway.js";
+import { requestLogsTail, type LogsFollowConnection } from "./logs-cli.gateway.js";
 import { parseLogsPositiveInt } from "./logs-cli.options.js";
+import { parseTimeoutMsWithFallback } from "./parse-timeout.js";
 
 type LogsTailPayload = Partial<Omit<LogsTailResult, "cursor">> & {
   source?: string;
@@ -87,6 +85,7 @@ type LogsCliOptions = GatewayRpcOpts & {
 };
 
 type LogsRequestOptions = LogsCliOptions & {
+  timeoutMs: number;
   localPortOverride?: number;
   connection: GatewayConnectionDetails;
   config?: OpenClawConfig;
@@ -299,7 +298,10 @@ export function registerLogsCli(program: Command) {
       throwExpectedCliError("--url must not be blank. Omit it to use the configured Gateway.");
     }
     const localPortOverride = resolveGatewayLocalPortOverride(rawOpts);
-    parseLogsTimeoutMs(rawOpts.timeout);
+    const explicitTimeoutMs =
+      logs.getOptionValueSource("timeout") === "default"
+        ? undefined
+        : parseTimeoutMsWithFallback(rawOpts.timeout, 30_000, { invalidType: "error" });
     let config: OpenClawConfig;
     let configUnavailable = false;
     try {
@@ -315,6 +317,9 @@ export function registerLogsCli(program: Command) {
     });
     const opts: LogsRequestOptions = {
       ...rawOpts,
+      timeoutMs:
+        explicitTimeoutMs ??
+        resolveTimeoutMs("cli.logs-cli-gateway.parse-logs-timeout", 30_000, config),
       localPortOverride,
       connection,
       ...(configUnavailable ? { config } : {}),

@@ -13,6 +13,8 @@ import {
   validRange as validSemverRange,
 } from "semver";
 import { resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SpawnResult } from "../process/exec.js";
 import { resolveUserPath, tryParseJson } from "../utils.js";
 import { resolveArchiveKind } from "./archive.js";
@@ -74,19 +76,35 @@ async function runNpmMetadataCommand(
   });
 }
 
-export async function loadNpmPackageVersions({
-  packageName,
-  timeoutMs,
-  ...commandOptions
-}: {
-  packageName: string;
+export type NpmMetadataLookupOptions = {
   timeoutMs?: number;
+  installTimeoutMs?: number;
+  config?: Pick<OpenClawConfig, "timeouts">;
   signal?: AbortSignal;
-}): Promise<string[] | null> {
-  const versions = await runNpmMetadataCommand(["view", packageName, "versions", "--json"], {
-    ...commandOptions,
-    timeoutMs: Math.max(timeoutMs ?? 0, 60_000),
-  });
+};
+
+function npmViewCommandOptions(params: NpmMetadataLookupOptions) {
+  return {
+    timeoutMs:
+      params.timeoutMs ??
+      resolveTimeoutMs(
+        "infra.install-source-utils.npm-spec-metadata",
+        Math.max(params.installTimeoutMs ?? 0, 60_000),
+        params.config,
+      ),
+    signal: params.signal,
+  };
+}
+
+export async function loadNpmPackageVersions(
+  params: NpmMetadataLookupOptions & {
+    packageName: string;
+  },
+): Promise<string[] | null> {
+  const versions = await runNpmMetadataCommand(
+    ["view", params.packageName, "versions", "--json"],
+    npmViewCommandOptions(params),
+  );
   if (versions.code !== 0) {
     return null;
   }
@@ -149,11 +167,11 @@ export function normalizeNpmViewMetadata(value: unknown, spec: string): NpmSpecR
   };
 }
 
-export async function resolveNpmSpecMetadata(params: {
-  spec: string;
-  timeoutMs?: number;
-  signal?: AbortSignal;
-}): Promise<
+export async function resolveNpmSpecMetadata(
+  params: NpmMetadataLookupOptions & {
+    spec: string;
+  },
+): Promise<
   | {
       ok: true;
       metadata: NpmSpecResolution;
@@ -166,10 +184,7 @@ export async function resolveNpmSpecMetadata(params: {
 > {
   const res = await runNpmMetadataCommand(
     ["view", params.spec, "name", "version", "dist.integrity", "dist.shasum", "openclaw", "--json"],
-    {
-      timeoutMs: Math.max(params.timeoutMs ?? 60_000, 60_000),
-      signal: params.signal,
-    },
+    npmViewCommandOptions(params),
   );
   if (res.code !== 0) {
     const raw = formatNpmCommandFailureOutput(res);
@@ -371,7 +386,9 @@ export async function resolveNpmPackArchiveMetadata(params: {
   const archivePath = archivePathResult.path;
   const archiveStat = await fs.stat(archivePath).catch(() => null);
   const archiveMetadataTimeoutMs =
-    archiveStat && archiveStat.size > 100 * 1024 * 1024 ? 300_000 : 60_000;
+    archiveStat && archiveStat.size > 100 * 1024 * 1024
+      ? resolveTimeoutMs("infra.install-source-utils.archive-metadata", 300_000)
+      : resolveTimeoutMs("infra.install-source-utils.archive-metadata", 60_000);
   const res = await runNpmMetadataCommand(
     ["pack", archivePath, "--ignore-scripts", "--dry-run", "--json"],
     {

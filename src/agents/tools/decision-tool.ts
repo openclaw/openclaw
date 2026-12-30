@@ -1,4 +1,5 @@
 import { getRuntimeConfig } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { listAvailableManifestContractPlugins } from "../../plugins/manifest-contract-eligibility.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
@@ -89,7 +90,7 @@ export function createDecisionTool(
           agentId,
           purpose: "decision_evaluate",
           rubricVersion: rubricVersion(batch),
-          timeoutMs: 30_000,
+          timeoutMs: resolveTimeoutMs("agents.decision-tool", 30_000),
           signal: operationSignal,
         },
         getPluginRegistryForContext(),

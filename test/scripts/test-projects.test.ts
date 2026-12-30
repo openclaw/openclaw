@@ -2130,6 +2130,42 @@ export const single = {
 });
 
 describe("changed export mock consumers", () => {
+  it("reads existing modules in one batch and keeps consumers of added modules", () => {
+    withTinyGitRepo(
+      {
+        "src/stable.ts": 'export const stable = "café";',
+        "src/changed.ts": "export const old = 1;",
+        "src/stable.test.ts": 'vi.mock("./stable.js", () => ({ stable: 1 }));',
+        "src/changed.test.ts": 'vi.mock("./changed.js", () => ({ old: 1 }));',
+        "src/added.test.ts": 'vi.mock("./added.js", () => ({}));',
+      },
+      (cwd) => {
+        const baseRef = gitTree(cwd);
+        const trace = path.join(cwd, "git.trace");
+        fs.writeFileSync(path.join(cwd, "src/stable.ts"), 'export const stable = "café 2";');
+        fs.writeFileSync(path.join(cwd, "src/changed.ts"), "export const fresh = 1;");
+        fs.writeFileSync(path.join(cwd, "src/added.ts"), "export const added = 1;");
+        const selected: string[] = [];
+        withEnv({ GIT_TRACE: trace }, () => {
+          changedPlan(["src/stable.ts", "src/added.ts", "src/changed.ts"], {
+            cwd,
+            baseRef,
+            boundedOwners: true,
+            onSelection: ({ rule, targets }) => {
+              if (rule === "mock-export-consumer") {
+                selected.push(...targets);
+              }
+            },
+          });
+        });
+        expect(selected.toSorted()).toEqual(["src/added.test.ts", "src/changed.test.ts"]);
+        const commands = fs.readFileSync(trace, "utf8");
+        expect(commands.match(/git cat-file --batch/gu)).toHaveLength(1);
+        expect(commands).not.toContain("git show ");
+      },
+    );
+  });
+
   it.each([
     {
       name: "type-only",

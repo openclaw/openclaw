@@ -6,6 +6,7 @@ import {
   createProviderApiKeyResolver,
   createProviderAuthResolver,
 } from "../agents/models-config.providers.secrets.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -66,7 +67,7 @@ export async function listLiveGenerationModels(params: {
           ? createProviderAuthResolver(...authInputs)(id, options)
           : { apiKey: undefined, mode: "none", source: "none" },
       includeLive: true,
-      timeoutMs: LIVE_CATALOG_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("media-generation.live-catalog", LIVE_CATALOG_TIMEOUT_MS),
     });
     const models = (rows ?? []).filter(
       (row) => row.kind === params.kind && normalizeProviderId(row.provider) === providerId,

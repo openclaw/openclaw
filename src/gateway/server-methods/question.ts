@@ -13,6 +13,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { assertAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../../agents/embedded-agent-runner/run-state.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { GatewayScheduler } from "../../infra/gateway-scheduler.js";
 import {
   handleQuestionChannelRequested,
@@ -358,7 +359,9 @@ export function createQuestionHandlers(
                 : {}),
             ...(sessionKey ? { sessionKey } : {}),
             ...(request.runId ? { runId: request.runId } : {}),
-            timeoutMs: request.timeoutMs ?? DEFAULT_QUESTION_TIMEOUT_MS,
+            timeoutMs:
+              request.timeoutMs ??
+              resolveTimeoutMs("gateway.question", DEFAULT_QUESTION_TIMEOUT_MS),
             isRequesterActive,
             requesterLifetime: producer && {
               signal: producer.authority.signal,

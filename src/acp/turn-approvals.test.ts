@@ -27,6 +27,7 @@ vi.mock("../agents/tools/gateway-caller-context.js", async (importOriginal) => (
 }));
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   clearNativeHookRelayPermissionsForTests();
   broker.owners.length = 0;
   vi.clearAllMocks();
@@ -171,6 +172,7 @@ it("reports an immediate no-route reply instead of treating it as a deny", async
 });
 
 it("cancels a pending approval when the backend attempt ends", async () => {
+  vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "approvals.plugin": 300_000 }));
   const ended = new AbortController();
   const waits: number[] = [];
   broker.requestApproval.mockResolvedValue({ id: "approval-1", expiresAtMs: 42 });
@@ -201,5 +203,8 @@ it("cancels a pending approval when the backend attempt ends", async () => {
     .request(request);
 
   await expect(pending).resolves.toEqual({ decision: null, reason: "cancelled" });
+  const timing = expect.objectContaining({ timeoutMs: 120_000, transportTimeoutMs: 310_000 });
+  expect(broker.requestApproval).toHaveBeenCalledWith(timing);
+  expect(broker.waitForApproval).toHaveBeenCalledWith(timing);
   expect(waits.at(-1)).toBe(42);
 });

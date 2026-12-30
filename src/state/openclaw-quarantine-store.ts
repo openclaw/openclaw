@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { applyPrivateModeSync } from "../infra/private-mode.js";
 import {
@@ -150,7 +151,10 @@ function withQuarantineWriter<T>(env: NodeJS.ProcessEnv, operation: (db: Databas
   mkdirSync(dir, { recursive: true, mode: OPENCLAW_QUARANTINE_DIR_MODE });
   applyPrivateModeSync(dir, OPENCLAW_QUARANTINE_DIR_MODE);
   const database = openNodeSqliteDatabase(storePath, {
-    timeout: OPENCLAW_QUARANTINE_BUSY_TIMEOUT_MS,
+    timeout: resolveTimeoutMs(
+      "database.sqlite.quarantine-busy",
+      OPENCLAW_QUARANTINE_BUSY_TIMEOUT_MS,
+    ),
   });
   let completed = false;
   try {
@@ -205,7 +209,10 @@ function readPersistedQuarantineDecision(
     return undefined;
   }
   const database = openSqliteReadOnlyDatabase(storePath, {
-    timeout: OPENCLAW_QUARANTINE_BUSY_TIMEOUT_MS,
+    timeout: resolveTimeoutMs(
+      "database.sqlite.quarantine-busy",
+      OPENCLAW_QUARANTINE_BUSY_TIMEOUT_MS,
+    ),
   });
   let outcome: { value: QuarantineDecision | undefined } | { error: unknown };
   try {
@@ -387,7 +394,10 @@ export function hasOpenClawDatabaseQuarantineClearWork(
       return true;
     }
     const database = openSqliteReadOnlyDatabase(storePath, {
-      timeout: OPENCLAW_QUARANTINE_BUSY_TIMEOUT_MS,
+      timeout: resolveTimeoutMs(
+        "database.sqlite.quarantine-busy",
+        OPENCLAW_QUARANTINE_BUSY_TIMEOUT_MS,
+      ),
     });
     try {
       return (

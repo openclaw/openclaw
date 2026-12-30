@@ -17,6 +17,7 @@ import {
 import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
@@ -85,7 +86,8 @@ export type { SystemAgentChatSession };
 const MAX_SYSTEM_AGENT_SESSIONS = 8;
 const SYSTEM_AGENT_SEED_HISTORY_LIMIT = 30;
 const DEFAULT_SYSTEM_AGENT_HISTORY_LIMIT = 100;
-const PROVIDER_AUTH_SESSION_TIMEOUT_MS = 25 * 60 * 1000;
+const getProviderAuthSessionTimeoutMs = () =>
+  resolveTimeoutMs("gateway.provider-auth-session", 25 * 60 * 1000);
 const PROVIDER_PREPARE_SESSION_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 async function acknowledgeDeliveredSystemAgentWelcome(
   session: SystemAgentChatSession,
@@ -212,7 +214,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
                 onCommitStarted: () => runnerSession.lockCancellation(),
               });
             },
-            { timeoutMs: PROVIDER_AUTH_SESSION_TIMEOUT_MS },
+            { timeoutMs: getProviderAuthSessionTimeoutMs() },
           ),
       });
     },
@@ -238,7 +240,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
             prompter,
           });
         },
-        timeoutMs: PROVIDER_AUTH_SESSION_TIMEOUT_MS,
+        timeoutMs: getProviderAuthSessionTimeoutMs(),
       });
     },
   ),
@@ -251,7 +253,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
         request,
         sessionId,
         activation,
-        timeoutMs: PROVIDER_AUTH_SESSION_TIMEOUT_MS,
+        timeoutMs: getProviderAuthSessionTimeoutMs(),
       });
     },
   ),
@@ -286,7 +288,12 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
                 runnerSession.setPreparedModelRef(modelRef);
               }
             },
-            { timeoutMs: PROVIDER_PREPARE_SESSION_TIMEOUT_MS },
+            {
+              timeoutMs: resolveTimeoutMs(
+                "gateway.provider-prepare-session",
+                PROVIDER_PREPARE_SESSION_TIMEOUT_MS,
+              ),
+            },
           ),
       });
     },

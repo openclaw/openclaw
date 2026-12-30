@@ -1,4 +1,5 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { NodePairingGeneration } from "../../infra/device-pairing-node-state.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -246,7 +247,14 @@ export async function waitForNodeReconnect(params: {
   lifecycle?: NodeWakeLifecycle;
   pairingGeneration?: string;
 }): Promise<boolean> {
-  const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, NODE_WAKE_RECONNECT_WAIT_MS, 1);
+  const timeoutMs = resolveTimerTimeoutMs(
+    params.timeoutMs,
+    resolveTimeoutMs(
+      "gateway.node-wake-state.node-wake-reconnect-wait",
+      NODE_WAKE_RECONNECT_WAIT_MS,
+    ),
+    1,
+  );
   const deadline = performance.now() + timeoutMs;
 
   for (;;) {

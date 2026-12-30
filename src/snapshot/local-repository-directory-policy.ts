@@ -8,6 +8,7 @@ import {
   type OwnerAndDaclResult,
   type WindowsAccessControlEntry,
 } from "@openclaw/fs-safe/permissions";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveSystemBin } from "../infra/resolve-system-bin.js";
 import { runExec } from "../process/exec.js";
 
@@ -234,7 +235,7 @@ async function resolveTrustedMacosAclPrincipals(): Promise<ReadonlySet<string>> 
     const trusted = new Set<string>();
     for (const username of usernames) {
       const { stdout } = await runExec(dsmemberutil, ["getuuid", "-U", username], {
-        timeoutMs: 5_000,
+        timeoutMs: resolveTimeoutMs("snapshot.local-repository-directory", 5_000),
         maxBuffer: 64 * 1024,
       });
       const uuid = stdout.trim();
@@ -259,7 +260,7 @@ async function assertTrustedMacosAcl(pathname: string, requirePrivate: boolean):
   try {
     const [result, trustedPrincipals] = await Promise.all([
       runExec(ls, ["-lden", "--", pathname], {
-        timeoutMs: 5_000,
+        timeoutMs: resolveTimeoutMs("snapshot.local-repository-directory", 5_000),
         maxBuffer: 1024 * 1024,
       }),
       resolveTrustedMacosAclPrincipals(),

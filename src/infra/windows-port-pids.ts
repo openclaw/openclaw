@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { parseWindowsNativeCommandLine } from "../process/windows-command-line.js";
 import { parseWindowsNetstatListeners } from "./ports-netstat.js";
 import type { PortUsageStatus } from "./ports-types.js";
@@ -12,7 +13,7 @@ import {
 } from "./windows-install-roots.js";
 import { decodeWindowsProcessOutput } from "./windows-process-start.js";
 
-const DEFAULT_TIMEOUT_MS = 5_000;
+const getDefaultTimeoutMs = () => resolveTimeoutMs("infra.windows-port-pids", 5_000);
 
 export type WindowsListeningPidsResult =
   | { ok: true; pids: number[] }
@@ -54,7 +55,7 @@ export function readWindowsListeningPidsOnPortSync(port: number): number[] {
 
 export function readWindowsListeningPidsResultSync(
   port: number,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
+  timeoutMs = getDefaultTimeoutMs(),
 ): WindowsListeningPidsResult {
   assertAppContainerSpawnSupported();
   const powershellPids = readListeningPidsViaPowerShell(port, timeoutMs);
@@ -101,7 +102,7 @@ export function readWindowsPortUsageSync(port: number, timeoutMs: number): PortU
     {
       env: resolveDiagnosticProcessEnv(),
       encoding: "utf8",
-      timeout: Math.min(Math.floor(timeoutMs), DEFAULT_TIMEOUT_MS),
+      timeout: Math.min(Math.floor(timeoutMs), getDefaultTimeoutMs()),
       windowsHide: true,
     },
   );
@@ -122,7 +123,7 @@ function extractWindowsCommandLine(raw: Buffer | string): string | null {
 
 export function readWindowsProcessArgsSync(
   pid: number,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
+  timeoutMs = getDefaultTimeoutMs(),
   env: NodeJS.ProcessEnv = process.env,
   deadlineMs?: number,
 ): string[] | null {
@@ -132,7 +133,7 @@ export function readWindowsProcessArgsSync(
 
 export function readWindowsProcessArgsResultSync(
   pid: number,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
+  timeoutMs = getDefaultTimeoutMs(),
   env: NodeJS.ProcessEnv = process.env,
   deadlineMs?: number,
 ): WindowsProcessArgsResult {

@@ -12,6 +12,7 @@ import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig, ConfigFileSnapshot } from "../config/config.js";
 import { collectIncludePathsRecursive } from "../config/includes-scan.js";
 import { resolveOAuthDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runExec } from "../process/exec.js";
 import { createLazyRuntimeModule, createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
@@ -77,7 +78,10 @@ function normalizeDockerProbeTimeoutMs(timeoutMs: number | undefined): number {
   if (Number.isFinite(timeoutMs) && timeoutMs !== undefined) {
     return Math.max(250, Math.floor(timeoutMs));
   }
-  return DEFAULT_SANDBOX_BROWSER_DOCKER_PROBE_TIMEOUT_MS;
+  return resolveTimeoutMs(
+    "security.sandbox-browser-docker-probe",
+    DEFAULT_SANDBOX_BROWSER_DOCKER_PROBE_TIMEOUT_MS,
+  );
 }
 
 async function withDockerProbeTimeout<T>(
@@ -348,7 +352,7 @@ export async function collectIncludeFilePermFindings(params: {
 export async function hasWritableDarwinAcl(directory: string): Promise<boolean> {
   const { stdout } = await runExec("/bin/ls", ["-lde", directory], {
     env: { ...process.env, LC_ALL: "C" },
-    timeoutMs: 3000,
+    timeoutMs: resolveTimeoutMs("security.audit-extra-async.has-writable-darwin-acl", 3000),
   });
   const trustedUsers = new Set(["user:root", "user:" + os.userInfo().username]);
   return stdout

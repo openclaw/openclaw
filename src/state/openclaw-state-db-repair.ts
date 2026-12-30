@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   prepareClientCredentialMigration,
   prepareClientCredentialMigrationCustody,
@@ -227,7 +228,10 @@ function* repairOpenedStateSchemaSteps(
     if (scope !== "automatic") {
       revokeSqliteDatabaseAdmissions(db);
     }
-    setSqliteBusyTimeout(db, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
+    setSqliteBusyTimeout(
+      db,
+      resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+    );
     const closeReadAdmission =
       scope === "automatic" ? undefined : openDoctorStateSchemaReadAdmission(db);
     try {
@@ -349,7 +353,7 @@ function* repairOpenedStateSchemaSteps(
           return applied;
         },
         {
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
           databaseLabel: pathname,
           operationLabel: "state.schema.version-migration",
         },
@@ -448,7 +452,10 @@ function* repairOpenedStateSchemaSteps(
               return recover();
             },
             {
-              busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+              busyTimeoutMs: resolveTimeoutMs(
+                "database.sqlite.busy",
+                OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+              ),
               databaseLabel: pathname,
               operationLabel: "state.schema.readability-recovery",
             },
@@ -621,7 +628,7 @@ function* repairOpenedStateSchemaSteps(
         return applied;
       },
       {
-        busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+        busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
         databaseLabel: pathname,
         operationLabel: "state.schema.repair",
       },

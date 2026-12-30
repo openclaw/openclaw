@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { Readable, type Writable } from "node:stream";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { RuntimeLogger } from "../plugins/runtime/types.js";
 import { onDecodedOutput } from "../process/decoded-output.js";
@@ -15,7 +16,8 @@ import { createMeetingOutputLoopbackVerifier } from "./output-loopback-verifier.
 import type { MeetingRealtimeAudioFormat } from "./realtime-audio-format.js";
 import type { MeetingRealtimeAudioTransport } from "./realtime-audio-transport.js";
 
-const LOCAL_BRIDGE_TERMINATION_GRACE_MS = 1_000;
+const getLocalBridgeTerminationGraceMs = () =>
+  resolveTimeoutMs("meeting-bot.local-bridge-termination-grace", 1_000);
 
 type BridgeProcess = MeetingBridgeProcess & {
   pid?: number;
@@ -102,7 +104,7 @@ export function createLocalMeetingRealtimeAudioTransport(params: {
   } catch (error) {
     outputProcess.on("error", () => {});
     void terminateMeetingBridgeProcess(outputProcess, {
-      graceMs: LOCAL_BRIDGE_TERMINATION_GRACE_MS,
+      graceMs: getLocalBridgeTerminationGraceMs(),
     });
     throw error;
   }
@@ -113,7 +115,7 @@ export function createLocalMeetingRealtimeAudioTransport(params: {
   let fatalHandler: (() => void) | undefined;
   let stopPromise: Promise<void> | undefined;
   const outputOwner = new MeetingOutputProcessOwner<BridgeProcess>(
-    LOCAL_BRIDGE_TERMINATION_GRACE_MS,
+    getLocalBridgeTerminationGraceMs(),
   );
   const outputLoopbackVerifier = createMeetingOutputLoopbackVerifier({
     audioFormat: params.audioFormat ?? "pcm16-24khz",

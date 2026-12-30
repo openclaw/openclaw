@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import {
   buildNativeHookRelayCommandWithStateDatabase,
@@ -51,6 +52,10 @@ export function buildNativeHookRelayCommandPlan(
         stateDbPath,
         remoteCredentialPath: options?.remoteCredentialPath,
         event,
+        registrationTimeoutMs:
+          params.config?.timeouts?.["cli.native-hook-bridge-registration"] !== undefined
+            ? resolveTimeoutMs("cli.native-hook-bridge-registration", 100, params.config)
+            : undefined,
         nice: params.command?.nice,
         timeoutMs: resolveNativeHookRelayCommandTimeoutMs(
           params.command?.timeoutMs,

@@ -4,6 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { isValidProfileName } from "../cli/profile-name.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type {
   ClientCredentialOperation,
   ClientCredentialResult,
@@ -125,7 +126,10 @@ export async function requestClientCredentialsFromApp(
   >({
     socketPath: path.join(directory, "mac-control.sock"),
     requestLine,
-    timeoutMs: 15_000,
+    timeoutMs: resolveTimeoutMs(
+      "infra.client-credential-ipc.request-client-credentials-from-app",
+      15_000,
+    ),
     signal,
     beforeSend: () => {
       signal?.throwIfAborted();

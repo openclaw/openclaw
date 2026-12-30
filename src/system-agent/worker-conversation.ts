@@ -8,6 +8,7 @@ import {
 } from "../agents/session-placement-admission.js";
 import { resolveAgentTimeoutMs } from "../agents/timeout.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { CommandLane } from "../process/lanes.js";
 import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
 import { resolveSystemAgentConfiguredRouteFromConfig } from "./inference-route.js";
@@ -43,7 +44,10 @@ async function runWorkerTurn(
   const configuredTimeout = resolveAgentTimeoutMs({ cfg: config });
   const timeoutMs =
     message === undefined
-      ? Math.min(configuredTimeout, SETUP_INFERENCE_TEST_TIMEOUT_MS)
+      ? Math.min(
+          configuredTimeout,
+          resolveTimeoutMs("system-agent.setup-inference-test", SETUP_INFERENCE_TEST_TIMEOUT_MS),
+        )
       : configuredTimeout;
   const welcomeTimeout = message === undefined ? AbortSignal.timeout(timeoutMs) : undefined;
   const signal =

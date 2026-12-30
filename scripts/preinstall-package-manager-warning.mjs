@@ -8,7 +8,10 @@ import {
   parseNodeReleaseVersion,
 } from "../node-version.mjs";
 import { createRuntimeProcessScriptFile } from "../runtime-process-scripts.generated.mjs";
-import { LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH } from "./lib/package-lifecycle-marker.mjs";
+import {
+  LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH,
+  resolvePackageLifecycleTimeoutMs,
+} from "./lib/package-lifecycle-marker.mjs";
 
 const allowedLifecyclePackageManagers = new Set(["pnpm", "npm", "yarn", "bun"]);
 const lifecyclePackageManagerLauncherAliases = new Map([
@@ -16,7 +19,6 @@ const lifecyclePackageManagerLauncherAliases = new Map([
   ["yarn-berry", "yarn"],
 ]);
 const NODE_ENGINE_CLAUSE_RE = /^\s*>=\s*v?(\d+\.\d+\.\d+)(?:\s+<\s*v?(\d+(?:\.\d+\.\d+)?))?\s*$/iu;
-const PACKAGE_CLI_NODE_PROBE_TIMEOUT_MS = 10_000;
 /**
  * @typedef {{
  *   version: string | null;
@@ -242,7 +244,7 @@ export function probePackageCliNodeRuntime(options = {}) {
         cwd,
         encoding: "utf8",
         env: childEnv,
-        timeout: PACKAGE_CLI_NODE_PROBE_TIMEOUT_MS,
+        timeout: resolvePackageLifecycleTimeoutMs("install.node.probe", 10_000, env),
         windowsHide: true,
       });
     } finally {

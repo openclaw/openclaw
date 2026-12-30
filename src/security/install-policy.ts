@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig, SecurityConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -432,7 +433,10 @@ export async function runInstallPolicy(params: {
     childEnv[key] = value;
   }
 
-  const timeoutMs = normalizePositiveTimerMs(exec.timeoutMs, DEFAULT_TIMEOUT_MS);
+  const timeoutMs = normalizePositiveTimerMs(
+    exec.timeoutMs,
+    resolveTimeoutMs("security.install", DEFAULT_TIMEOUT_MS),
+  );
   const noOutputTimeoutMs = normalizePositiveTimerMs(exec.noOutputTimeoutMs, timeoutMs);
   const maxOutputBytes = normalizePositiveInt(exec.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES);
   const cwd = path.dirname(secureCommandPath);

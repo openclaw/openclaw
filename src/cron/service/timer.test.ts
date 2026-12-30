@@ -10,11 +10,14 @@ import type { CronJob } from "../../cron/types.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { advanceCronActiveJobGeneration } from "../active-jobs.js";
+import { TEST_SCHEDULED_OCCURRENCE } from "../scheduled-occurrence.test-support.js";
+import { createCronScriptRuntime } from "../trigger-script.js";
 import { start, stop } from "./ops-lifecycle.js";
 import { add as addJob, update as updateJob } from "./ops-mutations.js";
 import { status as cronStatus } from "./ops-read.js";
 import { run } from "./ops-run.js";
 import { executeJobCore } from "./timer-execution.js";
+import { executeJobCoreWithTimeout } from "./timer-job-runner.js";
 import {
   createDueCommandJob,
   createDueIsolatedAgentJob,
@@ -85,6 +88,71 @@ function scriptFixture(
 
 describe("cron service timer seam coverage", () => {
   afterEach(() => states.forEach(stop));
+  it("captures one script budget for the scheduler and headless runner on each run", async () => {
+    const job = createDueScriptJob({ now });
+    const script = { kind: "script", script: "return {};", toolsAllow: [] } as const;
+    let observed: number | undefined;
+    let schedulerSignal: AbortSignal | undefined;
+    let release = createDeferred();
+    const runtime = createCronScriptRuntime({
+      config: {},
+      prepareRuntime: async ({ runtimeConfig }) => ({
+        context: { config: runtimeConfig, agentId: "main", sessionKey: "cron:test:timeout" },
+        createTools: async () => [],
+        scheduledToolPolicy: undefined,
+      }),
+      runHeadless: async ({ wallClockMs }) => {
+        observed = wallClockMs;
+        return { status: "completed", value: {}, output: [], toolCallCount: 0 };
+      },
+    });
+    const state = createCronServiceState({
+      cronConfig: { jobTimeoutMs: 17_000 },
+      admitScheduledOccurrence: async () => TEST_SCHEDULED_OCCURRENCE,
+      runScriptJob: async (request) => {
+        schedulerSignal = request.abortSignal;
+        vi.stubEnv("OPENCLAW_TIMEOUTS", '{"cron.script":900000}');
+        const result = await runtime.executePayload(request);
+        if (result.kind === "error") {
+          return { status: "error", error: result.error };
+        }
+        await release.promise;
+        return ok;
+      },
+    });
+    try {
+      for (const [preference, saved, budget] of [
+        [640_000, undefined, 640_000],
+        [undefined, undefined, 300_000],
+        [42_000, 300, 300_000],
+        [42_000, 5, 5_000],
+        [905_000, undefined, 900_000],
+      ] as const) {
+        vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "cron.script": preference }));
+        job.payload = {
+          ...script,
+          toolsAllow: [],
+          ...(saved === undefined ? {} : { timeoutSeconds: saved }),
+        };
+        observed = undefined;
+        release = createDeferred();
+        const running = executeJobCoreWithTimeout(state, job, { migrationPending: false });
+        try {
+          await vi.advanceTimersByTimeAsync(budget - 1);
+          expect.soft(observed).toBe(budget);
+          expect.soft(schedulerSignal?.aborted).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
+          expect.soft(schedulerSignal?.aborted).toBe(true);
+        } finally {
+          release.resolve();
+        }
+        expect.soft((await running).status).toBe("error");
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("startup ignores stale event schedule slots", async () => {
     const schedules: CronJob["schedule"][] = [
       { kind: "on-exit", command: "true" },

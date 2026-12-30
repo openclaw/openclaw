@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import {
@@ -16,7 +17,8 @@ import { mountTargetCoversPodmanInit, PODMAN_INIT_PATH } from "./podman-init-mou
 import { readPodmanVolatileStorageConfigFile } from "./podman-unsynced-root.js";
 import type { SandboxConfig, SandboxDockerConfig, SandboxWorkspaceAccess } from "./types.js";
 
-const SANDBOX_ENGINE_PROBE_TIMEOUT_MS = 30_000;
+const getSandboxEngineProbeTimeoutMs = () =>
+  resolveTimeoutMs("agents.sandbox-engine-probe", 30_000);
 const PODMAN_KEEP_ID_MAPPING_MIN_VERSION = [4, 3] as const;
 const PODMAN_GPUS_MIN_VERSION = [5, 0] as const;
 
@@ -79,7 +81,7 @@ function assertPodmanVersionAtLeast(
 }
 
 async function probePodman(args: string[]) {
-  const signal = AbortSignal.timeout(SANDBOX_ENGINE_PROBE_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(getSandboxEngineProbeTimeoutMs());
   try {
     return await execContainer(PODMAN_SANDBOX_ENGINE, args, { allowFailure: true, signal });
   } catch (error) {
@@ -87,7 +89,7 @@ async function probePodman(args: string[]) {
       throw error;
     }
     throw new Error(
-      `Podman did not answer \`podman ${args[0]}\` within ${SANDBOX_ENGINE_PROBE_TIMEOUT_MS / 1000}s. Check that Podman is responsive on the Gateway host (for example, \`podman info\`), then retry.`,
+      `Podman did not answer \`podman ${args[0]}\` within ${getSandboxEngineProbeTimeoutMs() / 1000}s. Check that Podman is responsive on the Gateway host (for example, \`podman info\`), then retry.`,
       { cause: error },
     );
   }
@@ -296,7 +298,9 @@ export async function validateSandboxContainerEngineTarget(
       await import("./docker-persistent-target.js");
     await assertDockerPersistentTargetCurrent(
       dockerPersistentTargetFromEngineTarget(expectedTarget),
-      AbortSignal.timeout(30_000),
+      AbortSignal.timeout(
+        resolveTimeoutMs("agents.podman.validate-sandbox-container-engine-target", 30_000),
+      ),
     );
   }
   if (engine.id === "podman") {

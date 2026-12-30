@@ -3,6 +3,7 @@ import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import type { SessionTranscriptRuntimeTarget } from "../../../config/sessions/session-accessor.js";
 import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import { resolveSessionStorePathForScope } from "../../../config/sessions/session-store-path.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import {
   getGatewayContextResolver,
@@ -119,7 +120,9 @@ export const hasPriorRequesterDeliveryMirror = async (
     return undefined;
   }
   const mirrorNotBefore = entry.execution.startedAt ?? entry.createdAt;
-  const mirrorNotAfter = Date.now() + 30_000;
+  const mirrorNotAfter =
+    Date.now() +
+    resolveTimeoutMs("agents.subagent-registry-lifecycle-delivery.mirror-not-after", 30_000);
   const expectedIdempotencyKey = buildAnnounceIdempotencyKey(
     buildAnnounceIdFromChildRun({
       childSessionKey: entry.childSessionKey,
@@ -148,7 +151,7 @@ export const hasPriorRequesterDeliveryMirror = async (
             limit: 25,
             maxChars: DELIVERY_MIRROR_HISTORY_MAX_CHARS,
           },
-          timeoutMs: 5_000,
+          timeoutMs: resolveTimeoutMs("agents.subagent-registry-lifecycle-delivery", 5_000),
         }),
     );
     const mirror = history.messages?.find((message) => {

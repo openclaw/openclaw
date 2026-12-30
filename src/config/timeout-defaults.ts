@@ -1,1 +1,4 @@
-export { resolvePackageTimeoutMs as resolveTimeoutMs } from "../../packages/normalization-core/src/timeout-defaults.ts";
+export {
+  resolvePackageTimeoutMs as resolveTimeoutMs,
+  resolvePackageTimeoutSeconds as resolveTimeoutSeconds,
+} from "../../packages/normalization-core/src/timeout-defaults.ts";

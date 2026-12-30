@@ -148,21 +148,30 @@ describe("operation timeout catalog", () => {
     expect(buildTimeoutCatalog(files.toReversed())).toEqual(result);
   });
   it.each([
-    ["resolvePackageTimeoutMs", "ms", 1500],
-    ["resolvePackageTimeoutSeconds", "s", 2],
-  ] as const)(
-    "recognizes an aliased %s from the internal resolver source",
-    (name, unit, fallback) => {
-      const file = "src/rpc/request.ts";
-      const text = [
-        `import { ${name} as budget } from "../../packages/normalization-core/src/timeout-defaults.ts";`,
-        `budget("rpc.request", ${fallback});`,
-      ].join("\n");
-      expect(buildTimeoutCatalog([{ file, text }])).toEqual([
-        { surface: "operation", key: "rpc.request", unit, fallback, locations: [`${file}:2`] },
-      ]);
-    },
-  );
+    [
+      "resolvePackageTimeoutMs",
+      "ms",
+      1500,
+      "../../packages/normalization-core/src/timeout-defaults.ts",
+    ],
+    [
+      "resolvePackageTimeoutSeconds",
+      "s",
+      2,
+      "../../packages/normalization-core/src/timeout-defaults.ts",
+    ],
+    ["resolvePackageTimeoutMs", "ms", 1500, "@openclaw/normalization-core/timeout-defaults"],
+    ["resolvePackageTimeoutSeconds", "s", 2, "@openclaw/normalization-core/timeout-defaults"],
+  ] as const)("recognizes an aliased %s (%s, %i) from %s", (name, unit, fallback, source) => {
+    const file = "src/rpc/request.ts";
+    const text = [
+      `import { ${name} as budget } from "${source}";`,
+      `budget("rpc.request", ${fallback});`,
+    ].join("\n");
+    expect(buildTimeoutCatalog([{ file, text }])).toEqual([
+      { surface: "operation", key: "rpc.request", unit, fallback, locations: [`${file}:2`] },
+    ]);
+  });
 
   it("resolves numeric imports and re-exports from the selected sources without running them", () => {
     const files = [
@@ -251,6 +260,50 @@ describe("operation timeout catalog", () => {
       ["wear", "watchRpc", "ms", "set by caller or enclosing policy"],
     ]);
   });
+  it("keeps standalone installer defaults separate from explicit seconds and PowerShell", () => {
+    const rows = buildTimeoutCatalog([
+      {
+        file: "scripts/install.sh",
+        text: [
+          'if [[ -n "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-}" ]]; then',
+          '  echo "$OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS"',
+          "else",
+          "    installer_timeout_ms installer.probe 5000",
+          "fi",
+          "# installer_timeout_ms installer.probe 1000",
+          "echo installer_timeout_ms installer.probe 7500",
+        ].join("\n"),
+      },
+      { file: "scripts/install.ps1", text: "Get-InstallerTimeoutMs installer.probe $budget" },
+    ]);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        {
+          surface: "environment operation",
+          key: "installer.probe",
+          unit: "ms",
+          fallback: 5000,
+          locations: ["scripts/install.sh:4"],
+        },
+        {
+          surface: "environment operation",
+          key: "installer.probe",
+          unit: "ms",
+          fallback: "runtime-dependent",
+          locations: ["scripts/install.ps1:1"],
+        },
+        {
+          surface: "env",
+          key: "OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS",
+          unit: "s",
+          fallback: "set by caller or enclosing policy",
+          locations: ["scripts/install.sh:1"],
+        },
+      ]),
+    );
+    expect(rows).toHaveLength(3);
+  });
+
   it("includes schema-only settings and shipped QA suite controls but not counters or test cases", () => {
     const suite =
       'import {resolveTimeoutMs} from "../../../src/config/timeout-defaults.js"; resolveTimeoutMs("qa.fetch", 2000);';
@@ -264,6 +317,10 @@ describe("operation timeout catalog", () => {
         {
           file: "extensions/qa-lab/src/suite-runtime-probe.test.ts",
           text: suite.replace("qa.fetch", "qa.test-only"),
+        },
+        {
+          file: "scripts/entrypoint.sh",
+          text: 'wait="${OPENCLAW_READY_TIMEOUT_MS:-$(timeout_ms sandbox.ready 12000)}"',
         },
         { file: "scripts/install.sh", text: 'need="${OPENCLAW_DOCKER_BUILD_REQUIRE_TIMEOUT:-1}"' },
       ],
@@ -280,7 +337,9 @@ describe("operation timeout catalog", () => {
     );
     expect(entries.map(({ surface, key, fallback }) => [surface, key, fallback])).toEqual([
       ["config", "tools.readTimeoutMs", 5000],
+      ["env", "OPENCLAW_READY_TIMEOUT_MS", "operation: sandbox.ready"],
       ["environment operation", "plugin.knowledge.gmail-cli", 900_000],
+      ["environment operation", "sandbox.ready", 12000],
       ["operation", "qa.fetch", 2000],
     ]);
   });

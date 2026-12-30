@@ -1,6 +1,7 @@
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { runExec, spawnCommand } from "../../process/exec.js";
 
 const OPEN_PATH_TIMEOUT_MS = 5_000;
@@ -75,7 +76,7 @@ async function observeXdgOpenStartup(command: OpenPathCommand): Promise<void> {
             : commandError;
         },
       ),
-    XDG_OPEN_STARTUP_OBSERVATION_MS,
+    resolveTimeoutMs("gateway.open-path.startup", XDG_OPEN_STARTUP_OBSERVATION_MS),
     () => releaseStderr(false),
   );
 }
@@ -90,7 +91,7 @@ export async function execOpenPath(
   }
   await runExec(command.command, command.args, {
     logOutput: false,
-    timeoutMs: OPEN_PATH_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("gateway.open-path", OPEN_PATH_TIMEOUT_MS),
   });
 }
 

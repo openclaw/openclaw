@@ -9,6 +9,7 @@ import { parseGatewayClientPortOption } from "../cli/gateway-port-option.js";
 import { parseTimeoutMsWithFallback } from "../cli/parse-timeout.js";
 import { withProgress } from "../cli/progress.js";
 import { readBestEffortConfig, resolveGatewayPort } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { ensureExplicitGatewayAuth, resolveExplicitGatewayAuth } from "../gateway/call.js";
 import {
   resolveGatewayDeviceAuthRoute,
@@ -85,7 +86,11 @@ export async function gatewayStatusCommand(
   const startedAt = monotonicNow();
   const cfg = await readBestEffortConfig();
   const rich = isRich() && opts.json !== true;
-  const defaultTimeoutMs = 3000;
+  const defaultTimeoutMs = resolveTimeoutMs(
+    "cli.gateway.probe",
+    resolveTimeoutMs("commands.gateway-status.command", 3_000, cfg),
+    cfg,
+  );
   const overallTimeoutMs = parseTimeoutMsWithFallback(opts.timeout, defaultTimeoutMs, {
     invalidType: "error",
   });
@@ -103,7 +108,10 @@ export async function gatewayStatusCommand(
     tailnetIPv4: tailnetIPv4 ?? null,
   };
   const remotePort = portOverride ?? resolveGatewaySshRemotePort(cfg);
-  const discoveryTimeoutMs = Math.min(1200, overallTimeoutMs);
+  const discoveryTimeoutMs = Math.min(
+    resolveTimeoutMs("infra.bonjour-discovery", 1200, cfg),
+    overallTimeoutMs,
+  );
   const hasExplicitUrl = typeof opts.url === "string" && opts.url.trim().length > 0;
   const useConfiguredRemoteTargets = portOverride === undefined || hasExplicitUrl;
 
@@ -181,7 +189,8 @@ export async function gatewayStatusCommand(
         },
         async () => {
           const discoveryTask = discoverGatewayBeacons({
-            timeoutMs: discoveryTimeoutMs,
+            timeoutMs: Math.min(discoveryTimeoutMs, remainingMs()),
+            config: cfg,
             deadlineMs,
             signal: controller.signal,
             wideAreaDomain,
@@ -218,7 +227,7 @@ export async function gatewayStatusCommand(
                 target.kind === "localLoopback" && localCertificate?.ok
                   ? localCertificate.value.fingerprintSha256
                   : undefined,
-              timeoutMs: Math.max(1, resolveProbeBudgetMs(remainingMs(), target)),
+              timeoutMs: Math.max(1, resolveProbeBudgetMs(remainingMs(), target, cfg)),
               signal: controller.signal,
             });
             if (timedOut && probe.error === "aborted") {
@@ -267,7 +276,10 @@ export async function gatewayStatusCommand(
                   const config = await resolveSshConfig(parsed, {
                     explicitPort: parsed.explicitPort,
                     identity: sshIdentity ?? undefined,
-                    timeoutMs: Math.min(800, remainingMs()),
+                    timeoutMs: Math.min(
+                      resolveTimeoutMs("infra.ssh-config", 800, cfg),
+                      remainingMs(),
+                    ),
                     signal: controller.signal,
                   });
                   if (config) {
@@ -310,7 +322,10 @@ export async function gatewayStatusCommand(
                 hostKeyPolicy: cfg.gateway?.remote?.sshHostKeyPolicy,
                 localPortPreferred: remotePort,
                 remotePort,
-                timeoutMs: Math.min(1500, remainingMs()),
+                timeoutMs: Math.min(
+                  resolveTimeoutMs("commands.gateway-status.ssh-tunnel-start", 1500, cfg),
+                  remainingMs(),
+                ),
                 signal: controller.signal,
               });
             } catch (err) {

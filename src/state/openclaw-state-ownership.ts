@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   assertStateDatabaseAccessAllowed,
   GatewayStateOwnerContentionError,
@@ -175,7 +176,7 @@ export function inspectOwnershipThroughConnection(
   try {
     closeAdmission = openStateSchemaReadAdmission?.(database);
     database.exec(
-      `PRAGMA busy_timeout = ${OPENCLAW_SQLITE_BUSY_TIMEOUT_MS}; PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;`,
+      `PRAGMA busy_timeout = ${resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS)}; PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;`,
     );
     return runSqliteReadSnapshotSync(database, () =>
       inspectOpenClawStateOwnershipFromDatabase(database, databasePath),
@@ -216,7 +217,7 @@ export function inspectOpenClawStateOwnershipInProcess(
   ) {
     return withSqliteSourceReadDatabase(databasePath, "source", (database) => {
       database.exec(
-        `PRAGMA busy_timeout = ${OPENCLAW_SQLITE_BUSY_TIMEOUT_MS}; PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;`,
+        `PRAGMA busy_timeout = ${resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS)}; PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;`,
       );
       return runSqliteReadSnapshotSync(
         database,

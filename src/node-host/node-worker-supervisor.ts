@@ -1,6 +1,10 @@
 import path from "node:path";
-import { NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+import {
+  WORKER_CONNECTION_TIMEOUTS_PROTOCOL_FEATURE,
+  NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE,
+} from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { withTimeout } from "../infra/fs-safe.js";
@@ -183,6 +187,12 @@ class NodeWorkerSupervisor {
     const descriptor: WorkerLaunchDescriptor = {
       ...input.descriptor,
       connectionEndpoint: parsedEndpoint,
+      ...(input.connectionTimeouts &&
+      input.descriptor.admission.handshake.protocolFeatures.includes(
+        WORKER_CONNECTION_TIMEOUTS_PROTOCOL_FEATURE,
+      )
+        ? { connectionTimeouts: input.connectionTimeouts }
+        : {}),
     };
     const claimInput: NodeWorkerLaunchClaim = {
       launchId: input.launchId,
@@ -651,7 +661,14 @@ class NodeWorkerSupervisor {
         sendNodeWorkerInput(active.adapter, { type: "cancel", turnId: expected.launchId }).then(
           () => turn.done,
         ),
-        NODE_WORKER_STOP_GRACE_MS + NODE_WORKER_FORCE_STOP_WAIT_MS,
+        resolveTimeoutMs(
+          "node-host.node-worker-supervisor-ownership.node-worker-stop-grace",
+          NODE_WORKER_STOP_GRACE_MS,
+        ) +
+          resolveTimeoutMs(
+            "node-host.node-worker-supervisor-ownership.node-worker-force-stop-wait",
+            NODE_WORKER_FORCE_STOP_WAIT_MS,
+          ),
         { message: "node worker turn cancellation did not settle" },
       );
     } catch {

@@ -6,6 +6,7 @@ import {
   sanitizeExecApprovalWarningText,
 } from "../infra/exec-approval-text-sanitize.js";
 import {
+  DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
   truncatePluginApprovalDetail,
   type PluginApprovalRequestPayload,
 } from "../infra/plugin-approvals.js";
@@ -44,7 +45,6 @@ export async function requestMcpAppToolApproval(params: {
       ),
     ),
   );
-  const timeoutMs = 120_000;
   const toolCallId = randomUUID();
   const payload: PluginApprovalRequestPayload = {
     pluginId: "bundle-mcp",
@@ -87,7 +87,11 @@ export async function requestMcpAppToolApproval(params: {
     turnSourceAccountId: null,
     turnSourceThreadId: null,
   };
-  const record = manager.create(payload, timeoutMs, "plugin:" + randomUUID());
+  const record = manager.create(
+    payload,
+    DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
+    "plugin:" + randomUUID(),
+  );
   record.approvalAuthority = () => {
     assertCurrent();
     return true;
@@ -96,7 +100,7 @@ export async function requestMcpAppToolApproval(params: {
     (signal): signal is AbortSignal => signal !== undefined,
   );
   bindApprovalRequesterMetadata({ record, client: options.client });
-  const { decision } = await manager.register(record, timeoutMs);
+  const { decision } = await manager.register(record, DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS);
   assertCurrent();
   await handlePendingApprovalRequestWithDelivery({
     approvalKind: "plugin",

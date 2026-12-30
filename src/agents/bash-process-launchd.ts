@@ -3,9 +3,14 @@ import { chmod, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import {
+  asSafeIntegerInRange,
+  MAX_TIMER_TIMEOUT_MS,
+} from "@openclaw/normalization-core/number-coercion";
 import { isSupported, readProcessIdentity } from "@openclaw/proc-safe/identity";
 import { resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { DURABLE_PROCESS_LAUNCHD_LABEL_PREFIX } from "../daemon/constants.js";
 import { hasErrnoCode } from "../infra/errors.js";
 import { describeLiveProcesses } from "../process/supervisor/service-child-group-ownership.js";
@@ -22,7 +27,7 @@ import {
 import { DURABLE_LAUNCHD_WRAPPER_SOURCE } from "./bash-process-launchd-wrapper.js";
 
 type WrapperStatus =
-  | { phase: "running"; pgid: number; startedAt: number }
+  | { phase: "running"; pgid: number; startedAt: number; killGraceMs?: number }
   | {
       phase: "exited";
       exitCode: number | null;
@@ -35,7 +40,7 @@ type WrapperStatus =
 
 const REQUIREMENT =
   "Durable exec requires Gateway-host execution on Linux with systemd 250 or newer, or on macOS from a logged-in user's GUI (Aqua) session. Use ordinary background exec on unsupported hosts.";
-const KILL_GRACE_MS = 10_000;
+const getKillGraceMs = () => resolveTimeoutMs("agents.kill-grace", 10_000);
 const failure = () =>
   new Error(
     "Durable process control was not confirmed; inspect process status and `launchctl list` before retrying.",
@@ -228,7 +233,7 @@ async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ uni
     logPath: params.logPath,
     statusPath: file(label, ".status.json"),
     timeoutMs: params.timeoutMs ?? 0,
-    killGraceMs: KILL_GRACE_MS,
+    killGraceMs: getKillGraceMs(),
   };
   await writeFile(specPath, JSON.stringify(spec), { flag: "wx", mode: 0o600 });
   const strings = (values: string[]) =>
@@ -248,7 +253,7 @@ ${environment}<key>WorkingDirectory</key>${strings([directory()])}
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><false/>
 <key>ProcessType</key><string>Interactive</string>
-<key>ExitTimeOut</key><integer>${KILL_GRACE_MS / 1000 + 5}</integer>
+<key>ExitTimeOut</key><integer>${Math.ceil(spec.killGraceMs / 1000) + 5}</integer>
 <key>SoftResourceLimits</key><dict><key>Core</key><integer>0</integer></dict>
 <key>HardResourceLimits</key><dict><key>Core</key><integer>0</integer></dict>
 <key>StandardOutPath</key>${strings([params.logPath])}
@@ -270,7 +275,16 @@ ${environment}<key>WorkingDirectory</key>${strings([directory()])}
 
 async function stopDurableProcess(label: string, options: StopOptions = {}): Promise<void> {
   assertLabel(label);
-  const deadline = Date.now() + KILL_GRACE_MS + 5_000;
+  const launched = await readStatus(label);
+  const graceMs =
+    launched?.phase === "running"
+      ? (asSafeIntegerInRange(launched.killGraceMs, { min: 1, max: MAX_TIMER_TIMEOUT_MS }) ??
+        10_000)
+      : getKillGraceMs();
+  const deadline =
+    Date.now() +
+    graceMs +
+    resolveTimeoutMs("agents.bash-process-launchd.stop-durable-process", 5_000);
   let signalled = false;
   let observed = await readDurableProcess(label);
   while (observed.state === "running") {

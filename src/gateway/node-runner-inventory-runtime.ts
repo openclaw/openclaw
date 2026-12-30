@@ -345,6 +345,7 @@ export function isNodeWorkerSupervisorProofCurrent(
     commands?: readonly string[];
     environmentSession?: boolean;
     statusWait?: boolean;
+    connectionTimeouts?: boolean;
     preparedWorkspace?: boolean;
     capturedExecPolicy?: boolean;
     sandboxExec?: boolean;
@@ -365,6 +366,7 @@ export function isNodeWorkerSupervisorProofCurrent(
     (!requirements.launchEligibility || availableWorkerSlots(current.workerHost.capacity) > 0) &&
     (!requirements.environmentSession ||
       current.workerHost.environmentSession === NODE_WORKER_ENVIRONMENT_SESSION_VERSION) &&
+    (!requirements.connectionTimeouts || current.workerHost.connectionTimeouts === true) &&
     (!requirements.statusWait ||
       current.workerHost.statusWait === NODE_WORKER_STATUS_WAIT_VERSION) &&
     (!requirements.preparedWorkspace ||

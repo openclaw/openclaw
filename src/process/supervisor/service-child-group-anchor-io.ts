@@ -2,6 +2,7 @@ import { closeSync } from "node:fs";
 import type { Socket } from "node:net";
 import { PassThrough, pipeline, type Readable, type Writable } from "node:stream";
 import { finished } from "node:stream/promises";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { EXIT_STDIO_MAX_DRAIN_MS } from "../child-process.js";
 import { releaseProcessStdin } from "../release-stdin.js";
 import type { SpawnStdioEntry } from "../spawn-secret-input.js";
@@ -49,12 +50,16 @@ export async function waitForCommandOutput(
   relays: CommandOutputRelay[],
   settled: Promise<unknown>,
 ): Promise<void> {
-  const deadline = performance.now() + EXIT_STDIO_MAX_DRAIN_MS;
+  const drainMs = resolveTimeoutMs("process.exit-stdio-max-drain", EXIT_STDIO_MAX_DRAIN_MS);
+  const deadline = performance.now() + drainMs;
   const completed = settled.then(() => true);
   const settledWithin = (ms: number) => Promise.race([completed, delay(ms).then(() => false)]);
-  let done = await settledWithin(ROOT_EXIT_OUTPUT_GRACE_MS);
+  const graceMs = resolveTimeoutMs("process.root-exit-output-grace", ROOT_EXIT_OUTPUT_GRACE_MS);
+  let done = await settledWithin(Math.min(graceMs, drainMs));
   while (!done && performance.now() < deadline && relays.some((relay) => relay.isDraining())) {
-    done = await settledWithin(OUTPUT_DRAIN_POLL_MS);
+    done = await settledWithin(
+      Math.min(OUTPUT_DRAIN_POLL_MS, Math.ceil(deadline - performance.now())),
+    );
   }
 }
 

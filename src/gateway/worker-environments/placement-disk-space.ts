@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionPlacementDiskSpace } from "../../../packages/gateway-protocol/src/schema/session-placement.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
@@ -179,7 +180,7 @@ export function createWorkerPlacementDiskSpaceMonitor(params: {
       signal,
       transportRetry: "idempotent",
       argv: ["node", "-e", REMOTE_DISK_SPACE_PROBE_JS, placement.remoteWorkspaceDir],
-      timeoutMs: DISK_SPACE_PROBE_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("gateway.disk-space-probe", DISK_SPACE_PROBE_TIMEOUT_MS),
     });
     signal?.throwIfAborted();
     if (result.termination !== "exit" || result.code !== 0) {

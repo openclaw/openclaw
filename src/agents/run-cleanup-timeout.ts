@@ -5,6 +5,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { raceWithTimeout } from "@openclaw/retry";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { beginCleanupStep, finishCleanupStep } from "../infra/agent-cleanup-metrics.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
@@ -132,7 +133,7 @@ async function settleAgentCleanupStep(
         ? parseStrictPositiveInteger(env[TRAJECTORY_FLUSH_TIMEOUT_ENV])
         : undefined) ??
       parseStrictPositiveInteger(env[AGENT_CLEANUP_STEP_TIMEOUT_ENV]) ??
-      AGENT_CLEANUP_STEP_TIMEOUT_MS;
+      resolveTimeoutMs("agents.run-cleanup.agent-cleanup-step", AGENT_CLEANUP_STEP_TIMEOUT_MS);
   }
   const ticket = beginCleanupStep(params.step);
   let timedOut = false;

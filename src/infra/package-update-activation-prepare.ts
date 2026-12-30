@@ -6,6 +6,7 @@ import path from "node:path";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { captureUpdateCommandExecutorAuthority } from "../cli/update-cli/update-command-executor.js";
 import { UpdateCommandRecoveryPendingError } from "../cli/update-cli/update-command-recovery-error.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveBunRuntimeInfo } from "../daemon/runtime-paths.js";
 import { requireDirectorySync, syncDirectory } from "./directory-durability.js";
 import { ignoreMissingPath } from "./errno.js";
@@ -249,7 +250,10 @@ export async function preparePackageActivationJournal(
     const version = spawnSync(node, ["--version"], {
       env: {},
       encoding: "utf8",
-      timeout: 5000,
+      timeout: resolveTimeoutMs(
+        "infra.package-update-activation-prepare.package-activation-journal",
+        5000,
+      ),
       stdio: ["ignore", "pipe", "pipe"],
     });
     if (version.status !== 0 || !isSupportedNodeVersion(version.stdout.trim().replace(/^v/u, ""))) {

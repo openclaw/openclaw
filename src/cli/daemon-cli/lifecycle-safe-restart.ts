@@ -1,5 +1,6 @@
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/index.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { refreshLegacySystemdServiceMetadata } from "../../daemon/systemd.js";
 import { callGatewayCli } from "../../gateway/call.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -102,7 +103,7 @@ export async function runSafeGatewayRestart(
           requiredCapabilities: [GATEWAY_SERVER_CAPS.GATEWAY_RESTART_TARGET_SAFE],
         }
       : {}),
-    timeoutMs: 10_000,
+    timeoutMs: resolveTimeoutMs("cli.lifecycle-safe-restart.safe-gateway-restart", 10_000),
   });
   if (target && result.restart.pid !== target.pid) {
     throw new Error("invalid safe restart acknowledgement");

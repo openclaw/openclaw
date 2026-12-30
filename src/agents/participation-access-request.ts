@@ -1,7 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
-  PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
+  pluginApprovalTransportTimeoutMs,
   truncatePluginApprovalDetail,
 } from "../infra/plugin-approvals.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
@@ -50,8 +50,8 @@ export async function requestParticipationToolAccess(params: {
     return undefined;
   }
   const tool = refusal.tool;
-  const timeoutMs = DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS;
-  const deadline = monotonicNow() + timeoutMs + PLUGIN_APPROVAL_RESPONSE_GRACE_MS;
+  const transportTimeoutMs = pluginApprovalTransportTimeoutMs();
+  const deadline = monotonicNow() + transportTimeoutMs;
   let pending = true;
   let answered = false;
   const releaseHumanWait = registerActiveEmbeddedRunHumanInputWaitForRun(
@@ -60,7 +60,7 @@ export async function requestParticipationToolAccess(params: {
   );
   const watchdogWait = caller.watchdogAttempt?.beginWait({
     kind: "approval",
-    deadlineAtMs: Date.now() + timeoutMs + PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
+    deadlineAtMs: Date.now() + transportTimeoutMs,
     isCurrent: () => {
       params.signal?.throwIfAborted();
       return true;
@@ -74,7 +74,7 @@ export async function requestParticipationToolAccess(params: {
       expiresAtMs?: number;
     }>(
       "plugin.approval.request",
-      { timeoutMs: timeoutMs + PLUGIN_APPROVAL_RESPONSE_GRACE_MS },
+      { timeoutMs: transportTimeoutMs },
       {
         title: `Allow participant access to ${tool}?`.slice(0, 80),
         description: `A session participant asked to run ${tool}.`,
@@ -83,7 +83,7 @@ export async function requestParticipationToolAccess(params: {
           : {}),
         toolName: tool,
         toolCallId: params.toolCallId,
-        timeoutMs,
+        timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
         twoPhase: false,
       },
       { expectFinal: true, signal: params.signal },

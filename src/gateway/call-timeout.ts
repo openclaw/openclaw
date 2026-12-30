@@ -1,32 +1,43 @@
+import {
+  asSafeIntegerInRange,
+  MAX_TIMER_TIMEOUT_MS,
+} from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolvePreauthHandshakeTimeoutMs } from "../../packages/gateway-client/src/timeouts.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/frame-guards.js";
-import { isVitestRuntimeEnv } from "../infra/env.js";
 import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import type { CallGatewayBaseOptions } from "./call-options.js";
 import { MODEL_RUN_OUTPUT } from "./events.js";
 
-export function resolveGatewayCallTimeout(timeoutValue: unknown): {
+export function resolveGatewayCallTimeout(
+  timeoutValue: unknown,
+  configuredTimeoutMs?: number,
+  fallbackMs?: number,
+  handshakeTimeoutMs = 10_000,
+): {
   timeoutMs: number | null;
   startupTimeoutMs: number;
   safeTimerTimeoutMs: number;
+  handoffOnHello: boolean;
 } {
-  const hasEnvHandshakeTimeout =
-    Boolean(process.env.OPENCLAW_HANDSHAKE_TIMEOUT_MS) ||
-    Boolean(isVitestRuntimeEnv() && process.env.OPENCLAW_TEST_HANDSHAKE_TIMEOUT_MS);
-  const resolvedHandshakeTimeoutMs = hasEnvHandshakeTimeout
-    ? resolvePreauthHandshakeTimeoutMs()
-    : undefined;
-  const defaultTimeoutMs =
-    typeof resolvedHandshakeTimeoutMs === "number" && resolvedHandshakeTimeoutMs > 10_000
-      ? resolvedHandshakeTimeoutMs
-      : 10_000;
+  const resolvedHandshakeTimeoutMs = resolvePreauthHandshakeTimeoutMs({
+    configuredTimeoutMs: handshakeTimeoutMs,
+  });
+  const configured = asSafeIntegerInRange(configuredTimeoutMs, {
+    min: 1,
+    max: MAX_TIMER_TIMEOUT_MS,
+  });
+  const requestDefaultMs = configured ?? fallbackMs;
   const explicitTimeoutMs =
     typeof timeoutValue === "number" && Number.isFinite(timeoutValue) ? timeoutValue : undefined;
-  const startupTimeoutMs = explicitTimeoutMs ?? defaultTimeoutMs;
-  const timeoutMs = timeoutValue === null ? null : (explicitTimeoutMs ?? defaultTimeoutMs);
+  const startupTimeoutMs =
+    explicitTimeoutMs ?? Math.max(requestDefaultMs ?? 10_000, resolvedHandshakeTimeoutMs);
+  const timeoutMs =
+    timeoutValue === null ? null : (explicitTimeoutMs ?? requestDefaultMs ?? startupTimeoutMs);
   const safeTimerTimeoutMs = resolveSafeTimeoutDelayMs(timeoutMs ?? startupTimeoutMs);
-  return { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs };
+  const handoffOnHello =
+    timeoutValue === null || (explicitTimeoutMs === undefined && requestDefaultMs !== undefined);
+  return { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs, handoffOnHello };
 }
 
 export function modelRunWaitOptions(

@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   findSystemdServiceAccountMismatch,
   type SystemdServiceAccountMismatch,
@@ -27,7 +28,8 @@ const SYSTEM_SERVICE_UPDATE_DOCS =
 const MANUAL_UPDATE_DOCS =
   "https://docs.openclaw.ai/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun";
 
-const INSPECTION_TIMEOUT_MS = 10_000;
+const getInspectionTimeoutMs = () =>
+  resolveTimeoutMs("cli.update-command-admit-service-account.inspection", 10_000);
 
 export async function inspectSystemServiceAccountForAdmission(params: {
   env: NodeJS.ProcessEnv;
@@ -136,7 +138,7 @@ export async function unwritablePackageAdvice(
   const manager = await detectGlobalInstallManagerForRoot(
     runCommandWithTimeout,
     root,
-    INSPECTION_TIMEOUT_MS,
+    getInspectionTimeoutMs(),
   ).catch(ignoreNonCleanupCommandError);
   const windows = process.platform === "win32";
   const prefix =
@@ -160,14 +162,14 @@ async function findSystemServiceAccountMismatch(params: {
   const candidates: SystemdServiceAccountMismatch[] = [];
   try {
     const target = await findInstalledSystemdGatewayScope(params.env, {
-      timeoutMs: INSPECTION_TIMEOUT_MS,
+      timeoutMs: getInspectionTimeoutMs(),
       onAccountMismatch: (mismatch) => skipped.push(mismatch),
     });
     if (target?.scope === "system") {
       const command = await readSystemdServiceExecStart(params.env, {
         systemdReadTarget: target,
         requireEffective: true,
-        timeoutMs: INSPECTION_TIMEOUT_MS,
+        timeoutMs: getInspectionTimeoutMs(),
       });
       params.onOwnCommand?.(command, target.unitName);
     } else if (!target) {

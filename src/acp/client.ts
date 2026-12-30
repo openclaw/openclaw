@@ -23,6 +23,7 @@ import {
   resolveOpenClawCliInvocation,
 } from "../../cli-invocation.mjs";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveOpenClawCliEntryPath } from "../infra/openclaw-cli-invocation.js";
 import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../infra/runtime-process-url.js";
@@ -46,8 +47,8 @@ type AcpClientOptions = {
   verbose?: boolean;
 };
 
-const ACP_SERVER_KILL_GRACE_MS = 1000;
-const ACP_SERVER_FORCE_KILL_TIMEOUT_MS = 1000;
+const getAcpServerKillGraceMs = () => resolveTimeoutMs("acp.acp-server-kill-grace", 1000);
+const getAcpServerForceKillTimeoutMs = () => resolveTimeoutMs("acp.acp-server-force-kill", 1000);
 
 function hasChildExited(child: ChildProcess): boolean {
   return child.exitCode !== null || child.signalCode !== null;
@@ -68,13 +69,13 @@ async function terminateAcpServer(child: ChildProcess): Promise<void> {
   if (child.pid) {
     killProcessTree(child.pid, {
       detached: false,
-      graceMs: ACP_SERVER_KILL_GRACE_MS,
+      graceMs: getAcpServerKillGraceMs(),
     });
   } else {
     child.kill("SIGTERM");
   }
 
-  if (await waitForChildExit(child, ACP_SERVER_KILL_GRACE_MS + ACP_SERVER_FORCE_KILL_TIMEOUT_MS)) {
+  if (await waitForChildExit(child, getAcpServerKillGraceMs() + getAcpServerForceKillTimeoutMs())) {
     return;
   }
 
@@ -83,7 +84,7 @@ async function terminateAcpServer(child: ChildProcess): Promise<void> {
   } else {
     child.kill("SIGKILL");
   }
-  await waitForChildExit(child, ACP_SERVER_FORCE_KILL_TIMEOUT_MS);
+  await waitForChildExit(child, getAcpServerForceKillTimeoutMs());
 }
 
 function resolveSelfEntryPath(): string | null {
@@ -168,10 +169,13 @@ function promptUserPermission(
     const onClose = () => finish(false);
     rl.once("close", onClose);
     signal?.addEventListener("abort", onClose, { once: true });
-    const timeout = setTimeout(() => {
-      console.error(`\n[permission timeout] denied: ${toolName ?? "unknown"}`);
-      finish(false);
-    }, 30_000);
+    const timeout = setTimeout(
+      () => {
+        console.error(`\n[permission timeout] denied: ${toolName ?? "unknown"}`);
+        finish(false);
+      },
+      resolveTimeoutMs("acp.acp-client", 30_000),
+    );
 
     const label = toolTitle
       ? toolName
@@ -406,12 +410,12 @@ export async function runAcpClientInteractive(opts: AcpClientOptions = {}): Prom
         if (activePrompt) {
           await settlesWithin(
             client.agent.notify(methods.agent.session.cancel, { sessionId }).catch(() => {}),
-            ACP_SERVER_KILL_GRACE_MS,
+            getAcpServerKillGraceMs(),
           );
-          await settlesWithin(activePrompt, ACP_SERVER_KILL_GRACE_MS);
+          await settlesWithin(activePrompt, getAcpServerKillGraceMs());
         }
         agent.stdin?.end();
-        if (!(await waitForChildExit(agent, ACP_SERVER_KILL_GRACE_MS))) {
+        if (!(await waitForChildExit(agent, getAcpServerKillGraceMs()))) {
           await terminateAcpServer(agent);
         }
       }

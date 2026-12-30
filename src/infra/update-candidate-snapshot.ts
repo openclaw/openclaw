@@ -4,6 +4,7 @@ import path from "node:path";
 import { ensureAbsoluteDirectory } from "@openclaw/fs-safe/advanced";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { redactSupportString } from "../logging/diagnostic-support-redaction.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -407,7 +408,7 @@ export async function prepareUpdateCandidateStateSnapshot(params: {
             }),
             baseEnv: workerEnv,
             signal: AbortSignal.any([signal, outputController.signal]),
-            killGraceMs: 500,
+            killGraceMs: resolveTimeoutMs("infra.update-candidate-snapshot.kill-grace", 500),
             killProcessTree: true,
             requireProcessTreeExtinction: true,
             maxOutputBytes: { stdout: 1024 * 1024, stderr: 20_000 },

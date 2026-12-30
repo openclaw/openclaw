@@ -1,6 +1,8 @@
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { relaySessions, type RelaySession } from "./state.js";
 
-const TURN_BOUND_CANCELLATION_DRAIN_MS = 1_000;
+const getTurnBoundCancellationDrainMs = () =>
+  resolveTimeoutMs("gateway.turn-bound-cancellation-drain", 1_000);
 const STALE_OUTPUT_FENCE_MAX_MS = 30_000;
 
 export function scheduleRelayCancellationDeadline(
@@ -20,7 +22,7 @@ export function scheduleRelayCancellationDeadline(
       return;
     }
     session.context.logGateway.warn(
-      `talk relay: provider did not confirm output cancellation within ${TURN_BOUND_CANCELLATION_DRAIN_MS}ms; keeping the session open and discarding stale output (reason=${params.reason}, turnId=${params.turnId})`,
+      `talk relay: provider did not confirm output cancellation within ${getTurnBoundCancellationDrainMs()}ms; keeping the session open and discarding stale output (reason=${params.reason}, turnId=${params.turnId})`,
     );
     setTimeout(() => {
       if (
@@ -30,5 +32,5 @@ export function scheduleRelayCancellationDeadline(
         session.failSession("Realtime provider never ended a cancelled response. Reconnecting.");
       }
     }, STALE_OUTPUT_FENCE_MAX_MS).unref();
-  }, TURN_BOUND_CANCELLATION_DRAIN_MS).unref();
+  }, getTurnBoundCancellationDrainMs()).unref();
 }

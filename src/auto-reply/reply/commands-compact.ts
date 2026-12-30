@@ -18,6 +18,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { isAcpSessionKey, resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
 import { matchCommandPrefix, rejectUnauthorizedCommand } from "./command-gates.js";
@@ -258,7 +259,10 @@ export async function handleCompactCommand(
             Promise.all(abortable.map((operation) => operation.ownerSettlement)).then(
               () => undefined,
             ),
-            60_000,
+            resolveTimeoutMs(
+              "auto-reply.commands-compact.wait-for-session-controller-settlement",
+              60_000,
+            ),
           );
           failure = authorityFailure();
           if (failure) {

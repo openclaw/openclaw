@@ -245,6 +245,7 @@ function imported(
 const owners = new Map<string, Surface>([
   ["src/config/timeout-defaults", "operation"],
   ["packages/normalization-core/src/timeout-defaults", "operation"],
+  ["@openclaw/normalization-core/timeout-defaults", "operation"],
   ...(
     [
       "node-runtime-env.mjs",
@@ -893,18 +894,17 @@ function native({ file, text: source }: Source, add: Add) {
       );
     }
     const calls =
-      /(?:\$\(|\bGet-InstallerTimeoutMs\s+)(?:(?:(?:openclaw|installer|stage|mac_app)_)?timeout_(ms|seconds)\s+)?["']?([a-z][\w-]*\.[\w.-]+)["']?\s+([^\s)]+)/gu;
+      /(?:\$\(|^[\t ]*|\bGet-InstallerTimeoutMs\s+)(?:(?:(?:openclaw|installer|stage|mac_app)_)?timeout_(ms|seconds)\s+)?["']?([a-z][\w-]*\.[\w.-]+)["']?\s+([^\s)]+)/gmu;
     for (const m of text.matchAll(calls)) {
       if (!m[1] && !m[0].startsWith("Get-InstallerTimeoutMs")) {
         continue;
       }
-      add(
-        "environment operation",
-        m[2]!,
-        m[1] === "seconds" ? "s" : "ms",
-        atom(m[3]!),
-        line(m.index),
-      );
+      const unit = m[1] === "seconds" ? "s" : "ms";
+      const variable = text.slice(0, m.index).match(/\$\{(OPENCLAW_[A-Z0-9_]+):-$/u)?.[1];
+      if (variable && ENV.test(variable)) {
+        add("env", variable, unit, "operation: " + m[2], line(m.index));
+      }
+      add("environment operation", m[2]!, unit, atom(m[3]!), line(m.index));
     }
   }
   if (file.endsWith(".sh")) {

@@ -3,6 +3,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SandboxSshSettings } from "../../config/types.sandbox.js";
@@ -149,6 +150,7 @@ function resolveSandboxDockerConfig(
 }
 
 function resolveSandboxBrowserConfig(
+  cfg: OpenClawConfig | undefined,
   globalBrowser?: Partial<SandboxBrowserConfig>,
   agentBrowser?: Partial<SandboxBrowserConfig>,
 ): SandboxBrowserConfig {
@@ -173,7 +175,11 @@ function resolveSandboxBrowserConfig(
     autoStart: agentBrowser?.autoStart ?? globalBrowser?.autoStart ?? true,
     autoStartTimeoutMs: resolveTimerTimeoutMs(
       agentBrowser?.autoStartTimeoutMs ?? globalBrowser?.autoStartTimeoutMs,
-      DEFAULT_SANDBOX_BROWSER_AUTOSTART_TIMEOUT_MS,
+      resolveTimeoutMs(
+        "agents.sandbox.browser-startup",
+        DEFAULT_SANDBOX_BROWSER_AUTOSTART_TIMEOUT_MS,
+        cfg,
+      ),
     ),
     binds: bindsConfigured ? binds : undefined,
   };
@@ -302,6 +308,7 @@ export function resolveSandboxWorkspaceMountConfigForAgent(
   const agentSandbox = cfg ? resolveAgentConfig(cfg, agentId)?.sandbox : undefined;
   const mounts = resolveSandboxWorkspaceMountConfig(agent, agentSandbox, agentId);
   const browser = resolveSandboxBrowserConfig(
+    cfg,
     agent?.browser,
     mounts.scope === "shared" ? undefined : agentSandbox?.browser,
   );
@@ -351,7 +358,7 @@ export function resolveSandboxConfigForAgent(
         : "configured",
     docker: mounts.docker,
     ssh: resolveSandboxSshConfig(runtime.sshWorkspaceRoot, agent?.ssh, scopedAgentSandbox?.ssh),
-    browser: resolveSandboxBrowserConfig(agent?.browser, scopedAgentSandbox?.browser),
+    browser: resolveSandboxBrowserConfig(cfg, agent?.browser, scopedAgentSandbox?.browser),
     tools: toolPolicy,
     prune: resolveSandboxPruneConfig(agent?.prune, scopedAgentSandbox?.prune),
   };

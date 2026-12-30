@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { replaceFileAtomicSync } from "@openclaw/fs-safe/atomic";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import pMap from "p-map";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { PRECOMPUTED_SUBCOMMAND_HELP_NAMES as PRECOMPUTED_SUBCOMMAND_HELP_COMMANDS } from "../src/cli/precomputed-help-commands.js";
 import type { RootHelpRenderOptions } from "../src/cli/program/root-help.js";
 import type { OpenClawConfig } from "../src/config/config.js";
@@ -23,10 +24,7 @@ const rootDir = path.resolve(scriptDir, "..");
 const distDir = path.join(rootDir, "dist");
 const outputPath = path.join(distDir, "cli-startup-metadata.json");
 const extensionsDir = path.join(rootDir, "extensions");
-const ROOT_HELP_RENDER_TIMEOUT_MS = 120_000;
-const COMMAND_HELP_RENDER_TIMEOUT_MS = 120_000;
 const COMMAND_HELP_RENDER_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
-const COMMAND_HELP_RENDER_KILL_GRACE_MS = 5_000;
 const COMMAND_HELP_RENDER_CONCURRENCY = 2;
 const CORE_CHANNEL_ORDER = [
   "telegram",
@@ -454,7 +452,7 @@ async function spawnText(
   },
 ): Promise<string> {
   const maxOutputBytes = options.maxOutputBytes ?? COMMAND_HELP_RENDER_MAX_OUTPUT_BYTES;
-  const killGraceMs = options.killGraceMs ?? COMMAND_HELP_RENDER_KILL_GRACE_MS;
+  const killGraceMs = options.killGraceMs ?? resolveTimeoutMs("build.cli-help.shutdown", 5_000);
   const spawnProcess = options.spawnProcess ?? spawn;
   const useProcessGroup = process.platform !== "win32";
   const startedAt = Date.now();
@@ -751,7 +749,7 @@ async function renderBundledRootHelpText(
     failureMessage: `Failed to render bundled root help from ${bundleIdentity.bundleName}`,
     onTerminalFailure: taskContext?.reportFailure,
     signal: taskContext?.signal,
-    timeoutMs: ROOT_HELP_RENDER_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("build.cli-help.root-render", 120_000),
   });
 }
 
@@ -784,7 +782,7 @@ async function renderSourceRootHelpText(
     failureMessage: "Failed to render source root help",
     onTerminalFailure: taskContext?.reportFailure,
     signal: taskContext?.signal,
-    timeoutMs: ROOT_HELP_RENDER_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("build.cli-help.root-render", 120_000),
   });
 }
 
@@ -802,7 +800,7 @@ async function renderSourceCommandHelpText(
     failureMessage: `Failed to render source ${command} help`,
     onTerminalFailure: taskContext?.reportFailure,
     signal: taskContext?.signal,
-    timeoutMs: COMMAND_HELP_RENDER_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("build.cli-help.command-render", 120_000),
   });
 }
 

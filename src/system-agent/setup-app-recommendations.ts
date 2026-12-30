@@ -3,6 +3,8 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import pLimit from "p-limit";
 import { z } from "zod";
+import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { searchClawHubSkills } from "../infra/clawhub-skills.js";
 import type { InstalledApp, InstalledAppsResult } from "../infra/installed-apps.js";
 import {
@@ -15,8 +17,9 @@ import {
   type OfficialExternalPluginCatalogEntry,
 } from "../plugins/official-external-plugin-catalog.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
-import { monotonicNow } from "../shared/monotonic-time.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import type { OnboardingRecommendationMatch } from "../state/onboarding-recommendations.js";
 import { completeSetupInference } from "./setup-inference.js";
 
@@ -189,7 +192,11 @@ async function gatherSetupAppCandidates(
         : ("official-plugin" as const),
   }));
   const searchLimit = pLimit(CLAWHUB_SEARCH_CONCURRENCY);
-  const searchDeadline = monotonicNow() + CLAWHUB_SEARCH_TOTAL_BUDGET_MS;
+  const lookupMs = resolveTimeoutMs("system-agent.clawhub-search", CLAWHUB_SEARCH_TIMEOUT_MS);
+  const searchDeadline = monotonicDeadlineAfter(
+    resolveTimeoutMs("system-agent.clawhub-search-total-budget", CLAWHUB_SEARCH_TOTAL_BUDGET_MS),
+  );
+  const caller = getAsyncWorkSignal();
 
   return await Promise.all(
     apps.map(async (app): Promise<SetupAppCandidateGroup> => {
@@ -211,15 +218,28 @@ async function gatherSetupAppCandidates(
       );
       const official = hasExactName ? whole : [...whole, ...partial];
       const skills = await searchLimit(async () => {
-        if (monotonicNow() >= searchDeadline) {
+        const timeoutMs = Math.min(lookupMs, Math.floor(remainingMonotonicMs(searchDeadline)));
+        if (timeoutMs <= 0 || caller?.aborted) {
           return [];
         }
         try {
-          const results = await searchClawHubSkills({
-            query: app.label.normalize("NFKC").trim(),
-            limit: CLAWHUB_SEARCH_LIMIT,
-            timeoutMs: CLAWHUB_SEARCH_TIMEOUT_MS,
-          });
+          const deadline = new AbortController();
+          const signal = caller ? AbortSignal.any([caller, deadline.signal]) : deadline.signal;
+          const results = await raceWithTimeout(
+            () =>
+              searchClawHubSkills({
+                query: app.label.normalize("NFKC").trim(),
+                limit: CLAWHUB_SEARCH_LIMIT,
+                timeoutMs,
+                signal,
+              }),
+            timeoutMs,
+            () => {
+              deadline.abort();
+              return [];
+            },
+            { signal: caller },
+          );
           return results.slice(0, CLAWHUB_SEARCH_LIMIT).flatMap((result): SetupAppCandidate[] => {
             const ownerHandle = normalizeOptionalString(result.ownerHandle);
             return ownerHandle

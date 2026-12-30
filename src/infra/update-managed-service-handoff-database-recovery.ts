@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync as HandoffDatabase } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { acquireFileLockSyncWithRetry } from "./file-lock-sync.js";
 import { executeSqliteQuerySync } from "./kysely-sync.js";
 import {
@@ -31,7 +32,7 @@ export async function recoverManagedUpdateLeaseJournal(params: {
   assertManagedUpdateLeaseDatabaseIdentity(existingIdentity);
   const lockPath = `${existingIdentity.databasePath}.lock`;
   const release = acquireFileLockSyncWithRetry(existingIdentity.databasePath, {
-    timeoutMs: HANDOFF_BUSY_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("infra.handoff-busy", HANDOFF_BUSY_TIMEOUT_MS),
     phase: "managed-handoff:journal-recovery",
   });
   let active = true;

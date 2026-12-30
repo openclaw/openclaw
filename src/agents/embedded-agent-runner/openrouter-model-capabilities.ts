@@ -1,6 +1,7 @@
 import { normalizeOpenRouterModelReasoning } from "@openclaw/model-catalog-core/model-catalog-normalize";
 import { normalizeOpenRouterModelPricing } from "@openclaw/model-catalog-core/model-catalog-pricing";
 import type { ModelCatalogModel } from "@openclaw/model-catalog-core/model-catalog-types";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { cancelUnreadResponseBody } from "../../infra/http-body.js";
 import { resolveProxyFetchFromEnv } from "../../infra/net/proxy-fetch.js";
@@ -170,7 +171,10 @@ function parseModel(model: OpenRouterApiModel): OpenRouterModelCapabilities {
 
 async function doFetch(store: PreparedCacheStore | null): Promise<void> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const timeout = setTimeout(
+    () => controller.abort(),
+    resolveTimeoutMs("agents.openrouter-model-capabilities.fetch", FETCH_TIMEOUT_MS),
+  );
   let response: Response | undefined;
   try {
     const fetchFn = resolveProxyFetchFromEnv() ?? globalThis.fetch;

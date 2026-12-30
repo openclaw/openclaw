@@ -118,6 +118,7 @@ import {
 } from "./lib/extension-test-plan.mts";
 import { createGatewayServerTestTargetChunks } from "./lib/gateway-server-test-plan.mts";
 import { GIT_LS_FILES_MAX_BUFFER_BYTES } from "./lib/list-test-files.mts";
+import { loadRatchetSources } from "./lib/shrink-ratchet.mts";
 import {
   readRuntimeWorkerDescriptorReads,
   readTestSelectorExportNames,
@@ -3689,20 +3690,63 @@ function resolveChangedTestOwnerAreas(targets: string[], cwd: string): string[] 
   );
 }
 
-function changedModuleExports(changedPath: string, cwd: string, baseRef: string | undefined) {
-  if (!baseRef || /\.c[jt]s$/u.test(changedPath) || !fs.existsSync(path.join(cwd, changedPath))) {
+function createBaseSourceReader(cwd: string, baseRef: string | undefined, changedPaths: string[]) {
+  let sources: Map<string, string> | null | undefined;
+  return (file: string) => {
+    if (!baseRef) {
+      return undefined;
+    }
+    if (sources === undefined && changedPaths.length > 1) {
+      const tree = spawnSync(
+        "git",
+        ["ls-tree", "-r", "-z", "--name-only", "--end-of-options", baseRef],
+        {
+          cwd,
+          encoding: "utf8",
+          maxBuffer: GIT_LS_FILES_MAX_BUFFER_BYTES,
+        },
+      );
+      sources = null;
+      if (tree.status === 0) {
+        const tracked = new Set(tree.stdout.split("\0"));
+        const files = changedPaths.filter(
+          (name) =>
+            tracked.has(name) &&
+            TOOLING_IMPORTABLE_FILE_EXTENSIONS.some((ext) => name.endsWith(ext)),
+        );
+        try {
+          sources = loadRatchetSources(cwd, files, baseRef);
+        } catch {
+          sources = null;
+        }
+      }
+    }
+    if (sources && TOOLING_IMPORTABLE_FILE_EXTENSIONS.some((ext) => file.endsWith(ext))) {
+      return sources.get(file);
+    }
+    const before = spawnSync("git", ["show", baseRef + ":" + file], {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: GIT_LS_FILES_MAX_BUFFER_BYTES,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return before.status === 0 ? before.stdout : undefined;
+  };
+}
+
+function changedModuleExports(
+  changedPath: string,
+  cwd: string,
+  readBase: (file: string) => string | undefined,
+) {
+  if (/\.c[jt]s$/u.test(changedPath) || !fs.existsSync(path.join(cwd, changedPath))) {
     return true;
   }
-  const before = spawnSync("git", ["show", `${baseRef}:${changedPath}`], {
-    cwd,
-    encoding: "utf8",
-    maxBuffer: GIT_LS_FILES_MAX_BUFFER_BYTES,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  if (before.error || before.status !== 0) {
+  const before = readBase(changedPath);
+  if (before === undefined) {
     return true;
   }
-  const previous = readTestSelectorExportNames(before.stdout);
+  const previous = readTestSelectorExportNames(before);
   const current = readTestSelectorExportNames(fs.readFileSync(path.join(cwd, changedPath), "utf8"));
   return (
     previous === null || current === null || JSON.stringify(previous) !== JSON.stringify(current)
@@ -3712,7 +3756,7 @@ function changedModuleExports(changedPath: string, cwd: string, baseRef: string 
 function newlyConsumedMockModules(
   changedPath: string,
   cwd: string,
-  baseRef: string | undefined,
+  readBase: (file: string) => string | undefined,
   graph: ImportGraph,
 ) {
   if (
@@ -3745,15 +3789,8 @@ function newlyConsumedMockModules(
   if (candidates.length === 0) {
     return [];
   }
-  const before = baseRef
-    ? spawnSync("git", ["show", `${baseRef}:${changedPath}`], {
-        cwd,
-        encoding: "utf8",
-        maxBuffer: GIT_LS_FILES_MAX_BUFFER_BYTES,
-        stdio: ["ignore", "pipe", "pipe"],
-      })
-    : undefined;
-  const previous = before?.status === 0 ? readTestSelectorImportNames(before.stdout) : undefined;
+  const before = readBase(changedPath);
+  const previous = before === undefined ? undefined : readTestSelectorImportNames(before);
   return uniqueOrdered(
     candidates.flatMap(({ specifier, names, modules }) =>
       !previous || names.some((name) => !previous.get(specifier)?.includes(name)) ? modules : [],
@@ -3812,6 +3849,7 @@ function resolveBoundedChangedTestTargetPlan(
   const onlyTestPaths = changedPaths.every(isTestFileTarget);
   const testsHaveConsumers =
     onlyTestPaths && hasImportGraphConsumers(changedPaths, cwd, graphOptions);
+  const readBase = createBaseSourceReader(cwd, options.baseRef, changedPaths);
   let graph: ImportGraph | undefined;
   for (const changedPath of changedPaths) {
     const mappedOwners = resolvePreciseChangedTestTargets(changedPath, {
@@ -3894,11 +3932,10 @@ function resolveBoundedChangedTestTargetPlan(
     }
     if (graph) {
       const changedExports =
-        graph.reverseMocks.has(changedPath) &&
-        changedModuleExports(changedPath, cwd, options.baseRef);
+        graph.reverseMocks.has(changedPath) && changedModuleExports(changedPath, cwd, readBase);
       const mockedModules = uniqueOrdered([
         ...(changedExports ? [changedPath] : []),
-        ...newlyConsumedMockModules(changedPath, cwd, options.baseRef, graph),
+        ...newlyConsumedMockModules(changedPath, cwd, readBase, graph),
       ]);
       const callerTests = new Set(
         mockedModules.some((mocked) => !changedExports || mocked !== changedPath)

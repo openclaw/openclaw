@@ -3,6 +3,7 @@ import {
   observeAgentRunApprovalWait,
   type AgentRunApprovalWait,
 } from "../../agents/agent-run-approval-wait.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import type {
   CronAgentExecutionPhase,
@@ -19,7 +20,6 @@ import type { CronServiceState } from "./state.js";
 
 const CRON_TIMEOUT_CLEANUP_GUARD_MS = 20_000;
 export const CRON_AGENT_SETUP_WATCHDOG_MS = 60_000;
-const MAX_BUSY_SETUP_MS = 4 * CRON_AGENT_SETUP_WATCHDOG_MS;
 const BUSY_THREAD_RATIO = 0.9;
 const CRON_AGENT_PRE_EXECUTION_WATCHDOG_MS = 60_000;
 const CRON_AGENT_PRE_EXECUTION_MIN_WATCHDOG_MS = 1_000;
@@ -71,7 +71,9 @@ export function createCronAgentWatchdog(params: {
   let timeoutStartedAt = 0;
   let remainingTimeoutMs = params.jobTimeoutMs;
   let setupTimeoutId: NodeJS.Timeout | undefined;
-  let setupTimeoutMs = CRON_AGENT_SETUP_WATCHDOG_MS;
+  const setupWindowMs = resolveTimeoutMs("cron.agent-setup-watchdog", CRON_AGENT_SETUP_WATCHDOG_MS);
+  const maxBusySetupMs = 4 * setupWindowMs;
+  let setupTimeoutMs = setupWindowMs;
   let preExecutionTimeoutId: NodeJS.Timeout | undefined;
   let activeExecution: CronAgentExecutionStarted | undefined;
   let approvalWait: AgentRunApprovalWait | undefined;
@@ -113,7 +115,7 @@ export function createCronAgentWatchdog(params: {
     if (setupTimeoutId || state !== "waiting_for_runner" || waitingForLane) {
       return;
     }
-    setupTimeoutMs = CRON_AGENT_SETUP_WATCHDOG_MS;
+    setupTimeoutMs = setupWindowMs;
     const startedAt = monotonicNow();
     let windowStart = startedAt;
     let cpuStart = params.executionKind === "isolated" ? readSetupCpuMs() : undefined;
@@ -125,17 +127,14 @@ export function createCronAgentWatchdog(params: {
         if (
           cpuStart !== undefined &&
           cpu !== undefined &&
-          setupTimeoutMs < MAX_BUSY_SETUP_MS &&
-          elapsed < MAX_BUSY_SETUP_MS &&
+          setupTimeoutMs < maxBusySetupMs &&
+          elapsed < maxBusySetupMs &&
           now > windowStart &&
           cpu - cpuStart >= BUSY_THREAD_RATIO * (now - windowStart)
         ) {
           cpuStart = cpu;
           windowStart = now;
-          setupTimeoutMs = Math.min(
-            MAX_BUSY_SETUP_MS,
-            Math.ceil(elapsed) + CRON_AGENT_SETUP_WATCHDOG_MS,
-          );
+          setupTimeoutMs = Math.min(maxBusySetupMs, Math.ceil(elapsed) + setupWindowMs);
           setupTimeoutId = setTimeout(onSetupTimeout, setupTimeoutMs - elapsed);
           return;
         }
@@ -146,7 +145,7 @@ export function createCronAgentWatchdog(params: {
         );
       }
     };
-    setupTimeoutId = setTimeout(onSetupTimeout, CRON_AGENT_SETUP_WATCHDOG_MS);
+    setupTimeoutId = setTimeout(onSetupTimeout, setupWindowMs);
   };
   const clearPreExecutionTimeout = () => {
     if (!preExecutionTimeoutId) {
@@ -276,7 +275,7 @@ export async function settleTimedOutCronRun(
   });
   await raceWithTimeout(
     Promise.allSettled([cleanup, commandSettlement]),
-    CRON_TIMEOUT_CLEANUP_GUARD_MS,
+    resolveTimeoutMs("cron.cron-timeout-cleanup-guard", CRON_TIMEOUT_CLEANUP_GUARD_MS),
     () => undefined,
   );
 }
@@ -284,6 +283,12 @@ export async function settleTimedOutCronRun(
 function resolveCronAgentPreExecutionWatchdogMs(jobTimeoutMs: number): number {
   return Math.max(
     CRON_AGENT_PRE_EXECUTION_MIN_WATCHDOG_MS,
-    Math.min(CRON_AGENT_PRE_EXECUTION_WATCHDOG_MS, Math.floor(jobTimeoutMs / 2)),
+    Math.min(
+      resolveTimeoutMs(
+        "cron.cron-agent-pre-execution-watchdog",
+        CRON_AGENT_PRE_EXECUTION_WATCHDOG_MS,
+      ),
+      Math.floor(jobTimeoutMs / 2),
+    ),
   );
 }

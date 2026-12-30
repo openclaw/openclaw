@@ -5,7 +5,6 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plug
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { clearCronJobActive, markCronJobActive } from "./active-jobs.js";
 import { normalizeCronJobPatch } from "./normalize.js";
-import { DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS } from "./script-payload.js";
 import { cronTestInput, cronTestJob } from "./service.fixture-builders.test-support.js";
 import { createMockCronStateForJobs } from "./service.test-harness.js";
 import {
@@ -66,11 +65,7 @@ it.each([
       throw new Error("expected normalized patch");
     }
     applyJobPatch(current, patch);
-    if (current.payload.kind === "script") {
-      expect(current.payload.timeoutSeconds).toBe(DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS);
-    } else {
-      expect(current.payload).not.toHaveProperty("timeoutSeconds");
-    }
+    expect(current.payload).not.toHaveProperty("timeoutSeconds");
   },
 );
 

@@ -1416,6 +1416,14 @@ it.each(["initial admission", "running turn"] as const)(
     const workspaceDir = await mkdtemp(path.join(tmpdir(), "openclaw-worker-admission-"));
     tempDirs.push(workspaceDir);
     const launch = descriptor(path.join(workspaceDir, "gateway.sock"), workspaceDir);
+    const connectionTimeouts = {
+      requestTimeoutMs: phase === "initial admission" ? 5_000 : 90_000,
+      admissionTimeoutMs: 45_000,
+      admissionDeadlineMs: 70_000,
+      toolAdmissionTimeoutMs: 130_000,
+      execApprovalTimeoutMs: 190_000,
+    };
+    const parsedLaunch = parseWorkerLaunchDescriptor({ ...launch, connectionTimeouts });
     const connection = createWorkerConnectionForTest(launch);
     const deadline = new WorkerAdmissionDeadlineExceededError(
       "no admission after 3 attempts to gateway.sock: connect ECONNREFUSED",
@@ -1444,16 +1452,17 @@ it.each(["initial admission", "running turn"] as const)(
     const runTurn = vi.spyOn(embeddedRuntime, "runWorkerEmbeddedTurn").mockRejectedValue(deadline);
     try {
       if (phase === "initial admission") {
-        await expect(runWorkerDescriptor(launch)).resolves.toEqual({
+        await expect(runWorkerDescriptor(parsedLaunch)).resolves.toEqual({
           status: "not-started",
           reason: "admission-deadline",
           errorText: expect.stringContaining("connect ECONNREFUSED"),
         });
         expect(runTurn).not.toHaveBeenCalled();
       } else {
-        await expect(runWorkerDescriptor(launch)).rejects.toBe(deadline);
+        await expect(runWorkerDescriptor(parsedLaunch)).rejects.toBe(deadline);
         expect(runTurn).toHaveBeenCalledOnce();
       }
+      expect(factory).toHaveBeenCalledWith(expect.objectContaining(connectionTimeouts));
     } finally {
       runTurn.mockRestore();
       factory.mockRestore();

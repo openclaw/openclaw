@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { setImmediate } from "node:timers/promises";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { MAX_SAFE_TIMEOUT_DELAY_MS } from "../../packages/gateway-client/src/timeouts.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { requiresExecApproval } from "../infra/exec-approvals-policy.js";
@@ -1709,6 +1709,30 @@ describe("executeNodeHostCommand", () => {
       cwd: "/tmp/work",
     });
   });
+
+  it.each([
+    [undefined, 1, 10_000],
+    [4_000, 1, 6_000],
+    [30_000, 1, 30_000],
+    [30_000, 40, 45_000],
+  ] as const)(
+    "applies the invoke minimum %s without changing a %ss command",
+    async (minimum, timeoutSec, invokeDeadlineMs) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "agents.exec-tool.invoke-deadline": minimum }),
+      );
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      await runNode({ timeoutSec });
+      expectSystemRunInvoke({
+        invokeDeadlineMs,
+        invokeWaitMs: invokeDeadlineMs + 5_000,
+        runTimeoutMs: timeoutSec * 1_000,
+      });
+    },
+  );
 
   it.each([
     [Number.POSITIVE_INFINITY, 35_000, 40_000, 30_000],

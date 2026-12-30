@@ -1,4 +1,5 @@
 import { isProxylineDispatcher } from "@openclaw/proxyline/dispatcher-brand";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   resolveEnvHttpProxyAgentOptions,
   type EnvHttpProxyAgentProxyOptions,
@@ -189,11 +190,15 @@ export function ensureGlobalUndiciEnvProxyDispatcher(): void {
 }
 
 export function ensureGlobalUndiciDispatcherStreamTimeouts(opts?: { timeoutMs?: number }): void {
-  const timeoutMsRaw = opts?.timeoutMs ?? DEFAULT_UNDICI_STREAM_TIMEOUT_MS;
+  const timeoutMsRaw =
+    opts?.timeoutMs ?? resolveTimeoutMs("infra.undici-stream", DEFAULT_UNDICI_STREAM_TIMEOUT_MS);
   if (!Number.isFinite(timeoutMsRaw)) {
     return;
   }
-  const timeoutMs = Math.max(DEFAULT_UNDICI_STREAM_TIMEOUT_MS, Math.floor(timeoutMsRaw));
+  const timeoutMs = Math.max(
+    resolveTimeoutMs("infra.undici-stream", DEFAULT_UNDICI_STREAM_TIMEOUT_MS),
+    Math.floor(timeoutMsRaw),
+  );
   setGlobalUndiciStreamTimeoutMs(timeoutMs);
   const runtime = loadUndiciGlobalDispatcherDeps();
   const current = resolveCurrentDispatcherInfo(runtime);

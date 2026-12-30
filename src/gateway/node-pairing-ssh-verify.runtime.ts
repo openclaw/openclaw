@@ -1,3 +1,4 @@
+import { resolveTimeoutSeconds } from "../config/timeout-defaults.js";
 import { runUtf8CommandWithTimeout } from "../process/exec.js";
 
 export type NodeIdentityProbeParams = {
@@ -24,7 +25,7 @@ export async function runNodeIdentityProbe(
     "-o",
     "BatchMode=yes",
     "-o",
-    "ConnectTimeout=5",
+    "ConnectTimeout=" + resolveTimeoutSeconds("gateway.node-pairing.ssh.connect", 5),
     "-o",
     "NumberOfPasswordPrompts=0",
     "-o",

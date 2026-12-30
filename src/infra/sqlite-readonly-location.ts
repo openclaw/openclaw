@@ -7,6 +7,7 @@ import {
   sameFileIdentity,
 } from "@openclaw/fs-safe/advanced";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { backupNodeSqliteDatabase } from "./sqlite-backup.js";
 import { withSqliteInspectionOperation } from "./sqlite-error-diagnostics.js";
@@ -286,7 +287,9 @@ function recoverPrivateJournalCopy(snapshotPath: string): void {
   }
   const snapshot = openNodeSqliteDatabase(snapshotPath);
   try {
-    snapshot.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF;");
+    snapshot.exec(
+      `PRAGMA busy_timeout = ${resolveTimeoutMs("infra.sqlite-source-read-busy", SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS)}; PRAGMA trusted_schema = OFF;`,
+    );
     snapshot.prepare("PRAGMA schema_version;").get();
   } finally {
     snapshot.close();
@@ -493,7 +496,7 @@ export async function createOnlineReadOnlyBackup(
     );
     try {
       source.exec(
-        `PRAGMA busy_timeout = ${SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS}; PRAGMA trusted_schema = OFF;`,
+        `PRAGMA busy_timeout = ${resolveTimeoutMs("infra.sqlite-source-read-busy", SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS)}; PRAGMA trusted_schema = OFF;`,
       );
       const begin = () => {
         source.exec("BEGIN;");

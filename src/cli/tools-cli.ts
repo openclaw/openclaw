@@ -1,4 +1,5 @@
 import { InvalidArgumentError, type Command } from "commander";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { runCommandWithRuntime } from "./cli-utils.js";
@@ -51,7 +52,12 @@ export function registerToolsCli(program: Command): void {
         )
         .option("--agent <id>", "Agent ID", "main")
         .option("--json", "Output JSON", false),
-      { timeoutMs: action === "import" ? 300_000 : 30_000 },
+      {
+        timeoutMs:
+          action === "import"
+            ? resolveTimeoutMs("cli.tools.import", 300_000)
+            : resolveTimeoutMs("cli.tools.list", 30_000),
+      },
     );
     if (action === "import") {
       command

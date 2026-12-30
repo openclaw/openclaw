@@ -6,6 +6,7 @@ import { Socket } from "node:net";
 import type { Readable } from "node:stream";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type * as lineageWriter from "../../node-host/node-worker-lineage-completion.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { monotonicNow, remainingMonotonicMs as left } from "../../shared/monotonic-time.js";
@@ -133,7 +134,8 @@ export function runServiceChildGroupAnchor(): void {
   const closeAuthority = async (
     reason: Extract<ServiceChildAnchorMessage, { type: "closing" }>["reason"],
     hardKill: boolean,
-    deadline = monotonicNow() + GRACEFUL_CANCEL_TIMEOUT_MS,
+    deadline = monotonicNow() +
+      resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS),
   ) => {
     if (!start || state === "closed") {
       return;
@@ -259,8 +261,11 @@ export function runServiceChildGroupAnchor(): void {
       }
       return;
     }
-    const deadline = monotonicNow() + GRACEFUL_CANCEL_TIMEOUT_MS;
-    const termGraceDone = delay(GRACEFUL_CANCEL_TIMEOUT_MS);
+    const deadline =
+      monotonicNow() + resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS);
+    const termGraceDone = delay(
+      resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS),
+    );
     const waitWithinGrace = (done: Promise<unknown>) =>
       Promise.race([done, termGraceDone, forceCleanupRequested.promise]);
     if (!start.ownedWorker && !forceCleanup && rootExit && pendingOutput.size > 0) {
@@ -423,7 +428,9 @@ export function runServiceChildGroupAnchor(): void {
     state = "closed";
     closingSequence = sequence + 1;
     await send({ type: "released", survivors, ...(forcedAtCompletion && { forced: true }) });
-    await waitForRetirement(GRACEFUL_CANCEL_TIMEOUT_MS);
+    await waitForRetirement(
+      resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS),
+    );
     closeFds(start.parentLineageFds);
     ownedLineage?.destroy();
     const drained = Promise.all(outputRelays.map((relay) => relay.release()));
@@ -431,7 +438,10 @@ export function runServiceChildGroupAnchor(): void {
     const transportClosed =
       control && !control.destroyed ? once(control, "close").catch(() => undefined) : undefined;
     finish(0);
-    await Promise.race([transportClosed, delay(GRACEFUL_CANCEL_TIMEOUT_MS)]);
+    await Promise.race([
+      transportClosed,
+      delay(resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS)),
+    ]);
     await drained;
   };
 

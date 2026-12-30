@@ -639,7 +639,10 @@ export function applyDeclarativeJobSpec(
   }
   job.payload =
     input.payload.kind === "script"
-      ? normalizeCronScriptPayload(structuredClone(input.payload))
+      ? normalizeCronScriptPayload(
+          structuredClone(input.payload),
+          job.payload.kind === "script" ? job.payload.timeoutSeconds : undefined,
+        )
       : structuredClone(input.payload);
   if (input.trigger) {
     job.trigger = structuredClone(input.trigger);

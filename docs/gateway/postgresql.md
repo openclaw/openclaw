@@ -283,7 +283,7 @@ By default, a lock file stops a second Gateway on the same host only. When every
 
 This needs `database.engine: "postgres"` with no family on `sqlite`. A second Gateway or maintenance command is refused, and the error names the process and host that hold the store.
 
-If the Gateway loses this ownership, it closes. Check the connection, then restart it. Keep the server's `tcp_keepalives_*` and `tcp_user_timeout` above 20 seconds.
+Lost ownership closes the Gateway. Check connectivity before restarting. Keep the server's `tcp_keepalives_*` and `tcp_user_timeout` above 20 seconds.
 
 ## Migrate an existing installation
 
@@ -476,18 +476,17 @@ Startup, update and legacy copies don’t count. [Review legacy copies](/cli/bac
 
 ### Timeouts and durability
 
-Fixed limits override role, database and DSN settings:
+[Timeouts](/gateway/configuration-reference#operation-timeouts) (milliseconds) override role, database and DSN settings.
 
-| Limit                                                                   | Value      |
-| ----------------------------------------------------------------------- | ---------- |
-| Connection wait                                                         | 60 seconds |
-| `lock_timeout`                                                          | 60 seconds |
-| `statement_timeout`                                                     | 90 seconds |
-| `statement_timeout` for migrations, search rebuilds, ports and restores | 1 hour     |
-| Supported `tcp_keepalives_idle`/`_interval`/`_count`                    | 60s/30s/4  |
-| Extra wait for a statement still running                                | 5 minutes  |
+| Operation                                | `timeouts` key                         | Default |
+| ---------------------------------------- | -------------------------------------- | ------: |
+| Connect                                  | `infra.postgres-connect`               |   60000 |
+| Setup/validation query                   | `infra.bridge.transport`               |   10000 |
+| `lock_timeout`                           | `infra.postgres-lock`                  |   60000 |
+| `statement_timeout`                      | `infra.postgres-statement`             |   90000 |
+| Migrations, rebuilds, ports and restores | `infra.postgres-maintenance-statement` | 3600000 |
 
-After timeouts, check load, locks, network and storage.
+Workers allow active statements up to five extra minutes. Supported `tcp_keepalives_idle`/`_interval`/`_count`: 60s/30s/4. Before retrying, check load, locks, network and storage.
 
 Manual cleanup respects `synchronous_commit`. Automatic retirement preserves `remote_apply`, otherwise uses `on`. If confirmation stalls, restore replication and rerun `openclaw doctor --fix`. Using `off` risks losing recent writes.
 
@@ -499,7 +498,7 @@ Manual cleanup respects `synchronous_commit`. Automatic retirement preserves `re
 | Memory with the trigram tokenizer              | `unaccent`, `pg_trgm`             |
 | Semantic or hybrid memory search               | `unaccent`, `vector` 0.7 or newer |
 
-If an extension is missing, the store does not open and the error shows the SQL to run. Without pgvector, use keyword-only memory:
+Missing extensions block opening. The error shows the required SQL. Without pgvector, use keyword-only memory:
 
 ```json5
 {

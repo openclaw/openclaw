@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { requestMcpAppToolApproval } from "./mcp-app-tool-approval.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
@@ -9,6 +9,7 @@ vi.mock("./server-methods/approval-request-delivery.js", () => ({
 vi.mock("./server-methods/approval-shared.js", () => ({
   bindApprovalRequesterMetadata: mocks.bind,
 }));
+afterEach(vi.unstubAllEnvs);
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.deliver.mockResolvedValue(undefined);
@@ -67,8 +68,14 @@ describe("MCP App one-shot approvals", () => {
     );
   });
   it("does not consume denied approvals", async () => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "gateway.mcp-app-tool-approval.request-mcp-app-tool-approval": 300_000 }),
+    );
     const f = fixture(Promise.resolve("deny"));
     await expect(requestMcpAppToolApproval(f.params)).rejects.toThrow("denied");
+    expect(f.manager.create.mock.calls[0]?.[1]).toBe(120_000);
+    expect(f.manager.register).toHaveBeenCalledWith(expect.anything(), 120_000);
     expect(f.manager.consumeAllowOnce).not.toHaveBeenCalled();
   });
   it("rejects run closure during review", async () => {

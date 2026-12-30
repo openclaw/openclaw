@@ -1,4 +1,5 @@
 import { getFileExtension } from "@openclaw/media-core/mime";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   fetchWithRuntimeDispatcherOrMockedGlobal,
   type DispatcherAwareRequestInit,
@@ -6,7 +7,7 @@ import {
 import { MediaFetchError, saveRemoteMedia, type FetchLike } from "./fetch.js";
 import type { SavedMedia } from "./store.js";
 
-const REMOTE_MEDIA_TIMEOUT_MS = 30_000;
+const getRemoteMediaTimeoutMs = () => resolveTimeoutMs("media.store-remote.remote-media", 30_000);
 
 const fetchWithoutIgnoredBody: FetchLike = async (input, init) => {
   const response = await fetchWithRuntimeDispatcherOrMockedGlobal(
@@ -45,8 +46,8 @@ export async function saveRemoteMediaForStore(params: {
     originalFilename: `_${getFileExtension(params.source) ?? ""}`,
     maxBytes: params.maxBytes,
     maxRedirects: 5,
-    responseHeaderTimeoutMs: REMOTE_MEDIA_TIMEOUT_MS,
-    readIdleTimeoutMs: REMOTE_MEDIA_TIMEOUT_MS,
+    responseHeaderTimeoutMs: getRemoteMediaTimeoutMs(),
+    readIdleTimeoutMs: getRemoteMediaTimeoutMs(),
     subdir: params.subdir,
   }).catch((error: unknown) => {
     throw params.createTooLargeError &&

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { updateSqliteTranscriptEventJsonInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.js";
 import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
@@ -307,7 +308,10 @@ async function migrateTranscriptSessions(params: {
             assertAgentDatabaseMaintenanceAuthority();
           },
           {
-            busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            busyTimeoutMs: resolveTimeoutMs(
+              "database.sqlite.busy",
+              OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            ),
             databaseLabel: params.pathname,
             operationLabel: "historical-transcript-directives",
           },
@@ -357,7 +361,9 @@ async function migrateAgentDatabase(
   maintenance.assertOwned();
   const database = openNodeSqliteDatabase(params.pathname);
   try {
-    database.exec(`PRAGMA busy_timeout = ${OPENCLAW_SQLITE_BUSY_TIMEOUT_MS};`);
+    database.exec(
+      `PRAGMA busy_timeout = ${resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS)};`,
+    );
     assertOpenClawAgentDatabaseForMaintenance(database, params);
     admitSqliteSchema(database);
     const cursor = readMigrationCursor(database, params.pathname);

@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { isRecord } from "./lib/record-shared.mjs";
+import { isRecord, resolveTimeoutMs } from "./lib/record-shared.mjs";
 import {
   classifyReleaseTrain,
   compareReleaseVersions,
@@ -20,7 +20,7 @@ import {
 function gh(args) {
   return execFileSync("gh", args, {
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 60_000,
+    timeout: resolveTimeoutMs("release.linux-updater-gh", 60_000),
     maxBuffer: 4 * 1024 * 1024,
     killSignal: "SIGKILL",
   });
@@ -573,7 +573,11 @@ function status(options, record) {
             "=https",
             url,
           ],
-          { timeout: 10_000, killSignal: "SIGKILL", maxBuffer: 1024 * 1024 },
+          {
+            timeout: resolveTimeoutMs("release.linux-updater-download", 10_000),
+            killSignal: "SIGKILL",
+            maxBuffer: 1024 * 1024,
+          },
         );
         if (result.status !== 0 || hash(result.stdout) !== expectedHash) {
           console.error(

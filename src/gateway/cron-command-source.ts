@@ -54,12 +54,18 @@ export async function withCronHostProcessSource<T>(
 export function runCronCommandUnderSource(
   params: {
     job: CronStoredJob;
+    timeoutMs?: number;
     abortSignal?: AbortSignal;
     deliveryAttemptFence: Parameters<typeof restoreCronOperatorSource>[0]["deliveryAttemptFence"];
   },
   resolveGatewayContext: (() => GatewayRequestContext | undefined) | undefined,
 ) {
   return withCronHostProcessSource(params, resolveGatewayContext, (abortSignal) =>
-    runCronCommandJob({ job: params.job, abortSignal, nowMs: Date.now }),
+    runCronCommandJob({
+      job: params.job,
+      timeoutMs: params.timeoutMs,
+      abortSignal,
+      nowMs: Date.now,
+    }),
   );
 }

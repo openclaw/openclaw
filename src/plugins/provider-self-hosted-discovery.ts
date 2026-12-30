@@ -26,6 +26,7 @@ import {
   createConfiguredProviderModelResolver,
   resolveMergedModelProviderEntry,
 } from "../config/model-provider-config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
@@ -219,7 +220,12 @@ async function discoverOpenAICompatibleModelRows(
   const inferenceBaseUrl = params.baseUrl.trim().replace(/\/+$/, "");
   const inferredServerBaseUrl = inferenceBaseUrl.replace(/\/v1$/u, "");
   const serverBaseUrl = (params.serverBaseUrl ?? inferredServerBaseUrl).replace(/\/+$/, "");
-  const timeoutMs = params.timeoutMs ?? 5_000;
+  const timeoutMs =
+    params.timeoutMs ??
+    resolveTimeoutMs(
+      "plugins.provider-self-hosted-discovery.discover-open-ai-compatible-model-rows",
+      5_000,
+    );
   if (params.localListenerArgument) {
     const { localListenerHasArgument } = await import("../infra/ports-inspect.js");
     if (
@@ -522,7 +528,9 @@ export async function discoverOpenAICompatibleLocalModels(
     ...params,
     discoverRuntimeContext:
       params.contextWindow === undefined && params.discoverRuntimeContext !== false,
-    propsTimeoutMs: params.propsTimeoutMs ?? 2_500,
+    propsTimeoutMs:
+      params.propsTimeoutMs ??
+      resolveTimeoutMs("plugins.provider-self-hosted-discovery.props", 2_500),
   });
   params.onDiscoveryResult?.(result);
   if (result.kind === "success" && (!params.rawResult || params.captureServingLimits)) {

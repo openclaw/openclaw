@@ -5,6 +5,7 @@ import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coerci
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { GATEWAY_CLIENT_IDS } from "../../packages/gateway-protocol/src/client-info.js";
+import { setRuntimeTimeoutDefaults } from "../../packages/normalization-core/src/timeout-defaults.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
   buildActiveNodeContextText,
@@ -26,6 +27,8 @@ import {
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { testWorkerLaunchInput } from "../node-host/node-worker-supervisor.test-support.js";
+import { parseNodeWorkerLaunchInput } from "../worker/node-supervisor-protocol.js";
 import { NODE_WORKSPACE_GIT_INSPECTION_COMMAND } from "../worker/workspace-git-policy.js";
 import { buildNodeInvokeRequest } from "./node-invoke-request.js";
 import {
@@ -636,6 +639,67 @@ describe("gateway/node-registry", () => {
     expectChange();
   });
 
+  it.each([
+    { request: 5_000, expected: 5_000, capable: true },
+    { request: 90_000, expected: 90_000, capable: true },
+    { request: undefined, expected: 30_000, capable: true },
+    { request: -1, expected: 30_000, capable: true },
+    { request: 5_000, expected: 30_000, capable: false },
+  ])(
+    "dispatches paired worker request limit $request (supports timeouts: $capable)",
+    async ({ request, expected, capable }) => {
+      const { registry, transport, frames } = privateFixture();
+      publishRunner(registry, {
+        ...runnerHost(1),
+        capturedExecPolicy: true,
+        environmentSession: 1,
+        promptContext: 1,
+        ...(capable ? { connectionTimeouts: true as const } : {}),
+      });
+      const node = expectDefined(await transport.getCurrentNode("node-1"), "current node");
+      setRuntimeTimeoutDefaults(
+        request === undefined
+          ? undefined
+          : {
+              "worker.worker-connection.request": request,
+              "gateway.preauth-handshake": request,
+              "approvals.worker-tool-admission": 130_000,
+              "worker.worker-connection-contract.worker-admission-deadline": 70_000,
+              "unrelated.operation": 123,
+            },
+      );
+      try {
+        const launch = testWorkerLaunchInput("/synthetic/workspace", "turn-1");
+        const invocation = transport.invoke({
+          node,
+          command: NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+          params: launch,
+          isDispatchAuthorized: () => true,
+        });
+        await vi.waitFor(() => expect(frames).toHaveLength(1));
+        const frame = readRequest(frames);
+        finish(registry, frame.id, { ok: true, payloadJSON: "null" });
+        await expect(invocation).resolves.toMatchObject({ ok: true });
+        expect(parseNodeWorkerLaunchInput(frame.paramsJSON)).toEqual({
+          ...launch,
+          ...(capable
+            ? {
+                connectionTimeouts: {
+                  requestTimeoutMs: expected,
+                  ...(request !== undefined && request > 0 ? { admissionTimeoutMs: request } : {}),
+                  admissionDeadlineMs: request === undefined ? 120_000 : 70_000,
+                  toolAdmissionTimeoutMs: request === undefined ? 1_280_000 : 130_000,
+                  execApprovalTimeoutMs: 1_810_000,
+                },
+              }
+            : {}),
+        });
+      } finally {
+        setRuntimeTimeoutDefaults(undefined);
+      }
+    },
+  );
+
   it.each([GATEWAY_CLIENT_IDS.NODE_HOST])(
     "keeps capacity admission separate from negotiated environment turn reuse (%s)",
     async (clientId) => {
@@ -656,10 +720,13 @@ describe("gateway/node-registry", () => {
       const workspaceInvoke = transport.invoke({
         node: proof,
         command: NODE_WORKER_WORKSPACE_EXEC_COMMAND,
+        timeoutMs: 905_000,
+        workTimeoutMs: 900_000,
         isDispatchAuthorized: () => true,
       });
       await vi.waitFor(() => expect(frames).toHaveLength(1));
       const request = readRequest(frames);
+      expect(request.timeoutMs).toBe(900_000);
       expect(finish(registry, request.id, { ok: true, payloadJSON: "null" })).toBe(true);
       await expect(workspaceInvoke).resolves.toMatchObject({ ok: true, payloadJSON: "null" });
 

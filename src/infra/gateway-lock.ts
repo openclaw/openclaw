@@ -8,6 +8,7 @@ import {
   resolveTimestampMsToIsoString,
 } from "@openclaw/normalization-core/number-coercion";
 import { resolveConfigPath, resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { writeConsoleDiagnosticWarning } from "../logging/json-console-line.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getProcessStartTime, isPidAlive, isPidDefinitelyDead } from "../shared/pid-alive.js";
@@ -124,7 +125,7 @@ export function isGatewayLifecycleContentionError(error: unknown): boolean {
 
 type LockOwnerStatus = "alive" | "dead" | "unknown";
 
-const CMDLINE_EXEC_TIMEOUT_MS = 1000;
+const getCmdlineExecTimeoutMs = () => resolveTimeoutMs("infra.cmdline-exec", 1000);
 
 function resolveGatewayOwnerStatusSync(
   pid: number,
@@ -145,12 +146,13 @@ function resolveGatewayOwnerStatusSync(
     }
     return Math.ceil(remaining);
   };
-  const remainingTimeoutMs = () => Math.min(CMDLINE_EXEC_TIMEOUT_MS, remainingMs());
+  const cmdlineTimeoutMs = getCmdlineExecTimeoutMs();
+  const remainingTimeoutMs = () => Math.min(cmdlineTimeoutMs, remainingMs());
   const startTimeTimeoutMs = () =>
     platform === "win32"
       ? Math.max(
           remainingTimeoutMs(),
-          Math.min(WINDOWS_PROCESS_START_TIMEOUT_MS, remainingMs() - CMDLINE_EXEC_TIMEOUT_MS),
+          Math.min(WINDOWS_PROCESS_START_TIMEOUT_MS, remainingMs() - cmdlineTimeoutMs),
         )
       : remainingTimeoutMs();
   remainingTimeoutMs();
@@ -434,7 +436,10 @@ export async function acquireGatewayLock(
   const timeoutMs = resolveTimerTimeoutMs(
     opts.timeoutMs,
     role === "gateway"
-      ? GATEWAY_LIFECYCLE_LOCK_TIMEOUT_MS
+      ? resolveTimeoutMs(
+          "infra.gateway-lock.gateway-lifecycle-lock",
+          GATEWAY_LIFECYCLE_LOCK_TIMEOUT_MS,
+        )
       : role === "sqlite-maintenance"
         ? heartbeatWaitMs
         : 0,
@@ -442,11 +447,14 @@ export async function acquireGatewayLock(
   );
   const deadlineMs = Math.min(opts.lifecycleDeadlineMs ?? Infinity, startedAt + timeoutMs);
   const pollIntervalMs = resolvePositiveTimerTimeoutMs(opts.pollIntervalMs, 250);
-  const schemaDeadline = Math.min(deadlineMs, startedAt + OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
+  const schemaDeadline = Math.min(
+    deadlineMs,
+    startedAt + resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+  );
   const startTime = readGatewayLockProcessStartTime(
     process.pid,
     opts.platform ?? process.platform,
-    CMDLINE_EXEC_TIMEOUT_MS,
+    getCmdlineExecTimeoutMs(),
   );
   const payload: LockPayload = {
     pid: process.pid,

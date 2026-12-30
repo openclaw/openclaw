@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderResolveUsageAuthContext } from "../plugins/types.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { restoreTimersAndEnvs } from "../test-utils/mock-cleanup.js";
 import { createProviderUsageFetch } from "../test-utils/provider-usage-fetch.js";
 import {
   getProviderUsageAuthWithPluginMock,
@@ -37,7 +38,7 @@ describe("provider-usage.load", () => {
     vi.restoreAllMocks();
     resetProviderUsageSnapshotWithPluginMock();
   });
-  afterEach(() => vi.useRealTimers());
+  afterEach(restoreTimersAndEnvs);
 
   it.each([0, 1000])(
     "uses the operator name for timeout and successful results (budget %i)",
@@ -81,11 +82,15 @@ describe("provider-usage.load", () => {
   });
 
   it.each([
-    ["init", false],
-    ["request", true],
+    ["init", false, undefined, undefined, undefined, 5_000],
+    ["init", false, undefined, undefined, 325, 325],
+    ["init", false, undefined, 12_000, 325, 12_000],
+    ["init", false, 1, 12_000, 325, 1],
+    ["request", true, 12_000, undefined, undefined, 12_000],
   ] as const)(
-    "cancels the usage fetch (%s signal, caller abort: %s)",
-    async (signalSource, callerAbort) => {
+    "cancels the usage fetch (%s signal, caller abort: %s; call: %s, config: %s, env: %s, effective: %i)",
+    async (signalSource, callerAbort, timeoutMs, configMs, envMs, expectedMs) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "infra.provider-usage": 100 }));
       vi.useFakeTimers();
       const scope = new AsyncWorkScope();
       const started = createDeferredCore();
@@ -116,11 +121,18 @@ describe("provider-usage.load", () => {
       const pending = scope.track(() =>
         load({
           auth: [{ provider: "anthropic", token: "fixture-token" }],
-          timeoutMs: 1,
+          timeoutMs,
+          config: { timeouts: configMs === undefined ? {} : { "infra.provider-usage": configMs } },
+          env: { OPENCLAW_TIMEOUTS: JSON.stringify({ "infra.provider-usage": envMs }) },
         }),
       );
       try {
         await started.promise;
+        expect(
+          resolveProviderUsageSnapshotWithPluginMock.mock.lastCall?.[0].context.timeoutMs,
+        ).toBe(expectedMs);
+        await vi.advanceTimersByTimeAsync(expectedMs - 1);
+        expect(fetchSignal?.aborted).toBe(false);
         if (callerAbort) {
           caller.abort(new Error("Caller cancelled"));
         }

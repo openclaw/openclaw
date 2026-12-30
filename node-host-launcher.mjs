@@ -19,6 +19,7 @@ import { Socket } from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveOpenClawCliInvocation } from "./cli-invocation.mjs";
+import { resolveTimeoutMs } from "./node-runtime-env.mjs";
 
 const CHILD_ARGUMENT = "--openclaw-node-host-child";
 const MANAGED_CHILD_ARGUMENT = "--openclaw-node-host-managed-child";
@@ -29,7 +30,6 @@ const CHANNEL_MARKER = Symbol.for("openclaw.node-host.launcher-channel");
 const CHILD_MARKER = Symbol.for("openclaw.node-host.launcher-child");
 const MANAGED_STATE_MARKER = Symbol.for("openclaw.node-host.managed-state-path");
 const RESTART_INTERVAL_MS = 12 * 60 * 60 * 1_000;
-const READY_TIMEOUT_MS = 5 * 60 * 1_000;
 const ROOT_VALUE_FLAGS = new Set(["--profile", "--log-level", "--container"]);
 const ROOT_BOOLEAN_FLAGS = new Set(["--dev", "--no-color"]);
 const normalize = (value) => {
@@ -547,7 +547,10 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
       } catch {
         // A child can finish between signal delivery and forwarding.
       }
-      shutdownTimer ??= setTimeout(() => child?.kill("SIGKILL"), 30_000);
+      shutdownTimer ??= setTimeout(
+        () => child?.kill("SIGKILL"),
+        resolveTimeoutMs("node-host.child-stop", 30_000),
+      );
       shutdownTimer.unref();
     };
     process.on(signal, listener);
@@ -611,18 +614,22 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
         // EOF drains the stream independently of process exit. Sending a signal
         // on EOF can race a successful exit and replace its status with SIGTERM.
         if (candidate) {
+          const readyTimeoutMs = resolveTimeoutMs("node-host.update-reconnect", 300_000);
           readyTimer = setTimeout(() => {
             candidateFailed = true;
             if (requestedUpdate) {
-              requestedUpdate.error = `OpenClaw ${candidate.manifest.version} did not reconnect within five minutes, so the previous version was restored.`;
+              requestedUpdate.error = `OpenClaw ${candidate.manifest.version} did not reconnect within ${readyTimeoutMs}ms, so the previous version was restored.`;
             }
             process.stderr.write(
-              "openclaw: updated node did not reconnect within five minutes; restoring the previous runtime.\n",
+              `openclaw: updated node did not reconnect within ${readyTimeoutMs}ms; restoring the previous runtime.\n`,
             );
             child.kill("SIGTERM");
-            readyKillTimer = setTimeout(() => child.kill("SIGKILL"), 30_000);
+            readyKillTimer = setTimeout(
+              () => child.kill("SIGKILL"),
+              resolveTimeoutMs("node-host.child-stop", 30_000),
+            );
             readyKillTimer.unref();
-          }, READY_TIMEOUT_MS);
+          }, readyTimeoutMs);
           readyTimer.unref();
         }
         messages.on("message", (message) => {

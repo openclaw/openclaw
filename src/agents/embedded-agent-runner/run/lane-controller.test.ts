@@ -730,6 +730,27 @@ describe("exact attempt deadline transfer", () => {
     },
   );
 
+  it.each([
+    [undefined, 30_000, 90_000],
+    [5_000, 5_000, 90_000],
+    [90_000, 90_000, 5_000],
+  ] as const)(
+    "keeps the admitted grace (%s) across config reloads",
+    async (configured, grace, reloaded) => {
+      const graceKey = "agents.embedded-run-lane-timeout-grace";
+      setRuntimeConfigSnapshot({
+        timeouts: configured === undefined ? {} : { [graceKey]: configured },
+      });
+      const { operation, controls, controller } = await setup();
+      const control = controls({ initialTimeoutMs: 60_000 });
+      setRuntimeConfigSnapshot({ timeouts: { [graceKey]: reloaded } });
+      expect(controller.getExecutionDeadline()).toEqual({ kind: "bounded", deadlineAtMs: 61_000 });
+      control.onAttemptDeadlineChanged({ kind: "bounded", deadlineAtMs: 121_000 });
+      expect(operation.watchdog.snapshot().executionDeadlineAtMs).toBe(121_000 + grace);
+      expect(controller.getExecutionDeadline()).toEqual({ kind: "bounded", deadlineAtMs: 121_000 });
+    },
+  );
+
   it("does not let delayed timeout fencing retire a successor attempt on the same operation", async () => {
     const { operation, controls, controller, raw, run } = await setup();
     const old = controls({ initialTimeoutMs: MAX_TIMER_TIMEOUT_MS });

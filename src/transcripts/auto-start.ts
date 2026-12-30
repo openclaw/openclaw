@@ -1,4 +1,5 @@
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { throwCollectedErrors, throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -29,7 +30,8 @@ import type { TranscriptSourceLocator } from "./types.js";
 const AUTO_START_RETRY_ATTEMPTS = 12;
 const AUTO_START_RETRY_MS = 5_000;
 const AUTO_START_STOP_TIMEOUT_MS = 5_000;
-const AUTO_START_PROVIDER_READY_TIMEOUT_MS = 30_000;
+const getAutoStartProviderReadyTimeoutMs = () =>
+  resolveTimeoutMs("transcripts.auto-start-provider-ready", 30_000);
 const AUTO_START_OCCUPANCY_EMPTY_GRACE_MS = 30_000;
 const AUTO_START_OCCUPANCY_REOPEN_WINDOW_MS = 10 * 60_000;
 
@@ -168,7 +170,8 @@ export function createTranscriptsAutoStartService(
       );
       const settled = await awaitWithinDeadline(
         () => Promise.allSettled(selected.flatMap((entry) => Array.from(entry.pendingStarts))),
-        monotonicNow() + AUTO_START_STOP_TIMEOUT_MS,
+        monotonicNow() +
+          resolveTimeoutMs("transcripts.auto-start-stop", AUTO_START_STOP_TIMEOUT_MS),
         monotonicNow,
       );
       if (settled === ABSOLUTE_DEADLINE_EXPIRED) {
@@ -341,7 +344,7 @@ function startTranscriptsAutoStartEntry(
         retry,
         ctx,
         store,
-        startupWaitMs: AUTO_START_PROVIDER_READY_TIMEOUT_MS,
+        startupWaitMs: getAutoStartProviderReadyTimeoutMs(),
         configuredLifecycle: true,
         lifecycleToken: capture.lifecycleToken,
         rawParams: { ...params.rawParams, sessionId: capture.sessionId },
@@ -610,7 +613,7 @@ function startTranscriptsAutoStartEntry(
             cfg: ctx.config,
             source,
             abortSignal: controller.signal,
-            startupWaitMs: AUTO_START_PROVIDER_READY_TIMEOUT_MS,
+            startupWaitMs: getAutoStartProviderReadyTimeoutMs(),
             onOccupied: () => {
               if (stopped || controller.signal.aborted || occupied) {
                 return;
@@ -627,7 +630,13 @@ function startTranscriptsAutoStartEntry(
               occupied = false;
               cancel(retryTimer);
               cancel(emptyTimer);
-              emptyTimer = schedule(end, AUTO_START_OCCUPANCY_EMPTY_GRACE_MS);
+              emptyTimer = schedule(
+                end,
+                resolveTimeoutMs(
+                  "transcripts.auto-start-occupancy-empty-grace",
+                  AUTO_START_OCCUPANCY_EMPTY_GRACE_MS,
+                ),
+              );
             },
           });
           if (!result.ok) {

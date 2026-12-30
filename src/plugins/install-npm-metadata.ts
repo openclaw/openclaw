@@ -1,5 +1,9 @@
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { loadNpmPackageVersions, resolveNpmSpecMetadata } from "../infra/install-source-utils.js";
+import {
+  loadNpmPackageVersions,
+  resolveNpmSpecMetadata,
+  type NpmMetadataLookupOptions,
+} from "../infra/install-source-utils.js";
 import {
   isPrereleaseSemverVersion,
   type NpmSpecResolution,
@@ -34,16 +38,14 @@ export type TrustedOfficialPrereleaseResolution = {
 export async function resolveTrustedOfficialPrereleaseResolution(params: {
   spec: ParsedRegistryNpmSpec;
   resolvedPrereleaseVersion: string;
-  timeoutMs?: number;
-  signal?: AbortSignal;
+  lookup: NpmMetadataLookupOptions;
 }): Promise<TrustedOfficialPrereleaseResolution | null> {
   if (!params.spec.name.startsWith("@openclaw/")) {
     return null;
   }
   const semverVersions = await loadNpmPackageVersions({
     packageName: params.spec.name,
-    timeoutMs: params.timeoutMs,
-    signal: params.signal,
+    ...params.lookup,
   });
   if (!semverVersions) {
     return null;
@@ -71,8 +73,7 @@ export async function resolveTrustedOfficialPrereleaseResolution(params: {
   const spec = `${params.spec.name}@${version}`;
   const metadataResult = await resolveNpmSpecMetadata({
     spec,
-    timeoutMs: params.timeoutMs,
-    signal: params.signal,
+    ...params.lookup,
   });
   if (!metadataResult.ok) {
     return null;
@@ -142,8 +143,7 @@ export async function resolveLatestCompatibleNpmResolution(params: {
   parsedSpec: ParsedRegistryNpmSpec;
   expectedPluginId?: string;
   currentResolution: NpmSpecResolution;
-  timeoutMs: number;
-  signal?: AbortSignal;
+  lookup: NpmMetadataLookupOptions;
   logger: PluginInstallLogger;
 }): Promise<NpmSpecResolution | null> {
   if (!params.currentResolution.version) {
@@ -175,8 +175,7 @@ export async function resolveLatestCompatibleNpmResolution(params: {
         expectedPluginId: params.expectedPluginId,
         resolution,
       }),
-    timeoutMs: params.timeoutMs,
-    signal: params.signal,
+    lookup: params.lookup,
     onInspectFailure: (spec, error) =>
       params.logger.warn?.(
         terminalText`Could not inspect ${spec} while looking for a compatible plugin version: ${error}`,
@@ -195,15 +194,13 @@ export async function findNewestCompatibleNpmResolution(params: {
   belowVersion: string;
   isCandidate: (version: string) => boolean;
   isCompatible: (resolution: NpmSpecResolution) => boolean;
-  timeoutMs?: number;
-  signal?: AbortSignal;
+  lookup: NpmMetadataLookupOptions;
   onInspectFailure?: (spec: string, error: string, category?: "metadata-env") => void;
   onListFailure?: () => void;
 }): Promise<NpmSpecResolution | null> {
   const versions = await loadNpmPackageVersions({
     packageName: params.packageName,
-    timeoutMs: params.timeoutMs,
-    signal: params.signal,
+    ...params.lookup,
   });
   if (!versions) {
     params.onListFailure?.();
@@ -218,8 +215,7 @@ export async function findNewestCompatibleNpmResolution(params: {
     const spec = `${params.packageName}@${version}`;
     const metadataResult = await resolveNpmSpecMetadata({
       spec,
-      timeoutMs: params.timeoutMs,
-      signal: params.signal,
+      ...params.lookup,
     });
     if (!metadataResult.ok) {
       params.onInspectFailure?.(spec, metadataResult.error, metadataResult.category);

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readGatewayServiceCommand } from "../daemon/service-command.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import {
@@ -84,7 +85,7 @@ export async function readOwnGatewayServiceCommand(
         systemdReadTarget: target,
         requireEffective: true,
         requireLoaded: true,
-        timeoutMs: 2_000,
+        timeoutMs: resolveTimeoutMs("cli.run-main-service-installation", 2_000),
       }),
     ]);
     return location.kind === "command" &&

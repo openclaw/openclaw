@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   resolveGatewayLaunchAgentLabel,
   resolveGatewaySystemdServiceName,
@@ -56,7 +57,10 @@ export function restartGatewayViaSupervisor(): RestartAttempt {
   cleanStaleGatewayProcessesSync();
 
   const run = (command: string, args: string[]) =>
-    spawnSync(command, args, { encoding: "utf8", timeout: SPAWN_TIMEOUT_MS });
+    spawnSync(command, args, {
+      encoding: "utf8",
+      timeout: resolveTimeoutMs("infra.restart-supervisor.spawn", SPAWN_TIMEOUT_MS),
+    });
   if (process.platform === "linux") {
     const unit = normalizeSystemdUnit(
       process.env.OPENCLAW_SYSTEMD_UNIT,

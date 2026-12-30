@@ -176,6 +176,7 @@ import { statusAllCommand } from "../status-all.js";
 
 export async function runStatusAllReport(
   params: Partial<{
+    timeoutMs: number;
     overview: Partial<Awaited<ReturnType<typeof collectStatusScanOverview>>>;
     nodeOnlyGateway: Awaited<ReturnType<typeof resolveNodeOnlyGatewayInfo>>;
   }> = {},
@@ -202,7 +203,10 @@ export async function runStatusAllReport(
   mocks.resolveStatusServiceSummaries.mockResolvedValueOnce([service, service]);
   mocks.resolveNodeOnlyGatewayInfo.mockResolvedValueOnce(params.nodeOnlyGateway ?? null);
   const log = vi.fn();
-  await statusAllCommand({ log, error: vi.fn(), exit: vi.fn() }, createStatusGatewayProbeBudget());
+  await statusAllCommand(
+    { log, error: vi.fn(), exit: vi.fn() },
+    createStatusGatewayProbeBudget(params.timeoutMs),
+  );
   expect(log).toHaveBeenCalledOnce();
   return stripAnsi(String(log.mock.calls[0]?.[0])).split("\n");
 }

@@ -18,6 +18,7 @@ import { resolveUserTimezone } from "../../../agents/date-time.js";
 import { resolveAgentTimeoutMs } from "../../../agents/timeout.js";
 import { resolveStateDir } from "../../../config/paths.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isVitestRuntimeEnv } from "../../../infra/env.js";
 import { publishSessionMemoryNote } from "../../../infra/fs-safe-filesystem-worker.js";
@@ -202,7 +203,7 @@ ${truncateUtf16Safe(transcript.content, 2000)}
 Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", "bug-fix"`;
           const timeoutMs =
             cfg.agents?.defaults?.timeoutSeconds === undefined
-              ? 15_000
+              ? resolveTimeoutMs("hooks.handler", 15_000)
               : resolveAgentTimeoutMs({ cfg });
           const runId = `slug-gen-${Date.now()}`;
           const [

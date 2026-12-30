@@ -1,5 +1,6 @@
 import type { Writable } from "node:stream";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import { recordUnobservedProcessExecution } from "./process-execution-witness.js";
 import { createChildAdapter, type ChildAdapter } from "./supervisor/adapters/child.js";
@@ -69,9 +70,10 @@ export async function createOwnedStdioProcess(
     if (!startupCleanup) {
       throw error;
     }
-    const cleanup = (await settlesWithin(startupCleanup, 5_000))
+    const cleanupMs = resolveTimeoutMs("process.owned-stdio.startup-cleanup", 5_000);
+    const cleanup = (await settlesWithin(startupCleanup, cleanupMs))
       ? await startupCleanup
-      : { failure: new Error("stdio startup cleanup did not settle within 5s") };
+      : { failure: new Error(`stdio startup cleanup did not settle within ${cleanupMs / 1000}s`) };
     if (!("failure" in cleanup)) {
       throw error;
     }
@@ -98,7 +100,8 @@ export async function closeOwnedStdioProcess(
       } catch {
         process.kill("SIGTERM");
       }
-      const graceMs = options.graceMs ?? 2_000;
+      const graceMs =
+        options.graceMs ?? resolveTimeoutMs("process.owned-stdio.close-owned-stdio-process", 2_000);
       if (!(await settlesWithin(settled, graceMs))) {
         process.kill("SIGTERM");
         if (!(await settlesWithin(settled, graceMs))) {

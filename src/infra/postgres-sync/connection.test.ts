@@ -141,7 +141,15 @@ function transportFixture(
   const service = new Int32Array(new SharedArrayBuffer(8));
   const db = harness.connection();
   Object.assign(db, {
-    bridge: { port: port1, control, service, requestId: 1 },
+    bridge: {
+      port: port1,
+      control,
+      service,
+      requestId: 1,
+      connectTimeoutMs: 60_000,
+      transportTimeoutMs: 10_000,
+      statementTimeoutMs: 90_000,
+    },
   });
   const sent = vi.spyOn(port1, "postMessage");
   const waits: Array<{ observed: number | bigint; timeout: number | undefined }> = [];

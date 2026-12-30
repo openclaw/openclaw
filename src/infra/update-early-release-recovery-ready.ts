@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { GatewayServiceControl } from "./update-early-release-recovery-service.js";
 
 const READY_TIMEOUT_MS = 20 * 60_000;
@@ -9,7 +10,8 @@ export async function waitForGatewayReady(
 ): Promise<boolean> {
   const burst = await service.startLimit();
   let first = await service.restarts();
-  const until = now() + READY_TIMEOUT_MS;
+  const until =
+    now() + resolveTimeoutMs("infra.update-early-release-recovery-ready", READY_TIMEOUT_MS);
   while (now() < until) {
     if (await probe()) {
       return true;

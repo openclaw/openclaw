@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import type { PortUsageStatus } from "../infra/ports-types.js";
@@ -36,9 +37,13 @@ export async function waitForGatewayPortRelease(
   port: number,
   probeHosts: readonly string[],
 ): Promise<boolean> {
-  const deadline = Date.now() + 5_000;
+  const deadline =
+    Date.now() + resolveTimeoutMs("daemon.schtasks-port-diagnostics.gateway-port-release", 5_000);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5_000);
+  const timer = setTimeout(
+    () => controller.abort(),
+    resolveTimeoutMs("daemon.schtasks-port-diagnostics.gateway-port-release", 5_000),
+  );
   let status: PortUsageStatus = "unknown";
   try {
     while (Date.now() < deadline) {

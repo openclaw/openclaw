@@ -1,4 +1,5 @@
 import { resolveConfigPath, resolveIsNixMode } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isTruthyEnvValue } from "./env.js";
 import type { UpdateResultPayload } from "./update-result-payload.js";
 
@@ -43,7 +44,9 @@ export async function sendUpdateResultTelemetry(
     if (Buffer.byteLength(body) > 4096 || !(await readUpdateResultPolicy(env))) {
       return;
     }
-    const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const signal = AbortSignal.timeout(
+      resolveTimeoutMs("infra.update-result-telemetry.request", REQUEST_TIMEOUT_MS),
+    );
     const capability = await fetch(endpoint, {
       method: "HEAD",
       redirect: "error",

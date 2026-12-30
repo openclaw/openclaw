@@ -10,6 +10,7 @@ import {
   type ConfigIoOperation,
 } from "./io.effects.js";
 import { formatConfigArtifactTimestamp } from "./io.write-safety.js";
+import { resolveTimeoutMs } from "./timeout-defaults.js";
 
 const CONFIG_CLOBBER_SNAPSHOT_LIMIT = 32;
 
@@ -79,7 +80,10 @@ async function acquireClobberLock(
   lockPath: string,
 ): Promise<boolean> {
   const startedAt = Date.now();
-  while (Date.now() - startedAt < CONFIG_CLOBBER_LOCK_TIMEOUT_MS) {
+  while (
+    Date.now() - startedAt <
+    resolveTimeoutMs("config.config-clobber-lock", CONFIG_CLOBBER_LOCK_TIMEOUT_MS)
+  ) {
     try {
       await deps.fs.promises.mkdir(lockPath, { mode: 0o700 });
       return true;

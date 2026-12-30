@@ -1,6 +1,5 @@
 import type { GatewayRequestFunction } from "../gateway/call-options.js";
 import { callGatewayFromCliWithTransport } from "./gateway-rpc.js";
-import { parseTimeoutMsWithFallback } from "./parse-timeout.js";
 
 type LogsTailCall = Parameters<typeof callGatewayFromCliWithTransport>;
 
@@ -10,20 +9,19 @@ export type LogsFollowConnection = {
   closed?: Promise<unknown>;
 };
 
-export function parseLogsTimeoutMs(timeout: unknown): number {
-  return parseTimeoutMsWithFallback(timeout, 30_000, { invalidType: "error" });
-}
-
 export async function requestLogsTail(
-  opts: LogsTailCall[1],
+  opts: LogsTailCall[1] & { timeoutMs: number },
   params: LogsTailCall[2],
   extra: NonNullable<LogsTailCall[3]>,
   follow?: LogsFollowConnection,
 ): Promise<unknown> {
   if (!follow) {
-    return await callGatewayFromCliWithTransport("logs.tail", opts, params, extra);
+    return await callGatewayFromCliWithTransport("logs.tail", opts, params, {
+      ...extra,
+      timeoutMs: opts.timeoutMs,
+    });
   }
-  const timeoutMs = parseLogsTimeoutMs(opts.timeout);
+  const { timeoutMs } = opts;
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = extra.signal ? AbortSignal.any([extra.signal, deadline]) : deadline;
   try {
@@ -41,6 +39,7 @@ export async function requestLogsTail(
         ? AbortSignal.any([extra.signal, connectionAbort.signal])
         : connectionAbort.signal,
       timeoutMs: null,
+      startupTimeoutMs: timeoutMs,
       onResponse: (request, connectionSignal, result) => {
         const connection = Promise.withResolvers<void>();
         const drop = () => {

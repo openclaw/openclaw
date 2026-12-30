@@ -646,6 +646,34 @@ describe("spawnSubagentDirect seam flow", () => {
     expect(hoisted.registerSubagentRunMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    [undefined, undefined, undefined, 60_000],
+    [undefined, 15_000, undefined, 15_000],
+    [120_000, 90_000, 0, 90_000],
+    [1_000, 15_000, 2, 7_000],
+    [1_000, 15_000, 120, 15_000],
+    [2_500, 15_000, undefined, 2_500],
+    [undefined, 0, undefined, 60_000],
+  ] as const)(
+    "bounds the launch RPC with default %s, maximum %s and run duration %s",
+    async (defaultMs, maximumMs, runTimeoutSeconds, expected) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "agents.subagent-agent-gateway": defaultMs,
+          "agents.max-subagent-agent-gateway": maximumMs,
+        }),
+      );
+
+      const result = await spawn({ task: "bounded launch", runTimeoutSeconds });
+      expect(result.status).toBe("accepted");
+      expect(gatewayRequest("agent")).toMatchObject({
+        timeoutMs: expected,
+        params: { timeout: runTimeoutSeconds ?? 0 },
+      });
+    },
+  );
+
   it.each([false, true])("reconciles ambiguous dispatch (terminal=%s)", async (terminal) => {
     const accepted = { runId: "accepted-ambig-run", status: "in_flight" };
     const dispatch = vi.fn().mockRejectedValueOnce(new Error("gateway timeout after 60000ms"));

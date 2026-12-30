@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createChildProcessOutputRelease } from "../child-process.js";
 import { ROOT_EXIT_OUTPUT_GRACE_MS } from "./cancellation-policy.js";
@@ -23,11 +24,14 @@ export function createExecRootCompletion(
   }
   const drained = createDeferredCore<RootExit>();
   let rootExit: RootExit | undefined;
-  const drain = createChildProcessOutputRelease(() => {
-    if (rootExit && !isCancelled()) {
-      drained.resolve(rootExit);
-    }
-  }, ROOT_EXIT_OUTPUT_GRACE_MS);
+  const drain = createChildProcessOutputRelease(
+    () => {
+      if (rootExit && !isCancelled()) {
+        drained.resolve(rootExit);
+      }
+    },
+    resolveTimeoutMs("process.root-exit-output-grace", ROOT_EXIT_OUTPUT_GRACE_MS),
+  );
   return {
     onOutput: drain.onData,
     wait: async (adapter: SpawnProcessAdapter) => {

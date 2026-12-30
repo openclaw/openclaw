@@ -16,6 +16,7 @@ import type { BackoffPolicy } from "../infra/backoff.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { workerProtocolObject } from "./protocol-record.js";
 import type { WorkerConnectionEndpoint } from "./worker-connection-endpoint.js";
+import type { WorkerConnectionTimeouts } from "./worker-connection-timeouts.js";
 
 export type WorkerFencedReason = "credential-replaced" | "owner-epoch-mismatch";
 
@@ -40,13 +41,10 @@ export type WorkerConnectionExit = Extract<
   { kind: "fenced" | "failed" | "stopped" }
 >;
 
-export type WorkerConnectionOptions = {
+export type WorkerConnectionOptions = Partial<WorkerConnectionTimeouts> & {
   endpoint: WorkerConnectionEndpoint;
   connectParams: WorkerConnectParams;
   reconnectBackoff?: BackoffPolicy;
-  admissionTimeoutMs?: number;
-  admissionDeadlineMs?: number;
-  requestTimeoutMs?: number;
   createSocket?: (url: string, options: GatewayWebSocketClientOptions) => WebSocket;
   heartbeatParams?: () => Pick<WorkerHeartbeatParams, "githubGeneration">;
   onHeartbeat?: (result: WorkerHeartbeatResult, assertCurrent: () => void) => Promise<void>;
@@ -78,7 +76,7 @@ export class WorkerAdmissionError extends Error {
   }
 }
 
-export const WORKER_ADMISSION_DEADLINE_MS = 120_000;
+export { WORKER_ADMISSION_DEADLINE_MS } from "./worker-connection-timeouts.js";
 
 export class WorkerAdmissionDeadlineExceededError extends Error {
   constructor(diagnosis: string) {

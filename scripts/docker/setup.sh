@@ -229,11 +229,19 @@ wait_for_gateway_health() {
 
 
   GATEWAY_HEALTHY=false
-  local timeout_seconds=180
+  local timeout_seconds probe_seconds remaining
+  timeout_seconds="$(openclaw_timeout_seconds docker.gateway-readiness 180)"
+  probe_seconds="$(openclaw_timeout_seconds docker.gateway-health-probe 15)"
   local deadline=$((SECONDS + timeout_seconds))
   echo "Waiting for gateway health..."
-  until openclaw_host_timeout_cmd 15s docker compose "${COMPOSE_ARGS[@]}" \
-    exec -T openclaw-gateway node dist/docker-healthcheck.js </dev/null >/dev/null 2>&1; do
+  while :; do
+    remaining=$((deadline - SECONDS))
+    if ((remaining > 0)); then
+      if openclaw_host_timeout_cmd "$((remaining < probe_seconds ? remaining : probe_seconds))s" docker compose "${COMPOSE_ARGS[@]}" \
+        exec -T openclaw-gateway node dist/docker-healthcheck.js </dev/null >/dev/null 2>&1; then
+        break
+      fi
+    fi
     if ((SECONDS >= deadline)); then
       echo "WARNING: Gateway did not report healthy within ${timeout_seconds}s; config writes may fail." >&2
       echo "  Inspect it with: ${COMPOSE_HINT} logs openclaw-gateway" >&2

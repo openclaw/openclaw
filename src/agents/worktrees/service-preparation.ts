@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { ProjectCheckoutBusyError } from "../../projects/project-checkout.js";
@@ -157,7 +158,12 @@ export async function createWithWorktreeAllocation(
 ): Promise<ManagedWorktreeCreationOutcome> {
   const params = {
     ...input,
-    waitBudget: input.waitBudget ?? { remainingMs: WORKTREE_CREATE_LEASE_WAIT_MS },
+    waitBudget: input.waitBudget ?? {
+      remainingMs: resolveTimeoutMs(
+        "agents.worktree-create-lease-wait",
+        WORKTREE_CREATE_LEASE_WAIT_MS,
+      ),
+    },
   };
   for (;;) {
     const publication: WorktreeCreationPublication = { id: randomUUID() };

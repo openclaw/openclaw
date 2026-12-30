@@ -5,6 +5,7 @@ import {
   normalizeOptionalString,
 } from "../../packages/normalization-core/src/string-coerce.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig, ResolvedTtsPersona, TtsProvider } from "../config/types.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import type { SpeechProviderPlugin } from "../plugins/types.js";
@@ -73,9 +74,16 @@ export function resolveSpeechProviderTimeoutMs(params: {
     return resolvePositiveTimeoutMs(params.timeoutMs) ?? params.config.timeoutMs;
   }
   if (params.config.timeoutMsSource !== "default") {
-    return resolvePositiveTimeoutMs(params.config.timeoutMs) ?? DEFAULT_TTS_TIMEOUT_MS;
+    return (
+      resolvePositiveTimeoutMs(params.config.timeoutMs) ??
+      resolveTimeoutMs("media.tts", DEFAULT_TTS_TIMEOUT_MS)
+    );
   }
-  return resolvePositiveTimeoutMs(params.provider.defaultTimeoutMs) ?? params.config.timeoutMs;
+  return resolveTimeoutMs(
+    "media.tts",
+    resolvePositiveTimeoutMs(params.provider.defaultTimeoutMs) ?? params.config.timeoutMs,
+    params.config.sourceConfig,
+  );
 }
 
 function sortSpeechProvidersForAutoSelection(

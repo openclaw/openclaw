@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { safeParseJsonWithSchema } from "../utils/zod-parse.js";
 
 export type TailscaleStatusCommandResult = {
@@ -118,7 +119,7 @@ export async function inspectTailscaleBackendStateWithRunner(
   for (const candidate of TAILSCALE_STATUS_COMMAND_CANDIDATES) {
     try {
       const result = await runCommandWithTimeout([candidate, "status", "--json"], {
-        timeoutMs: 5000,
+        timeoutMs: resolveTimeoutMs("shared.tailscale-status", 5000),
       });
       const parsed = parsePossiblyNoisyStatus(schema, result.stdout);
       if (parsed) {
@@ -145,7 +146,7 @@ export async function inspectTailscaleServeGatewayUrlsWithRunner(
   for (const candidate of TAILSCALE_STATUS_COMMAND_CANDIDATES) {
     try {
       const result = await runCommandWithTimeout([candidate, "serve", "status", "--json"], {
-        timeoutMs: 5000,
+        timeoutMs: resolveTimeoutMs("shared.tailscale-status", 5000),
       });
       if (result.code !== 0 || !result.stdout.trim()) {
         continue;
@@ -201,7 +202,7 @@ export async function resolveTailnetHostWithRunner(
   for (const candidate of TAILSCALE_STATUS_COMMAND_CANDIDATES) {
     try {
       const result = await runCommandWithTimeout([candidate, "status", "--json"], {
-        timeoutMs: 5000,
+        timeoutMs: resolveTimeoutMs("shared.tailscale-status", 5000),
       });
       if (result.code !== 0) {
         continue;

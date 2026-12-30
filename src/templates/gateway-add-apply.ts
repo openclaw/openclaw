@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { withCurrentConfigPolicyReader } from "../config/io.runtime.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAgentConfigEntry } from "../gateway/server-methods/agents-config-mutations.js";
 import type { PluginInstallBatchReload } from "../plugins/install-runtime-batch.js";
@@ -127,7 +128,7 @@ export async function applyTemplateAddForGateway(
             scope: "core:agent-deletion",
             key: admissionAgentId,
             leaseMs: 60_000,
-            waitMs: 5_000,
+            waitMs: resolveTimeoutMs("templates.gateway-add.wait", 5_000),
             heartbeat: "worker",
             signal: input.signal,
             leaseLabel: "Template ordinary admission",
@@ -279,7 +280,7 @@ export async function applyTemplateAddForGateway(
             scope: "core:template-add-allocation",
             key: normalizeAgentId(source.manifest.agent.id),
             leaseMs: 60_000,
-            waitMs: 10 * 60_000,
+            waitMs: resolveTimeoutMs("templates.gateway-add.apply", 10 * 60_000),
             heartbeat: "worker",
             signal: input.signal,
             leaseLabel: "Template agent allocation",
@@ -325,7 +326,7 @@ export async function applyTemplateAddForGateway(
                 scope: "core:agent-deletion",
                 key: initialPlan.agent.finalId,
                 leaseMs: 60_000,
-                waitMs: 5_000,
+                waitMs: resolveTimeoutMs("templates.gateway-add.wait", 5_000),
                 heartbeat: "worker",
                 signal: input.signal,
                 leaseLabel: "Template add",

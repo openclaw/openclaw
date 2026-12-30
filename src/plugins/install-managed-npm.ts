@@ -213,7 +213,7 @@ export async function installPluginFromManagedNpmRoot(
       }
       const repairedOpenClawPeer = await repairManagedNpmRootOpenClawPeer({
         npmRoot,
-        timeoutMs,
+        timeoutMs: params.timeoutMs,
         workTimeoutMs,
         signal: params.signal,
         logger,

@@ -266,24 +266,37 @@ describe("Anthropic provider", () => {
       expect(hostFetch).toHaveBeenCalledWith(input, init);
     }
   });
-  it("builds createClient clients on the host model fetch", async () => {
-    const hostFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 500 }));
-    configureAiTransportHost({ buildModelFetch: () => hostFetch });
-    const model = makeAnthropicModel({ provider: "anthropic-vertex" });
-    const createClient = vi.fn(
-      (options: { baseURL: string; fetch: typeof fetch | undefined; maxRetries: 0 }) =>
-        new Anthropic({ apiKey: "vertex", ...options }),
-    );
-    await streamAnthropic(model, conversation(user("hello", 1)), { createClient }).result();
-    expect(createClient).toHaveBeenCalledWith({
-      baseURL: model.baseUrl,
-      fetch: expect.any(Function),
-      maxRetries: 0,
-    });
-    const input = "https://vertex.invalid";
-    await anthropicMockState.configs[0]?.fetch?.(input, { method: "POST" });
-    expect(hostFetch).toHaveBeenCalledWith(input, expect.objectContaining({ method: "POST" }));
-  });
+  it.for([undefined, 750, 700_000])(
+    "builds createClient clients on the host model fetch with timeout %s",
+    async (configured, { onTestFinished }) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "ai.anthropic-sdk-request": configured }));
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const hostFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 500 }));
+      configureAiTransportHost({ buildModelFetch: () => hostFetch });
+      const model = makeAnthropicModel({ provider: "anthropic-vertex" });
+      const createClient = vi.fn(
+        (options: { baseURL: string; fetch: typeof fetch | undefined; maxRetries: 0 }) =>
+          new Anthropic({ apiKey: "vertex", ...options }),
+      );
+      await streamAnthropic(model, conversation(user("hello", 1)), { createClient }).result();
+      expect(anthropicMockState.requestOptions).toHaveLength(1);
+      if (configured === undefined) {
+        expect(anthropicMockState.requestOptions[0]).not.toHaveProperty("timeout");
+      } else {
+        expect(anthropicMockState.requestOptions[0]).toMatchObject({ timeout: configured });
+      }
+      expect(createClient).toHaveBeenCalledWith({
+        baseURL: model.baseUrl,
+        fetch: expect.any(Function),
+        maxRetries: 0,
+      });
+      const input = "https://vertex.invalid";
+      await anthropicMockState.configs[0]?.fetch?.(input, { method: "POST" });
+      expect(hostFetch).toHaveBeenCalledWith(input, expect.objectContaining({ method: "POST" }));
+    },
+  );
 
   it("keeps sentinel-backed Foundry headers on bearer routing", async () => {
     const sentinel = "oc-sent-v2.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.end";

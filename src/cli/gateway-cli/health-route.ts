@@ -28,7 +28,7 @@ export async function runGatewayHealthJsonRoute(
   try {
     const { callGatewayFromCliWithTransport } = await import("../gateway-rpc.js");
     const result = await callGatewayFromCliWithTransport("health", rpc, undefined, {
-      defaultTimeoutMs: 10_000,
+      defaultTimeoutMs: "gateway",
       sharedStateMode: "read-only",
       signal: args.signal,
     });
@@ -44,11 +44,12 @@ export async function runGatewayHealthJsonRoute(
       emitGatewayHealthErrorJson,
       readNonObservingHealthConfig,
     } = await import("../../commands/health.js");
+    const config = rpc.config ?? (await readNonObservingHealthConfig());
     const handled = await emitReachableGatewayAuthDiagnostic({
       error,
-      config: rpc.config ?? (await readNonObservingHealthConfig()),
+      config,
       runtime,
-      timeoutMs: Number(rpc.timeout ?? "10000"),
+      timeoutMs: Number(rpc.timeout ?? config.gateway?.callTimeoutMs ?? 10_000),
       ...(rpc.url ? { url: rpc.url } : {}),
       token: rpc.token,
       password: rpc.password,

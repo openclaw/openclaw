@@ -11,6 +11,7 @@ import {
 import { buildGuardedModelFetch } from "../transports/host-policy.js";
 import type { OpenAIResponsesRequestParams } from "../transports/openai-responses-contracts.js";
 import { formatResponsesJsonSseData } from "../transports/openai-responses-request-fetch.js";
+import { buildOpenAISdkClientOptions } from "../transports/openai-transport-params.js";
 import {
   resolvePromptCacheKey,
   withOpenAIErrorResponseHook,
@@ -95,13 +96,13 @@ export const streamAzureOpenAIResponses: StreamFunction<
         defaultHeaders: headers,
         baseURL: baseUrl,
         fetch: withOpenAIErrorResponseHook(
-          buildGuardedModelFetch({ ...requestModel, baseUrl }, undefined, {
+          buildGuardedModelFetch({ ...requestModel, baseUrl }, options?.timeoutMs, {
             formatJsonSseData: formatResponsesJsonSseData,
           }),
           options?.onResponse,
           requestModel,
         ),
-        maxRetries: 0,
+        ...buildOpenAISdkClientOptions(requestModel, options?.timeoutMs),
       };
       return isOpenAICompatibleAzureResponsesBaseUrl(baseUrl)
         ? new OpenAI(clientOptions)

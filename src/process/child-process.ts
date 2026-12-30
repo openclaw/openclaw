@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 
 export const EXIT_STDIO_GRACE_MS = 100;
 export const EXIT_STDIO_MAX_DRAIN_MS = 1_000;
@@ -9,7 +10,7 @@ export function hasChildProcessExited(child: ChildProcess): boolean {
 
 export function createChildProcessOutputRelease(
   releaseOutput: () => void,
-  idleMs = EXIT_STDIO_GRACE_MS,
+  idleMs = resolveTimeoutMs("process.exit-stdio-grace", EXIT_STDIO_GRACE_MS),
 ) {
   let idleTimer: NodeJS.Timeout | undefined;
   let releaseTimer: NodeJS.Timeout | undefined;
@@ -47,10 +48,13 @@ export function createChildProcessOutputRelease(
     if (disposed) {
       return;
     }
-    deadlineTimer = setTimeout(() => {
-      deadlineTimer = undefined;
-      scheduleRelease();
-    }, EXIT_STDIO_MAX_DRAIN_MS);
+    deadlineTimer = setTimeout(
+      () => {
+        deadlineTimer = undefined;
+        scheduleRelease();
+      },
+      resolveTimeoutMs("process.exit-stdio-max-drain", EXIT_STDIO_MAX_DRAIN_MS),
+    );
     deadlineTimer.unref();
     armIdleTimer();
   };

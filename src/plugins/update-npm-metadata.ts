@@ -1,4 +1,5 @@
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import type { NpmMetadataLookupOptions } from "../infra/install-source-utils.js";
 import { parseRegistryNpmSpec, type NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
 import { resolveTrustedOfficialPrereleaseResolution } from "./install-npm-metadata.js";
@@ -14,7 +15,7 @@ export async function prepareNpmPluginUpdateMetadata(params: {
   record: PluginInstallRecord;
   trustedSourceLinkedOfficialInstall: boolean;
   catalogExpectedIntegrity?: string;
-  timeoutMs?: number;
+  lookup: NpmMetadataLookupOptions;
 }) {
   const bypassUnchanged = shouldBypassTrustedOfficialUnchangedNpmCheck(params);
   const parsedSpec = bypassUnchanged ? parseRegistryNpmSpec(params.spec) : null;
@@ -23,7 +24,7 @@ export async function prepareNpmPluginUpdateMetadata(params: {
       ? await resolveTrustedOfficialPrereleaseResolution({
           spec: parsedSpec,
           resolvedPrereleaseVersion: params.metadata.version,
-          timeoutMs: params.timeoutMs,
+          lookup: params.lookup,
         })
       : null;
   const expectedIntegrityMetadata =

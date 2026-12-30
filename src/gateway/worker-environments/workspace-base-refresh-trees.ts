@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { gitPathspecBatches } from "../../agents/worktrees/git-path-inventory.js";
 import { requireGit, requireGitPath } from "../../agents/worktrees/git.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { root as fsRoot } from "../../infra/fs-safe.js";
 import { gitNullConfigPath } from "../../infra/git-exec.js";
 import {
@@ -58,7 +59,7 @@ export async function readWorkspaceBaseRefreshTrees(
       baseEnv: env,
       env,
       input: stdin,
-      timeoutMs: 300_000,
+      timeoutMs: resolveTimeoutMs("gateway.workspace-base-refresh-trees.git", 300_000),
       maxOutputBytes:
         MAX_WORKSPACE_INVENTORY_PATH_BYTES +
         MAX_WORKSPACE_INVENTORY_ENTRIES * (16 + input.beforeTree.length),

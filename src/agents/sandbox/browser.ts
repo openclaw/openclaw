@@ -1,9 +1,16 @@
 import crypto from "node:crypto";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import {
+  asSafeIntegerInRange,
+  MAX_TIMER_TIMEOUT_MS,
+} from "@openclaw/normalization-core/number-coercion";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { deriveDefaultBrowserCdpPortRange } from "../../config/port-defaults.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withContainerEnvFile } from "../../infra/container-env-file.js";
 import { isSameSsrFPolicy, type SsrFPolicy } from "../../infra/net/ssrf.js";
 import {
@@ -65,6 +72,7 @@ import {
 } from "./validate-sandbox-security.js";
 import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
 
+const DEFAULT_UPSTREAM_CONNECT_TIMEOUT_MS = 5_000;
 const HOT_BROWSER_WINDOW_MS = 5 * 60 * 1000;
 const CDP_SOURCE_RANGE_ENV_KEY = "OPENCLAW_BROWSER_CDP_SOURCE_RANGE";
 const CDP_AUTH_TOKEN_ENV_KEY = "OPENCLAW_BROWSER_CDP_AUTH_TOKEN";
@@ -87,12 +95,16 @@ async function waitForSandboxCdp(params: {
   cdpPort: number;
   authToken: string;
   timeoutMs: number;
+  probeTimeoutMs: number;
 }): Promise<boolean> {
   const deadline = monotonicNow() + Math.max(0, params.timeoutMs);
   const url = `http://127.0.0.1:${params.cdpPort}/json/version`;
   while (monotonicNow() < deadline) {
     try {
-      const requestTimeoutMs = Math.max(1, Math.min(1000, deadline - monotonicNow()));
+      const requestTimeoutMs = Math.max(
+        1,
+        Math.min(params.probeTimeoutMs, deadline - monotonicNow()),
+      );
       const ctrl = new AbortController();
       const t = setTimeout(ctrl.abort.bind(ctrl), requestTimeoutMs);
       try {
@@ -184,6 +196,7 @@ type EnsureSandboxBrowserParams = {
   agentWorkspaceDir: string;
   skillsWorkspaceDir?: string;
   cfg: SandboxConfig;
+  config?: Pick<OpenClawConfig, "timeouts">;
   evaluateEnabled: boolean;
   bridgeAuth?: { token?: string; password?: string };
   ssrfPolicy?: SsrFPolicy;
@@ -253,6 +266,22 @@ async function ensureSandboxBrowserContainer(
     docker: params.cfg.docker,
     browser: { ...params.cfg.browser, image: browserImage },
   });
+  const upstreamKey = "sandbox-browser.upstream-connect";
+  const upstreamConnectMs = resolveTimeoutMs(
+    upstreamKey,
+    DEFAULT_UPSTREAM_CONNECT_TIMEOUT_MS,
+    params.config,
+  );
+  if (upstreamConnectMs !== DEFAULT_UPSTREAM_CONNECT_TIMEOUT_MS) {
+    const env = browserDockerCfg.env;
+    const timeouts = safeParseJsonRecord(env?.OPENCLAW_TIMEOUTS ?? "");
+    if (!asSafeIntegerInRange(timeouts?.[upstreamKey], { min: 1, max: MAX_TIMER_TIMEOUT_MS })) {
+      browserDockerCfg.env = {
+        ...env,
+        OPENCLAW_TIMEOUTS: JSON.stringify({ ...timeouts, [upstreamKey]: upstreamConnectMs }),
+      };
+    }
+  }
   const mountPlan = await prepareSandboxMountPlan({
     engine,
     workspaceDir: params.workspaceDir,
@@ -480,12 +509,22 @@ async function ensureSandboxBrowserContainer(
     }
   }
 
+  const hostCdpProbeTimeoutMs = resolveTimeoutMs(
+    "sandbox-browser.host-cdp-probe",
+    1_000,
+    params.config,
+  );
+  const autoStartTimeoutMs = params.cfg.browser.autoStart
+    ? params.cfg.browser.autoStartTimeoutMs
+    : undefined;
   const canReuse = Boolean(
     !params.withWorkspace &&
     !params.assertCurrent &&
     existing &&
     existing.bridge.server.listening &&
     existing.containerName === containerName &&
+    existing.hostCdpProbeTimeoutMs === hostCdpProbeTimeoutMs &&
+    existing.autoStartTimeoutMs === autoStartTimeoutMs &&
     existingProfile?.cdpPort === mappedCdp &&
     existingProfile?.cdpUrl === cdpUrl &&
     isSameSsrFPolicy(existing.bridge.state.resolved.ssrfPolicy, params.ssrfPolicy) &&
@@ -512,6 +551,7 @@ async function ensureSandboxBrowserContainer(
           cdpPort: mappedCdp,
           authToken: cdpAuthToken,
           timeoutMs: params.cfg.browser.autoStartTimeoutMs,
+          probeTimeoutMs: hostCdpProbeTimeoutMs,
         });
         params.assertCurrent?.();
         if (!ok) {
@@ -542,11 +582,14 @@ async function ensureSandboxBrowserContainer(
         cdpIsLoopback: true,
         cdpPortRangeStart: cdpPortRange.start,
         cdpPortRangeEnd: cdpPortRange.end,
-        remoteCdpTimeoutMs: 1500,
-        remoteCdpHandshakeTimeoutMs: 3000,
-        localLaunchTimeoutMs: 15_000,
-        localCdpReadyTimeoutMs: 8_000,
-        actionTimeoutMs: DEFAULT_BROWSER_ACTION_TIMEOUT_MS,
+        remoteCdpTimeoutMs: resolveTimeoutMs("agents.browser.remote-cdp", 1500),
+        remoteCdpHandshakeTimeoutMs: resolveTimeoutMs("agents.browser.remote-cdp-handshake", 3000),
+        localLaunchTimeoutMs: resolveTimeoutMs("agents.browser.local-launch", 15_000),
+        localCdpReadyTimeoutMs: resolveTimeoutMs("agents.browser.local-cdp-ready", 8_000),
+        actionTimeoutMs: resolveTimeoutMs(
+          "plugin-sdk.browser-action",
+          DEFAULT_BROWSER_ACTION_TIMEOUT_MS,
+        ),
         color: DEFAULT_OPENCLAW_BROWSER_COLOR,
         executablePath: undefined,
         headless,
@@ -588,6 +631,8 @@ async function ensureSandboxBrowserContainer(
         containerName,
         authToken: desiredAuthToken,
         authPassword: desiredAuthPassword,
+        hostCdpProbeTimeoutMs,
+        autoStartTimeoutMs,
       });
     }
 

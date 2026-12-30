@@ -78,14 +78,22 @@ it("remembers consent for the agent when the owner chooses Always allow", async 
 });
 
 it("asks once per chat and writes nothing when declined or unanswered", async () => {
-  broker.waitForApproval.mockResolvedValue({ decision: "deny" });
-  await expect(offer("deny")).resolves.toBe(false);
-  await expect(offer("deny")).resolves.toBe(false);
-  expect(broker.requestApproval).toHaveBeenCalledTimes(1);
+  vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "approvals.plugin": 2_500 }));
+  try {
+    broker.waitForApproval.mockResolvedValue({ decision: "deny" });
+    await expect(offer("deny")).resolves.toBe(false);
+    await expect(offer("deny")).resolves.toBe(false);
+    expect(broker.requestApproval).toHaveBeenCalledTimes(1);
 
-  broker.waitForApproval.mockResolvedValue({ decision: null });
-  await expect(offer("expired")).resolves.toBe(false);
-  broker.requestApproval.mockRejectedValue(new Error("no approval route"));
-  await expect(offer("unroutable")).resolves.toBe(false);
-  expect(written.config).toBeUndefined();
+    broker.waitForApproval.mockResolvedValue({ decision: null });
+    await expect(offer("expired")).resolves.toBe(false);
+    broker.requestApproval.mockRejectedValue(new Error("no approval route"));
+    await expect(offer("unroutable")).resolves.toBe(false);
+    expect(written.config).toBeUndefined();
+    const timing = expect.objectContaining({ timeoutMs: 120_000, transportTimeoutMs: 12_500 });
+    expect(broker.requestApproval).toHaveBeenCalledWith(timing);
+    expect(broker.waitForApproval).toHaveBeenCalledWith(timing);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

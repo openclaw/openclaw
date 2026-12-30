@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isContainerEnvironment } from "./container-environment.js";
 import { readPackageName } from "./package-json.js";
 import { canAccess, safeStat } from "./path-existence.js";
@@ -47,7 +48,7 @@ export async function resolveUpdateInstallSurface(opts: {
     (await detectGlobalInstallManagerForRoot(
       (await buildUpdateCommandRunner(opts.runCommand)).runCommand,
       root,
-      opts.timeoutMs ?? UPDATE_RUNNER_TIMEOUT_MS,
+      opts.timeoutMs ?? resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS),
     ));
   if (globalManager) {
     return { kind: "global", mode: globalManager, root, packageRoot: root };

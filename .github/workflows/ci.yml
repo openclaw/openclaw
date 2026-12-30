@@ -4510,7 +4510,8 @@ jobs:
           import { availableParallelism } from "node:os";
           import { detectChangedLanes } from "./scripts/changed-lanes.mts";
           import { runChangedCheck } from "./scripts/check-changed.mts";
-          const paths = JSON.parse(process.env.NARROW_CHECK_PATHS_JSON);
+          const input = JSON.parse(process.env.NARROW_CHECK_PATHS_JSON);
+          const paths = Array.isArray(input) ? input : (await import("./scripts/ci-check-plan.mts")).decodeCiCheckPaths(input);
           const lintSelection = JSON.parse(process.env.CI_LINT_SELECTION_JSON);
           const lintThreads = lintSelection.central && !["github", "hybrid"].includes(process.env.RUNNER_PROFILE) &&
             availableParallelism() >= 8 ? 8 : 1;

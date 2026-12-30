@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { arch, platform } from "node:os";
 import { join } from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { extractArchive } from "../../infra/archive.js";
 import { isTruthyEnvValue } from "../../infra/env.js";
 import { type FileLockOptions, withFileLock } from "../../infra/file-lock.js";
@@ -22,10 +23,13 @@ const MAX_ARCHIVE_ENTRIES = 1_000;
 const ARCHIVE_EXTRACT_TIMEOUT_MS = 60_000;
 const CONTENT_LENGTH_RE = /^\d+$/;
 const GITHUB_RELEASE_JSON_MAX_BYTES = 1024 * 1024;
-const TOOL_INSTALL_STALE_MS =
-  DOWNLOAD_TIMEOUT_MS + ARCHIVE_EXTRACT_TIMEOUT_MS + NETWORK_TIMEOUT_MS + 30_000;
+const toolInstallStaleMs = () =>
+  resolveTimeoutMs("agents.tools-manager.download", DOWNLOAD_TIMEOUT_MS) +
+  resolveTimeoutMs("agents.archive-extract", ARCHIVE_EXTRACT_TIMEOUT_MS) +
+  resolveTimeoutMs("agents.tools-manager.network", NETWORK_TIMEOUT_MS) +
+  30_000;
 const toolInstallations = new Map<string, Promise<string>>();
-const TOOL_INSTALL_LOCK_OPTIONS: FileLockOptions = {
+const toolInstallLockOptions = (): FileLockOptions => ({
   retries: {
     retries: 480,
     factor: 1.2,
@@ -33,9 +37,9 @@ const TOOL_INSTALL_LOCK_OPTIONS: FileLockOptions = {
     maxTimeout: 500,
     randomize: true,
   },
-  stale: TOOL_INSTALL_STALE_MS,
+  stale: toolInstallStaleMs(),
   staleRecovery: "remove-if-unchanged",
-};
+});
 
 type Tool = "fd" | "rg";
 
@@ -68,7 +72,7 @@ function commandExists(cmd: string): boolean {
     const result = spawnSync(cmd, ["--version"], {
       killSignal: "SIGKILL",
       stdio: "pipe",
-      timeout: 5_000,
+      timeout: resolveTimeoutMs("agents.tools-manager.command-exists", 5_000),
     });
     return !result.error && result.status === 0;
   } catch {
@@ -99,7 +103,7 @@ function getToolPath(tool: Tool, toolsDir: string | undefined): string | null {
 async function getLatestVersion(repo: string, signal?: AbortSignal): Promise<string> {
   const guarded = await fetchWithSsrFGuard({
     url: `https://api.github.com/repos/${repo}/releases/latest`,
-    timeoutMs: NETWORK_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("agents.tools-manager.network", NETWORK_TIMEOUT_MS),
     signal,
     dispatcherPolicy: { mode: "direct", connect: { signal } },
     auditContext: "tools-manager-release-check",
@@ -132,7 +136,7 @@ async function downloadFile(
 ): Promise<void> {
   const guarded = await fetchWithSsrFGuard({
     url,
-    timeoutMs: DOWNLOAD_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("agents.tools-manager.download", DOWNLOAD_TIMEOUT_MS),
     signal,
     dispatcherPolicy: { mode: "direct", connect: { signal } },
     auditContext: "tools-manager-download",
@@ -218,7 +222,7 @@ async function downloadTool(tool: Tool, toolsDir: string, signal?: AbortSignal):
     await extractArchive({
       archivePath,
       destDir: extractDir,
-      timeoutMs: ARCHIVE_EXTRACT_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("agents.archive-extract", ARCHIVE_EXTRACT_TIMEOUT_MS),
       limits: {
         maxArchiveBytes: MAX_ARCHIVE_BYTES,
         maxExtractedBytes: MAX_EXTRACTED_BYTES,
@@ -274,7 +278,7 @@ function installTool(tool: Tool, toolsDir: string, signal?: AbortSignal): Promis
       mkdirSync(toolsDir, { recursive: true });
       return withFileLock(
         binaryPath,
-        { ...TOOL_INSTALL_LOCK_OPTIONS, assertAcquireAllowed: () => signal?.throwIfAborted() },
+        { ...toolInstallLockOptions(), assertAcquireAllowed: () => signal?.throwIfAborted() },
         async () => {
           const existingPath = getToolPath(tool, toolsDir);
           return existingPath ?? downloadTool(tool, toolsDir, signal);

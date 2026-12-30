@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { getRuntimeConfig, type OpenClawConfig } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { lstatIfExists } from "../../infra/path-existence.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { WorktreeAllocationGuard } from "./allocation.js";
@@ -651,7 +652,7 @@ async function restoreSnapshot(
         params.commitGuard?.();
         return await run();
       },
-      timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("agents.worktree-checkout", WORKTREE_CHECKOUT_TIMEOUT_MS),
     };
     const materialized = await materializeManagedWorktree(
       {

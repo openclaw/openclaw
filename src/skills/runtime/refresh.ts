@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { throwSettledAggregate } from "../../infra/error-graph-internal.js";
 import { observeOwnedDirectory } from "../../infra/owned-directory-observation.js";
@@ -61,7 +62,7 @@ const log = createSubsystemLogger("gateway/skills");
 const runInDiscoveryContext = AsyncLocalStorage.snapshot();
 const SAFETY_REFRESH_MS = 30 * 60_000;
 const MAX_SOURCES = 128;
-const STALLED_AFTER_MS = 1_000;
+const getStalledAfterMs = () => resolveTimeoutMs("skills.stalled-after", 1_000);
 type Scan = { progress: Promise<void> };
 type Source = {
   selection: SkillsDiscoverySourceSelection;
@@ -128,9 +129,9 @@ function pool() {
       {
         workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.skillsDiscovery),
         workerClass: "singleton",
-        burstIdleTimeoutMs: 5_000,
+        burstIdleTimeoutMs: resolveTimeoutMs("skills.refresh.burst-idle", 5_000),
       },
-      { stalledTasks: { afterMs: STALLED_AFTER_MS, extraWorkers: 2 } },
+      { stalledTasks: { afterMs: getStalledAfterMs(), extraWorkers: 2 } },
     ),
   ));
 }
@@ -260,12 +261,12 @@ function startScan(): Scan {
           path: process.env.PATH,
         },
         {
-          timeoutMs: 120_000,
+          timeoutMs: resolveTimeoutMs("skills.refresh", 120_000),
           onNotification: (key) => {
             scanningWorkspace = selected.find(([selectedKey]) => selectedKey === key)?.[1]
               .workspaceDir;
             clearTimeout(stallTimer);
-            stallTimer = setTimeout(releaseStalledScan, STALLED_AFTER_MS).unref();
+            stallTimer = setTimeout(releaseStalledScan, getStalledAfterMs()).unref();
           },
         },
       );
@@ -533,7 +534,7 @@ export async function prepareSkillSourcePlan(
         state.plans.delete(state.plans.keys().next().value!);
       }
       return pool()
-        .run({ kind: "plan", input }, { timeoutMs: 120_000 })
+        .run({ kind: "plan", input }, { timeoutMs: resolveTimeoutMs("skills.refresh", 120_000) })
         .then((result) => {
           if (result.kind !== "plan") {
             throw new Error("Unexpected Skills source plan response");
@@ -559,7 +560,7 @@ export async function projectSkillSnapshot(
       environment: captureSkillsDiscoveryEnvironment(),
       nativeMode,
     },
-    { timeoutMs: 120_000 },
+    { timeoutMs: resolveTimeoutMs("skills.refresh.project-skill-snapshot", 120_000) },
   );
   if (result.kind !== "project") {
     throw new Error("Unexpected Skills projection response");
@@ -584,7 +585,7 @@ export async function prepareSkillStatusFacts(
   }
   const result = await pool().run(
     { kind: "status", input, environment: captureSkillsDiscoveryEnvironment() },
-    { timeoutMs: 120_000 },
+    { timeoutMs: resolveTimeoutMs("skills.refresh.skill-status-facts", 120_000) },
   );
   if (result.kind !== "status") {
     throw new Error("Unexpected Skills status response");

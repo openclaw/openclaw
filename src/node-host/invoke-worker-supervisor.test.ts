@@ -131,6 +131,7 @@ function registerCollidingPlugin(command: string) {
 
 async function invokePrivate(params: {
   command: string;
+  timeoutMs?: number;
   paramsJSON?: string;
   bundleInstaller?: NodeWorkerBundleInstallerControl;
   supervisor?: NodeWorkerSupervisorControl;
@@ -146,6 +147,7 @@ async function invokePrivate(params: {
       id: "invoke-1",
       nodeId: "node-1",
       command: params.command,
+      timeoutMs: params.timeoutMs,
       paramsJSON: params.paramsJSON,
     },
     { request } as unknown as GatewayClient,
@@ -925,6 +927,47 @@ setInterval(() => {}, 1000);
       warn.mockRestore();
     }
   });
+
+  it.for([900_000, 1_200_000])(
+    "bounds workspace transfer by the %s ms invoke envelope",
+    async (timeoutMs, { onTestFinished }) => {
+      const workspace = new NodeWorkerWorkspaceRuntime({
+        root: tempDirs.make("transfer-budget-"),
+        env: { PATH: process.env.PATH },
+      });
+      const expiry = new AbortController();
+      const timer = vi.spyOn(AbortSignal, "timeout").mockReturnValue(expiry.signal);
+      onTestFinished(() => {
+        timer.mockRestore();
+      });
+      const exec = vi.spyOn(workspace, "exec").mockRejectedValue(new Error("test stop"));
+      const controller = new AbortController();
+      await invokePrivate({
+        command: NODE_WORKER_WORKSPACE_EXEC_COMMAND,
+        timeoutMs,
+        signal: controller.signal,
+        paramsJSON: JSON.stringify({
+          gatewayNamespace: "gateway-1",
+          environmentId: "environment-1",
+          sessionId: "session-1",
+          generation: 4,
+          argv: ["openclaw-internal-workspace-transfer"],
+          transfer: {
+            direction: "download",
+            token: "download-token",
+            manifestRef: "sha256:" + "a".repeat(64),
+          },
+        }),
+        workspace,
+      });
+      expect(exec).toHaveBeenCalledOnce();
+      expect(timer).toHaveBeenCalledWith(timeoutMs);
+      const signal = exec.mock.calls[0]?.[1];
+      expect(signal?.aborted).toBe(false);
+      (timeoutMs === 900_000 ? expiry : controller).abort();
+      expect(signal?.aborted).toBe(true);
+    },
+  );
 
   it("preserves a typed workspace transfer failure across node invoke", async () => {
     const cause = Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });

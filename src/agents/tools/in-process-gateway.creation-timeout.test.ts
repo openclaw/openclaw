@@ -18,9 +18,13 @@ describe("session creation transport deadline", () => {
     callGateway.mockReset().mockResolvedValue({ key: "agent:main:dashboard:child" });
   });
 
-  it.each([false, true])(
-    "preserves the requested timeout through transport with inherited policy=%s",
-    async (inheritPolicy) => {
+  it.each([
+    [false, 120_000],
+    [true, 120_000],
+    [true, null],
+  ] as const)(
+    "preserves the requested timeout through transport with inherited policy=%s and timeout=%s",
+    async (inheritPolicy, timeoutMs) => {
       await withGatewayToolCallerIdentity(
         {
           agentId: "main",
@@ -39,7 +43,7 @@ describe("session creation transport deadline", () => {
                 ? { inheritedToolPolicy: { version: 1 as const, allow: ["read"], deny: [] } }
                 : {}),
             },
-            { timeoutMs: 120_000 },
+            { timeoutMs },
           ),
       );
 
@@ -47,7 +51,7 @@ describe("session creation transport deadline", () => {
         expect.objectContaining({
           method: "sessions.create",
           params: { agentId: "main" },
-          timeoutMs: 120_000,
+          timeoutMs,
         }),
       );
     },

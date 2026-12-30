@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import { resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { pathExists } from "../infra/fs-safe.js";
@@ -150,7 +151,9 @@ async function inspectLinkedLibraries(
       }
       try {
         const args = platform === "darwin" ? ["-L", filePath] : ["-d", filePath];
-        const result = await runExec(command, args, { timeoutMs: 1500 });
+        const result = await runExec(command, args, {
+          timeoutMs: resolveTimeoutMs("media-understanding.local-audio", 1500),
+        });
         return `${result.stdout}\n${result.stderr ?? ""}`;
       } catch {
         return null;

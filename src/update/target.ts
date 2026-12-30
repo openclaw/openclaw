@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { validRange } from "semver";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readArchiveEntry } from "../infra/archive.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
@@ -146,6 +147,10 @@ export async function gitTargetSupportsReleaseUpdates(
   throw new Error(probe.stderr || `Git lookup ended: ${probe.termination}`);
 }
 
+export function resolveTargetTimeoutMs(fallbackMs = 120_000, env?: NodeJS.ProcessEnv) {
+  return resolveTimeoutMs("update.target", fallbackMs, undefined, env);
+}
+
 export async function resolveTarget(params: {
   kind: UpdateTarget["kind"];
   channel: UpdateChannel;
@@ -157,7 +162,7 @@ export async function resolveTarget(params: {
   npm?: { command: string; node: string };
   onReplaySkipped?: (message: string) => Promise<void>;
 }): Promise<UpdateTarget> {
-  const timeoutMs = params.timeoutMs ?? 120_000;
+  const timeoutMs = params.timeoutMs ?? resolveTargetTimeoutMs();
   if (params.kind === "package") {
     if (params.sha) {
       throw new Error("A Git SHA requires a Git install.");

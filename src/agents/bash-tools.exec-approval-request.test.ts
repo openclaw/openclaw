@@ -41,6 +41,34 @@ beforeEach(() => {
 });
 afterEach(vi.restoreAllMocks);
 
+it.each([
+  { prefs: {}, observer: 1_810_000 },
+  { prefs: { "approvals.exec": 4_000, "approvals.exec-grace": 500 }, observer: 4_500 },
+  { prefs: { "approvals.exec": 2_000_000 }, observer: 2_010_000 },
+])(
+  "separates exec observation ($observer ms) from the registration lifetime",
+  async ({ prefs, observer }) => {
+    vi.spyOn(Date, "now").mockReturnValue(1_000);
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify(prefs));
+    try {
+      const registration = await register();
+      await resolveDecision({ approvalId: registration.id, preResolvedDecision: undefined });
+      expect(registration.expiresAtMs).toBe(1_801_000);
+      expect(payload()).toMatchObject({ timeoutMs: 1_800_000 });
+      expect(
+        vi
+          .mocked(callGatewayTool)
+          .mock.calls.map(([method, options]) => [method, options.timeoutMs]),
+      ).toEqual([
+        ["exec.approval.request", observer],
+        ["exec.approval.waitDecision", observer],
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 it("distinguishes run cancellation from timeout fallback", async () => {
   vi.mocked(callGatewayTool)
     .mockResolvedValueOnce({ decision: null, terminalReason: "timeout" })

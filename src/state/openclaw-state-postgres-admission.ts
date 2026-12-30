@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import {
@@ -26,7 +27,11 @@ export function withPostgresSchemaAdmissionRetry<T>(
       throw error;
     }
     const deadlineAtMs = Math.min(
-      Date.now() + 1000,
+      Date.now() +
+        resolveTimeoutMs(
+          "state.openclaw-state-postgres-admission.with-postgres-schema-admission-retry",
+          1000,
+        ),
       readSqliteDatabaseAdmissionDeadline() ?? Infinity,
     );
     const deadline = performance.now() + Math.max(0, deadlineAtMs - Date.now());

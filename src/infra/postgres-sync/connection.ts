@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { receiveMessageOnPort, threadId } from "node:worker_threads";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { assertEngineStoreExecutionAllowed } from "../database-engine/admission-scope.js";
 import { observeDatabaseOperation } from "../database-engine/observation.js";
 import {
@@ -37,6 +38,10 @@ import {
   decodePostgresError,
   decodePostgresRows,
   isPostgresConnectionError,
+  POSTGRES_CLIENT_GRACE_MS,
+  POSTGRES_REPLY_GRACE_MS,
+  postgresIdleSetupAllowanceMs,
+  postgresSetupTimeoutMs,
   preparePostgresQuery,
   validatePostgresBindings,
   type BridgeReply,
@@ -214,19 +219,30 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     if (id > 2_147_483_647) {
       throw this.loseConnection();
     }
-    const deadlineMs =
-      (this.maintenance
-        ? POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS
-        : (this.bridgeParameters.statementTimeoutMs ?? POSTGRES_STATEMENT_TIMEOUT_MS)) + 30_000;
-    const deadline = performance.now() + deadlineMs;
+    const operationTimeoutMs =
+      request.operation === "connect"
+        ? Math.max(POSTGRES_STATEMENT_TIMEOUT_MS, postgresSetupTimeoutMs(bridge, "connect"))
+        : this.maintenance
+          ? resolveTimeoutMs(
+              "infra.postgres-maintenance-statement",
+              POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS,
+            )
+          : bridge.statementTimeoutMs;
+    const deadlineMs = operationTimeoutMs + POSTGRES_CLIENT_GRACE_MS + POSTGRES_REPLY_GRACE_MS;
     const retainedIdle = bridge.inTransaction === false;
     const reconnectIfIdle =
       (this.idleCheckout !== undefined || retainedIdle) &&
       (request.operation === "query" || request.operation === "recovery-generation");
+    const setupAllowanceMs = reconnectIfIdle
+      ? postgresIdleSetupAllowanceMs(bridge, deadlineMs - POSTGRES_REPLY_GRACE_MS)
+      : 0;
+    const deadline = performance.now() + deadlineMs + setupAllowanceMs;
     const validateIfIdle =
       reconnectIfIdle &&
       (this.idleCheckout === "validate" ||
-        (retainedIdle && Date.now() - this.lastResponseAt >= POSTGRES_IDLE_VALIDATION_MS));
+        (retainedIdle &&
+          Date.now() - this.lastResponseAt >=
+            resolveTimeoutMs("infra.postgres-idle-validation", POSTGRES_IDLE_VALIDATION_MS)));
     bridge.inTransaction = undefined;
     this.idleCheckout = undefined;
     if (postgres && request.operation === "query") {
@@ -244,6 +260,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         ...(validateIfIdle ? { validateIfIdle } : {}),
         id,
         deadlineMs,
+        ...(setupAllowanceMs ? { workerCutoffAtMs: deadline - POSTGRES_REPLY_GRACE_MS } : {}),
         ...(this.mainThread ? {} : { busyServerGraceMs: POSTGRES_BUSY_SERVER_GRACE_MS }),
       },
       [],

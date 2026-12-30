@@ -5,6 +5,7 @@ import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent
 import { isRetainedUnendedSubagentRun } from "../../agents/subagents/registry/subagent-run-liveness.js";
 import { bindAgentToolGatewayRequest } from "../../agents/tools/in-process-gateway.js";
 import { isSilentReplyText } from "../../auto-reply/tokens.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { sleepWithAbort } from "../../infra/backoff.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.context.js";
@@ -96,8 +97,10 @@ export async function waitForDescendantSubagentSummary(params: {
 }): Promise<string | undefined> {
   const fastTestMode = isFastTestRuntimeEnv();
   const timings = {
-    waitMinMs: fastTestMode ? 10 : 30_000,
-    finalReplyGraceMs: fastTestMode ? 50 : 5_000,
+    waitMinMs: fastTestMode ? 10 : resolveTimeoutMs("cron.subagent-followup.wait-min", 30_000),
+    finalReplyGraceMs: fastTestMode
+      ? 50
+      : resolveTimeoutMs("cron.subagent-followup.final-reply-grace", 5_000),
     gracePollMs: fastTestMode ? 8 : 200,
   };
   const requestGateway = bindAgentToolGatewayRequest({ hostedOnly: true });

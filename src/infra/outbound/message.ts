@@ -17,6 +17,7 @@ import type { DurableMessageSendIntent } from "../../channels/message/types.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelPollResult } from "../../channels/plugins/types.public.js";
 import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizePollInput } from "../../polls.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
@@ -245,7 +246,15 @@ export async function callMessageGateway<T>(params: {
       throw error;
     }
     assertOutboundHandoffCurrent(params.assertDirectAdapterHandoff);
-    return await request(Math.max(gateway.timeoutMs, GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS));
+    return await request(
+      Math.max(
+        gateway.timeoutMs,
+        resolveTimeoutMs(
+          "infra.message-gateway-options.gateway-send-reconciliation",
+          GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS,
+        ),
+      ),
+    );
   }
 }
 

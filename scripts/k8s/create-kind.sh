@@ -14,6 +14,8 @@ fi
 
 set -euo pipefail
 
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/host-timeout.sh"
+
 CLUSTER_NAME="openclaw"
 CONTAINER_CMD=""
 DELETE=false
@@ -149,7 +151,7 @@ KINDCFG
 success "Kind cluster '$CLUSTER_NAME' created."
 
 info "Waiting for cluster to be ready..."
-kubectl --context "kind-$CLUSTER_NAME" wait --for=condition=Ready nodes --all --timeout=120s >/dev/null
+kubectl --context "kind-$CLUSTER_NAME" wait --for=condition=Ready nodes --all --timeout="$(openclaw_timeout_seconds kubernetes.cluster-ready 120)s" >/dev/null
 success "All nodes are Ready."
 
 echo ""

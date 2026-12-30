@@ -44,6 +44,7 @@ import {
   sshMachinesWithSubmittedLiterals,
   type SshDestination,
 } from "../../config/ssh-machine-credentials.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { redactToolDetail } from "../../logging/redact.js";
@@ -479,7 +480,7 @@ async function verifySshMachines(checks: ExecMachine[], writer: ConfigWriter) {
     const checked = await runSshMachineCommand({
       machine,
       argv: ["/bin/sh", "-c", ":"],
-      timeoutMs: 10_000,
+      timeoutMs: resolveTimeoutMs("gateway.config", 10_000),
       signal: writer.signal,
       assertCurrent: writer.assertCurrent,
     }).catch((error: unknown) => (error instanceof SshMachineCredentialError ? error : undefined));

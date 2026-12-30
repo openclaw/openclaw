@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
 import type {
@@ -6,6 +7,7 @@ import type {
   SessionsProcessesStopResult,
 } from "../../packages/gateway-protocol/src/schema/session-processes.js";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   boundedWorkerError,
   boundedWorkerErrorWithCode,
@@ -153,7 +155,7 @@ async function invokeNodeWorkerDesktopLaunch(params: {
   try {
     await raceWithTimeout(
       exited.promise,
-      DESKTOP_LAUNCH_TIMEOUT_MS,
+      resolveTimeoutMs("node-host.desktop-launch", DESKTOP_LAUNCH_TIMEOUT_MS),
       () => stop(new Error("node worker desktop launcher timed out")),
       { ref: false, signal, onAbort: (aborted) => stop(signalError(aborted)) },
     );
@@ -178,6 +180,7 @@ function workspaceTransferDiagnostic(error: NodeWorkerWorkspaceTransferError): s
 export async function invokeNodeWorkerSupervisorCommand(params: {
   command: string;
   paramsJSON?: string | null;
+  workTimeoutMs?: number;
   supervisor?: NodeWorkerSupervisorControl;
   localMcp?: NodeWorkerMcpSession;
   bundleInstaller?: NodeWorkerBundleInstallerControl;
@@ -226,10 +229,19 @@ export async function invokeNodeWorkerSupervisorCommand(params: {
         signal,
       });
     },
-    [NODE_WORKER_WORKSPACE_EXEC_COMMAND]: () =>
-      workspace?.exec(
-        parseNodeWorkerWorkspaceExecInput(paramsJSON),
-        signal,
+    [NODE_WORKER_WORKSPACE_EXEC_COMMAND]: () => {
+      if (!workspace) {
+        return undefined;
+      }
+      const input = parseNodeWorkerWorkspaceExecInput(paramsJSON);
+      const budgetMs = Math.min(input.timeoutMs ?? Infinity, params.workTimeoutMs || Infinity);
+      const deadline =
+        input.transfer && Number.isFinite(budgetMs)
+          ? AbortSignal.timeout(resolveTimerTimeoutMs(budgetMs, 1))
+          : undefined;
+      return workspace.exec(
+        input,
+        deadline && signal ? AbortSignal.any([signal, deadline]) : (deadline ?? signal),
         params.gatewayUrl
           ? {
               url: params.gatewayUrl,
@@ -241,7 +253,8 @@ export async function invokeNodeWorkerSupervisorCommand(params: {
                 : {}),
             }
           : undefined,
-      ),
+      );
+    },
     [NODE_WORKER_SANDBOX_EXEC_COMMAND]: () =>
       workspace && io ? runNodeWorkerSandboxExec({ paramsJSON, io, workspace }) : undefined,
     [NODE_WORKER_WORKSPACE_RETAIN_COMMAND]: async () => {

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { observeOwnedDirectory } from "../infra/owned-directory-observation.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import { createLazyPromise } from "../shared/lazy-promise.js";
@@ -87,7 +88,9 @@ export function hasWorkspaceGitCheckout(start: string): Promise<boolean> {
 const isGitAvailable = createLazyPromise(async () => {
   try {
     const { runCommandWithTimeout } = await import("../process/exec.js");
-    const result = await runCommandWithTimeout(["git", "--version"], { timeoutMs: 2_000 });
+    const result = await runCommandWithTimeout(["git", "--version"], {
+      timeoutMs: resolveTimeoutMs("agents.workspace-git", 2_000),
+    });
     return result.code === 0;
   } catch {
     return false;

@@ -6,6 +6,7 @@ import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.
 import { formatCliCommand } from "../cli/command-format.js";
 import { mayConfigureLocalGateway } from "../config/io.factory.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveNodeService } from "../daemon/node-service.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
@@ -59,7 +60,7 @@ async function resolveUpdateGitCommonDir(root: string) {
   }
   const git = await runCommandWithTimeout(
     ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs: 10_000 },
+    { timeoutMs: resolveTimeoutMs("update.installation-identity.update-git-common-dir", 10_000) },
   ).catch(ignoreMissingPath);
   return git?.code === 0 ? git.stdout.trim() : undefined;
 }
@@ -120,6 +121,9 @@ export async function updateInstallationMismatch(
   return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. ${owner && owner !== prefix ? "Another profile updated that shared installation, so this profile needs its own: https://docs.openclaw.ai/gateway/multiple-gateways#give-a-profile-its-own-installation" : `To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`}`;
 }
 
+const inspectGatewayOwner = (env: NodeJS.ProcessEnv, timeoutMs: number) =>
+  readActiveGatewayLockIdentity({ env, requireInspection: true, timeoutMs });
+
 export async function isNodeOnlyUpdateInstallation(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
@@ -131,7 +135,7 @@ export async function isNodeOnlyUpdateInstallation(
   return (
     ((await resolveNodeService().hasInstalledDefinition?.({ env }).catch(ig)) === true ||
       (Boolean(savedNode?.gateway) && !(await mayConfigureLocalGateway(env)))) &&
-    (await readActiveGatewayLockIdentity({ env, requireInspection: true, timeoutMs: 10_000 })
+    (await inspectGatewayOwner(env, resolveTimeoutMs("update.installation-identity", 10_000))
       .then((owner) => !owner)
       .catch(ig)) === true
   );
@@ -189,7 +193,16 @@ export async function retireNodeOnlyPendingTrial(
 ): Promise<void> {
   const prefix = resolvePrefix(env);
   try {
-    const lock = await acquireUpdateLock({ runId: randomUUID(), deadlineMs: 10_000 }, prefix);
+    const lock = await acquireUpdateLock(
+      {
+        runId: randomUUID(),
+        deadlineMs: resolveTimeoutMs(
+          "update.installation-identity.retire-node-only-pending-trial",
+          10_000,
+        ),
+      },
+      prefix,
+    );
     if (!lock.acquired) {
       throw new Error(`update ${lock.lock.runId} is running`);
     }
@@ -297,11 +310,10 @@ async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, fo
     }
   }
   if (!target || forPin) {
-    owner = await readActiveGatewayLockIdentity({
+    owner = await inspectGatewayOwner(
       env,
-      requireInspection: true,
-      timeoutMs: 10_000,
-    });
+      resolveTimeoutMs("update.installation-identity.inspect-installation-owner", 10_000),
+    );
     if (owner) {
       const argv =
         owner.pid === process.pid

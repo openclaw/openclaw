@@ -8,6 +8,7 @@ import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveArchiveKind } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { pathExists, root as fsRoot } from "../infra/fs-safe.js";
@@ -610,7 +611,7 @@ function resolveMarketplaceDownloadTimeoutMs(timeoutMs?: number): number {
   const resolvedTimeoutMs =
     typeof timeoutMs === "number" && Number.isFinite(timeoutMs)
       ? timeoutMs
-      : DEFAULT_MARKETPLACE_DOWNLOAD_TIMEOUT_MS;
+      : resolveTimeoutMs("plugins.marketplace-download", DEFAULT_MARKETPLACE_DOWNLOAD_TIMEOUT_MS);
   return Math.max(1_000, Math.floor(resolvedTimeoutMs));
 }
 

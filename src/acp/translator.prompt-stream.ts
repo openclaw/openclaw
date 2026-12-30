@@ -18,6 +18,7 @@ import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
 import { recoverTerminalReply } from "../../packages/gateway-client/src/run-recovery-text.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { InFlightRunSnapshot } from "../gateway/chat-inflight-snapshot.js";
 import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import { normalizeTerminalChatSendAckStatus } from "../shared/chat-send-ack-status.js";
@@ -127,7 +128,10 @@ export class AcpTranslatorPromptStream {
     }
     await Promise.all(
       [...sessions.values()].map((session) =>
-        this.cancelSessionWork(session, ACP_SHUTDOWN_ABORT_TIMEOUT_MS),
+        this.cancelSessionWork(
+          session,
+          resolveTimeoutMs("acp.acp-shutdown-abort", ACP_SHUTDOWN_ABORT_TIMEOUT_MS),
+        ),
       ),
     );
   }

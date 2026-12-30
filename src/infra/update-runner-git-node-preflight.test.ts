@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as runtimes from "../daemon/runtime-paths.js";
-import { runCommandWithTimeout } from "../process/exec.js";
+import * as processExec from "../process/exec.js";
 import { execNodeEvalSync, resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import * as executables from "./executable-path.js";
 import { prepareGitCandidateNodeRuntime } from "./update-runner-git-node-preflight.js";
@@ -48,6 +48,44 @@ afterEach(() => {
   setHost(originalVersions);
   vi.restoreAllMocks();
 });
+
+it.each([
+  [undefined, 10_000, 5_000],
+  [300, 10_000, 300],
+  [8_000, 10_000, 8_000],
+  [8_000, 2_000, 1_750],
+] as const)(
+  "limits Bun's Git preparation Node probe to %s within %i ms",
+  async (configured, timeoutMs, expected) => {
+    const { prepareGit } = await import("../update/prepare-git.js");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    vi.mocked(executables.resolveExecutableFromPathEnv).mockImplementation(() => {
+      clock.mockReturnValue(1_250);
+      return nodePath;
+    });
+    vi.mocked(runtimes.resolveNodeRuntimeInfo).mockRestore();
+    const probe = vi.spyOn(processExec, "runExec").mockRejectedValue(new Error("no runtime"));
+    const bin = path.dirname(nodePath);
+    const result = await prepareGit({
+      checkout: root,
+      runningRoot: root,
+      staging: root,
+      sha: "a".repeat(40),
+      node: path.join(bin, "bun"),
+      env: {
+        PATH: bin,
+        OPENCLAW_TIMEOUTS: JSON.stringify({ "daemon.runtime-paths.runtime-probe": configured }),
+      },
+      timeoutMs,
+    });
+    expect(result).toMatchObject({ ok: false, reason: "preflight-node-runtime-incompatible" });
+    expect(probe).toHaveBeenCalledWith(
+      nodePath,
+      expect.any(Array),
+      expect.objectContaining({ timeoutMs: expected }),
+    );
+  },
+);
 
 it("binds the qualified system fallback when PATH has no Node", async () => {
   vi.mocked(runtimes.resolveSystemNodeInfo).mockResolvedValue({ ...supported, path: nodePath });
@@ -110,7 +148,7 @@ it.each([
       ).join(path.delimiter),
     });
     expect(result.step).toBeUndefined();
-    const observed = await runCommandWithTimeout([manager], {
+    const observed = await processExec.runCommandWithTimeout([manager], {
       env: result.env,
       timeoutMs: 5000,
     });

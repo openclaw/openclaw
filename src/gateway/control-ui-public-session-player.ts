@@ -4,6 +4,7 @@ import {
   buildPublicSessionPlayerAssetPath,
   type PublicSessionPlayerAsset,
 } from "@openclaw/session-url-contract/public-share";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { withHookTimeout } from "../plugins/hook-timeout.js";
@@ -50,7 +51,7 @@ export async function getPublicSessionCardMedia(
       },
       { agentId: locator.agentId },
     ),
-    100,
+    resolveTimeoutMs("hooks.public-session-card-media", 100),
   ).catch(() => null);
   if (!media) {
     return null;

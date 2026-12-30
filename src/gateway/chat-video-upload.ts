@@ -1,5 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import { sendHttpRequestRejection } from "../infra/http-request-lifecycle.js";
 import { deleteMediaBuffer, saveMediaStream, type SavedMedia } from "../media/store.js";
 import { discardPreparedInboundMedia } from "./chat-attachments.js";
 import { sendGatewayAuthFailure, sendJson } from "./http-common.js";
@@ -16,9 +18,11 @@ type Slot = {
   binding: Binding;
   size: number;
   busy: boolean;
+  rejectBody?: () => void;
   saved?: SavedMedia & { contentType: string };
   dispose: () => void;
 };
+const CHAT_VIDEO_RESERVATION_TTL_MS = 5 * 60_000;
 const slots = new Map<string, Slot>();
 const tickets = new Map<string, Slot>();
 
@@ -66,20 +70,29 @@ export function reserveChatVideo(
   const id = randomUUID();
   const ticket = randomBytes(32).toString("base64url");
   const dispose = () => {
-    clearTimeout(timer);
-    connection.removeEventListener("abort", dispose);
+    clearTimeout(expiry);
+    connection.removeEventListener("abort", expire);
     slots.delete(id);
     tickets.delete(ticket);
     if (slot.saved) {
       void discardPreparedInboundMedia([slot.saved]);
     }
   };
-  const slot: Slot = { id, ticket, index, connection, binding, size, busy: false, dispose };
-  const timer = setTimeout(dispose, 5 * 60_000);
-  timer.unref();
+  const slot: Slot = {
+    id,
+    ticket,
+    index,
+    connection,
+    binding,
+    size,
+    busy: false,
+    dispose,
+  };
+  const expire = () => (slot.rejectBody ?? dispose)();
+  const expiry = setTimeout(expire, CHAT_VIDEO_RESERVATION_TTL_MS).unref();
   slots.set(id, slot);
   tickets.set(ticket, slot);
-  connection.addEventListener("abort", dispose, { once: true });
+  connection.addEventListener("abort", expire, { once: true });
   return { id, ticket };
 }
 
@@ -119,6 +132,30 @@ export async function receiveChatVideo(
     return true;
   }
   slot.busy = true;
+  const rejectBody = () => {
+    if (!tickets.has(ticket)) {
+      return;
+    }
+    clearTimeout(bodyTimer);
+    slot.dispose();
+    void sendHttpRequestRejection(
+      req,
+      res,
+      408,
+      JSON.stringify({ error: "Video upload timed out." }),
+      "application/json; charset=utf-8",
+    );
+  };
+  slot.rejectBody = rejectBody;
+  const bodyTimer = setTimeout(
+    rejectBody,
+    resolveTimeoutMs("gateway.chat-video-upload.reserve-chat-video", 5 * 60_000),
+  ).unref();
+  const finishBody = () => {
+    clearTimeout(bodyTimer);
+    slot.rejectBody = undefined;
+  };
+  req.once("end", finishBody);
   try {
     const saved = await saveMediaStream(
       req,
@@ -150,9 +187,12 @@ export async function receiveChatVideo(
     res.end();
   } catch {
     slot.dispose();
-    if (!res.destroyed) {
+    if (!res.destroyed && !res.headersSent) {
       sendJson(res, 400, { error: "Video upload did not finish. Try again." });
     }
+  } finally {
+    finishBody();
+    req.off("end", finishBody);
   }
   return true;
 }

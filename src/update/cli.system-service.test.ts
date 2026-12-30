@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http from "node:http";
+import https from "node:https";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -26,6 +28,7 @@ import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import { TRIAL_BUDGET_MS } from "./launcher.js";
 import type * as targetModule from "./target.js";
 
 const native = vi.hoisted(() => ({
@@ -220,16 +223,20 @@ beforeEach(async () => {
       }),
     ),
   );
-  await new Promise<void>((resolve) => {
-    gateway.listen(0, "127.0.0.1", resolve);
-  });
-  gatewayPort = (gateway.address() as AddressInfo).port;
+  gatewayPort = 0;
+  const listeningSocket = async () => {
+    if (!gatewayPort) {
+      await new Promise<void>((resolve) => {
+        gateway.listen(0, "127.0.0.1", resolve);
+      });
+      gatewayPort = (gateway.address() as AddressInfo).port;
+    }
+    return `sl local rem st\n0: 0100007F:${gatewayPort.toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 0:0 0:0 0 1001 0 777\n`;
+  };
   const { readFile, readdir, readlink } = fs;
   vi.spyOn(fs, "readFile").mockImplementation(((file: string, ...rest: unknown[]) =>
     file === "/proc/net/tcp"
-      ? Promise.resolve(
-          `sl local rem st\n0: 0100007F:${gatewayPort.toString(16).toUpperCase().padStart(4, "0")} 00000000:0000 0A 0:0 0:0 0 1001 0 777\n`,
-        )
+      ? listeningSocket()
       : file === "/proc/net/tcp6" || file === "/proc/4242/task/4242/children"
         ? Promise.resolve("")
         : // @ts-expect-error forwarding the original overloads
@@ -249,9 +256,11 @@ beforeEach(async () => {
   process.exitCode = undefined;
 });
 afterEach(async () => {
-  await new Promise((resolve) => {
-    gateway.close(resolve);
-  });
+  if (gateway.listening) {
+    await new Promise((resolve) => {
+      gateway.close(resolve);
+    });
+  }
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   process.exitCode = undefined;
@@ -430,14 +439,78 @@ it.each(["inactive", "restart-failed"])(
   },
 );
 
-it("honors --no-restart without claiming the package is serving", async () => {
-  await updateCommand({ yes: true, restart: false });
-  expect(native.install).toHaveBeenCalledOnce();
-  expect(native.restart).not.toHaveBeenCalled();
-  expect(defaultRuntime.log).toHaveBeenCalledWith(
-    expect.stringContaining("Restart with: systemctl restart openclaw-gateway.service"),
-  );
-});
+it.each([
+  { configured: undefined, timeout: undefined, expected: 10_000 },
+  { configured: 0, timeout: undefined, expected: 10_000 },
+  { configured: 800, timeout: undefined, expected: 800 },
+  { configured: 24_000, timeout: undefined, expected: 24_000 },
+  { configured: 24_000, timeout: "6", expected: 5_750 },
+])(
+  "honors the service runtime probe budget (setting=$configured, expected=$expected ms) and --no-restart",
+  async ({ configured, timeout, expected }) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "update.service-runtime-probe": configured }));
+    const start = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(
+      () => start + (native.target.mock.calls.length ? 250 : 0),
+    );
+    await updateCommand({ yes: true, restart: false, timeout });
+    expect(native.probe).toHaveBeenCalledWith(
+      ["/usr/sbin/runuser", "-u", "openclaw", "--", serviceNode, "--version"],
+      expect.objectContaining({ timeoutMs: expected, killProcessTree: true }),
+    );
+    expect(native.install).toHaveBeenCalledOnce();
+    expect(native.restart).not.toHaveBeenCalled();
+    expect(defaultRuntime.log).toHaveBeenCalledWith(
+      expect.stringContaining("Restart with: systemctl restart openclaw-gateway.service"),
+    );
+  },
+);
+
+it.each([
+  { configured: undefined, timeout: "10", httpElapsed: 1000, expected: [2000, 2000] },
+  { configured: 4000, timeout: "10", httpElapsed: 1000, expected: [4000, 4000] },
+  { configured: 4000, timeout: "1", httpElapsed: 300, expected: [750, 450] },
+  { configured: 4000, timeout: "1", httpElapsed: 750, expected: [750] },
+  {
+    configured: 4000,
+    timeout: "7200",
+    restartElapsed: TRIAL_BUDGET_MS - 750,
+    httpElapsed: 300,
+    expected: [750, 450],
+  },
+])(
+  "caps each readiness probe by the restart budget ($expected)",
+  async ({ configured, timeout, restartElapsed = 250, httpElapsed, expected }) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "update.cli-system-service": configured }));
+    gatewayPort = 18789;
+    const start = Date.now();
+    let now = start;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    native.restart
+      .mockImplementationOnce(() => {
+        now += restartElapsed;
+        return { code: 0, stdout: "", stderr: "" };
+      })
+      .mockRejectedValueOnce(new Error("restored service not available"));
+    const budgets: (number | undefined)[] = [];
+    const failConnection =
+      (elapsed: number): http.Agent["createConnection"] =>
+      (options, callback) => {
+        budgets.push(options.timeout);
+        now += elapsed;
+        queueMicrotask(() => callback?.(new Error("offline probe"), new PassThrough()));
+        return null;
+      };
+    vi.spyOn(http.Agent.prototype, "createConnection").mockImplementation(
+      failConnection(httpElapsed),
+    );
+    vi.spyOn(https.Agent.prototype, "createConnection").mockImplementation(
+      failConnection(Number(timeout) * 1000),
+    );
+    await expect(updateCommand({ yes: true, timeout })).rejects.toThrow("did not start");
+    expect(budgets).toEqual(expected);
+  },
+);
 
 it("keeps the installed package when the service runtime cannot run the target", async () => {
   native.engine = ">=26.0.0";

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getWindowsPowerShellExePath } from "../infra/windows-install-roots.js";
 import {
   buildEncodedPowerShellArgs,
@@ -15,14 +16,14 @@ export async function execSchtasks(
   assertGatewayServiceUpdateCurrent();
   const result = await runCommandWithTimeout(["schtasks", ...args], {
     baseEnv: resolveServiceManagerEnv(),
-    timeoutMs: SCHTASKS_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("daemon.schtasks-budget.schtasks", SCHTASKS_TIMEOUT_MS),
   });
   const operation = [args[0], args.find((arg) => /^\/(?:DISABLE|ENABLE)$/i.test(arg))]
     .filter(Boolean)
     .join(" ");
   const timeoutDetail =
     result.termination === "timeout"
-      ? `schtasks ${operation} timed out after ${SCHTASKS_TIMEOUT_MS}ms`
+      ? `schtasks ${operation} timed out after ${resolveTimeoutMs("daemon.schtasks-budget.schtasks", SCHTASKS_TIMEOUT_MS)}ms`
       : result.termination !== "exit"
         ? `schtasks ${operation} terminated before confirmed completion`
         : "";
@@ -60,7 +61,10 @@ export async function execScheduledTaskEnabledChange(
     getWindowsPowerShellExePath(),
     buildEncodedPowerShellArgs(script),
     {
-      timeout: WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+      timeout: resolveTimeoutMs(
+        "infra.windows-powershell-cold-spawn",
+        WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+      ),
     },
   );
   const nativeCode = result.stdout.trim();

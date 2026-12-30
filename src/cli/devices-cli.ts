@@ -4,8 +4,6 @@ import { isDevicesMachineOutput } from "./devices-output-mode.js";
 import { setCommandJsonMode } from "./program/json-mode.js";
 import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
-const DEFAULT_DEVICES_TIMEOUT_MS = 10_000;
-
 const deviceAction = createLazyRuntimeMethodBinder(() => import("./devices-cli.runtime.js"));
 const joinAction = createLazyRuntimeMethodBinder(() => import("./devices-cli-join.js"));
 
@@ -85,7 +83,7 @@ export function registerDevicesCli(program: Command) {
       )
       .option("--token <token>", "Gateway token (if required)")
       .option("--password <password>", "Gateway password (password auth)")
-      .option("--timeout <ms>", "Timeout in ms", String(DEFAULT_DEVICES_TIMEOUT_MS))
+      .option("--timeout <ms>", "Override the configured request timeout in ms")
       .option("--json", "Output JSON", false);
   }
 

@@ -19,6 +19,7 @@ import {
 } from "../agents/workspace-state-store.js";
 import { removeCompletionRegistrations } from "../cli/completion-runtime.js";
 import { resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveMacosInstallationPaths } from "../daemon/launchd-gateway-ownership.js";
 import { managedGatewayStartupEntries, resolveTaskScriptPath } from "../daemon/schtasks-layout.js";
@@ -248,7 +249,7 @@ async function acquireStateCleanupOwnership(cleanup: StateCleanupPaths) {
       env,
       pollIntervalMs: STATE_CLEANUP_LOCK_POLL_INTERVAL_MS,
       role: "sqlite-maintenance",
-      timeoutMs: STATE_CLEANUP_LOCK_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("commands.state-cleanup-lock", STATE_CLEANUP_LOCK_TIMEOUT_MS),
     });
   } catch (error) {
     if (error instanceof GatewayLockError) {

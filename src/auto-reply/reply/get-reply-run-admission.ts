@@ -13,6 +13,7 @@ import {
 } from "../../config/sessions/paths.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
@@ -575,7 +576,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
           const captured = activeRunInterruptTarget[replyRunInterruptTargetOperation];
           const outcome = await interruptReplyRunTarget(
             activeRunInterruptTarget,
-            REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+            resolveTimeoutMs("sessions.reply-run-idle-settle", REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS),
           );
           if (!outcome.aborted && !outcome.settled) {
             await racePromiseWithAbortSignal(captured.ownerSettlement, opts?.abortSignal);
@@ -589,13 +590,16 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         const interrupted = await interruptSessionControllerEffects({
           scope: storePath,
           identities: [sessionKey, activeSessionId, preparedSessionState.sessionId],
-          timeoutMs: REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs(
+            "sessions.reply-run-idle-settle",
+            REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+          ),
         });
         return (
           interrupted &&
           (await waitForCapturedSessionNativeAttemptEnd(
             activeSessionId ?? preparedSessionState.sessionId,
-            REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+            resolveTimeoutMs("sessions.reply-run-idle-settle", REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS),
             nativeAttachment,
           ))
         );
@@ -604,11 +608,14 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         Promise.all([
           waitForCapturedSessionNativeAttemptEnd(
             activeRunSessionId,
-            REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+            resolveTimeoutMs("sessions.reply-run-idle-settle", REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS),
             nativeAttachment,
           ),
           activeOperation &&
-            waitForReplyOperationOwnerSettlement(activeOperation, REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS),
+            waitForReplyOperationOwnerSettlement(
+              activeOperation,
+              resolveTimeoutMs("sessions.reply-run-idle-settle", REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS),
+            ),
         ]),
       refreshPreparedState: async () => {
         preparedSessionState = resolvePreparedSessionState();

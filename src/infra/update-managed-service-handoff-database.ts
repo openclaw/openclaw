@@ -8,6 +8,7 @@ import { root as openLockRoot, type Root } from "@openclaw/fs-safe/root";
 import { sql } from "kysely";
 import { z } from "zod";
 import { formatCliCommand } from "../cli/command-format.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { ensureColumn, tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import { safeParseJsonWithSchema } from "../utils/zod-parse.js";
 import { requireDirectorySync, syncDirectorySync } from "./directory-durability.js";
@@ -385,7 +386,7 @@ export function createManagedHandoffLeaseDatabase(
   const existingTransactions = new WeakMap<HandoffDatabase, ExistingSqliteTransaction>();
   const existingOptions = existingIdentity
     ? {
-        busyTimeoutMs: HANDOFF_BUSY_TIMEOUT_MS,
+        busyTimeoutMs: resolveTimeoutMs("infra.handoff-busy", HANDOFF_BUSY_TIMEOUT_MS),
         assertIdentity: assertCurrent,
       }
     : undefined;
@@ -417,7 +418,7 @@ export function createManagedHandoffLeaseDatabase(
     const release = acquireFileLockSyncWithRetry(target, {
       lockRoot: admission?.lockRoot ?? writeLockRoot,
       reentrantOwner: admission?.owner,
-      timeoutMs: HANDOFF_BUSY_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("infra.handoff-busy", HANDOFF_BUSY_TIMEOUT_MS),
       phase: "managed-handoff:store-repair",
     });
     try {
@@ -442,7 +443,7 @@ export function createManagedHandoffLeaseDatabase(
   function accessDatabase<T>(
     write: boolean,
     operation: (db: HandoffDatabase) => T,
-    busyTimeoutMs = HANDOFF_BUSY_TIMEOUT_MS,
+    busyTimeoutMs = resolveTimeoutMs("infra.handoff-busy", HANDOFF_BUSY_TIMEOUT_MS),
   ): T {
     if (existingOptions) {
       const run = (db: HandoffDatabase, transact: ExistingSqliteTransaction) => {
@@ -522,7 +523,8 @@ export function createManagedHandoffLeaseDatabase(
         ? inherited
         : {
             owner: randomUUID(),
-            deadline: performance.now() + HANDOFF_BUSY_TIMEOUT_MS,
+            deadline:
+              performance.now() + resolveTimeoutMs("infra.handoff-busy", HANDOFF_BUSY_TIMEOUT_MS),
             databasePath: admissionPath,
             lockRoot: writeLockRoot,
           };

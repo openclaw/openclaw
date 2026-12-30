@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { withinTest } from "../../test/helpers/promise.js";
+import * as updateShared from "../cli/update-cli/shared.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
@@ -14,6 +15,7 @@ import { resolveNodeNpm } from "../infra/node-npm.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { pkgQueryResult } from "../infra/update-freebsd-pkg-ownership.test-support.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
+import * as macosGit from "../infra/update-macos-git.js";
 import {
   prepareManagedHandoffLeaseStore,
   resolveManagedUpdateLeaseDatabasePath,
@@ -36,8 +38,12 @@ import { createCommandResult } from "../test-utils/process-result.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { VERSION } from "../version.js";
 import * as serviceConversion from "./convert-service.js";
+import * as installationIdentity from "./installation-identity.js";
 import { checkUpdateInstallationSlot } from "./installation-identity.js";
+import * as preparePreflight from "./preflight.js";
+import * as gitBuild from "./prepare-git.js";
 import { bin, executable, node, repository, root } from "./prepare.test-support.js";
+import * as releaseCommands from "./release-commands.js";
 import { prepareUpdate } from "./run.js";
 import { createTrialPending, readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as updateStore from "./store.js";
@@ -45,37 +51,130 @@ import * as targets from "./target.js";
 
 const exec = promisify(execFile);
 
-it("refuses before staging when npm is neither beside the selected Node nor on PATH", async () => {
-  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-  const runningRoot = path.join(root, "package");
-  await fs.mkdir(runningRoot);
-  try {
-    openOpenClawStateDatabase({ env: process.env });
-    const run = await createUpdateRunAsync({ trigger: "cli" });
-    vi.stubEnv("PATH", bin);
-    const { command } = resolveNodeNpm(node, process.env);
-    const npm = path.join("~", path.relative(root, command));
-    const outcome = await prepareUpdate({
-      runId: run.runId,
-      runningRoot,
-      runningVersion: VERSION,
-      channel: "stable",
-      tag: path.join(root, "target.tgz"),
-      node,
-    });
-    expect(outcome).toMatchObject({ status: "failed", reason: "missing-tool" });
-    const record = await getUpdateRunAsync(run.runId);
-    const diagnostic = record?.steps.find((step) => step.step === "outcome")?.detail;
-    expect(record?.origin.nextAction).toContain(npm);
-    expect(record?.origin.nextAction).toContain("Install npm");
-    expect(diagnostic).toContain(`${npm} --version`);
-    expect(diagnostic).toContain("ENOENT");
-    expect(record?.steps.some((step) => step.step === "staging")).toBe(false);
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-    closeOpenClawStateDatabaseForTest();
-  }
-});
+it.each([
+  { configured: undefined, expected: 179_750 },
+  { configured: 2_500, expected: 2_500 },
+  { configured: 200_000, expected: 179_750 },
+])(
+  "limits the Git target lookup to $expected ms during preparation",
+  async ({ configured, expected }) => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    const sha = "a".repeat(40);
+    const start = Date.now();
+    const slot = vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockResolvedValue();
+    vi.spyOn(Date, "now").mockImplementation(() => start + (slot.mock.calls.length ? 250 : 0));
+    const git = vi
+      .spyOn(processExec, "runCommandWithTimeout")
+      .mockRejectedValue(new Error("fixture lookup"));
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const run = await createUpdateRunAsync({ trigger: "cli" });
+      const result = await prepareUpdate({
+        runId: run.runId,
+        runningRoot: root,
+        runningVersion: VERSION,
+        channel: "dev",
+        sha,
+        gitPin: { ref: sha, yes: true, json: false },
+        timeoutMs: 180_000,
+        env: { ...process.env, OPENCLAW_TIMEOUTS: JSON.stringify({ "update.target": configured }) },
+      });
+      expect(result).toMatchObject({
+        status: "failed",
+        reason: "no-target",
+        message: expect.stringContaining("fixture lookup"),
+      });
+      expect(git).toHaveBeenCalledWith(
+        ["git", "--no-lazy-fetch", "version"],
+        expect.objectContaining({ timeoutMs: expected }),
+      );
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  },
+);
+
+it.each([
+  { configured: undefined, timeoutMs: undefined, gitMs: 10_000, npmMs: 10_000 },
+  { configured: 0, timeoutMs: undefined, gitMs: 10_000, npmMs: 10_000 },
+  { configured: 800, timeoutMs: undefined, gitMs: 800, npmMs: 800 },
+  { configured: 24_000, timeoutMs: undefined, gitMs: 24_000, npmMs: 24_000 },
+  { configured: 24_000, timeoutMs: 6_000, gitMs: 6_000, npmMs: 5_750 },
+  { configured: 18_000, prepareMs: 8_000, timeoutMs: undefined, gitMs: 8_000, npmMs: 7_750 },
+  { configured: 27_000, prepareMs: 3_600_000, timeoutMs: undefined, gitMs: 27_000, npmMs: 27_000 },
+  { configured: 1_500, prepareMs: 800, timeoutMs: 6_000, gitMs: 1_500, npmMs: 1_500 },
+])(
+  "uses the tool probe budget (setting=$configured, remaining=$npmMs ms) and refuses before staging when npm is missing",
+  async ({ configured, prepareMs, timeoutMs, gitMs, npmMs }) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({
+        "update.tool-probe": prepareMs === undefined ? configured : 900,
+        "update.prepare-deadline": prepareMs === undefined ? undefined : 2_000,
+      }),
+    );
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    const runningRoot = path.join(root, "package");
+    await fs.mkdir(runningRoot);
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const run = await createUpdateRunAsync({ trigger: "cli" });
+      vi.stubEnv("PATH", bin);
+      const { command } = resolveNodeNpm(node, process.env);
+      const npm = path.join("~", path.relative(root, command));
+      const lock = vi.spyOn(updateStore, "acquireUpdateLock");
+      const gitProbe = vi.spyOn(macosGit, "describeUnavailableMacosSystemGit");
+      const commands = vi.spyOn(processExec, "runCommandWithTimeout");
+      const start = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(
+        () => start + (gitProbe.mock.calls.length ? 250 : 0),
+      );
+      const outcome = await prepareUpdate({
+        timeoutMs,
+        env:
+          prepareMs === undefined
+            ? undefined
+            : {
+                ...process.env,
+                OPENCLAW_TIMEOUTS: JSON.stringify({
+                  "update.tool-probe": configured,
+                  "update.prepare-deadline": prepareMs,
+                }),
+              },
+        runId: run.runId,
+        runningRoot,
+        runningVersion: VERSION,
+        channel: "stable",
+        tag: path.join(root, "target.tgz"),
+        node,
+      });
+      expect(outcome).toMatchObject({ status: "failed", reason: "missing-tool" });
+      expect(lock).toHaveBeenCalledWith(
+        { runId: run.runId, deadlineMs: timeoutMs ?? prepareMs ?? 2_700_000 },
+        expect.any(String),
+      );
+      expect(gitProbe).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({ timeoutMs: gitMs }),
+      );
+      expect(commands).toHaveBeenCalledWith(
+        [command, "--version"],
+        expect.objectContaining({ timeoutMs: npmMs, killProcessTree: true }),
+      );
+      const record = await getUpdateRunAsync(run.runId);
+      const diagnostic = record?.steps.find((step) => step.step === "outcome")?.detail;
+      expect(record?.origin.nextAction).toContain(npm);
+      expect(record?.origin.nextAction).toContain("Install npm");
+      expect(diagnostic).toContain(`${npm} --version`);
+      expect(diagnostic).toContain("ENOENT");
+      expect(record?.steps.some((step) => step.step === "staging")).toBe(false);
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  },
+);
 
 it.each([
   { stopped: true, reason: "interrupted", next: "Update interrupted." },
@@ -122,6 +221,88 @@ it.each([
     closeOpenClawStateDatabaseForTest();
   }
 });
+
+it.each([
+  { configured: undefined, remaining: 50_000, repairMs: 30_000 },
+  { configured: 900, remaining: 50_000, repairMs: 900 },
+  { configured: 90_000, remaining: 750, repairMs: 750 },
+  { configured: 90_000, remaining: 0, repairMs: null },
+])(
+  "keeps Git worktree repair within the remaining $remaining ms and cleans up independently",
+  async ({ configured, remaining, repairMs }) => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "update.run": configured }));
+    const checkout = path.join(root, "checkout");
+    await fs.mkdir(checkout);
+    vi.spyOn(updateShared, "assertGlobalUpdateOwner").mockResolvedValue();
+    vi.spyOn(installationIdentity, "detectUpdateInstall").mockResolvedValue({
+      kind: "git",
+      checkout,
+    });
+    vi.spyOn(preparePreflight, "checkGatewayReleasePin").mockResolvedValue(undefined);
+    vi.spyOn(preparePreflight, "preflight").mockResolvedValue({ ok: true });
+    vi.spyOn(targets, "resolveTarget").mockResolvedValue({
+      kind: "git",
+      checkout,
+      sha: "a".repeat(40),
+      version: "2026.11.21",
+    });
+    vi.spyOn(targets, "gitTargetIsCurrent").mockResolvedValue(false);
+    vi.spyOn(targets, "gitTargetSupportsReleaseUpdates").mockResolvedValue(true);
+    vi.spyOn(gitBuild, "prepareGit").mockImplementation(async ({ staging }) => {
+      const releaseRoot = path.join(staging, "openclaw");
+      await fs.mkdir(releaseRoot);
+      return { ok: true, releaseRoot, version: "2026.11.21" };
+    });
+    vi.spyOn(releaseCommands, "runCheckRelease").mockResolvedValue({
+      ok: true,
+      reason: "",
+      detail: "",
+    });
+    const commands = vi
+      .spyOn(processExec, "runCommandWithTimeout")
+      .mockImplementation(async (argv) =>
+        createCommandResult({ code: argv.includes("repair") ? 1 : 0 }),
+      );
+    const timeoutMs = 60_000;
+    const start = Date.now();
+    let now = start;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const publish = updateStore.publishStaging;
+    vi.spyOn(updateStore, "publishStaging").mockImplementation(async (...args) => {
+      const published = await publish(...args);
+      now = start + timeoutMs - remaining;
+      return published;
+    });
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+      const result = await prepareUpdate({
+        runId,
+        runningRoot: checkout,
+        runningVersion: "2026.11.20",
+        channel: "dev",
+        timeoutMs,
+      });
+      expect(result).toMatchObject({
+        status: "failed",
+        reason: repairMs === null ? "timeout" : "release-registration-failed",
+      });
+      const repairs = commands.mock.calls.filter(([argv]) => argv.includes("repair"));
+      expect(repairs.map(([, options]) => options)).toEqual(
+        repairMs === null ? [] : [expect.objectContaining({ timeoutMs: repairMs })],
+      );
+      expect(commands).toHaveBeenCalledWith(
+        expect.arrayContaining(["worktree", "remove"]),
+        expect.objectContaining({ timeoutMs: configured ?? 30_000, killProcessTree: true }),
+      );
+      expect(await readTrial()).toBeNull();
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  },
+);
 
 it("removes a published package when staging its service fails", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));

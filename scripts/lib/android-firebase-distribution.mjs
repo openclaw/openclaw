@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Agent, fetch } from "undici";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 
 const API = "https://firebaseappdistribution.googleapis.com";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -93,10 +94,21 @@ async function withConnections(operation) {
   }
 }
 
-async function request(url, options, label, retrySafe = false) {
+async function request(
+  url,
+  options,
+  label,
+  retrySafe = false,
+  budget = retrySafe ? 120_000 : 10 * 60_000,
+  attemptMs = retrySafe ? 30_000 : budget,
+  parentDeadline = Infinity,
+) {
   const attempts = retrySafe ? 4 : 1;
-  const deadline = Date.now() + (retrySafe ? 120_000 : 10 * 60_000);
+  const deadline = Math.min(parentDeadline, Date.now() + budget);
   for (let attempt = 1; ; attempt++) {
+    if (Date.now() >= deadline) {
+      throw new Error(`Firebase ${label} deadline elapsed.`);
+    }
     let status;
     let reason;
     let transient = false;
@@ -105,9 +117,7 @@ async function request(url, options, label, retrySafe = false) {
       const response = await fetch(url, {
         ...options,
         redirect: "error",
-        signal: AbortSignal.timeout(
-          Math.max(1, Math.min(retrySafe ? 30_000 : 10 * 60_000, deadline - Date.now())),
-        ),
+        signal: AbortSignal.timeout(Math.max(1, Math.min(attemptMs, deadline - Date.now()))),
       });
       if (response.ok) {
         const text = await response.text();
@@ -195,7 +205,7 @@ export function createAndroidFirebaseDistribution({ env = process.env } = {}) {
   let accessToken;
   let tokenExpiresAt = 0;
 
-  async function token(dispatcher) {
+  async function token(dispatcher, deadline) {
     if (accessToken && Date.now() < tokenExpiresAt - 60_000) {
       return accessToken;
     }
@@ -215,6 +225,9 @@ export function createAndroidFirebaseDistribution({ env = process.env } = {}) {
       },
       "authentication",
       true,
+      undefined,
+      undefined,
+      deadline,
     );
     if (
       typeof result.access_token !== "string" ||
@@ -229,20 +242,27 @@ export function createAndroidFirebaseDistribution({ env = process.env } = {}) {
     return accessToken;
   }
 
-  async function api(dispatcher, resource, options = {}, label = "request") {
+  async function api(dispatcher, resource, options = {}, label = "request", deadline = Infinity) {
+    const retrySafe = !options.method || options.method === "GET";
+    const budget = retrySafe
+      ? resolveTimeoutMs("release.firebase.read", 120_000, env)
+      : resolveTimeoutMs("release.firebase.write", 10 * 60_000, env);
     return request(
       `${API}${resource}`,
       {
         ...options,
         dispatcher,
         headers: {
-          Authorization: `Bearer ${await token(dispatcher)}`,
+          Authorization: `Bearer ${await token(dispatcher, deadline)}`,
           "Content-Type": "application/json",
           ...options.headers,
         },
       },
       label,
-      !options.method || options.method === "GET",
+      retrySafe,
+      budget,
+      retrySafe ? resolveTimeoutMs("release.firebase.read-attempt", 30_000, env) : budget,
+      deadline,
     );
   }
 
@@ -453,13 +473,20 @@ export function createAndroidFirebaseDistribution({ env = process.env } = {}) {
             saved.operation = operationName(upload.name);
             saveReceipt(receiptPath, receipt);
           }
-          const deadline = Date.now() + 5 * 60_000;
+          const deadline =
+            Date.now() + resolveTimeoutMs("release.firebase.upload-processing", 5 * 60_000, env);
           while (true) {
+            if (Date.now() >= deadline) {
+              throw new Error(
+                `Firebase ${audience} upload is still processing; resume with the saved recovery directory.`,
+              );
+            }
             const operation = await api(
               dispatcher,
               `/v1/${saved.operation}`,
               {},
               `${audience} upload status`,
+              deadline,
             );
             if (operation.done) {
               if (operation.error) {
@@ -474,12 +501,10 @@ export function createAndroidFirebaseDistribution({ env = process.env } = {}) {
               saveReceipt(receiptPath, receipt);
               break;
             }
-            if (Date.now() >= deadline) {
-              throw new Error(
-                `Firebase ${audience} upload is still processing; resume with the saved recovery directory.`,
-              );
+            const remaining = deadline - Date.now();
+            if (remaining > 0) {
+              await delay(Math.min(5000, remaining));
             }
-            await delay(5000);
           }
         }
         if (saved.state === "uploaded") {

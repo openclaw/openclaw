@@ -1,7 +1,10 @@
 import { toStructuredErrorObject } from "@openclaw/normalization-core/error-coercion";
 import pLimit from "p-limit";
 import { WebSocket } from "ws";
-import { DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS } from "../../packages/gateway-client/src/timeouts.js";
+import {
+  addSafeTimeoutDelayGraceMs,
+  DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+} from "../../packages/gateway-client/src/timeouts.js";
 import type {
   WorkerHelloOk,
   WorkerProtocolCloseReason,
@@ -32,8 +35,6 @@ import {
 } from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { computeBackoff, sleepWithAbort, type BackoffPolicy } from "../infra/backoff.js";
-import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
-import { WORKER_TOOL_ADMISSION_TIMEOUT_MS } from "../infra/plugin-approvals.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
@@ -42,7 +43,6 @@ import {
   isRetryableWorkerCloseReason,
 } from "./worker-connection-admission.js";
 import {
-  WORKER_ADMISSION_DEADLINE_MS,
   WorkerAdmissionDeadlineExceededError,
   WorkerAdmissionError,
   WorkerConnectionInterruptedError,
@@ -58,6 +58,7 @@ import {
 } from "./worker-connection-contract.js";
 import { WorkerConnectionEndpointError } from "./worker-connection-endpoint.js";
 import { WorkerConnectionFrameDispatcher } from "./worker-connection-frames.js";
+import { readWorkerConnectionTimeouts } from "./worker-connection-timeouts.js";
 
 export { WorkerConnectionInterruptedError } from "./worker-connection-contract.js";
 export type { WorkerConnectionState } from "./worker-connection-contract.js";
@@ -68,8 +69,6 @@ const DEFAULT_RECONNECT_BACKOFF: BackoffPolicy = {
   factor: 2,
   jitter: 0.1,
 };
-
-const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 export class WorkerConnection {
   readonly rpc: Pick<
@@ -96,19 +95,30 @@ export class WorkerConnection {
   private readonly admissionTimeoutMs: number;
   private readonly admissionDeadlineMs: number;
   private readonly requestTimeoutMs: number;
+  private readonly toolAdmissionTimeoutMs: number;
+  private readonly execApprovalTimeoutMs: number;
 
   constructor(private readonly options: WorkerConnectionOptions) {
+    const defaults = readWorkerConnectionTimeouts();
     this.admissionTimeoutMs = resolvePositiveTimeout(
       options.admissionTimeoutMs,
-      DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+      defaults.admissionTimeoutMs ?? DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
     );
     this.admissionDeadlineMs = resolvePositiveTimeout(
       options.admissionDeadlineMs,
-      WORKER_ADMISSION_DEADLINE_MS,
+      defaults.admissionDeadlineMs,
     );
     this.requestTimeoutMs = resolvePositiveTimeout(
       options.requestTimeoutMs,
-      DEFAULT_REQUEST_TIMEOUT_MS,
+      defaults.requestTimeoutMs,
+    );
+    this.toolAdmissionTimeoutMs = resolvePositiveTimeout(
+      options.toolAdmissionTimeoutMs,
+      defaults.toolAdmissionTimeoutMs,
+    );
+    this.execApprovalTimeoutMs = resolvePositiveTimeout(
+      options.execApprovalTimeoutMs,
+      defaults.execApprovalTimeoutMs,
     );
     this.frames = new WorkerConnectionFrameDispatcher({
       connectParams: () => this.options.connectParams,
@@ -265,7 +275,7 @@ export class WorkerConnection {
       "exec-approval",
       params,
       undefined,
-      Math.max(this.requestTimeoutMs, DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 10_000),
+      Math.max(this.requestTimeoutMs, this.execApprovalTimeoutMs),
     );
   }
 
@@ -293,7 +303,7 @@ export class WorkerConnection {
               "tool-admission",
               params,
               undefined,
-              WORKER_TOOL_ADMISSION_TIMEOUT_MS + this.requestTimeoutMs,
+              addSafeTimeoutDelayGraceMs(this.toolAdmissionTimeoutMs, this.requestTimeoutMs),
               undefined,
               options.signal,
             )

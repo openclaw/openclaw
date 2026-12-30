@@ -668,6 +668,44 @@ describe("gateway harness questions", () => {
     }
   });
 
+  it.each([
+    [undefined, undefined, 1_000, 11_000],
+    [30_000, undefined, 30_000, 40_000],
+    [250, 50, 250, 300],
+    [0, undefined, 1_000, 11_000],
+    [2_147_000_000, 1_000_000, 2_147_000_000, 2_147_483_647],
+  ] as const)(
+    "recovers a terminal answer with wait %s and transport grace %s",
+    async (wait, grace, expectedWait, expectedRpc) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "agents.gateway-question": wait,
+          "agents.question-rpc-grace": grace,
+        }),
+      );
+      const gatewayCall = vi
+        .fn<AgentHarnessQuestionGatewayCall>()
+        .mockResolvedValueOnce({ id: questionId })
+        .mockResolvedValueOnce({ status: "pending" })
+        .mockRejectedValueOnce(gatewayError("already answered", "QUESTION_ALREADY_TERMINAL"))
+        .mockResolvedValueOnce(answerResult("Continue"));
+
+      const question = startQuestion("agent:main:recovery", gatewayCall, vi.fn(), {
+        timeoutMs: 800,
+      });
+      await expect(question).resolves.toEqual(answerResult("Continue"));
+      const waits = gatewayCall.mock.calls.filter(([method]) => method === "question.waitAnswer");
+      expect(waits.map(([, options, params]) => [options, params])).toEqual([
+        [
+          { timeoutMs: 800 + (grace ?? 10_000) },
+          { id: questionId, timeoutMs: 800, includeResolutionId: true },
+        ],
+        [{ timeoutMs: expectedRpc }, { id: questionId, timeoutMs: expectedWait }],
+      ]);
+    },
+  );
+
   it("accepts a later text answer after cancellation fails", async () => {
     let cancelAttempts = 0;
     const gatewayCall = answerGateway(() => {

@@ -44,6 +44,7 @@ import type { AnyAgentTool } from "../agents/tools/common.js";
 import { createAdmittedGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { ensureAgentWorkspace } from "../agents/workspace.js";
 import { readRuntimeConfig, selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { restoreCronScriptOperatorSource } from "../gateway/cron-operator-source.js";
 import { operatorRefusalText } from "../gateway/operator-refusal.js";
@@ -72,10 +73,9 @@ import {
 } from "./scheduled-tool-policy.js";
 import { assertCronScriptToolScopes, authorizeCronScriptTools } from "./script-activation.js";
 import {
-  DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS,
   DEFAULT_CRON_SCRIPT_TOOL_BUDGET,
-  MAX_CRON_SCRIPT_TIMEOUT_SECONDS,
   MAX_CRON_SCRIPT_TOOL_BUDGET,
+  resolveCronScriptTimeoutMs,
 } from "./script-payload.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { observePrAutoFix, prAutoFixFailureCode } from "./session-pr-auto-fix.js";
@@ -432,7 +432,10 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         preparation.abort(new CodeModeHeadlessTimeoutError("cron script preparation timed out"));
         retireRuntime(request.jobId, entry);
       },
-      Math.max(MIN_TRIGGER_PREPARATION_TIMEOUT_MS, preparationLimits.wallClockMs),
+      Math.max(
+        resolveTimeoutMs("cron.min-trigger-preparation", MIN_TRIGGER_PREPARATION_TIMEOUT_MS),
+        preparationLimits.wallClockMs,
+      ),
     );
     cancelSignal?.addEventListener("abort", cancelPreparation, { once: true });
     if (cancelSignal?.aborted) {
@@ -698,7 +701,10 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
             runId,
             sessionId: runId,
             step: "cron-script-mcp-retire",
-            timeoutMs: CRON_SCRIPT_MCP_CLEANUP_GRACE_MS,
+            timeoutMs: resolveTimeoutMs(
+              "cron.cron-script-mcp-cleanup-grace",
+              CRON_SCRIPT_MCP_CLEANUP_GRACE_MS,
+            ),
             log: { warn: logWarn },
             cleanup: mcp.dispose,
           });
@@ -729,10 +735,6 @@ export function createCronScriptRuntime(deps: CronTriggerEvaluatorDeps) {
       if (payload.kind !== "script") {
         return scriptFailure("cron script payload executor is unavailable", "runtime_unavailable");
       }
-      const timeoutSeconds = Math.min(
-        MAX_CRON_SCRIPT_TIMEOUT_SECONDS,
-        Math.max(1, Math.floor(payload.timeoutSeconds ?? DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS)),
-      );
       const toolBudget = Math.min(
         MAX_CRON_SCRIPT_TOOL_BUDGET,
         Math.max(1, Math.floor(payload.toolBudget ?? DEFAULT_CRON_SCRIPT_TOOL_BUDGET)),
@@ -741,7 +743,7 @@ export function createCronScriptRuntime(deps: CronTriggerEvaluatorDeps) {
         ...params,
         script: payload.script,
         state: params.job.state.triggerState,
-        wallClockMs: timeoutSeconds * 1000,
+        wallClockMs: params.timeoutMs ?? resolveCronScriptTimeoutMs(payload.timeoutSeconds),
         maxToolCalls: toolBudget,
         label: "cron script payload",
       });

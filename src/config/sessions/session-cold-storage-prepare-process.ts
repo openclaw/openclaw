@@ -12,6 +12,7 @@ import {
   resolveRuntimeWorkerEnv,
 } from "../../infra/runtime-worker-url.js";
 import { getSpawnBroker } from "../../process/spawn-broker/context-state.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import {
   SQLITE_COLD_PREPARATION_CHILD,
   type SessionColdBatchInput,
@@ -76,10 +77,13 @@ export async function prepareColdArchiveInProcess(
   const stop = () => {
     child.kill("SIGKILL");
   };
-  const deadline = setTimeout(() => {
-    failure ??= new Error("Cold transcript preparation timed out");
-    stop();
-  }, SQLITE_ARCHIVE_TASK_TIMEOUT_MS);
+  const deadline = setTimeout(
+    () => {
+      failure ??= new Error("Cold transcript preparation timed out");
+      stop();
+    },
+    resolveTimeoutMs("config.sqlite-archive-task", SQLITE_ARCHIVE_TASK_TIMEOUT_MS),
+  );
   const closed = new Promise<number | null>((resolve) => {
     child.once("close", resolve);
   });

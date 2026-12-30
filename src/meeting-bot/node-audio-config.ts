@@ -1,3 +1,11 @@
+import {
+  addTimerTimeoutGraceMs,
+  asSafeIntegerInRange,
+  MAX_TIMER_TIMEOUT_MS,
+} from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MeetingAudioBackendSelection, MeetingAudioRuntime } from "./audio-backend.js";
 import type { MeetingRealtimeAudioFormat } from "./realtime-audio-format.js";
 
@@ -63,6 +71,28 @@ function readAudioBufferBytes(value: unknown): number | undefined {
     return value;
   }
   throw new Error("audioBufferBytes must be a positive safe integer");
+}
+
+export function configuredMeetingAudioTimeout(config?: OpenClawConfig) {
+  const audioSetupTimeoutMs = resolveTimeoutMs("meeting-bot.node-host.audio", 0, config);
+  return audioSetupTimeoutMs ? { audioSetupTimeoutMs } : {};
+}
+
+export function meetingAudioProbeMs(peer: unknown, config?: OpenClawConfig) {
+  const value = asOptionalRecord(peer);
+  const other = asSafeIntegerInRange(
+    (asOptionalRecord(value?.payload) ?? value)?.audioSetupTimeoutMs,
+    { min: 1, max: MAX_TIMER_TIMEOUT_MS },
+  );
+  if (other === undefined) {
+    return resolveTimeoutMs("meeting-bot.node-host.audio", 10_000, config);
+  }
+  return Math.min(other, configuredMeetingAudioTimeout(config).audioSetupTimeoutMs ?? other);
+}
+
+export function meetingNodeSetupRpcTimeoutMs(config: OpenClawConfig, peer: unknown) {
+  const probeMs = meetingAudioProbeMs(peer, config);
+  return addTimerTimeoutGraceMs(probeMs, 2_000) ?? probeMs;
 }
 
 export async function prepareMeetingNodeAudio(

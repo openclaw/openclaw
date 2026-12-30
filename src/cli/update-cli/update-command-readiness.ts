@@ -1,5 +1,6 @@
 import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
 import { resolveStateDir } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveGatewayService } from "../../daemon/service.js";
 import { readPackageVersion } from "../../infra/package-json.js";
@@ -109,7 +110,7 @@ export async function verifyPreviousGatewayForUpdate(params: {
         expectedVersion: expectedVersion ?? undefined,
         expectedBuildId: expectedBuildId ?? undefined,
         timeoutMs,
-        probeTimeoutMs: 5_000,
+        probeTimeoutMs: resolveTimeoutMs("cli.update-command-readiness.probe", 5_000),
         deadline,
         requireRunningService: true,
         waitForStartup: params.waitForStartup,
@@ -241,7 +242,14 @@ export async function observeUpdateGatewayReadiness(params: UpdateGatewayReadine
   const probeTimeoutMs = () =>
     waitForStartup && params.probeTimeoutMs === undefined
       ? remainingMs()
-      : Math.min(remainingMs(), params.probeTimeoutMs ?? GATEWAY_RESTART_PROBE_TIMEOUT_MS);
+      : Math.min(
+          remainingMs(),
+          params.probeTimeoutMs ??
+            resolveTimeoutMs(
+              "cli.restart-health-probe.gateway-restart-probe",
+              GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+            ),
+        );
   const assertCurrent = () => {
     deadline.signal.throwIfAborted();
     params.assertCurrent?.();
@@ -258,7 +266,13 @@ export async function observeUpdateGatewayReadiness(params: UpdateGatewayReadine
     signal: deadline.signal,
     deadline,
     probeTimeoutMs:
-      params.probeTimeoutMs ?? (waitForStartup ? undefined : GATEWAY_RESTART_PROBE_TIMEOUT_MS),
+      params.probeTimeoutMs ??
+      (waitForStartup
+        ? undefined
+        : resolveTimeoutMs(
+            "cli.restart-health-probe.gateway-restart-probe",
+            GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+          )),
   };
   let health: GatewayRestartSnapshot = params.health ?? {
     runtime: { status: "unknown" },

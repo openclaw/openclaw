@@ -3,6 +3,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import pLimit from "p-limit";
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   getAgentEventLifecycleGeneration,
@@ -622,7 +623,10 @@ export async function withSubagentKillScope<T>(
       try {
         const settled = await waitForSessionControllerSettlement(
           capturedExecution.execution.input.settlement.promise,
-          SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+          resolveTimeoutMs(
+            "sessions.session-controller-contracts.session-controller-drain",
+            SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+          ),
         );
         if (!settled) {
           tree.errors.add(

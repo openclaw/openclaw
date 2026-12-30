@@ -3,6 +3,7 @@ import fsSync, { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { readRegularFile, root as fsRoot } from "../../infra/fs-safe.js";
 import { withContentGitSlot } from "../../infra/git-content-budget.js";
@@ -527,7 +528,9 @@ async function restoreLargeExactStateFile(params: {
   try {
     const args = ["cat-file", "blob", entry.blob];
     const argv = gitCommandArgv(cwd, args);
-    const timeout = AbortSignal.timeout(options?.timeoutMs ?? GIT_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(
+      options?.timeoutMs ?? resolveTimeoutMs("infra.git-exec.git", GIT_TIMEOUT_MS),
+    );
     const cancellation = resolveCommandProcessSignal(options?.signal);
     const signal = cancellation ? AbortSignal.any([cancellation, timeout]) : timeout;
     await withGitProcessOperation(options?.operation, async () => {

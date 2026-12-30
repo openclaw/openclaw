@@ -4,7 +4,10 @@ import {
   ErrorCodes,
   PROTOCOL_VERSION,
 } from "../../../../packages/gateway-protocol/src/index.js";
-import { WORKER_LOCAL_MCP_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import {
+  WORKER_CONNECTION_TIMEOUTS_PROTOCOL_FEATURE,
+  WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
+} from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY } from "../../../../packages/gateway-protocol/src/system-run-execution-context.js";
 import { resolveControlUiLinkLocation } from "../../../config/control-ui-link-base.js";
 import { sha256Base64Url } from "../../../infra/crypto-digest.js";
@@ -288,6 +291,7 @@ export async function sendGatewayHello(
               WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
               ...(gatewaySubsystems.portals ? [GATEWAY_SERVER_CAPS.NODE_WORKER_PORTAL_STREAM] : []),
               GATEWAY_SERVER_CAPS.NODE_WORKER_PROMPT_CONTEXT,
+              WORKER_CONNECTION_TIMEOUTS_PROTOCOL_FEATURE,
               GATEWAY_SERVER_CAPS.NODE_WORKER_STATUS_WAIT,
               GATEWAY_SERVER_CAPS.NODE_WORKER_REQUESTER_PROCESS_STOP,
               GATEWAY_SERVER_CAPS.NODE_WORKER_SANDBOX_EXEC,

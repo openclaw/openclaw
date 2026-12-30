@@ -15,6 +15,7 @@ import {
 } from "../../packages/gateway-protocol/src/index.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../agents/embedded-agent-runner/run-state.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   QuestionManager,
   QuestionManagerError,
@@ -113,7 +114,8 @@ export class EmbeddedQuestionBroker {
               : {}),
           }
         : {}),
-      timeoutMs: params.timeoutMs ?? 15 * 60 * 1_000,
+      timeoutMs:
+        params.timeoutMs ?? resolveTimeoutMs("infra.embedded-question-broker", 15 * 60 * 1_000),
       isRequesterActive,
       registerHumanInputWait: authority
         ? (isPending) => registerActiveEmbeddedRunHumanInputWait(authority, isPending)

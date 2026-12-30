@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { APPROVALS_SCOPE, WRITE_SCOPE } from "../gateway/operator-scopes.js";
 import {
   type ExecSecurity,
@@ -366,7 +367,7 @@ async function reviewNodeHostCommand(
           });
           await callGatewayTool(
             "exec.approval.resolve",
-            { timeoutMs: 15_000 },
+            { timeoutMs: resolveTimeoutMs("agents.bash-tools-exec-host-node", 15_000) },
             { id: approvalId, decision: "allow-once" },
             { scopes: [APPROVALS_SCOPE], requireAgentRuntimeIdentity: true },
           );

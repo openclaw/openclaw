@@ -17,6 +17,7 @@ import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../../config/sessions/session-sqlite-target-paths.js";
 import { isPerAgentSessionStoreConfig } from "../../../config/sessions/session-store-config.js";
 import { isConfiguredSessionStoreAgentId } from "../../../config/sessions/targets-configured-agents.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { onGatewayWorkMetricsChanged } from "../../../infra/gateway-work-metrics-events.js";
@@ -949,7 +950,7 @@ export function scheduleGatewayRequestStart(
     pending.splice(insertion, 0, {
       grant,
       reject,
-      expiresAt: performance.now() + MAX_QUEUE_WAIT_MS,
+      expiresAt: performance.now() + resolveTimeoutMs("gateway.max-queue-wait", MAX_QUEUE_WAIT_MS),
       preparation,
       independentRead,
       priority,

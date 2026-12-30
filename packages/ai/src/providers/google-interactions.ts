@@ -5,6 +5,7 @@ import {
   asRecord,
   readStringField,
 } from "@openclaw/normalization-core/record-coerce";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
 import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
@@ -435,7 +436,8 @@ export const streamGoogleInteractions: StreamFunction<
       });
 
       const timeoutMs = options?.perUserQuota
-        ? (resolveModelRequestTimeoutMs(model, options?.timeoutMs) ?? 3_600_000)
+        ? (resolveModelRequestTimeoutMs(model, options?.timeoutMs) ??
+          resolvePackageTimeoutMs("ai.google-plan-request", 3_600_000))
         : options?.timeoutMs;
       const guardedFetch = buildGuardedModelFetch({ ...model, baseUrl }, timeoutMs, {
         sanitizeSse: true,

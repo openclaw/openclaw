@@ -5,6 +5,7 @@ import net from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { resolveMobileBuildEnv } from "./lib/ios-mobilebuildmcp.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 
@@ -86,22 +87,30 @@ function openclaw(args: string[], step?: string): string {
   return run("node", ["openclaw.mjs", "--profile", profile, ...args], step).trim();
 }
 
-function gatewayListening(port: number): Promise<boolean> {
+function gatewayListening(port: number, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
-    const socket = net.connect({ host: "127.0.0.1", port }, () => {
-      socket.end();
-      resolve(true);
-    });
+    const socket = net.connect(
+      { host: "127.0.0.1", port, signal: AbortSignal.timeout(timeoutMs) },
+      () => {
+        socket.end();
+        resolve(true);
+      },
+    );
     socket.on("error", () => resolve(false));
   });
 }
 
 async function waitForGateway(port: number): Promise<boolean> {
-  for (let attempt = 0; attempt < 30; attempt += 1) {
-    if (await gatewayListening(port)) {
+  const deadline = performance.now() + resolveTimeoutMs("dev.ios.pairing.gateway", 30_000);
+  for (
+    let remaining = deadline - performance.now();
+    remaining > 0;
+    remaining = deadline - performance.now()
+  ) {
+    if (await gatewayListening(port, Math.max(1, Math.ceil(remaining)))) {
       return true;
     }
-    await delay(1000);
+    await delay(Math.max(0, Math.min(1000, deadline - performance.now())));
   }
   return false;
 }
@@ -204,7 +213,7 @@ function tapOnboardingButton(label: string) {
         "json",
         "--verbose",
         "--timeout-ms",
-        "25000",
+        String(resolveTimeoutMs("dev.ios.pairing.button", 25_000)),
       ],
       label,
     );
@@ -245,7 +254,7 @@ function tapOnboardingButton(label: string) {
 }
 
 async function openChat() {
-  const deadline = Date.now() + 25_000;
+  const deadline = Date.now() + resolveTimeoutMs("dev.ios.pairing.chat", 25_000);
   let tapped = false;
   do {
     const output = ui(["snapshot-ui", "--output", "json", "--verbose"], "chat-message-input");

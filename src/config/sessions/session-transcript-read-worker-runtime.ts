@@ -15,6 +15,7 @@ import type {
   OwnedWorkerTaskOptions,
   WorkerTaskOptions,
 } from "../../infra/worker-task-pool.types.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import type { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import type { SessionContextMessagesWorkerInput } from "./session-history-read.types.js";
@@ -153,7 +154,14 @@ export async function readSessionTranscriptModelContextInWorker(
           expectedIdentity,
           ...(forkRead ? { forkRead } : {}),
         },
-        { diagnosticOperation: "model-context", timeoutMs: 180_000, signal },
+        {
+          diagnosticOperation: "model-context",
+          timeoutMs: resolveTimeoutMs(
+            "config.session-transcript-read-worker.session-transcript-model-context-in-worker",
+            180_000,
+          ),
+          signal,
+        },
         {
           storePaths: [target.storePath],
           admissionPaths: [
@@ -186,7 +194,7 @@ export async function resolveSessionSqliteTargetInWorker(
       {
         diagnosticOperation: "sqlite-target",
         inputBytes: JSON.stringify(input).length * 2,
-        timeoutMs: 60_000,
+        timeoutMs: resolveTimeoutMs("sessions.transcript.read", 60_000),
         signal,
       },
       {
@@ -213,7 +221,11 @@ export async function readSessionTranscriptContextMessagesInWorker(
   const value = unwrapSessionTranscriptWorkerReply(
     await modelContextReads.run(
       { kind: "context-messages", target, admission, expectedIdentity, seed },
-      { diagnosticOperation: "context-messages", timeoutMs: 60_000, signal },
+      {
+        diagnosticOperation: "context-messages",
+        timeoutMs: resolveTimeoutMs("sessions.transcript.read", 60_000),
+        signal,
+      },
       {
         storePaths: [target.storePath],
         admissionPaths: [resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath).path],
@@ -278,7 +290,10 @@ export async function streamSessionEntriesInWorker(
             );
           }
           signal?.throwIfAborted();
-          return { input: undefined, timeoutMs: 60_000 };
+          return {
+            input: undefined,
+            timeoutMs: resolveTimeoutMs("sessions.transcript.read", 60_000),
+          };
         },
       },
       {

@@ -1,4 +1,5 @@
 import { racePromiseWithAbortSignal, raceWithTimeout } from "@openclaw/retry";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { recordAgentCleanupFailure } from "../run-cleanup-timeout.js";
 
@@ -27,7 +28,10 @@ export async function closePluginIterator(
   try {
     await raceWithTimeout(
       iterator.return(),
-      PLUGIN_ITERATOR_CLOSE_TIMEOUT_MS,
+      resolveTimeoutMs(
+        "agents.execute-plugin-iterator.plugin-iterator-close",
+        PLUGIN_ITERATOR_CLOSE_TIMEOUT_MS,
+      ),
       () => {
         throw new Error("CLI plugin runtime did not close after its run ended.");
       },

@@ -10,6 +10,7 @@ import {
 } from "../agents/model-fallback-stop.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginEntryConfig } from "../config/types.plugins.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
@@ -331,7 +332,10 @@ export class DecisionProviderHost {
       const controller = new AbortController();
       const signal = AbortSignal.any([options.signal, controller.signal]);
       const started = performance.now();
-      const budget = Math.min(options.timeoutMs, 30_000);
+      const budget = Math.min(
+        options.timeoutMs,
+        resolveTimeoutMs("decisions.provider-host.request", 30_000),
+      );
       const deadlineMonotonicMs = started + budget;
       const timer = setTimeout(() => controller.abort("decision-deadline"), budget);
       const { promise: done, resolve: settle } = createDeferredCore();

@@ -134,12 +134,47 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("system-scope effective command", () => {
-  it("limits account discovery to the remaining service time", async () => {
+  it.each([
+    { configured: undefined, remaining: 4_000, expected: 1_000 },
+    { configured: 0, remaining: 4_000, expected: 1_000 },
+    { configured: 50, remaining: 4_000, expected: 50 },
+    { configured: 3_000, remaining: 4_000, expected: 3_000 },
+    { configured: 3_000, remaining: 30, expected: 30 },
+  ])(
+    "gives account discovery $expected ms with $remaining ms left",
+    async ({ configured, remaining, expected }) => {
+      state.serviceUser = "other";
+      vi.spyOn(performance, "now").mockReturnValue(0);
+      const run = vi
+        .spyOn(native, "execFileUtf8")
+        .mockResolvedValue(nativeExit("", "not found", 1));
+      const command = await readSystemdServiceExecStart(
+        {
+          ...env,
+          OPENCLAW_TIMEOUTS: JSON.stringify({
+            "daemon.systemd-service-account-command.service-account-name": configured,
+          }),
+        },
+        { systemdReadTarget: target, checkDeadline: () => remaining },
+      );
+      expect(run).toHaveBeenCalledWith("/usr/bin/getent", ["passwd", "other"], {
+        timeout: expected,
+      });
+      expect(command?.stateIdentityUnverified).toBe(true);
+    },
+  );
+
+  it("deducts time already spent inspecting the unit before starting the account lookup", async () => {
     state.serviceUser = "other";
-    vi.spyOn(performance, "now").mockReturnValue(0);
+    let elapsed = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    vi.mocked(os.userInfo).mockImplementation(() => {
+      elapsed = 25;
+      return account("gateway", 2001);
+    });
     const run = vi.spyOn(native, "execFileUtf8").mockResolvedValue(nativeExit("", "not found", 1));
-    await readSystemdServiceExecStart(env, { systemdReadTarget: target, checkDeadline: () => 30 });
-    expect(run).toHaveBeenCalledWith("/usr/bin/getent", ["passwd", "other"], { timeout: 30 });
+    await readSystemdServiceExecStart(env, { systemdReadTarget: target, timeoutMs: 400 });
+    expect(run).toHaveBeenCalledWith("/usr/bin/getent", ["passwd", "other"], { timeout: 375 });
   });
 
   it("reads a same-account wrapper ExecStart without interpreting its script", async () => {

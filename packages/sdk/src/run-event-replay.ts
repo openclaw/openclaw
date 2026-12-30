@@ -1,6 +1,7 @@
 import { mergeChatStreamMessage, recoverTerminalReply } from "@openclaw/gateway-client";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 import { computeBackoff, sleepWithAbort } from "@openclaw/retry";
 import {
   normalizeSessionKeyPreservingOpaquePeerIds,
@@ -565,7 +566,7 @@ export class SdkRunReplay {
         } else {
           pendingAttempts = 0;
         }
-        timeoutMs = 30_000;
+        timeoutMs = resolvePackageTimeoutMs("sdk.run-recovery-wait", 30_000);
       }
     } catch {
       if (current()) {

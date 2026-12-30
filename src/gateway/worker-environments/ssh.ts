@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { shellEscape } from "../../agents/sandbox/remote-shell-command.js";
+import { resolveTimeoutSeconds } from "../../config/timeout-defaults.js";
 import { normalizeScpRemoteHost } from "../../infra/scp-host.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
@@ -259,7 +260,7 @@ export function workerSshOptions(
     "none",
     ...[
       "BatchMode=yes",
-      "ConnectTimeout=10",
+      "ConnectTimeout=" + resolveTimeoutSeconds("gateway.worker.ssh.connect", 10),
       "NumberOfPasswordPrompts=0",
       "PreferredAuthentications=publickey",
       "StrictHostKeyChecking=yes",

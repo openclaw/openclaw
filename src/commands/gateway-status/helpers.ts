@@ -2,6 +2,7 @@ import { parseStrictInteger } from "@openclaw/normalization-core/number-coercion
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { colorize, theme } from "../../../packages/terminal-core/src/theme.js";
 import { resolveGatewayPort } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig, ConfigFileSnapshot } from "../../config/types.js";
 import { hasConfiguredSecretInput } from "../../config/types.secrets.js";
 import { resolveGatewayProbeSurfaceAuth } from "../../gateway/auth-surface-resolution.js";
@@ -101,19 +102,26 @@ export function resolveTargets(
 export function resolveProbeBudgetMs(
   overallMs: number,
   target: Pick<GatewayStatusTarget, "kind" | "active" | "url">,
+  config?: OpenClawConfig,
 ): number {
   if (target.kind === "sshTunnel") {
-    return Math.min(2000, overallMs);
+    return Math.min(resolveTimeoutMs("commands.gateway-status.ssh-probe", 2000, config), overallMs);
   }
   if (target.active) {
     return overallMs;
   }
   if (target.kind === "localLoopback") {
-    return Math.min(800, overallMs);
+    return Math.min(
+      resolveTimeoutMs("commands.gateway-status.loopback-probe", 800, config),
+      overallMs,
+    );
   }
   const url = URL.parse(target.url);
   if (url === null || !isLoopbackHost(url.hostname)) {
-    return Math.min(1500, overallMs);
+    return Math.min(
+      resolveTimeoutMs("commands.gateway-status.remote-probe", 1500, config),
+      overallMs,
+    );
   }
   return overallMs;
 }

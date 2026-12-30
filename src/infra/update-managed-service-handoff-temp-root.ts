@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveServiceTmpDir } from "../daemon/service-tmp-dir.js";
 
 let darwinUserTempDir: string | undefined;
@@ -31,7 +32,7 @@ export function resolveManagedUpdateLeaseTempRoot(): string {
         encoding: "utf8",
         env: {},
         stdio: ["ignore", "pipe", "ignore"],
-        timeout: 5000,
+        timeout: resolveTimeoutMs("infra.update-managed-service-handoff-temp-root", 5000),
       }).trim();
       if (path.isAbsolute(value)) {
         darwinUserTempDir = path.resolve(value);

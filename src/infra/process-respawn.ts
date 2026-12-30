@@ -4,6 +4,7 @@ import path from "node:path";
 import { isSupported as isSystemdSupported } from "@openclaw/proc-safe/systemd";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import { withoutGatewayRunReset } from "../cli/gateway-run-argv.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { scheduleDetachedLaunchdRestartHandoff } from "../daemon/launchd-restart-handoff.js";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
@@ -191,13 +192,14 @@ export function registerGatewayRuntimeRecovery(params: {
         "a runtime recovery restart happened within the last five minutes.",
       );
     }
+    const timeoutMs = resolveTimeoutMs("infra.process-respawn.recover", 5_000);
     let service: GatewayServiceState;
     if (decision.supervisor === "launchd") {
       const { readLoadedLaunchAgentState, readCorrespondingLaunchAgentCommand } =
         await import("../daemon/launchd-runtime.js");
-      const loaded = await readLoadedLaunchAgentState(process.env, { timeoutMs: 5_000 });
+      const loaded = await readLoadedLaunchAgentState(process.env, { timeoutMs });
       const command = loaded.launchAgent
-        ? await readCorrespondingLaunchAgentCommand(process.env, loaded.launchAgent, 5_000)
+        ? await readCorrespondingLaunchAgentCommand(process.env, loaded.launchAgent, timeoutMs)
         : null;
       service = { ...loaded, command, env: mergeGatewayServiceEnv(process.env, command) };
     } else {
@@ -207,7 +209,7 @@ export function registerGatewayRuntimeRecovery(params: {
         env: process.env,
         requireEffective: true,
         requireLoadedCommand: true,
-        timeoutMs: 5_000,
+        timeoutMs,
       });
     }
     const executable = service.command?.programArguments[0];

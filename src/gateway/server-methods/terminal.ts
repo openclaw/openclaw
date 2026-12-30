@@ -18,6 +18,7 @@ import {
 import { allowsProcessHomeSessionScan } from "../../config/paths.js";
 import { resolveSessionWorkStartError } from "../../config/sessions/lifecycle.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { NODE_TERMINAL_UPLOAD_COMMAND } from "../../infra/node-commands.js";
 import { mergeProcessEnv } from "../../infra/process-env.js";
 import type { TerminalUploadFile } from "../../infra/terminal-file-upload.js";
@@ -99,7 +100,7 @@ async function stageNodeTerminalUpload(
       file.assertCommitAllowed?.();
       return true;
     },
-    timeoutMs: 120_000,
+    timeoutMs: resolveTimeoutMs("gateway.terminal.stage-node-terminal-upload", 120_000),
   });
   if (!result.ok) {
     throw new Error(result.error?.message ?? "terminal node upload failed");

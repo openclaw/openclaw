@@ -99,7 +99,12 @@ it.each([15, 600, 900, undefined])(
       reason: "Same steps every run.",
     });
     expect(state.cronError).toBeNull();
-    expect(stored.payload).toMatchObject({ kind: "script", timeoutSeconds: timeoutSeconds ?? 300 });
+    expect(stored.payload).toMatchObject({ kind: "script" });
+    if (timeoutSeconds === undefined) {
+      expect(stored.payload).not.toHaveProperty("timeoutSeconds");
+    } else {
+      expect(stored.payload).toHaveProperty("timeoutSeconds", timeoutSeconds);
+    }
   },
 );
 

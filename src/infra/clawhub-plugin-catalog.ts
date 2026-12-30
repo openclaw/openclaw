@@ -19,6 +19,7 @@ import {
 import { usesPluginCatalogOrder } from "../../packages/plugin-package-contract/src/catalog-order.js";
 import { validatePluginCategories } from "../../packages/plugin-package-contract/src/index.js";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { normalizeCatalogIconUrl } from "../plugins/catalog-icon-registry.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
@@ -509,7 +510,7 @@ const capabilityVocabularies = createStaleWhileRevalidateCache<ReadonlySet<strin
       : 0,
 });
 const MAX_CAPABILITY_PAGES_PER_READ = 8;
-const CAPABILITY_SCAN_BUDGET_MS = 25_000;
+const getCapabilityScanBudgetMs = () => resolveTimeoutMs("infra.capability-scan-budget", 25_000);
 
 async function registryFiltersCapabilities(
   baseUrl: string,
@@ -528,7 +529,7 @@ async function registryFiltersCapabilities(
           path: "/api/v1/plugins/capabilities",
           skipAuth: true,
           retryTransientReads: false,
-          timeoutMs: 4000,
+          timeoutMs: resolveTimeoutMs("infra.clawhub-plugin-catalog", 4000),
         });
         if (!isRecord(response) || !Array.isArray(response.capabilities)) {
           throw new Error("Malformed ClawHub plugin capability vocabulary.");
@@ -569,7 +570,7 @@ export async function fetchClawHubPluginCatalog(
   const capabilities = requested.join(",");
   const caller = params.signal ?? getAsyncWorkSignal();
   caller?.throwIfAborted();
-  const deadline = monotonicDeadlineAfter(CAPABILITY_SCAN_BUDGET_MS);
+  const deadline = monotonicDeadlineAfter(getCapabilityScanBudgetMs());
   const budget = new AbortController();
   const signal = caller ? AbortSignal.any([caller, budget.signal]) : budget.signal;
   let completed: CatalogReadResult | undefined;
@@ -640,7 +641,7 @@ export async function fetchClawHubPluginCatalog(
         cursor = next;
       }
     },
-    CAPABILITY_SCAN_BUDGET_MS,
+    getCapabilityScanBudgetMs(),
     (): CatalogReadResult => {
       caller?.throwIfAborted();
       const error = new Error("ClawHub capability scan exceeded its 25-second reply budget.");

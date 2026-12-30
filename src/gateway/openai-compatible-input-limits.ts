@@ -1,5 +1,6 @@
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type {
   GatewayHttpChatCompletionsConfig,
   GatewayHttpResponsesConfig,
@@ -29,7 +30,7 @@ function resolveImageLimits(
     allowedMimes: normalizeMimeList(config?.allowedMimes, DEFAULT_INPUT_IMAGE_MIMES),
     maxBytes: config?.maxBytes ?? DEFAULT_INPUT_IMAGE_MAX_BYTES,
     maxRedirects: config?.maxRedirects ?? DEFAULT_INPUT_MAX_REDIRECTS,
-    timeoutMs: config?.timeoutMs ?? DEFAULT_INPUT_TIMEOUT_MS,
+    timeoutMs: config?.timeoutMs ?? resolveTimeoutMs("media.input", DEFAULT_INPUT_TIMEOUT_MS),
   };
 }
 

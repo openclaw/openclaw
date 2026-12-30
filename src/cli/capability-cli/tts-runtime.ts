@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveApiKeyForProviderCore } from "../../agents/model-auth.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { callGateway } from "../../gateway/call.js";
 import { buildGatewayConnectionDetailsWithResolvers } from "../../gateway/connection-details.js";
@@ -66,7 +67,7 @@ export async function runTtsConvert(params: {
         modelId: params.modelId,
         voiceId: params.voiceId,
       },
-      timeoutMs: 120_000,
+      timeoutMs: resolveTimeoutMs("cli.tts.convert", 120_000),
       signal,
     });
   } else {
@@ -244,7 +245,7 @@ export async function runTtsProviders(transport: CapabilityTransport, rawAgentId
       active?: string;
     } = await callGateway({
       method: "tts.providers",
-      timeoutMs: 30_000,
+      timeoutMs: resolveTimeoutMs("cli.tts.providers", 30_000),
       signal: getAsyncWorkSignal(),
     });
     return {
@@ -289,7 +290,7 @@ export async function runTtsPersonas(transport: CapabilityTransport) {
   if (transport === "gateway") {
     return await callGateway({
       method: "tts.personas",
-      timeoutMs: 30_000,
+      timeoutMs: resolveTimeoutMs("cli.tts.personas", 30_000),
       signal: getAsyncWorkSignal(),
     });
   }
@@ -340,7 +341,7 @@ export async function runTtsStateMutation(params: {
           : params.capability === "tts.set-persona"
             ? { persona: params.persona ?? "off" }
             : undefined,
-      timeoutMs: 30_000,
+      timeoutMs: resolveTimeoutMs("cli.tts.state-mutation", 30_000),
       signal: getAsyncWorkSignal(),
     });
   }

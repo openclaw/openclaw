@@ -1,4 +1,5 @@
 import { STATE_DIR } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../gateway/operator-tool-gateway-authority.js";
 import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
@@ -375,7 +376,12 @@ async function startPreparedPluginServices({
             selected.toReversed(),
             true,
             undefined,
-            () => performance.now() + PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
+            () =>
+              performance.now() +
+              resolveTimeoutMs(
+                "plugins.services.plugin-service-replacement-stop",
+                PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
+              ),
           );
           for (const entry of selected) {
             if (!entry.cleaned && entry.cleanupErrors.length === 0 && entry.pendingReload) {
@@ -660,7 +666,13 @@ async function startPreparedPluginServices({
       };
       await runBeforeDeadline(
         () => (startupTrace ? startupTrace.measure(traceName, invokeStart) : invokeStart()),
-        candidate ? performance.now() + PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS : undefined,
+        candidate
+          ? performance.now() +
+              resolveTimeoutMs(
+                "plugins.services.plugin-service-replacement-stop",
+                PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
+              )
+          : undefined,
         "plugin service startup",
         `${entry.pluginId}/${id}`,
       );
@@ -679,7 +691,11 @@ async function startPreparedPluginServices({
       await stopService(
         ownedService,
         failures,
-        performance.now() + PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
+        performance.now() +
+          resolveTimeoutMs(
+            "plugins.services.plugin-service-replacement-stop",
+            PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
+          ),
       );
       return false;
     }

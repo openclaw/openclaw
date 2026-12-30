@@ -13,6 +13,7 @@ import {
 } from "../../../packages/agent-core/src/internal-hooks.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../../config/legacy.default-agent-owner.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
+import { resolveTimeoutSeconds } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createAbortError } from "../../infra/abort-signal.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -525,7 +526,8 @@ async function collectNativeSubagentResults(
     throw new ToolInputError("agents_wait requires at least one non-empty run id.");
   }
   const currentSessionKeys = params.currentSessionKeys;
-  const requestedTimeout = asFiniteNumber(params.timeoutSeconds) ?? 30;
+  const requestedTimeout =
+    asFiniteNumber(params.timeoutSeconds) ?? resolveTimeoutSeconds("agents.collector.wait", 30);
   const timeoutSeconds = Math.min(Math.max(0, requestedTimeout), swarm.waitTimeoutSecondsMax);
   const result = await waitForCollector({
     ids,

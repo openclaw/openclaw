@@ -41,16 +41,34 @@ it("still closes the owned source when its output destination fails", async () =
   expect(source.destroyed).toBe(true);
 });
 
-it("hands off quiet output after the short grace period", async () => {
-  vi.useFakeTimers();
-  const relay = relayCommandOutput(new PassThrough(), new PassThrough(), () => undefined);
-  const done = vi.fn();
-  void waitForCommandOutput([relay], new Promise(() => {})).then(done);
-  await vi.advanceTimersByTimeAsync(249);
-  expect(done).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1);
-  expect(done).toHaveBeenCalledOnce();
-});
+it.each([
+  { grace: undefined, drain: undefined, expected: 250 },
+  { grace: 500, drain: 125, expected: 125 },
+  { grace: 1500, drain: 1800, expected: 1500 },
+])(
+  "hands off quiet output at the earlier of grace and drain ($expected ms)",
+  async ({ grace, drain, expected }) => {
+    vi.useFakeTimers();
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({
+        "process.root-exit-output-grace": grace,
+        "process.exit-stdio-max-drain": drain,
+      }),
+    );
+    try {
+      const relay = relayCommandOutput(new PassThrough(), new PassThrough(), () => undefined);
+      const done = vi.fn();
+      void waitForCommandOutput([relay], new Promise(() => {})).then(done);
+      await vi.advanceTimersByTimeAsync(expected - 1);
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(done).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("keeps the end of command output that is still backed up after the grace period", async () => {
   vi.useFakeTimers();

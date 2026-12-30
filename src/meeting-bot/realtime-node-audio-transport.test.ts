@@ -11,12 +11,13 @@ import { createNodeMeetingRealtimeAudioTransport } from "./realtime-node-audio-t
 
 function createTransport(
   invoke: ReturnType<typeof vi.fn>,
-  options: { outputGenerationSupported?: boolean } = {},
+  options: { outputGenerationSupported?: boolean; audioPullMaxMs?: number } = {},
 ) {
   const transport = createNodeMeetingRealtimeAudioTransport({
     runtime: { nodes: { invoke } } as never,
     nodeId: "node-1",
     bridgeId: "bridge-1",
+    audioPullMaxMs: options.audioPullMaxMs,
     logger: { warn: vi.fn(), debug: vi.fn() } as never,
     commandName: "meeting.chrome",
     logScope: "[meeting]",
@@ -124,6 +125,36 @@ describe("node meeting realtime audio transport", () => {
     pulls.shift()?.resolve({});
     await transport.stop();
   });
+
+  it.each([
+    { configured: undefined, max: undefined, wait: 250, rpc: 2000 },
+    { configured: 3000, max: undefined, wait: 2000, rpc: 3750 },
+    { configured: 3000, max: 125, wait: 125, rpc: 1875 },
+    { configured: 3000, max: 4500, wait: 3000, rpc: 4750 },
+  ])(
+    "allows transport grace after a $wait ms audio pull",
+    async ({ configured, max, wait, rpc }) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "meeting-bot.realtime-node-audio-transport": configured }),
+      );
+      const invoke = vi.fn(async () => ({ closed: true }));
+      const transport = createTransport(invoke, { audioPullMaxMs: max });
+      try {
+        transport.startInput(vi.fn());
+        await setImmediate();
+        expect(invoke).toHaveBeenCalledWith(
+          expect.objectContaining({
+            params: expect.objectContaining({ action: "pullAudio", timeoutMs: wait }),
+            timeoutMs: rpc,
+          }),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+        await transport.stop();
+      }
+    },
+  );
 
   it("cannot verify stopped output from a pending input pull", async () => {
     const pendingPull = createDeferredCore<{ base64: string }>();

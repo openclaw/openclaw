@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { Client } from "@modelcontextprotocol/client";
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { McpServer } from "@modelcontextprotocol/server";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -7,7 +8,36 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/pr
 import { startMcpHttpFixture } from "../agents/agent-bundle-mcp-lifecycle.test-support.js";
 import { NODE_MCP_ELICITATION_CAPABILITY } from "../infra/node-commands.js";
 import type { NodeHostClient } from "./client.js";
+import { bindNodeMcpElicitation } from "./mcp-elicitation.js";
 import { startNodeHostMcpManager } from "./mcp.js";
+
+it("resolves the interactive timeout on each request after binding a node client", async () => {
+  const client = new Client(
+    { name: "fixture", version: "1" },
+    { capabilities: { elicitation: { form: {}, url: {} } } },
+  );
+  const run = bindNodeMcpElicitation(client, { request: vi.fn() });
+  try {
+    for (const [setting, expected] of [
+      [undefined, 601_000],
+      [250, 1_250],
+      [900_000, 901_000],
+      [2_147_000_000, 2_147_000_000],
+      [0, 601_000],
+    ] as const) {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "agents.mcp.elicitation": setting }));
+      const result = await run(
+        "admitted-tool-id",
+        { timeout: 1_000, signal: new AbortController().signal },
+        async ({ timeout, signal }) => ({ timeout, aborted: signal.aborted }),
+      );
+      expect(result).toEqual({ timeout: expected, aborted: false });
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    await client.close();
+  }
+});
 
 it("rejects ambiguous MCP prompts and cancels a pending question when its turn ends", async () => {
   const server = new McpServer({ name: "fixture", version: "1" });

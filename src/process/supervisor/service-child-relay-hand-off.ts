@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import type { Readable } from "node:stream";
 import { raceWithTimeout } from "@openclaw/retry";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
 import type { ServiceChildControlPayload } from "./service-child-protocol.js";
 import type { ProcessRelease, ReleasedProcess } from "./types.js";
@@ -31,13 +32,16 @@ export function createServiceChildHandOff(
         child.send({ type: "release", generation }, () => {});
       }
       child.stdin?.destroy();
-      const cutOff = setTimeout(() => {
-        for (const output of params.outputs) {
-          output.end();
-        }
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-      }, GRACEFUL_CANCEL_TIMEOUT_MS);
+      const cutOff = setTimeout(
+        () => {
+          for (const output of params.outputs) {
+            output.end();
+          }
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        },
+        resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS),
+      );
       cutOff.unref();
       void Promise.all(
         [child.stdout, child.stderr].map((stream) =>
@@ -59,7 +63,7 @@ export function createServiceChildHandOff(
               () => settled,
               () => undefined,
             ),
-          GRACEFUL_CANCEL_TIMEOUT_MS,
+          resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS),
           () => undefined,
           { ref: false },
         );

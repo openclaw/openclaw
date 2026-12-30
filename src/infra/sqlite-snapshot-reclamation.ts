@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
 import { retireSqliteSnapshotPayload } from "./sqlite-readonly-location-cleanup.js";
 import type { SqliteSnapshotReclamation } from "./sqlite-readonly-worker-protocol.js";
@@ -62,7 +63,11 @@ async function reclaimSnapshotDirectory(
     throw new Error("SQLite snapshot reclamation requires an install-scoped private root");
   }
   const result = { removed: 0, bytes: 0, skipped: 0 };
-  const cutoff = Date.now() - (root === own ? GRACE_MS : SQLITE_SNAPSHOT_LEGACY_AGE_MS);
+  const cutoff =
+    Date.now() -
+    (root === own
+      ? resolveTimeoutMs("infra.sqlite-snapshot-reclamation", GRACE_MS)
+      : SQLITE_SNAPSHOT_LEGACY_AGE_MS);
   const entries = await fs.promises.opendir(root);
   for await (const entry of entries) {
     await setImmediate();

@@ -1,5 +1,6 @@
 import { resolveSqliteTranscriptArchiveDirectory } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "../config/sessions/session-transcript-index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   AGENT_MEDIA_SCHEMA_VERSION,
   AGENT_STORAGE_SCHEMA_VERSION,
@@ -135,13 +136,15 @@ async function migrateAgentDatabase(params: {
   };
   const runSchema = (operation: Parameters<typeof runSqliteIntegrityOperationInWorker>[0]) =>
     runSqliteIntegrityOperationInWorker(operation, {
-      busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+      busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
       signal: params.maintenance.signal,
       beforeResume: () => assertAgentDatabaseMaintenanceAuthority(params.maintenance),
     });
   try {
     configureSqliteMaintenanceCache(database);
-    database.exec(`PRAGMA busy_timeout = ${OPENCLAW_SQLITE_BUSY_TIMEOUT_MS};`);
+    database.exec(
+      `PRAGMA busy_timeout = ${resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS)};`,
+    );
     enableNodeSqliteKyselyStatementCache(database);
     let metadata = assertOpenClawAgentDatabaseOwner(database, params);
     assertSupportedAgentSchemaVersion(database, params.pathname);
@@ -411,7 +414,7 @@ async function migrateAgentDatabase(params: {
           return { rewrittenSessions, rewrittenTrajectoryRows };
         },
         {
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
           databaseLabel: params.pathname,
           operationLabel: "media-persistence-retirement",
         },
@@ -432,7 +435,10 @@ async function migrateAgentDatabase(params: {
             assertAgentDatabaseMaintenanceAuthority();
           },
           {
-            busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            busyTimeoutMs: resolveTimeoutMs(
+              "database.sqlite.busy",
+              OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            ),
             databaseLabel: params.pathname,
             operationLabel: "media-persistence-projection",
           },

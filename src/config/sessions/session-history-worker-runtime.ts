@@ -17,6 +17,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { getRuntimeConfig } from "../config.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import { getCliSessionBinding } from "./cli-session-binding.js";
 import type { SessionTranscriptReadScope } from "./session-accessor.js";
 import {
@@ -501,7 +502,10 @@ export async function readSessionHistoryPageInWorker(
                   preferredSessionId: preparedTarget.sessionId,
                 });
                 const deadline = new AbortController();
-                const timer = setTimeout(() => deadline.abort(error), 3_000);
+                const timer = setTimeout(
+                  () => deadline.abort(error),
+                  resolveTimeoutMs("config.session-history-worker", 3_000),
+                );
                 timer.unref();
                 try {
                   await waitForSessionTranscriptProjection(

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getRootOptionAwareCommandPath } from "../infra/cli-root-options.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
@@ -73,12 +74,21 @@ type ScheduledTaskRestartResult = GatewayServiceRestartResult & {
 };
 export type ScheduledTaskActivation = "scheduled-task" | "direct-fallback";
 
+class ScheduledTaskLaunchUnconfirmedError extends Error {}
+
 async function shouldFallbackScheduledTaskLaunch(params: {
   env: GatewayServiceEnv;
   scriptPath: string;
   command: GatewayServiceCommandConfig | null;
+  timeoutMs: number;
 }): Promise<boolean> {
-  const deadline = performance.now() + SCHEDULED_TASK_FALLBACK_TIMEOUT_MS;
+  const deadline = performance.now() + params.timeoutMs;
+  const observationTimeoutMs = resolveTimeoutMs(
+    "daemon.scheduled-task-launch-observation",
+    5_000,
+    undefined,
+    params.env,
+  );
   const readLaunchObservation = async (timeoutMs: number) => {
     const runtime = await readScheduledTaskRuntime(params.env, {
       timeoutMs,
@@ -86,6 +96,9 @@ async function shouldFallbackScheduledTaskLaunch(params: {
         ? { kind: "present", command: params.command }
         : { kind: "absent" },
     }).catch(() => null);
+    if (!runtime || runtime.inspectionFailure) {
+      return undefined;
+    }
     let state: "running" | "not-yet-run" | "stopped-success" | "other" = "other";
     if (runtime?.status === "running") {
       state = "running";
@@ -131,8 +144,9 @@ async function shouldFallbackScheduledTaskLaunch(params: {
     );
   };
 
-  let previous = await readLaunchObservation(deadline - performance.now());
-  if (previous.state !== "not-yet-run" && previous.state !== "stopped-success") {
+  let current = await readLaunchObservation(deadline - performance.now());
+  let previous = current;
+  if (current && current.state !== "not-yet-run" && current.state !== "stopped-success") {
     return false;
   }
   while (performance.now() < deadline) {
@@ -141,24 +155,28 @@ async function shouldFallbackScheduledTaskLaunch(params: {
     if (remaining <= 0) {
       break;
     }
-    const current = await readLaunchObservation(Math.min(5_000, remaining));
-    if (current.state !== "not-yet-run" && current.state !== "stopped-success") {
-      return false;
+    current = await readLaunchObservation(Math.min(observationTimeoutMs, remaining));
+    if (current) {
+      if (current.state !== "not-yet-run" && current.state !== "stopped-success") {
+        return false;
+      }
+      if (
+        current.state === "not-yet-run" &&
+        previous &&
+        (previous.state === "stopped-success" || current.signature !== previous.signature)
+      ) {
+        return false;
+      }
+      previous = current;
     }
-    if (
-      current.state === "not-yet-run" &&
-      previous.state === "not-yet-run" &&
-      current.signature !== previous.signature
-    ) {
-      return false;
-    }
-    if (previous.state === "stopped-success" && current.state === "not-yet-run") {
-      return false;
-    }
-    previous = current;
     if (performance.now() < deadline && (await hasLaunchEvidence())) {
       return false;
     }
+  }
+  if (!current) {
+    throw new ScheduledTaskLaunchUnconfirmedError(
+      "Scheduled Task inspection could not confirm launch; check Task Scheduler before retrying.",
+    );
   }
   return true;
 }
@@ -188,11 +206,18 @@ export async function runScheduledTaskOrThrow(params: {
     throw new Error(`schtasks run failed: ${detail}`);
   }
   params.onMutation?.();
+  const timeoutMs = resolveTimeoutMs(
+    "daemon.scheduled-task-fallback",
+    SCHEDULED_TASK_FALLBACK_TIMEOUT_MS,
+    undefined,
+    params.env,
+  );
   if (
     !(await shouldFallbackScheduledTaskLaunch({
       env: params.env,
       scriptPath: params.scriptPath,
       command,
+      timeoutMs,
     }))
   ) {
     return "scheduled-task";
@@ -202,7 +227,7 @@ export async function runScheduledTaskOrThrow(params: {
     return "direct-fallback";
   }
   throw new Error(
-    `Scheduled Task ${params.taskName} did not start within ${SCHEDULED_TASK_FALLBACK_TIMEOUT_MS / 1000}s after schtasks /Run; refusing a direct fallback because the queued task could still start.`,
+    `Scheduled Task ${params.taskName} did not start within ${timeoutMs / 1000}s after schtasks /Run; refusing a direct fallback because the queued task could still start.`,
   );
 }
 
@@ -613,6 +638,7 @@ export async function restartRegisteredScheduledTask(params: {
       throw new Error(`replacement gateway port ${port} is occupied by an unverified process`);
     }
   }
+  const takeoverFailure = "Replacement Windows Scheduled Task did not produce running evidence.";
   const activation = await runScheduledTaskOrThrow({
     taskName,
     assertCurrent: params.assertCurrent,
@@ -622,6 +648,12 @@ export async function restartRegisteredScheduledTask(params: {
     scriptPath: resolveTaskScriptPath(params.env),
     ...(params.onRunMutation ? { onMutation: params.onRunMutation } : {}),
   }).catch((error: unknown) => {
+    if (
+      params.mode.kind === "fallback-takeover" &&
+      error instanceof ScheduledTaskLaunchUnconfirmedError
+    ) {
+      throw new Error(`${takeoverFailure} ${error.message}`, { cause: error });
+    }
     throw Object.assign(toErrorObject(error, "Scheduled Task restart failed."), facts);
   });
   if (facts.taskSettlement?.status === "unavailable") {
@@ -640,15 +672,7 @@ export async function restartRegisteredScheduledTask(params: {
   ) {
     const hasRunningEvidence = await waitForScheduledTaskRunningEvidence(params.env);
     if (params.mode.kind === "fallback-takeover" && !hasRunningEvidence) {
-      params.assertCurrent?.();
-      await execSchtasks(["/End", "/TN", taskName]);
-      const failedRuntime = await resolveFallbackRuntime(params.env, undefined, "terminate").catch(
-        () => null,
-      );
-      if (failedRuntime?.status === "running" && failedRuntime.pid) {
-        await terminateGatewayProcessTree(failedRuntime.pid, params.assertCurrent);
-      }
-      throw new Error("Replacement Windows Scheduled Task did not produce running evidence.");
+      throw new Error(takeoverFailure);
     }
     if (shouldRemoveStartup && hasRunningEvidence) {
       await removeStartupEntries(params.env, params.stdout, params.assertCurrent);

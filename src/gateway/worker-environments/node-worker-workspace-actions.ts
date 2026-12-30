@@ -1,4 +1,5 @@
 import fsp from "node:fs/promises";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
 import {
@@ -560,7 +561,7 @@ if (stat?.isFile() && (stat.mode & 0o111)) {
   process.exitCode = run.status ?? 1;
 }`,
         ],
-        timeoutMs: 120_000,
+        timeoutMs: resolveTimeoutMs("gateway.worker.workspace-action", 120_000),
         transportRetry: "never",
         assertCurrent: request.authorize,
       });

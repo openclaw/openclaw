@@ -275,6 +275,64 @@ describe("status scans", () => {
     expectCall(mocks.getUpdateCheckResult, { fetchGit: false, includeRegistry: false });
   });
 
+  it.each([
+    ["defaults", undefined, 20_000, [1200, 5000, 8000, 1000]],
+    ["shorter", 500, 20_000, [500, 501, 502, 503]],
+    ["longer", 9000, 20_000, [9000, 9001, 9002, 9003]],
+    ["remaining", 9000, 1500, [1300, 1300, 1300, 1300]],
+  ] as const)("passes %s budgets to the overview checks", async (_, base, outer, expected) => {
+    configure({
+      gateway: { tailscale: { mode: "serve" }, controlUi: { enabled: false } },
+      timeouts:
+        base === undefined
+          ? undefined
+          : {
+              "infra.tailscale": base,
+              "commands.status.degradation": base + 1,
+              "gateway.channels.status": base + 2,
+              "commands.status.gateway-folder-check": base + 3,
+            },
+    });
+    const { runExec } = await import("../process/exec.js");
+    vi.mocked(runExec).mockResolvedValue({
+      stdout: '{"Self":{"DNSName":"gateway.example.test"}}',
+      stderr: "",
+    });
+    const lock = vi
+      .spyOn(await import("../infra/gateway-lock.js"), "readActiveGatewayLockIdentity")
+      .mockResolvedValue(undefined);
+    const opts = createStatusGatewayProbeBudget(outer);
+    vi.spyOn(performance, "now").mockReturnValue(200);
+    await collectStatusScanOverview({
+      commandName: "status",
+      env: { ...process.env, OPENCLAW_STATE_DIR: mocks.resolveConfigPath() + "-state" },
+      textOverview: true,
+      showSecrets: false,
+      opts,
+      gatewaySnapshot: {
+        gatewayConnection: { url, urlSource: "local loopback", message: "test" },
+        remoteUrlMissing: false,
+        gatewayMode: "local",
+        gatewayProbeAuth: {},
+        gatewayProbe: reachableProbe,
+        gatewayReachable: true,
+        gatewaySelf: null,
+      },
+    });
+    expect(runExec).toHaveBeenCalledWith(
+      "tailscale",
+      ["status", "--json"],
+      expect.objectContaining({ timeoutMs: expected[0] }),
+    );
+    expectCall(mocks.callGateway, { method: "status", timeoutMs: expected[1] });
+    expectCall(mocks.callGateway, {
+      method: "channels.status",
+      timeoutMs: outer - 200,
+      params: { probe: false, timeoutMs: expected[2] },
+    });
+    expect(lock).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: expected[3] }));
+  });
+
   it("uses gateway fallback overrides for channels.status when requested", async () => {
     const sourceConfig: OpenClawConfig = { session: { dmScope: "per-peer" } };
     mocks.readConfigFileSnapshotWithPluginMetadata.mockResolvedValue({

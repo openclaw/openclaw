@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { stat } from "node:fs/promises";
 import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
 import { createQueuedDiagnosticPhaseEmitter } from "../infra/diagnostic-events.js";
 import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
@@ -394,7 +395,10 @@ class StateReadTransport {
                     await onChunkAsync(value, signal);
                     signal.throwIfAborted();
                     authority.assertCurrent();
-                    return { input: null, timeoutMs: 300_000 };
+                    return {
+                      input: null,
+                      timeoutMs: resolveTimeoutMs("state.openclaw-state-read.on-request", 300_000),
+                    };
                   } finally {
                     this.pendingChunks -= 1;
                     if (this.pendingChunks === 0) {
@@ -408,7 +412,13 @@ class StateReadTransport {
                   onRequestSync(value: unknown) {
                     authority.assertCurrent();
                     onChunk(value);
-                    return { input: null, timeoutMs: 300_000 };
+                    return {
+                      input: null,
+                      timeoutMs: resolveTimeoutMs(
+                        "state.openclaw-state-read.on-request-sync",
+                        300_000,
+                      ),
+                    };
                   },
                 }
               : {}),

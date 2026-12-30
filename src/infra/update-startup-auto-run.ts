@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { classifyUpdateOutcome } from "../shared/update-outcome-classification.js";
 import { VERSION } from "../version.js";
 import { extractErrorCode, formatErrorMessage } from "./errors.js";
@@ -277,7 +278,7 @@ export async function runCampaignUpdate(params: {
       runId,
       channel: params.channel,
       mode: params.mode,
-      timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("infra.auto-update-step", AUTO_UPDATE_STEP_TIMEOUT_MS),
       restartDrainTimeoutMs: resolveGatewayRestartDeferralTimeoutMs(),
       ...(params.root ? { root: params.root } : {}),
       ...(params.channel === "dev" ? {} : { packageTargetVersion: params.version }),

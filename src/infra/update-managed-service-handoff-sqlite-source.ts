@@ -35,8 +35,7 @@ function openStateDatabase() {
     assertStateDatabaseWriteAllowed();
     const sqlite = require("node:sqlite");
     fs.mkdirSync(path.dirname(params.stateDatabasePath), { recursive: true, mode: 0o700 });
-    db = new sqlite.DatabaseSync(params.nodeSqliteLocation);
-    db.exec("PRAGMA busy_timeout = 5000;");
+    db = new sqlite.DatabaseSync(params.nodeSqliteLocation, { timeout: params.sentinelBusyTimeoutMs });
     leaseStore.transact(db, () => {
       assertStateDatabaseWriteAllowed(db);
       db.exec(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "gateway_restart_sentinel", {

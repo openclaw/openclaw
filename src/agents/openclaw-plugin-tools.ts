@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getAgentToolAssistantTurnId } from "../../packages/agent-core/src/tool-execution-context.js";
 import { getRuntimeConfigSnapshot, selectLiveRuntimeConfig } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   resolveMessageActionTurnAuthorization,
@@ -10,10 +11,8 @@ import {
 } from "../gateway/message-action-turn-capability.js";
 import { listConnectedNodePluginTools } from "../gateway/node-plugin-tool-snapshot.js";
 import {
-  NODE_MCP_TOOL_CALL_GATEWAY_TIMEOUT_MS,
   NODE_MCP_TOOL_CALL_TIMEOUT_MS,
   NODE_MCP_TOOLS_CALL_COMMAND,
-  NODE_PLUGIN_TOOL_CALL_GATEWAY_TIMEOUT_MS,
   NODE_PLUGIN_TOOL_CALL_TIMEOUT_MS,
 } from "../infra/node-commands.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../media/read-capability.js";
@@ -38,6 +37,7 @@ import type {
 import { resolvePluginTools } from "../plugins/tools.js";
 import type { OpenClawPluginToolContext } from "../plugins/types.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
+import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
 import { sanitizeNodeIdFragment, sanitizeServerName } from "./agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import {
@@ -693,13 +693,28 @@ function finishPluginTools(
           mcpTool && resolveCurrentRuntimeConfig()?.mcp?.apps?.enabled === true
             ? registerNodeToolElicitation(entry.nodeId, nodeAgentSessionKey, signal)
             : undefined;
-        const inputAllowance = elicitation ? MCP_ELICITATION_TIMEOUT_MS : 0;
+        const inputAllowance = elicitation
+          ? resolveTimeoutMs("agents.mcp.elicitation", MCP_ELICITATION_TIMEOUT_MS)
+          : 0;
+        const operationTimeoutMs = mcpTool
+          ? addSafeTimeoutDelayGraceMs(
+              resolveTimeoutMs(
+                "infra.node-commands.node-mcp-tool-call",
+                NODE_MCP_TOOL_CALL_TIMEOUT_MS,
+              ),
+              inputAllowance,
+            )
+          : resolveTimeoutMs(
+              "infra.node-commands.node-plugin-tool-call",
+              NODE_PLUGIN_TOOL_CALL_TIMEOUT_MS,
+            );
         const raw = await callGatewayTool(
           "node.invoke",
           {
-            timeoutMs: mcpTool
-              ? NODE_MCP_TOOL_CALL_GATEWAY_TIMEOUT_MS + inputAllowance
-              : NODE_PLUGIN_TOOL_CALL_GATEWAY_TIMEOUT_MS,
+            timeoutMs: addSafeTimeoutDelayGraceMs(
+              operationTimeoutMs,
+              resolveTimeoutMs("agents.node-tool.rpc-grace", 5_000),
+            ),
           },
           {
             nodeId: entry.nodeId,
@@ -712,9 +727,7 @@ function finishPluginTools(
                   ...(elicitation ? { elicitationId: elicitation.id } : {}),
                 }
               : toolParams,
-            timeoutMs: mcpTool
-              ? NODE_MCP_TOOL_CALL_TIMEOUT_MS + inputAllowance
-              : NODE_PLUGIN_TOOL_CALL_TIMEOUT_MS,
+            timeoutMs: operationTimeoutMs,
             idempotencyKey: assistantTurnId ? `${assistantTurnId}:${toolCallId}` : toolCallId,
             ...(nodeAgentSessionKey ? { sessionKey: nodeAgentSessionKey } : {}),
           },
@@ -743,7 +756,16 @@ function finishPluginTools(
     if (mcpTool && availabilityConfig?.mcp?.apps?.enabled) {
       bindAgentToolExecutionLocation(tool, {
         kind: "gateway",
-        timeout: { minimumMs: NODE_MCP_TOOL_CALL_GATEWAY_TIMEOUT_MS + MCP_ELICITATION_TIMEOUT_MS },
+        timeout: {
+          minimumMs: addSafeTimeoutDelayGraceMs(
+            resolveTimeoutMs(
+              "infra.node-commands.node-mcp-tool-call",
+              NODE_MCP_TOOL_CALL_TIMEOUT_MS,
+            ),
+            resolveTimeoutMs("agents.node-tool.rpc-grace", 5_000) +
+              resolveTimeoutMs("agents.mcp.elicitation", MCP_ELICITATION_TIMEOUT_MS),
+          ),
+        },
       });
     }
     bindAgentToolNodeInvocation(tool, { nodeId: entry.nodeId, command: entry.command });

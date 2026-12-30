@@ -5,6 +5,7 @@ import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-
 import { uniqueValues } from "@openclaw/normalization-core/string-normalization";
 import { readProcessAncestry } from "@openclaw/proc-safe/identity";
 import { resolveGatewayPort } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { readUnixProcessGroupMembers, signalProcessTree } from "../process/kill-tree.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -35,13 +36,14 @@ import {
   type WindowsListeningPidsResult,
 } from "./windows-port-pids.js";
 
-const INITIAL_LSOF_TIMEOUT_MS = 5000;
-const PROCESS_INSPECTION_TIMEOUT_MS = 2000;
-const STALE_SIGTERM_WAIT_MS = 600;
-const STALE_SIGKILL_WAIT_MS = 400;
+const getInitialLsofTimeoutMs = () => resolveTimeoutMs("infra.initial-lsof", 5000);
+const getProcessInspectionTimeoutMs = () =>
+  resolveTimeoutMs("infra.restart-stale-pids.process-inspection", 2000);
+const getStaleSigtermWaitMs = () => resolveTimeoutMs("infra.stale-sigterm-wait", 600);
+const getStaleSigkillWaitMs = () => resolveTimeoutMs("infra.stale-sigkill-wait", 400);
 const PORT_FREE_POLL_INTERVAL_MS = 50;
-const PORT_FREE_TIMEOUT_MS = 2000;
-const POLL_SPAWN_TIMEOUT_MS = 400;
+const getPortFreeTimeoutMs = () => resolveTimeoutMs("infra.restart-stale-pids.port-free", 2000);
+const getPollSpawnTimeoutMs = () => resolveTimeoutMs("infra.poll-spawn", 400);
 
 const restartLog = createSubsystemLogger("restart");
 
@@ -201,7 +203,7 @@ function resumeDarwinAncestry(
 }
 
 export function inspectSelfAndAncestorPidsSync(
-  spawnTimeoutMs = PROCESS_INSPECTION_TIMEOUT_MS,
+  spawnTimeoutMs = getProcessInspectionTimeoutMs(),
   options: { requireVerifiedParent?: boolean; throughPid?: number } = {},
 ): { pids: Set<number>; complete: boolean } {
   const pids = new Set<number>([process.pid]);
@@ -246,7 +248,7 @@ export function inspectSelfAndAncestorPidsSync(
 }
 
 export function getSelfAndAncestorPidsSync(
-  spawnTimeoutMs = PROCESS_INSPECTION_TIMEOUT_MS,
+  spawnTimeoutMs = getProcessInspectionTimeoutMs(),
   options: { requireVerifiedParent?: boolean } = {},
 ): Set<number> {
   return inspectSelfAndAncestorPidsSync(spawnTimeoutMs, options).pids;
@@ -318,7 +320,7 @@ function verifyWindowsGatewayArgv(pid: number, args: string[] | null): boolean {
 }
 
 function filterVerifiedWindowsGatewayPids(rawPids: number[], protectedPid?: number): number[] {
-  const excluded = getExcludedGatewayPidsSync(PROCESS_INSPECTION_TIMEOUT_MS, protectedPid);
+  const excluded = getExcludedGatewayPidsSync(getProcessInspectionTimeoutMs(), protectedPid);
   return uniqueValues(rawPids)
     .filter((pid) => Number.isFinite(pid) && pid > 0 && !excluded.has(pid))
     .filter((pid) => verifyWindowsGatewayArgv(pid, readWindowsProcessArgsSync(pid)));
@@ -329,7 +331,7 @@ function filterVerifiedWindowsGatewayPidsResult(
   processArgsResult: (pid: number) => WindowsProcessArgsResult,
   protectedPid?: number,
 ): WindowsListeningPidsResult {
-  const excluded = getExcludedGatewayPidsSync(PROCESS_INSPECTION_TIMEOUT_MS, protectedPid);
+  const excluded = getExcludedGatewayPidsSync(getProcessInspectionTimeoutMs(), protectedPid);
   const verified: number[] = [];
   for (const pid of uniqueValues(rawPids)) {
     if (!Number.isFinite(pid) || pid <= 0 || excluded.has(pid)) {
@@ -422,8 +424,8 @@ function findGatewayPidsOnPortWithProtectedPidSync(
 export function findGatewayPidsOnPortSync(port: number, spawnTimeoutMs?: number): number[] {
   return findGatewayPidsOnPortWithProtectedPidSync(
     port,
-    spawnTimeoutMs ?? INITIAL_LSOF_TIMEOUT_MS,
-    spawnTimeoutMs ?? PROCESS_INSPECTION_TIMEOUT_MS,
+    spawnTimeoutMs ?? getInitialLsofTimeoutMs(),
+    spawnTimeoutMs ?? getProcessInspectionTimeoutMs(),
   );
 }
 
@@ -432,12 +434,12 @@ type PollResult = { free: boolean } | { free: null; permanent: boolean };
 function pollPortOnce(port: number): PollResult {
   try {
     if (process.platform === "win32") {
-      const result = readWindowsListeningPidsResultSync(port, POLL_SPAWN_TIMEOUT_MS);
+      const result = readWindowsListeningPidsResultSync(port, getPollSpawnTimeoutMs());
       return result.ok
         ? { free: result.pids.length === 0 }
         : { free: null, permanent: result.permanent };
     }
-    const res = scanListeningPort(port, POLL_SPAWN_TIMEOUT_MS);
+    const res = scanListeningPort(port, getPollSpawnTimeoutMs());
     if (res.error) {
       const code = (res.error as NodeJS.ErrnoException).code;
       const permanent = code === "ENOENT" || code === "EACCES" || code === "EPERM";
@@ -504,7 +506,7 @@ function* terminateStaleProcesses(
   if (killed.length === 0) {
     return killed;
   }
-  yield { type: "wait", ms: STALE_SIGTERM_WAIT_MS };
+  yield { type: "wait", ms: getStaleSigtermWaitMs() };
   for (const pid of killed) {
     if (isPidAlive(pid)) {
       if (!(yield* canSignalStaleProcess(pid, starts, options, assertCurrent))) {
@@ -513,7 +515,7 @@ function* terminateStaleProcesses(
       trySignalStaleProcess(pid, "SIGKILL");
     }
   }
-  yield { type: "wait", ms: STALE_SIGKILL_WAIT_MS };
+  yield { type: "wait", ms: getStaleSigkillWaitMs() };
   return killed;
 }
 
@@ -543,7 +545,11 @@ function* terminateStaleProcessesWindows(
     "taskkill.exe",
   );
   const taskkill = (args: string[]) =>
-    spawnSync(taskkillPath, args, { stdio: "ignore", timeout: 5000, windowsHide: true });
+    spawnSync(taskkillPath, args, {
+      stdio: "ignore",
+      timeout: resolveTimeoutMs("infra.restart-stale-pids.taskkill", 5000),
+      windowsHide: true,
+    });
   const killed: number[] = [];
   for (const pid of pids) {
     if (!(yield* canSignalStaleProcess(pid, starts, options, assertCurrent))) {
@@ -555,7 +561,7 @@ function* terminateStaleProcessesWindows(
       killed.push(pid);
       continue;
     }
-    yield { type: "wait", ms: STALE_SIGTERM_WAIT_MS };
+    yield { type: "wait", ms: getStaleSigtermWaitMs() };
     if (!isPidAlive(pid)) {
       killed.push(pid);
       continue;
@@ -567,7 +573,7 @@ function* terminateStaleProcessesWindows(
     if (forced.error != null || (forced.status ?? 0) !== 0) {
       continue;
     }
-    yield { type: "wait", ms: STALE_SIGKILL_WAIT_MS };
+    yield { type: "wait", ms: getStaleSigkillWaitMs() };
     if (!isPidAlive(pid)) {
       killed.push(pid);
     }
@@ -576,7 +582,7 @@ function* terminateStaleProcessesWindows(
 }
 
 function* waitForPortFree(port: number): StaleGatewayCleanupSteps<void> {
-  const deadline = Date.now() + PORT_FREE_TIMEOUT_MS;
+  const deadline = Date.now() + getPortFreeTimeoutMs();
   while (Date.now() < deadline) {
     const result = pollPortOnce(port);
     if (result.free === true) {
@@ -587,7 +593,7 @@ function* waitForPortFree(port: number): StaleGatewayCleanupSteps<void> {
     }
     yield { type: "wait", ms: PORT_FREE_POLL_INTERVAL_MS };
   }
-  restartLog.warn(`port ${port} still in use after ${PORT_FREE_TIMEOUT_MS}ms; proceeding anyway`);
+  restartLog.warn(`port ${port} still in use after ${getPortFreeTimeoutMs()}ms; proceeding anyway`);
 }
 
 function* cleanStaleGatewayProcessesSteps(
@@ -613,8 +619,8 @@ function* cleanStaleGatewayProcessesSteps(
         })()
       : findGatewayPidsOnPortWithProtectedPidSync(
           port,
-          INITIAL_LSOF_TIMEOUT_MS,
-          PROCESS_INSPECTION_TIMEOUT_MS,
+          getInitialLsofTimeoutMs(),
+          getProcessInspectionTimeoutMs(),
           options,
         );
   if (!stalePids) {

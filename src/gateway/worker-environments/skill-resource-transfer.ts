@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   prepareSkillBundle,
   SKILL_LIBRARY_MAX_PATH_COMPONENTS,
@@ -134,7 +135,9 @@ export async function transferSkillResources(params: {
       transportRetry: "never",
       assertCurrent: assertDispatchCurrent,
       signal: cleanup ? undefined : params.signal,
-      timeoutMs: cleanup ? 5000 : 60000,
+      timeoutMs: cleanup
+        ? resolveTimeoutMs("gateway.skill-resource.cleanup", 5000)
+        : resolveTimeoutMs("gateway.skill-resource.transfer", 60000),
     });
     if (operation.op !== "init") {
       assertDispatchCurrent();

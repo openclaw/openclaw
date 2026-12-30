@@ -4,6 +4,7 @@ import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { colorize, isRich, theme } from "../../../packages/terminal-core/src/theme.js";
 import type { HealthSummary } from "../../commands/health.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isReadOnlyGatewayCliCall } from "../../gateway/cli-read-policy.js";
 import type { CostUsageSummary } from "../../infra/session-cost-usage.js";
 import type { DiagnosticStabilitySnapshot } from "../../logging/diagnostic-stability.js";
@@ -41,10 +42,9 @@ const loadStabilityBundleModule = createLazyPromise(
 );
 
 const DEFAULT_GATEWAY_RPC_TIMEOUT_MS = 10_000;
-const SETUP_INFERENCE_DETECT_RPC_TIMEOUT_MS = 40_000;
 
 function gatewayCallOpts(cmd: Command): Command {
-  return addGatewayClientOptions(cmd, { timeoutMs: DEFAULT_GATEWAY_RPC_TIMEOUT_MS }).option(
+  return addGatewayClientOptions(cmd, { timeoutMs: "gateway" }).option(
     "--json",
     "Output JSON",
     false,
@@ -53,7 +53,7 @@ function gatewayCallOpts(cmd: Command): Command {
 
 async function callGatewayReadOnlyCli(method: string, opts: GatewayRpcOpts, params?: unknown) {
   return await callGatewayFromCliWithTransport(method, opts, params, {
-    defaultTimeoutMs: DEFAULT_GATEWAY_RPC_TIMEOUT_MS,
+    defaultTimeoutMs: "gateway",
     sharedStateMode: "read-only",
     ...(opts.admin ? { scopes: ["operator.admin"] } : {}),
   });
@@ -170,6 +170,7 @@ function renderStabilitySummary(snapshot: DiagnosticStabilitySnapshot, rich: boo
 }
 
 async function writeSupportExportFromCli(opts: {
+  command: "diagnostics" | "stability";
   json?: boolean;
   output?: string;
   logLines?: string;
@@ -179,11 +180,22 @@ async function writeSupportExportFromCli(opts: {
 }): Promise<void> {
   const { writeDiagnosticSupportExport } =
     await import("../../logging/diagnostic-support-export.js");
+  let timeout = opts.rpc?.timeout;
+  if (timeout == null) {
+    const { readSourceConfigBestEffort } =
+      await import("../../config/read-best-effort-config.runtime.js");
+    const config = await readSourceConfigBestEffort();
+    timeout = String(
+      opts.command === "stability"
+        ? resolveTimeoutMs("cli.gateway.stability-export", DEFAULT_GATEWAY_RPC_TIMEOUT_MS, config)
+        : resolveTimeoutMs("cli.gateway.diagnostics", 3_000, config),
+    );
+  }
   const rpc = {
     url: opts.rpc?.url,
     token: opts.rpc?.token,
     password: opts.rpc?.password,
-    timeout: opts.rpc?.timeout ?? "3000",
+    timeout,
     json: true,
   };
   const result = await writeDiagnosticSupportExport({
@@ -276,12 +288,7 @@ export function registerGatewayCli(program: Command) {
       )
       .action(
         gatewayAction(async (method, opts, command) => {
-          const callOpts =
-            method === "openclaw.setup.detect" &&
-            command.getOptionValueSource("timeout") === "default"
-              ? { ...opts, timeout: String(SETUP_INFERENCE_DETECT_RPC_TIMEOUT_MS) }
-              : opts;
-          const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(callOpts, command);
+          const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(opts, command);
           const params = parseGatewayCallParams(String(opts.params ?? "{}"));
           const abortable = isReadOnlyGatewayCliCall(method, params);
           const reply = abortable
@@ -403,13 +410,18 @@ export function registerGatewayCli(program: Command) {
             }
             const { emitReachableGatewayAuthDiagnostic, readNonObservingHealthConfig } =
               await import("../../commands/health.js");
+            const config = rpcOpts.config ?? (await readNonObservingHealthConfig());
             const handled = await emitReachableGatewayAuthDiagnostic({
               error,
-              config: rpcOpts.config ?? (await readNonObservingHealthConfig()),
+              config,
               runtime: defaultRuntime,
-              timeoutMs: parseTimeoutMsWithFallback(rpcOpts.timeout, 10_000, {
-                invalidType: "error",
-              }),
+              timeoutMs: parseTimeoutMsWithFallback(
+                rpcOpts.timeout,
+                config.gateway?.callTimeoutMs ?? DEFAULT_GATEWAY_RPC_TIMEOUT_MS,
+                {
+                  invalidType: "error",
+                },
+              ),
               ...(rpcOpts.url ? { url: rpcOpts.url } : {}),
               token: rpcOpts.token,
               password: rpcOpts.password,
@@ -479,6 +491,7 @@ export function registerGatewayCli(program: Command) {
           const bundleTarget = normalizeStabilityBundleTarget(opts.bundle);
           if (opts.export) {
             await writeSupportExportFromCli({
+              command: "stability",
               json: rpcOpts.json,
               output: opts.output,
               stabilityBundle: bundleTarget ?? "latest",
@@ -618,13 +631,14 @@ export function registerGatewayCli(program: Command) {
     .option("--url <url>", "Gateway WebSocket URL for health snapshot")
     .option("--token <token>", "Gateway token for health snapshot")
     .option("--password <password>", "Gateway password for health snapshot")
-    .option("--timeout <ms>", "Status/health snapshot timeout in ms", "3000")
+    .option("--timeout <ms>", "Override the configured status/health snapshot timeout in ms")
     .option("--no-stability-bundle", "Skip persisted stability bundle lookup")
     .option("--json", "Output JSON", false)
     .action(
       gatewayAction(async (opts, command) => {
         const rpcOpts = resolveGatewayRpcOptions(opts, command);
         await writeSupportExportFromCli({
+          command: "diagnostics",
           json: opts.json,
           output: opts.output,
           logLines: opts.logLines,
@@ -647,7 +661,7 @@ export function registerGatewayCli(program: Command) {
     .option("--ssh-auto", "Try to derive an SSH target from Bonjour discovery", false)
     .option("--token <token>", "Gateway token (applies to all checks)")
     .option("--password <password>", "Gateway password (applies to all checks)")
-    .option("--timeout <ms>", "Overall check budget in ms", "3000")
+    .option("--timeout <ms>", "Override the configured overall check budget in ms")
     .option("--json", "Output JSON", false)
     .action(
       gatewayAction(async (opts, command) => {
@@ -666,7 +680,7 @@ export function registerGatewayCli(program: Command) {
   gateway
     .command("discover")
     .description("Discover gateways via Bonjour (local + wide-area if configured)")
-    .option("--timeout <ms>", "Per-command timeout in ms", "2000")
+    .option("--timeout <ms>", "Override the configured discovery timeout in ms")
     .option("--json", "Output JSON", false)
     .action(
       gatewayAction(async (opts: GatewayDiscoverOpts) => {
@@ -687,9 +701,13 @@ export function registerGatewayCli(program: Command) {
         const wideAreaDomain = resolveWideAreaDiscoveryDomain({
           configDomain: cfg.discovery?.wideArea?.domain,
         });
-        const timeoutMs = parseTimeoutMsWithFallback(opts.timeout, 2000, {
-          invalidType: "error",
-        });
+        const timeoutMs = parseTimeoutMsWithFallback(
+          opts.timeout,
+          resolveTimeoutMs("cli.gateway.discover", 2000, cfg),
+          {
+            invalidType: "error",
+          },
+        );
         const domains = ["local.", ...(wideAreaDomain ? [wideAreaDomain] : [])];
         const beacons = await withProgress(
           {

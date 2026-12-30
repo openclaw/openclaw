@@ -4,6 +4,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { root as fsSafeRoot } from "@openclaw/fs-safe/root";
 import { z } from "zod";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { requireDirectorySync, syncDirectory } from "../infra/directory-durability.js";
 import { copyFileHandle, hashFileDescriptorSync } from "../infra/file-descriptor.js";
 import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
@@ -15,14 +16,14 @@ import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import { assertDoctorSqliteMaintenancePathsNotAliased } from "./doctor-sqlite-maintenance-lock.js";
 import { reconcileNoCowRecoveryIdentities } from "./doctor-sqlite-nocow-recovery-identity.js";
 
-const TOOL_TIMEOUT_MS = 2_000;
+const getToolTimeoutMs = () => resolveTimeoutMs("commands.doctor-sqlite-nocow.tool", 2_000);
 const FUSER_MAX_PATHS = 2_000;
 const FUSER_MAX_PATH_BYTES = 64 * 1024;
 
 function hasNoCow(pathname: string): boolean {
   const result = spawnSync("lsattr", ["-d", "--", pathname], {
     encoding: "utf8",
-    timeout: TOOL_TIMEOUT_MS,
+    timeout: getToolTimeoutMs(),
   });
   const flags = result.stdout?.trim().split(/\s+/u)[0];
   if (result.error || result.status !== 0 || !flags || !/^[a-zA-Z-]+$/u.test(flags)) {
@@ -96,7 +97,7 @@ function runAclTool(command: "getfacl" | "setfacl", args: string[], input?: stri
   delete env.POSIXLY_CORRECT;
   const result = spawnSync(command, args, {
     encoding: "utf8",
-    timeout: TOOL_TIMEOUT_MS,
+    timeout: getToolTimeoutMs(),
     input,
     env,
   });
@@ -275,7 +276,7 @@ function assertNoOpenFiles(paths: readonly string[]) {
   for (const args of batches) {
     const result = spawnSync("fuser", args, {
       encoding: "utf8",
-      timeout: TOOL_TIMEOUT_MS,
+      timeout: getToolTimeoutMs(),
     });
     const stdout = result.stdout?.trim() ?? "";
     const stderr = result.stderr?.trim() ?? "";
@@ -364,7 +365,7 @@ export async function repairDoctorSqliteNoCow(params: {
           fs.writeFileSync(left, "");
           fs.writeFileSync(right, "");
           descriptor = fs.openSync(left, "r");
-          const options = { encoding: "utf8" as const, timeout: TOOL_TIMEOUT_MS };
+          const options = { encoding: "utf8" as const, timeout: getToolTimeoutMs() };
           const fuser = spawnSync("fuser", [left], options);
           if (
             fuser.error ||
@@ -467,7 +468,7 @@ export async function repairDoctorSqliteNoCow(params: {
           ["--exchange", "--no-copy", "-T", "--", target, pathname],
           {
             encoding: "utf8",
-            timeout: TOOL_TIMEOUT_MS,
+            timeout: getToolTimeoutMs(),
           },
         );
         const installed = fs.statSync(pathname, { bigint: true });

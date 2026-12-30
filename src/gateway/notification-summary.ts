@@ -1,4 +1,5 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -127,7 +128,9 @@ export function createNotificationSummarizer(params: {
   timeoutMs?: number;
   generate?: GenerateNotificationSummary;
 }): (source: NotificationSummarySource) => Promise<string | undefined> {
-  const timeoutMs = params.timeoutMs ?? NOTIFICATION_SUMMARY_TIMEOUT_MS;
+  const timeoutMs =
+    params.timeoutMs ??
+    resolveTimeoutMs("gateway.notification-summary", NOTIFICATION_SUMMARY_TIMEOUT_MS);
   const generate = params.generate ?? generateNotificationSummary;
   return async (source) => {
     const controller = new AbortController();

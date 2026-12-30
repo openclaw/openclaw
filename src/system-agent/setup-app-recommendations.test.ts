@@ -4,13 +4,15 @@ import * as clawHubSkills from "../infra/clawhub-skills.js";
 import * as catalog from "../plugins/official-external-plugin-catalog.js";
 import type { OfficialExternalPluginCatalogEntry } from "../plugins/official-external-plugin-catalog.js";
 import { defaultRuntime } from "../runtime.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import {
   getSetupAppRecommendations as getRecommendations,
   type SetupAppScanPhase,
 } from "./setup-app-recommendations.js";
 import * as inference from "./setup-inference.js";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(restoreMocksAndEnvs);
 
 function skill(
   overrides: Partial<clawHubSkills.ClawHubSkillSearchResult> = {},
@@ -182,6 +184,70 @@ it("keeps renamed apps when another catalog entry shares an incidental word", as
     matches: [match("slack", "renamed app", "Slack2 Personal")],
   });
   expect(result.matches.map(({ candidateId }) => candidateId)).toEqual(["slack"]);
+});
+
+it.each([
+  { lookup: undefined, total: undefined, times: [0, 18_000.25, 20_000], expected: [5_000, 1_999] },
+  { lookup: 30_000, total: 5_000, times: [0, 3_500, 5_000], expected: [5_000, 1_500] },
+  { lookup: 200, total: 60_000, times: [0, 59_999, 60_001], expected: [200, 1] },
+])(
+  "caps each ClawHub lookup at dispatch ($lookup, total: $total)",
+  async ({ lookup, total, times, expected }) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({
+        "system-agent.clawhub-search": lookup,
+        "system-agent.clawhub-search-total-budget": total,
+      }),
+    );
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const budgets: (number | undefined)[] = [];
+    await scan({
+      labels: ["A", "B", "C"],
+      searchSkills: async ({ timeoutMs }) => {
+        budgets.push(timeoutMs);
+        now = times[budgets.length]!;
+        return [];
+      },
+    });
+    expect(budgets).toEqual(expected);
+  },
+);
+
+it.each(["deadline", "caller"])("cancels a pending ClawHub lookup on $0", async (source) => {
+  vi.useFakeTimers();
+  vi.stubEnv(
+    "OPENCLAW_TIMEOUTS",
+    JSON.stringify({ "system-agent.clawhub-search-total-budget": 500 }),
+  );
+  const scope = new AsyncWorkScope();
+  const started = Promise.withResolvers<AbortSignal | undefined>();
+  const release = Promise.withResolvers<void>();
+  const result = scope.track(() =>
+    scan({
+      searchSkills: async ({ signal }) => {
+        started.resolve(signal);
+        await release.promise;
+        return [];
+      },
+    }),
+  );
+  try {
+    const signal = await started.promise;
+    await vi.advanceTimersByTimeAsync(499);
+    expect(signal?.aborted).toBe(false);
+    if (source === "caller") {
+      scope.beginClose();
+    } else {
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(signal?.aborted).toBe(true);
+  } finally {
+    release.resolve();
+    await result;
+    vi.useRealTimers();
+  }
 });
 
 it("degrades one failed ClawHub search without aborting other apps", async () => {

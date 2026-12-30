@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { serialize } from "node:v8";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getChildLogger } from "../logging/logger.js";
 import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.js";
 import { INCOGNITO_AGENT_SQLITE_BASENAME } from "../state/openclaw-agent-db.paths.js";
@@ -46,7 +47,8 @@ export function createSqliteWorkerAdmissionWarning() {
   return (queueDepth: number, waitMs: number): void => {
     const now = Date.now();
     if (now >= nextWarning) {
-      nextWarning = now + SQLITE_WORKER_ADMISSION_TIMEOUT_MS;
+      nextWarning =
+        now + resolveTimeoutMs("infra.sqlite-worker-admission", SQLITE_WORKER_ADMISSION_TIMEOUT_MS);
       getChildLogger({ subsystem: "infra/sqlite-worker" }).warn("SQLite worker admission delayed", {
         queueDepth,
         waitMs,

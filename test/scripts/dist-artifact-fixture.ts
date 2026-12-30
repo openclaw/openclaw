@@ -27,6 +27,7 @@ export function installDistArtifactScripts(
     );
   }
   for (const file of [
+    "node-runtime-env.mjs",
     "scripts/lib",
     "scripts/prepare-protocol-validators.mjs",
     "scripts/runtime-postbuild-shared.mjs",

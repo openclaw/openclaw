@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isSystemdControlGroupEmpty } from "../daemon/systemd-cgroup.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -20,7 +21,10 @@ const run: CommandRunner = (argv, options) =>
   runCommandWithTimeout(argv, { ...options, baseEnv: {}, env: systemEnv, killProcessTree: true });
 
 async function checked(argv: string[], cwd: string): Promise<string> {
-  const result = await run(argv, { cwd, timeoutMs: 60_000 });
+  const result = await run(argv, {
+    cwd,
+    timeoutMs: resolveTimeoutMs("infra.update-immutable-build.checked", 60_000),
+  });
   if (result.code !== 0 || (result.termination && result.termination !== "exit")) {
     throw new Error(`Immutable build admission failed: ${result.stderr.trim()}`);
   }
@@ -135,6 +139,7 @@ export async function runImmutableBuild(params: {
   const controlGroup = `/system.slice/${unit}`;
   const worker = resolveRuntimeProcessEntrypointUrl("immutableBuild");
   const resolver = JSON.stringify((await fs.realpath("/etc/resolv.conf")).replaceAll("%", "%%"));
+  const networkTimeoutMs = resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS);
   const properties = [
     `User=${account.uid}`,
     `Group=${account.gid}`,
@@ -162,7 +167,7 @@ export async function runImmutableBuild(params: {
     "TemporaryFileSystem=/run:ro",
     `BindReadOnlyPaths=-/run/systemd/resolve ${resolver}`,
     `ReadWritePaths=${stage}`,
-    `RuntimeMaxSec=${Math.ceil((timeoutMs * 12 + UPDATE_NETWORK_TIMEOUT_MS * 2) / 1000)}`,
+    `RuntimeMaxSec=${Math.ceil((timeoutMs * 12 + networkTimeoutMs * 2) / 1000)}`,
     `InaccessiblePaths=-/root ${descriptor.service.stateDir} ${descriptor.service.configPath}`,
     ...(build
       ? [`MemoryMax=${build.resources.memoryMaxBytes}`, `TasksMax=${build.resources.tasksMax}`]
@@ -171,7 +176,7 @@ export async function runImmutableBuild(params: {
   const settle = async () => {
     const outcome = await run(["/usr/bin/systemctl", "stop", unit], {
       cwd: stage,
-      timeoutMs: 90_000,
+      timeoutMs: resolveTimeoutMs("infra.update-immutable-build.settle", 90_000),
     });
     if (outcome.code !== 0) {
       const load = await checked(
@@ -216,6 +221,7 @@ export async function runImmutableBuild(params: {
         String(params.workTimeoutMs ?? 0),
         descriptor.current.path,
         descriptor.current.sha,
+        String(networkTimeoutMs),
       ],
       cwd: stage,
       runCommand: run,

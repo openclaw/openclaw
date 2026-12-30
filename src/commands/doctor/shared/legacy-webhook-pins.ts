@@ -4,6 +4,7 @@ import type { ChannelDoctorConfigMutation } from "../../../channels/plugins/type
 import { getConfigValueAtPath, setConfigValueAtPath } from "../../../config/config-paths.js";
 import { resolveConfigPath, resolveIsConfigReadOnly } from "../../../config/paths.js";
 import { cloneConfigWithResolutionFacts } from "../../../config/resolution-facts.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isTruthyEnvValue } from "../../../infra/env.js";
 import { withStateDatabaseColdAdmission } from "../../../infra/gateway-state-owner.js";
@@ -142,7 +143,7 @@ function hasHistoricalInstallation(env: NodeJS.ProcessEnv): boolean {
   return withStateDatabaseColdAdmission(
     {
       databasePath: resolveOpenClawStateSqlitePath(env),
-      busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+      busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
     },
     read,
   );

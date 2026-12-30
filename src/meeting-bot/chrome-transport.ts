@@ -1,4 +1,5 @@
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { PluginRuntime, RuntimeLogger } from "../plugins/runtime/types.js";
@@ -26,6 +27,10 @@ import type {
   MeetingChromeTransportConfig,
   MeetingChromeTransportOptions,
 } from "./chrome-transport-types.js";
+import {
+  configuredMeetingAudioTimeout,
+  meetingNodeSetupRpcTimeoutMs,
+} from "./node-audio-config.js";
 import type { MeetingBrowserRequestCaller } from "./platform-adapter-contract.js";
 import type { MeetingRealtimeAudioTransport } from "./realtime-audio-transport.js";
 import { createBrowserMeetingRealtimeAudioTransport } from "./realtime-browser-audio-transport.js";
@@ -303,7 +308,10 @@ function createMeetingChromeTransportWithAudioPolicy<
       ? await prepareAudioRuntime({
           runtime: params.runtime,
           config: params.config,
-          timeoutMs: Math.min(params.config.chrome.joinTimeoutMs, 10_000),
+          timeoutMs: Math.min(
+            params.config.chrome.joinTimeoutMs,
+            resolveTimeoutMs("meeting-bot.chrome.setup", 10_000),
+          ),
         })
       : undefined;
     if (audio && audioBridge.external && params.config.chrome.audioBridgeHealthCommand) {
@@ -390,6 +398,7 @@ function createMeetingChromeTransportWithAudioPolicy<
       config: params.config,
     });
     const audioParams = {
+      ...configuredMeetingAudioTimeout(params.fullConfig),
       audioBackend: params.config.chrome.audioBackend,
       audioFormat: params.config.chrome.audioFormat,
       audioBufferBytes: params.config.chrome.audioBufferBytes,
@@ -400,12 +409,13 @@ function createMeetingChromeTransportWithAudioPolicy<
         ? { audioOutputCommand: params.config.chrome.audioOutputCommandOverride }
         : {}),
     };
+    let nodeInfo: unknown;
     try {
-      await params.runtime.nodes.invoke({
+      nodeInfo = await params.runtime.nodes.invoke({
         nodeId,
         command: options.nodeCommandName,
         params: { action: "stopByUrl", url: params.url, mode: params.mode },
-        timeoutMs: 5_000,
+        timeoutMs: resolveTimeoutMs("meeting-bot.chrome.node-ready", 5_000),
       });
     } catch (error) {
       params.logger.debug?.(
@@ -423,7 +433,11 @@ function createMeetingChromeTransportWithAudioPolicy<
               action: "setup",
               ...audioParams,
             },
-            timeoutMs: 12_000,
+            timeoutMs: resolveTimeoutMs(
+              "meeting-bot.chrome.node-launch",
+              meetingNodeSetupRpcTimeoutMs(params.fullConfig, nodeInfo),
+              params.fullConfig,
+            ),
           }),
         )
       : undefined;
@@ -486,6 +500,7 @@ function createMeetingChromeTransportWithAudioPolicy<
         nodeId,
         bridgeId: result.bridgeId,
         audioFormat: params.config.chrome.audioFormat,
+        audioPullMaxMs: result.audioBridge.audioPullMaxMs,
         logger: params.logger,
         commandName: options.nodeCommandName,
         logScope: options.platform.logScope,
@@ -529,7 +544,7 @@ function createMeetingChromeTransportWithAudioPolicy<
               nodeId,
               command: options.nodeCommandName,
               params: { action: "stop", bridgeId: startedBridgeId },
-              timeoutMs: 5_000,
+              timeoutMs: resolveTimeoutMs("meeting-bot.chrome-transport", 5_000),
             })
             .catch((cleanupError: unknown) => {
               params.logger.warn(
@@ -543,7 +558,7 @@ function createMeetingChromeTransportWithAudioPolicy<
             nodeId,
             command: options.nodeCommandName,
             params: { action: "stopByUrl", url: params.url, mode: params.mode },
-            timeoutMs: 5_000,
+            timeoutMs: resolveTimeoutMs("meeting-bot.chrome-transport", 5_000),
           })
           .catch((cleanupError: unknown) => {
             params.logger.warn(
@@ -610,7 +625,10 @@ function createMeetingChromeTransportWithAudioPolicy<
       meetingUrl: params.meetingUrl,
       meetingSessionId: params.meetingSessionId,
       tab: params.tab,
-      timeoutMs: Math.min(Math.max(1_000, params.config.chrome.joinTimeoutMs), 10_000),
+      timeoutMs: Math.min(
+        Math.max(1_000, params.config.chrome.joinTimeoutMs),
+        resolveTimeoutMs("meeting-bot.chrome.control", 10_000),
+      ),
     });
   }
   return {

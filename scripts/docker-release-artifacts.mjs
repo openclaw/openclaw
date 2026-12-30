@@ -15,6 +15,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { promoteDockerChannel } from "./docker-channel-promote.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { resolveDockerReleasePolicy } from "./lib/docker-release-policy.mjs";
+import { resolveTimeoutMs } from "./lib/record-shared.mjs";
 import { releaseEvidenceProducerTuple } from "./lib/release-evidence-identity.mjs";
 import { resolveReleaseTagPackageIdentity } from "./lib/release-version.mjs";
 import {
@@ -70,7 +71,7 @@ function run(command, args, options = {}) {
   return execFileSync(command, args, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 120_000,
+    timeout: resolveTimeoutMs("release.docker.command", 120_000),
     maxBuffer: 20 * 1024 * 1024,
     ...options,
   });
@@ -887,7 +888,7 @@ export async function publishDockerRelease({
     revalidateAuthority();
     return execFileSyncImpl(command, args, {
       encoding: "utf8",
-      timeout: 1_200_000,
+      timeout: resolveTimeoutMs("release.docker.promote", 1_200_000),
       stdio: ["ignore", "pipe", "pipe"],
       maxBuffer: 20 * 1024 * 1024,
     });

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 import { isRecord } from "./record-shared.mjs";
 import {
   pollRelease,
@@ -127,7 +128,7 @@ export async function dispatchReleaseWorkflow(
   let polls = 0;
   const id = await pollRelease(ctx, {
     label: `dispatch of ${workflow}`,
-    timeoutMs: 10 * 60 * 1_000,
+    timeoutMs: resolveTimeoutMs("release.dispatch.readback", 10 * 60 * 1_000),
     next,
     probe: async () => {
       const runs = await listReleaseRuns(

@@ -14,7 +14,7 @@ vi.mock("../process/exec.js", async (importOriginal) => ({
   runExec: runExecMock,
 }));
 
-import { ensureDebugProxyCa } from "./ca.js";
+import { ensureDebugProxyCa, generateLocalProxyLeaf } from "./ca.js";
 
 const tempDirs = createTrackedTempDirs();
 const caCert = fs.readFileSync(
@@ -102,6 +102,42 @@ it.each(["generation", "publication"] as const)("repairs interrupted CA %s", asy
   expect(generatedConfig).toContain("CN = OpenClaw Debug Proxy");
   expect(generatedConfig).toContain("basicConstraints = critical, CA:TRUE");
   expect(generatedConfig).toContain("keyUsage = critical, keyCertSign, cRLSign");
+});
+
+it("retries a timed-out leaf key generation without publishing partial output", async ({
+  onTestFinished,
+}) => {
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const { certDir, paths } = await makeCertPaths();
+  const generate = () =>
+    generateLocalProxyLeaf({ certDir, ca: paths, hostname: "service.example.test" });
+  vi.stubEnv(
+    "OPENCLAW_TIMEOUTS",
+    JSON.stringify({ "proxy-capture.local-proxy-cert-generation": 125 }),
+  );
+  runExecMock.mockImplementationOnce(async (_command, args: string[], options) => {
+    expect(options.timeoutMs).toBe(125);
+    fs.writeFileSync(outputPath(args, "-out"), "partial");
+    throw new Error("timeout");
+  });
+  await expect(generate()).rejects.toThrow("timeout");
+  expect(fs.readdirSync(certDir)).toEqual([]);
+  vi.stubEnv(
+    "OPENCLAW_TIMEOUTS",
+    JSON.stringify({ "proxy-capture.local-proxy-cert-generation": 45_000 }),
+  );
+  runExecMock
+    .mockImplementationOnce(async (_command, args: string[], options) => {
+      expect(args[0]).toBe("genrsa");
+      expect(options.timeoutMs).toBe(45_000);
+      fs.writeFileSync(outputPath(args, "-out"), TEST_TLS_KEY_PEM);
+    })
+    .mockRejectedValueOnce(new Error("stop before signing"));
+  await expect(generate()).rejects.toThrow("stop before signing");
+  expect(fs.readdirSync(certDir)).toEqual(["leaf-key.pem"]);
+  expect(fs.readFileSync(path.join(certDir, "leaf-key.pem"), "utf8")).toBe(TEST_TLS_KEY_PEM);
 });
 
 it("rejects matching certificate material that is not a CA", async () => {

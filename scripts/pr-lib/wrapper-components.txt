@@ -232,6 +232,7 @@ scripts/lib/auto-reply-test-plan.mts
 scripts/lib/bundled-plugin-paths.mjs
 scripts/lib/changed-extensions.mts
 scripts/lib/changed-path-facts.mjs
+scripts/lib/check-limits.mts
 scripts/lib/ci-adaptive-markdown.mjs
 scripts/lib/ci-test-observation-paths.mts
 scripts/lib/ci-test-timings-schema.mts
@@ -266,8 +267,10 @@ scripts/lib/plain-gh.sh
 scripts/lib/pnpm-lockfile-documents.mjs
 scripts/lib/record-shared.mjs
 scripts/lib/release-changelog.mjs
+scripts/lib/release-context.mjs
 scripts/lib/release-version.mjs
 scripts/lib/repo-root.mjs
+scripts/lib/shrink-ratchet.mts
 scripts/lib/test-runtime.mts
 scripts/lib/test-selector-source-facts.mts
 scripts/lib/test-selector-source-facts.worker.mts

@@ -1,4 +1,5 @@
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { SystemdProfileConflictError } from "../../infra/gateway-supervision.js";
@@ -188,7 +189,8 @@ export async function tryRunReleaseUpdateCommand(
     await assertReleaseUpdateAdmission({
       root: prepared.discoveredRoot,
       installKind: prepared.installKind,
-      timeoutMs: prepared.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+      timeoutMs:
+        prepared.timeoutMs ?? resolveTimeoutMs("infra.update-step", DEFAULT_UPDATE_STEP_TIMEOUT_MS),
       pkgOwnership: prepared.pkgOwnership,
       opts,
       controlPlaneUpdateSentinelMeta: prepared.controlPlaneUpdateSentinelMeta,

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { HeadersLike } from "../infra/fetch-headers.js";
 import { withResponseBodyTimeout } from "../infra/http-response-body-timeout.js";
 import { reportCapturePersistenceFailure, type CaptureOwner } from "./runtime-owner.js";
@@ -140,7 +141,10 @@ export function readCapturedResponseBodyBounded(
           return;
         }
         const { done, value } = await withResponseBodyTimeout({
-          timeoutMs: CAPTURED_RESPONSE_BODY_IDLE_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs(
+            "proxy-capture.captured-response-body-idle",
+            CAPTURED_RESPONSE_BODY_IDLE_TIMEOUT_MS,
+          ),
           onTimeout: ({ timeoutMs }) =>
             new CaptureReadIdleTimeoutError(`capture read stalled: no data for ${timeoutMs}ms`),
           cancel: async (error) => cancel(error),

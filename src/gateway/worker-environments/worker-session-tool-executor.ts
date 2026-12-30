@@ -26,6 +26,7 @@ import { createSessionsSpawnTool } from "../../agents/tools/sessions-spawn-tool.
 import { DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH } from "../../config/agent-limits.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { sha256Base64Url, sha256HexPrefixCore } from "../../infra/crypto-digest.js";
 import { gatewaySubsystems } from "../../infra/gateway-subsystems.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -656,7 +657,7 @@ export async function createWorkerGatewayTools(
   bindAgentToolExecutionLocation(presence, {
     kind: "gateway",
     connectionScoped: true,
-    timeout: { minimumMs: PRESENCE_QUERY_TIMEOUT_MS },
+    timeout: { minimumMs: resolveTimeoutMs("agents.presence-query", PRESENCE_QUERY_TIMEOUT_MS) },
   });
   const assertAuthorized = (name: string) => {
     capability.receiptAuthority();

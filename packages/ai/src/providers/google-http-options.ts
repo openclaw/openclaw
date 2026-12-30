@@ -9,9 +9,15 @@ export function buildGoogleHttpOptions(
   model: Model<"google-generative-ai" | "google-vertex">,
   optionsHeaders: ModelRequestHeaders | undefined,
   profile: "generative-ai" | "vertex",
+  timeoutMs?: number,
 ): HttpOptions | undefined {
   const httpOptions: HttpOptions = {};
-  const fetcher = buildManagedModelFetch(model);
+  const host = getAiTransportHost();
+  const timeout = timeoutMs ?? host.resolveModelRequestTimeoutMs(model);
+  if (timeout !== undefined) {
+    httpOptions.timeout = timeout;
+  }
+  const fetcher = buildManagedModelFetch(model, host, undefined, timeout);
   if (fetcher) {
     httpOptions.fetch = fetcher;
   }

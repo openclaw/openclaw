@@ -1,10 +1,15 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import { resolveMeetingAudioRuntimeForFormat, type MeetingAudioRuntime } from "./audio-backend.js";
 import { resolveMeetingBrowserNodeInfo } from "./browser-node.js";
 import { isMeetingTalkBackMode } from "./meeting-modes.js";
+import {
+  configuredMeetingAudioTimeout,
+  meetingNodeSetupRpcTimeoutMs,
+} from "./node-audio-config.js";
 import type { MeetingPluginConfig } from "./plugin-config.js";
 import { addMeetingSetupCheck, createMeetingSetupStatus } from "./setup-checks.js";
 
@@ -28,7 +33,7 @@ type MeetingRuntimeSetupOptions<Config extends MeetingPluginConfig, Mode extends
 async function commandExists(runtime: PluginRuntime, command: string): Promise<boolean> {
   const result = await runtime.system.runCommandWithTimeout(
     ["/bin/sh", "-lc", 'command -v "$1" >/dev/null 2>&1', "sh", command],
-    { timeoutMs: 5_000 },
+    { timeoutMs: resolveTimeoutMs("meeting-bot.runtime-setup.command-exists", 5_000) },
   );
   return result.code === 0;
 }
@@ -75,11 +80,24 @@ export function createMeetingRuntimeSetup<Config extends MeetingPluginConfig, Mo
           if (!node.nodeId) {
             throw new Error(options.missingNodeIdMessage);
           }
+          const nodeInfo = await params.runtime.nodes
+            .invoke({
+              nodeId: node.nodeId,
+              command: options.nodeAdapter.nodeCommandName,
+              params: { action: "list", audioSetupOnly: true },
+              timeoutMs: resolveTimeoutMs(
+                "meeting-bot.chrome.node-ready",
+                5_000,
+                params.fullConfig,
+              ),
+            })
+            .catch(() => undefined);
           await params.runtime.nodes.invoke({
             nodeId: node.nodeId,
             command: options.nodeAdapter.nodeCommandName,
             params: {
               action: "setup",
+              ...configuredMeetingAudioTimeout(params.fullConfig),
               audioBackend: params.config.chrome.audioBackend,
               audioFormat: params.config.chrome.audioFormat,
               audioBufferBytes: params.config.chrome.audioBufferBytes,
@@ -93,7 +111,11 @@ export function createMeetingRuntimeSetup<Config extends MeetingPluginConfig, Mo
                 ? { bargeInInputCommand: params.config.chrome.bargeInInputCommand }
                 : {}),
             },
-            timeoutMs: 12_000,
+            timeoutMs: resolveTimeoutMs(
+              "meeting-bot.runtime-setup",
+              meetingNodeSetupRpcTimeoutMs(params.fullConfig, nodeInfo),
+              params.fullConfig,
+            ),
           });
           status = addMeetingSetupCheck(status, {
             id: "chrome-node-audio-prerequisites",
@@ -136,7 +158,10 @@ export function createMeetingRuntimeSetup<Config extends MeetingPluginConfig, Mo
       await options.assertAudioDeviceAvailable({
         config: params.config,
         runtime: params.runtime,
-        timeoutMs: Math.min(params.config.chrome.joinTimeoutMs, 10_000),
+        timeoutMs: Math.min(
+          params.config.chrome.joinTimeoutMs,
+          resolveTimeoutMs("meeting-bot.chrome.setup", 10_000),
+        ),
       });
       status = addMeetingSetupCheck(status, {
         id: "chrome-local-audio-device",

@@ -4,6 +4,7 @@ import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coerc
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { NodeUpdateStatus } from "../../packages/gateway-protocol/src/schema/nodes.js";
 import { runWithSessionSourceScope } from "../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { compareOpenClawVersions } from "../config/version.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
@@ -25,6 +26,7 @@ import {
 } from "../infra/node-runner-inventory.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { sameWorkerProtocolFeatures } from "../worker/worker-build-identity.js";
+import { readWorkerConnectionTimeouts } from "../worker/worker-connection-timeouts.js";
 import { NODE_WORKSPACE_GIT_INSPECTION_COMMAND } from "../worker/workspace-git-policy.js";
 import { openOwnedGatewayNodeDuplex } from "./node-duplex-invoke.js";
 import { prepareNodeInvokeRequest, serializeNodeEvent } from "./node-invoke-request.js";
@@ -68,6 +70,7 @@ type NodeWorkerPrivateInvoke = {
   command: NodeWorkerPrivateCommand;
   params?: unknown;
   timeoutMs?: number;
+  workTimeoutMs?: number;
   signal?: AbortSignal;
   idempotencyKey?: string;
   authorizeDispatch?: () => Promise<boolean>;
@@ -162,9 +165,14 @@ async function invokeNodeRegistryCore(
   params: NodeInvokeParams,
   allowPrivateCommand: boolean,
   isCompletionAuthorized?: () => boolean,
+  workTimeoutMs?: number,
 ): Promise<NodeInvokeResult> {
   const turnSource = params.turnSource ? { ...params.turnSource } : undefined;
-  let timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 30_000, 0);
+  let timeoutMs = resolveTimerTimeoutMs(
+    params.timeoutMs,
+    resolveTimeoutMs("gateway.node-registry-private.invoke-node-registry-core", 30_000),
+    0,
+  );
   const deadlineAtMs =
     params.deadlineAtMs ??
     (Number.isFinite(params.timeoutMs) && timeoutMs > 0
@@ -333,7 +341,11 @@ async function invokeNodeRegistryCore(
           if (timeoutMs === 0) {
             return { result: nodeInvokeError("TIMEOUT", "node invoke timed out") };
           }
-          payload.timeoutMs = Math.min(Math.ceil(timeoutMs), workTimeoutLimit);
+          payload.timeoutMs = Math.min(
+            Math.ceil(timeoutMs),
+            workTimeoutLimit,
+            workTimeoutMs ?? Infinity,
+          );
         }
         const result = new Promise<NodeInvokeResult>((resolve, reject) => {
           const pending: PendingInvoke = {
@@ -406,7 +418,10 @@ async function invokeNodeRegistryCore(
     if (!dispatched && revalidate) {
       const refusal = await checkAuthority(
         revalidate,
-        Math.min(deadlineAtMs ?? Infinity, performance.now() + 1_000),
+        Math.min(
+          deadlineAtMs ?? Infinity,
+          performance.now() + resolveTimeoutMs("gateway.node-registry-private", 1_000),
+        ),
       );
       if (refusal) {
         return refusal;
@@ -535,6 +550,16 @@ export function registerNodeRegistryPrivateRuntime(
         if (!NODE_WORKER_PRIVATE_COMMANDS.includes(params.command)) {
           return nodeInvokeError("INVALID_REQUEST", "private node command is not allowed");
         }
+        const rawParams = params.params;
+        const isLaunch = params.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND;
+        if (isLaunch && isRecord(rawParams) && Object.hasOwn(rawParams, "connectionTimeouts")) {
+          return nodeInvokeError("INVALID_REQUEST", "worker connection timeouts are Gateway-owned");
+        }
+        const withTimeouts =
+          isLaunch && params.node.workerHost.connectionTimeouts === true && isRecord(rawParams);
+        const invokeParams = withTimeouts
+          ? { ...rawParams, connectionTimeouts: readWorkerConnectionTimeouts() }
+          : rawParams;
         const isNodeCurrent = () =>
           isNodeWorkerSupervisorProofCurrent(
             context.getNode(params.node.nodeId),
@@ -544,6 +569,7 @@ export function registerNodeRegistryPrivateRuntime(
               environmentSession:
                 params.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND ||
                 params.command === NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
+              connectionTimeouts: withTimeouts,
               preparedWorkspace: params.command === NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
               capturedExecPolicy: params.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
               sandboxExec: params.command === NODE_WORKER_SANDBOX_EXEC_COMMAND,
@@ -585,7 +611,7 @@ export function registerNodeRegistryPrivateRuntime(
             expectedConnId: params.node.connId,
             expectedPairingGeneration: params.node.pairingGeneration,
             command: params.command,
-            ...(params.params !== undefined ? { params: params.params } : {}),
+            ...(invokeParams !== undefined ? { params: invokeParams } : {}),
             ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
             ...(params.signal ? { signal: params.signal } : {}),
             ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
@@ -597,6 +623,7 @@ export function registerNodeRegistryPrivateRuntime(
           },
           true,
           isCompletionCurrent,
+          params.workTimeoutMs,
         );
       },
       openDuplex: async ({ signal, maxMessageBytes, ...params }) =>

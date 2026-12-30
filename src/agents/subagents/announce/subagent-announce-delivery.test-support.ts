@@ -24,9 +24,21 @@ export function registerDescendantWakeCurrencyTests({
     response?: Record<string, unknown>,
   ) => AnnounceRuntime["callSubagentLifecycleGateway"];
 }) {
-  it.each(["current", "changed", "unavailable"] as const)(
-    "settles descendant wakes under restrictive gateway roles with %s currency",
-    async (currency) => {
+  it.each([
+    ["current", {}, 120_000],
+    ["changed", { timeouts: { "agents.subagent-announce": 5_000 } }, 5_000],
+    ["unavailable", { timeouts: { "agents.subagent-announce": 180_000 } }, 180_000],
+    [
+      "current",
+      {
+        timeouts: { "agents.subagent-announce": 5_000 },
+        agents: { defaults: { subagents: { announceTimeoutMs: 9_000 } } },
+      },
+      9_000,
+    ],
+  ] as const)(
+    "settles descendant wakes under restrictive gateway roles with %s currency and config %j",
+    async (currency, settings, timeoutMs) => {
       const runId = "descendant-wake-run";
       const childSessionKey = "agent:main:subagent:nested-parent";
       const { cfg, dispatchGatewayMethodInProcess } = createRoleRestrictedInProcessGatewayMock({
@@ -45,7 +57,7 @@ export function registerDescendantWakeCurrencyTests({
       testing.setDepsForTest({
         callGateway,
         dispatchGatewayMethodInProcess,
-        getRuntimeConfig: () => cfg,
+        getRuntimeConfig: () => ({ ...cfg, ...settings }),
         loadSessionEntryByKey: async () => ({ sessionId: "nested-session", updatedAt: 1 }),
       });
 
@@ -65,6 +77,11 @@ export function registerDescendantWakeCurrencyTests({
         replaceSubagentRunAfterSteer,
       });
 
+      expect(dispatch).toHaveBeenCalledWith(
+        "agent",
+        expect.anything(),
+        expect.objectContaining({ timeoutMs }),
+      );
       expect(woke).toBe(currency === "current");
       if (currency === "current") {
         expect(callGateway).not.toHaveBeenCalled();

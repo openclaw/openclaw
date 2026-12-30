@@ -580,7 +580,12 @@ describe("node worker tunnel manager", () => {
     );
   });
 
-  it("keeps node command deadlines and rechecks turn authority after discovery", async () => {
+  it("keeps node command deadlines and rechecks turn authority after discovery", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const record = environment();
     const snapshot = workspaceSnapshot("/gateway/workspace");
     const { manifestRef } = snapshot;
@@ -589,7 +594,15 @@ describe("node worker tunnel manager", () => {
     const nodeTransport = transport();
     nodeTransport.invoke = withWorkspaceDrain(
       vi.fn(async (request) => {
-        const input = request.params as NodeWorkerWorkspaceExecInput;
+        const input = parseNodeWorkerWorkspaceExecInput(JSON.stringify(request.params));
+        if (input.transfer) {
+          commandTimeoutMs = input.timeoutMs;
+          transportTimeoutMs = request.timeoutMs;
+          return {
+            ok: true,
+            payloadJSON: workspaceCommandPayload("/node/workspace", { stdout: manifestRef }),
+          };
+        }
         if (input.argv[0] === "slow-command") {
           commandTimeoutMs = input.timeoutMs;
           transportTimeoutMs = request.timeoutMs;
@@ -633,6 +646,25 @@ describe("node worker tunnel manager", () => {
     expect(commandTimeoutMs).toBe(60_000);
     expect(transportTimeoutMs).toBeGreaterThan(60_000);
     expect(transportTimeoutMs).toBeLessThanOrEqual(65_000);
+
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "gateway.node-worker-tunnel.command": 900_000 }),
+    );
+    await handle.runWorkspaceCommand({ argv: ["slow-command"], transportRetry: "never" });
+    expect(commandTimeoutMs).toBe(600_000);
+    expect(transportTimeoutMs).toBeGreaterThan(600_000);
+    expect(transportTimeoutMs).toBeLessThanOrEqual(605_000);
+
+    await handle.runWorkspaceCommand({
+      argv: ["openclaw-internal-workspace-transfer"],
+      transfer: { direction: "download", manifestRef, token: "download-token" },
+      timeoutMs: 42_000,
+      transportRetry: "never",
+    });
+    expect(commandTimeoutMs).toBe(42_000);
+    expect(transportTimeoutMs).toBeGreaterThan(42_000);
+    expect(transportTimeoutMs).toBeLessThanOrEqual(47_000);
 
     const listCurrentNodes = nodeTransport.listCurrentNodes.bind(nodeTransport);
     let current = true;
@@ -729,20 +761,32 @@ describe("node worker tunnel manager", () => {
     ).rejects.toThrow("node workspace command failed (UNAVAILABLE)");
   });
 
-  it("preserves a typed workspace transfer cause from the node", async () => {
+  it("preserves a typed workspace transfer cause from the node", async ({ onTestFinished }) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "gateway.workspace.transfer": 900_000 }));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     workspaceInfo.mockClear();
     const record = environment();
     const localPath = tempDirs.make("node-worker-transfer-error-");
     const snapshot = workspaceSnapshot(localPath);
     const nodeTransport = transport();
-    nodeTransport.invoke = vi.fn(async () => ({
-      ok: false,
-      error: {
-        code: NODE_WORKSPACE_TRANSFER_ERROR_CODE,
-        message:
-          "workspace-transfer-failed: operation=upload stage=reconcile: socket hang up | ECONNRESET",
-      },
-    }));
+    nodeTransport.invoke = vi.fn(async (request) => {
+      const input = parseNodeWorkerWorkspaceExecInput(JSON.stringify(request.params));
+      expect(input.transfer?.direction).toBe("download");
+      expect(input).not.toHaveProperty("timeoutMs");
+      expect(request.workTimeoutMs).toBe(900_000);
+      expect(request.timeoutMs).toBeGreaterThan(900_000);
+      expect(request.timeoutMs).toBeLessThanOrEqual(905_000);
+      return {
+        ok: false,
+        error: {
+          code: NODE_WORKSPACE_TRANSFER_ERROR_CODE,
+          message:
+            "workspace-transfer-failed: operation=upload stage=reconcile: socket hang up | ECONNRESET",
+        },
+      };
+    });
     const transfer = workspaceTransfer({
       prepareSync: vi.fn(async () => ({ snapshot, token: "download-token" })),
     });

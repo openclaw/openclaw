@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import {
   resolveRuntimeWorkerArgv,
@@ -81,7 +82,10 @@ export function startComputerHostProcess(params: {
             run.cancel("manual-cancel");
           }
         }
-        const timer = setTimeout(() => run?.cancel("manual-cancel"), SHUTDOWN_TIMEOUT_MS).unref();
+        const timer = setTimeout(
+          () => run?.cancel("manual-cancel"),
+          resolveTimeoutMs("gateway.computer-process.shutdown", SHUTDOWN_TIMEOUT_MS),
+        ).unref();
         try {
           exit = await run.wait();
         } catch (error) {
@@ -149,7 +153,7 @@ export function startComputerHostProcess(params: {
 
   const startupTimer = setTimeout(
     () => fail(new Error("Gateway computer provider startup timed out")),
-    STARTUP_TIMEOUT_MS,
+    resolveTimeoutMs("gateway.computer-process.startup", STARTUP_TIMEOUT_MS),
   ).unref();
   void ready.promise.then(
     () => clearTimeout(startupTimer),
@@ -209,7 +213,7 @@ export function startComputerHostProcess(params: {
       };
       const entry = pending.add(id, {
         value: undefined,
-        timeoutMs: request.timeoutMs ?? 60_000,
+        timeoutMs: request.timeoutMs ?? resolveTimeoutMs("gateway.computer-process.invoke", 60_000),
         timeoutError: () => new Error("Gateway computer invocation timed out"),
         onTimeout: () => {
           timedOut = true;

@@ -36,7 +36,7 @@ options:
 | `--port <port>`         | config  | Local loopback Gateway on this port. Overrides `OPENCLAW_GATEWAY_URL` and `OPENCLAW_GATEWAY_PORT`. Cannot be combined with `--url`. |
 | `--token <token>`       | config  | Gateway token.                                                                                                                      |
 | `--password <password>` | config  | Gateway password.                                                                                                                   |
-| `--timeout <ms>`        | `10000` | How long the CLI waits.                                                                                                             |
+| `--timeout <ms>`        | `10000` | How long the CLI waits. Overrides [gateway.callTimeoutMs](/gateway/config-gateway#gateway-field-details).                           |
 | `--expect-final`        | off     | Wait for the final response of an agent-style call.                                                                                 |
 | `--json`                | off     | Print JSON, with no colors or spinner.                                                                                              |
 
@@ -156,6 +156,8 @@ openclaw gateway diagnostics export --output openclaw-diagnostics.zip
 | `--no-stability-bundle`                                   | off             | Leave out the saved stability report.                                 |
 | `--json`                                                  | off             | Print the path, size, and file list as JSON.                          |
 
+Set `timeouts["cli.gateway.diagnostics"]` in `openclaw.json` to change the export timeout. An explicit `--timeout` takes precedence.
+
 ### `gateway status`
 
 Show the installed service (launchd, systemd, or Task Scheduler) and check the
@@ -240,6 +242,8 @@ openclaw gateway probe --port 18789
 | `--ssh-auto`                               | off     | Use the first discovered Gateway host as the SSH target.                                  |
 | `--json`                                   | off     | Print JSON.                                                                               |
 
+Set `timeouts["cli.gateway.probe"]` in `openclaw.json` to change the overall probe timeout. If unset, the probe uses `timeouts["commands.gateway-status.command"]` or, if neither is set, 3000 ms. An explicit `--timeout` takes precedence.
+
 <a id="interpretation" />
 
 - `Reachable: yes` means at least one target accepted a connection.
@@ -310,7 +314,7 @@ Takes the [shared options](#shared-options) and:
 | `--expect-url <url>` | none    | Fail if the call would go to a different URL. Use `gateway.url` from `openclaw status --json`. |
 
 By default the CLI requests only the scopes the method needs.
-`openclaw.setup.detect` waits 40 seconds unless you set `--timeout`.
+After connecting, `gateway call` waits 10 seconds for a response. A longer handshake timeout does not extend that wait. `openclaw.setup.detect` defaults to 40 seconds instead, adjustable with `timeouts["cli.gateway.setup-detect"]`. `gateway.callTimeoutMs` overrides those defaults, and `--timeout` takes precedence over both.
 
 To send a message to a session:
 

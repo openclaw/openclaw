@@ -285,7 +285,7 @@ openclaw backup disable --offsite
 | `--include-secrets`                               | Git     | Keep credentials in pushed backups.                   |
 | `--offsite`, `--git`                              | disable | Remove only that schedule. Default: both.             |
 
-Running `enable` again replaces the schedule and any changes you made with `cron edit`. A run can take up to 24 hours. These commands need a local Gateway; for a remote one use `openclaw cron add`.
+`backup enable` saves `timeouts["cron.backup"]` (milliseconds rounded up to whole seconds, default: 24 hours). Saved limits take precedence. Only jobs without one use the current setting at run time. To apply a new default, rerun `enable`. This replaces any `cron edit` changes. These commands need a local Gateway; for a remote one use `openclaw cron add`.
 
 ## Recorded runs and freshness
 

@@ -1,6 +1,7 @@
 import { isProxy } from "node:util/types";
 import { MessageChannel } from "node:worker_threads";
 import type { WorkerTaskHost } from "@openclaw/worker-runtime";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
@@ -216,7 +217,8 @@ export function createWorkerTaskHost(
         floor: policyOwner.retainOneIdleWorker ? 1 : 0,
         cap: cap + (policyOwner.stalledTasks?.extraWorkers ?? 0),
         pointReadCap: cap + 1,
-        idleTimeoutMs: options.idleTimeoutMs ?? 60_000,
+        idleTimeoutMs:
+          options.idleTimeoutMs ?? resolveTimeoutMs("infra.worker-task-host.idle", 60_000),
         burstIdleTimeoutMs: options.burstIdleTimeoutMs,
       });
     },

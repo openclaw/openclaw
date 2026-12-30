@@ -1,4 +1,5 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   getAgentEventLifecycleGeneration,
   isAgentEventLifecycleGenerationCurrent,
@@ -550,7 +551,7 @@ export function captureEmbeddedRunDrainTarget(
             () => getDetachedNativeAttachment(sessionId) === registration,
           );
     },
-    waitForEnd: async (timeoutMs: number | null) =>
+    waitForEnd: async (timeoutMs: number | null = resolveTimeoutMs("agents.runs.end", 100)) =>
       timeoutMs === null
         ? await ended
         : await settlesWithin(ended, resolveTimerTimeoutMs(timeoutMs, 100, 100)),
@@ -654,7 +655,9 @@ async function abortAndDrainCapturedEmbeddedAgentRun(
   operation: ReplyOperation | undefined,
   registration: ActiveEmbeddedRunAttachment | undefined,
 ): Promise<AbortAndDrainEmbeddedAgentRunResult> {
-  const settleMs = params.settleMs ?? 15_000;
+  const settleMs =
+    params.settleMs ??
+    resolveTimeoutMs("agents.runs.abort-and-drain-captured-embedded-agent-run", 15_000);
   const settleDeadline = monotonicNow() + resolveTimerTimeoutMs(settleMs, 100, 100);
   const handle = registration?.handle;
   let aborted = false;

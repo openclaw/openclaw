@@ -1,14 +1,12 @@
 export const WORKSPACE_QUIESCENCE_PROCESS_PROBE_JS = String.raw`function createProcessProbe() {
-  // Share 30s across probes: tolerate multi-second stalls on slow hosts while leaving
-  // the node transport's 60s command deadline room to deliver the failure and cleanup.
-  const deadline = performance.now() + 30000;
+  const deadline = performance.now() + processProbeBudgetMs;
   let warned = false;
   return (args, maxBuffer) => {
-    let timeout = 2000;
+    let timeout = processProbeAttemptMs;
     for (;;) {
       const remaining = Math.ceil(deadline - performance.now());
       if (remaining <= 0) {
-        const message = "workspace quiescence process check budget exhausted after 30000 ms; check host load and ps availability";
+        const message = "workspace quiescence process check budget exhausted after " + processProbeBudgetMs + " ms; check host load and ps availability";
         process.stderr.write(message + "\n");
         throw Object.assign(new Error(message), { code: "WORKSPACE_PROBE_BUDGET_EXHAUSTED" });
       }
@@ -20,7 +18,7 @@ export const WORKSPACE_QUIESCENCE_PROCESS_PROBE_JS = String.raw`function createP
       } catch (error) {
         if (!error || error.code !== "ETIMEDOUT") throw error;
         if (!warned) {
-          process.stderr.write("workspace quiescence: slow ps check; retrying within the shared 30000 ms budget\n");
+          process.stderr.write("workspace quiescence: slow ps check; retrying within the shared " + processProbeBudgetMs + " ms budget\n");
           warned = true;
         }
         timeout *= 2;

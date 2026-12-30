@@ -11,6 +11,7 @@ import { summarizeBackupSchedules } from "../cron/backup-command.js";
 import { CronService } from "../cron/service.js";
 import { createCronStoreHarness, createNoopLogger } from "../cron/service.test-harness.js";
 import type { CronListPageOptions } from "../cron/service/list-page-types.js";
+import { resolveCronJobTimeoutMs } from "../cron/service/timeout-policy.js";
 import type { CronJob, CronJobCreate, CronJobPatch } from "../cron/types.js";
 import { defaultRuntime } from "../runtime.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
@@ -443,11 +444,15 @@ describe("scheduled backups", () => {
           ),
           "created managed backup",
         );
+        expect(managed.payload).toMatchObject({ timeoutSeconds: 86_400 });
+        configMocks.getRuntimeConfig.mockReturnValue({ timeouts: { "cron.backup": 1_200_001 } });
         await runCli([...enableArgs, "--every", "6h"]);
-        expect(await cron.readJob(managed.id)).toMatchObject({
+        const updated = expectDefined(await cron.readJob(managed.id), "updated managed backup");
+        expect(updated).toMatchObject({
           schedule: { everyMs: 21_600_000 },
-          payload: { argv: expect.arrayContaining(["--global"]), timeoutSeconds: 86_400 },
+          payload: { argv: expect.arrayContaining(["--global"]), timeoutSeconds: 1_201 },
         });
+        expect(resolveCronJobTimeoutMs(updated)).toBe(1_201_000);
         if (renamed) {
           await runCli(["cron", "edit", managed.id, "--name", "Nightly operator backup"]);
         }

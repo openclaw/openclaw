@@ -63,7 +63,7 @@ The reply appears first; files finish saving in the background, and the next tur
 
 If saving fails on a paired device, also after a Gateway restart, the session stays on the device. A notice in the chat gives the reason. Fix the cause, such as an unreadable file or a full disk, then send a message: it saves what is missing before it runs. Until the cause is fixed, messages to that session fail with the same reason.
 
-If saving fails with a timeout, check the worker's load, then retry. If it reports `workspace quiescence refuses root-owned worker sessions`, update the node host as well as the Gateway.
+If saving fails with a timeout, check the worker's load, then retry. The [`gateway.workspace.transfer` timeout](/gateway/configuration-reference#operation-timeouts) controls the Gateway's I/O wait. Each upload or download has a separate ten-minute transfer credential. Expiry blocks new requests and can stop an active transfer, even with a longer I/O timeout. The worker's session credential is separate. If it reports `workspace quiescence refuses root-owned worker sessions`, update the node host as well as the Gateway.
 
 ### Publish worker changes
 

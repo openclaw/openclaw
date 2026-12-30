@@ -1,6 +1,7 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { deliverGoalCommandResult } from "../../../auto-reply/reply/goal-continuation.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
@@ -189,7 +190,10 @@ async function runSubagentAnnounceFlowBound(
       typeof childSessionEntry?.sessionId === "string" && childSessionEntry.sessionId.trim()
         ? childSessionEntry.sessionId.trim()
         : undefined;
-    const settleTimeoutMs = Math.min(Math.max(params.timeoutMs, 1), 120_000);
+    const settleTimeoutMs = Math.min(
+      Math.max(params.timeoutMs, 1),
+      resolveTimeoutMs("agents.subagent-announce.settle", 120_000),
+    );
     const legacySilent = !params.terminalReply && isSilentReplyText(params.roundOneReply);
     let reply =
       params.terminalReply?.disposition === "visible"

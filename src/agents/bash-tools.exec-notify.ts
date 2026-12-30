@@ -15,6 +15,7 @@ import {
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { captureOrdinaryOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import {
   restoreGatewayQueuedOperatorRecovery,
@@ -192,7 +193,7 @@ export async function awaitExecsForYield(
   await Promise.all(writes);
 }
 
-const EXEC_STALL_QUIET_MS = 15 * 60_000;
+const getExecStallQuietMs = () => resolveTimeoutMs("agents.exec-stall-quiet", 15 * 60_000);
 const execStallDeadlines = new WeakMap<ProcessSession, NodeJS.Timeout>();
 
 export function armExecStallNotice(session: ProcessSession, subagentSession: boolean) {
@@ -220,13 +221,17 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
     }
     const lastOutputAt = session.processActivity?.lastOutputAtMs ?? session.startedAt;
     const quietMs = Date.now() - lastOutputAt;
-    if (!session.backgrounded || quietMs < EXEC_STALL_QUIET_MS) {
-      return schedule(Math.max(EXEC_STALL_QUIET_MS - Math.max(quietMs, 0), 60_000));
+    const remainingQuietMs = getExecStallQuietMs() - Math.max(quietMs, 0);
+    if (!session.backgrounded) {
+      return schedule(Math.max(remainingQuietMs, 60_000));
+    }
+    if (remainingQuietMs > 0) {
+      return schedule(remainingQuietMs);
     }
     session.stallNotice = null;
     notifyExecStall(session, sessionKey, quietMs);
   };
-  schedule(EXEC_STALL_QUIET_MS);
+  schedule(getExecStallQuietMs());
 }
 
 function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: number) {

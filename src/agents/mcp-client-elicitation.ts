@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { assertionSucceeds } from "../shared/assertion.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { getSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
@@ -132,7 +133,7 @@ export function createMcpClientElicitationHandler(params: {
         input,
         sessionKey: params.sessionKey,
         agentId: params.agentId,
-        timeoutMs: MCP_ELICITATION_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("agents.mcp.elicitation", MCP_ELICITATION_TIMEOUT_MS),
         delivery: params.delivery ?? {},
         gatewayCall: params.gatewayCall,
         signal: request.signal,

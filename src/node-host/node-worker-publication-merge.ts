@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   readGitHubRepositoryPublicationBlob,
   readGitHubRepositoryPublicationMetadata,
@@ -75,7 +76,7 @@ async function mergeNodeRepositoryPublication(params: {
           baseEnv: env,
           input,
           signal: params.signal,
-          timeoutMs: 120_000,
+          timeoutMs: resolveTimeoutMs("node-host.node-worker-publication-merge", 120_000),
           maxOutputBytes: 64 * 1024 * 1024,
         });
       };

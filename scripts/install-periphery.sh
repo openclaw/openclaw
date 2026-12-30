@@ -2,6 +2,8 @@
 
 set -euo pipefail
 
+source "$(dirname "${BASH_SOURCE[0]}")/lib/host-timeout.sh"
+
 temp_dir=""
 cleanup() {
   local exit_code="$?"
@@ -30,8 +32,8 @@ extract_dir="$temp_dir/extract"
 
 
 curl --fail --location --no-progress-meter --show-error \
-  --connect-timeout 10 --max-time 120 \
-  --retry 3 --retry-all-errors --retry-max-time 120 \
+  --connect-timeout "$(openclaw_timeout_seconds install.native-tool-connect 10)" --max-time "$(openclaw_timeout_seconds install.native-tool-download 120)" \
+  --retry 3 --retry-all-errors --retry-max-time "$(openclaw_timeout_seconds install.native-tool-download-retry 120)" \
   --output "$archive" \
   "https://github.com/peripheryapp/periphery/releases/download/$periphery_version/periphery-$periphery_version.zip" \
   2> >(sed 's/^Warning: /::warning::/' >&2)

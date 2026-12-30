@@ -1,4 +1,5 @@
 import { prepareDoctorDatabasePreflight } from "../../commands/doctor-database-preflight.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { acquireWithWait } from "../../infra/acquire-with-wait.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -107,7 +108,12 @@ export async function prepareSystemdGatewayActivation(params: {
         }
         return retry;
       },
-      deadlineMs: performance.now() + GATEWAY_LIFECYCLE_LOCK_TIMEOUT_MS,
+      deadlineMs:
+        performance.now() +
+        resolveTimeoutMs(
+          "infra.gateway-lock.gateway-lifecycle-lock",
+          GATEWAY_LIFECYCLE_LOCK_TIMEOUT_MS,
+        ),
       pollIntervalMs: ACTIVATION_CONTENTION_RETRY_MS,
     });
     try {

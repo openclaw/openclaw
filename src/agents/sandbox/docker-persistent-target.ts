@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
   DOCKER_SANDBOX_ENGINE,
@@ -58,7 +59,9 @@ export async function captureDockerPersistentTarget(): Promise<
   DockerPersistentExecTarget | undefined
 > {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.docker_context");
-  const signal = AbortSignal.timeout(30_000);
+  const signal = AbortSignal.timeout(
+    resolveTimeoutMs("agents.docker-persistent-target.capture-docker-persistent-target", 30_000),
+  );
   const context = process.env.DOCKER_CONTEXT?.trim();
   let endpoint = context ? undefined : process.env.DOCKER_HOST?.trim();
   if (!endpoint) {

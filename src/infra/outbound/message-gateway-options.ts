@@ -1,6 +1,7 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
 import { parseGatewayPortEnvValue } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { CallGatewayOptions } from "../../gateway/call.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import {
@@ -92,7 +93,10 @@ export function resolveOutboundMessageGatewayOptions(gateway?: OutboundMessageGa
     tlsFingerprint: gateway?.tlsFingerprint,
     url,
     token: gateway?.token,
-    timeoutMs: resolveTimerTimeoutMs(gateway?.timeoutMs, 10_000),
+    timeoutMs: resolveTimerTimeoutMs(
+      gateway?.timeoutMs,
+      resolveTimeoutMs("infra.message-gateway-options.outbound-message-gateway-options", 10_000),
+    ),
     clientName,
     clientDisplayName: gateway?.clientDisplayName,
     mode,

@@ -9,6 +9,7 @@ import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { getTerminalTableWidth, renderTable } from "../../../packages/terminal-core/src/table.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { defaultRuntime } from "../../runtime.js";
 import { displayPath } from "../../utils.js";
 import { resolveCliArgvInvocation } from "../argv-invocation.js";
@@ -94,7 +95,11 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
       .requiredOption("--node <idOrNameOrIp>", "Node id, name, or IP")
       .requiredOption("--command <command>", "Command (e.g. canvas.navigate)")
       .option("--params <json>", "JSON object string for params", "{}")
-      .option("--invoke-timeout <ms>", "Node invoke timeout in ms (default 15000)", "15000")
+      .option(
+        "--invoke-timeout <ms>",
+        "Node invoke timeout in ms (default 15000)",
+        String(resolveTimeoutMs("cli.nodes.invoke", 15000)),
+      )
       .option("--idempotency-key <key>", "Key to avoid duplicate requests (optional)")
       .action(async (opts: NodesRpcOpts) => {
         await runNodesCommand("invoke", async () => {
@@ -127,7 +132,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
           defaultRuntime.writeJson(result);
         });
       }),
-    { timeoutMs: 30_000 },
+    { timeoutMs: resolveTimeoutMs("cli.nodes.invoke-rpc", 30_000) },
   );
   nodesCallOpts(
     nodes
@@ -149,7 +154,11 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
           .choices(["system", "overlay", "auto"])
           .default("system"),
       )
-      .option("--invoke-timeout <ms>", "Node invoke timeout in ms (default 15000)", "15000")
+      .option(
+        "--invoke-timeout <ms>",
+        "Node invoke timeout in ms (default 15000)",
+        String(resolveTimeoutMs("cli.nodes.notify", 15000)),
+      )
       .action(async (opts: NodesRpcOpts) => {
         await runNodesCommand("notify", async () => {
           const title = normalizeOptionalString(opts.title) ?? "";
@@ -231,7 +240,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
           }
         });
       }),
-    { timeoutMs: 25_000 },
+    { timeoutMs: resolveTimeoutMs("cli.nodes.push-rpc", 25_000) },
   );
   const camera = nodes.command("camera").description("Capture camera media from a paired node");
 
@@ -297,7 +306,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
           );
         });
       }),
-    { timeoutMs: 60_000 },
+    { timeoutMs: resolveTimeoutMs("cli.nodes.camera-list", 60_000) },
   );
 
   nodesCallOpts(
@@ -310,7 +319,11 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
       .option("--max-width <px>", "Max width in px (optional)")
       .option("--quality <0-1>", "JPEG quality (optional; platform-specific default)")
       .option("--delay-ms <ms>", "Delay before capture in ms (optional; platform-specific default)")
-      .option("--invoke-timeout <ms>", "Node invoke timeout in ms (default 20000)", "20000")
+      .option(
+        "--invoke-timeout <ms>",
+        "Node invoke timeout in ms (default 20000)",
+        String(resolveTimeoutMs("cli.nodes.camera-snap", 20000)),
+      )
       .action(async (opts: NodesRpcOpts) => {
         await runNodesCommand("camera snap", async () => {
           const facing =
@@ -409,7 +422,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
           );
         });
       }),
-    { timeoutMs: 60_000 },
+    { timeoutMs: resolveTimeoutMs("cli.nodes.camera-snap-rpc", 60_000) },
   );
 
   nodesCallOpts(
@@ -425,7 +438,11 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
         "3000",
       )
       .option("--no-audio", "Disable audio capture")
-      .option("--invoke-timeout <ms>", "Node invoke timeout in ms (default 90000)", "90000")
+      .option(
+        "--invoke-timeout <ms>",
+        "Node invoke timeout in ms (default 90000)",
+        String(resolveTimeoutMs("cli.nodes.camera-clip", 90000)),
+      )
       .action(async (opts: NodesRpcOpts & { audio?: boolean }) => {
         await runNodesCommand("camera clip", async () => {
           const facingValue = opts.facing ?? "front";
@@ -476,7 +493,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
           defaultRuntime.log(displayPath(filePath));
         });
       }),
-    { timeoutMs: 90_000 },
+    { timeoutMs: resolveTimeoutMs("cli.nodes.camera-clip-rpc", 90_000) },
   );
   const screen = nodes
     .command("screen")
@@ -492,7 +509,11 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
       .option("--fps <fps>", "Frames per second", "10")
       .option("--no-audio", "Disable microphone audio capture")
       .option("--out <path>", "Output path")
-      .option("--invoke-timeout <ms>", "Node invoke timeout in ms (default 120000)", "120000")
+      .option(
+        "--invoke-timeout <ms>",
+        "Node invoke timeout in ms (default 120000)",
+        String(resolveTimeoutMs("cli.nodes.screen-record", 120000)),
+      )
       .action(async (opts: NodesRpcOpts & { out?: string }) => {
         await runNodesCommand("screen record", async () => {
           const durationMs = parseNodeDurationMs(opts.duration ?? "");
@@ -540,7 +561,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
           defaultRuntime.log(displayPath(written.path));
         });
       }),
-    { timeoutMs: 180_000 },
+    { timeoutMs: resolveTimeoutMs("cli.nodes.screen-record-rpc", 180_000) },
   );
   const location = nodes.command("location").description("Fetch location from a paired node");
 
@@ -554,8 +575,16 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
         "--accuracy <coarse|balanced|precise>",
         "Desired accuracy (default: balanced/precise depending on node setting)",
       )
-      .option("--location-timeout <ms>", "Location fix timeout (ms)", "10000")
-      .option("--invoke-timeout <ms>", "Node invoke timeout in ms (default 20000)", "20000")
+      .option(
+        "--location-timeout <ms>",
+        "Location fix timeout (ms)",
+        String(resolveTimeoutMs("cli.nodes.location-fix", 10000)),
+      )
+      .option(
+        "--invoke-timeout <ms>",
+        "Node invoke timeout in ms (default 20000)",
+        String(resolveTimeoutMs("cli.nodes.location", 20000)),
+      )
       .action(async (opts: NodesRpcOpts) => {
         await runNodesReadCommand("location get", async (signal) => {
           const desiredAccuracyRaw = normalizeOptionalLowercaseString(opts.accuracy);
@@ -603,7 +632,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
           defaultRuntime.writeJson(payload, 0);
         });
       }),
-    { timeoutMs: 30_000 },
+    { timeoutMs: resolveTimeoutMs("cli.nodes.location-rpc", 30_000) },
   );
   setCommandJsonMode(nodes, "output", ({ argv: commandArgv }) => isNodesMachineOutput(commandArgv));
 

@@ -1,5 +1,6 @@
 import { observeAsyncIterator, type AssistantMessage, type Model } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 import { APIError } from "openai/core/error";
 import { Stream } from "openai/core/streaming";
 import type { ResponseInput } from "openai/resources/responses/responses.js";
@@ -379,7 +380,7 @@ export async function createResponsesStreamWithRecovery(params: {
         });
         const signal = AbortSignal.any([
           controller.signal,
-          AbortSignal.timeout(250),
+          AbortSignal.timeout(resolvePackageTimeoutMs("ai.responses-terminal-drain", 250)),
           ...(params.requestOptions?.signal ? [params.requestOptions.signal] : []),
         ]);
         const cancel = () => {

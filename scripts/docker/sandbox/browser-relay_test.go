@@ -12,6 +12,18 @@ import (
 	"github.com/coder/websocket"
 )
 
+func TestUpstreamConnectTimeout(t *testing.T) {
+	for value, want := range map[string]time.Duration{
+		"": 5 * time.Second, "250": 250 * time.Millisecond, "8200": 8200 * time.Millisecond,
+		"0": 5 * time.Second, "invalid": 5 * time.Second, "2147000001": 5 * time.Second,
+	} {
+		t.Setenv("OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS", value)
+		if got := upstreamConnectTimeout(); got != want {
+			t.Errorf("upstream timeout for %q = %v; want %v", value, got, want)
+		}
+	}
+}
+
 func TestSourceNetwork(t *testing.T) {
 	for input, want := range map[string]string{
 		"192.0.2.33":                 "192.0.2.33/32",
@@ -50,7 +62,7 @@ func connectViewer(t *testing.T, viewer *net.TCPListener, backend string) (conte
 		t.Fatalf("viewer handshake deadline = %v; want 3s", server.ReadHeaderTimeout)
 	}
 	go server.Serve(viewer)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)
 	client, _, err := websocket.Dial(ctx, "ws://"+viewer.Addr().String()+"/websockify", &websocket.DialOptions{
 		HTTPHeader:   http.Header{"Cookie": {"openclaw_observer_fixture=ui-state"}},

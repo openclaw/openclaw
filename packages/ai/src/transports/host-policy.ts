@@ -25,13 +25,16 @@ export function buildManagedModelFetch(
   model: Model,
   host: AiTransportHost = getAiTransportHost(),
   options?: ModelFetchOptions,
+  timeoutMs?: number,
 ): typeof fetch | undefined {
   if (!host.requiresManagedTransport(model, "fetch")) {
     return undefined;
   }
   const fetcher = options
-    ? host.buildModelFetch(model, undefined, options)
-    : host.buildModelFetch(model);
+    ? host.buildModelFetch(model, timeoutMs, options)
+    : timeoutMs !== undefined
+      ? host.buildModelFetch(model, timeoutMs)
+      : host.buildModelFetch(model);
   if (!fetcher) {
     throw new Error("The embedding host requires a managed provider transport");
   }

@@ -3,6 +3,7 @@ import { once } from "node:events";
 import os from "node:os";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { canAccess } from "../../infra/path-existence.js";
 import { resolveRuntimeWorkerEnv } from "../../infra/runtime-worker-url.js";
 import { createTunnelChannelOwner, type BrowserChannelOwner } from "./tunnel-channel-owner.js";
@@ -37,10 +38,16 @@ const DEFAULT_TUNNEL_SUPERVISOR_TUNING: TunnelSupervisorTuning = {
   backoffMaxMs: 30_000,
   healthyResetMs: 60_000,
   crashLoopAfter: 5,
-  readyTimeoutMs: 30_000,
+  get readyTimeoutMs() {
+    return resolveTimeoutMs("gateway.tunnel-supervisor.ready", 30_000);
+  },
   pingIntervalMs: 5_000,
-  pingTimeoutMs: 15_000,
-  shutdownGraceMs: 2_000,
+  get pingTimeoutMs() {
+    return resolveTimeoutMs("gateway.tunnel-supervisor.ping", 15_000);
+  },
+  get shutdownGraceMs() {
+    return resolveTimeoutMs("gateway.tunnel-supervisor.shutdown-grace", 2_000);
+  },
   maxRssBytes: 512 * 1024 * 1024,
   niceIncrement: 10,
   unavailableRetryMs: 60_000,

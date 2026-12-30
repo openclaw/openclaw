@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   readExistingAgentSchemaMeta,
   type ExistingAgentSchemaMeta,
@@ -89,7 +90,10 @@ export function readSqliteSchemaHeaderFromSnapshot(
         { release: () => database.close() },
         "SQLite schema header read",
         () => {
-          setSqliteBusyTimeout(database, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
+          setSqliteBusyTimeout(
+            database,
+            resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+          );
           return readSqliteSchemaHeader(database, agentSchemaVersionForOwnership);
         },
       );

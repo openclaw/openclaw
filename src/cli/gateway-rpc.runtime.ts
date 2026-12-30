@@ -61,7 +61,9 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
   opts: GatewayCliTransportRpcOpts,
   params?: unknown,
   extra?: GatewayRpcExtraOptions & {
-    defaultTimeoutMs?: number;
+    defaultTimeoutMs?: number | "gateway";
+    requestTimeoutMs?: number;
+    startupTimeoutMs?: number;
     timeoutMs?: number | null;
     label?: string;
     useStoredDeviceAuth?: boolean;
@@ -75,16 +77,22 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
   assertGatewayCliMessageContext(method);
   const localPortOverride = resolveGatewayLocalPortOverride(opts);
   const showProgress = extra?.progress ?? opts.json !== true;
-  const timeoutMs =
-    extra?.timeoutMs !== undefined
-      ? extra.timeoutMs
-      : opts.timeout === null
-        ? null
-        : parseTimeoutMsWithFallback(
-            opts.timeout,
-            extra?.defaultTimeoutMs ?? DEFAULT_GATEWAY_RPC_TIMEOUT_MS,
-            { invalidType: "error" },
-          );
+  let timeoutMs = extra?.timeoutMs;
+  if (timeoutMs === undefined && opts.timeout === null) {
+    timeoutMs = null;
+  } else if (
+    timeoutMs === undefined &&
+    (opts.timeout !== undefined ||
+      (extra?.defaultTimeoutMs !== "gateway" && extra?.requestTimeoutMs === undefined))
+  ) {
+    timeoutMs = parseTimeoutMsWithFallback(
+      opts.timeout,
+      typeof extra?.defaultTimeoutMs === "number"
+        ? extra.defaultTimeoutMs
+        : DEFAULT_GATEWAY_RPC_TIMEOUT_MS,
+      { invalidType: "error" },
+    );
+  }
   return await withProgress(
     {
       label: extra?.label ?? `Gateway ${method}`,
@@ -113,6 +121,13 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
         sharedStateMode: extra?.sharedStateMode,
         signal: extra?.signal,
         timeoutMs,
+        ...(extra?.defaultTimeoutMs === "gateway" ? { defaultRequestTimeoutMs: 10_000 } : {}),
+        ...(extra?.requestTimeoutMs === undefined
+          ? {}
+          : { requestTimeoutMs: extra.requestTimeoutMs }),
+        ...(extra?.startupTimeoutMs !== undefined
+          ? { startupTimeoutMs: extra.startupTimeoutMs }
+          : {}),
         localPortOverride,
         clientName: extra?.clientName ?? GATEWAY_CLIENT_NAMES.CLI,
         mode: extra?.mode ?? GATEWAY_CLIENT_MODES.CLI,

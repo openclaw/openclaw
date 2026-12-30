@@ -108,7 +108,7 @@ let recovery: RecoveryOwner;
 let nativeWorkerRecovery: NativeWorkerRecoveryOwner;
 let finished: ReturnType<typeof createDeferredCore<void>>;
 let release: (() => void) | undefined;
-const environment = captureEnv(["OPENCLAW_STATE_DIR", "NODE_OPTIONS"]);
+const environment = captureEnv(["OPENCLAW_STATE_DIR", "NODE_OPTIONS", "OPENCLAW_TIMEOUTS"]);
 const nodePath = "/fixture/current/bin/node";
 const serviceEnv = { PATH: "/fixture/current/bin", NODE_OPTIONS: "--no-warnings" };
 const serviceCommand = {
@@ -225,9 +225,18 @@ function expectReported(reason: RegExp, ...untouched: Array<ReturnType<typeof vi
   expect(io.warn).toHaveBeenCalledWith(expect.stringMatching(reason));
 }
 
-it.each(["systemd", "launchd"] as const)(
-  "requests one graceful restart after %s Node proves viable",
-  async (supervisor) => {
+it.each([
+  ["systemd", undefined, 5_000],
+  ["launchd", undefined, 5_000],
+  ["launchd", 600, 600],
+  ["launchd", 30_000, 30_000],
+  ["launchd", -1, 5_000],
+] as const)(
+  "requests one graceful restart after %s Node proves viable (recovery budget %s)",
+  async (supervisor, configuredMs, expectedMs) => {
+    process.env.OPENCLAW_TIMEOUTS = JSON.stringify({
+      "infra.process-respawn.recover": configuredMs,
+    });
     register({ mode: "supervised", supervisor });
     if (supervisor === "launchd") {
       expect(io.systemdSupported).not.toHaveBeenCalled();
@@ -241,10 +250,21 @@ it.each(["systemd", "launchd"] as const)(
     if (supervisor === "systemd") {
       expect(io.service).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ requireEffective: true, requireLoadedCommand: true }),
+        expect.objectContaining({
+          requireEffective: true,
+          requireLoadedCommand: true,
+          timeoutMs: expectedMs,
+        }),
       );
     } else {
-      expect(io.matchingCommand).toHaveBeenCalledWith(process.env, loadedJob.launchAgent, 5_000);
+      expect(io.loadedJob).toHaveBeenCalledExactlyOnceWith(process.env, { timeoutMs: expectedMs });
+      expect(
+        io.matchingCommand.mock.calls.map(([env, agent, timeoutMs]) => ({
+          currentEnv: env === process.env,
+          agent,
+          timeoutMs,
+        })),
+      ).toEqual([{ currentEnv: true, agent: loadedJob.launchAgent, timeoutMs: expectedMs }]);
       expect(io.service).not.toHaveBeenCalled();
     }
     expect(io.probe).toHaveBeenCalledExactlyOnceWith(nodePath, ["--version"], {

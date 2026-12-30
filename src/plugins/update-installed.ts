@@ -224,7 +224,7 @@ async function runInstalledPluginUpdate(
     try {
       npmSpecs =
         record.source === "npm" && npmTarget
-          ? await resolveNpmInstallSpecsForUpdateChannel(npmTarget)
+          ? await resolveNpmInstallSpecsForUpdateChannel({ ...npmTarget, config: params.config })
           : undefined;
     } catch (error) {
       if (!(error instanceof NpmChannelResolutionError)) {
@@ -441,7 +441,8 @@ async function runInstalledPluginUpdate(
         ? { ok: true as const, metadata: npmSpecs.npmResolution }
         : await resolveNpmSpecMetadata({
             spec: effectiveSpec!,
-            timeoutMs: params.timeoutMs,
+            installTimeoutMs: params.timeoutMs,
+            config: params.config,
           });
       if (metadataResult.ok) {
         const prepared = await prepareNpmPluginUpdateMetadata({
@@ -450,7 +451,7 @@ async function runInstalledPluginUpdate(
           record,
           trustedSourceLinkedOfficialInstall,
           catalogExpectedIntegrity,
-          timeoutMs: params.timeoutMs,
+          lookup: { installTimeoutMs: params.timeoutMs, config: params.config },
         });
         npmMetadata = prepared.npmMetadata;
         expectedIntegrity = prepared.expectedIntegrity;
@@ -646,6 +647,7 @@ async function runInstalledPluginUpdate(
           currentVersion,
           effectiveSpec,
           hasSpecOverride: Boolean(npmSpecOverride),
+          config: params.config,
           updateChannel,
           timeoutMs: params.timeoutMs,
           sourceFallbackSuffix,

@@ -15,10 +15,13 @@ import {
   runUpdateStep,
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
-import { formatSystemServiceAccountRefusal } from "../cli/update-cli/update-command-admit-service-account.js";
+import {
+  findSystemServicePackageUnit,
+  formatSystemServiceAccountRefusal,
+} from "../cli/update-cli/update-command-admit-service-account.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isBunRuntime, isNodeRuntime } from "../daemon/runtime-binary.js";
 import { parseKeyValueOutput } from "../daemon/runtime-parse.js";
-import type { SystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
 import { gatewayServiceCommandMatchesRoot } from "../daemon/service-layout.js";
 import { execSystemctl } from "../daemon/systemd-exec.js";
 import {
@@ -28,6 +31,7 @@ import {
 } from "../daemon/systemd-service-account-command.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
+import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { runGlobalPackageUpdateSteps } from "../infra/package-update-steps.js";
 import { isSupportedBunVersion } from "../infra/runtime-guard.js";
 import { resolveEffectiveUpdateChannel } from "../infra/update-channels.js";
@@ -41,92 +45,109 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { VERSION } from "../version.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
-import { PREPARE_DEADLINE_MS } from "./run.js";
+import { prepareTimeoutMs, requireTimeLeft } from "./prepare-timeout.js";
 import { resolveTarget } from "./target.js";
 
-async function answersStarted(host: string, port: number): Promise<boolean> {
-  for (const request of [httpRequest, httpsRequest]) {
-    const started = await new Promise<boolean | undefined>((resolve) => {
-      const req = request(
-        { host, port, path: "/startupz", agent: false, rejectUnauthorized: false, timeout: 2_000 },
-        (res) =>
-          void text(res)
-            .then((body) => res.statusCode === 200 && JSON.parse(body).status === "started")
-            .then(resolve, () => resolve(false)),
-      );
-      req.on("timeout", () => req.destroy());
-      req.on("error", () => resolve(undefined));
-      req.end();
-    });
-    if (started !== undefined) {
-      return started;
-    }
-  }
-  return false;
-}
+async function restartUntilStarted(unitName: string, budgetMs: number) {
+  const startupMs = Math.max(0, Math.min(budgetMs, TRIAL_BUDGET_MS));
+  const deadline = Date.now() + startupMs;
+  const expired = `${unitName} did not start a Gateway within ${Math.ceil(startupMs / 60_000)} minutes.`;
+  const timeLeft = () => deadline - Date.now();
+  const timeoutMs = resolveTimeoutMs("update.cli-system-service", 2_000);
+  const signal = AbortSignal.timeout(startupMs);
+  const requestOptions = {
+    path: "/startupz",
+    agent: false,
+    rejectUnauthorized: false,
+    signal,
+  } as const;
 
-async function findStartedGatewayPort(mainPid: string): Promise<number | undefined> {
-  const listening = new Map<string, { host: string; port: number }>();
-  for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
-    const rows = await fs.readFile(table, "utf8").catch(() => "");
-    for (const row of rows.split("\n").slice(1)) {
-      const fields = row.trim().split(/\s+/u);
-      const [address = "", port = ""] = (fields[1] ?? "").split(":");
-      const inode = fields[9];
-      if (fields[3] !== "0A" || !inode) {
-        continue;
+  async function answersStarted(host: string, port: number) {
+    for (const request of [httpRequest, httpsRequest]) {
+      const leftMs = timeLeft();
+      if (leftMs <= 0 || signal.aborted) {
+        return false;
       }
-      const bytes = Buffer.from(address, "hex");
-      for (let word = 0; word < bytes.length; word += 4) {
-        bytes.subarray(word, word + 4).reverse();
-      }
-      const host = bytes.every((byte) => byte === 0)
-        ? bytes.length === 4
-          ? "127.0.0.1"
-          : "::1"
-        : bytes.length === 4
-          ? bytes.join(".")
-          : bytes.toString("hex").match(/.{4}/gu)!.join(":");
-      listening.set(inode, { host, port: Number.parseInt(port, 16) });
-    }
-  }
-  const children = await fs
-    .readFile(`/proc/${mainPid}/task/${mainPid}/children`, "utf8")
-    .catch(() => "");
-  for (const pid of [mainPid, ...children.split(/\s+/u).filter(Boolean)]) {
-    for (const fd of await fs.readdir(`/proc/${pid}/fd`).catch(() => [])) {
-      const link = await fs.readlink(`/proc/${pid}/fd/${fd}`).catch(() => "");
-      const socket = listening.get(/^socket:\[(\d+)\]$/u.exec(link)?.[1] ?? "");
-      if (socket && (await answersStarted(socket.host, socket.port))) {
-        return socket.port;
+      const started = await new Promise<boolean | undefined>((resolve) => {
+        const req = request(
+          { ...requestOptions, host, port, timeout: Math.min(timeoutMs, leftMs) },
+          (res) =>
+            void text(res)
+              .then((body) => res.statusCode === 200 && JSON.parse(body).status === "started")
+              .then(resolve, () => resolve(false)),
+        );
+        req.on("timeout", () => req.destroy());
+        req.on("error", () => resolve(undefined));
+        req.end();
+      });
+      if (started !== undefined) {
+        return started;
       }
     }
+    return false;
   }
-  return undefined;
-}
 
-async function restartUntilStarted(
-  unitName: string,
-  budgetMs: number,
-): Promise<{ port: number } | { failure: string }> {
-  const deadline = Date.now() + Math.min(budgetMs, TRIAL_BUDGET_MS);
-  const systemctl = (args: string[]) =>
-    execSystemctl(["--system", ...args], process.env, Math.max(1_000, deadline - Date.now())).catch(
-      (error: unknown) => ({ code: 1, stdout: "", stderr: formatErrorMessage(error) }),
-    );
+  async function findStartedGatewayPort(mainPid: string) {
+    const readProc = (file: string) => fs.readFile(file, "utf8").catch(() => "");
+    const listening = new Map<string, { host: string; port: number }>();
+    for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+      const rows = await readProc(table);
+      for (const row of rows.split("\n").slice(1)) {
+        const fields = row.trim().split(/\s+/u);
+        const [address = "", port = ""] = (fields[1] ?? "").split(":");
+        const inode = fields[9];
+        if (fields[3] !== "0A" || !inode) {
+          continue;
+        }
+        const bytes = Buffer.from(address, "hex");
+        for (let word = 0; word < bytes.length; word += 4) {
+          bytes.subarray(word, word + 4).reverse();
+        }
+        const host = bytes.every((byte) => byte === 0)
+          ? bytes.length === 4
+            ? "127.0.0.1"
+            : "::1"
+          : bytes.length === 4
+            ? bytes.join(".")
+            : bytes.toString("hex").match(/.{4}/gu)!.join(":");
+        listening.set(inode, { host, port: Number.parseInt(port, 16) });
+      }
+    }
+    const children = await readProc(`/proc/${mainPid}/task/${mainPid}/children`);
+    for (const pid of [mainPid, ...children.split(/\s+/u).filter(Boolean)]) {
+      for (const fd of await fs.readdir(`/proc/${pid}/fd`).catch(() => [])) {
+        if (timeLeft() <= 0) {
+          return undefined;
+        }
+        const link = await fs.readlink(`/proc/${pid}/fd/${fd}`).catch(() => "");
+        const socket = listening.get(/^socket:\[(\d+)\]$/u.exec(link)?.[1] ?? "");
+        if (socket && (await answersStarted(socket.host, socket.port))) {
+          return socket.port;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  const failed = (stderr: string) => ({ code: 1, stdout: "", stderr });
+  const systemctl = async (args: string[]) => {
+    const leftMs = timeLeft();
+    return leftMs <= 0
+      ? failed(expired)
+      : execSystemctl(["--system", ...args], process.env, leftMs).catch((error: unknown) =>
+          failed(formatErrorMessage(error)),
+        );
+  };
   const restarted = await systemctl(["restart", unitName]);
   if (restarted.code !== 0) {
     return {
       failure: restarted.stderr.trim() || restarted.stdout.trim() || "systemctl restart failed",
     };
   }
-  const show = async () =>
-    parseKeyValueOutput(
-      (await systemctl(["show", unitName, "--property=ActiveState,MainPID,NRestarts"])).stdout,
-      "=",
-    );
+  const showArgs = ["show", unitName, "--property=ActiveState,MainPID,NRestarts"];
+  const show = async () => parseKeyValueOutput((await systemctl(showArgs)).stdout, "=");
   const started = await show();
-  for (;;) {
+  while (timeLeft() > 0) {
     const unit = await show();
     if (
       unit.activestate !== "active" ||
@@ -136,31 +157,51 @@ async function restartUntilStarted(
       return { failure: `${unitName} stopped during startup (${unit.activestate ?? "unknown"}).` };
     }
     const port = await findStartedGatewayPort(unit.mainpid ?? "");
+    const leftMs = timeLeft();
+    if (leftMs <= 0) {
+      break;
+    }
     if (port) {
       return { port };
     }
-    if (Date.now() >= deadline) {
-      return {
-        failure: `${unitName} did not start a Gateway within ${Math.ceil(Math.min(budgetMs, TRIAL_BUDGET_MS) / 60_000)} minutes.`,
-      };
-    }
-    await sleep(1_000);
+    await sleep(Math.min(1_000, leftMs));
   }
+  return { failure: expired };
 }
 
-export async function updateSystemServicePackage(
+export function confirmPackageDowngrade(
+  opts: Pick<UpdateCommandOptions, "yes" | "json" | "tag">,
+  version: string,
+) {
+  return opts.yes || (compareSemverStrings(VERSION, version) ?? 0) <= 0
+    ? "confirmed"
+    : requestUpdateDowngradeConfirmation({
+        json: Boolean(opts.json),
+        currentVersion: VERSION,
+        targetVersion: version,
+        tag: opts.tag ?? version,
+      });
+}
+
+export async function tryRunSystemServicePackageUpdate(
   opts: UpdateCommandOptions,
-  root: string,
-  unit: SystemdServiceAccountMismatch,
-): Promise<void> {
-  const deadline = Date.now() + (parseUpdateTimeoutMs(opts.timeout) ?? PREPARE_DEADLINE_MS);
-  const remaining = () => {
-    const timeoutMs = deadline - Date.now();
-    if (timeoutMs <= 0) {
-      throw new Error("System-service update timed out.");
-    }
-    return timeoutMs;
-  };
+): Promise<boolean> {
+  if (
+    opts.dryRun ||
+    opts.run ||
+    opts.sourceUpdate ||
+    process.env.OPENCLAW_UPDATE_POST_CORE === "1"
+  ) {
+    return false;
+  }
+  const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+  const unit = root && (await findSystemServicePackageUnit(process.env, root));
+  if (!root || !unit) {
+    return false;
+  }
+  const deadline = Date.now() + (parseUpdateTimeoutMs(opts.timeout) ?? prepareTimeoutMs());
+  const remaining = (cap = Infinity) =>
+    Math.min(cap, requireTimeLeft(deadline, "System-service update timed out."));
   const { channel } = resolveEffectiveUpdateChannel({
     configChannel: parseUpdateChannel(opts.channel),
     currentVersion: VERSION,
@@ -183,25 +224,21 @@ export async function updateSystemServicePackage(
     );
   }
   if ((await gatewayServiceCommandMatchesRoot(root, unit)) !== true) {
-    const requested = normalizeTag(opts.tag) ?? "";
-    const refusal = formatSystemServiceAccountRefusal(
+    const spec = normalizeTag(opts.tag) ?? "";
+    const { message } = formatSystemServiceAccountRefusal(
       {
         root,
         installation: { packageManager: manager },
-        target: {
-          spec: requested,
-          source: path.isAbsolute(requested) ? "artifact" : "registry",
-          channel,
-        },
+        target: { spec, source: path.isAbsolute(spec) ? "artifact" : "registry", channel },
       },
       unit,
     );
-    process.stderr.write(`${refusal.message}\n`);
+    process.stderr.write(`${message}\n`);
     throw new ExpectedCliError({
-      message: refusal.message,
-      humanOutput: refusal.message,
+      message,
+      humanOutput: message,
       humanOutputWritten: true,
-      machineOutput: refusal.message,
+      machineOutput: message,
     });
   }
   const installTarget = await resolveGlobalInstallTarget({
@@ -225,20 +262,13 @@ export async function updateSystemServicePackage(
   if (!nodeEngine) {
     throw new Error("Could not read the target's Node requirements. The package was not changed.");
   }
-  if (!opts.yes && (compareSemverStrings(VERSION, target.version) ?? 0) > 0) {
-    const decision = await requestUpdateDowngradeConfirmation({
-      json: Boolean(opts.json),
-      currentVersion: VERSION,
-      targetVersion: target.version,
-      tag: opts.tag ?? target.version,
-    });
-    if (decision !== "confirmed") {
-      throw new Error("Downgrade not confirmed. Nothing changed.");
-    }
+  if ((await confirmPackageDowngrade(opts, target.version)) !== "confirmed") {
+    throw new Error("Downgrade not confirmed. Nothing changed.");
   }
+  const { unitName, serviceUser } = unit;
   const executable = unit.programArguments[0] ?? "";
   const bun = isBunRuntime(executable);
-  const nextStep = `Select a compatible runtime in ${unit.unitName}'s ExecStart and ensure it can run as ${unit.serviceUser}, then retry. The package was not changed.`;
+  const nextStep = `Select a compatible runtime in ${unitName}'s ExecStart and ensure it can run as ${serviceUser}, then retry. The package was not changed.`;
   const runuser = await findRootOwnedRunuser();
   if (!runuser) {
     throw new Error(
@@ -253,7 +283,7 @@ export async function updateSystemServicePackage(
   const failed = (check: string) => (cause: unknown) => {
     throw new Error(`${check} failed: ${formatErrorMessage(cause)}. ${nextStep}`, { cause });
   };
-  const account = await resolveServiceAccountName(unit.serviceUser).catch(
+  const account = await resolveServiceAccountName(serviceUser).catch(
     failed("Service account lookup"),
   );
   const probe = await runCommandWithTimeout(
@@ -262,7 +292,7 @@ export async function updateSystemServicePackage(
       baseEnv: {},
       env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" },
       cwd: "/",
-      timeoutMs: Math.min(remaining(), 10_000),
+      timeoutMs: remaining(resolveTimeoutMs("update.service-runtime-probe", 10_000)),
       killProcessTree: true,
     },
   ).catch(failed("Service runtime check"));
@@ -271,13 +301,13 @@ export async function updateSystemServicePackage(
       `Service runtime check failed: ${probe.stderr.trim() || probe.stdout.trim() || `exit ${probe.code}`}. ${nextStep}`,
     );
   }
-  const version = probe.stdout.trim();
+  const runtimeVersion = probe.stdout.trim();
   if (
-    (bun && !isSupportedBunVersion(version)) ||
-    (!bun && !satisfies(version, nodeEngine, { includePrerelease: true }))
+    (bun && !isSupportedBunVersion(runtimeVersion)) ||
+    (!bun && !satisfies(runtimeVersion, nodeEngine, { includePrerelease: true }))
   ) {
     throw new Error(
-      `Service runtime ${version} cannot run this package (${bun ? "supported Bun required" : `Node ${nodeEngine} required`}). ${nextStep}`,
+      `Service runtime ${runtimeVersion} cannot run this package (${bun ? "supported Bun required" : `Node ${nodeEngine} required`}). ${nextStep}`,
     );
   }
   const env = await createGlobalInstallEnv(
@@ -295,15 +325,8 @@ export async function updateSystemServicePackage(
     packageName: "openclaw",
     packageRoot: root,
     runCommand: (argv, options) =>
-      runCommandWithTimeout(argv, {
-        ...options,
-        timeoutMs: Math.min(remaining(), options.timeoutMs),
-      }),
-    runStep: (step) =>
-      runUpdateStep({
-        ...step,
-        timeoutMs: Math.min(step.timeoutMs ?? Infinity, remaining()),
-      }),
+      runCommandWithTimeout(argv, { ...options, timeoutMs: remaining(options.timeoutMs) }),
+    runStep: (step) => runUpdateStep({ ...step, timeoutMs: remaining(step.timeoutMs) }),
     timeoutMs: remaining(),
     workTimeoutMs: remaining(),
     env,
@@ -313,19 +336,19 @@ export async function updateSystemServicePackage(
         ? undefined
         : async (activeRoot) => {
             const startedAt = Date.now();
-            const started = await restartUntilStarted(unit.unitName, deadline - Date.now());
-            gatewayPort = "port" in started ? started.port : undefined;
+            const { port, failure } = await restartUntilStarted(unitName, deadline - Date.now());
+            gatewayPort = port;
             return {
               name: "service-start",
-              command: `systemctl restart ${unit.unitName}`,
+              command: `systemctl restart ${unitName}`,
               cwd: activeRoot,
               durationMs: Date.now() - startedAt,
-              exitCode: "port" in started ? 0 : 1,
-              stderrTail: "failure" in started ? started.failure : null,
+              exitCode: failure === undefined ? 0 : 1,
+              stderrTail: failure ?? null,
             };
           },
   });
-  const checks = `systemctl status ${unit.unitName}; journalctl -u ${unit.unitName}`;
+  const checks = `systemctl status ${unitName}; journalctl -u ${unitName}`;
   if (installed.failedStep) {
     const start = installed.steps.find((step) => step.name === "service-start");
     if (!start || !isFailedUpdateStep(start)) {
@@ -335,71 +358,58 @@ export async function updateSystemServicePackage(
     }
     if (installed.recovery.packageRollbackVerified !== true) {
       throw new Error(
-        `openclaw ${target.version} did not start: ${start.stderrTail} The previous package could not be verified as restored; ${unit.unitName} needs manual recovery. Check: ${checks}`,
+        `openclaw ${target.version} did not start: ${start.stderrTail} The previous package could not be verified as restored; ${unitName} needs manual recovery. Check: ${checks}`,
       );
     }
-    const restored = await restartUntilStarted(unit.unitName, TRIAL_BUDGET_MS);
+    const restored = await restartUntilStarted(unitName, TRIAL_BUDGET_MS);
     throw new Error(
-      `openclaw ${target.version} did not start: ${start.stderrTail} Restored openclaw ${VERSION}; ${"port" in restored ? `${unit.unitName} serves a started Gateway on port ${restored.port} again.` : `${unit.unitName} did not restart on it: ${restored.failure}`} State the new version already migrated stays migrated. Check: ${checks}`,
+      `openclaw ${target.version} did not start: ${start.stderrTail} Restored openclaw ${VERSION}; ${"port" in restored ? `${unitName} serves a started Gateway on port ${restored.port} again.` : `${unitName} did not restart on it: ${restored.failure}`} State the new version already migrated stays migrated. Check: ${checks}`,
     );
   }
   const alreadyCurrent = installed.reason === "already-current";
-  let unchanged = alreadyCurrent;
-  if (unchanged && opts.restart !== false) {
-    try {
-      const active = await execSystemctl(
-        ["--system", "is-active", "--quiet", unit.unitName],
-        process.env,
-        remaining(),
-      );
-      unchanged = active.code === 0;
-      if (unchanged) {
-        const started = await execSystemctl(
-          [
-            "--system",
-            "show",
-            unit.unitName,
-            "--property=ExecMainStartTimestamp",
-            "--value",
-            "--timestamp=us+utc",
-          ],
-          { ...process.env, LC_ALL: "C" },
-          remaining(),
-        );
-        const changedAt = (await fs.lstat(installed.activePackageRoot ?? root)).ctimeMs;
-        unchanged =
-          started.code === 0 && changedAt > 0 && Date.parse(started.stdout.trim()) > changedAt;
-      }
-    } catch {
-      unchanged = false;
+  const serviceIsCurrent = async () => {
+    const systemctl = (args: string[], commandEnv = process.env) =>
+      execSystemctl(["--system", ...args], commandEnv, remaining());
+    if ((await systemctl(["is-active", "--quiet", unitName])).code !== 0) {
+      return false;
     }
-  }
+    const started = await systemctl(
+      ["show", unitName, "--property=ExecMainStartTimestamp", "--value", "--timestamp=us+utc"],
+      { ...process.env, LC_ALL: "C" },
+    );
+    const changedAt = (await fs.lstat(installed.activePackageRoot ?? root)).ctimeMs;
+    return started.code === 0 && changedAt > 0 && Date.parse(started.stdout.trim()) > changedAt;
+  };
+  const unchanged =
+    alreadyCurrent && (opts.restart === false || (await serviceIsCurrent().catch(() => false)));
+  const version = installed.afterVersion ?? target.version;
   let message = alreadyCurrent
-    ? `Package ${installed.afterVersion ?? target.version} is already current.`
-    : `Package ${installed.afterVersion ?? target.version} installed. State convergence belongs to ${unit.serviceUser}'s service boot.`;
+    ? `Package ${version} is already current.`
+    : `Package ${version} installed. State convergence belongs to ${serviceUser}'s service boot.`;
   if (!unchanged && opts.restart !== false) {
     if (alreadyCurrent) {
-      const started = await restartUntilStarted(unit.unitName, deadline - Date.now());
+      const started = await restartUntilStarted(unitName, deadline - Date.now());
       if ("failure" in started) {
-        throw new Error(`${unit.unitName} did not start: ${started.failure} Check: ${checks}`);
+        throw new Error(`${unitName} did not start: ${started.failure} Check: ${checks}`);
       }
       gatewayPort = started.port;
     }
-    message += ` ${unit.unitName} serves a started Gateway on port ${gatewayPort}.`;
+    message += ` ${unitName} serves a started Gateway on port ${gatewayPort}.`;
   } else if (unchanged) {
     message += " Unit not restarted.";
   } else {
-    message += ` Restart with: systemctl restart ${unit.unitName}.`;
+    message += ` Restart with: systemctl restart ${unitName}.`;
   }
   message += ` Check: ${checks}`;
   if (opts.json) {
     defaultRuntime.writeJson({
       status: "ok",
-      after: { version: installed.afterVersion ?? target.version },
+      after: { version },
       message,
     });
   } else {
     defaultRuntime.log(message);
   }
   process.exitCode = 0;
+  return true;
 }

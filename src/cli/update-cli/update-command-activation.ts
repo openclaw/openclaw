@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS,
   GATEWAY_SERVICE_STOP_TIMEOUT_MS,
@@ -23,8 +24,8 @@ export function assertWindowsPackageActivationBudget(
 ): void {
   const minimumMs =
     (retainedRuntimeDurationMs ?? 0) +
-    GATEWAY_SERVICE_STOP_TIMEOUT_MS +
-    GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS;
+    resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS) +
+    resolveTimeoutMs("gateway.restart-replacement", GATEWAY_RESTART_REPLACEMENT_TIMEOUT_MS);
   if (remainingMs !== undefined && remainingMs < minimumMs) {
     throw new UpdatePreMutationError(
       "insufficient-activation-budget",

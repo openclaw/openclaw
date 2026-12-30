@@ -174,14 +174,16 @@ Assistant text arrives as chat `delta` messages. A run ends with a chat `final`,
 
 If `agent.wait` reaches its deadline, it returns only `runId` and
 `status: "timeout"`. The run continues, so you can wait on the same `runId`
-again. Some results carry more detail:
+again. The separate [Gateway call deadline](/gateway/config-gateway#gateway-field-details) can end the client request sooner. For a long wait, give the caller enough time to receive the response.
+
+Some results carry more detail:
 
 - `timeoutPhase: "gateway_draining"`: the Gateway is shutting down.
 - `status: "pending"`, `timeoutPhase: "queue"`, `providerStarted: false`: the chat turn is still queued.
 
 | Timeout                                          | Default                                | Notes                                                                                                                                                      |
 | ------------------------------------------------ | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent.wait`                                     | 30s                                    | Stops only the wait. The `timeoutMs` param overrides it.                                                                                                   |
+| `agent.wait` (`gateway.agentWaitTimeoutMs`)      | 30s                                    | Stops only the wait. The request’s `timeoutMs` overrides the setting; `0` checks without waiting.                                                          |
 | Agent runtime (`agents.defaults.timeoutSeconds`) | 172800s (48h)                          | Limit for each model attempt. Each fallback gets a new limit, so the whole run can take longer. `0` removes it; idle timeouts still apply.                 |
 | CLI backend no-output watchdog                   | set by the backend plugin              | Stops a CLI run that produces no output.                                                                                                                   |
 | Isolated cron turn                               | set by cron                            | One limit for the whole run, including fallbacks.                                                                                                          |

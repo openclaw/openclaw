@@ -6,6 +6,7 @@ import {
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { readTransportDiagnosticLabel } from "../../packages/ai/src/utils/provider-error.js";
 import { normalizeOptionalString as trimToUndefined } from "../../packages/normalization-core/src/string-coerce.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   readResponseTextPrefix,
   readResponseWithLimit,
@@ -115,7 +116,8 @@ function readProviderResponseBytes(
 ): Promise<Buffer> {
   return readResponseWithLimit(response, opts?.maxBytes ?? PROVIDER_RESPONSE_MAX_BYTES, {
     ...opts,
-    chunkTimeoutMs: opts?.chunkTimeoutMs ?? 30_000,
+    chunkTimeoutMs:
+      opts?.chunkTimeoutMs ?? resolveTimeoutMs("agents.provider.response-chunk", 30_000),
     onIdleTimeout:
       opts?.onIdleTimeout ??
       (({ chunkTimeoutMs }) =>
@@ -183,7 +185,8 @@ export async function readResponseTextLimited(
   return (
     await readResponseTextPrefix(response, limitBytes, {
       signal: options?.signal,
-      chunkTimeoutMs: options?.chunkTimeoutMs ?? 10_000,
+      chunkTimeoutMs:
+        options?.chunkTimeoutMs ?? resolveTimeoutMs("agents.provider.error-chunk", 10_000),
       onIdleTimeout:
         options?.onIdleTimeout ??
         (({ chunkTimeoutMs }) => new Error(`error body read stalled for ${chunkTimeoutMs}ms`)),
@@ -255,7 +258,7 @@ async function extractProviderErrorInfo(
   const bodyTimeoutMs = options?.bodyTimeoutMs;
   const prefix = await readResponseTextPrefix(response, options?.maxBodyBytes ?? 16 * 1024, {
     signal: options?.signal,
-    chunkTimeoutMs: 10_000,
+    chunkTimeoutMs: resolveTimeoutMs("agents.provider.error-chunk", 10_000),
     onIdleTimeout: ({ chunkTimeoutMs }) =>
       new Error(`error body read stalled for ${chunkTimeoutMs}ms`),
     timeoutMs:

@@ -1,8 +1,12 @@
 import { measureCliCommandStartup } from "../cli/command-startup-timing.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { UpdateCheckResult } from "../infra/update-check.js";
 import { runExec } from "../process/exec.js";
-import type { StatusGatewayProbeBudget } from "./status.gateway-probe-budget.js";
+import {
+  resolveStatusGatewayProbeTimeoutMs,
+  type StatusGatewayProbeBudget,
+} from "./status.gateway-probe-budget.js";
 import {
   buildTailscaleHttpsUrl,
   resolveGatewayProbeSnapshot,
@@ -67,19 +71,35 @@ export async function createStatusScanCoreBootstrap<TAgentStatus>(
   const tailscaleMode = params.cfg.gateway?.tailscale?.mode ?? "off";
   const skipColdStartNetworkChecks =
     params.coldStart && !params.hasConfiguredChannels && params.opts.all !== true;
-  const statusTimeoutMs = params.opts.timeoutMs ?? 10_000;
-  const tailscaleTimeoutMs = Math.min(1200, statusTimeoutMs);
+  const statusTimeoutMs =
+    params.opts.timeoutMs ??
+    resolveTimeoutMs(
+      "commands.status-scan-bootstrap.status-scan-core-bootstrap",
+      10_000,
+      params.cfg,
+    );
+  const tailscaleTimeoutMs = Math.min(
+    resolveTimeoutMs("infra.tailscale", 1200, params.cfg),
+    statusTimeoutMs,
+  );
   const tailscaleDnsPromise =
     tailscaleMode === "off"
       ? Promise.resolve<string | null>(null)
       : import("../infra/tailscale.js")
           .then(({ getTailnetHostname }) =>
-            getTailnetHostname((cmd, args, options) =>
-              runExec(cmd, args, {
+            getTailnetHostname((cmd, args, options) => {
+              const timeoutMs = Math.min(
+                tailscaleTimeoutMs,
+                resolveStatusGatewayProbeTimeoutMs(params.opts),
+              );
+              if (timeoutMs <= 0) {
+                throw new Error("Status check budget exhausted.");
+              }
+              return runExec(cmd, args, {
                 ...(typeof options === "object" ? options : {}),
-                timeoutMs: tailscaleTimeoutMs,
-              }),
-            ),
+                timeoutMs,
+              });
+            }),
           )
           .catch(() => null);
   const updatePromise = skipColdStartNetworkChecks

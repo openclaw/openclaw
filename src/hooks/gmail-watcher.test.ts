@@ -238,6 +238,41 @@ it("ignores a retired child's late close while replacement startup is pending", 
   }
 });
 
+it.each([
+  { stop: undefined, kill: undefined, finalMs: 8_000 },
+  { stop: 10_000, kill: undefined, finalMs: 15_000 },
+  { stop: 500, kill: undefined, finalMs: 5_500 },
+  { stop: 500, kill: 2_000, finalMs: 2_000 },
+])(
+  "waits for escalation before reporting a stuck watcher ($stop, $kill)",
+  async ({ stop, kill, finalMs }) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "hooks.gmail-watcher.stop": stop, "hooks.gmail-watcher.kill": kill }),
+    );
+    try {
+      const children = await startMockWatcher();
+      mocks.killProcessTree.mockImplementation(() => {});
+      const stopped = vi.fn();
+      const stopping = stopGmailWatcher().then(stopped);
+      await vi.advanceTimersByTimeAsync(finalMs - 1);
+      expect(mocks.killProcessTree).toHaveBeenCalledWith(
+        childAt(children).pid,
+        expect.objectContaining({ graceMs: stop ?? 3_000 }),
+      );
+      expect(stopped).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stopped).toHaveBeenCalledOnce();
+      expect(mocks.log.warn).toHaveBeenCalledWith(
+        "gog process did not exit after SIGKILL; giving up",
+      );
+      await stopping;
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 it("preserves the shutdown grace period when the watcher exits before its descendants", async () => {
   mocks.runCommandWithTimeout.mockResolvedValue(commandSuccess);
   const child = createMockWatcherChild();

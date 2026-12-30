@@ -39,17 +39,31 @@ const viewReturns = (version: string) =>
     stderr: "",
   });
 
-it("reads release metadata through npm so configured mirrors and credentials apply", async () => {
-  viewReturns("2026.12.3");
-  await expect(resolveTarget({ kind: "package", channel: "stable" })).resolves.toMatchObject({
-    spec: "openclaw@2026.12.3",
-    engines: { node: ">=24" },
-  });
-  expect(npmView).toHaveBeenCalledWith(
-    expect.arrayContaining(["view", "openclaw@latest"]),
-    expect.anything(),
-  );
-});
+it.each([
+  { configured: undefined, timeoutMs: undefined, expected: 120_000 },
+  { configured: 180_000, timeoutMs: undefined, expected: 180_000 },
+  { configured: 2_500, timeoutMs: 4_000, expected: 4_000 },
+])(
+  "reads release metadata through npm with a standalone target budget of $expected ms",
+  async ({ configured, timeoutMs, expected }) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "update.target": configured }));
+    try {
+      viewReturns("2026.12.3");
+      await expect(
+        resolveTarget({ kind: "package", channel: "stable", timeoutMs }),
+      ).resolves.toMatchObject({
+        spec: "openclaw@2026.12.3",
+        engines: { node: ">=24" },
+      });
+      expect(npmView).toHaveBeenCalledWith(
+        expect.arrayContaining(["view", "openclaw@latest"]),
+        expect.objectContaining({ timeoutMs: expected }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("reads release metadata with the selected npm and Node", async () => {
   viewReturns("2026.12.5");

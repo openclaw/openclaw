@@ -4,11 +4,13 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HelloOk } from "../../packages/gateway-protocol/src/schema/frames.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { type LogsFollowConnection, requestLogsTail } from "../cli/logs-cli.gateway.js";
 import { sessionsCleanupCommand } from "../commands/sessions-cleanup.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { DeviceIdentity } from "../infra/device-identity.js";
 import type { DeviceAuthEntry } from "../shared/device-auth.js";
+import { runRegisteredCli } from "../test-utils/command-runner.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 import { GATEWAY_CLIENT_MODES } from "../utils/message-channel.js";
 import { registerGatewayCallDeadlineTests } from "./call-deadline.test-support.js";
@@ -464,6 +466,22 @@ describe("callGateway url resolution", () => {
 
     expect(lastClientOptions?.deviceIdentity).toEqual(deviceIdentityState.value);
   });
+
+  it.each(["wss://remote.example.test/ws", "ws://127.0.0.1:18789"])(
+    "applies the configured handshake to an explicitly bounded remote call at %s",
+    async (url) => {
+      getRuntimeConfig.mockReturnValue({ timeouts: { "gateway.preauth-handshake": 45_000 } });
+      await callGatewayCli({
+        method: "health",
+        url,
+        token: "test-token",
+        timeoutMs: 75_000,
+      });
+      expect(lastClientOptions?.preauthHandshakeTimeoutMs).toBe(45_000);
+      expect(eventLoopReadyState.calls[0]?.maxWaitMs).toBe(75_000);
+      expect(lastRequestOptions?.opts?.timeoutMs).toBe(75_000);
+    },
+  );
 
   it("connects to an explicit URL despite an unreadable config", async () => {
     const url = "wss://override.example/ws";
@@ -1255,12 +1273,183 @@ describe("callGateway error details", () => {
     },
   );
 
+  it.each([
+    [undefined, undefined, 10_000],
+    [750, undefined, 750],
+    [0, undefined, 10_000],
+    [75_000, undefined, 75_000],
+    [75_000, 500, 500],
+  ] as const)(
+    "applies configured %s and explicit %s to the wrapper and request",
+    async (configured, timeoutMs, expected) => {
+      setGatewayConfig({ mode: "local", callTimeoutMs: configured });
+      vi.useFakeTimers();
+      gatewayClientRequest = async (method, params, opts) => {
+        lastRequestOptions = { method, params, opts };
+        return new Promise(() => {});
+      };
+      let error: unknown;
+      const pending = callGateway({ method: "health", timeoutMs }).catch((caught: unknown) => {
+        error = caught;
+      });
+      await vi.advanceTimersByTimeAsync(expected - 1);
+      expect(lastRequestOptions?.opts?.timeoutMs).toBe(expected);
+      expect(error).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(error).toMatchObject({ kind: "timeout", timeoutMs: expected });
+      await pending;
+    },
+  );
+
+  it.each([
+    [undefined, 40_000],
+    [75_000, 75_000],
+  ] as const)(
+    "uses setup detection's fallback only without config (%s)",
+    async (configured, expected) => {
+      setGatewayConfig({ mode: "local", callTimeoutMs: configured });
+      await callGateway({ method: "openclaw.setup.detect" });
+      expect(lastRequestOptions?.opts?.timeoutMs).toBe(expected);
+    },
+  );
+
+  it("keeps the devices request budget after a separately bounded handshake", async () => {
+    const { callDevicesGateway } = await import("../cli/devices-cli-gateway.js");
+    await callDevicesGateway("device.pair.list", {
+      config: {
+        gateway: { mode: "local", callTimeoutMs: 1_234 },
+        timeouts: { "cli.devices-cli-gateway.devices": 500, "gateway.preauth-handshake": 25_000 },
+      },
+      json: true,
+    });
+    expect(eventLoopReadyState.calls[0]?.maxWaitMs).toBe(25_000);
+    expect(lastRequestOptions?.opts?.timeoutMs).toBe(500);
+  });
+
+  it("uses the local request preference, not the local target, with an authenticated URL", async () => {
+    setGatewayConfig({ mode: "local", callTimeoutMs: 20_000 });
+    const url = "ws://127.0.0.1:19990";
+    await callGatewayCli({ method: "health", url, token: "fixture" });
+    expect(lastClientOptions?.url).toBe(url);
+    expect(lastRequestOptions?.opts?.timeoutMs).toBe(20_000);
+  });
+
+  it.each(["hello", "clean-prehello-close-then-hello"] as const)(
+    "ends a configured request after its own deadline, not the handshake grace (%s)",
+    async (mode) => {
+      startMode = mode;
+      const env = captureEnv(["OPENCLAW_HANDSHAKE_TIMEOUT_MS"]);
+      try {
+        process.env.OPENCLAW_HANDSHAKE_TIMEOUT_MS = "30000";
+        setGatewayConfig({ mode: "local", callTimeoutMs: 250 });
+        vi.useFakeTimers();
+        gatewayClientRequest = async (method, params, opts) => {
+          lastRequestOptions = { method, params, opts };
+          return new Promise(() => {});
+        };
+        let error: unknown;
+        const pending = callGateway({ method: "health" }).catch((caught: unknown) => {
+          error = caught;
+        });
+        await vi.advanceTimersByTimeAsync(249);
+        expect(eventLoopReadyState.calls[0]?.maxWaitMs).toBe(30_000);
+        expect(lastRequestOptions?.opts?.timeoutMs).toBe(250);
+        expect(error).toBeUndefined();
+        lastClientOptions?.onHelloOk?.(makeStubGatewayHello());
+        await vi.advanceTimersByTimeAsync(1);
+        expect(error).toMatchObject({ kind: "timeout", timeoutMs: 250 });
+        await pending;
+      } finally {
+        env.restore();
+      }
+    },
+  );
+
+  it.each([
+    [undefined, 10_000],
+    [45_000, 45_000],
+  ] as const)(
+    "keeps preauth %s independent of a short default request",
+    async (preauth, expected) => {
+      const env = captureEnv([
+        "OPENCLAW_HANDSHAKE_TIMEOUT_MS",
+        "OPENCLAW_TEST_HANDSHAKE_TIMEOUT_MS",
+      ]);
+      try {
+        deleteTestEnvValue("OPENCLAW_HANDSHAKE_TIMEOUT_MS");
+        deleteTestEnvValue("OPENCLAW_TEST_HANDSHAKE_TIMEOUT_MS");
+        getRuntimeConfig.mockReturnValue({
+          gateway: { mode: "local", callTimeoutMs: 250 },
+          timeouts: preauth === undefined ? undefined : { "gateway.preauth-handshake": preauth },
+        });
+        await callGateway({ method: "health" });
+        expect(eventLoopReadyState.calls[0]?.maxWaitMs).toBe(expected);
+        expect(lastRequestOptions?.opts?.timeoutMs).toBe(250);
+      } finally {
+        env.restore();
+      }
+    },
+  );
+
+  it("starts an equal configured request budget on hello, not at startup", async () => {
+    startMode = "silent";
+    vi.useFakeTimers();
+    vi.stubEnv("OPENCLAW_HANDSHAKE_TIMEOUT_MS", "30000");
+    try {
+      setGatewayConfig({ mode: "local", callTimeoutMs: 30_000 });
+      gatewayClientRequest = vi.fn(() => new Promise<never>(() => {}));
+      const failed = vi.fn();
+      const pending = callGateway({ method: "health" }).catch(failed);
+      await vi.waitFor(() => expect(startCalls).toBe(1));
+      await vi.advanceTimersByTimeAsync(25_000);
+      lastClientOptions?.onHelloOk?.(makeStubGatewayHello());
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(failed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(failed).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "timeout", timeoutMs: 30_000 }),
+      );
+      await pending;
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    ["health", undefined, undefined, undefined, 30_000, 10_000],
+    ["openclaw.setup.detect", undefined, undefined, undefined, 40_000, 40_000],
+    ["openclaw.setup.detect", 12_000, undefined, undefined, 30_000, 12_000],
+    ["openclaw.setup.detect", 12_000, 18_000, undefined, 30_000, 18_000],
+    ["openclaw.setup.detect", 12_000, 18_000, "500", 500, 500],
+  ] as const)(
+    "resolves gateway call %s with operation %s, gateway %s, and flag %s",
+    async (method, operation, configured, flag, startup, request) => {
+      const { registerGatewayCli } = await import("../cli/gateway-cli/register.js");
+      const env = captureEnv(["OPENCLAW_HANDSHAKE_TIMEOUT_MS"]);
+      try {
+        process.env.OPENCLAW_HANDSHAKE_TIMEOUT_MS = "30000";
+        getRuntimeConfig.mockReturnValue({
+          gateway: { mode: "local", auth: { mode: "none" }, callTimeoutMs: configured },
+          timeouts: operation === undefined ? {} : { "cli.gateway.setup-detect": operation },
+        } satisfies OpenClawConfig);
+        await runRegisteredCli({
+          register: registerGatewayCli,
+          argv: ["gateway", "call", method, "--json", ...(flag ? ["--timeout", flag] : [])],
+        });
+        expect(eventLoopReadyState.calls[0]?.maxWaitMs).toBe(startup);
+        expect(lastRequestOptions?.opts?.timeoutMs).toBe(request);
+      } finally {
+        env.restore();
+      }
+    },
+  );
+
   it("retains a safe startup deadline with handshake environment", async () => {
     const handshakeEnv = captureEnv(["OPENCLAW_HANDSHAKE_TIMEOUT_MS"]);
     try {
       process.env.OPENCLAW_HANDSHAKE_TIMEOUT_MS = "30000";
       startMode = "silent";
-      setLocalLoopbackGatewayConfig();
+      setGatewayConfig({ mode: "local", callTimeoutMs: 250 });
       vi.useFakeTimers();
       let error: unknown;
       const promise = callGateway({ method: "health" }).catch((caught: unknown) => {
@@ -1300,8 +1489,8 @@ describe("callGateway error details", () => {
     await outcome;
   });
 
-  it("disables the request and wrapper deadline when timeout is null", async () => {
-    setLocalLoopbackGatewayConfig();
+  it("disables the configured request and wrapper deadline when timeout is null", async () => {
+    setGatewayConfig({ mode: "local", callTimeoutMs: 250 });
     vi.useFakeTimers();
     let releaseRequest: (() => void) | undefined;
 
@@ -1330,6 +1519,41 @@ describe("callGateway error details", () => {
     }
     releaseRequest();
     await expect(promise).resolves.toEqual({ ok: true });
+  });
+
+  it("reuses the recovered logs.tail connection past startup expiry after the first page", async () => {
+    startMode = "clean-prehello-close-then-hello";
+    vi.useFakeTimers();
+    const first = { cursor: 1, lines: ["first"] };
+    const next = { cursor: 2, lines: ["next"] };
+    const request = vi
+      .fn<GatewayClientRequestImpl>()
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(next);
+    gatewayClientRequest = request;
+    const follow: LogsFollowConnection = {};
+    const opts = {
+      config: { gateway: { callTimeoutMs: 250 } },
+      token: "fixture",
+      json: true,
+      timeoutMs: 30_000,
+    };
+    const extra = { deviceIdentity: null };
+    try {
+      await expect(requestLogsTail(opts, {}, extra, follow)).resolves.toEqual(first);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(requestLogsTail(opts, { cursor: 1 }, extra, follow)).resolves.toEqual(next);
+      expect(startCalls).toBe(1);
+      expect(
+        request.mock.calls.map(([method, params, options]) => [method, params, options?.timeoutMs]),
+      ).toEqual([
+        ["logs.tail", {}, null],
+        ["logs.tail", { cursor: 1 }, null],
+      ]);
+    } finally {
+      follow.close?.();
+      await follow.closed;
+    }
   });
 
   it("lets delegated session cleanup finish beyond both passive-read deadlines", async () => {

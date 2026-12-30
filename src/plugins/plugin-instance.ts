@@ -1,4 +1,5 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasInternalDiagnosticEventInterest } from "../infra/diagnostic-event-listener-presence.js";
 import { areDiagnosticsEnabledForProcess } from "../infra/diagnostic-events.js";
 import {
@@ -60,7 +61,7 @@ export type {
 } from "./plugin-replacement-operation.js";
 export { readPluginReplacementOperation } from "./plugin-replacement-operation.js";
 
-const SHUTDOWN_TIMEOUT_MS = 5_000;
+const getShutdownTimeoutMs = () => resolveTimeoutMs("plugins.plugin-instance.shutdown", 5_000);
 const log = createSubsystemLogger("plugins/cleanup");
 
 const callTraces = new WeakMap<object, DiagnosticTraceContext>();
@@ -668,7 +669,7 @@ export class PluginInstance {
       this.pluginId,
       this.waiters,
       () => [...this.calls.keys()].every(ignored),
-      signal ?? SHUTDOWN_TIMEOUT_MS,
+      signal ?? getShutdownTimeoutMs(),
     );
   }
 
@@ -736,7 +737,7 @@ export class PluginInstance {
               }
             }
             phase = "running the plugin’s cleanup steps";
-            const deadline = performance.now() + SHUTDOWN_TIMEOUT_MS;
+            const deadline = performance.now() + getShutdownTimeoutMs();
             this.abortDisposal(work);
             const moduleCleanups: Array<() => void | Promise<void>> = [];
             for (const [cleanup, kind] of Array.from(this.cleanups).toReversed()) {
@@ -841,14 +842,14 @@ export class PluginInstance {
               `Other parts of OpenClaw still using this plugin: ${fact.retainedConsumerCount}`,
           ].filter(Boolean);
           const error = new PluginInstanceDrainTimeoutError(
-            `The ${this.pluginId} plugin is still stopping after ${SHUTDOWN_TIMEOUT_MS / 1000} seconds. OpenClaw is ${phase}. ${details.join(". ")}.`,
+            `The ${this.pluginId} plugin is still stopping after ${getShutdownTimeoutMs() / 1000} seconds. OpenClaw is ${phase}. ${details.join(". ")}.`,
             settled,
             {},
             fact,
           );
           log.warn(error.message);
           resolve({ errors: [error, ...terminalFailures] });
-        }, SHUTDOWN_TIMEOUT_MS);
+        }, getShutdownTimeoutMs());
         void physical.then(resolve, reject).finally(() => clearTimeout(timer));
       });
       this.disposal = { observed, settled: physical };

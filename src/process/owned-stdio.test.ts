@@ -8,6 +8,7 @@ vi.mock("./supervisor/adapters/child.js", () => ({ createChildAdapter: createChi
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
   createChild.mockReset();
+  vi.unstubAllEnvs();
   vi.useRealTimers();
 });
 
@@ -47,9 +48,18 @@ describe("owned stdio startup cleanup", () => {
     await rejected;
   });
 
-  it.each(["rejected", "unsettled"])(
-    "reports %s constructor cleanup as uncertainty rather than an ordinary spawn error",
-    async (outcome) => {
+  it.each([
+    ["rejected", undefined, "owner lost"],
+    ["unsettled", undefined, "within 5s"],
+    ["unsettled", 250, "within 0.25s"],
+    ["unsettled", 12_000, "within 12s"],
+  ] as const)(
+    "reports %s constructor cleanup as uncertainty rather than an ordinary spawn error (budget %s)",
+    async (outcome, configured, message) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "process.owned-stdio.startup-cleanup": configured }),
+      );
       const cleanup = createDeferred();
       const original = new Error("startup failed after admission");
       createChild.mockImplementation(({ onSpawnCleanup }) => {
@@ -65,7 +75,12 @@ describe("owned stdio startup cleanup", () => {
           (failure: unknown) => failure,
         );
         if (outcome === "unsettled") {
-          await vi.advanceTimersByTimeAsync(5_000);
+          const settled = vi.fn();
+          void starting.then(settled);
+          await vi.advanceTimersByTimeAsync((configured ?? 5_000) - 1);
+          expect(settled).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+          expect(settled).toHaveBeenCalledOnce();
         }
         const error = await starting;
         expect(error).toBeInstanceOf(OwnedStdioCleanupError);
@@ -75,7 +90,7 @@ describe("owned stdio startup cleanup", () => {
         expect(((error as Error).cause as AggregateError).errors).toEqual([
           original,
           expect.objectContaining({
-            message: outcome === "rejected" ? "owner lost" : expect.stringContaining("within 5s"),
+            message: outcome === "rejected" ? message : expect.stringContaining(message),
           }),
         ]);
       } finally {

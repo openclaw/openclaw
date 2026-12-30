@@ -1,4 +1,6 @@
 import { parseArgs } from "node:util";
+import { resolveTimeoutSeconds } from "../config/timeout-defaults.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   normalizeBackupRetention,
   resolveBackupNamespace,
@@ -67,7 +69,14 @@ export function isScheduledBackupCommand(
   );
 }
 
-export function buildBackupScheduleJob(spec: BackupScheduleSpec): CronJobCreate {
+export function resolveScheduledBackupTimeoutSeconds(config?: Pick<OpenClawConfig, "timeouts">) {
+  return resolveTimeoutSeconds("cron.backup", 24 * 60 * 60, config);
+}
+
+export function buildBackupScheduleJob(
+  spec: BackupScheduleSpec,
+  config?: Pick<OpenClawConfig, "timeouts">,
+): CronJobCreate {
   const argv: string[] = [...BACKUP_COMMANDS[spec.mode]];
   if (spec.mode === "git") {
     argv.push("--repository", spec.repository);
@@ -106,7 +115,11 @@ export function buildBackupScheduleJob(spec: BackupScheduleSpec): CronJobCreate 
     schedule: { kind: "every", everyMs: spec.everyMs },
     sessionTarget: "isolated",
     wakeMode: "now",
-    payload: { kind: "command", argv, timeoutSeconds: 24 * 60 * 60 },
+    payload: {
+      kind: "command",
+      argv,
+      timeoutSeconds: resolveScheduledBackupTimeoutSeconds(config),
+    },
     delivery: { mode: "none" },
   };
 }

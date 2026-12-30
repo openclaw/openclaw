@@ -12,6 +12,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runExec } from "../process/exec.js";
 import { signalProcessTree } from "../process/kill-tree.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -66,7 +67,10 @@ export async function findTailscaleBinary(platform = process.platform): Promise<
       return false;
     }
     try {
-      await runExec(filePath, ["version"], { env: TAILSCALE_CLI_ENV, timeoutMs: 3000 });
+      await runExec(filePath, ["version"], {
+        env: TAILSCALE_CLI_ENV,
+        timeoutMs: resolveTimeoutMs("infra.tailscale.check-binary", 3000),
+      });
       return true;
     } catch {
       return false;
@@ -125,7 +129,7 @@ export async function getTailnetHostname(exec: typeof runExec = runExec, detecte
     try {
       const { stdout } = await exec(candidate, ["status", "--json"], {
         env: TAILSCALE_CLI_ENV,
-        timeoutMs: 5000,
+        timeoutMs: resolveTimeoutMs("infra.tailscale", 5000),
         maxBuffer: 16 * 1024 * 1024,
       });
       return tailnetHostnameFromStatus(stdout ? parsePossiblyNoisyJsonObject(stdout) : {});
@@ -303,7 +307,7 @@ async function startTailscaleRouteOwner(
           );
         });
       }),
-    TAILSCALE_ROUTE_START_TIMEOUT_MS,
+    resolveTimeoutMs("infra.tailscale-route-start", TAILSCALE_ROUTE_START_TIMEOUT_MS),
     () => {
       startupDeadlineExpired = true;
       throw new Error("Tailscale route claim did not become ready within 15 seconds");
@@ -326,7 +330,12 @@ async function startTailscaleRouteOwner(
     } else {
       worker.kill("SIGTERM");
     }
-    if (await settlesWithin(exited, TAILSCALE_ROUTE_STOP_TIMEOUT_MS)) {
+    if (
+      await settlesWithin(
+        exited,
+        resolveTimeoutMs("infra.tailscale-route-stop", TAILSCALE_ROUTE_STOP_TIMEOUT_MS),
+      )
+    ) {
       if (stopFailure) {
         throw stopFailure;
       }
@@ -428,7 +437,7 @@ async function claimTailscaleRouteOwned(
     const exec = (args: string[]) =>
       runExec(bin, [...prefix, ...args], {
         env: TAILSCALE_CLI_ENV,
-        timeoutMs: 5000,
+        timeoutMs: resolveTimeoutMs("infra.tailscale.exec", 5000),
         maxBuffer: 400_000,
         signal: params.signal,
       }).finally(() => params.signal?.throwIfAborted());
@@ -511,7 +520,7 @@ export async function getTailnetHostnameAfterServe(
     async () => {
       const { stdout } = await exec(candidate, ["status", "--json"], {
         env: TAILSCALE_CLI_ENV,
-        timeoutMs: 5000,
+        timeoutMs: resolveTimeoutMs("infra.tailscale", 5000),
         maxBuffer: 16 * 1024 * 1024,
         logOutput: false,
       });
@@ -587,7 +596,7 @@ export async function hasTailscaleFunnelRouteForPort(port: number): Promise<bool
   const { stdout } = await runExec(tailscaleBin, ["funnel", "status", "--json"], {
     env: TAILSCALE_CLI_ENV,
     maxBuffer: 200_000,
-    timeoutMs: 5_000,
+    timeoutMs: resolveTimeoutMs("infra.tailscale.has-tailscale-funnel-route-for-port", 5_000),
   });
   const parsed = stdout ? parsePossiblyNoisyJsonObject(stdout) : {};
   for (const proxy of funnelStatusBackendsForPort(parsed)) {
@@ -710,7 +719,7 @@ export async function readTailscaleWhoisIdentity(
     const tailscaleBin = await getTailscaleBinary();
     const result = await exec(tailscaleBin, ["whois", "--json", normalized], {
       env: TAILSCALE_CLI_ENV,
-      timeoutMs: opts?.timeoutMs ?? 5_000,
+      timeoutMs: opts?.timeoutMs ?? resolveTimeoutMs("infra.tailscale.whois-identity", 5_000),
       maxBuffer: 200_000,
     });
     const parsed = result.stdout ? parsePossiblyNoisyJsonObject(result.stdout) : {};

@@ -273,20 +273,41 @@ describe("embedded run ownership", () => {
     expect(cancel).toHaveBeenCalledWith("superseded");
   });
 
-  it("cancels a detached handle during stuck recovery", async () => {
-    vi.useFakeTimers();
-    const abort = vi.fn();
-    const handle = createEmbeddedRunHandle({ abort, runId: "detached-stuck" });
-    setDetachedEmbeddedRun(sessionId, handle);
-    const pending = abortAndDrainEmbeddedAgentRun({
-      sessionId,
-      reason: "stuck_recovery",
-      settleMs: 100,
-    });
-    expect(abort).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(100);
-    await expect(pending).resolves.toEqual({ aborted: true, drained: false, forceCleared: false });
-  });
+  it.each([
+    { configured: undefined, settleMs: undefined, expected: 15_000 },
+    { configured: 500, settleMs: undefined, expected: 500 },
+    { configured: 25_000, settleMs: undefined, expected: 25_000 },
+    { configured: 500, settleMs: 100, expected: 100 },
+  ])(
+    "cancels a detached handle with a $expected ms drain",
+    async ({ configured, settleMs, expected }) => {
+      vi.useFakeTimers();
+      const abort = vi.fn();
+      const handle = createEmbeddedRunHandle({ abort, runId: "detached-stuck" });
+      setDetachedEmbeddedRun(sessionId, handle);
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "agents.runs.abort-and-drain-captured-embedded-agent-run": configured }),
+      );
+      try {
+        const settled = vi.fn();
+        void abortAndDrainEmbeddedAgentRun({ sessionId, reason: "stuck_recovery", settleMs }).then(
+          settled,
+        );
+        expect(abort).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(expected - 1);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledWith({
+          aborted: true,
+          drained: false,
+          forceCleared: false,
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("expires stuck recovery as run_stalled even with a live embedded handle", async () => {
     vi.useFakeTimers();
@@ -404,6 +425,34 @@ describe("embedded run ownership", () => {
     expect(second?.abort()).toBe(false);
     unused(firstAbort, secondAbort);
   });
+
+  it.each([
+    [undefined, 450],
+    [200, 200],
+  ] as const)(
+    "resolves the captured run-end default without masking %s",
+    async (explicit, expected) => {
+      vi.useFakeTimers();
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "agents.runs.end": 450 }));
+      const handle = createRunHandle({ runId: "run-end" });
+      setActiveEmbeddedRun(sessionId, handle, sessionKey);
+      const target = captureEmbeddedRunDrainTarget(sessionId, { agentId: "main" })!;
+      try {
+        const finished = vi.fn();
+        const pending = target.waitForEnd(explicit).then(finished);
+        await vi.advanceTimersByTimeAsync(expected - 1);
+        expect(finished).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await pending;
+        expect(finished).toHaveBeenCalledWith(false);
+      } finally {
+        target.release();
+        clearActiveEmbeddedRun(sessionId, handle);
+        vi.unstubAllEnvs();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("joins the original producer after replacement even if the observer releases", async () => {
     const original = createRunHandle({ runId: "original" });

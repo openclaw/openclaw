@@ -74,11 +74,12 @@ export async function installPluginFromNpmSpec(
   }
   const parsedSpec = parsed.parsed;
 
+  const lookup = { installTimeoutMs: timeoutMs, config: params.config, signal: params.signal };
   const preparedMetadata = params.npmMetadata?.spec === spec ? params.npmMetadata : undefined;
   const metadataResult = preparedMetadata
     ? { ok: true as const, metadata: preparedMetadata.metadata }
     : await withInstallActivity(logger, "resolve", () =>
-        resolveNpmSpecMetadata({ spec, timeoutMs, signal: params.signal }),
+        resolveNpmSpecMetadata({ spec, ...lookup }),
       );
   if (!metadataResult.ok) {
     return {
@@ -109,8 +110,7 @@ export async function installPluginFromNpmSpec(
         : await resolveTrustedOfficialPrereleaseResolution({
             spec: parsedSpec,
             resolvedPrereleaseVersion: npmResolution.version,
-            timeoutMs,
-            signal: params.signal,
+            lookup,
           })
       : null;
     if (trustedResolution) {
@@ -142,8 +142,7 @@ export async function installPluginFromNpmSpec(
       parsedSpec,
       expectedPluginId,
       currentResolution: npmResolution,
-      timeoutMs,
-      signal: params.signal,
+      lookup,
       logger,
     });
     if (compatibleResolution) {
@@ -235,7 +234,7 @@ export async function installPluginFromNpmSpec(
       },
       extensionsDir: params.extensionsDir,
       npmDir: params.npmDir,
-      timeoutMs,
+      timeoutMs: params.timeoutMs,
       workTimeoutMs,
       signal: params.signal,
       logger,

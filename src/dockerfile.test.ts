@@ -272,12 +272,20 @@ describe("Dockerfile", () => {
     const dockerfile = await readDockerfile("Dockerfile", true);
     expect(dockerfile).toContain('== "fpr" {');
     expect(dockerfile).not.toContain('\\"fpr\\"');
-    expect(dockerfile).toMatch(
-      /curl -fsSL --connect-timeout 10 --max-time 120\s+https:\/\/download\.docker\.com\/linux\/debian\/gpg -o \/tmp\/docker\.gpg\.asc/u,
+    const keyUrl = "https://download.docker.com/linux/debian/gpg";
+    expect(dockerfile.split(keyUrl)).toHaveLength(2);
+    const anchor = dockerfile.indexOf(keyUrl);
+    const beforeDownload = dockerfile.slice(0, anchor).trimEnd();
+    expectInOrder(
+      beforeDownload,
+      "ARG DOCKER_GPG_CONNECT_TIMEOUT_SECONDS=10\n",
+      "ARG DOCKER_GPG_DOWNLOAD_TIMEOUT_SECONDS=120\n",
+      'curl -fsSL --connect-timeout "$DOCKER_GPG_CONNECT_TIMEOUT_SECONDS"',
     );
-    const anchor = dockerfile.indexOf(
-      "https://download.docker.com/linux/debian/gpg -o /tmp/docker.gpg.asc",
+    expect(beforeDownload).toMatch(
+      /curl -fsSL --connect-timeout "\$DOCKER_GPG_CONNECT_TIMEOUT_SECONDS" --max-time "\$DOCKER_GPG_DOWNLOAD_TIMEOUT_SECONDS"$/u,
     );
+    expect(dockerfile).toContain(keyUrl + " -o /tmp/docker.gpg.asc &&");
     const slice = dockerfile.slice(anchor);
     expectContains(slice, '$1 == "pub"', '[ "$docker_gpg_pub_count" != "1" ]');
     expect(slice).not.toContain('\\"pub\\"');

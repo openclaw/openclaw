@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS } from "../daemon/launchd-plist.js";
 import { escapeXml } from "../shared/xml.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "./gateway-shutdown-budget.js";
@@ -53,7 +54,9 @@ function systemdControl(plan: RecoveryPlan, run: RunCommand): GatewayServiceCont
     startLimit: async () => Number(await systemctlShow(run, gateway, "StartLimitBurst")) || 10,
     stop: async () => {
       const limit = await systemctlShow(run, gateway, "TimeoutStopUSec");
-      const stopMs = parseSystemdSpanMs(limit) ?? GATEWAY_SERVICE_STOP_TIMEOUT_MS;
+      const stopMs =
+        parseSystemdSpanMs(limit) ??
+        resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS);
       const stopped = await run(["systemctl", "--user", "stop", gateway], {
         timeoutMs: stopMs + 6e4,
       });

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { resolveHostAccountAvatar } from "../infra/host-account-avatar.js";
 import { readResponseWithLimit } from "../infra/http-response-body.js";
@@ -79,7 +80,12 @@ async function fetchRemoteAvatar(url: string): Promise<RemoteAvatarResult> {
   try {
     const response = await fetch(url, {
       headers: { Accept: "image/webp,image/png,image/jpeg,image/gif" },
-      signal: AbortSignal.timeout(REMOTE_AVATAR_FETCH_TIMEOUT_MS),
+      signal: AbortSignal.timeout(
+        resolveTimeoutMs(
+          "gateway.user-profiles-http.remote-avatar-fetch",
+          REMOTE_AVATAR_FETCH_TIMEOUT_MS,
+        ),
+      ),
       redirect: url.startsWith(GRAVATAR_BASE_URL + "/") ? "follow" : "error",
     });
     if (response.status === 404) {
@@ -277,7 +283,12 @@ export async function handleUserProfileAvatarHttpRequest(
   const stopWatchingDisconnect = watchClientDisconnect(req, res, clientAbort);
   const waiterSignal = AbortSignal.any([
     clientAbort.signal,
-    AbortSignal.timeout(REMOTE_AVATAR_TOTAL_TIMEOUT_MS),
+    AbortSignal.timeout(
+      resolveTimeoutMs(
+        "gateway.user-profiles-http.remote-avatar-total",
+        REMOTE_AVATAR_TOTAL_TIMEOUT_MS,
+      ),
+    ),
   ]);
   let transientFailure = false;
   try {

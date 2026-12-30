@@ -1,9 +1,46 @@
 import type { SQLInputValue, SQLOutputValue } from "node:sqlite";
 import type { MessagePort } from "node:worker_threads";
+import {
+  POSTGRES_CONNECT_TIMEOUT_MS,
+  POSTGRES_STATEMENT_TIMEOUT_MS,
+} from "../database-engine/policy.js";
 import type { PostgresStatementBatch } from "../diagnostic-process-types.js";
 import type { PostgresTrace } from "../diagnostic-trace-propagation.js";
 
-export type PostgresBridge = {
+export const POSTGRES_TRANSPORT_TIMEOUT_MS = 10_000;
+export const POSTGRES_CLIENT_GRACE_MS = 10_000;
+export const POSTGRES_REPLY_GRACE_MS = 20_000;
+
+type PostgresBridgeSettings = {
+  connectTimeoutMs: number;
+  transportTimeoutMs: number;
+  statementTimeoutMs: number;
+  lockTimeoutMs: number;
+  readOnly: boolean;
+};
+
+export function postgresSetupTimeoutMs(
+  settings: PostgresBridgeSettings,
+  phase: "connect" | "idle",
+) {
+  const queries = 1 + Number(settings.readOnly) + Number(phase === "idle");
+  return settings.connectTimeoutMs + queries * settings.transportTimeoutMs;
+}
+
+export function postgresIdleSetupAllowanceMs(
+  settings: PostgresBridgeSettings,
+  statementWindowMs: number,
+) {
+  const setupWindowMs = postgresSetupTimeoutMs(settings, "idle") + POSTGRES_CLIENT_GRACE_MS;
+  return setupWindowMs > statementWindowMs ||
+    settings.statementTimeoutMs !== POSTGRES_STATEMENT_TIMEOUT_MS ||
+    settings.connectTimeoutMs > POSTGRES_CONNECT_TIMEOUT_MS ||
+    settings.transportTimeoutMs > POSTGRES_TRANSPORT_TIMEOUT_MS
+    ? setupWindowMs
+    : 0;
+}
+
+export type PostgresBridge = PostgresBridgeSettings & {
   port: MessagePort;
   control: Int32Array;
   service: Int32Array;
@@ -53,6 +90,7 @@ export type BridgeCommand =
 export type BridgeRequest = BridgeCommand & {
   id: number;
   deadlineMs: number;
+  workerCutoffAtMs?: number;
   busyServerGraceMs?: number;
 };
 export type BridgeReply = { id: number; batch?: PostgresStatementBatch } & (
@@ -61,15 +99,11 @@ export type BridgeReply = { id: number; batch?: PostgresStatementBatch } & (
   | { reusable: boolean }
   | { error: PostgresErrorData }
 );
-export type BridgeWorkerData = {
+export type BridgeWorkerData = PostgresBridgeSettings & {
   port: MessagePort;
   signal: SharedArrayBuffer;
   url: string;
   schema: string;
-  connectTimeoutMs: number;
-  lockTimeoutMs: number;
-  statementTimeoutMs: number;
-  readOnly?: boolean;
 };
 
 export function preparePostgresQuery(sql: string): {

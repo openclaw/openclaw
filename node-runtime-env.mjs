@@ -1,5 +1,29 @@
 import path from "node:path";
 
+export function resolveTimeoutMs(key, fallbackMs, env = process.env) {
+  const raw = env.OPENCLAW_TIMEOUTS;
+  if (raw) {
+    try {
+      const values = JSON.parse(raw);
+      const value =
+        values &&
+        typeof values === "object" &&
+        !Array.isArray(values) &&
+        Object.hasOwn(values, key) &&
+        values[key];
+      if (Number.isSafeInteger(value) && value > 0 && value <= 2_147_000_000) {
+        return value;
+      }
+    } catch {}
+  }
+  return fallbackMs;
+}
+
+export function resolveTimeoutSeconds(key, fallbackSeconds, env = process.env) {
+  const value = resolveTimeoutMs(key, undefined, env);
+  return value === undefined ? fallbackSeconds : Math.ceil(value / 1_000);
+}
+
 const nativeInspectorLoggingAtStartup = Symbol.for("openclaw.nativeInspectorLoggingAtStartup");
 
 function enablesNativeInspectorLogging(value) {

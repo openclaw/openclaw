@@ -7,6 +7,7 @@ import type {
   WorkspaceFilesystemReadReply,
   WorkspaceFilesystemReply,
 } from "../agents/workspace-filesystem.types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { settlesWithin } from "../shared/settle-within.js";
@@ -94,7 +95,12 @@ function getFsSafeFilesystemPool(): WorkerTaskPool<FsSafeFilesystemCommand, FsSa
       }
       const closing = (owned.closing ??= Promise.all(owned.draining));
       try {
-        if (!(await settlesWithin(closing, 3_000))) {
+        if (
+          !(await settlesWithin(
+            closing,
+            resolveTimeoutMs("infra.filesystem-worker.cleanup", 3_000),
+          ))
+        ) {
           throw new WorkerTaskError("Filesystem worker cleanup is still pending", "unavailable");
         }
       } finally {
@@ -110,7 +116,7 @@ function getFsSafeFilesystemPool(): WorkerTaskPool<FsSafeFilesystemCommand, FsSa
   return (runtime.pool ??= new WorkerTaskPool<FsSafeFilesystemCommand, FsSafeFilesystemReply>({
     workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.fsSafeCopy),
     maxWorkers: 2,
-    idleTimeoutMs: 30_000,
+    idleTimeoutMs: resolveTimeoutMs("infra.fs-safe-filesystem.idle", 30_000),
   }));
 }
 
@@ -138,9 +144,15 @@ export async function publishSessionMemoryNote(
     nativeMode,
   };
   const admission = new AbortController();
-  const timer = setTimeout(() => {
-    admission.abort(new WorkerTaskError("Session memory publication queue timed out", "timeout"));
-  }, SESSION_MEMORY_LOCK_WAIT_MS).unref();
+  const timer = setTimeout(
+    () => {
+      admission.abort(new WorkerTaskError("Session memory publication queue timed out", "timeout"));
+    },
+    resolveTimeoutMs(
+      "infra.fs-safe-copy-worker-contract.session-memory-lock-wait",
+      SESSION_MEMORY_LOCK_WAIT_MS,
+    ),
+  ).unref();
   try {
     return await enqueueKeyedTask({
       tails: sessionMemoryWrites,

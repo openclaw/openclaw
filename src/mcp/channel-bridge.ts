@@ -5,6 +5,7 @@ import {
   normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayClient } from "../gateway/client.js";
 import type { ChannelApprovalKind } from "../infra/approval-types.js";
@@ -133,7 +134,7 @@ export class OpenClawChannelBridge {
       mode: GATEWAY_CLIENT_MODES.CLI,
       caps: [GATEWAY_CLIENT_CAPS.APPROVALS, GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS],
       scopes: [READ_SCOPE, WRITE_SCOPE, APPROVALS_SCOPE],
-      requestTimeoutMs: 180_000,
+      requestTimeoutMs: resolveTimeoutMs("mcp.channel-bridge.request", 180_000),
       onEvent: (event) => {
         void this.dispatchGatewayEvent(event);
       },
@@ -323,7 +324,7 @@ export class OpenClawChannelBridge {
 
   async waitForEvent(
     filter: WaitFilter,
-    timeoutMs = 30_000,
+    timeoutMs = resolveTimeoutMs("mcp.channel-bridge.event", 30_000),
     signal?: AbortSignal,
   ): Promise<EventWaitResult> {
     signal?.throwIfAborted();

@@ -1,5 +1,6 @@
 import path from "node:path";
 import { z } from "zod";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveUserPath } from "../infra/home-dir.js";
 import {
@@ -27,7 +28,7 @@ export async function createDatabaseMigrationFilesystemBackup(params: {
     stagingRoot: path.dirname(params.output),
     databases: [],
     signal: params.signal,
-    timeoutMs: 30 * 60_000,
+    timeoutMs: resolveTimeoutMs("commands.database-migration-filesystem-backup", 30 * 60_000),
     ioBudget: "deadline",
   });
   parseUpdateStateInspectionWorker(

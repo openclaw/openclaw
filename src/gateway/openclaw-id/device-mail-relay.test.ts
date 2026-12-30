@@ -4,30 +4,72 @@ import {
   signDiscoveryRequest,
   type DeviceMailRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import * as responseBody from "../../infra/http-response-body.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { handleOpenClawIdDeviceMail } from "../server-methods/openclaw-id-device-mail.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 import { relayDeviceMail } from "./device-mail-relay.js";
 import { linkedClaw, nowSeconds, serviceFor } from "./openclaw-id.test-support.js";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(restoreMocksAndEnvs);
+
+async function signedSend() {
+  const claw = await linkedClaw();
+  const body = '{"to":"owners","payload": {"kind":"enrollment"}}';
+  const route = deviceMailRoute("send", claw.clawId, "0");
+  const signature = await signDiscoveryRequest(
+    { ...route, body: new TextEncoder().encode(body), ts: nowSeconds() },
+    claw.device,
+  );
+  const request: DeviceMailRequest = {
+    operation: "send",
+    body,
+    after: "0",
+    signature,
+    idToken: "test-id-token",
+    certificate: claw.cert,
+  };
+  return { claw, body, route, signature, request };
+}
 
 describe("owner-device mailbox relay", () => {
+  it.each([
+    { configured: undefined, fetchMs: 35_000, bodyMs: 5_000, caller: false },
+    { configured: 250, fetchMs: 250, bodyMs: 250, caller: false },
+    { configured: 60_000, fetchMs: 60_000, bodyMs: 60_000, caller: true },
+  ])(
+    "bounds the relay fetch and body ($configured, caller: $caller)",
+    async ({ configured, fetchMs, bodyMs, caller }) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "gateway.device-mail-relay.relay-device-mail": configured }),
+      );
+      const { claw, request } = await signedSend();
+      const deadline = new AbortController();
+      const client = new AbortController();
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({}));
+      const read = vi.spyOn(responseBody, "readResponseWithLimit");
+      await relayDeviceMail({
+        baseUrl: "https://example.test",
+        clawId: claw.clawId,
+        request,
+        activeCertificates: [claw.cert],
+        stillAuthorized: async () => true,
+        signal: caller ? client.signal : undefined,
+      });
+      expect(timeout).toHaveBeenCalledWith(fetchMs);
+      expect(read.mock.lastCall?.[2]?.timeoutMs).toBe(bodyMs);
+      const signal = fetchMock.mock.lastCall?.[1]?.signal;
+      expect(signal?.aborted).toBe(false);
+      const cancellation = new Error("cancelled");
+      (caller ? client : deadline).abort(cancellation);
+      expect(signal?.reason).toBe(cancellation);
+    },
+  );
+
   it("forwards the exact D-signed body and certificate, without Gateway signatures", async () => {
-    const claw = await linkedClaw();
-    const body = '{"to":"owners","payload": {"kind":"enrollment"}}';
-    const route = deviceMailRoute("send", claw.clawId, "0");
-    const signature = await signDiscoveryRequest(
-      { ...route, body: new TextEncoder().encode(body), ts: nowSeconds() },
-      claw.device,
-    );
-    const request: DeviceMailRequest = {
-      operation: "send",
-      body,
-      after: "0",
-      signature,
-      idToken: "test-id-token",
-      certificate: claw.cert,
-    };
+    const { claw, body, route, signature, request } = await signedSend();
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValue(Response.json({ sent: true }));

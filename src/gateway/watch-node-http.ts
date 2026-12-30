@@ -12,6 +12,7 @@ import {
   type ConnectParams,
   type HelloOk,
 } from "../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   getBoundDeviceBootstrapProfile,
@@ -105,8 +106,9 @@ const POLL_PATH = `${BASE_PATH}/poll`;
 const RESULT_PATH = `${BASE_PATH}/result`;
 const CHALLENGE_TTL_MS = 60_000;
 const SIGNATURE_SKEW_MS = 2 * 60_000;
-const POLL_TIMEOUT_MS = 20_000;
-const SESSION_IDLE_MS = 75_000;
+const getSessionIdleMs = () => resolveTimeoutMs("gateway.watch-node-http.session-idle", 75_000);
+const getPollTimeoutMs = (idleMs = getSessionIdleMs()) =>
+  Math.min(resolveTimeoutMs("gateway.watch-node-http.poll", 20_000), idleMs);
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_QUEUED_EVENT_BYTES = 64 * 1024;
 const MAX_QUEUED_BYTES = 512 * 1024;
@@ -270,11 +272,21 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
   };
 
   const armExpiry = (session: WatchNodeSession) => {
+    session.lastSeenAtMs = now();
+    if (session.waiter && !session.expiresTimer) {
+      return;
+    }
     clearTimeout(session.expiresTimer);
     session.expiresTimer = setTimeout(
       () => closeSession(session, "session expired"),
-      SESSION_IDLE_MS,
+      getSessionIdleMs(),
     ).unref();
+  };
+
+  const resumeIdleExpiry = (session: WatchNodeSession) => {
+    if (!session.expiresTimer) {
+      armExpiry(session);
+    }
   };
 
   const sendQueuedEvent = (res: ServerResponse, queued: QueuedNodeEvent): boolean => {
@@ -307,6 +319,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         closeSession(session, "event delivery failed");
         return false;
       }
+      resumeIdleExpiry(session);
       return true;
     }
     if (
@@ -359,7 +372,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
           error: { code: "NOT_CONNECTED", message: session.invalidatedReason },
         };
       }
-      return now() - session.lastSeenAtMs < SESSION_IDLE_MS
+      return now() - session.lastSeenAtMs < getSessionIdleMs()
         ? { ok: true }
         : { ok: false, error: { code: "NOT_CONNECTED", message: "watch node poll expired" } };
     },
@@ -407,7 +420,6 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
       sendUnauthorized(res);
       return;
     }
-    session.lastSeenAtMs = now();
     armExpiry(session);
     operation(session);
   };
@@ -848,7 +860,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
           ...(bootstrapDeviceTokens.length > 0 ? { deviceTokens: bootstrapDeviceTokens } : {}),
           nodeId: session.nodeId,
           protocol: PROTOCOL_VERSION,
-          pollTimeoutMs: POLL_TIMEOUT_MS,
+          pollTimeoutMs: getPollTimeoutMs(),
         });
         handoffResponseCompleted = await responseLifecycle.completed;
         if (!handoffResponseCompleted) {
@@ -948,15 +960,22 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         clearTimeout(session.waiter.timer);
         sendJson(session.waiter.res, 409, { ok: false, reason: "superseded poll" });
       }
+      const idleMs = getSessionIdleMs();
+      const pollMs = getPollTimeoutMs(idleMs);
+      if (pollMs === idleMs) {
+        clearTimeout(session.expiresTimer);
+        session.expiresTimer = undefined;
+      }
       const timer = setTimeout(() => {
         if (session.waiter?.res !== res) {
           return;
         }
         session.waiter = undefined;
+        resumeIdleExpiry(session);
         if (!res.writableEnded) {
           sendJson(res, 200, { ok: true, event: null });
         }
-      }, POLL_TIMEOUT_MS).unref();
+      }, pollMs).unref();
       session.waiter = { res, timer };
       res.once("close", () => {
         if (!res.writableEnded && session.waiter?.res === res) {

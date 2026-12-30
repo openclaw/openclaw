@@ -44,6 +44,8 @@ if (transactionRootStats.isSymbolicLink() || !transactionRootStats.isDirectory()
 const workspaceKey = crypto.createHash("sha256").update(root).digest("hex");`;
 
 export const REMOTE_WORKSPACE_RSYNC_RECEIVER_RUNTIME_JS = String.raw`const receiverArgs = process.argv.slice(receiverArgvIndex);
+const lockTimeoutMs = receiverArgs[0]?.startsWith("--lock-ms=") ? Number(receiverArgs.shift().slice(10)) : 540_000;
+if (!Number.isSafeInteger(lockTimeoutMs) || lockTimeoutMs < 1 || lockTimeoutMs > 2147000000) throw new Error("invalid workspace lock timeout");
 const receiverDestination = receiverArgs.at(-1);
 if (
   receiverArgs[0] !== "--server" ||
@@ -130,6 +132,8 @@ const path = require("node:path");
 const action = "reset";
 ${REMOTE_WORKSPACE_MUTATION_CONTEXT_JS}
 const lockOwnerPid = process.pid;
+const lockTimeoutMs = Number(process.argv[5] ?? 540_000);
+if (!Number.isSafeInteger(lockTimeoutMs) || lockTimeoutMs < 1 || lockTimeoutMs > 2147000000) throw new Error("invalid workspace lock timeout");
 ${REMOTE_WORKSPACE_MUTATION_LOCK_JS}
 ${WORKSPACE_PATH_EXCLUSIONS_JS}
 ${WORKSPACE_STAGED_INPUT_OWNERSHIP_JS}

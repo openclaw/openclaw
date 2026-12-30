@@ -1,5 +1,6 @@
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
+import { addSafeTimeoutDelayGraceMs } from "../../utils/timer-delay.js";
 import type { GatewayRunSignalRequest } from "./run-loop-request.js";
 import { resolveGatewayShutdownBudget } from "./run-loop-shutdown-budget.js";
 import {
@@ -56,7 +57,7 @@ export function createGatewayStartupWatchdog({
       if (ownsProcessLifecycle) {
         retireWatchdog(pendingStartupWatchdog);
         pendingStartupWatchdog = armShutdownHardExitWatchdog({
-          delayMs: timeoutMs + hardExitGraceMs,
+          delayMs: addSafeTimeoutDelayGraceMs(timeoutMs, hardExitGraceMs),
           onError: (error) =>
             gatewayLog.warn(`startup hard-exit watchdog failed: ${formatErrorMessage(error)}`),
         });

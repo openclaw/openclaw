@@ -4,6 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isStringArray, isStringRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { parseTcpPort, parseTcpPortFromArgs } from "../infra/tcp-port.js";
@@ -133,15 +134,16 @@ function launchAgentPrintMatchesEnvironment(
 }
 
 const LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS = 2_000;
-const LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS = 2 * LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS;
+const launchdReloadInspectionTimeoutMs = () =>
+  2 * resolveTimeoutMs("daemon.launchd-inspection-command", LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS);
 
 export function compareLaunchAgentDefinitionSync(
   env: GatewayServiceEnv,
-  timeoutMs = LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS,
+  timeoutMs = launchdReloadInspectionTimeoutMs(),
 ): "match" | "different" | "unknown" {
   const label = resolveLaunchAgentLabel(env);
   const target = `${resolveLaunchAgentGuiDomain()}/${label}`;
-  const deadline = performance.now() + Math.min(timeoutMs, LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS);
+  const deadline = performance.now() + Math.min(timeoutMs, launchdReloadInspectionTimeoutMs());
   const managerEnv = resolveServiceManagerEnv();
   const inspect: InspectLaunchdCommand = (file, args, input) => {
     const remaining = Math.ceil(deadline - performance.now());
@@ -152,7 +154,13 @@ export function compareLaunchAgentDefinitionSync(
       env: managerEnv,
       input,
       encoding: "utf8",
-      timeout: Math.min(remaining, LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS),
+      timeout: Math.min(
+        remaining,
+        resolveTimeoutMs(
+          "daemon.launchd-inspection-command",
+          LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS,
+        ),
+      ),
     });
     return result.error || result.status !== 0 ? undefined : result.stdout;
   };
@@ -229,7 +237,10 @@ async function readLoadedLaunchAgentJob(
       ? "system"
       : resolveLaunchAgentGuiDomain();
   const target = `${domain}/${label}`;
-  const result = await execLaunchctl(["print", target], options.timeoutMs ?? 5_000);
+  const result = await execLaunchctl(
+    ["print", target],
+    options.timeoutMs ?? resolveTimeoutMs("daemon.launchd.loaded-launch-agent-state", 5_000),
+  );
   if (isLaunchctlNotLoaded(result)) {
     return null;
   }
@@ -378,7 +389,12 @@ export async function readLaunchAgentProgramArguments(
   });
   if (!command && options?.requireEffective && !options.allowMissingDefinition) {
     const timeoutMs =
-      options.timeoutMs && options.timeoutMs > 0 ? Math.min(options.timeoutMs, 5_000) : 5_000;
+      options.timeoutMs && options.timeoutMs > 0
+        ? Math.min(
+            options.timeoutMs,
+            resolveTimeoutMs("daemon.launchd.launch-agent-program-arguments", 5_000),
+          )
+        : resolveTimeoutMs("daemon.launchd.launch-agent-program-arguments", 5_000);
     const [probe, system] = await Promise.all([
       probeLaunchAgentState(`${resolveLaunchAgentGuiDomain()}/${label}`, timeoutMs).catch(
         ignoreNonCleanupCommandError,
@@ -549,7 +565,12 @@ export async function bootstrapLaunchAgentOrThrow(params: {
       params.onMutation?.("enable");
     }
   }
-  const teardownDeadline = performance.now() + LAUNCH_AGENT_BOOTSTRAP_TEARDOWN_TIMEOUT_MS;
+  const teardownDeadline =
+    performance.now() +
+    resolveTimeoutMs(
+      "daemon.launchd.bootstrap-teardown",
+      LAUNCH_AGENT_BOOTSTRAP_TEARDOWN_TIMEOUT_MS,
+    );
   let onFirstAttempt = params.onBootstrapAttempted;
   for (;;) {
     params.assertCurrent?.();
@@ -597,7 +618,7 @@ export async function bootstrapLaunchAgentOrThrow(params: {
         Math.min(
           remainingMs,
           params.deadline?.remainingMs() ?? Infinity,
-          LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS,
+          launchdReloadInspectionTimeoutMs(),
         ),
       ).catch(ignoreNonCleanupCommandError))
     ) {
@@ -786,8 +807,8 @@ type LaunchAgentProbeResult =
   | { state: "unknown"; detail?: string; inspectionReason?: ServiceInspectionReason };
 
 export async function waitForLaunchAgentStart(serviceTarget: string, assertCurrent: () => void) {
-  const deadline = performance.now() + LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS;
-  let probe = await probeLaunchAgentState(serviceTarget, LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS);
+  const deadline = performance.now() + launchdReloadInspectionTimeoutMs();
+  let probe = await probeLaunchAgentState(serviceTarget, launchdReloadInspectionTimeoutMs());
   while (probe.state === "stopped" && probe.runtime.state === "waiting" && probe.runs === 0) {
     await sleep(100);
     assertCurrent();

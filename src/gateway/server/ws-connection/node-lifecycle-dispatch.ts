@@ -1,4 +1,5 @@
 import { raceWithTimeout } from "../../../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { monotonicNow } from "../../../shared/monotonic-time.js";
 
 const NODE_LIFECYCLE_METHODS = new Set(["node.invoke.progress", "node.invoke.result"]);
@@ -28,7 +29,12 @@ export class GatewayNodeLifecycleDispatchTracker {
     return execution;
   }
 
-  async drain(timeoutMs = NODE_LIFECYCLE_DISPATCH_DRAIN_TIMEOUT_MS): Promise<boolean> {
+  async drain(
+    timeoutMs = resolveTimeoutMs(
+      "gateway.node-lifecycle-dispatch.drain",
+      NODE_LIFECYCLE_DISPATCH_DRAIN_TIMEOUT_MS,
+    ),
+  ): Promise<boolean> {
     const deadlineAt = monotonicNow() + Math.max(0, timeoutMs);
     while (this.active.size > 0) {
       const remainingMs = deadlineAt - monotonicNow();

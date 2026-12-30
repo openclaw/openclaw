@@ -3,6 +3,7 @@ import path from "node:path";
 import { probeTreeClone } from "@openclaw/fs-safe/copy";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import type { Result } from "@openclaw/normalization-core/result";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { hasErrnoCode } from "./errno.js";
 
@@ -10,7 +11,7 @@ const NETWORK_FILESYSTEM_MAGIC = new Set([0x6969, 0x517b, 0xff534d42, 0xfe534d42
 const ROLLBACK_FILESYSTEM_MAGIC = new Set([...NETWORK_FILESYSTEM_MAGIC, 0x01021997]);
 const LINUX_BTRFS_SUPER_MAGIC = 0x9123683e;
 const PROC_MOUNTINFO_PATH = "/proc/self/mountinfo";
-const MOUNT_COMMAND_TIMEOUT_MS = 1_000;
+const getMountCommandTimeoutMs = () => resolveTimeoutMs("infra.mount-command", 1_000);
 const NETWORK_FILESYSTEM_TYPES = new Set(["cifs", "smbfs", "smb2", "smb3"]);
 const CROSS_VM_FILESYSTEM_TYPES = new Set([
   "virtiofs",
@@ -104,7 +105,7 @@ function readMountEntries(): Result<MountEntry[], "timeout"> {
         String(
           process.getBuiltinModule("node:child_process").execFileSync("mount", [], {
             killSignal: "SIGKILL",
-            timeout: MOUNT_COMMAND_TIMEOUT_MS,
+            timeout: getMountCommandTimeoutMs(),
           }),
         ),
       ),
@@ -205,7 +206,7 @@ export function setSqliteDirectoryNoCow(directory: string): void {
     .spawnSync("chattr", ["+C", directory], {
       encoding: "utf8",
       killSignal: "SIGKILL",
-      timeout: MOUNT_COMMAND_TIMEOUT_MS,
+      timeout: getMountCommandTimeoutMs(),
       maxBuffer: 4096,
     });
   if (result.error || result.status !== 0) {

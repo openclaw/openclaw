@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { withUpdateCommandExecutor } from "../cli/update-cli/update-command-executor.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
@@ -81,7 +82,10 @@ export async function prepareNodeRuntimeUpdate(params: {
               target: version,
               label: "npm package manifest",
               operation: "npm-registry-package-manifest",
-              bodyTimeoutMs: Math.max(1, UPDATE_NETWORK_TIMEOUT_MS),
+              bodyTimeoutMs: Math.max(
+                1,
+                resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS),
+              ),
             });
             const metadata = normalizeNpmViewMetadata(
               json,
@@ -171,7 +175,10 @@ export async function prepareNodeRuntimeUpdate(params: {
         let archivePath: string;
         if (registryManifest) {
           const { signal, cleanup, refresh } = buildTimeoutAbortSignal({
-            timeoutMs: Math.max(1, UPDATE_NETWORK_TIMEOUT_MS),
+            timeoutMs: Math.max(
+              1,
+              resolveTimeoutMs("infra.update-network", UPDATE_NETWORK_TIMEOUT_MS),
+            ),
             signal: params.signal,
             operation: "npm-registry-package-download",
           });
@@ -223,7 +230,7 @@ export async function prepareNodeRuntimeUpdate(params: {
           const packed = await packNpmSpecToArchive({
             spec,
             cwd: workspace,
-            timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,
+            timeoutMs: resolveTimeoutMs("infra.auto-update-step", AUTO_UPDATE_STEP_TIMEOUT_MS),
             signal: params.signal,
           });
           assertCurrent();
@@ -290,7 +297,10 @@ export async function prepareNodeRuntimeUpdate(params: {
                   staging,
                   npm: resolveNpmCommand([]),
                   node: process.execPath,
-                  timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,
+                  timeoutMs: resolveTimeoutMs(
+                    "infra.auto-update-step",
+                    AUTO_UPDATE_STEP_TIMEOUT_MS,
+                  ),
                   env: { ...env, PATH: env[findPathKey(env)] },
                   inheritIgnoreScripts: true,
                 }),
@@ -304,7 +314,7 @@ export async function prepareNodeRuntimeUpdate(params: {
             const lifecycle = await runPackageUpdateLifecycle({
               packageRoot: releaseRoot,
               manager,
-              timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,
+              timeoutMs: resolveTimeoutMs("infra.auto-update-step", AUTO_UPDATE_STEP_TIMEOUT_MS),
               env,
               runStep: runInstallStep,
               verifyCompleted: () => verifyPackage(releaseRoot),
@@ -326,7 +336,7 @@ export async function prepareNodeRuntimeUpdate(params: {
         const installTarget = await resolveGlobalInstallTarget({
           manager,
           runCommand,
-          timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs("infra.auto-update-step", AUTO_UPDATE_STEP_TIMEOUT_MS),
           pkgRoot: packageRoot,
           honorPackageRoot: true,
           packageName: "openclaw",
@@ -364,7 +374,7 @@ export async function prepareNodeRuntimeUpdate(params: {
           packageName: "openclaw",
           runCommand,
           runStep: runInstallStep,
-          timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs("infra.auto-update-step", AUTO_UPDATE_STEP_TIMEOUT_MS),
           env,
           installCwd: workspace,
           assertCurrent,

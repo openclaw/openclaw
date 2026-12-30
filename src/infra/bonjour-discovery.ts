@@ -5,6 +5,8 @@ import {
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
 import pLimit from "p-limit";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import type { OpenClawConfig } from "../config/types.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { formatHostForUrl } from "./net/hostname.js";
 import { isTailnetIPv4 } from "./tailnet.js";
@@ -61,6 +63,7 @@ export function resolveGatewayDiscoveryEndpoint(
 
 type GatewayBonjourDiscoverOpts = {
   timeoutMs?: number;
+  config?: Pick<OpenClawConfig, "timeouts">;
   wideAreaDomain?: string | null;
   deadlineMs?: number;
   signal?: AbortSignal;
@@ -280,24 +283,40 @@ async function discoverViaDnsSd(
 
 async function discoverWideAreaViaTailnetDns(
   domain: string,
-  timeoutMs: number,
+  discoveryMs: number,
   opts: GatewayBonjourDiscoverOpts,
 ): Promise<GatewayBonjourBeacon[]> {
   if (!domain || domain === "local.") {
     return [];
   }
   const startedAt = Date.now();
-  const remainingMs = () => remainingDiscoveryMs(timeoutMs - (Date.now() - startedAt), opts);
+  const remainingMs = () => remainingDiscoveryMs(discoveryMs - (Date.now() - startedAt), opts);
+
+  const tailscaleTimeoutMs = resolveTimeoutMs(
+    "infra.bonjour-discovery.tailscale-status",
+    700,
+    opts.config,
+  );
+  const ptrTimeoutMs = resolveTimeoutMs("infra.bonjour-discovery.dns-ptr", 250, opts.config);
+  const recordTimeoutMs = resolveTimeoutMs("infra.bonjour-discovery.dns-record", 350, opts.config);
+  const dig = (server: string, name: string, type: "PTR" | "SRV" | "TXT", remaining: number) => {
+    const timeoutMs = Math.min(type === "PTR" ? ptrTimeoutMs : recordTimeoutMs, remaining);
+    return runCommandWithTimeout(
+      ["dig", "+short", `+time=${Math.ceil(timeoutMs / 1000)}`, "+tries=1", server, name, type],
+      { timeoutMs, signal: opts.signal },
+    );
+  };
 
   const tailscaleCandidates = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"];
   let ips: string[] = [];
   for (const candidate of tailscaleCandidates) {
-    if (remainingMs() <= 0) {
+    const budget = remainingMs();
+    if (budget <= 0) {
       break;
     }
     try {
       const res = await runCommandWithTimeout([candidate, "status", "--json"], {
-        timeoutMs: Math.max(1, Math.min(700, remainingMs())),
+        timeoutMs: Math.min(tailscaleTimeoutMs, budget),
         signal: opts.signal,
       });
       ips = parseTailscaleStatusIPv4s(res.stdout);
@@ -329,10 +348,7 @@ async function discoverWideAreaViaTailnetDns(
       return;
     }
     try {
-      const probe = await runCommandWithTimeout(
-        ["dig", "+short", "+time=1", "+tries=1", `@${ip}`, probeName, "PTR"],
-        { timeoutMs: Math.max(1, Math.min(250, budget)), signal: opts.signal },
-      );
+      const probe = await dig(`@${ip}`, probeName, "PTR", budget);
       const lines = normalizeStringEntries(probe.stdout.split("\n"));
       if (lines.length > 0) {
         nameserver = ip;
@@ -361,10 +377,7 @@ async function discoverWideAreaViaTailnetDns(
     }
     const instanceName = ptrName.replace(/\.?_openclaw-gw\._tcp\..*$/, "");
 
-    const srv = await runCommandWithTimeout(
-      ["dig", "+short", "+time=1", "+tries=1", nameserverArg, ptrName, "SRV"],
-      { timeoutMs: Math.max(1, Math.min(350, budget)), signal: opts.signal },
-    ).catch(() => null);
+    const srv = await dig(nameserverArg, ptrName, "SRV", budget).catch(() => null);
     const srvParsed = srv ? parseDigSrv(srv.stdout) : null;
     if (!srvParsed) {
       continue;
@@ -383,10 +396,7 @@ async function discoverWideAreaViaTailnetDns(
       continue;
     }
 
-    const txt = await runCommandWithTimeout(
-      ["dig", "+short", "+time=1", "+tries=1", nameserverArg, ptrName, "TXT"],
-      { timeoutMs: Math.max(1, Math.min(350, txtBudget)), signal: opts.signal },
-    ).catch(() => null);
+    const txt = await dig(nameserverArg, ptrName, "TXT", txtBudget).catch(() => null);
     const txtTokens = (txt?.stdout ?? "")
       .split("\n")
       .flatMap((line) =>
@@ -494,7 +504,8 @@ async function discoverViaAvahi(
 export async function discoverGatewayBeacons(
   opts: GatewayBonjourDiscoverOpts = {},
 ): Promise<GatewayBonjourBeacon[]> {
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs =
+    opts.timeoutMs ?? resolveTimeoutMs("infra.bonjour-discovery", DEFAULT_TIMEOUT_MS, opts.config);
   const platform = process.platform;
   const wideAreaDomain = resolveWideAreaDiscoveryDomain({ configDomain: opts.wideAreaDomain });
   const domains = ["local.", ...(wideAreaDomain ? [wideAreaDomain] : [])];

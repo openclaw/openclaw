@@ -1,9 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/number-coercion";
 import { writeStableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isApprovalNotFoundError } from "../../infra/approval-errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import {
+  DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
+  pluginApprovalTransportTimeoutMs,
+} from "../../infra/plugin-approvals.js";
 import {
   formatSystemRunBindingRecovery,
   prepareSystemRunMutableFileBinding,
@@ -51,7 +56,6 @@ import { readOptionalNonEmptyString } from "./native-hook-relay-utils.js";
 
 type NativeHookRelayDeferredToolApprovalRequester = typeof requestDeferredPluginToolApproval;
 
-const DEFAULT_PERMISSION_TIMEOUT_MS = 120_000;
 const PERMISSION_ALLOW_ALWAYS_TTL_MS = 30 * 60 * 1000;
 const MAX_PERMISSION_APPROVALS_PER_WINDOW = 12;
 const PERMISSION_APPROVAL_WINDOW_MS = 60_000;
@@ -539,7 +543,12 @@ async function requestNativeHookRelayPermissionApproval(
   request: NativeHookRelayPermissionApprovalRequest,
   approvalHost?: NativeHookRelayRegistration["approvalHost"],
 ): Promise<NativeHookRelayPermissionApprovalResult> {
-  const timeoutMs = DEFAULT_PERMISSION_TIMEOUT_MS;
+  const transportTimeoutMs = pluginApprovalTransportTimeoutMs(
+    resolveTimeoutMs(
+      "agents.native-hook-relay-permissions.permission",
+      DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
+    ),
+  );
   const approvalRequest = {
     ...formatNativeHookRelayApprovalPresentation(request),
     severity: "warning" as const,
@@ -550,17 +559,17 @@ async function requestNativeHookRelayPermissionApproval(
       PluginApprovalResolutions.ALLOW_ALWAYS,
       PluginApprovalResolutions.DENY,
     ],
-    timeoutMs,
+    timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
   };
   const requestResult = approvalHost
     ? await approvalHost.requestApproval({
         ...approvalRequest,
-        transportTimeoutMs: timeoutMs + 10_000,
+        transportTimeoutMs,
         signal: request.signal,
       })
     : await callGatewayTool<{ id?: string; decision?: string | null }>(
         "plugin.approval.request",
-        { timeoutMs: timeoutMs + 10_000 },
+        { timeoutMs: transportTimeoutMs },
         {
           ...approvalRequest,
           pluginId: `openclaw-native-hook-relay-${request.provider}`,
@@ -582,7 +591,7 @@ async function requestNativeHookRelayPermissionApproval(
     const waitResult = await waitForNativeHookRelayApprovalDecision({
       approvalId,
       signal: request.signal,
-      timeoutMs,
+      transportTimeoutMs,
       approvalHost,
     });
     if (!waitResult || waitResult.id !== approvalId) {
@@ -605,15 +614,15 @@ async function requestNativeHookRelayPermissionApproval(
 async function waitForNativeHookRelayApprovalDecision(params: {
   approvalId: string;
   signal?: AbortSignal;
-  timeoutMs: number;
+  transportTimeoutMs: number;
   approvalHost?: NativeHookRelayRegistration["approvalHost"];
 }): Promise<{ id?: string; decision?: string | null } | undefined> {
   const pending = params.approvalHost
     ? params.approvalHost
         .waitForApproval({
           approvalId: params.approvalId,
-          timeoutMs: params.timeoutMs,
-          transportTimeoutMs: params.timeoutMs + 10_000,
+          timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
+          transportTimeoutMs: params.transportTimeoutMs,
           signal: params.signal,
         })
         .then((result) =>
@@ -621,7 +630,7 @@ async function waitForNativeHookRelayApprovalDecision(params: {
         )
     : callGatewayTool<{ id?: string; decision?: string | null }>(
         "plugin.approval.waitDecision",
-        { timeoutMs: params.timeoutMs + 10_000 },
+        { timeoutMs: params.transportTimeoutMs },
         { id: params.approvalId },
         { signal: params.signal },
       );

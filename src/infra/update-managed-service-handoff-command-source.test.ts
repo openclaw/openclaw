@@ -15,7 +15,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-function createHelper(closeCode: number | null = null) {
+function createHelper(closeCode: number | null = null, schtasksTimeoutMs = 15_000) {
   const child = Object.assign(new EventEmitter(), {
     stdout: new EventEmitter(),
     stderr: new EventEmitter(),
@@ -33,7 +33,13 @@ function createHelper(closeCode: number | null = null) {
   });
   const run: RunServiceCommand = runInNewContext(
     `${MANAGED_HANDOFF_COMMAND_SOURCE}\nrunServiceCommand;`,
-    { spawn, params: { recoveryTimeoutMs: 2_400_000 }, hasManagedUpdateLease, appendLog, Date },
+    {
+      spawn,
+      params: { recoveryTimeoutMs: 2_400_000, schtasksTimeoutMs },
+      hasManagedUpdateLease,
+      appendLog,
+      Date,
+    },
   );
   return { child, run, spawn, hasManagedUpdateLease, appendLog };
 }
@@ -44,12 +50,15 @@ it.each([
   ["/End", 7_500, undefined, 7_500],
   ["/Run", undefined, 5_000, 5_000],
   ["/Run", undefined, undefined, 15_000, 0],
+  ["/Run", undefined, undefined, 37_000, undefined, 37_000],
+  ["/Run", undefined, undefined, 321, undefined, 321],
+  ["/End", 123, undefined, 123, undefined, 37_000],
   ["systemctl", 120_000, 120_000, 120_000],
   ["launchctl", 120_000, 120_000, 120_000],
 ] as const)(
   "bounds %s command duration",
-  async (operation, deadline, cap, elapsed, closeCode?: number) => {
-    const helper = createHelper(closeCode);
+  async (operation, deadline, cap, elapsed, closeCode?: number, schtasksTimeoutMs?: number) => {
+    const helper = createHelper(closeCode, schtasksTimeoutMs);
     const scheduled = operation.startsWith("/");
     const settled = vi.fn<(result: CommandResult) => void>();
     const command = scheduled ? "schtasks.exe" : operation;

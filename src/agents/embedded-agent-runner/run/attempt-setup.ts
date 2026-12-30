@@ -1,5 +1,6 @@
 import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { getRuntimeConfigSnapshot } from "../../../config/config.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import { buildContextEngineRuntimeSettings } from "../../../context-engine/runtime-settings.js";
@@ -95,7 +96,10 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptInte
     params.preparedThinking ?? prepareEmbeddedThinking(params.thinkLevel, params.model);
   ensureGlobalUndiciEnvProxyDispatcher();
   ensureGlobalUndiciDispatcherStreamTimeouts({
-    timeoutMs: Math.max(params.timeoutMs, DEFAULT_UNDICI_STREAM_TIMEOUT_MS),
+    timeoutMs: Math.max(
+      params.timeoutMs,
+      resolveTimeoutMs("infra.undici-stream", DEFAULT_UNDICI_STREAM_TIMEOUT_MS),
+    ),
   });
 
   const prepStages = createStageTimingTracker(Date.now);

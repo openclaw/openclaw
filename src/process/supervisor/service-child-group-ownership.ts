@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import fs from "node:fs/promises";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { ProcSafeError } from "@openclaw/proc-safe/errors";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   isPidDefinitelyDead,
   isPidDefinitelyDeadAsync,
@@ -375,13 +376,13 @@ export async function isProcessGroupGoneByCensusAsync(pgid: number): Promise<boo
   }
 }
 
-function darwinPids(filter: "-g" | "-P", ids: number[], timeout: number) {
+function darwinPids(filter: "-g" | "-P", ids: number[], timeout: number, cap = 1_000) {
   if (timeout < 1) {
     return undefined;
   }
   const result = spawnSync("/usr/bin/pgrep", ["-a", filter, ids.join(",")], {
     encoding: "utf8",
-    timeout: Math.min(1_000, Math.floor(timeout)),
+    timeout: Math.min(cap, Math.floor(timeout)),
   });
   if (result.error || result.stderr?.trim()) {
     return undefined;
@@ -396,13 +397,17 @@ function darwinPids(filter: "-g" | "-P", ids: number[], timeout: number) {
   return pids.every((pid) => Number.isSafeInteger(pid) && pid > 0) ? pids : undefined;
 }
 
-export function hasLiveOwnedProcessGroupMembers(timeoutMs = 1_000): boolean | undefined {
-  let budget = Math.max(1, Math.min(1_000, timeoutMs));
+export function hasLiveOwnedProcessGroupMembers(timeoutMs?: number): boolean | undefined {
+  const cap = resolveTimeoutMs(
+    "process.service-child-group-ownership.has-live-owned-process-group-members",
+    1_000,
+  );
+  let budget = Math.max(1, Math.min(cap, timeoutMs ?? Infinity));
   let observedOwner = false;
   try {
     if (process.platform === "darwin" && !process.versions.bun) {
       const started = performance.now();
-      const group = darwinPids("-g", [process.pid], budget);
+      const group = darwinPids("-g", [process.pid], budget, cap);
       if (group?.length === 1 && group[0] === process.pid) {
         return false;
       }
@@ -451,7 +456,7 @@ function readLinuxProcessRow(pid: number): ProcessRow | undefined {
   }
 }
 
-function readProcessRows(timeoutMs = 1_000): ProcessRow[] {
+function readProcessRows(remainingMs = Infinity): ProcessRow[] {
   if (process.platform === "linux") {
     return readdirSync("/proc")
       .filter((name) => /^\d+$/.test(name))
@@ -459,7 +464,10 @@ function readProcessRows(timeoutMs = 1_000): ProcessRow[] {
   }
   const listing = spawnSync("/bin/ps", ["-A", "-o", "pid=,ppid=,pgid=,stat=,command="], {
     encoding: "utf8",
-    timeout: timeoutMs,
+    timeout: Math.min(
+      resolveTimeoutMs("process.service-child-group-ownership.process-rows", 1_000),
+      remainingMs,
+    ),
     maxBuffer: 8 * 1024 * 1024,
   });
   if (listing.status !== 0 || listing.error) {
@@ -569,7 +577,9 @@ function darwinDescendantRows(deadline: number): ProcessRow[] | undefined {
 
 export function findEscapedDescendants(rootPid: number | undefined): ReleasedProcess[] | undefined {
   if (process.platform === "darwin") {
-    const deadline = performance.now() + 2_000;
+    const deadline =
+      performance.now() +
+      resolveTimeoutMs("process.service-child-group-ownership.find-escaped-descendants", 2_000);
     let rows: ProcessRow[] | undefined;
     try {
       rows = darwinDescendantRows(deadline);
@@ -581,7 +591,7 @@ export function findEscapedDescendants(rootPid: number | undefined): ReleasedPro
     }
     if (rows === undefined) {
       try {
-        rows = readProcessRows(Math.min(1_000, remaining));
+        rows = readProcessRows(remaining);
       } catch {
         return undefined;
       }

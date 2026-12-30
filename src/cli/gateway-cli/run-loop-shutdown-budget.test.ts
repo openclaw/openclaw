@@ -20,6 +20,12 @@ vi.mock("../../daemon/launchd-exec.js", async (importOriginal) => ({
   execLaunchctl,
 }));
 
+const parentPid = vi.hoisted(() => vi.fn<() => number | undefined>());
+vi.mock("../../../cli-parent-lifetime.mjs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../cli-parent-lifetime.mjs")>()),
+  getCliParentPid: parentPid,
+}));
+
 const info = vi.fn();
 const warn = vi.fn();
 const resolveBudget = (
@@ -28,6 +34,7 @@ const resolveBudget = (
 ) => resolveGatewayShutdownBudget(supervisor, { info, warn }, refresh);
 
 beforeEach(() => {
+  parentPid.mockReset();
   info.mockClear();
   warn.mockClear();
   vi.stubGlobal("process", { ...process, platform: "linux", getuid: () => 1000, env: {} });
@@ -57,6 +64,44 @@ describe("Gateway stop deadline independent of restart ownership", () => {
     expect(execSystem).toHaveBeenCalled();
     expect(execUser).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["shorter launcher", 4241, 5_000, "330s", 2_600, 1_300],
+    ["unlimited unit", 4241, 5_000, "infinity", 2_600, 1_300],
+    ["shorter unit", 4241, 400_000, "90s", 84_600, 10_000],
+    ["default launcher and unit", 4241, undefined, "330s", 324_600, 10_000],
+    ["unwrapped Gateway", undefined, 5_000, "330s", 324_600, 10_000],
+    ["different parent", 1234, 5_000, "330s", 324_600, 10_000],
+  ] as const)(
+    "allocates drain and cleanup for %s",
+    async (_case, launcher, serviceStopMs, unit, timeoutMs, reserveMs) => {
+      parentPid.mockReturnValue(launcher);
+      vi.stubGlobal("process", {
+        ...process,
+        ppid: 4241,
+        env: {
+          OPENCLAW_TIMEOUTS: JSON.stringify({ "gateway.service-stop": serviceStopMs }),
+          OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED: "1",
+        },
+      });
+      execSystem.mockResolvedValue({
+        code: 0,
+        stdout: `LoadState=loaded\nTimeoutStopUSec=${unit}`,
+        stderr: "",
+      });
+      const startup = await resolveBudget();
+      vi.spyOn(performance, "now").mockReturnValue(1_000);
+      const shutdown = await resolveBudget("external", { previous: startup, acceptedAtMs: 600 });
+      if (launcher === 4241 && serviceStopMs === 5_000) {
+        shutdown.log("shutdown");
+        expect(info).toHaveBeenCalledExactlyOnceWith(
+          "shutdown budget at shutdown: drain=1300ms shutdown=2600ms reserve=1300ms exitMargin=1000ms; source=Node recovery launcher SIGKILL=4000ms",
+        );
+      }
+      expect(startup.timeoutMs).toBe(timeoutMs + 400);
+      expect(shutdown).toMatchObject({ timeoutMs, reserveMs, nativeStopBudget: true });
+    },
+  );
 
   it("warns before using a conservative fallback when inspection fails", async () => {
     process.env.INVOCATION_ID = "own";

@@ -29,6 +29,7 @@ import type {
 } from "../../channels/plugins/types.public.js";
 import { resolveUnavailableChannelAccountSnapshot } from "../../channels/status/account-state.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { getChannelActivity } from "../../infra/channel-activity.js";
 import { collectChannelStatusIssues } from "../../infra/channels-status-issues.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/session-key.js";
@@ -131,7 +132,8 @@ function channelAccountOperationHandler(
   };
 }
 
-const CHANNEL_STATUS_MAX_TIMEOUT_MS = 30_000;
+const getChannelStatusMaxTimeoutMs = () =>
+  resolveTimeoutMs("gateway.channels.channel-status-max", 30_000);
 const CHANNEL_STATUS_PROBE_CONCURRENCY = 5;
 
 type ChannelStatusResult<T> =
@@ -230,8 +232,14 @@ export const channelsHandlers: GatewayRequestHandlers = {
     }
     const probe = params.probe === true;
     const timeoutMs = Math.min(
-      Math.max(1000, params.timeoutMs ?? (probe ? CHANNEL_STATUS_MAX_TIMEOUT_MS : 10_000)),
-      CHANNEL_STATUS_MAX_TIMEOUT_MS,
+      Math.max(
+        1000,
+        params.timeoutMs ??
+          (probe
+            ? getChannelStatusMaxTimeoutMs()
+            : resolveTimeoutMs("gateway.channels.status", 10_000)),
+      ),
+      getChannelStatusMaxTimeoutMs(),
     );
     const rawChannel = params.channel;
     const cfg = context.getRuntimeConfig();

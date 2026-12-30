@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   downloadClawHubGitHubSkillArchive,
@@ -416,7 +417,7 @@ export async function performClawHubSkillInstall(
       const install = await withExtractedArchiveRoot({
         archivePath: archive.archivePath,
         tempDirPrefix: github ? "openclaw-skill-clawhub-github-" : "openclaw-skill-clawhub-",
-        timeoutMs: 120_000,
+        timeoutMs: resolveTimeoutMs("skills.clawhub-install-core", 120_000),
         ...(github ? {} : { rootMarkers: CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS }),
         onExtracted: async (rootDir) => {
           const result = await installExtractedSkillRoot({

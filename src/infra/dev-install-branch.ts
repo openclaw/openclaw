@@ -1,10 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { resolveOpenClawPackageRoot } from "./openclaw-root.js";
 import { pathEntryExists } from "./path-existence.js";
 
-const GIT_TIMEOUT_MS = 3000;
+const getGitTimeoutMs = () => resolveTimeoutMs("infra.dev-install-branch.git", 3000);
 const HIDDEN_BRANCHES = new Set(["main", "master", "HEAD"]);
 
 async function detectDevInstallGitBranch(packageRoot: string | null): Promise<string | null> {
@@ -20,7 +21,7 @@ async function detectDevInstallGitBranch(packageRoot: string | null): Promise<st
     return null;
   }
   const topRes = await runCommandWithTimeout(["git", "-C", root, "rev-parse", "--show-toplevel"], {
-    timeoutMs: GIT_TIMEOUT_MS,
+    timeoutMs: getGitTimeoutMs(),
     env: { GIT_NO_LAZY_FETCH: "1" },
   });
   if (topRes.code !== 0) {
@@ -34,7 +35,7 @@ async function detectDevInstallGitBranch(packageRoot: string | null): Promise<st
   const branchRes = await runCommandWithTimeout(
     ["git", "-C", root, "rev-parse", "--abbrev-ref", "HEAD"],
     {
-      timeoutMs: GIT_TIMEOUT_MS,
+      timeoutMs: getGitTimeoutMs(),
       env: { GIT_NO_LAZY_FETCH: "1" },
     },
   );

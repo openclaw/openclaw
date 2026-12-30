@@ -4,6 +4,7 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { listAgentEntries } from "../agents/agent-scope-config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { buildGatewayConnectionDetailsWithResolvers } from "../gateway/connection-details.js";
 import { normalizeControlUiBasePath } from "../gateway/control-ui-shared.js";
@@ -168,10 +169,6 @@ export async function resolveGatewayProbeSnapshot(params: {
             .catch(() => null)
         : null;
   signal?.throwIfAborted();
-  const fallbackBudget = {
-    timeoutMs: remainingTimeoutMs(),
-    gatewayProbeDeadlineMs: params.opts.gatewayProbeDeadlineMs,
-  };
   let gatewayProbe = initialGatewayProbe;
   if (
     !originScopedDeviceAuth &&
@@ -187,7 +184,10 @@ export async function resolveGatewayProbeSnapshot(params: {
     if (error.includes("timeout") || gatewayProbe.auth?.capability === "unknown") {
       const status = await import("../gateway/call.js")
         .then(({ callGateway }) => {
-          const timeoutMs = Math.min(2000, resolveStatusGatewayProbeTimeoutMs(fallbackBudget));
+          const timeoutMs = Math.min(
+            resolveTimeoutMs("commands.status.local-rpc-fallback", 2000, params.cfg),
+            remainingTimeoutMs(),
+          );
           if (timeoutMs === 0) {
             return null;
           }

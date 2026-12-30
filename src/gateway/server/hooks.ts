@@ -14,6 +14,7 @@ import { assertChannelEnabled } from "../../channels/account-config-enabled.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import type { CliDeps } from "../../cli/deps.types.js";
 import { getRuntimeConfig } from "../../config/io.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { admitEventOccurrence } from "../../cron/event-occurrence-admission.js";
 import type {
@@ -196,7 +197,10 @@ export function createGatewayHookDispatcher(params: {
     deps,
     logHooks,
     resolveGatewayContext,
-    agentStartAdmissionTimeoutMs = HOOK_AGENT_START_ADMISSION_TIMEOUT_MS,
+    agentStartAdmissionTimeoutMs = resolveTimeoutMs(
+      "gateway.hooks.hook-agent-start-admission",
+      HOOK_AGENT_START_ADMISSION_TIMEOUT_MS,
+    ),
   } = params;
   const scheduledGatewayContextResolver =
     fenceScheduledGatewayContextResolver(resolveGatewayContext);

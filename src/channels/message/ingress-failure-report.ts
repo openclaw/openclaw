@@ -1,4 +1,5 @@
 import { raceWithTimeout } from "@openclaw/retry";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { INGRESS_QUEUE_CAP_DROP_REASONS } from "./ingress-queue-cap-drop.js";
 import type { ChannelIngressQueueClaim } from "./ingress-queue.types.js";
 import type { IngressNonRetryableFailure } from "./ingress-retry-policy.js";
@@ -35,7 +36,7 @@ export function createIngressFailureReporter<TPayload, TMetadata>(
     try {
       await raceWithTimeout(
         () => Promise.resolve(onDeadLetter(claim, failure, controller.signal)),
-        15_000,
+        resolveTimeoutMs("channels.ingress-failure-report", 15_000),
         () => {
           const error = new Error("dead-letter notice timed out after 15000ms");
           controller.abort(error);

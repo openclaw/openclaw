@@ -13,6 +13,7 @@ import {
   resolveConfigSnapshotHash,
   validateConfigObjectWithPlugins,
 } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatExternalSupervisorActionRequired } from "../infra/gateway-supervision.js";
@@ -509,7 +510,7 @@ export async function applySystemAgentSetup(
                 })
               : undefined,
             ...(gateway.action === "reused"
-              ? { deadlineMs: 15_000 }
+              ? { deadlineMs: resolveTimeoutMs("system-agent.setup-apply", 15_000) }
               : resolveGatewayStartupTiming()),
           });
           if (probe.ok) {

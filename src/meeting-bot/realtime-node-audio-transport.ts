@@ -1,9 +1,12 @@
+import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { captureCurrentPluginBackgroundRunner } from "../plugins/plugin-instance-invocation.js";
 import type { PluginRuntime, RuntimeLogger } from "../plugins/runtime/types.js";
 import { sleep } from "../utils/sleep.js";
+import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
 import { decodeMeetingAudioBase64 } from "./audio-base64.js";
 import { createMeetingOutputLoopbackVerifier } from "./output-loopback-verifier.js";
 import type { MeetingRealtimeAudioFormat } from "./realtime-audio-format.js";
@@ -22,7 +25,9 @@ export function createNodeMeetingRealtimeAudioTransport(params: {
   logScope: string;
   logPrefix: string;
   audioFormat?: MeetingRealtimeAudioFormat;
+  audioPullMaxMs?: number;
 }): MeetingRealtimeAudioTransport {
+  const audioPullMaxMs = asSafeIntegerInRange(params.audioPullMaxMs, { min: 1 }) ?? 2_000;
   let stopped = false;
   let inputStarted = false;
   let consecutiveInputErrors = 0;
@@ -36,7 +41,11 @@ export function createNodeMeetingRealtimeAudioTransport(params: {
     audioFormat: params.audioFormat ?? "pcm16-24khz",
   });
   const runInBackground = captureCurrentPluginBackgroundRunner();
-  const invoke = (action: string, payload: Record<string, unknown> = {}, timeoutMs = 5_000) =>
+  const invoke = (
+    action: string,
+    payload: Record<string, unknown> = {},
+    timeoutMs = resolveTimeoutMs("meeting-bot.realtime-node-audio-transport.invoke", 5_000),
+  ) =>
     runInBackground(() =>
       params.runtime.nodes.invoke({
         nodeId: params.nodeId,
@@ -81,7 +90,15 @@ export function createNodeMeetingRealtimeAudioTransport(params: {
             break;
           }
           try {
-            const raw = await invoke("pullAudio", { timeoutMs: 250 }, 2_000);
+            const timeoutMs = Math.min(
+              resolveTimeoutMs("meeting-bot.realtime-node-audio-transport", 250),
+              audioPullMaxMs,
+            );
+            const raw = await invoke(
+              "pullAudio",
+              { timeoutMs },
+              addSafeTimeoutDelayGraceMs(timeoutMs, 1_750),
+            );
             if (stopped) {
               break;
             }

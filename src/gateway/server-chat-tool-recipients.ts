@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 export type ChatRunToolRecipientState = {
   connIds: Set<string>;
   updatedAt: number;
@@ -7,7 +8,11 @@ export type ChatRunToolRecipientState = {
 export type ToolEventRecipientRegistry = ReturnType<typeof createToolEventRecipientRegistry>;
 
 const TOOL_EVENT_RECIPIENT_TTL_MS = 10 * 60 * 1000;
-const TOOL_EVENT_RECIPIENT_FINAL_GRACE_MS = 30 * 1000;
+const getToolEventRecipientFinalGraceMs = () =>
+  resolveTimeoutMs(
+    "gateway.server-chat-tool-recipients.tool-event-recipient-final-grace",
+    30 * 1000,
+  );
 
 export function createToolEventRecipientRegistry(
   store: {
@@ -29,7 +34,7 @@ export function createToolEventRecipientRegistry(
         continue;
       }
       const cutoff = entry.finalizedAt
-        ? entry.finalizedAt + TOOL_EVENT_RECIPIENT_FINAL_GRACE_MS
+        ? entry.finalizedAt + getToolEventRecipientFinalGraceMs()
         : entry.updatedAt + TOOL_EVENT_RECIPIENT_TTL_MS;
       if (now >= cutoff) {
         delete record.toolRecipient;
@@ -44,7 +49,7 @@ export function createToolEventRecipientRegistry(
     nextPruneAt = Math.min(
       nextPruneAt,
       updated.finalizedAt
-        ? updated.finalizedAt + TOOL_EVENT_RECIPIENT_FINAL_GRACE_MS
+        ? updated.finalizedAt + getToolEventRecipientFinalGraceMs()
         : updated.updatedAt + TOOL_EVENT_RECIPIENT_TTL_MS,
     );
     pruneExpired();

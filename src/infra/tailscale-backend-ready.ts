@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { asNullableObjectRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runExec } from "../process/exec.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import { isAbortError } from "./abort-signal.js";
@@ -73,7 +74,7 @@ async function readTailscaleBackendState(
   try {
     const { stdout } = await exec(bin, [...(prefix ?? []), "status", "--json"], {
       env: TAILSCALE_CLI_ENV,
-      timeoutMs: 5_000,
+      timeoutMs: resolveTimeoutMs("infra.tailscale-backend-ready.tailscale-backend-state", 5_000),
       maxBuffer: 16 * 1024 * 1024,
       logOutput: false,
       signal,
@@ -145,7 +146,9 @@ export async function waitForTailscaleBackendReady(params: {
   info: (message: string) => void;
   signal?: AbortSignal;
 }): Promise<void> {
-  const deadline = monotonicNow() + TAILSCALE_BACKEND_READY_WAIT_MS;
+  const deadline =
+    monotonicNow() +
+    resolveTimeoutMs("infra.tailscale-backend-ready-wait", TAILSCALE_BACKEND_READY_WAIT_MS);
   let announced: string | undefined;
   for (;;) {
     params.signal?.throwIfAborted();

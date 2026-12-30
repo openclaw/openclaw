@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -543,7 +544,12 @@ export function createNativeLoginRecheck(
   const recheck = async () => {
     owner.assertCurrent();
     const { input, env } = owner.agentFacts;
-    const signal = AbortSignal.any([owner.retirementSignal, AbortSignal.timeout(180_000)]);
+    const signal = AbortSignal.any([
+      owner.retirementSignal,
+      AbortSignal.timeout(
+        resolveTimeoutMs("agents.prepared-model-runtime-catalog-auth.recheck", 180_000),
+      ),
+    ]);
     await withPluginRuntimeGenerationScope(
       {
         metadataSnapshot: owner.pluginGeneration.pluginMetadataSnapshot,

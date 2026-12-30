@@ -4,6 +4,7 @@ import {
   parseStrictPositiveInteger,
 } from "@openclaw/normalization-core/number-coercion";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { DiscoveryConfig, MdnsDiscoveryMode } from "../config/types.gateway.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { isRegularFile } from "../infra/executable-path.js";
@@ -62,7 +63,7 @@ async function resolveTailnetDnsHint(opts?: { enabled?: boolean }): Promise<stri
     return await getTailnetHostname((command, args, options) =>
       runExec(command, args, {
         ...(typeof options === "object" ? options : {}),
-        timeoutMs: 1500,
+        timeoutMs: resolveTimeoutMs("gateway.server-discovery", 1500),
         maxBuffer: 200_000,
       }),
     );
@@ -199,7 +200,7 @@ export async function startGatewayDiscovery(params: {
         parseStrictPositiveInteger(
           process.env.OPENCLAW_GATEWAY_DISCOVERY_ADVERTISE_TIMEOUT_MS?.trim(),
         ),
-      ) ?? 5_000;
+      ) ?? resolveTimeoutMs("gateway.server-discovery.advertise", 5_000);
     for (const [entry, advertisement] of generation.services) {
       let drained: Promise<void>;
       do {

@@ -1,17 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 
-
-
-
-
-
-
-
-
-
-
-
+openclaw_timeout_seconds() {
+  local seconds=""
+  if [[ -n "${OPENCLAW_TIMEOUTS:-}" ]]; then
+    seconds="$(jq -enr --arg key "$1" 'env.OPENCLAW_TIMEOUTS | fromjson | objects | .[$key] | numbers | select(. == floor and . > 0 and . <= 2147000000) | . / 1000 | ceil' 2>/dev/null)" || seconds=""
+  fi
+  printf '%s\n' "${seconds:-$2}"
+}
 
 ARTIFACT=""
 SUBMISSION_FILE=""
@@ -158,11 +154,14 @@ retry_notarization() {
     notary_upload_dir="$(mktemp -d "$(dirname "$ARTIFACT")/.notary-upload.XXXXXX")"
     ln "$ARTIFACT" "$notary_upload_dir/$upload_name"
   fi
+  local phase_budget wait_budget
+  phase_budget="$(openclaw_timeout_seconds macos.notarization-phase 1800)"
+  wait_budget="$(openclaw_timeout_seconds macos.notarization-wait 60)"
   started="$(date +%s)"
   while :; do
     now="$(date +%s)"
     elapsed=$((now - started))
-    remaining=$((1800 - elapsed))
+    remaining=$((phase_budget - elapsed))
     [[ "$remaining" -gt 0 ]] || break
     if [[ "$phase" == "submit" ]]; then
       if [[ "$history_pending" -eq 0 ]]; then
@@ -195,7 +194,7 @@ retry_notarization() {
       fi
     else
       timeout="$remaining"
-      [[ "$timeout" -le 60 ]] || timeout=60
+      [[ "$timeout" -le "$wait_budget" ]] || timeout="$wait_budget"
       notary_result="$(xcrun notarytool wait "$notary_id" "${auth_args[@]}" \
         --timeout "${timeout}s" --output-format json)" || true
       if jq -e --arg id "$notary_id" '.id == $id and (.status == "Accepted" or .status == "Invalid" or .status == "Rejected")' \
@@ -204,7 +203,7 @@ retry_notarization() {
       fi
     fi
     elapsed=$(($(date +%s) - started))
-    remaining=$((1800 - elapsed))
+    remaining=$((phase_budget - elapsed))
     [[ "$remaining" -gt 0 ]] || break
     [[ "$delay" -le "$remaining" ]] || delay="$remaining"
     echo "Notarization $phase retry: submission ${notary_id:-unknown}, elapsed ${elapsed}s; retrying in ${delay}s." >&2

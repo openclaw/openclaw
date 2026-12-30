@@ -211,17 +211,69 @@ const transactions = {
 };
 
 describe("sealed ClawHub recovery manifest", () => {
+  function sealedBeta() {
+    const sealed = { ...pending, version: "2026.9.7-beta.2" };
+    const manifest = createClawHubRecoveryManifest(
+      { ...transactions, packages: [{ ...transactions.packages[0], version: sealed.version }] },
+      [sealed],
+    );
+    return { sealed, manifest };
+  }
+
+  it.each([
+    [999, 1],
+    [1_000, undefined],
+  ] as const)(
+    "bounds the public beta lookup after %i ms of recovery",
+    async (elapsed, remaining) => {
+      const { sealed, manifest } = sealedBeta();
+      using clock = vi.spyOn(Date, "now").mockReturnValue(0);
+      const delays = new Map<AbortSignal, number>();
+      using timeout = vi.spyOn(AbortSignal, "timeout");
+      timeout.mockImplementation((ms) => {
+        const signal = new AbortController().signal;
+        delays.set(signal, ms);
+        return signal;
+      });
+      const lookups: (number | undefined)[] = [];
+      await expect(
+        executeClawHubRecoveryManifest({
+          manifest,
+          reason: "Recover sealed beta",
+          token: "fixture-token",
+          timeoutMilliseconds: 1_000,
+          report: () => {},
+          fetchImpl: async (input, init) => {
+            expect(init?.method).toBe("GET");
+            const url = input instanceof Request ? input.url : input.toString();
+            if (url.endsWith("/publication")) {
+              clock.mockReturnValue(elapsed);
+              return Response.json({
+                name: sealed.name,
+                version: sealed.version,
+                state: "failed",
+                recoverable: true,
+                attemptId: sealed.attemptId,
+              });
+            }
+            expect(new Headers(init?.headers).has("authorization")).toBe(false);
+            lookups.push(init?.signal ? delays.get(init.signal) : undefined);
+            clock.mockReturnValue(1_000);
+            return Response.json({ package: { tags: {} } });
+          },
+        }),
+      ).rejects.toThrow("ClawHub recovery timed out");
+      expect(lookups).toEqual(remaining === undefined ? [] : [remaining]);
+    },
+  );
+
   it.each([
     ["2026.9.7-beta.10", false],
     ["2026.9.8-beta.1", false],
     ["unknown", false],
     ["2026.9.7-beta.1", true],
   ] as const)("checks the current beta tag %s before recovering", async (beta, allowed) => {
-    const sealed = { ...pending, version: "2026.9.7-beta.2" };
-    const manifest = createClawHubRecoveryManifest(
-      { ...transactions, packages: [{ ...transactions.packages[0], version: sealed.version }] },
-      [sealed],
-    );
+    const { sealed, manifest } = sealedBeta();
     const posts: string[] = [];
     const recovery = executeClawHubRecoveryManifest({
       manifest,

@@ -7,6 +7,7 @@ import { readNonEmptyStringPreservingWhitespace as readNonEmptyString } from "@o
 import type { OpenClawPluginNodeInvokePolicy } from "../plugins/plugin-registration.types.js";
 import type { MeetingAudioBackendSelection } from "./audio-backend.js";
 import { isMeetingAudioBase64 } from "./audio-base64.js";
+import { configuredMeetingAudioTimeout } from "./node-audio-config.js";
 import type { MeetingRealtimeAudioFormat } from "./realtime-audio-format.js";
 
 export type MeetingBrowserNodeStartConfig = {
@@ -143,6 +144,9 @@ function buildForwardParams(
     case "list":
     case "stopByUrl": {
       const forwarded: Record<string, unknown> = { action };
+      if (action === "list" && params.audioSetupOnly === true) {
+        return approved({ action, audioSetupOnly: true });
+      }
       const url = readNonEmptyString(params.url);
       const mode = readNonEmptyString(params.mode);
       const exceptBridgeId =
@@ -220,7 +224,10 @@ export function createMeetingBrowserNodeInvokePolicy(
       const params = asOptionalRecord(ctx.params) ?? {};
       const action = readNonEmptyString(params.action);
       if (action === "setup" && options.useConfiguredSetupCommands) {
-        const setupParams: Record<string, unknown> = { action };
+        const setupParams: Record<string, unknown> = {
+          action,
+          ...configuredMeetingAudioTimeout(ctx.config),
+        };
         copyConfiguredAudio(setupParams, options.start);
         return await ctx.invokeNode({ params: setupParams });
       }
@@ -231,6 +238,9 @@ export function createMeetingBrowserNodeInvokePolicy(
             denied(options, `unsupported ${options.commandName} action`));
       if (!decision.ok) {
         return decision;
+      }
+      if (action === "start" || action === "setup") {
+        Object.assign(decision.params, configuredMeetingAudioTimeout(ctx.config));
       }
       return await ctx.invokeNode({ params: decision.params });
     },

@@ -193,7 +193,7 @@ On Linux, leftover child processes are stopped after the command exits (services
 
 ### Script payloads
 
-Script payloads run JavaScript without an agent turn. They are on by default; `cron.triggers.enabled: false` disables script payloads, condition triggers, and stream schedules. Script jobs support only `main` and `isolated` session targets.
+Scripts run JavaScript without an agent turn, targeting `main` or `isolated`. They’re enabled by default. `cron.triggers.enabled: false` disables scripts, condition triggers, and stream schedules.
 
 ```bash
 openclaw automations create "0 * * * *" \
@@ -205,13 +205,13 @@ openclaw automations create "0 * * * *" \
   --announce
 ```
 
-`--script <file|->` reads JavaScript from a file or stdin. `--script-timeout-seconds` defaults to 300 (max 900); `--script-tool-budget` defaults to 50 calls (max 200).
+`--script <file|->` reads JavaScript from a file or stdin. `timeouts["cron.script"]` sets the per-run default in milliseconds, rounded up to seconds (default 300 seconds, maximum 900). `--script-timeout-seconds` overrides it. Reapplying without a timeout preserves saved values. Reset with `cron.update` payload patch `{ "kind": "script", "timeoutSeconds": null }`. `--script-tool-budget` defaults to 50 calls (maximum 200).
 
-- **Access:** Scripts created through the Gateway (including the CLI) need `operator.write` to use arbitrary tools. A script limited to `sessions_list`, `sessions_history`, and `sessions_search` needs `operator.sessions.read`; one with no tools needs no extra scope. If a job is refused, have an administrator grant write access or narrow its tools. If your role requires a sandbox, use `agentTurn`.
-- **Automation actions:** Scripts can use only status, list, get, remove, runs, and `next_check` for their own job. To resume a conversation later, schedule an `agentTurn`.
+- **Access:** Gateway and CLI scripts need `operator.write` for arbitrary tools, `operator.sessions.read` for only `sessions_list`, `sessions_history`, and `sessions_search`, or no extra scope without tools. If refused, narrow the tools or ask an administrator for write access. If your role requires a sandbox, use `agentTurn`.
+- **Automation actions:** Only status, list, get, remove, runs, and `next_check` for the same job. Schedule `agentTurn` to resume a conversation.
 - **MCP:** Follow the [MCP rules for condition scripts](/automation/cron-jobs/schedules#mcp-tools-in-scripts). Connection time counts against the script timeout and each call against the tool budget.
 
-The script may return an object with these optional fields:
+Optional script result fields:
 
 | Field       | Effect                                                                                                                                                                                                                       |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -222,7 +222,7 @@ The script may return an object with these optional fields:
 | `state`     | JSON state, max 16 KB, saved only after a successful run with confirmed required delivery. The next run receives it as frozen `trigger.state`. A script payload cannot be combined with a condition trigger on the same job. |
 | `nextCheck` | A duration such as `"15m"`, valid only for jobs with pacing enabled.                                                                                                                                                         |
 
-Throws, timeouts, exhausted tool budgets, invalid results, and `nextCheck` without pacing are run errors. They count toward backoff and failure alerts, and do not save state.
+Exceptions, timeouts, exhausted tool budgets, invalid results, and `nextCheck` without pacing trigger backoff and failure alerts without saving state.
 
 ## Authoring recurring jobs
 

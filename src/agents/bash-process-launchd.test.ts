@@ -66,6 +66,7 @@ it("refuses non-Aqua hosts and bootstraps a private job without command env in t
   await expect(supervisor.requireHost()).rejects.toThrow("GUI (Aqua)");
   respond();
   const assertCurrent = vi.fn();
+  vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "agents.kill-grace": 7_500 }));
   const env = { GH_TOKEN: "synthetic-secret" };
   await supervisor.launch({
     id: "quiet-raven:0123456789ab",
@@ -81,9 +82,33 @@ it("refuses non-Aqua hosts and bootstraps a private job without command env in t
   expect(assertCurrent).toHaveBeenCalledOnce();
   const plist = await fs.readFile(file(".plist"), "utf8");
   expect(plist).toContain("<string>Interactive</string>");
+  expect(plist).toContain("<key>ExitTimeOut</key><integer>13</integer>");
+  expect(JSON.parse(await fs.readFile(file(".spec.json"), "utf8"))).toMatchObject({
+    killGraceMs: 7_500,
+  });
   expect(plist).not.toContain("synthetic-secret");
   expect((await fs.stat(file(".plist"))).mode & 0o777).toBe(0o644);
   expect((await fs.stat(file(".spec.json"))).mode & 0o777).toBe(0o600);
+});
+
+it("observes the running job's launch grace when the preference is lowered", async () => {
+  const startedAt = Date.now();
+  let now = startedAt;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "agents.kill-grace": 100 }));
+  await status({ phase: "running", pgid: 1234, startedAt, killGraceMs: 7500 });
+  list("1234\t0\t" + label);
+  respond("", 0, async () => {
+    now += 5500;
+    await status({
+      phase: "exited",
+      exitCode: 0,
+      exitSignal: null,
+      reason: "exit",
+      durationMs: 5500,
+    });
+  });
+  await expect(supervisor.stop(label)).resolves.toBeUndefined();
 });
 
 it("limits standalone script mode to the launchd wrapper", async () => {

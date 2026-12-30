@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import type { CommandRunner } from "./update-runner-types.js";
 
@@ -20,7 +21,7 @@ vi.mock("./update-runner-git-preflight.js", async (original) => ({
 }));
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+afterEach(restoreMocksAndEnvs);
 
 async function runWorker(args: string[], verify: () => Promise<void>) {
   const argv = process.argv;
@@ -194,6 +195,52 @@ child.on('close', code => { process.exitCode = interrupt ? 1 : code; });
   await fs.rm(generation, { recursive: true });
   expect(await git(second, "fsck", "--full")).not.toContain("missing");
 });
+
+it.each([
+  { networkMs: undefined, expected: 300_000 },
+  { networkMs: 25_000, expected: 25_000 },
+  { networkMs: 450_000, expected: 450_000 },
+])(
+  "uses the parent network deadline $networkMs for both fetch attempts",
+  async ({ networkMs, expected }) => {
+    const stage = dirs.make("immutable-deadline-");
+    const finished = Promise.withResolvers<void>();
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      networkMs === undefined ? "{}" : JSON.stringify({ "infra.update-network": 777 }),
+    );
+    vi.spyOn(process, "geteuid").mockReturnValue(1000);
+    vi.spyOn(fs, "writeFile").mockResolvedValue();
+    vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      if (!String(chunk).includes("retrying with retained local objects")) {
+        finished.resolve();
+      }
+      return true;
+    });
+    mocks.command.mockReset().mockImplementation(async (argv) => ({
+      code: argv.includes("fetch") ? 1 : 0,
+      stdout: "",
+      stderr: "",
+    }));
+    await runWorker(
+      [
+        stage,
+        "b".repeat(40),
+        "1000",
+        "0",
+        "/current",
+        "a".repeat(40),
+        ...(networkMs === undefined ? [] : [String(networkMs)]),
+      ],
+      () => finished.promise,
+    );
+    const calls = mocks.command.mock.calls;
+    expect(
+      calls.filter(([argv]) => argv.includes("fetch")).map(([, opts]) => opts.timeoutMs),
+    ).toEqual([expected, expected]);
+    expect(calls[0]?.[1].timeoutMs).toBe(1_000);
+  },
+);
 
 it("refuses root before acquiring source or running candidate scripts", async () => {
   mocks.command.mockClear();

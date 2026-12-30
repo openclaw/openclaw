@@ -1,13 +1,15 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
+import { registerGatewayCli } from "../cli/gateway-cli.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayProbeResult } from "../gateway/probe.js";
 import type { GatewayBonjourBeacon } from "../infra/bonjour-discovery.js";
 import type { SshResolvedConfig } from "../infra/ssh-config.js";
 import type { inspectGatewayTlsCertificate as InspectGatewayTlsCertificate } from "../infra/tls/gateway.js";
 import { redactSensitiveText } from "../logging/redact.js";
-import type { RuntimeEnv } from "../runtime.js";
+import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { gatewayStatusCommand } from "./gateway-status.js";
 import {
@@ -229,6 +231,101 @@ describe("gateway-status command", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  const bothTimeouts = { "cli.gateway.probe": 8_000, "commands.gateway-status.command": 5_000 };
+  it.each([
+    { timeouts: undefined, flag: undefined, expected: 3_000 },
+    { timeouts: { "cli.gateway.probe": 450 }, flag: undefined, expected: 450 },
+    { timeouts: bothTimeouts, flag: undefined, expected: 8_000 },
+    { timeouts: bothTimeouts, flag: "3000", expected: 3_000 },
+    { timeouts: bothTimeouts, flag: "6600", expected: 6_600 },
+  ])(
+    "probes with the CLI budget (settings=$timeouts, flag=$flag)",
+    async ({ timeouts, flag, expected }) => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      using writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      const program = new Command();
+      registerGatewayCli(program);
+      expect(readBestEffortConfig).not.toHaveBeenCalled();
+      readBestEffortConfig.mockResolvedValueOnce({ timeouts });
+      await program.parseAsync(
+        [
+          "gateway",
+          "probe",
+          "--json",
+          "--token",
+          "test-token",
+          ...(flag ? ["--timeout", flag] : []),
+        ],
+        { from: "user" },
+      );
+
+      expect(probeGateway).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ timeoutMs: expected }),
+      );
+      expect(readBestEffortConfig).toHaveBeenCalledOnce();
+      expect(writeJson).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ["defaults", undefined, 8_000, [1200, 800, 1500, 2000, 800, 1500]],
+    ["shorter", 400, 8_000, [400, 401, 402, 403, 404, 405]],
+    ["longer", 3000, 8_000, [3000, 3001, 3002, 3003, 3004, 3005]],
+    ["outer limit", 3000, 900, [900, 900, 900, 900, 900, 900]],
+  ] as const)("passes %s probe budgets to their operations", async (_, base, outer, expected) => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const timeouts =
+      base === undefined
+        ? undefined
+        : {
+            "infra.bonjour-discovery": base,
+            "infra.ssh-config": base + 1,
+            "commands.gateway-status.ssh-tunnel-start": base + 2,
+            "commands.gateway-status.ssh-probe": base + 3,
+            "commands.gateway-status.loopback-probe": base + 4,
+            "commands.gateway-status.remote-probe": base + 5,
+          };
+    const remoteUrl = "wss://gateway.example.test:18789";
+    for (const mode of ["remote", "local"] as const) {
+      probeGateway.mockClear();
+      readBestEffortConfig.mockResolvedValueOnce({
+        gateway: { mode, remote: { url: remoteUrl } },
+        timeouts,
+      });
+      await run({ timeout: String(outer), ssh: "user@gateway.example.test", token: "test-token" });
+      expect(discoverGatewayBeacons).toHaveBeenLastCalledWith(
+        expect.objectContaining({ timeoutMs: expected[0] }),
+      );
+      expect(resolveSshConfig).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ timeoutMs: expected[1] }),
+      );
+      expect(startSshPortForward).toHaveBeenLastCalledWith(
+        expect.objectContaining({ timeoutMs: expected[2] }),
+      );
+      const calls = readProbeCalls();
+      expect(calls.find((call) => call.sshTunnel)?.timeoutMs).toBe(expected[3]);
+      expect(calls.find((call) => !call.sshTunnel && call.url !== remoteUrl)?.timeoutMs).toBe(
+        mode === "remote" ? expected[4] : outer,
+      );
+      expect(requireProbeCall(remoteUrl).timeoutMs).toBe(mode === "local" ? expected[5] : outer);
+    }
+  });
+
+  it("uses the command timeout without a CLI override when called directly", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    readBestEffortConfig.mockResolvedValueOnce({
+      timeouts: { "commands.gateway-status.command": 5_000 },
+    });
+
+    await gatewayStatusCommand({ json: true }, capture.runtime);
+
+    expect(probeGateway).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ timeoutMs: 5_000 }),
+    );
+    expect(readBestEffortConfig).toHaveBeenCalledOnce();
   });
 
   it.each([1000, 2 ** 31 + 5000])("keeps probes active for the %s ms budget", async (timeoutMs) => {

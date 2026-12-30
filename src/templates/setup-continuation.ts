@@ -5,6 +5,7 @@ import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { sessionEntryCommitGuardOptions } from "../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { withOpenClawStateLeaseAsync } from "../state/openclaw-state-lease.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
@@ -90,7 +91,7 @@ export async function continueTemplateSetup(
         scope: "core:agent-deletion",
         key: agentId,
         leaseMs: 60_000,
-        waitMs: 5_000,
+        waitMs: resolveTimeoutMs("templates.setup-continuation.wait", 5_000),
         heartbeat: "worker",
         signal: input.signal,
         leaseLabel: "Template setup",

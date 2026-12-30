@@ -109,6 +109,50 @@ describe("shared browser meeting configuration and setup", () => {
     }
   });
 
+  it.each([
+    [20_000, undefined, 22_000],
+    [20_000, 8_000, 8_000],
+    [500, undefined, 2_500],
+  ] as const)(
+    "uses the setup probe budget %s with an RPC override of %s",
+    async (probe, rpc, expected) => {
+      await plugin.setupStatus({
+        config: resolveConfig({ chromeNode: { node: "Zoom-node" } }),
+        fullConfig: {
+          timeouts: {
+            "meeting-bot.node-host.audio": probe,
+            ...(rpc ? { "meeting-bot.runtime-setup": rpc } : {}),
+          },
+        },
+        runtime,
+        options: { mode: "agent", transport: "chrome-node" },
+      });
+      expect(runtime.nodes.invoke).toHaveBeenCalledWith(
+        expect.objectContaining({
+          params: expect.objectContaining({ action: "setup" }),
+          timeoutMs: expected,
+        }),
+      );
+    },
+  );
+
+  it("allows a node-only probe setting through setup diagnostics", async () => {
+    vi.mocked(runtime.nodes.invoke).mockResolvedValueOnce({
+      payload: { audioSetupTimeoutMs: 25_000 },
+    });
+    await setup({ mode: "agent" });
+    expect(runtime.nodes.invoke).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ params: { action: "list", audioSetupOnly: true } }),
+    );
+    expect(runtime.nodes.invoke).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        params: expect.objectContaining({ action: "setup" }),
+        timeoutMs: 27_000,
+      }),
+    );
+  });
+
   it("stops local audio probing on an unsupported platform", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     runtime.system = { ...runtime.system, runCommandWithTimeout: vi.fn() };
@@ -141,7 +185,7 @@ describe("shared browser meeting configuration and setup", () => {
       const invokeNode = vi.fn(async () => ({ ok: true as const }));
       await plugin.createNodePolicy(resolveConfig({ chrome: configured })).handle({
         command,
-        config: {},
+        config: { timeouts: { "meeting-bot.node-host.audio": 22_000 } },
         invokeNode,
         nodeId: "node-1",
         params: {
@@ -149,13 +193,14 @@ describe("shared browser meeting configuration and setup", () => {
           ...route,
           audioBackend: "blackhole-2ch",
           audioBufferBytes: 1,
+          audioSetupTimeoutMs: 1,
           audioFormat: "g711-ulaw-8khz",
           audioInputCommand: ["caller-capture"],
           audioOutputCommand: ["caller-playback"],
         },
       });
       expect(invokeNode).toHaveBeenCalledWith({
-        params: { action, ...audio, ...configured, ...route },
+        params: { action, ...audio, ...configured, ...route, audioSetupTimeoutMs: 22_000 },
       });
     },
   );

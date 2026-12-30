@@ -1,5 +1,6 @@
 import { PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE, type Api } from "@openclaw/llm-core/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 import type {
   FunctionTool,
   Response as OpenAIResponse,
@@ -19,7 +20,9 @@ import { isResponsesServiceTierRejection } from "./openai-responses-service-tier
 export const DEFAULT_AZURE_OPENAI_API_VERSION = "preview";
 export const OPENAI_CODEX_RESPONSES_EMPTY_INPUT_TEXT = " ";
 export const OPENAI_CODEX_RESPONSES_DEFAULT_INSTRUCTIONS = "Follow the user request.";
-export const AZURE_RESPONSES_FIRST_EVENT_TIMEOUT_MS = 30_000;
+export function resolveAzureFirstEventTimeoutMs(): number {
+  return resolvePackageTimeoutMs("ai.azure-responses-first-event", 30_000);
+}
 export const RESPONSE_FAILED_NO_DETAILS_MESSAGE = "Unknown error (no error details in response)";
 export const OPENAI_RESPONSES_REASONING_REPLAY_META_KEY = "__openclaw_replay";
 export const OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY = "openclawReasoningReplay";

@@ -18,6 +18,7 @@ import { gatewayHello } from "./update-command-service-fixtures.test-support.js"
 
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
+  timeouts: vi.fn<() => Record<string, number> | undefined>(),
   call: vi.fn(),
   managerTimeout: vi.fn(),
   legacyLock: vi.fn(),
@@ -49,7 +50,7 @@ vi.mock("../../gateway/local-http-probe.js", () => ({
 // mock-isolation: Drain policy uses explicit fixture credentials, independent of device storage.
 vi.mock("../daemon-cli/restart-health-probe.js", () => ({
   resolveGatewayRestartProbeContext: async () => ({
-    config: {},
+    config: { timeouts: mocks.timeouts() },
     auth: { token: "fixture-token" },
   }),
 }));
@@ -102,6 +103,7 @@ const delay = (ms: number) =>
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+  mocks.timeouts.mockReset();
   mocks.auth.mockReset().mockResolvedValue({ token: "fixture-token" });
   mocks.call.mockReset();
   mocks.managerTimeout.mockReset().mockResolvedValue(330_000);
@@ -435,22 +437,35 @@ it.each(["session-mutation", "backup"] as const)(
 );
 
 it.each([
-  { timeoutMs: undefined, drainMs: 30_000 },
-  { timeoutMs: 60_000, drainMs: 30_000 },
-  { timeoutMs: 200, drainMs: 200 },
-])("leaves handoff grace with an update timeout of $timeoutMs", async ({ timeoutMs, drainMs }) => {
-  const f = fixture({
-    observations: [
-      { ...draining("embedded-run", "1 active turn", 60_000), expiresAtMs: Date.now() + 45_000 },
-    ],
-  });
-  const running = f.interrupt({ timeoutMs });
-  await vi.advanceTimersByTimeAsync(drainMs - 1);
-  expect(f.stop).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1);
-  expect(f.events).toContain("handoff");
-  await expect(running).resolves.toBe("stopped");
-});
+  { timeoutMs: undefined, configured: undefined, leaseMs: 45_000, drainMs: 30_000 },
+  { timeoutMs: 60_000, configured: undefined, leaseMs: 45_000, drainMs: 30_000 },
+  { timeoutMs: 60_000, configured: undefined, leaseMs: 120_000, drainMs: 30_000 },
+  { timeoutMs: 200, configured: undefined, leaseMs: 45_000, drainMs: 200 },
+  { timeoutMs: 90_000, configured: 60_000, leaseMs: 120_000, drainMs: 60_000 },
+  { timeoutMs: 90_000, configured: 2_500, leaseMs: 120_000, drainMs: 2_500 },
+  { timeoutMs: 45_000, configured: 60_000, leaseMs: 120_000, drainMs: 45_000 },
+  { timeoutMs: 90_000, configured: 60_000, leaseMs: 45_000, drainMs: 30_000 },
+])(
+  "bounds the drain by setting $configured, caller $timeoutMs and lease $leaseMs",
+  async ({ timeoutMs, configured, leaseMs, drainMs }) => {
+    if (configured !== undefined) {
+      mocks.timeouts.mockReturnValue({
+        "cli.update-command-service-drain.gateway-maintenance-drain": configured,
+      });
+    }
+    const f = fixture({
+      observations: [
+        { ...draining("embedded-run", "1 active turn", 90_000), expiresAtMs: Date.now() + leaseMs },
+      ],
+    });
+    const running = f.interrupt({ timeoutMs });
+    await vi.advanceTimersByTimeAsync(drainMs - 1);
+    expect(f.stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.events).toContain("handoff");
+    await expect(running).resolves.toBe("stopped");
+  },
+);
 
 it("keeps the handoff transport open while late writes settle within the drain budget", async () => {
   const f = fixture({ observations: [{ ...ready(), expiresAtMs: Date.now() + 45_000 }] });
@@ -479,6 +494,7 @@ it("keeps the handoff transport open while late writes settle within the drain b
 it.each([
   { stage: "status", delayMs: 5_000, timeoutMs: 1_000, elapsedMs: 6_000 },
   { stage: "gateway.suspend.prepare", delayMs: 8_000, timeoutMs: undefined, elapsedMs: 30_000 },
+  { stage: "gateway.suspend.prepare", delayMs: 250, timeoutMs: 1_000, elapsedMs: 1_000 },
 ])(
   "anchors the drain to its lease after slow $stage",
   async ({ stage, delayMs, timeoutMs, elapsedMs }) => {

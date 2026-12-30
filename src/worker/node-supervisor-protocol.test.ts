@@ -44,6 +44,28 @@ it("accepts only bounded optional status waits", () => {
   }
 });
 
+it("validates Gateway worker connection limits separately from the caller's launch identity", () => {
+  const base = launchInput();
+  const connectionTimeouts = {
+    requestTimeoutMs: 5_000,
+    admissionDeadlineMs: 70_000,
+    toolAdmissionTimeoutMs: 130_000,
+    execApprovalTimeoutMs: 1_810_000,
+  };
+  const parsed = parseLaunch({ ...base, connectionTimeouts });
+  expect(parsed.connectionTimeouts).toEqual(connectionTimeouts);
+  expect(protocol.nodeWorkerPlanHash(parsed)).toBe(protocol.nodeWorkerPlanHash(base));
+  for (const invalid of [
+    { requestTimeoutMs: 0 },
+    { toolAdmissionTimeoutMs: 2_147_483_648 },
+    { env: {} },
+  ]) {
+    expect(() =>
+      parseLaunch({ ...base, connectionTimeouts: { ...connectionTimeouts, ...invalid } }),
+    ).toThrow("INVALID_REQUEST");
+  }
+});
+
 it("preserves published authoring and negotiated idle retention in launch identity", () => {
   for (const multipleProfiles of [undefined, false, true]) {
     const base = launchInput();

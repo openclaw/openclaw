@@ -127,7 +127,7 @@ export async function installPluginFromNpmPackArchive(
       policyPreflightSourcePath: metadataResult.archivePath,
       extensionsDir: params.extensionsDir,
       npmDir: npmBaseDir,
-      timeoutMs,
+      timeoutMs: params.timeoutMs,
       workTimeoutMs,
       signal: params.signal,
       logger,

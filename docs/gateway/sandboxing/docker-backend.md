@@ -185,5 +185,9 @@ are under `agents.defaults.sandbox.browser`:
 | `allowHostControl`                                                 | `false`                    | Let sandboxed sessions use the browser on the host.                                                                                    |
 | `allowedControlUrls`, `allowedControlHosts`, `allowedControlPorts` | none                       | Limit what `target: "custom"` can reach.                                                                                               |
 
+If the host needs more than a second to reach Chromium, set `timeouts["sandbox-browser.host-cdp-probe"]` in milliseconds (default: `1000`). Each probe stops when the remaining `autoStartTimeoutMs` runs out. The container’s own startup probe uses `sandbox-browser.cdp-probe` in its `OPENCLAW_TIMEOUTS` environment (default: `500` ms).
+
+For slow connections from the browser relay to Chromium or the viewer, set `timeouts["sandbox-browser.upstream-connect"]` (default: `5000` ms). This requires a [current browser image](/gateway/sandboxing/images-and-setup#optional%3A-build-the-sandbox-browser-image) and does not extend the time allowed to send request headers.
+
 You can watch the browser through noVNC. It is protected by a password, and OpenClaw gives you
 a short-lived link.

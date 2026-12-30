@@ -30,6 +30,7 @@ import {
 } from "../commands/onboard-helpers.js";
 import type { OnboardOptions } from "../commands/onboard-types.js";
 import type { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { detectServiceContainer } from "../daemon/container-host.js";
 import { hasOrphanedGatewayLauncher } from "../daemon/schtasks-layout.js";
@@ -549,7 +550,7 @@ export async function finalizeSetupWizard(
               ...probeOptions,
               ...(sessionGateway || startedService
                 ? resolveGatewayStartupTiming()
-                : { deadlineMs: 15_000 }),
+                : { deadlineMs: resolveTimeoutMs("wizard.finalize-ready", 15_000) }),
             });
       gatewayProbe = await (sessionGateway
         ? Promise.race([
@@ -579,7 +580,7 @@ export async function finalizeSetupWizard(
           await healthCommandNonExiting(
             {
               json: false,
-              timeoutMs: 10_000,
+              timeoutMs: resolveTimeoutMs("wizard.finalize-check", 10_000),
               config: healthConfig,
               localPortOverride: settings.port,
               token: settings.authMode === "token" ? settings.gatewayToken : undefined,
@@ -651,7 +652,10 @@ export async function finalizeSetupWizard(
         skipHealth && startedService
           ? await waitForGatewayReachable({
               ...probeOptions,
-              deadlineMs: SKIP_HEALTH_STARTUP_DEADLINE_MS,
+              deadlineMs: resolveTimeoutMs(
+                "wizard.skip-health-startup-deadline",
+                SKIP_HEALTH_STARTUP_DEADLINE_MS,
+              ),
             })
           : await probeGatewayReachable(probeOptions);
       setupSignal?.throwIfAborted();
@@ -988,7 +992,10 @@ export async function finalizeSetupWizard(
             shouldSeedBootstrapHatch && !welcomeSession
               ? t("wizard.finalize.bootstrapHatchMessage")
               : undefined,
-          initialMessageTimeoutMs: HATCH_TUI_TIMEOUT_MS,
+          initialMessageTimeoutMs: resolveTimeoutMs(
+            "wizard.setup-finalize.hatch-tui",
+            HATCH_TUI_TIMEOUT_MS,
+          ),
         });
       } finally {
         restoreTerminalState("post-setup tui", { resumeStdinIfPaused: false });

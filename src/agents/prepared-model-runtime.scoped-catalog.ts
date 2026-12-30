@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { captureProviderCatalogExpiries } from "../plugins/provider-catalog-expiry.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
@@ -127,7 +128,11 @@ export async function prepareAgentCatalogSource(
         }
       : {
           providerDiscoveryTimeoutMs:
-            sourceOptions.providerDiscoveryTimeoutMs ?? MODEL_RUNTIME_PROVIDER_DISCOVERY_TIMEOUT_MS,
+            sourceOptions.providerDiscoveryTimeoutMs ??
+            resolveTimeoutMs(
+              "agents.model-catalog.model-runtime-provider-discovery",
+              MODEL_RUNTIME_PROVIDER_DISCOVERY_TIMEOUT_MS,
+            ),
         }),
   };
   const prepareSource = async () => {

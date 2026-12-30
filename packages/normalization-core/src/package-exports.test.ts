@@ -36,7 +36,8 @@ describe("normalization-core package exports", () => {
 
   it("validates configured and environment timeouts against the numeric owner's limit", () => {
     const resolver = new URL("./timeout-defaults.ts", import.meta.url).href;
-    const output = execNodeEvalSync(`
+    const output = execNodeEvalSync(
+      `
       import { registerHooks } from "node:module";
       const resolver = ${JSON.stringify(resolver)};
       const owner = new URL("./number-coercion.ts", resolver).href;
@@ -52,12 +53,19 @@ describe("normalization-core package exports", () => {
       const read = (cfg, env) => resolvePackageTimeoutMs("sample", 99, cfg, env);
       const values = [1, 20, 21, 0, 1.5, undefined];
       console.log(JSON.stringify({
+        entry: import.meta.resolve("@openclaw/normalization-core/timeout-defaults"),
         config: values.map(sample => read({ timeouts: { sample } }, {})),
         env: values.map(sample => read({}, { OPENCLAW_TIMEOUTS: JSON.stringify({ sample }) })),
       }));
-    `);
+    `,
+      { cwd: new URL("..", import.meta.url) },
+    );
     const expected = [1, 20, 99, 99, 99, 99];
-    expect(JSON.parse(output)).toEqual({ config: expected, env: expected });
+    expect(JSON.parse(output)).toEqual({
+      entry: new URL("../dist/timeout-defaults.mjs", import.meta.url).href,
+      config: expected,
+      env: expected,
+    });
   });
 
   it("builds every focused export from its matching source entry", () => {

@@ -263,6 +263,27 @@ describe("trusted in-process Gateway session creation", () => {
     expect(mocks.callGatewayTool).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [undefined, undefined, undefined],
+    [250, undefined, 250],
+    [75_000, null, undefined],
+    [75_000, 300, 300],
+  ] as const)(
+    "honors the bound Gateway timeout %s and positional override %s",
+    async (callTimeoutMs, timeoutMs, expected) => {
+      const context = {
+        ...mocks.context,
+        getRuntimeConfig: () => ({ gateway: { callTimeoutMs } }),
+      };
+      await callInProcessGatewayTool(
+        "sessions.list",
+        {},
+        { resolveGatewayContext: () => context, timeoutMs },
+      );
+      expect(mocks.dispatch.mock.calls[0]?.[2]?.timeoutMs).toBe(expected);
+    },
+  );
+
   it("carries visible-spawn policy and its timeout through signed fallback dispatch", async () => {
     mocks.hasContext = false;
     const params = {
@@ -370,12 +391,22 @@ describe("request-shaped in-process Gateway dispatch", () => {
   });
 
   it.each([
-    [undefined, 10_000],
-    [null, undefined],
-    [0, 0],
+    [undefined, undefined, undefined, 10_000],
+    [250, undefined, undefined, 250],
+    [75_000, undefined, undefined, 75_000],
+    [75_000, 250, undefined, 250],
+    [250, 75_000, undefined, 75_000],
+    [75_000, 250, 100, 100],
+    [75_000, 250, null, undefined],
+    [75_000, 250, 0, 0],
   ] as const)(
-    "preserves request options and maps timeout %s to %s",
-    async (timeoutMs, expected) => {
+    "preserves request options with bound %s, configured %s and explicit %s timeout",
+    async (bound, configured, timeoutMs, expected) => {
+      const context = {
+        ...mocks.context,
+        getRuntimeConfig: () => ({ gateway: { callTimeoutMs: bound } }),
+      };
+      const request = bindAgentToolGatewayRequest({ resolveGatewayContext: () => context });
       const params = { sessionKey: "agent:main:worker", message: "run" };
       const options = {
         agentToolCaller: mainCaller,
@@ -384,7 +415,16 @@ describe("request-shaped in-process Gateway dispatch", () => {
         onAccepted: vi.fn(),
         signal: new AbortController().signal,
       };
-      await callRequest("agent", { ...params }, { ...options, timeoutMs });
+      await request({
+        method: "agent",
+        params: { ...params },
+        ...options,
+        timeoutMs,
+        config:
+          configured === undefined
+            ? { session: { mainKey: "main" } }
+            : { gateway: { callTimeoutMs: configured } },
+      });
 
       expectDispatch("agent", params, {
         ...options,

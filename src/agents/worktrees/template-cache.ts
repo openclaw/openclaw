@@ -6,6 +6,7 @@ import {
   composeSessionSourceAssertion,
   prepareSessionSourceEffect,
 } from "../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -172,7 +173,7 @@ async function retireWorktreeTemplate(
         beforeRun: assertCurrent,
         stateOwnerPath: options.workerAuthority?.stateOwnerPath,
         killProcessTree: true,
-        timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("agents.worktree-checkout", WORKTREE_CHECKOUT_TIMEOUT_MS),
       });
     }
     await deleteTemplateAsync(env, record.id, assertCurrent, options.workerAuthority);

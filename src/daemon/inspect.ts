@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
 import { findExistingAncestor } from "../infra/fs-safe.js";
 import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
@@ -496,7 +497,12 @@ async function scanGatewayServices(
       import("./schtasks-inventory.js"),
       import("./schtasks-definition-session.js"),
     ]);
-    const deadline = performance.now() + WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS;
+    const deadline =
+      performance.now() +
+      resolveTimeoutMs(
+        "infra.windows-powershell-cold-spawn",
+        WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+      );
     const expired = () => deadline - performance.now() < 1;
     const deadlineError = {
       source: "schtasks",

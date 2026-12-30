@@ -12,9 +12,9 @@ import {
   buildCronCommandSummary,
   isCronCommandActionCriticalLine,
 } from "./command-output-summary.js";
+import { DEFAULT_JOB_TIMEOUT_MS } from "./service/timeout-policy.js";
 import type { CronRunDiagnostics, CronRunOutcome, CronRunStatus, CronJob } from "./types.js";
 
-const DEFAULT_COMMAND_TIMEOUT_MS = 10 * 60_000;
 const EFFECTIVELY_UNBOUNDED_TIMEOUT_MS = 2_147_483_647;
 
 function secondsToMs(value: number | undefined): number | undefined {
@@ -96,6 +96,7 @@ function buildDiagnostics(params: {
 
 export async function runCronCommandJob(params: {
   job: CronJob;
+  timeoutMs?: number;
   abortSignal?: AbortSignal;
   nowMs?: () => number;
 }): Promise<CronRunOutcome> {
@@ -134,7 +135,8 @@ export async function runCronCommandJob(params: {
         const env = backup?.env ? { ...payload.env, ...backup.env } : payload.env;
         produced.result = await runCommandWithTimeout(launch.argv, {
           ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-          timeoutMs: secondsToMs(payload.timeoutSeconds) ?? DEFAULT_COMMAND_TIMEOUT_MS,
+          timeoutMs:
+            params.timeoutMs ?? secondsToMs(payload.timeoutSeconds) ?? DEFAULT_JOB_TIMEOUT_MS,
           ...(payload.cwd ? { cwd: payload.cwd } : {}),
           ...(payload.input !== undefined ? { input: payload.input } : {}),
           ...(env ? { env } : {}),

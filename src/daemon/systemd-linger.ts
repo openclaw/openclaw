@@ -3,6 +3,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { execFileUtf8 } from "./exec-file.js";
 
 function resolveLoginctlUser(env: Record<string, string | undefined>): string | null {
@@ -31,7 +32,7 @@ export async function readSystemdUserLingerStatus(params: {
     return null;
   }
   const { stdout, code } = await execFileUtf8("loginctl", ["show-user", user, "-p", "Linger"], {
-    timeout: 5_000,
+    timeout: resolveTimeoutMs("daemon.systemd-linger.systemd-user-linger-status", 5_000),
   });
   const line = stdout.split("\n").find((entry) => entry.trim().startsWith("Linger="));
   const value = normalizeOptionalLowercaseString(line?.split("=")[1]);
@@ -53,6 +54,8 @@ export async function enableSystemdUserLinger(params: {
       ? ["sudo", ...(params.sudoMode === "non-interactive" ? ["-n"] : [])]
       : [];
   const [command, ...args] = [...sudoArgs, "loginctl", "enable-linger", user];
-  const { stdout, stderr, code } = await execFileUtf8(command, args, { timeout: 30_000 });
+  const { stdout, stderr, code } = await execFileUtf8(command, args, {
+    timeout: resolveTimeoutMs("daemon.systemd-linger.enable-systemd-user-linger", 30_000),
+  });
   return { ok: code === 0, stdout, stderr, code };
 }

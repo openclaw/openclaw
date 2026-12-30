@@ -11,6 +11,7 @@ import {
   captureConfigFileWritePathProof,
 } from "../../config/io.write-safety.js";
 import { resolveConfigPath, resolveGatewayPort, resolveStateDir } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { withDoctorProgress } from "../../flows/doctor-health-startup.js";
 import { runDoctorHealthFlow } from "../../flows/doctor-health.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
@@ -589,7 +590,8 @@ export async function updateFinishCommand(backupRoot: string): Promise<void> {
             config,
             port: resolveGatewayPort(config),
             attempts: 1,
-            deadlineAt: performance.now() + 3_000,
+            deadlineAt:
+              performance.now() + resolveTimeoutMs("cli.update-command-migrate.deadline-at", 3_000),
             delayMs: 0,
             requireChannelHealth: false,
           });

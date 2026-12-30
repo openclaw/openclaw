@@ -1,6 +1,7 @@
 import { serialize } from "node:v8";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import type { WorkerTaskHandler } from "@openclaw/worker-runtime/worker";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getSqliteRuntimeCapabilities } from "../infra/bun-sqlite-library.js";
 import {
   getDatabaseEngineSelection,
@@ -152,7 +153,13 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
       const quarantineStorePath = resolveQuarantineStorePath(input.context.environment);
       if (input.checkFreshAdmission) {
         withStateDatabaseColdAdmission(
-          { databasePath: input.databasePath, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
+          {
+            databasePath: input.databasePath,
+            busyTimeoutMs: resolveTimeoutMs(
+              "database.sqlite.busy",
+              OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            ),
+          },
           () =>
             openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(
               input.databasePath,

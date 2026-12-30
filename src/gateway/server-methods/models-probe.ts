@@ -14,6 +14,7 @@ import {
   runAuthProbes,
 } from "../../commands/models/list.probe.js";
 import { resolveChatModelRefs } from "../../commands/models/list.probe.models.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { broadcastChatMetadataChanged } from "../server-chat-metadata-lifecycle.js";
 import { formatForLog } from "../ws-log.js";
 import { resolveModelAuthAgentScope } from "./model-auth-agent-scope.js";
@@ -146,8 +147,11 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
       return;
     }
     const timeoutMs = Math.min(
-      MAX_TIMEOUT_MS,
-      Math.max(MIN_TIMEOUT_MS, params.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+      resolveTimeoutMs("gateway.models-probe.max", MAX_TIMEOUT_MS),
+      Math.max(
+        MIN_TIMEOUT_MS,
+        params.timeoutMs ?? resolveTimeoutMs("gateway.models-probe", DEFAULT_TIMEOUT_MS),
+      ),
     );
     try {
       const cfg = context.getRuntimeConfig();

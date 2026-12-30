@@ -1,5 +1,6 @@
 import type { Stream as AnthropicStream } from "@anthropic-ai/sdk/core/streaming.js";
 import type { RawMessageStreamEvent } from "@anthropic-ai/sdk/resources/messages.js";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
 import type { AnthropicContextManagementOptions, AnthropicOptions } from "../provider-options.js";
@@ -117,13 +118,20 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
     options: requestOptions,
     profile: "provider",
     prepare: async () => {
+      const timeoutMs =
+        requestOptions?.timeoutMs ??
+        getAiTransportHost().resolveModelRequestTimeoutMs(model) ??
+        (resolvePackageTimeoutMs("ai.anthropic-sdk-request", 0) || undefined);
       let client = requestOptions?.client;
       let isOAuthToken = false;
       let serverSideFallback = false;
       let directApiKeyBetaHeader: string | undefined;
       let claudeCodeVersion: string | undefined;
       if (!client && requestOptions?.createClient) {
-        const modelFetch = getAiTransportHost().buildModelFetch(model);
+        const modelFetch =
+          timeoutMs !== undefined
+            ? getAiTransportHost().buildModelFetch(model, timeoutMs)
+            : getAiTransportHost().buildModelFetch(model);
         client = await requestOptions.createClient({
           baseURL: model.baseUrl,
           fetch: modelFetch ? withModelRequestBodyBytes(requestOptions, modelFetch) : undefined,
@@ -156,7 +164,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
           /^kimi(?:-|$)/.test(model.provider) && thinkingEnabled
             ? { sanitizeSse: false as const }
             : undefined;
-        const modelFetch = getAiTransportHost().buildModelFetch(model, undefined, fetchOptions);
+        const modelFetch = getAiTransportHost().buildModelFetch(model, timeoutMs, fetchOptions);
         const clientOptions = {
           baseURL: model.baseUrl,
           dangerouslyAllowBrowser: true,
@@ -249,9 +257,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
           const response = await client.messages
             .create(body, {
               ...(requestOptions?.signal ? { signal: requestOptions.signal } : {}),
-              ...(requestOptions?.timeoutMs !== undefined
-                ? { timeout: requestOptions.timeoutMs }
-                : {}),
+              ...(timeoutMs !== undefined ? { timeout: timeoutMs } : {}),
               maxRetries: 0,
               headers,
             })

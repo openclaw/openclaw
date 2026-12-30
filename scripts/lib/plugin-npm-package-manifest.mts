@@ -8,6 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import JSON5 from "json5";
 import { parse as parseYaml } from "yaml";
+import { resolveTimeoutMs } from "../../node-runtime-env.mjs";
 import { validatePluginCategories } from "../../packages/plugin-package-contract/src/categories.ts";
 import { loadPluginControlUiDeclaration } from "../../src/plugins/control-ui-build-manifest.ts";
 import { createPluginCache, withPluginCache } from "../../src/plugins/plugin-cache.ts";
@@ -231,7 +232,8 @@ export function runPluginNpmCiWithRetry(
   } = {},
 ) {
   const attempts = params.attempts ?? 3;
-  const timeoutMs = params.timeoutMs ?? 180_000;
+  const timeoutMs =
+    params.timeoutMs ?? resolveTimeoutMs("package.plugin.npm-ci", 180_000, options.env);
   const spawn = params.spawn ?? spawnNpmSync;
   const cleanupAttempt = params.cleanupAttempt ?? (() => {});
   const pluginDir = params.pluginDir ?? "plugin";
@@ -273,7 +275,8 @@ export function generatePluginNpmPackageLockWithRetry(
   } = {},
 ) {
   const attempts = params.attempts ?? 3;
-  const timeoutMs = params.timeoutMs ?? 180_000;
+  const timeoutMs =
+    params.timeoutMs ?? resolveTimeoutMs("package.plugin.lockfile", 180_000, options.env);
   const generate = params.generate ?? generateNpmPackageLock;
   const pluginDir = params.pluginDir ?? "plugin";
   const env = {

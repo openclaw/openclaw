@@ -13,6 +13,7 @@ import {
   createInvalidConfigError,
   formatInvalidConfigDetails,
 } from "../../config/io.invalid-config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { GatewayRequestFunction } from "../../gateway/call.js";
 import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import {
@@ -160,7 +161,13 @@ export async function runGatewayLoginWizard(
       await request<WizardNextResult>(
         "wizard.next",
         { sessionId, ...(answer ? { answer } : {}) },
-        { signal, timeoutMs: 25 * 60_000 },
+        {
+          signal,
+          timeoutMs: resolveTimeoutMs(
+            "commands.auth-login-gateway.gateway-login-wizard",
+            25 * 60_000,
+          ),
+        },
       );
     let result = await next();
     while (!result.done) {

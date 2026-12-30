@@ -33,6 +33,7 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 function respawn(options: Parameters<typeof resolveOpenClawCliRespawn>[0]) {
@@ -60,11 +61,13 @@ async function closeChild(code: number | null, signal: NodeJS.Signals | null, ex
 }
 
 it.each([
-  ["linux", ["gateway", "run"], 330_000],
-  ["darwin", ["gateway"], 330_000],
-  ["linux", ["gateway", "status"], 3_000],
-  ["win32", ["gateway", "run"], 3_000],
-] as const)("bounds %s %j shutdown", async (platform, args, budget) => {
+  ["linux", ["gateway", "run"], 330_000, undefined],
+  ["linux", ["gateway", "run"], 5_000, 5_000],
+  ["darwin", ["gateway"], 330_000, undefined],
+  ["linux", ["gateway", "status"], 3_000, undefined],
+  ["win32", ["gateway", "run"], 3_000, undefined],
+] as const)("bounds %s %j shutdown at %i ms", async (platform, args, budget, serviceStopMs) => {
+  vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "gateway.service-stop": serviceStopMs }));
   const env = { OPENCLAW_LAUNCHD_LABEL: "fixture", XPC_SERVICE_NAME: "fixture" };
   const { done, previous, forward } = start(platform, ["--profile=fixture", ...args], env);
   const completed = vi.fn();

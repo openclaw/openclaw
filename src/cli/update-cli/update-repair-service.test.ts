@@ -529,31 +529,44 @@ it("resolves a live-writer mark once Doctor has held the state, without a second
   );
 });
 
-it("reports a serving Gateway as running when a recorded mark is inconsistent", async () => {
-  const original = seed(false, markedRisk);
-  vi.mocked(service.readRuntime).mockResolvedValue({ status: "running", pid: 4242 });
-  vi.spyOn(probeApi, "confirmGatewayReachable").mockResolvedValue({
-    reachable: true,
-    gatewayVersion: "1.0.0",
-    gatewayBuildId: undefined,
-    activatedPluginErrors: [],
-    unavailablePlugins: [],
-    channelProbeErrors: [],
-  });
-  vi.spyOn(dataAtRisk, "verifyUpdateStateConsistency").mockResolvedValue({
-    status: "inconsistent",
-    newerState: true,
-    detail: "the state database is at schema 99",
-    nextAction:
-      "run `openclaw update` to a version that supports it, or restore the pre-update backup.",
-  });
+it.each([
+  { configured: undefined, expected: 3_000 },
+  { configured: 800, expected: 800 },
+  { configured: 10_000, expected: 10_000 },
+  { configured: 30_000, expected: 15_000 },
+])(
+  "reports a serving Gateway for an inconsistent mark with the $expected ms probe budget",
+  async ({ configured, expected }) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "cli.update-data-at-risk-guidance": configured }),
+    );
+    const original = seed(false, markedRisk);
+    vi.mocked(service.readRuntime).mockResolvedValue({ status: "running", pid: 4242 });
+    const probe = vi.spyOn(probeApi, "confirmGatewayReachable").mockResolvedValue({
+      reachable: true,
+      gatewayVersion: "1.0.0",
+      gatewayBuildId: undefined,
+      activatedPluginErrors: [],
+      unavailablePlugins: [],
+      channelProbeErrors: [],
+    });
+    vi.spyOn(dataAtRisk, "verifyUpdateStateConsistency").mockResolvedValue({
+      status: "inconsistent",
+      newerState: true,
+      detail: "the state database is at schema 99",
+      nextAction:
+        "run `openclaw update` to a version that supports it, or restore the pre-update backup.",
+    });
 
-  await repair();
+    await repair();
+    expect(probe).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: expected }));
 
-  expectRefusedBeforeDoctor(
-    `Update ${original} recorded data at risk (rollback-state-unverified). The Gateway is running and serving OpenClaw 1.0.0. Repair left the Gateway as it was. ${triageLead}run \`openclaw update\` to a version that supports it, or restore the pre-update backup. Found: the state database is at schema 99.`,
-  );
-});
+    expectRefusedBeforeDoctor(
+      `Update ${original} recorded data at risk (rollback-state-unverified). The Gateway is running and serving OpenClaw 1.0.0. Repair left the Gateway as it was. ${triageLead}run \`openclaw update\` to a version that supports it, or restore the pre-update backup. Found: the state database is at schema 99.`,
+    );
+  },
+);
 
 const triageLead = "Run `openclaw triage` for an agent with the recorded facts, or by hand: ";
 

@@ -9,6 +9,7 @@ import {
   prepareSessionSourceEffect,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import { createCommandError } from "../process/command-error.js";
@@ -277,7 +278,7 @@ async function executeGitCommandWithOutput<Result extends SpawnResult | BufferSp
   options: GitCommandOptions,
 ): Promise<Result & { timeoutMs: number }> {
   const env = gitReadOnlyEnvironment(args, { ...(options.baseEnv ?? process.env), ...options.env });
-  const timeoutMs = options.timeoutMs ?? GIT_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? resolveTimeoutMs("infra.git-exec.git", GIT_TIMEOUT_MS);
   const argv = gitExecutionArgv(cwd, args, options);
   const runAttempt = (attemptOptions: CommandOptions) =>
     withGitAttemptSource(options, async () => {
@@ -364,7 +365,10 @@ export async function executeGitCommandBuffered(
   return await withGitProcessOperation(options.operation, () =>
     withGitNetworkRetry(
       retryableGitNetworkOperation(args),
-      { ...options, timeoutMs: options.timeoutMs ?? GIT_TIMEOUT_MS },
+      {
+        ...options,
+        timeoutMs: options.timeoutMs ?? resolveTimeoutMs("infra.git-exec.git", GIT_TIMEOUT_MS),
+      },
       (timeoutMs) =>
         withGitAttemptSource(options, () =>
           runCommandBuffered(argv, {
@@ -405,7 +409,7 @@ export function createGitCommandError(
   command: string,
   result: (SpawnResult | BufferedCommandResult) & { timeoutMs?: number },
 ): Error {
-  const timeoutMs = result.timeoutMs ?? GIT_TIMEOUT_MS;
+  const timeoutMs = result.timeoutMs ?? resolveTimeoutMs("infra.git-exec.git", GIT_TIMEOUT_MS);
   const error = createCommandError(command, result, {
     timeoutMs,
   });
@@ -485,7 +489,7 @@ export async function runWorkspaceGitCommand(
   const { runCommandWithTimeout, runExec } = await import("../process/exec.js");
   const args = ["-C", command.cwd, ...command.args];
   const options = {
-    timeoutMs: WORKSPACE_GIT_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("infra.workspace-git", WORKSPACE_GIT_TIMEOUT_MS),
     baseEnv,
     signal,
     joinBrokerCleanup: true,

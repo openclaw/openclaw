@@ -1,4 +1,5 @@
 import pLimit from "p-limit";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
@@ -83,7 +84,7 @@ async function readAvatar<T>(operation: (signal: AbortSignal) => Promise<T>): Pr
   if (avatarReads.pendingCount >= 128) {
     throw new WorkerTaskError("Profile avatar read queue is full", "overloaded");
   }
-  const signal = AbortSignal.timeout(5_000);
+  const signal = AbortSignal.timeout(resolveTimeoutMs("state.user-profiles-avatar", 5_000));
   try {
     return await racePromiseWithAbortSignal(
       avatarReads(() => {

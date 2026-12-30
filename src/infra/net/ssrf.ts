@@ -18,6 +18,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { Dispatcher } from "undici";
 import { racePromiseWithAbortSignal, raceWithTimeout } from "../../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { normalizeHostname } from "./hostname.js";
 import type { EnvHttpProxyAgentProxyOptions } from "./proxy-env.js";
 import { hasTrustedHostPodmanGatewayLinkLocalExemption } from "./ssrf-trusted-host-linklocal-exemptions.js";
@@ -679,7 +680,7 @@ async function waitForDispatcherClose(candidate: ClosableDispatcher): Promise<vo
   try {
     await raceWithTimeout(
       Promise.resolve(close.call(candidate)),
-      DISPATCHER_CLOSE_TIMEOUT_MS,
+      resolveTimeoutMs("infra.dispatcher-close", DISPATCHER_CLOSE_TIMEOUT_MS),
       () => destroyDispatcher(candidate),
       { ref: false },
     );

@@ -1,5 +1,6 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { raceWithTimeout } from "@openclaw/retry";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { Agent } from "../runtime/index.js";
 import type { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 
@@ -20,7 +21,13 @@ export async function flushPendingToolResultsAfterIdle(opts: {
   const { agent, sessionManager, timeoutMs, abortSignal } = opts;
   const isImmediateTimeout = timeoutMs !== undefined && timeoutMs <= 0;
   if (agent && !abortSignal?.aborted && !isImmediateTimeout) {
-    const resolvedTimeoutMs = resolveTimerTimeoutMs(timeoutMs, DEFAULT_WAIT_FOR_IDLE_TIMEOUT_MS);
+    const resolvedTimeoutMs = resolveTimerTimeoutMs(
+      timeoutMs,
+      resolveTimeoutMs(
+        "agents.wait-for-idle-before-flush.wait-for-idle",
+        DEFAULT_WAIT_FOR_IDLE_TIMEOUT_MS,
+      ),
+    );
 
     try {
       await raceWithTimeout(agent.waitForIdle(), resolvedTimeoutMs, () => undefined, {

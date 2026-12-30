@@ -18,6 +18,22 @@ import {
 } from "../pr-lib/materialize-dependencies.mjs";
 import { resolveConfiguredModulesDir } from "./local-check-runtime.mts";
 
+function resolveTimeoutMs(key, fallbackMs) {
+  if (!process.env.OPENCLAW_TIMEOUTS) {
+    return fallbackMs;
+  }
+  try {
+    const values = JSON.parse(process.env.OPENCLAW_TIMEOUTS);
+    const value =
+      values && typeof values === "object" && !Array.isArray(values) && Object.hasOwn(values, key)
+        ? values[key]
+        : undefined;
+    return Number.isSafeInteger(value) && value > 0 && value <= 2_147_000_000 ? value : fallbackMs;
+  } catch {
+    return fallbackMs;
+  }
+}
+
 const sharedPrefix = "shared-pr-tooling-";
 // Present only in installs this resolver published; its mtime records the last use.
 const sharedMarker = ".openclaw-shared-tooling";
@@ -109,7 +125,7 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
     ]) {
       delete gitEnv[key];
     }
-    const git = (cwd, args, timeout = 10_000) =>
+    const git = (cwd, args, timeout = resolveTimeoutMs("tooling.git-inspect", 10_000)) =>
       spawnSync(process.env.OPENCLAW_PR_GIT || "git", ["-C", cwd, ...args], {
         env: gitEnv,
         encoding: "utf8",
@@ -235,7 +251,11 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
           // Install beside the published path so a concurrent launch never sees a partial tree.
           const staging = mkdtempSync(join(parent, `${sharedPrefix}staging-`));
           const remove = (directory) => {
-            const removed = git(canonical, ["worktree", "remove", "--force", directory], 600_000);
+            const removed = git(
+              canonical,
+              ["worktree", "remove", "--force", directory],
+              resolveTimeoutMs("tooling.worktree-remove", 600_000),
+            );
             if (removed.status !== 0) {
               console.error(
                 `[${consumer}] tooling cleanup failed at ${directory}: ${removed.stderr || removed.error?.message || removed.signal || `git exited ${removed.status}`}`,
@@ -245,7 +265,7 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
           const created = git(
             canonical,
             ["worktree", "add", "--detach", staging, revision],
-            120_000,
+            resolveTimeoutMs("tooling.worktree-create", 120_000),
           );
           if (created.status !== 0) {
             remove(staging);
@@ -284,7 +304,7 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
               cwd: staging,
               env: installEnv,
               stdio: ["ignore", 2, 2],
-              timeout: 600_000,
+              timeout: resolveTimeoutMs("tooling.dependencies-install", 600_000),
             },
           );
           if (installed.status !== 0 || !matches(staging)) {
@@ -377,7 +397,11 @@ console.log(JSON.stringify({ platform: process.platform, arch: process.arch, mod
               );
               continue;
             }
-            const repaired = git(canonical, ["worktree", "repair", target], 60_000);
+            const repaired = git(
+              canonical,
+              ["worktree", "repair", target],
+              resolveTimeoutMs("tooling.worktree-repair", 60_000),
+            );
             if (repaired.status !== 0) {
               throw new Error(`Cannot register shared tooling at ${target}: ${repaired.stderr}`);
             }

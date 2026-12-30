@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { inspectActionsArtifactZipWithPolicy } from "./lib/actions-artifact-archive.mjs";
+import { resolveTimeoutMs } from "./lib/plain-gh.mjs";
 
 const [command, role] = process.argv.slice(2);
 if (
@@ -93,7 +94,7 @@ function run(binary, args, timeout, input, environment = childEnv) {
     env: environment,
     input,
     encoding: "utf8",
-    timeout: timeout ?? 180_000,
+    timeout: timeout ?? resolveTimeoutMs("release.boat-command", 180_000),
     maxBuffer: 1024 * 1024,
   });
 }
@@ -177,10 +178,16 @@ function authenticateReceipt(text, kind, previous) {
 }
 
 function githubCollection(endpoint, field, token, subject = `prior Boat ${field}`) {
-  const result = run("gh", ["api", "--paginate", "--slurp", endpoint], 60_000, undefined, {
-    ...githubEnv,
-    GH_TOKEN: token,
-  });
+  const result = run(
+    "gh",
+    ["api", "--paginate", "--slurp", endpoint],
+    resolveTimeoutMs("release.boat-github-read", 60_000),
+    undefined,
+    {
+      ...githubEnv,
+      GH_TOKEN: token,
+    },
+  );
   if (result.error || result.status !== 0) {
     throw new Error(
       `Could not read ${subject} (${result.error?.code || result.signal || result.status}); check token access before retrying.`,
@@ -229,7 +236,7 @@ function downloadReceipt(artifact, kind, previous) {
     ["api", `repos/${env.GITHUB_REPOSITORY}/actions/artifacts/${artifact.id}/zip`],
     {
       env: { ...githubEnv, GH_TOKEN: env.BOAT_WORKFLOW_TOKEN },
-      timeout: 60_000,
+      timeout: resolveTimeoutMs("release.boat-github-read", 60_000),
       maxBuffer: maxArchiveBytes,
     },
   );
@@ -261,7 +268,7 @@ function readLoggedReceipts(job, previous) {
     {
       env: { ...githubEnv, GH_TOKEN: env.BOAT_WORKFLOW_TOKEN },
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: resolveTimeoutMs("release.boat-github-read", 60_000),
       maxBuffer: 4 * 1024 * 1024,
     },
   );
@@ -388,7 +395,7 @@ function recover() {
       const cleaned = run(
         process.execPath,
         [fileURLToPath(import.meta.url), "cleanup", role],
-        10 * 60_000,
+        resolveTimeoutMs("release.boat-recover-cleanup", 600_000),
         undefined,
         {
           ...childEnv,
@@ -512,7 +519,7 @@ if (command === "seal-vm" || command === "seal-runner") {
       "24h",
       "--keep",
     ],
-    15 * 60_000,
+    resolveTimeoutMs("release.boat-warmup", 900_000),
   );
   const inspected = run(crabbox, ["inspect", "--provider", "ascii-box", "--id", leaseID, "--json"]);
   if (!inspected.error && inspected.status === 0) {
@@ -565,7 +572,7 @@ if (command === "seal-vm" || command === "seal-runner") {
       "--receipt",
       receiptPath,
     ],
-    10 * 60_000,
+    resolveTimeoutMs("release.boat-register", 600_000),
   );
   if (existsSync(receiptPath)) {
     output("runner", runnerReceipt(readFileSync(receiptPath, "utf8")));
@@ -606,7 +613,7 @@ if (command === "seal-vm" || command === "seal-runner") {
       const login = run(
         "boat",
         ["--no-update", "--json", "login", "--key-stdin"],
-        60_000,
+        resolveTimeoutMs("release.boat-login", 60_000),
         env.BOAT_API_KEY,
       );
       if (login.error || login.status !== 0) {
@@ -642,8 +649,14 @@ if (command === "seal-vm" || command === "seal-runner") {
         ) {
           throw new Error("Boat VM creation identity changed; refusing deletion.");
         }
-        const deadline = performance.now() + 180_000;
-        let result = run("boat", ["--no-update", "--json", "delete", receipt.id, "--yes"], 30_000);
+        const deletionMs = resolveTimeoutMs("release.boat-deletion", 180_000);
+        const requestMs = resolveTimeoutMs("release.boat-deletion-request", 30_000);
+        const deadline = performance.now() + deletionMs;
+        let result = run(
+          "boat",
+          ["--no-update", "--json", "delete", receipt.id, "--yes"],
+          Math.min(deletionMs, requestMs),
+        );
         let deletion;
         for (;;) {
           let operation;
@@ -687,7 +700,7 @@ if (command === "seal-vm" || command === "seal-runner") {
           result = run(
             "boat",
             ["--no-update", "--json", "deletion", "status", deletion.id],
-            Math.min(30_000, remaining),
+            Math.min(requestMs, remaining),
           );
         }
       }

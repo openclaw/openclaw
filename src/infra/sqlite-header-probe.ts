@@ -1,5 +1,6 @@
 import childProcess from "node:child_process";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { shortenHomeInString, shortenHomePath } from "../utils.js";
 import { hasErrnoCode } from "./errno.js";
@@ -7,7 +8,7 @@ import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 
 export const SQLITE_HEADER_PROBE_BATCH_SIZE = 4096;
-const SQLITE_HEADER_PROBE_TIMEOUT_MS = 10_000;
+const getSqliteHeaderProbeTimeoutMs = () => resolveTimeoutMs("infra.sqlite-header-probe", 10_000);
 const log = createSubsystemLogger("backup");
 
 function probeSqliteHeaderBatch(
@@ -20,7 +21,7 @@ function probeSqliteHeaderBatch(
     input: JSON.stringify(batch),
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
-    timeout: SQLITE_HEADER_PROBE_TIMEOUT_MS,
+    timeout: getSqliteHeaderProbeTimeoutMs(),
   });
   if (result.error) {
     if (hasErrnoCode(result.error, "ETIMEDOUT") && batch.length > 1) {
@@ -92,7 +93,7 @@ export function probeSqliteDatabaseHeaders(
     throw Object.assign(
       new Error(
         timedOut
-          ? `SQLite header probe timed out after ${SQLITE_HEADER_PROBE_TIMEOUT_MS} ms while checking ${paths.length} backup paths. ` +
+          ? `SQLite header probe timed out after ${getSqliteHeaderProbeTimeoutMs()} ms while checking ${paths.length} backup paths. ` +
               "For a blocked update, preserve a verified backup and follow the manual package-manager hop: " +
               "https://docs.openclaw.ai/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun"
           : `Could not determine whether backup files are SQLite databases.${hint}`,

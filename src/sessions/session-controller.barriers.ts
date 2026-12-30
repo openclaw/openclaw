@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ReplyFollowupAdmissionBarrierTimeoutPolicy } from "../auto-reply/reply/reply-dispatcher.types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createChangeListeners } from "../shared/listeners.js";
 import {
@@ -224,7 +225,10 @@ export function flushReplyOperationAfterClear(operation: ReplyOperation, session
 export function registerFollowupAdmissionBarrier(
   operation: ReplyOperation,
   barrier: PromiseLike<unknown>,
-  timeout: number | ReplyFollowupAdmissionBarrierTimeoutPolicy = REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+  timeout: number | ReplyFollowupAdmissionBarrierTimeoutPolicy = resolveTimeoutMs(
+    "sessions.reply-run-idle-settle",
+    REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+  ),
 ): ReplyRunAdmissionBarrier {
   const entry = registerReplyRunAdmissionBarrier(
     "followupBarrier",

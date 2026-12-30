@@ -18,6 +18,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { captureSessionActorStorageOwner } from "../../config/sessions/session-actor-storage-binding.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { visitClaudeCliSessionEntries } from "../../gateway/cli-session-history.claude-snapshot.js";
 import {
   type ClaudeCliFallbackSeed,
@@ -164,7 +165,8 @@ function claudeCliSessionTranscriptPath(params: {
   );
 }
 
-const CLAUDE_CLI_TRANSCRIPT_FLUSH_GRACE_MS = 250;
+const getClaudeCliTranscriptFlushGraceMs = () =>
+  resolveTimeoutMs("agents.claude-cli-transcript-flush-grace", 250);
 const CLAUDE_CLI_ORPHAN_PROBE_TAIL_BYTES = 1024 * 1024;
 
 export async function claudeCliSessionTranscriptHasContent(
@@ -178,14 +180,14 @@ export async function claudeCliSessionTranscriptHasContent(
   if (first.hasResumableHistory) {
     return true;
   }
-  await sleep(CLAUDE_CLI_TRANSCRIPT_FLUSH_GRACE_MS);
+  await sleep(getClaudeCliTranscriptFlushGraceMs());
   const second = await scanJsonlFile(expectedPath);
   if (second.hasResumableHistory) {
     return true;
   }
   const sessionId = normalizeClaudeCliSessionId(params.sessionId);
   cliBackendLog.warn(
-    `claude-cli transcript check v4 miss (sessionId-deterministic path, grace ${CLAUDE_CLI_TRANSCRIPT_FLUSH_GRACE_MS}ms): sessionId=${sessionId ?? ""} expectedPath=${expectedPath} fileExists=${second.fileExists}`,
+    `claude-cli transcript check v4 miss (sessionId-deterministic path, grace ${getClaudeCliTranscriptFlushGraceMs()}ms): sessionId=${sessionId ?? ""} expectedPath=${expectedPath} fileExists=${second.fileExists}`,
   );
   return false;
 }

@@ -334,7 +334,7 @@ it("cancels only the dispatched admissions and keeps the socket available for la
       });
     });
   });
-  const connection = makeConnection({ endpoint });
+  const connection = makeConnection({ endpoint, requestTimeoutMs: 2_147_000_000 });
   const [peer] = await Promise.all([admitted, connection.start()]);
   const full = createDeferred();
   const calls: string[] = [];
@@ -414,35 +414,54 @@ it("does not send worker.tool.admit.cancel when connected to a v1-only Gateway",
   expect(connection.state.kind).toBe("ready");
 });
 
-it("allows the trusted and regular policy approvals their separate wait windows", async () => {
-  const { server, endpoint } = await listen();
-  const admitted = new Promise<WebSocket>((resolve) => {
-    server.once("connection", (socket) => {
-      socket.once("message", (data) => {
-        const frame = JSON.parse(rawDataToString(data));
-        sendWorkerHello(socket, frame.id, frame.params.admission, {
-          admitToolCalls: true,
-          admitToolCallsInteractive: true,
+it.each([
+  { requestTimeoutMs: undefined, toolAdmissionTimeoutMs: undefined, delay: 1_310_000 },
+  { requestTimeoutMs: 5_000, toolAdmissionTimeoutMs: 130_000, delay: 135_000 },
+  { requestTimeoutMs: 90_000, toolAdmissionTimeoutMs: 2_000_000, delay: 2_090_000 },
+  { requestTimeoutMs: 2_147_000_000, toolAdmissionTimeoutMs: undefined, delay: 2_147_483_647 },
+])(
+  "allows both policy approvals on a timer-safe socket ($delay ms)",
+  async ({ requestTimeoutMs, toolAdmissionTimeoutMs, delay }) => {
+    const { server, endpoint } = await listen();
+    const admitted = new Promise<WebSocket>((resolve) => {
+      server.once("connection", (socket) => {
+        socket.once("message", (data) => {
+          const frame = JSON.parse(rawDataToString(data));
+          sendWorkerHello(socket, frame.id, frame.params.admission, {
+            admitToolCalls: true,
+            admitToolCallsInteractive: true,
+          });
+          resolve(socket);
         });
-        resolve(socket);
       });
     });
-  });
-  const connection = makeConnection({ endpoint });
-  const [peer] = await Promise.all([admitted, connection.start()]);
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const received = once(peer, "message");
-  const pending = connection.admitToolCall({
-    runId: "run-1",
-    toolName: "exec",
-    toolCallId: "slow",
-  });
-  const result = pending.catch((error: unknown) => error);
-  const [data] = await received;
-  await vi.advanceTimersByTimeAsync(2 * 310_000);
-  reply(peer, JSON.parse(rawDataToString(data)).id, { outcome: "allow" });
-  expect(await result).toMatchObject({ ok: true, payload: { outcome: "allow" } });
-});
+    const connection = makeConnection({ endpoint, requestTimeoutMs, toolAdmissionTimeoutMs });
+    const [peer] = await Promise.all([admitted, connection.start()]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    using timers = vi.spyOn(globalThis, "setTimeout");
+    const received = once(peer, "message");
+    const pending = connection.admitToolCall({
+      runId: "run-1",
+      toolName: "exec",
+      toolCallId: "slow",
+    });
+    const result = pending.catch((error: unknown) => error);
+    const [data] = await received;
+    expect(timers.mock.calls.map(([, ms]) => ms)).toContain(delay);
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    reply(peer, JSON.parse(rawDataToString(data)).id, { outcome: "allow" });
+    expect(await result).toMatchObject({ ok: true, payload: { outcome: "allow" } });
+    timers.mockClear();
+    const heartbeatReceived = once(peer, "message");
+    const heartbeat = connection.rpc.request("heartbeat", { sentAtMs: 1, status: "busy" });
+    const [heartbeatData] = await heartbeatReceived;
+    const frame = JSON.parse(rawDataToString(heartbeatData));
+    expect(frame.method).toBe("worker.heartbeat");
+    expect(timers.mock.calls.map(([, ms]) => ms)).toContain(requestTimeoutMs ?? 30_000);
+    reply(peer, frame.id, { receivedAtMs: 1, status: "ok", ownerEpoch: 1 });
+    await expect(heartbeat).resolves.toMatchObject({ ok: true });
+  },
+);
 
 it("keeps a presence read pending through both cold geolocation download windows", async () => {
   const { server, endpoint } = await listen();

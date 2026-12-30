@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import iconv from "iconv-lite";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveDiagnosticProcessEnv } from "./process-env.js";
 import { assertAppContainerSpawnSupported } from "./windows-appcontainer-spawn.js";
 import { getWindowsCmdExePath, queryWindowsRegistryValue } from "./windows-install-roots.js";
@@ -112,7 +113,7 @@ function probeWindowsEncoding(
       encoding: "utf8",
       killSignal: "SIGKILL",
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: WINDOWS_ENCODING_PROBE_TIMEOUT_MS,
+      timeout: resolveTimeoutMs("infra.windows-encoding-probe", WINDOWS_ENCODING_PROBE_TIMEOUT_MS),
     });
     const codePage = parseWindowsCodePage(`${result.stdout ?? ""}\n${result.stderr ?? ""}`);
     return codePage !== null ? (encodings[codePage] ?? null) : null;

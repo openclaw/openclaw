@@ -26,6 +26,7 @@ import { resolveGatewayAuthOptions } from "../../cli/gateway-secret-options.js";
 import { parseTimeoutMsWithFallback } from "../../cli/parse-timeout.js";
 import { isTerminalInteractive } from "../../cli/terminal-interactivity.js";
 import { readGatewayDispatchConfigWithShellEnvFallback } from "../../config/gateway-dispatch-config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveGatewayClientBootstrap } from "../../gateway/client-bootstrap.js";
 import { GatewayClient, GatewayClientRequestError } from "../../gateway/client.js";
 import { projectGatewayUrlForDiagnostics } from "../../gateway/connection-details.js";
@@ -211,7 +212,7 @@ async function connectAccount(
       cancelled = await client.request<UsersAuthConnectStatusResult>(
         "users.authConnect.cancel",
         params,
-        { timeoutMs: 3_000 },
+        { timeoutMs: resolveTimeoutMs("commands.accounts", 3_000) },
       );
       if (cancelled.status === "pending") {
         throw new Error("The sign-in operation is still pending.", { cause: error });
@@ -415,11 +416,15 @@ async function withModelsAccountsGateway<T>(
   run: (context: ModelsAccountsGatewayContext) => Promise<T>,
 ): Promise<T> {
   const localPortOverride = resolveGatewayLocalPortOverride(options);
-  const timeoutMs = resolveTimerTimeoutMs(
-    parseTimeoutMsWithFallback(options.timeout, 30_000, { invalidType: "error" }),
-    30_000,
-  );
+  const explicitTimeoutMs =
+    options.timeout === undefined
+      ? undefined
+      : parseTimeoutMsWithFallback(options.timeout, 30_000, { invalidType: "error" });
   const config = await readGatewayDispatchConfigWithShellEnvFallback();
+  const timeoutMs = resolveTimerTimeoutMs(
+    explicitTimeoutMs,
+    resolveTimeoutMs("cli.models.accounts", 30_000, config),
+  );
   const { gatewayToken: token, gatewayPassword: password } = resolveGatewayAuthOptions(options);
   const bootstrap = await resolveGatewayClientBootstrap({
     config,
@@ -538,7 +543,7 @@ async function withModelsAccountsGateway<T>(
     process.off("SIGTERM", cancel);
     lifetime.abort();
     try {
-      await client.stopAndWait({ timeoutMs: 1_000 });
+      await client.stopAndWait({ timeoutMs: resolveTimeoutMs("cli.models.accounts-close", 1_000) });
     } catch {
       client.stop();
     }

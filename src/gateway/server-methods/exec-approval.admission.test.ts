@@ -15,6 +15,31 @@ import {
 } from "./exec-approval.test-support.js";
 
 describe("exec approval admission", () => {
+  it.for([
+    { preference: 4_000, expected: 1_800_000 },
+    { preference: 2_000_000, expected: 1_800_000 },
+    { preference: 2_000_000, timeoutMs: 2_500, expected: 2_500 },
+  ])(
+    "keeps exec record validity independent of a $preference ms observation budget",
+    async ({ preference, timeoutMs, expected }, testContext) => {
+      const nowMs = 1_800_000_000_000;
+      using clock = vi.spyOn(Date, "now");
+      clock.mockReturnValue(nowMs);
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "approvals.exec": preference }));
+      try {
+        const { broadcasts } = await requestExecApprovalForTest(testContext, { timeoutMs });
+        expect(
+          broadcasts.find(({ event }) => event === "exec.approval.requested")?.payload,
+        ).toMatchObject({
+          createdAtMs: nowMs,
+          expiresAtMs: nowMs + expected,
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "masks a prepared node shell payload through registration and forwarding",
     async (testContext) => {

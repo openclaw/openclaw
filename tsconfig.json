@@ -252,6 +252,9 @@
       "@openclaw/normalization-core/stringified-error": [
         "./packages/normalization-core/src/stringified-error.ts"
       ],
+      "@openclaw/normalization-core/timeout-defaults": [
+        "./packages/normalization-core/src/timeout-defaults.ts"
+      ],
       "@openclaw/normalization-core/utf16-slice": [
         "./packages/normalization-core/src/utf16-slice.ts"
       ],

@@ -9,6 +9,7 @@ import {
   workerProtocolIdentifier as identifier,
   workerProtocolObject,
 } from "./protocol-record.js";
+import { WorkerConnectionTimeoutsSchema } from "./worker-connection-timeouts.js";
 
 const NODE_WORKER_SUPERVISOR_CONTROL_REQUEST_MAX_BYTES = 4 * 1024;
 const NODE_WORKER_STATUS_WAIT_MAX_MS = 20_000;
@@ -48,6 +49,19 @@ const EnvironmentStop = workerProtocolObject({
   ownerEpoch: IdentityShape.ownerEpoch,
 });
 const LaunchInput = workerProtocolObject({
+  connectionTimeouts: z
+    .transform((value, context) => {
+      const parsed = WorkerConnectionTimeoutsSchema.safeParse(value);
+      if (parsed.success) {
+        return parsed.data;
+      }
+      context.addIssue({
+        code: "custom",
+        message: "INVALID_REQUEST: invalid worker connection timeouts",
+      });
+      return z.NEVER;
+    })
+    .optional(),
   environmentSession: z.literal(1, {
     error: "INVALID_REQUEST: node worker environment lifetime support required",
   }),

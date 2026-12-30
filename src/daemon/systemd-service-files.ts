@@ -4,6 +4,7 @@ import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { resolveSystemdUserUnitDir } from "../../node-runtime-env.mjs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import {
@@ -12,7 +13,10 @@ import {
 } from "./constants.js";
 import { normalizeWindowsPathSeparators } from "./output.js";
 import { resolveDaemonHomeDir } from "./paths.js";
-import { withServiceInspectionBudget } from "./service-inspection-budget.js";
+import {
+  getServiceInspectionClock,
+  withServiceInspectionBudget,
+} from "./service-inspection-budget.js";
 import {
   ServiceDefinitionInspectionError,
   ServiceStartRefusalError,
@@ -128,6 +132,7 @@ async function readSystemdManagerCommand(
   opts?: SystemdCommandOptions,
   locationOnly = false,
   expectedServiceAccount?: string,
+  inspectionDeadline = Infinity,
 ): Promise<GatewayServiceCommandConfig | null | "not-loaded"> {
   const manager = "org.freedesktop.systemd1";
   const target = opts?.systemdReadTarget;
@@ -394,7 +399,13 @@ async function readSystemdManagerCommand(
       typeof user === "string" &&
       !Object.hasOwn(snapshot.environment ?? {}, "HOME")
     ) {
-      const home = sameAccount ? account.homedir : await readSystemdAccountHome(user, remaining);
+      const home = sameAccount
+        ? account.homedir
+        : await readSystemdAccountHome(
+            user,
+            env,
+            Math.min(remaining ?? Infinity, inspectionDeadline - getServiceInspectionClock()()),
+          );
       if (
         !home ||
         unset.some((assignment) => assignment === "HOME" || assignment === `HOME=${home}`)
@@ -466,7 +477,7 @@ export async function readSystemdServiceExecStartAsRoot(
 export async function readSystemdServiceCommandLocation(
   env: GatewayServiceEnv,
   systemdReadTarget?: GatewayServiceReadOptions["systemdReadTarget"],
-  inspectionTimeoutMs = 5000,
+  inspectionTimeoutMs = resolveTimeoutMs("daemon.systemd-service-files.inspection", 5000),
   requireLoaded = true,
 ): Promise<
   | { kind: "not-loaded" }
@@ -532,6 +543,10 @@ async function readSystemdServiceCommand(
   expectedServiceAccount?: string,
 ): Promise<GatewayServiceCommandConfig | null | "not-loaded"> {
   try {
+    const inspectionDeadline =
+      options?.timeoutMs && options.timeoutMs > 0
+        ? getServiceInspectionClock()() + options.timeoutMs
+        : Infinity;
     let target = options?.systemdReadTarget;
     if (!target) {
       const scope = await import("./systemd-scope.js");
@@ -564,6 +579,7 @@ async function readSystemdServiceCommand(
         opts,
         locationOnly,
         expectedServiceAccount,
+        inspectionDeadline,
       );
       opts?.onCommandInspection?.(
         command || content !== null

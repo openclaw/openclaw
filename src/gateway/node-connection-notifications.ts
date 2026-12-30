@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { GatewayScheduler, GatewaySchedulerScope } from "../infra/gateway-scheduler.js";
 import type { NodeRegistry, NodeSession } from "./node-registry.js";
 
@@ -177,7 +178,7 @@ class NodeConnectionNotificationRouter {
           priority: "active",
           delivery: "auto",
         },
-        timeoutMs: 10_000,
+        timeoutMs: resolveTimeoutMs("gateway.node-connection-notifications.notify", 10_000),
         idempotencyKey: randomUUID(),
       });
       return result.ok;
