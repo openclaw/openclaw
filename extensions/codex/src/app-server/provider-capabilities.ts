@@ -60,8 +60,6 @@ export async function resolveCodexProviderWebSearchSupportForClient(params: {
             expectedProvider,
             "supports_standalone_web_search",
           ) === true;
-        // A declared native provider answers for itself even when the daemon's default
-        // is another provider; "unknown" would keep every turn on a transient thread.
         if (!standalone && readProviderField(configured.config, expectedProvider, "base_url")) {
           return "unsupported";
         }
