@@ -876,7 +876,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
     },
   );
 
-  it.each(["dispatch", "refusal settlement"] as const)(
+  it.each(["unconfirmed dispatch", "settlement", "settlement after a busy database"] as const)(
     "blames a full disk only for the write that hit it: %s",
     async (failed) => {
       const runId = "full-disk-refusal";
@@ -892,8 +892,12 @@ describe("createChatSendDispatchErrorLifecycle", () => {
         Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }),
       );
       const lostReply = new SqliteWorkerError("PRIVATE_LOST_REPLY", "outcome-unknown");
-      const [dispatchError, settlementError] =
-        failed === "dispatch" ? [diskFull, lostReply] : [lostReply, diskFull];
+      const busy = Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+      const [dispatchError, settlementError] = {
+        "unconfirmed dispatch": [diskFull, lostReply],
+        settlement: [lostReply, diskFull],
+        "settlement after a busy database": [busy, diskFull],
+      }[failed];
       const dedupe = new Map();
       using persist = vi
         .spyOn(sessionLifecycleState, "persistGatewaySessionLifecycleEvent")
@@ -927,7 +931,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
         details: { code: "session_actor_reconciliation" },
       });
       expect(error.message).toMatch(/check.*history.*before trying again/i);
-      expect(error.message.includes("disk is full")).toBe(failed === "dispatch");
+      expect(error.message.includes("disk is full")).toBe(failed === "unconfirmed dispatch");
     },
   );
 

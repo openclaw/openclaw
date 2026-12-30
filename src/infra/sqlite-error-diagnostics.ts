@@ -143,9 +143,11 @@ export function hasDiskFullCause(error: unknown): boolean {
     insideWrite ||= hasSqliteWorkerErrorCode(current, "outcome-unknown");
     const cause = readOwnErrorDataProperty(current, "cause");
     const errors = readOwnErrorDataProperty(current, "errors");
-    pending.push(
-      ...(insideWrite && cause === undefined && Array.isArray(errors) ? errors : [cause]),
-    );
+    if (cause === undefined && Array.isArray(errors)) {
+      pending.push(...(insideWrite ? errors : errors.slice(0, 1)));
+    } else {
+      pending.push(cause);
+    }
   }
   return false;
 }

@@ -491,9 +491,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
       await params.injectionDisposition?.settleRefusal();
     } catch (settlementError) {
       if (settlementError !== signal.reason || !isAgentRunResetAbortReason(settlementError)) {
-        err = new AggregateError([err, settlementError], "Refused input custody could not settle", {
-          cause: err,
-        });
+        err = new AggregateError([err, settlementError], "Refused input custody could not settle");
       }
     }
     const notices = resolveChatSendErrorNotices(err);

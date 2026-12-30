@@ -504,17 +504,23 @@ it("keeps the update-required code and its instructions in the failure notice", 
   });
 });
 
+const diskFullError = wrapSqliteWorkerError(
+  "Worker response lost",
+  "outcome-unknown",
+  Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }),
+);
+const diskFullSummary = renderStorageFailureSummary("session_actor_reconciliation", diskFullError);
+
+it("keeps the full-disk cause and both recovery steps whole in the session row", () => {
+  expect(diskFullSummary).toMatch(
+    /disk is full\. Free up space.*check.*history.*before trying again/,
+  );
+  expect(resolveSessionRunError({ error: diskFullSummary }, "failed")).toBe(diskFullSummary);
+});
+
 it.each(["row text", "live notice"] as const)(
-  "keeps the full-disk cause and both recovery steps in the session row and history: %s",
+  "stores full-disk guidance on the saved failure card: %s",
   async (source) => {
-    const error = wrapSqliteWorkerError(
-      "Worker response lost",
-      "outcome-unknown",
-      Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }),
-    );
-    const summary = renderStorageFailureSummary("session_actor_reconciliation", error);
-    expect(summary).toMatch(/disk is full\. Free up space.*check.*history.*before trying again/);
-    expect(resolveSessionRunError({ error: summary }, "failed")).toBe(summary);
     let saved: unknown;
     vi.mocked(appendSessionTranscriptReport).mockImplementationOnce(async (_target, report) => {
       saved = report.kind === "custom" ? report.selectReport(undefined) : undefined;
@@ -528,14 +534,14 @@ it.each(["row text", "live notice"] as const)(
         sessionId: "full-disk",
       },
       runId: "failed-run",
-      error: summary,
+      error: diskFullSummary,
       notice:
         source === "live notice"
-          ? resolveReplyFailoverFacts(error, error.message).requestFailureText
+          ? resolveReplyFailoverFacts(diskFullError, diskFullError.message).requestFailureText
           : undefined,
     });
     expect(saved).toMatchObject({
-      content: expect.stringContaining(`⚠️ ${summary}`),
+      content: expect.stringContaining(`⚠️ ${diskFullSummary}`),
       details: { presentation: UNCONFIRMED_DISK_FULL_PRESENTATION },
     });
   },
