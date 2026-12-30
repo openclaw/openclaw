@@ -40,9 +40,13 @@ class ChatControllerSessionMessageSubscriptionTest {
   @Test
   fun newerSessionListKeepsItsUsageAfterLiveHistory() = verifyLiveRow(listSnapshotAt = 3, expectedTokens = 300L)
 
+  @Test
+  fun olderHistoryCannotReplaceAnAlreadyVisibleList() = verifyLiveRow(listSnapshotAt = 3, expectedTokens = 300L, listFirst = true)
+
   private fun verifyLiveRow(
     listSnapshotAt: Int,
     expectedTokens: Long,
+    listFirst: Boolean = false,
   ) = runTest {
     val custom = """{"role":"custom","customType":"plugin.note","content":"Plugin note","display":true,"__openclaw":{"id":"live-custom"}}"""
     val gateway = backgroundScope.chatControllerTestSetup { respond("chat.history", page("first")) }
@@ -76,18 +80,24 @@ class ChatControllerSessionMessageSubscriptionTest {
       return params["cursor"]?.jsonPrimitive?.content
     }
     assertEquals("refreshed", lastCursor())
+
+    fun finishList() {
+      roster.complete("""{"sessions":[{"key":"$first","sessionId":"physical-first","totalTokens":300,"snapshotAt":$listSnapshotAt,"inputTokens":500,"label":"Project"}]}""")
+      runCurrent()
+    }
+    if (listFirst) finishList()
     delta.complete("""{"kind":"delta","messages":[$event],"deltaCursor":"d2","sessionInfo":{"sessionId":"physical-first","activeLeafEntryId":"live-custom","snapshotAt":2,"totalTokens":200}}""")
     runCurrent()
     assertTrue("the confirming delta keeps the row", rendered())
-    val confirmed = controller.sessions.value.single { it.key == first }
-    assertEquals(200L, confirmed.totalTokens)
-
-    gateway.respond("chat.history", """{"kind":"delta","messages":[],"deltaCursor":"d3","sessionInfo":{"sessionId":"physical-first"}}""")
-    controller.handleGatewayEvent("session.message", event)
-    runCurrent()
-    assertEquals("d2", lastCursor())
-    roster.complete("""{"sessions":[{"key":"$first","sessionId":"physical-first","totalTokens":300,"snapshotAt":$listSnapshotAt,"inputTokens":500,"label":"Project"}]}""")
-    runCurrent()
+    if (!listFirst) {
+      val confirmed = controller.sessions.value.single { it.key == first }
+      assertEquals(200L, confirmed.totalTokens)
+      gateway.respond("chat.history", """{"kind":"delta","messages":[],"deltaCursor":"d3","sessionInfo":{"sessionId":"physical-first","snapshotAt":4}}""")
+      controller.handleGatewayEvent("session.message", event)
+      runCurrent()
+      assertEquals("d2", lastCursor())
+      finishList()
+    }
     val selected = controller.sessions.value.single { it.key == first }
     assertEquals("Project", selected.label)
     assertEquals(expectedTokens, selected.totalTokens)

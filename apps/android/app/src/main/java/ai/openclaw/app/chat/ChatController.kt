@@ -392,60 +392,55 @@ class ChatController internal constructor(
     val authoritative: Boolean,
   )
 
+  private class HistoryRead(
+    val isCurrent: () -> Boolean,
+  ) {
+    var list: SessionListSample? = null
+  }
+
+  private class SessionListSample(
+    val row: ChatSessionEntry,
+    val historyAtRequest: Long,
+  ) {
+    fun acceptsHistory(
+      entry: ChatSessionEntry,
+      sequence: Long,
+    ): Boolean {
+      if (entry.key != row.key || (row.sessionId != null && entry.sessionId != null && entry.sessionId != row.sessionId)) return false
+      val historyAt = entry.snapshotAtMs
+      val listAt = row.snapshotAtMs
+      return if (historyAt != null && listAt != null && historyAt != listAt) historyAt > listAt else sequence > historyAtRequest
+    }
+
+    fun preserveListUsage(entry: ChatSessionEntry): ChatSessionEntry =
+      if (!row.hasSessionUsageMetadata) {
+        entry
+      } else {
+        entry.copy(inputTokens = row.inputTokens, outputTokens = row.outputTokens, estimatedCostUsd = row.estimatedCostUsd, hasSessionUsageMetadata = true)
+      }
+  }
+
   private class SessionSettingsRead(
     val gatewayScope: ChatCacheScope?,
     val ownerAgentId: String,
   ) {
     val settingsSnapshots = mutableMapOf<String, SessionSettingsSnapshot>()
-    private var historyAtRequest = 0L
-    private var selectedHistory: ChatSessionEntry? = null
-    private var historyRequestedLater = false
+    val historyUpdates = mutableListOf<Pair<Long, ChatSessionEntry>>()
 
-    fun beginList(historySequence: Long) {
-      settingsSnapshots.clear()
-      selectedHistory = null
-      historyAtRequest = historySequence
-    }
-
-    private fun historyFor(entry: ChatSessionEntry): ChatSessionEntry? = selectedHistory?.takeIf { it.key == entry.key && (it.sessionId == null || entry.sessionId == null || it.sessionId == entry.sessionId) }
-
-    fun observeHistory(
-      entry: ChatSessionEntry,
-      sequence: Long,
-    ) {
-      val previous = historyFor(entry)
-      if (previous?.snapshotAtMs != null && entry.snapshotAtMs != null && previous.snapshotAtMs > entry.snapshotAtMs) return
-      historyRequestedLater = sequence > historyAtRequest
-      selectedHistory =
-        if (previous == null) {
-          entry
-        } else {
-          mergeChatSessionEntry(previous, entry, preserveExistingContextUsageWithoutTotal = true, replaceRunActivity = true)
-            .copy(snapshotAtMs = entry.snapshotAtMs ?: previous.snapshotAtMs)
-        }
-    }
-
-    fun reconcileSelected(row: ChatSessionEntry): ChatSessionEntry {
-      val history = historyFor(row) ?: return row
-      val historyAt = history.snapshotAtMs
-      val listAt = row.snapshotAtMs
-      val newerHistory = if (historyAt != null && listAt != null && historyAt != listAt) historyAt > listAt else historyRequestedLater
-      if (!newerHistory) return row
-      val merged =
-        mergeChatSessionEntry(
-          row,
-          history,
-          preserveExistingContextUsageWithoutTotal = true,
-          replaceRunActivity = true,
-          preserveSessionSettings = true,
-        )
-      return merged.copy(
-        inputTokens = if (row.hasSessionUsageMetadata) row.inputTokens else merged.inputTokens,
-        outputTokens = if (row.hasSessionUsageMetadata) row.outputTokens else merged.outputTokens,
-        estimatedCostUsd = if (row.hasSessionUsageMetadata) row.estimatedCostUsd else merged.estimatedCostUsd,
-        hasSessionUsageMetadata = row.hasSessionUsageMetadata || merged.hasSessionUsageMetadata,
-        snapshotAtMs = historyAt,
-      )
+    fun reconcileSelected(sample: SessionListSample): ChatSessionEntry {
+      var selected = sample.row
+      for ((sequence, history) in historyUpdates) {
+        if (!sample.acceptsHistory(history, sequence)) continue
+        selected =
+          mergeChatSessionEntry(
+            selected,
+            history,
+            preserveExistingContextUsageWithoutTotal = true,
+            replaceRunActivity = true,
+            preserveSessionSettings = true,
+          )
+      }
+      return if (selected === sample.row) selected else sample.preserveListUsage(selected)
     }
 
     fun observe(snapshot: SessionSettingsSnapshot) {
@@ -956,7 +951,7 @@ class ChatController internal constructor(
   private var latestAppliedHistoryRequest = 0L
 
   // Gateway-lock owned: only live reads issued before completion retain its terminal fact.
-  private val activeHistoryReads = mutableMapOf<Long, () -> Boolean>()
+  private val activeHistoryReads = mutableMapOf<Long, HistoryRead>()
   private var publishedHistoryBranch: PublishedHistoryBranch? = null
   private var latestAppliedRunSnapshot: HistoryRunSnapshot? = null
   private var lastHandledTerminalRunId: String? = null
@@ -3862,7 +3857,7 @@ class ChatController internal constructor(
   }
 
   private fun pruneRunTelemetryToAuthoritativeOwnership() {
-    activeHistoryReads.entries.removeAll { !it.value() }
+    activeHistoryReads.entries.removeAll { !it.value.isCurrent() }
     val oldestHistoryRead = activeHistoryReads.keys.minOrNull()
     val session = currentSelectedSession() ?: return
     if (!session.hasActiveRunMetadata) return
@@ -5004,7 +4999,7 @@ class ChatController internal constructor(
         // (including remote branch events) must settle earlier input before becoming visible.
         var historyBranchState = mutationReconciliationState ?: branchSnapshot?.let { branchState(it) }
         val activeRequestSequence = requestSequence
-        synchronized(gatewayScopeApplyLock) { activeHistoryReads[activeRequestSequence] = ::isCurrent }
+        synchronized(gatewayScopeApplyLock) { activeHistoryReads[activeRequestSequence] = HistoryRead(::isCurrent) }
         val windowOwner =
           ChatTranscriptHistoryRefresh.Owner(
             sessionKey,
@@ -5571,10 +5566,11 @@ class ChatController internal constructor(
         // authoritative session events and restore stale picker state.
         waitForPendingSessionSettings(requestCacheScope)
         if (!requestOwnerIsCurrent() || requestSequence != sessionsRequestSequence.get()) return false
-        val settingsRevision =
+        val (settingsRevision, historyAtRequest) =
           synchronized(gatewayScopeApplyLock) {
-            refresh.beginList(historyRequestSequence.get())
-            settingsMutationRevision(requestCacheScope)
+            refresh.settingsSnapshots.clear()
+            refresh.historyUpdates.clear()
+            settingsMutationRevision(requestCacheScope) to historyRequestSequence.get()
           }
         val params = sessionListParams(requestAgentId, requestLimit, archived, offset = offset)
         val pinLease =
@@ -5607,7 +5603,9 @@ class ChatController internal constructor(
               val activeSessionKey = _sessionKey.value
               val activeIndex = result.indexOfFirst { it.key == activeSessionKey }
               if (activeIndex >= 0) {
-                result[activeIndex] = refresh.reconcileSelected(result[activeIndex])
+                val sample = SessionListSample(result[activeIndex], historyAtRequest)
+                activeHistoryReads.values.forEach { if (it.isCurrent()) it.list = sample }
+                result[activeIndex] = refresh.reconcileSelected(sample)
                 rememberSelectedManualTitle(result[activeIndex], activeSessionKey, requestAgentId)
               }
               val page = if (append) mergeSessionRosterPages(_sessions.value, result, rosterNavigationOnlyKey) else result
@@ -9347,14 +9345,16 @@ class ChatController internal constructor(
         ?: return null
     val entry = info.copy(ownerAgentId = ownerAgentId, thinkingLevel = thinkingLevel ?: info.thinkingLevel)
     val hasSessionInfo = includeSessionInfo && history.sessionInfo != null
+    val list = activeHistoryReads[sequence]?.list?.takeIf { hasSessionInfo && it.row.key == entry.key }
+    if (list != null && !list.acceptsHistory(entry, sequence)) return currentSelectedSession()
     if (hasSessionInfo) {
       val gatewayScope = currentCacheScope()
       activeSessionReads.forEach { read ->
-        if (read.gatewayScope == gatewayScope && read.ownerAgentId == ownerAgentId) read.observeHistory(entry, sequence)
+        if (read.gatewayScope == gatewayScope && read.ownerAgentId == ownerAgentId) read.historyUpdates.add(sequence to entry)
       }
     }
     return upsertSessionEntry(
-      entry,
+      list?.preserveListUsage(entry) ?: entry,
       preserveExistingContextUsageWithoutTotal = true,
       replaceRunActivity = hasSessionInfo,
       publishRunState = publishRunState,
