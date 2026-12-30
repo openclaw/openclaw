@@ -237,7 +237,7 @@ it("falls back when a provider returns an unresolvable relative video reference"
 });
 
 it("keeps usable video bytes without an invalid fallback URL", async () => {
-  const video = videoResult().videos[0];
+  const video = { buffer: Buffer.from("mp4-bytes"), mimeType: "video/mp4" };
   providers = [assetProvider("bytes", [{ ...video, url: "unfinished.mp4" }])];
   expect((await runGenerateVideo()).videos).toEqual([video]);
 });
