@@ -159,7 +159,7 @@ describe("patchSessionRows", () => {
       await expect(assignSessionCategory(h.host, row, category, h.scope)).resolves.toBe(
         "completed",
       );
-      expect(h.patch.mock.calls.map(([, patch]) => patch)).toEqual([{ category }]);
+      expect(h.patch).toHaveBeenCalledExactlyOnceWith(row.key, { category }, expect.anything());
     },
   );
 
