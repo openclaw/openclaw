@@ -72,6 +72,60 @@ suite.define(() => {
       expect(await gateway.getRequests(list)).toHaveLength(0);
     });
   });
+  it("keeps an interrupted renewal unresolved until the refreshed grant is reviewed", async () => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      const gateway = await installNativePluginMockGateway(page, {
+        ...scenario,
+        operatorScopes: ["operator.admin"],
+        methodResponses: { [list]: inventory, [renew]: { ...invitation, outcome: "renewed" } },
+      });
+      await page.goto(suite.server.baseUrl + "plugin?plugin=visitor-access&id=visitors");
+      const surface = page.locator(".visitor-admin");
+      const button = (name: string) => surface.getByRole("button", { name, exact: true });
+      await button("Renew").click();
+      await surface.getByLabel("Days from now").fill("21");
+      const deferred = await gateway.deferNext(renew);
+      await button("Confirm renewal").click();
+      await gateway.waitForRequest(renew, { after: deferred });
+      await gateway.setMethodResponse(list, {
+        ...inventory,
+        grants: [{ ...inventory.grants[0], expiresAt: null }],
+      });
+      await reconnectMockGateway(page, gateway);
+      await surface.getByRole("article").getByText("No expiry", { exact: true }).waitFor();
+      await surface
+        .getByRole("alert")
+        .getByText(/outcome could not be confirmed/)
+        .waitFor();
+      expect(await button("Confirm renewal").isDisabled()).toBe(true);
+      await surface.getByLabel("Days from now").press("Enter");
+      expect(await gateway.getRequests(renew)).toHaveLength(1);
+      const review = await gateway.deferNext(list);
+      await button("Review visitor list").click();
+      await gateway.waitForRequest(list, { after: review });
+      await gateway.rejectDeferred(list, { code: "UNAVAILABLE", message: "Inventory unavailable" });
+      await surface.getByRole("dialog").waitFor({ state: "hidden" });
+      await surface
+        .getByRole("alert")
+        .getByText(/Inventory unavailable/)
+        .waitFor();
+      expect(await button("Renew").isDisabled()).toBe(true);
+      expect(await button("Invite visitor").isDisabled()).toBe(true);
+      await surface
+        .getByRole("alert")
+        .getByText(/outcome could not be confirmed/)
+        .waitFor();
+      await button("Refresh").click();
+      await surface
+        .getByRole("alert")
+        .getByText(/outcome could not be confirmed/)
+        .waitFor();
+      expect(await gateway.getRequests(renew)).toHaveLength(1);
+      await button("Renew").click();
+      expect(await button("Confirm renewal").isEnabled()).toBe(true);
+      await button("Cancel").click();
+    });
+  });
   it("invites from Pages and confirms renewals and cancellations by grant ID", async () => {
     await suite.withPage(
       { viewport, permissions: ["clipboard-write", "clipboard-read"] },

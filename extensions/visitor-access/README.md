@@ -120,8 +120,11 @@ invitation has a recorded welcome session. A linked profile or pending welcome
 alone does not prove this invitation was used; no first-sign-in time is recorded.
 **Renew** resets expiry from now and keeps the previous note if left blank.
 **Revoke** ends just the selected invitation, not other grants or staff access.
-Both actions require confirmation. Refresh after an interrupted operation
-before retrying. The administrator page does not change designated-owner tool access.
+Both actions require confirmation. If an operation is interrupted, its warning
+survives reconnect and refresh. Choose **Review visitor list**, inspect the
+current grant, and only then open a new action if needed. If the refresh fails,
+mutation actions stay disabled until **Refresh** successfully loads the list.
+The administrator page does not change designated-owner tool access.
 
 ## Invite, inspect, and revoke visitors
 

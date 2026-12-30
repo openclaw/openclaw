@@ -20,7 +20,7 @@ type VisitorProfile = {
 };
 
 type VisitorGatewayAccess = {
-  describe: (target: VisitorTarget) => string;
+  describe: (target: VisitorTarget, options?: { includeSignInStatus?: boolean }) => string;
   githubLogin: (target: VisitorTarget) => string | undefined;
   assertGithubSelection: (login: string, accountId: number) => void;
   assertInvitable: (target: VisitorTarget) => void;
@@ -61,9 +61,11 @@ export function createVisitorAccessReader(
       typeof target === "string" ? byEmail.get(target) : byGithub.get(target);
     const config = runtime.config.current();
     const roles = isNamedOperatorRoleEnforcementEnabled(config) ? config.gateway?.roles : undefined;
-    const access = (target: VisitorTarget) => describeAccess(profile(target), roles);
+    const access = (target: VisitorTarget, includeSignInStatus = true) =>
+      describeAccess(profile(target), roles, includeSignInStatus);
     return {
-      describe: (target) => access(target).description,
+      describe: (target, { includeSignInStatus = true } = {}) =>
+        access(target, includeSignInStatus).description,
       githubLogin: (target) => {
         const identity = profile(target)?.githubIdentity;
         return (identity?.host ?? "github.com") === "github.com" ? identity?.login : undefined;
@@ -115,6 +117,7 @@ export function createVisitorAccessReader(
 function describeAccess(
   profile: VisitorProfile | undefined,
   roles: GatewayRoles,
+  includeSignInStatus: boolean,
 ): { invitable: boolean; description: string } {
   if (
     profile &&
@@ -149,7 +152,9 @@ function describeAccess(
       ? "GitHub login"
       : (profile?.roleSource ?? (assignedRole ? "assigned" : "default"));
   const identity = !profile
-    ? "; first sign-in pending"
+    ? includeSignInStatus
+      ? "; first sign-in pending"
+      : ""
     : profile.role && !assignedRole
       ? `; unavailable assignment ${JSON.stringify(profile.role)}`
       : "";

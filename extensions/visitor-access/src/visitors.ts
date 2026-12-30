@@ -389,6 +389,7 @@ export class VisitorAccessService {
     raw: unknown,
     { invitedVia, invitedBy, signInUrl, assertCurrent }: VisitorInvitationContext,
     operation: "invite" | "renew" = "invite",
+    { includeSignInStatus = true } = {},
   ): Promise<{ text: string; details: VisitorInviteDetails }> {
     return this.serialize(async () => {
       const store = this.actionStore(assertCurrent);
@@ -446,7 +447,7 @@ export class VisitorAccessService {
         }
         const access = await this.readAccess(typeof target === "number" ? [target] : []);
         access.assertInvitable(target);
-        gatewayAccess = access.describe(target);
+        gatewayAccess = access.describe(target, { includeSignInStatus });
         if (operation === "renew" && typeof target === "number") {
           invitationLogin = access.githubLogin(target);
         }
@@ -646,11 +647,16 @@ export class VisitorAccessService {
     }, assertCurrent);
   }
 
-  list(assertCurrent: () => void, raw: unknown = {}, { includeInvitationLogin = false } = {}) {
+  list(
+    assertCurrent: () => void,
+    raw: unknown = {},
+    { includeInvitationLogin = false, includeSignInStatus = true } = {},
+  ) {
     return this.serialize(
       () =>
         listVisitors(raw, {
           includeInvitationLogin,
+          includeSignInStatus,
           store: this.store,
           policy: this.policy,
           readAccess: this.readAccess,

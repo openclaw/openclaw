@@ -82,12 +82,23 @@ it("keeps management behind live admin authority and refuses broader selectors",
   expect(fixture.authorize(["a@example.test"])).toBeUndefined();
 });
 
+it("preserves the existing access description for visitor tools", async () => {
+  const fixture = visitorFixture();
+  expect((await fixture.invite({ github: "sample", days: 7 })).details.gatewayAccess).toContain(
+    "first sign-in pending",
+  );
+  expect((await fixture.list()).details.grants[0]?.gatewayAccess).toContain(
+    "first sign-in pending",
+  );
+});
+
 it("renews and revokes exactly the listed GitHub grant without resolving a login again", async () => {
   const { fixture, call } = setup();
   const [ok, result] = await call("invite", { github: "sample", days: 2, note: "Welcome" });
   expect(ok).toBe(true);
   expect(result).toMatchObject({
     githubAccountId: 42,
+    gatewayAccess: 'Gateway access: restricted guest (default role "guest")',
     invitationText: expect.stringContaining("Welcome"),
   });
   const grantId = fixture.grants.get("github:42")?.grantId;
@@ -102,6 +113,7 @@ it("renews and revokes exactly the listed GitHub grant without resolving a login
           grantId,
           githubAccountId: 42,
           invitedGithubLogin: "sample",
+          gatewayAccess: 'Gateway access: restricted guest (default role "guest")',
           welcome: { state: "pending" },
         },
       ],
@@ -114,6 +126,7 @@ it("renews and revokes exactly the listed GitHub grant without resolving a login
       grantId,
       expiresAt: new Date(NOW + 7 * DAY_MS).toISOString(),
       noteStored: true,
+      gatewayAccess: 'Gateway access: restricted guest (default role "guest")',
       invitationText: expect.stringContaining("GitHub account with ID 42"),
     },
   ]);

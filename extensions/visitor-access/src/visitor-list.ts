@@ -23,6 +23,7 @@ export async function listVisitors(
     readLimits,
     assertCurrent,
     includeInvitationLogin,
+    includeSignInStatus,
   }: {
     store: Pick<PluginStateKeyedStore<VisitorGrant>, "entries">;
     policy: VisitorPolicyClient;
@@ -30,6 +31,7 @@ export async function listVisitors(
     readLimits: () => Pick<VisitorAccessConfig, "maxVisitors">;
     assertCurrent: () => void;
     includeInvitationLogin: boolean;
+    includeSignInStatus: boolean;
   },
 ): Promise<{ text: string; details: VisitorInventoryDetails }> {
   const input = listSchema.safeParse(raw);
@@ -104,7 +106,7 @@ export async function listVisitors(
       : expired
         ? "EXPIRED; provider cleanup pending"
         : "managed";
-    const gatewayAccess = access.describe(target);
+    const gatewayAccess = access.describe(target, { includeSignInStatus });
     const githubLogin = access.githubLogin(target);
     const github = `Verified GitHub: ${githubLogin ? `@${githubLogin}` : "unavailable"}`;
     const welcome = grant.onboarding && {
@@ -136,7 +138,7 @@ export async function listVisitors(
   });
   rows.push(
     ...pageUnmanaged.map((target) => {
-      const gatewayAccess = access.describe(target);
+      const gatewayAccess = access.describe(target, { includeSignInStatus });
       return {
         line: `${visitorTargetKey(target)} | UNMANAGED: no grant record; retained until explicit revoke. | ${gatewayAccess}`,
         unmanaged: {

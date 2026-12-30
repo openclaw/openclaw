@@ -41,6 +41,9 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
   const [busy, setBusy] = createSignal(true);
   const disabled = () => busy() || !props.connected;
   const [failure, setFailure] = createSignal("");
+  const [writeFailure, setWriteFailure] = createSignal("");
+  const [refreshRequired, setRefreshRequired] = createSignal(false);
+  const actionsDisabled = () => disabled() || refreshRequired();
   const [notice, setNotice] = createSignal("");
   const [invitation, setInvitation] = createSignal<VisitorInviteDetails>();
   const [intent, setIntent] = createSignal<Intent>();
@@ -56,6 +59,9 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
     pending = true;
     setBusy(true);
     setFailure("");
+    if (writeFailure()) {
+      setRefreshRequired(true);
+    }
     try {
       const page = await props.host.request<VisitorInventory>(
         "visitor-access.admin.list",
@@ -73,6 +79,9 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
             }
           : page,
       );
+      if (!cursor) {
+        setRefreshRequired(false);
+      }
     } catch (error) {
       if (props.current()) {
         setFailure("Could not load visitors. Refresh to try again. " + describe(error));
@@ -90,15 +99,25 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
   }
 
   function open(next: Intent) {
+    if (actionsDisabled()) {
+      return;
+    }
     setIntent(next);
     setGithub(false);
     setForever(false);
     setFailure("");
+    setWriteFailure("");
   }
 
   async function submit(form: HTMLFormElement) {
     const selected = intent();
-    if (!selected || pending || !props.current() || !props.host.connection.connected) {
+    if (
+      !selected ||
+      pending ||
+      writeFailure() ||
+      !props.current() ||
+      !props.host.connection.connected
+    ) {
       return;
     }
     const data = new FormData(form);
@@ -144,7 +163,11 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
       await load();
     } catch (error) {
       if (props.current()) {
-        setFailure("Check the visitor list before trying again. " + describe(error));
+        setRefreshRequired(true);
+        setWriteFailure(
+          "The operation outcome could not be confirmed. Review the visitor list before trying again. " +
+            describe(error),
+        );
       }
     } finally {
       pending = false;
@@ -193,7 +216,7 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
           </button>
           <button
             class="primary"
-            disabled={disabled() || !inventory()}
+            disabled={actionsDisabled() || !inventory()}
             onClick={() => open({ action: "invite" })}
           >
             Invite visitor
@@ -202,6 +225,9 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
       </header>
       <Show when={!intent() && failure()}>
         <p role="alert">{failure()}</p>
+      </Show>
+      <Show when={!intent() && writeFailure()}>
+        <p role="alert">{writeFailure()}</p>
       </Show>
       <Show when={busy() && !inventory()}>
         <p role="status">Loading visitors…</p>
@@ -285,14 +311,14 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
                     <Show when={row.grantId} fallback={<p>Grant ID unavailable</p>}>
                       <div class="visitor-actions">
                         <button
-                          disabled={disabled()}
+                          disabled={actionsDisabled()}
                           onClick={() => open({ action: "renew", grant: row })}
                         >
                           Renew
                         </button>
                         <button
                           class="danger"
-                          disabled={disabled()}
+                          disabled={actionsDisabled()}
                           onClick={() => open({ action: "revoke", grant: row })}
                         >
                           Revoke
@@ -428,16 +454,28 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean; connecte
               <Show when={failure()}>
                 <p role="alert">{failure()}</p>
               </Show>
+              <Show when={writeFailure()}>
+                <p role="alert">{writeFailure()}</p>
+              </Show>
               <div class="visitor-actions">
-                <button type="button" disabled={busy()} onClick={() => dialog.close()}>
-                  Cancel
+                <button
+                  type="button"
+                  disabled={writeFailure() ? disabled() : busy()}
+                  onClick={() => {
+                    dialog.close();
+                    if (writeFailure()) {
+                      void load();
+                    }
+                  }}
+                >
+                  {writeFailure() ? "Review visitor list" : "Cancel"}
                 </button>
                 <button
                   type="submit"
                   class={[
                     { danger: selected.action === "revoke", primary: selected.action !== "revoke" },
                   ]}
-                  disabled={disabled()}
+                  disabled={disabled() || Boolean(writeFailure())}
                 >
                   {selected.action === "revoke"
                     ? "Revoke invitation"

@@ -43,6 +43,7 @@ export function registerVisitorAdmin(
           if (operation === "list") {
             const { details } = await service.list(assertCurrent, params, {
               includeInvitationLogin: true,
+              includeSignInStatus: false,
             });
             respond(true, { ...details, ...readLimits() } satisfies VisitorInventory);
           } else if (operation === "revoke") {
@@ -67,6 +68,7 @@ export function registerVisitorAdmin(
                 assertCurrent,
               },
               operation,
+              { includeSignInStatus: false },
             );
             respond(true, details);
           }
