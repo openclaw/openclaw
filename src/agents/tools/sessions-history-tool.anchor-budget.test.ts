@@ -1,4 +1,5 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { scheduledKnowledgeScribeBindings } from "../knowledge-scribe-scope.js";
@@ -879,6 +880,39 @@ it("bounds uncheckpointed from-today history reads to start of day and does not 
     ],
     hasMore: false,
   });
+});
+
+it("only removes reader-confirmed empty chats from this plan, not later runs", async () => {
+  const pending = ["agent:main:new", "agent:main:busy"];
+  for (const arrived of [false, true]) {
+    const work = ConversationScribeWork.fromPrompt(
+      "agent:main:scribe",
+      "- Conversations: active only, from any time.\n- Each run: learn up to 2 pending conversations.\nUse knowledge_plan_conversations.",
+    )!;
+    const sessions = pending.map((key) => ({ key, updatedAt: arrived ? 300 : 200 }));
+    work.observe("sessions_list", { details: { sessions, hasMore: false } }, false);
+    work.inventory();
+    const { tool } = historyFixture(
+      ({ params }) => {
+        const messages =
+          !arrived && asOptionalRecord(params)?.sessionKey === pending[0]
+            ? []
+            : [{ role: "user", timestamp: 100, content: "new" }];
+        return { messages, totalMessages: messages.length, hasMore: false, offset: 0 };
+      },
+      { historyAfter: (key, result) => work.historyAfter(key, result) },
+    );
+    const plan = { pending, covered: [], coveredCount: 0, remaining: 0 };
+    const empty = await work.confirmedEmpty(plan, tool);
+    expect(empty).toEqual(arrived ? [] : [pending[0]]);
+    work.observe(
+      "knowledge_plan_conversations",
+      { details: { ...plan, pending: pending.filter((key) => !empty.includes(key)) } },
+      false,
+    );
+    expect(work.inventory()?.batchLimit).toBe(arrived ? 0 : 1);
+    expect(() => work.publicationWindow("agent:main:busy", 100)).toThrow();
+  }
 });
 
 it("resumes a long uncheckpointed conversation from a partial checkpoint without skipping older or newer messages", async () => {

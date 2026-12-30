@@ -6,6 +6,7 @@ import {
   learningProgress,
   scribeStatusLine,
 } from "./knowledge-scribe-scope.js";
+import type { AnyAgentTool } from "./tools/common.js";
 
 type ConversationWindow = {
   updatedAt: number | undefined;
@@ -606,6 +607,61 @@ export class ConversationScribeWork {
     this.snapshot = undefined;
   }
 
+  async confirmedEmpty(
+    plan: { pending: string[]; previousCursors?: { sessionKey: string }[] },
+    history: AnyAgentTool | undefined,
+    signal?: AbortSignal,
+  ) {
+    const snapshot = this.snapshot;
+    if (!history || !snapshot || this.more) {
+      return [];
+    }
+    const empty = new Map<string, unknown>();
+    for (const [index, sessionKey] of plan.pending.entries()) {
+      if (
+        !this.listed.has(sessionKey) ||
+        this.windows.has(sessionKey) ||
+        plan.previousCursors?.some((row) => row.sessionKey === sessionKey)
+      ) {
+        continue;
+      }
+      signal?.throwIfAborted();
+      const result = await history
+        .execute(
+          `empty-${index}`,
+          { sessionKey, offset: 0, limit: 1, conversationOnly: true },
+          signal,
+        )
+        .catch(() => undefined);
+      signal?.throwIfAborted();
+      const page = asOptionalRecord(result?.details);
+      const inputs = asOptionalRecord(page?.pendingInputs);
+      if (
+        page?.sessionKey === sessionKey &&
+        page.offset === 0 &&
+        page.totalMessages === 0 &&
+        page.hasMore === false &&
+        page.truncated === false &&
+        !page.windowReset &&
+        Array.isArray(page.messages) &&
+        !page.messages.length &&
+        (page.pendingInputs === undefined ||
+          (inputs?.total === 0 && Array.isArray(inputs.items) && !inputs.items.length)) &&
+        conversationReadActivity.get(page)?.scan === this.inventoryScan
+      ) {
+        empty.set(sessionKey, result);
+      }
+    }
+    if (!empty.size || snapshot !== this.snapshot) {
+      return [];
+    }
+    this.observe("knowledge_plan_conversations", { details: plan }, false);
+    for (const result of empty.values()) {
+      this.observe("sessions_history", result, false);
+    }
+    return [...empty.keys()].filter((key) => this.windows.get(key)?.state === "empty");
+  }
+
   inventory() {
     if (!this.batch) {
       return undefined;
@@ -958,6 +1014,7 @@ export class ConversationScribeWork {
 
 export function createConversationScribeToolBindings(
   getWork: () => ConversationScribeWork | undefined,
+  getHistory?: () => AnyAgentTool | undefined,
 ) {
   return {
     knowledge_conversation_recover_boundary: (key: string, offset: number) =>
@@ -980,6 +1037,10 @@ export function createConversationScribeToolBindings(
       return work.inventoryScan;
     },
     knowledge_conversation_inventory: () => getWork()?.inventory(),
+    knowledge_conversation_empty: (
+      plan: Parameters<ConversationScribeWork["confirmedEmpty"]>[0],
+      signal?: AbortSignal,
+    ) => getWork()?.confirmedEmpty(plan, getHistory?.(), signal),
     knowledge_conversation_compact: (details: unknown) => {
       const work = getWork();
       if (!work?.batch) {
