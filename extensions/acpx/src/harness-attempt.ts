@@ -1271,6 +1271,11 @@ export async function runAcpHarnessAttempt(params: {
           })
         : undefined,
       contained ? buildAgyContainedToolGuidance(toolNames.length > 0) : undefined,
+      params.agent === "antigravity" &&
+      toolNames.includes("dispatch_action") &&
+      targetToolNames.some((name) => !toolNames.includes(name))
+        ? "On the `openclaw` MCP server, call tools listed by the server directly. Discovering or describing a catalog-only tool does not make it directly callable. For a catalog-only tool, call `dispatch_action` with its exact `id` and `args` matching its input schema."
+        : undefined,
       // Other runtimes get this from the core tool-call style section; ACP agents bring
       // native tools unless contained, so ask for the same pre-tool commentary.
       contained && !toolNames.length ? undefined : ACP_TOOL_NARRATION,

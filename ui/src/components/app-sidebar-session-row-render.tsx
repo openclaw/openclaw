@@ -342,25 +342,27 @@ function renderRecentSessionRow(params: RecentSessionParams) {
             </Show>
           </span>
           <span class="sidebar-recent-session__details">
-            <Show when={session().channelPresentation}>
-              {(channel) => (
-                <span class="sidebar-recent-session__channel">
-                  <span class="sr-only">
-                    {t("sessionHovercard.linkedChannel", {
-                      channel: channel().channelLabel,
-                    })}
+            <span class="sidebar-recent-session__preview">
+              <Show when={session().channelPresentation}>
+                {(channel) => (
+                  <span class="sidebar-recent-session__channel">
+                    <span class="sr-only">
+                      {t("sessionHovercard.linkedChannel", {
+                        channel: channel().channelLabel,
+                      })}
+                    </span>
+                    <span aria-hidden="true">{channel().channelLabel}</span>
                   </span>
-                  <span aria-hidden="true">{channel().channelLabel}</span>
-                </span>
+                )}
+              </Show>
+              {team() ? undefined : (
+                <SidebarSessionSubtitle
+                  subtitle={subtitle()}
+                  narration={narration()}
+                  toolName={toolName()}
+                />
               )}
-            </Show>
-            {team() ? undefined : (
-              <SidebarSessionSubtitle
-                subtitle={subtitle()}
-                narration={narration()}
-                toolName={toolName()}
-              />
-            )}
+            </span>
             {indicators.content}
           </span>
         </span>

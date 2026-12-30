@@ -411,7 +411,12 @@ export function packFutureUpdateFixture(
   };
 }
 
-export function packUnsupportedAdmissionFixture(candidateTarball, outputTarball, sequence = 0) {
+export function packUnsupportedAdmissionFixture(
+  candidateTarball,
+  outputTarball,
+  sequence = 0,
+  sourceBuild = "",
+) {
   return {
     method: "candidate-without-update-admission-fixture",
     ...packTransformedFixture(candidateTarball, outputTarball, (root, sourceVersion) => {
@@ -419,6 +424,9 @@ export function packUnsupportedAdmissionFixture(candidateTarball, outputTarball,
       const manifest = readJson(manifestPath);
       if (manifest.openclaw?.updateAdmissionProtocol !== 1) {
         throw new Error("unsupported-admission fixture requires admission protocol 1 input");
+      }
+      if (sourceBuild) {
+        fs.copyFileSync(path.join(root, "dist/build-info.json"), sourceBuild);
       }
       delete manifest.openclaw.updateAdmissionProtocol;
       writeJson(manifestPath, manifest);
@@ -532,7 +540,8 @@ function main() {
     "negative-tarball": packNegativeUpdateFixture,
     "future-tarball": (source, output, fixtureSequence) =>
       packFutureUpdateFixture(source, output, fixtureSequence, process.argv[6]),
-    "unsupported-admission-tarball": packUnsupportedAdmissionFixture,
+    "unsupported-admission-tarball": (source, output, fixtureSequence) =>
+      packUnsupportedAdmissionFixture(source, output, fixtureSequence, process.argv[6]),
     "future-plugin-tarball": packFuturePluginFixture,
     "future-runtime-tarball": (source, output, fixtureSequence) =>
       packFuturePluginFixture(source, output, fixtureSequence, "@openclaw/codex"),
