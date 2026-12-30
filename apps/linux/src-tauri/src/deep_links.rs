@@ -700,6 +700,7 @@ fn declared_backup(
 struct LegacyProfile {
     id: String,
     offline: bool,
+    removal: Option<bool>,
 }
 
 #[cfg(target_os = "linux")]
@@ -711,12 +712,20 @@ fn lists_handler(entry: &KeyFile, group: &str, mime: &str, id: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 impl LegacyProfile {
-    // Carry a legacy opt-out forward only when the isolated handler
-    // has no independent selection. A direct removal always wins.
-    fn inherits_removal(&self, entry: &KeyFile, mime: &str, generated: &str) -> bool {
-        lists_handler(entry, "Removed Associations", mime, &self.id)
-            && !lists_handler(entry, "Added Associations", mime, generated)
-            && !lists_handler(entry, DEFAULTS, mime, generated)
+    // Resolve the old ID in priority order. A choice for the separate
+    // launcher can live in a different file and supersedes inheritance.
+    fn observe(&mut self, entry: &KeyFile, mime: &str, generated: &str, associations: bool) {
+        if lists_handler(entry, DEFAULTS, mime, generated)
+            || (associations && lists_handler(entry, "Added Associations", mime, generated))
+        {
+            self.removal = Some(false);
+        } else if associations && self.removal.is_none() {
+            if lists_handler(entry, "Removed Associations", mime, &self.id) {
+                self.removal = Some(true);
+            } else if lists_handler(entry, "Added Associations", mime, &self.id) {
+                self.removal = Some(false);
+            }
+        }
     }
 }
 
@@ -727,7 +736,7 @@ fn saved_registration(
     package: &str,
     launcher: PackageLauncher,
     (xdg, gio): (&str, &str),
-    (installed, portable, legacy_profile): (bool, bool, Option<LegacyProfile>),
+    (installed, portable, mut legacy_profile): (bool, bool, Option<LegacyProfile>),
     (user_cache, advertises): (&[String], bool),
 ) -> Result<Registration, Box<dyn std::error::Error>> {
     let bare = matches!(launcher, PackageLauncher::DropsUrl).then_some(package);
@@ -831,17 +840,15 @@ fn saved_registration(
             // MIME Applications §3. Only generic lists can add or remove
             // associations. The first mention wins through the directory
             // containing our launcher, even without a saved default.
-            if check_association && name == "mimeapps.list" {
+            let associations = check_association && name == "mimeapps.list";
+            if let Some(old) = &mut legacy_profile {
+                old.observe(&entry, mime, generated, associations);
+            }
+            if associations {
                 let lists = |group| lists_handler(&entry, group, mime, generated);
                 // GIO can still select a desktop default from a lower
                 // directory. Resolve it before applying a shared removal.
-                // An opt-out follows the original ID even when the old
-                // executable returns after we indexed a separate fallback.
-                removed = lists("Removed Associations")
-                    || (!matches!(selected, Some(Registration::Selected { .. }))
-                        && legacy_profile
-                            .as_ref()
-                            .is_some_and(|old| old.inherits_removal(&entry, mime, generated)));
+                removed = lists("Removed Associations");
                 check_association = !removed && !lists("Added Associations");
             }
             if removed && selected.is_some() {
@@ -992,11 +999,17 @@ fn saved_registration(
         if legacy.is_some() {
             check_association = false;
         }
-        if settled(&selected) && others.is_empty() && !check_association {
+        if settled(&selected)
+            && others.is_empty()
+            && !check_association
+            && !legacy_profile
+                .as_ref()
+                .is_some_and(|old| old.removal == Some(true))
+        {
             break;
         }
     }
-    if removed {
+    if removed || legacy_profile.is_some_and(|old| old.removal == Some(true)) {
         return Ok(Registration::Removed {
             desktop_only: matches!(
                 selected,
@@ -1258,6 +1271,7 @@ pub(crate) fn register_linux(
             .ok()?
             .then(|| LegacyProfile {
                 id,
+                removal: None,
                 // A missing target behind a linked directory still needs
                 // a fallback. Neither the link nor the old ID is rewritten.
                 offline: !old.is_symlink() && matches!(old.try_exists(), Ok(false)),
@@ -1751,18 +1765,30 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn isolated_selection_takes_precedence_over_a_legacy_removal() {
-        let legacy = LegacyProfile {
+        let mut legacy = LegacyProfile {
             id: "shared.desktop".into(),
             offline: false,
+            removal: None,
         };
         let mime = "x-scheme-handler/openclaw-aot";
         let entry = KeyFile::new();
         entry.set_value("Removed Associations", mime, "shared.desktop;");
-        assert!(legacy.inherits_removal(&entry, mime, "test.desktop"));
+        legacy.observe(&entry, mime, "test.desktop", true);
+        assert_eq!(legacy.removal, Some(true));
         for group in [DEFAULTS, "Added Associations"] {
-            entry.set_value(group, mime, "test.desktop;");
-            assert!(!legacy.inherits_removal(&entry, mime, "test.desktop"));
-            entry.remove_key(group, mime).unwrap();
+            let isolated = KeyFile::new();
+            isolated.set_value(group, mime, "test.desktop;");
+            for order in [[&entry, &isolated], [&isolated, &entry]] {
+                legacy.removal = None;
+                for file in order {
+                    legacy.observe(file, mime, "test.desktop", true);
+                }
+                assert_eq!(legacy.removal, Some(false));
+            }
+            isolated.set_value("Removed Associations", mime, "shared.desktop;");
+            legacy.removal = None;
+            legacy.observe(&isolated, mime, "test.desktop", true);
+            assert_eq!(legacy.removal, Some(false));
         }
     }
 
