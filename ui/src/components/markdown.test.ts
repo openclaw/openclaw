@@ -177,16 +177,15 @@ describe("toSanitizedMarkdownHtml", () => {
     expect(fragment.querySelectorAll(".markdown-diagram-viewport button")).toHaveLength(0);
   });
 
-  it("renders a linked SVG diagram as a self-measuring scroll viewport", () => {
-    const fragment = render(
-      "[![Chart](data:image/svg+xml;base64,PHN2Zy8+)](https://example.com/chart) ![Zoom](data:image/svg+xml;base64,PHN2Zy8+)",
-      { interactiveImages: true, diagramPanning: true },
-    );
-    const [linked, standalone] = fragment.querySelectorAll(".markdown-diagram-viewport");
+  it("wraps a linked SVG diagram for panning without adding its own tab stop", () => {
+    const fragment = render("[![](data:image/svg+xml;base64,PHN2Zy8+)](https://example.com/chart)", {
+      interactiveImages: true,
+      diagramPanning: true,
+    });
+    const wrapper = fragment.querySelector(".markdown-diagram-viewport");
 
-    expect(linked?.localName).toBe("openclaw-diagram-viewport");
-    expect(linked?.getAttribute("label")).toBe("Chart");
-    expect(standalone?.localName).toBe("openclaw-diagram-viewport");
+    expect(wrapper?.localName).toBe("span");
+    expect(wrapper?.closest("a")).not.toBeNull();
     expect(fragment.querySelector("[tabindex]")).toBeNull();
   });
 
@@ -201,7 +200,7 @@ describe("toSanitizedMarkdownHtml", () => {
       expect(image?.parentElement?.localName).toBe("p");
     }
     expect(
-      render(source, { diagramPanning: true }).querySelector("openclaw-diagram-viewport"),
+      render(source, { diagramPanning: true }).querySelector(".markdown-diagram-viewport"),
     ).not.toBeNull();
   });
 

@@ -329,7 +329,7 @@ export function createPositionRailGutter(
       viewport.style.setProperty("--chat-transcript-column-width", `${columnWidth}px`);
       column?.style.setProperty("--chat-footer-column-width", `${columnWidth}px`);
     } else if (viewport.clientWidth > 0) {
-      column?.style.setProperty("--chat-footer-column-width", "100%");
+      column?.style.setProperty("--chat-footer-column-width", "none");
     }
     viewport.style.setProperty("--chat-position-rail-viewport-height", `${regionHeight}px`);
     viewport.toggleAttribute("data-position-rail-gutter", gutter >= 68);

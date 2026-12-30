@@ -173,7 +173,8 @@ suite.define(() => {
             .waitFor({ state: "attached" });
           await waitForLayoutSettled(page, ".chat-thread-inner, .agent-chat__composer-shell");
           const composer = (await page.locator(".agent-chat__composer-shell").boundingBox())?.width;
-          expect(composer).toBeGreaterThan(768);
+          const conversation = (await page.locator(".chat-main__conversation").boundingBox())!.width;
+          expect(composer).toBeGreaterThan(conversation - 60);
         },
       );
     },
@@ -267,13 +268,9 @@ suite.define(() => {
         expect((await scroll()).page).toBeLessThanOrEqual(width);
 
         expect(await viewport.locator("button").count()).toBe(0);
-        await expect.poll(() => viewport.getAttribute("tabindex")).toBe("0");
-        await viewport.focus();
-        await page.keyboard.press("ArrowRight");
+        expect(await viewport.getAttribute("tabindex")).toBeNull();
+        await viewport.evaluate((element) => element.scrollBy({ left: 80 }));
         await expect.poll(async () => (await scroll()).left).toBeGreaterThan(0);
-        expect(await viewport.evaluate((element) => getComputedStyle(element).outlineStyle)).toBe(
-          "solid",
-        );
       },
     );
   });
@@ -326,7 +323,7 @@ suite.define(() => {
             await waitForLayoutSettled(page, ".agent-chat__composer-shell");
             return (await page.locator(".agent-chat__composer-shell").boundingBox())!.width;
           };
-          await page.locator(".chat-footer[data-avatar-gutter] .agent-chat__input").waitFor();
+          await page.locator(".chat-footer .agent-chat__input").waitFor();
           const before = await composer();
           expect(await page.locator(".chat-thread .chat-text").count()).toBe(0);
           await gateway.resolveDeferred("chat.startup");
@@ -338,45 +335,6 @@ suite.define(() => {
       );
     },
   );
-
-  it("gives a linked diagram a scroll stop only while it overflows", async () => {
-    await suite.withPage(
-      { ...createControlUiE2eContextOptions(), viewport: { width: 1440, height: 900 } },
-      async ({ page }) => {
-        const svg =
-          '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="220"><text x="24" y="34" font-size="12">Canary 0.4%</text></svg>';
-        await installMockGateway(page, {
-          sessionKey,
-          historyMessages: [
-            {
-              role: "assistant",
-              content: `[![Rollback rate](data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")})](https://example.com/chart)`,
-              timestamp: 1,
-            },
-          ],
-        });
-        await page.goto(`${suite.server.baseUrl}chat`);
-        await page.locator(".chat-thread .markdown-inline-image--diagram").waitFor();
-        const viewport = page.locator(".chat-thread .markdown-diagram-viewport");
-        const tabStop = () => viewport.getAttribute("tabindex");
-        await waitForLayoutSettled(page, ".chat-thread .markdown-diagram-viewport");
-        expect(await tabStop()).toBeNull();
-
-        await page.setViewportSize({ width: 390, height: 844 });
-        await expect.poll(tabStop).toBe("0");
-        expect(await viewport.getAttribute("role")).toBe("group");
-        expect(await viewport.getAttribute("aria-label")).toBe("Rollback rate");
-        await viewport.focus();
-        await page.keyboard.press("ArrowRight");
-        await expect
-          .poll(() => viewport.evaluate((element) => element.scrollLeft))
-          .toBeGreaterThan(0);
-
-        await page.setViewportSize({ width: 1440, height: 900 });
-        await expect.poll(tabStop).toBeNull();
-      },
-    );
-  });
 
   it.each(["direct", "group"] as const)(
     "sizes the %s composer to the reading column before and after search hides it",
@@ -390,14 +348,11 @@ suite.define(() => {
           const input = page.locator(".agent-chat__input");
           const width = async () => (await input.boundingBox())!.width;
           const measured = await width();
-          await page.locator(".chat-main__conversation").evaluate((element) => {
-            element.style.removeProperty("--chat-footer-column-width");
-            element
-              .closest(".chat")!
-              .getElementsByClassName("chat-footer")[0]!
-              .setAttribute("style", "");
-          });
-          expect(Math.abs((await width()) - measured)).toBeLessThanOrEqual(8);
+          const column = (await page
+            .locator(".chat-group.assistant .chat-group-messages")
+            .last()
+            .boundingBox())!;
+          expect(Math.abs(measured - column.width)).toBeLessThanOrEqual(8);
 
           await page.evaluate(
             (key) => localStorage.setItem(key, JSON.stringify({ chatMessageMaxWidth: "80%" })),
@@ -417,35 +372,36 @@ suite.define(() => {
     },
   );
 
-  it("keeps a linked file diagram's scroll stop separate from opening the file", async () => {
+  it("aligns the composer in a direct chat that holds a forwarded reply", async () => {
     await suite.withPage(
-      { ...createControlUiE2eContextOptions(), viewport: { width: 390, height: 844 } },
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1440, height: 900 } },
       async ({ page }) => {
-        const svg =
-          '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="220"><text x="24" y="34" font-size="12">Canary 0.4%</text></svg>';
         await installMockGateway(page, {
           sessionKey,
+          sessions: [{ key: sessionKey, label: "Main", kind: "direct", updatedAt: 1 }],
           historyMessages: [
             {
               role: "assistant",
-              content: `[![Rollback rate](data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")})](src/chart.ts)`,
+              content: "Forwarded rollout result.",
+              provenance: {
+                kind: "inter_session",
+                sourceSessionKey: "agent:ops:main",
+                sourceTool: "sessions_send",
+              },
               timestamp: 1,
             },
+            { role: "assistant", content: prose, timestamp: 2 },
           ],
         });
         await page.goto(`${suite.server.baseUrl}chat`);
-        const viewport = page.locator(".chat-thread .markdown-diagram-viewport");
-        const link = page.locator(".chat-thread a[data-file-path]");
-        const opened = page.locator(".sidebar-region--side-visible");
-        await expect.poll(() => viewport.getAttribute("tabindex")).toBe("0");
-        await viewport.focus();
-        await page.keyboard.press("Space");
-        await page.keyboard.press("Enter");
-        await page.waitForTimeout(500);
-        expect(await opened.count()).toBe(0);
-        await link.focus();
-        await page.keyboard.press("Enter");
-        await opened.waitFor();
+        await page.locator(".chat-group.assistant .chat-text").first().waitFor();
+        await waitForLayoutSettled(page, ".agent-chat__input, .chat-thread-inner");
+        const column = (await page
+          .locator(".chat-group.assistant:not(.chat-group--inter-session) .chat-group-messages")
+          .last()
+          .boundingBox())!;
+        const composer = (await page.locator(".agent-chat__input").boundingBox())!;
+        expect(Math.abs(composer.x - column.x)).toBeLessThanOrEqual(1);
       },
     );
   });

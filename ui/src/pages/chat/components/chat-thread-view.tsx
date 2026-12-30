@@ -547,13 +547,6 @@ function ChatThreadContent(
         }}
         onKeyDown={(event) => {
           if (
-            event.target instanceof Element &&
-            event.target.matches("openclaw-diagram-viewport")
-          ) {
-            input.props.onHistoryIntent?.(event);
-            return;
-          }
-          if (
             !event.defaultPrevented &&
             !event.isComposing &&
             !event.altKey &&

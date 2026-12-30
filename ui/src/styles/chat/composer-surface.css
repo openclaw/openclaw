@@ -1123,7 +1123,9 @@
     max-width: var(--chat-composer-column) !important;
   }
 
-  .chat-footer[data-avatar-gutter] > .agent-chat__composer-shell {
+  .chat-main__conversation:has(.chat-thread:not(.chat-thread--direct))
+    > .chat-footer
+    > .agent-chat__composer-shell {
     max-width: max(
       var(--chat-composer-column) - 2 * var(--chat-composer-avatar-gutter, 50px),
       min(var(--chat-composer-column), 20rem)

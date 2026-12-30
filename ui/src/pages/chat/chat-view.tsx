@@ -62,7 +62,6 @@ import {
   getTranscriptState,
   toggleTranscriptSearch,
 } from "./components/chat-thread-interactions.ts";
-import { resolveTranscriptAvatarPlacement } from "./components/chat-transcript-identity.ts";
 import { TranscriptSearch } from "./components/chat-transcript-search.tsx";
 import { TemplateSetupComposer } from "./template-setup-composer.tsx";
 
@@ -734,11 +733,6 @@ function ChatContent(input: {
                     <div
                       id={composerTargetId}
                       class="chat-footer"
-                      data-avatar-gutter={
-                        resolveTranscriptAvatarPlacement(frame().threadProps, []).isDirectThread
-                          ? undefined
-                          : ""
-                      }
                       onBlur={(event) => event.currentTarget.removeAttribute("tabindex")}
                       ref={[bindComposerFooter, elementRef(input.props.onFooterElementRef)]}
                       onWheel={forwardWheel}

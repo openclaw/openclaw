@@ -26,7 +26,6 @@ const allowedTags = [
   "li",
   "ol",
   "openclaw-person-reference",
-  "openclaw-diagram-viewport",
   "openclaw-markdown-math",
   "openclaw-template-artwork",
   "p",
@@ -85,8 +84,8 @@ const sanitizeOptions = {
   ALLOWED_ATTR: allowedAttrs,
   ADD_DATA_URI_TAGS: ["img"],
   CUSTOM_ELEMENT_HANDLING: {
-    tagNameCheck: /^openclaw-(?:diagram-viewport|markdown-math)$/u,
-    attributeNameCheck: /^(?:class|data-display|label)$/u,
+    tagNameCheck: /^openclaw-markdown-math$/u,
+    attributeNameCheck: /^(?:class|data-display)$/u,
   },
 };
 const progressSanitizeOptions = {
