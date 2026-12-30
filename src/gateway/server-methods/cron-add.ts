@@ -12,6 +12,7 @@ import {
   resolveCronJobEffectiveAgentId,
   tryResolveCronJobEffectiveAgentId,
 } from "../../cron/agent-id.js";
+import { CronDeclarationExistsError } from "../../cron/declaration-exists-error.js";
 import { assertValidCronCreateDelivery } from "../../cron/delivery-channel-validation.js";
 import { resolveCronDeliveryPreview } from "../../cron/delivery-preview.js";
 import type { CronDeliveryChannelRead } from "../../cron/delivery-target-validation.js";
@@ -36,6 +37,7 @@ import {
   applyCronCreateCallerScopeDefault,
   assertCronModelJobAllowed,
   cronCreateMatchesCallerScope,
+  cronJobInDeclarationConversation,
   cronJobMatchesDeclarationScope,
   readCronCallerScope,
   resolveCronCreatorAuthorityCapture,
@@ -291,6 +293,41 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
           accountId: callerScope.accountId,
         }
       : undefined;
+  const respondDeclarationExists = (refusal: CronDeclarationExistsError) => {
+    const existing = refusal.job;
+    const ownedByCaller = isOwnCronJob(existing, creatorProfileId);
+    const prompt =
+      existing.payload.kind === "agentTurn"
+        ? existing.payload.message
+        : existing.payload.kind === "systemEvent"
+          ? existing.payload.text
+          : undefined;
+    respond(
+      false,
+      undefined,
+      errorShape(ErrorCodes.INVALID_REQUEST, refusal.message, {
+        details: {
+          code: CRON_DECLARATION_EXISTS_CODE,
+          ownedByCaller,
+          mutationAccepted: false,
+          ...(ownedByCaller
+            ? {
+                job: {
+                  id: existing.id,
+                  name: existing.name,
+                  enabled: existing.enabled,
+                  hasTrigger: Boolean(existing.trigger),
+                  ...(prompt === undefined
+                    ? {}
+                    : { promptPreview: prompt.slice(0, 280), promptLength: prompt.length }),
+                },
+              }
+            : {}),
+        },
+        retryable: false,
+      }),
+    );
+  };
   let deliveryPreview: CronDeliveryPreview | undefined;
   let deliveryChannel: CronDeliveryChannelRead | undefined;
   let result: Awaited<ReturnType<typeof context.cron.add>>;
@@ -362,6 +399,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
             : {}),
           commitGuard,
           ...(capture ? { captureRuntimeAuthority: capture.captureRuntimeAuthority } : {}),
+          matchesConversation: (job) => cronJobInDeclarationConversation({ job, input: jobCreate }),
           matchesExisting: (job) =>
             cronJobMatchesDeclarationScope({
               job,
@@ -383,7 +421,17 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
             : {}),
         }),
     });
-  } catch (err) {
+  } catch (caught) {
+    let err = caught;
+    if (err instanceof CronDeclarationExistsError) {
+      try {
+        commitGuard();
+        respondDeclarationExists(err);
+        return;
+      } catch (guardError) {
+        err = guardError;
+      }
+    }
     if (err instanceof CronStreamApprovalEndedError) {
       respond(
         false,
@@ -411,46 +459,6 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     return;
   } finally {
     release?.();
-  }
-  if ("declaredElsewhere" in result && result.declaredElsewhere) {
-    const existing = result.job;
-    const ownedByCaller = isOwnCronJob(existing, creatorProfileId);
-    const prompt =
-      existing.payload.kind === "agentTurn"
-        ? existing.payload.message
-        : existing.payload.kind === "systemEvent"
-          ? existing.payload.text
-          : undefined;
-    respond(
-      false,
-      undefined,
-      errorShape(
-        ErrorCodes.INVALID_REQUEST,
-        "cron declarationKey already exists in this conversation; nothing was changed",
-        {
-          details: {
-            code: CRON_DECLARATION_EXISTS_CODE,
-            ownedByCaller,
-            mutationAccepted: false,
-            ...(ownedByCaller
-              ? {
-                  job: {
-                    id: existing.id,
-                    name: existing.name,
-                    enabled: existing.enabled,
-                    hasTrigger: Boolean(existing.trigger),
-                    ...(prompt === undefined
-                      ? {}
-                      : { promptPreview: prompt.slice(0, 280), promptLength: prompt.length }),
-                  },
-                }
-              : {}),
-          },
-          retryable: false,
-        },
-      ),
-    );
-    return;
   }
   const job = "job" in result ? result.job : result;
   commandCreation.creation?.record(job);

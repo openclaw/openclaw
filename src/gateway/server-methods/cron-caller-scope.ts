@@ -8,6 +8,7 @@ import {
   tryResolveCronJobEffectiveAgentId,
 } from "../../cron/agent-id.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
+import { cronDeclarationInSession, cronDeclarationOwnedBy } from "../../cron/declaration-owner.js";
 import { readPersonalScopes } from "../../cron/personal-management.js";
 import { resolveCronRunAdmissionSource } from "../../cron/run-authority.js";
 import type { CronRuntimeAuthority } from "../../cron/runtime-authority.js";
@@ -32,6 +33,7 @@ import { normalizeAccountId } from "../../routing/account-id.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
+import { isSessionPrDeclarationKey } from "../../shared/session-pr-auto-fix.js";
 import {
   consumeCronCreatorAuthorityGrant,
   resolveCronCreatorStreamExecPolicy,
@@ -548,6 +550,21 @@ export function cronJobMatchesCallerScope(params: {
     return false;
   }
   return cronPatchSessionRefsMatchCaller(params.job, params.callerScope);
+}
+
+export function cronJobInDeclarationConversation(params: {
+  job: CronStoredJob;
+  input: CronJobCreate;
+}): boolean {
+  const key = params.input.declarationKey?.trim();
+  const sessionKey = params.input.owner?.sessionKey;
+  if (!key || !sessionKey || params.job.declarationKey !== key) {
+    return false;
+  }
+  const owner = { ...params.input.owner, sessionKey };
+  return isSessionPrDeclarationKey(key)
+    ? cronDeclarationInSession(params.job, owner)
+    : cronDeclarationOwnedBy(params.job, owner);
 }
 
 export function cronJobMatchesDeclarationScope(params: {

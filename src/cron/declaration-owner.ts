@@ -4,17 +4,6 @@ import type { CronJob } from "./types.js";
 
 type DeclarationOwner = { agentId?: string; sessionKey?: string; accountId?: string };
 
-const SESSION_PR_DECLARATION_KEY = /^session-pr:v1:[a-f0-9]{64}:(?:autoFix|autoMerge|autoArchive)$/;
-
-export function cronDeclarationMatchesConversation(
-  job: Pick<CronJob, "owner" | "declarationKey">,
-  owner: DeclarationOwner & { sessionKey: string },
-): boolean {
-  return SESSION_PR_DECLARATION_KEY.test(job.declarationKey ?? "")
-    ? cronDeclarationInSession(job, owner)
-    : cronDeclarationOwnedBy(job, owner);
-}
-
 export function cronDeclarationOwnedBy(
   job: Pick<CronJob, "owner">,
   owner: DeclarationOwner & { sessionKey: string },
@@ -25,7 +14,7 @@ export function cronDeclarationOwnedBy(
   );
 }
 
-function cronDeclarationInSession(
+export function cronDeclarationInSession(
   job: Pick<CronJob, "owner">,
   owner: DeclarationOwner & { sessionKey: string },
 ): boolean {

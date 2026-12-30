@@ -8,10 +8,8 @@ import { createCronCreatorAgentCheck } from "../agent-availability.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
-import {
-  cronDeclarationMatchesConversation,
-  cronDeclarationOwnedBy,
-} from "../declaration-owner.js";
+import { CronDeclarationExistsError } from "../declaration-exists-error.js";
+import { cronDeclarationOwnedBy } from "../declaration-owner.js";
 import {
   resolveCronDeliveryDefaultsScope,
   resolveCronDeliveryFields,
@@ -247,24 +245,14 @@ export function planCronJobMutation(
       if (matches.length > 1) {
         throw new Error(`cron declarationKey is ambiguous within caller scope: ${key}`);
       }
-      const ownerSessionKey = mutation.input.owner?.sessionKey;
-      const declaredElsewhere =
-        key && matches.length === 0 && ownerSessionKey && !options.keepDeclarationFor
+      const existingDeclaration =
+        key && matches.length === 0 && !options.keepDeclarationFor
           ? previous.jobs.find(
-              (job) =>
-                job.declarationKey === key &&
-                cronDeclarationMatchesConversation(job, {
-                  ...mutation.input.owner,
-                  sessionKey: ownerSessionKey,
-                }),
+              (job) => job.declarationKey === key && mutation.conversationJobIds?.includes(job.id),
             )
           : undefined;
-      if (declaredElsewhere) {
-        plan.job = declaredElsewhere;
-        plan.created = false;
-        plan.updated = false;
-        plan.declaredElsewhere = true;
-        return plan;
+      if (existingDeclaration) {
+        throw new CronDeclarationExistsError(existingDeclaration);
       }
       previousJob = matches[0];
       if (previousJob?.openClawIdSuspension) {

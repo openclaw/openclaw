@@ -30,6 +30,7 @@ export type CronAddOptions = {
   streamSandbox?: CronStoredJob["streamSandbox"];
   skillLibrarySelections?: CronStoredJob["skillLibrarySelections"];
   matchesExisting?: (job: CronJob) => boolean;
+  matchesConversation?: (job: CronJob) => boolean;
   checkDeclarationMatch?: (job: CronStoredJob) => void;
   keepDeclarationFor?: { agentId: string; sessionKey: string; accountId: string };
   enabledExplicit?: boolean;

@@ -58,6 +58,7 @@ export type CronJobMutation =
       createdAtMs?: number;
       input: CronJobCreate;
       matchingJobIds?: string[];
+      conversationJobIds?: string[];
       options: CronJobMutationOptions;
     }
   | { kind: "update"; id: string; patch: CronJobPatch; options: CronJobMutationOptions }
@@ -76,7 +77,6 @@ export type CronJobMutationPlan = {
   reauthorization?: CronReauthorizationResult;
   created?: boolean;
   updated?: boolean;
-  declaredElsewhere?: boolean;
   notifications: CronNotificationIntent[];
   logs: CronRunRecoveryOutcome["logs"];
 };
