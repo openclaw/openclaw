@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { bindGroupThreadToolReply } from "../../auto-reply/group-thread-context.js";
 import {
   captureExternalSessionCommitGuard,
   composePreparedOnlySessionSource,
@@ -413,15 +414,17 @@ export function bindAgentToolGatewayRequest(options?: {
   const runInCallerContext = AsyncLocalStorage.snapshot();
   return async <T>(request: AgentToolGatewayRequest): Promise<T> =>
     await runInCallerContext(
-      bindSessionSendDeliveryContext(() =>
-        callAgentToolGatewayRequestBound<T>(
-          request,
-          resolveGatewayContext,
-          agentToolGatewayRuntimeIdentities.get(request),
-          assertCallerCurrent,
-          (!resolver && !admitted) ||
-            (options?.hostedOnly === true && admitted?.localEmbedded === true),
-          options?.forwardAbortSignal,
+      bindSessionSendDeliveryContext(
+        bindGroupThreadToolReply(() =>
+          callAgentToolGatewayRequestBound<T>(
+            request,
+            resolveGatewayContext,
+            agentToolGatewayRuntimeIdentities.get(request),
+            assertCallerCurrent,
+            (!resolver && !admitted) ||
+              (options?.hostedOnly === true && admitted?.localEmbedded === true),
+            options?.forwardAbortSignal,
+          ),
         ),
       ),
     );
