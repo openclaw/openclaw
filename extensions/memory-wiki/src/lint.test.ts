@@ -230,6 +230,60 @@ describe("lintMemoryWikiVault", () => {
     expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
   });
 
+  it("keeps imported slugs after a case-only filename miss", async () => {
+    const { config, page, read } = await createLintVault();
+    await page("sources/imported.md", {
+      pageType: "source",
+      id: "source.imported",
+      title: "Import",
+      sourcePath: "inbox/docs/Alpha Database.md",
+    });
+    await page("entities/alpha-database.md", {
+      pageType: "entity",
+      id: "entity.archive",
+      title: "Archive",
+    });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[[Alpha-Database.md]]\n",
+    );
+    const result = await lintMemoryWikiVault(config);
+    expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
+    expect(await read("entities/alpha-database.md")).not.toContain("Indexer");
+  });
+
+  it.skipIf(process.platform === "win32").each(["./Roadmap? v2", "./Roadmap? v2.md"])(
+    "does not redirect %s to a shorter filename when a title also matches",
+    async (link) => {
+      const { config, page, read } = await createLintVault();
+      await page("entities/Roadmap.md", {
+        pageType: "entity",
+        id: "entity.overview",
+        title: "Overview",
+      });
+      await page("entities/Roadmap? V2.md", {
+        pageType: "entity",
+        id: "entity.next",
+        title: "Archive",
+      });
+      await page("entities/milestone.md", {
+        pageType: "entity",
+        id: "entity.milestone",
+        title: "Roadmap? V2",
+      });
+      await page(
+        "sources/indexer.md",
+        { pageType: "source", id: "source.indexer", title: "Indexer" },
+        "# Indexer\n\n[[" + link + "]]\n",
+      );
+      const result = await lintMemoryWikiVault(config);
+      expect(await read("entities/Roadmap.md")).not.toContain("Indexer");
+      expect(await read("entities/milestone.md")).toContain("Indexer");
+      expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
+    },
+  );
+
   it("keeps a title backlink after lint creates a report with the same name", async () => {
     const { config, page, read } = await createLintVault();
     await page("entities/checklist.md", {

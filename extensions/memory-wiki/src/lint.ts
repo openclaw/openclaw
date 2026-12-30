@@ -70,7 +70,8 @@ type LintMemoryWikiResult = {
 type WikiLinkTargetIndex = {
   pathTargets: Set<string>;
   importedStems: Set<string>;
-  foldedFilenames: Set<string>;
+  foldedFilenames: ReturnType<typeof wikiFoldedFilenames>;
+  importedSlugs: Set<string>;
   aliasTargets: Set<string>;
   slugTargets: Set<string>;
 };
@@ -83,10 +84,10 @@ function addPathTarget(index: WikiLinkTargetIndex, raw: string | undefined) {
   }
 }
 
-function addSlugAliasTarget(index: WikiLinkTargetIndex, raw: string | undefined) {
+function addSlugAliasTarget(targets: Set<string>, raw: string | undefined) {
   const normalized = raw ? normalizeWikiAlias(raw) : "";
   if (normalized) {
-    index.slugTargets.add(slugifyWikiSegment(normalized));
+    targets.add(slugifyWikiSegment(normalized));
   }
 }
 
@@ -99,7 +100,7 @@ function addPathSuffixTargets(index: WikiLinkTargetIndex, raw: string | undefine
   for (let partIndex = 0; partIndex < parts.length; partIndex += 1) {
     const suffix = parts.slice(partIndex).join("/");
     index.importedStems.add(normalizeWikiAlias(suffix).trimEnd());
-    addSlugAliasTarget(index, suffix);
+    addSlugAliasTarget(index.importedSlugs, suffix);
   }
 }
 
@@ -107,6 +108,7 @@ function buildWikiLinkTargetIndex(pages: WikiPageSummary[]): WikiLinkTargetIndex
   const index: WikiLinkTargetIndex = {
     pathTargets: new Set(),
     importedStems: new Set(),
+    importedSlugs: new Set(),
     foldedFilenames: wikiFoldedFilenames(pages),
     aliasTargets: new Set(),
     slugTargets: new Set(),
@@ -116,7 +118,7 @@ function buildWikiLinkTargetIndex(pages: WikiPageSummary[]): WikiLinkTargetIndex
     for (const alias of wikiLiteralAliases(page)) {
       index.aliasTargets.add(alias);
     }
-    addSlugAliasTarget(index, page.title);
+    addSlugAliasTarget(index.slugTargets, page.title);
     addPathSuffixTargets(index, page.sourcePath);
     addPathSuffixTargets(index, page.bridgeRelativePath);
     addPathSuffixTargets(index, page.unsafeLocalRelativePath);
@@ -148,11 +150,11 @@ function hasValidWikiLinkTarget(
   }
   const alias = keys.alias;
   if (!alias) {
-    return false;
+    return keys.slug !== "" && index.importedSlugs.has(keys.slug);
   }
   return (
     index.aliasTargets.has(normalizeLowercaseStringOrEmpty(alias)) ||
-    (keys.slug !== "" && index.slugTargets.has(keys.slug))
+    (keys.slug !== "" && (index.slugTargets.has(keys.slug) || index.importedSlugs.has(keys.slug)))
   );
 }
 
