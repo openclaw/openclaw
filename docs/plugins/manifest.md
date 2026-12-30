@@ -409,15 +409,11 @@ Each family you export must be complete, including an empty array. Families you 
 
 ### Cloud worker profile suggestions
 
-`contracts.workerProfileSuggestions` lists worker provider IDs whose plugin ships `worker-profile-api.ts` (or its built JavaScript). It exports `discoverWorkerProfiles`, typed as `WorkerProfileSuggestionsDiscovery` from `openclaw/plugin-sdk/plugin-entry`. It receives the configured `profiles` and returns proposed config entries. Skip backends that a configured profile already covers.
+`contracts.workerProfileSuggestions` lists worker provider IDs whose plugin ships `worker-profile-api.ts` (or built JavaScript). Export `discoverWorkerProfiles`, typed as `WorkerProfileSuggestionsDiscovery` from `openclaw/plugin-sdk/plugin-entry`, and return proposed entries for backends the supplied `profiles` don't cover. Set `unavailableReason` on backends that aren't ready. For selectable `machines` or `operatingSystems`, return `resolveSelection`, which builds the profile to save. The single-entry `discoverWorkerProfile` export still works when no cloud profiles exist.
 
-Each entry may include `machines` and `operatingSystems` for the picker, and an `unavailableReason` when the provider cannot allocate yet. To make the choices selectable, also return `resolveSelection({ os, machine })`. It returns the profile to save, with the same `provider`, and optionally the worker's `nodeRuntimeTarget` so the Gateway can choose a bundle or npm install.
+The Gateway loads it even with `activation.onStartup: false`. Disablement, allowlists, and deny lists still apply. It may run read-only checks but never allocate machines or change configuration. Cache results, but recheck when `refresh` is set: an administrator is adopting one.
 
-The earlier `discoverWorkerProfile` export, typed as `WorkerProfileSuggestionDiscovery`, remains supported. It returns one entry or `undefined`, and the Gateway calls it only when no cloud profiles exist.
-
-The Gateway loads this module even with `activation.onStartup: false`. Disablement, allowlists, and deny lists still apply. Keep the module lightweight. It may inspect local CLI configuration, machine catalogs, and read-only readiness checks, but must not allocate machines or change configuration. Cache results. When `refresh` is set, an administrator is adopting the suggestion: check again instead of reusing an earlier result.
-
-A suggestion becomes usable only after it is saved to config. It does not prove that allocation will succeed.
+Suggestions work once saved to config. Allocation can still fail.
 
 ### Configuration validation
 
