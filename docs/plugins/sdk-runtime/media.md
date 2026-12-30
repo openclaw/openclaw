@@ -42,7 +42,9 @@ unavailable.
     });
     ```
 
-    `textToSpeechTelephony` uses core `tts` settings and returns a PCM buffer and sample rate. `listVoices` lists ordinary TTS voices by default. Pass `talk: true` with `cfg` and the active Talk provider to list voices for the Talk playback model.
+    `textToSpeechTelephony` uses core `tts` settings and returns a PCM buffer and sample rate. `listVoices` lists ordinary TTS voices by default. Pass `talk: true` with `cfg` and the active Talk provider to list voices for Talk playback.
+
+    A provider can declare `localVoiceCatalog: true` when its Talk voice list is available offline. OpenClaw applies the active persona to the Talk settings and passes only the model, model ID, base URL and timeout to `listVoices`. The provider must use no credentials or network requests for this lookup. Speech synthesis and remote lookups still require available credentials.
 
     Use `textToSpeechStream` for streaming synthesis. Pass an `AbortSignal` as `signal` to cancel a pending request. After a successful handoff, await `release()` when playback ends or stops.
 

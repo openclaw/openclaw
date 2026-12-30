@@ -90,6 +90,33 @@ export function resolveTalkSpeechProviderConfig(
   );
 }
 
+export function resolveLocalTalkVoiceConfig(
+  cfg: OpenClawConfig,
+  provider: SpeechProviderPlugin,
+  timeoutMs: number,
+) {
+  const talk = resolveActiveTalkProviderConfig(cfg.talk);
+  if (!talk || canonicalizeSpeechProviderId(talk.provider, cfg) !== provider.id) {
+    throw new Error("Talk voice listing requires the active Talk provider and configuration");
+  }
+  const { providerConfig: base } = resolveSpeechProviderRawConfig({
+    rawConfig: cfg.tts,
+    providerId: provider.id,
+    provider,
+    cfg,
+  });
+  const inventory = { model: base.model, modelId: base.modelId, baseUrl: base.baseUrl };
+  const { model, modelId, baseUrl } = talk.config;
+  return (
+    provider.resolveTalkConfig?.({
+      cfg: {},
+      baseTtsConfig: { providers: { [provider.id]: inventory } },
+      talkProviderConfig: { model, modelId, baseUrl },
+      timeoutMs,
+    }) ?? { model: model ?? modelId ?? base.model, baseUrl: baseUrl ?? base.baseUrl }
+  );
+}
+
 export function buildTalkTtsConfig(
   config: OpenClawConfig,
 ):

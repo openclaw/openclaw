@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -175,6 +176,40 @@ describe("OpenAI speech public runtime contract", () => {
       expect(cfg.talk.providers?.openai?.modelId).toBe(modelId);
     },
   );
+
+  it("uses the saved persona model for Talk without resolving a Talk API key", async () => {
+    const cfg = createOpenAiSpeechCfg("tts-1");
+    cfg.talk = {
+      provider: "openai",
+      providers: {
+        openai: {
+          modelId: "tts-1",
+          apiKey: { source: "env", provider: "default", id: "UNAVAILABLE_TALK_KEY" },
+        },
+      },
+    };
+    cfg.tts = {
+      ...cfg.tts,
+      persona: "ordinary",
+      personas: {
+        ordinary: { providers: { openai: { model: "tts-1" } } },
+        narrator: { providers: { openai: { model: "gpt-realtime-2.1-mini" } } },
+      },
+    };
+    const list = async () =>
+      (await ttsRuntime.listSpeechVoices({ provider: "openai", cfg, talk: true })).map(
+        ({ id }) => id,
+      );
+    expect(await list()).toContain("nova");
+    await writeFile(prefsPath, JSON.stringify({ tts: { persona: "narrator" } }));
+    try {
+      const voices = await list();
+      expect(voices).not.toContain("nova");
+      expect(voices).toContain("marin");
+    } finally {
+      await rm(prefsPath, { force: true });
+    }
+  });
 
   it("defers hosted Realtime Mini to one buffered attempt when the caller can play files", async () => {
     const streamSynthesize = vi.fn(async () => {

@@ -502,6 +502,7 @@ export type SpeechProviderPlugin = {
   synthesizeTelephony?: (
     req: SpeechTelephonySynthesisRequest,
   ) => Promise<SpeechTelephonySynthesisResult>;
+  localVoiceCatalog?: boolean;
   listVoices?: (req: SpeechListVoicesRequest) => Promise<SpeechVoiceOption[]>;
 };
 

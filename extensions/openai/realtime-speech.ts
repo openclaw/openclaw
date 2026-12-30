@@ -280,7 +280,9 @@ export async function requestRealtimeSpeech(req: SpeechRequest) {
   req.signal.throwIfAborted();
   const voice = normalizeOpenAIRealtimeVoice(req.voice);
   if (!voice) {
-    throw new Error("OpenAI Realtime speech requires a supported Realtime voice");
+    throw new Error(
+      "OpenAI Realtime speech requires a supported Realtime voice. Choose marin or cedar and try again.",
+    );
   }
   const needsEncoder = req.format === "mp3" || req.format === "opus" || (req.speed ?? 1) !== 1;
   const ffmpeg = needsEncoder ? resolveFfmpegBin() : undefined;

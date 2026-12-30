@@ -216,7 +216,7 @@ describe("OpenAI Realtime speech", () => {
     expect(voices.map(({ id }) => id)).not.toContain("nova");
     await expect(
       provider.synthesizeTelephony!({ ...request, providerOverrides: { voice: "nova" } }),
-    ).rejects.toThrow(/voice/);
+    ).rejects.toThrow(/Choose marin or cedar/);
     await expect(
       provider.synthesizeTelephony!({
         ...request,

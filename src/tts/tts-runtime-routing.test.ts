@@ -747,6 +747,45 @@ describe("TTS runtime native voice-note routing", () => {
     expect(providerConfig.apiKey).toBe("test-key");
   });
 
+  it("allows only local Talk inventory while Talk credentials are unavailable", async () => {
+    const { setActiveDegradedSecretOwners } = await import("../secrets/runtime-degraded-state.js");
+    const { buildTalkTtsConfig } = await import("./talk-config.js");
+    const cfg = createTtsConfig("talk-local-inventory");
+    cfg.talk = { provider: "mock", providers: { mock: { modelId: "basic" } } };
+    const listVoices = vi.fn(async (_req: SpeechListVoicesRequest) => [{ id: "alloy" }]);
+    const request = { cfg, provider: "mock", talk: true, apiKey: "test-only" };
+    setActiveDegradedSecretOwners([
+      {
+        ownerKind: "capability",
+        ownerId: "talk:speech",
+        state: "unavailable",
+        paths: ["talk.providers.mock.apiKey"],
+        refKeys: ["env:default:MISSING_TALK_KEY"],
+        reason: "secret reference was not found",
+      },
+    ]);
+    try {
+      installSpeechProviders([
+        createMockSpeechProvider("mock", { listVoices, localVoiceCatalog: true }),
+      ]);
+      await expect(listSpeechVoices(request)).resolves.toEqual([{ id: "alloy" }]);
+      expect(listVoices).toHaveBeenCalledWith({
+        providerConfig: { model: "basic" },
+        timeoutMs: expect.any(Number),
+      });
+      expect(() => buildTalkTtsConfig(cfg)).toThrow(
+        expect.objectContaining({ code: "SECRET_SURFACE_UNAVAILABLE", ownerId: "talk:speech" }),
+      );
+      installSpeechProviders([createMockSpeechProvider("mock", { listVoices })]);
+      await expect(listSpeechVoices(request)).rejects.toMatchObject({
+        code: "SECRET_SURFACE_UNAVAILABLE",
+      });
+      expect(listVoices).toHaveBeenCalledOnce();
+    } finally {
+      setActiveDegradedSecretOwners([]);
+    }
+  });
+
   it("resolves voice listing aliases with the configured timeout", async () => {
     const listVoicesMock = vi.fn(async (_request: SpeechListVoicesRequest) => []);
     installSpeechProviders([

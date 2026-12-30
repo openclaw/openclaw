@@ -425,11 +425,12 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
         ...(speed == null ? {} : { speed }),
       };
     },
+    localVoiceCatalog: true,
     listVoices: async ({ baseUrl, providerConfig }) => {
       const custom = isCustomOpenAITtsBaseUrl(
         baseUrl ?? normalizeOptionalString(providerConfig?.baseUrl),
       );
-      if (!custom && providerConfig?.model === REALTIME_SPEECH_MODEL) {
+      if (!custom && normalizeOptionalString(providerConfig?.model) === REALTIME_SPEECH_MODEL) {
         const { OPENAI_REALTIME_VOICES } = await import("./realtime-voice-session-policy.js");
         return OPENAI_REALTIME_VOICES.map((voice) => ({ id: voice, name: voice }));
       }
