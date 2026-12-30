@@ -1,6 +1,7 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
@@ -11,8 +12,12 @@ import android.net.Uri
 import android.os.Looper
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,6 +30,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -79,6 +85,38 @@ class MainViewModelTest {
     } finally {
       models.clear()
       runtimes.forEach(::closeNodeRuntimeTestFixture)
+    }
+  }
+
+  @Test
+  fun failedSessionPatchShowsAMessage() {
+    val (viewModel, prefs) = createViewModel()
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    val models = ViewModelStore().apply { put("patch", viewModel) }
+    val runtime = NodeRuntime(app, prefs, initialForeground = false, initialReconnectSuppressed = true)
+    try {
+      ReflectionHelpers.getField<MutableStateFlow<NodeRuntime?>>(viewModel, "runtimeRef").value = runtime
+      ShadowToast.reset()
+
+      drainWithMainLooper {
+        withContext(Dispatchers.Main) { viewModel.patchChatSession(ChatSessionPatch(key = "agent:main:child", category = "Work")) }
+      }
+
+      assertEquals("Could not update this thread. Try again.", ShadowToast.getTextOfLatestToast())
+
+      ShadowToast.reset()
+      drainWithMainLooper {
+        withContext(Dispatchers.Main) {
+          launch {
+            cancel()
+            viewModel.patchChatSession(ChatSessionPatch(key = "agent:main:child", category = "Work"))
+          }
+        }
+      }
+      assertEquals(0, ShadowToast.shownToastCount())
+    } finally {
+      models.clear()
+      closeNodeRuntimeTestFixture(runtime)
     }
   }
 

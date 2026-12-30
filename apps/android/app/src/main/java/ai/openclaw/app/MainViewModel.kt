@@ -76,6 +76,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1755,7 +1756,9 @@ class MainViewModel internal constructor(
   ): Unit = ensureRuntime().chat.refreshSessions(limit = limit, archived = archived)
 
   internal suspend fun patchChatSession(patch: ChatSessionPatch) {
-    ensureRuntime().chat.patchSession(patch)
+    if (ensureRuntime().chat.patchSession(patch)) return
+    currentCoroutineContext().ensureActive()
+    Toast.makeText(getApplication(), nativeString("Could not update this thread. Try again."), Toast.LENGTH_LONG).show()
   }
 
   suspend fun deleteChatSession(
