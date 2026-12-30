@@ -534,6 +534,10 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
         return try #require(text as? String)
     }
 
+    func showDesktop() async throws {
+        _ = try await self.webView.evaluateJavaScript("document.querySelector('openclaw-app').textContent = 'Desktop'")
+    }
+
     func terminateDocument() {
         self.coordinator.webViewWebContentProcessDidTerminate(self.webView)
     }
