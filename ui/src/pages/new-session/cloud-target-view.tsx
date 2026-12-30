@@ -50,6 +50,8 @@ type NativeSessionMenuItem = {
   updateStatus?: NodeUpdateStatus;
   /** Absent when the Gateway does not offer an update for this device. */
   onUpdate?: () => Promise<void>;
+  /** Opens a new chat about a failed update. Absent when this person cannot start one. */
+  onInvestigateUpdate?: (reason: string) => Promise<void>;
   provider?: string;
   trust?: DraftCloudProfile["trust"];
   onSelect: () => void;
@@ -72,7 +74,10 @@ type CloudProfileMenuItemsOptions = {
 const UPDATE_CARD_CLOSE_DELAY = 100;
 
 function DeviceUpdateAction(props: {
-  item: Pick<NativeSessionMenuItem, "remediation" | "updateStatus" | "onUpdate">;
+  item: Pick<
+    NativeSessionMenuItem,
+    "remediation" | "updateStatus" | "onUpdate" | "onInvestigateUpdate"
+  >;
 }) {
   const status = () => props.item.updateStatus;
   const [sending, setSending] = createSignal(false);
@@ -97,8 +102,9 @@ function DeviceUpdateAction(props: {
     props.item.remediation === "update-device" && !progress() && Boolean(refusal() || status());
   const needsGuide = () =>
     !needsCommands() && !progress() && Boolean(refusal() || status()?.phase === "failed");
+  const failure = () => refusal() ?? (status()?.phase === "failed" ? status()?.reason : undefined);
   const result = () => {
-    const reason = refusal() ?? (status()?.phase === "failed" && status()?.reason);
+    const reason = failure();
     if (reason) {
       return t("newSession.updateFailed", { reason });
     }
@@ -127,6 +133,12 @@ function DeviceUpdateAction(props: {
       .catch((error: unknown) => setRequestError({ text: formatUiError(error), after }))
       .finally(() => setSending(false));
   });
+  const investigate = nativeListener("click", () => {
+    const after = status()?.requestId;
+    void props.item
+      .onInvestigateUpdate?.(failure() ?? "")
+      .catch((error: unknown) => setRequestError({ text: formatUiError(error), after }));
+  });
   return (
     <>
       <div
@@ -140,6 +152,11 @@ function DeviceUpdateAction(props: {
       <Show when={props.item.onUpdate && !progress()}>
         <button type="button" class="btn btn--sm" ref={update}>
           {t("newSession.updateDevice")}
+        </button>
+      </Show>
+      <Show when={props.item.onInvestigateUpdate && !progress() && failure()}>
+        <button type="button" class="btn btn--sm" ref={investigate}>
+          {t("newSession.updateInvestigate")}
         </button>
       </Show>
       <Show when={needsCommands()}>

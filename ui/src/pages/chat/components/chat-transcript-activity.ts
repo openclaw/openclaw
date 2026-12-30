@@ -2,15 +2,9 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatItem } from "../../../lib/chat/chat-types.ts";
 import { readPreparedActivity } from "../../../lib/chat/tool-call-grouping.ts";
 import { extractToolCardsCached, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
-import type { PendingSteer } from "../chat-pending-inputs.ts";
 import { sumRunOutputTokens } from "../chat-progress.ts";
 import { transcriptRunId } from "../chat-thread-run-identity.ts";
-import {
-  chatInputTargetRunId,
-  getChatItemsGeneration,
-  type buildCachedChatItems,
-} from "../chat-thread.ts";
-import { steerTargetRunId } from "../stream-causal-boundary.ts";
+import { getChatItemsGeneration, type buildCachedChatItems } from "../chat-thread.ts";
 import type { StreamGroupPart } from "./chat-message-stream-view.tsx";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import { createTranscriptMemo } from "./chat-transcript-memo.ts";
@@ -24,7 +18,6 @@ const activityGroups = createTranscriptMemo<{ key: string; running: boolean } | 
 export function projectTranscriptActivity(
   chatItems: ReturnType<typeof buildCachedChatItems>,
   props: Pick<ChatThreadProps, "runId" | "runActive" | "runUsageById">,
-  pendingSteer?: (message: unknown) => PendingSteer | undefined,
 ) {
   const generation = getChatItemsGeneration(chatItems);
   const workingIndicator = workingIndicators(chatItems, [generation], () =>
@@ -33,7 +26,7 @@ export function projectTranscriptActivity(
   const activityRunId = workingIndicator?.runId ?? props.runId;
   const activityGroup = activityGroups(
     chatItems,
-    [generation, activityRunId, props.runActive, pendingSteer],
+    [generation, activityRunId, props.runActive],
     () => {
       const workingIndex = workingIndicator ? chatItems.indexOf(workingIndicator) : -1;
       const group =
@@ -42,15 +35,7 @@ export function projectTranscriptActivity(
               (item, index) =>
                 (workingIndex < 0 || index < workingIndex) &&
                 item.kind !== "reading-indicator" &&
-                !(
-                  item.kind === "group" &&
-                  item.role === "user" &&
-                  item.messages.every(
-                    ({ message, key }) =>
-                      (steerTargetRunId(message) ?? chatInputTargetRunId(chatItems, key)) ===
-                        activityRunId || pendingSteer?.(message)?.steerNow,
-                  )
-                ),
+                !(item.kind === "group" && item.role === "user"),
             )
           : undefined;
       if (group?.kind !== "group") {
