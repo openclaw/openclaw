@@ -15,6 +15,7 @@ import {
 } from "../../infra/approval-gateway-resolver.js";
 import type { ChannelApprovalKind } from "../../infra/approval-types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { LOGIN_REVIEW_REQUIRED } from "../../infra/exec-approvals-core.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isImplicitSameChatApprovalAuthorization } from "../../plugin-sdk/approval-auth-helpers.js";
 import {
@@ -106,7 +107,12 @@ const DECISION_ALIASES = new Map<string, "allow-once" | "allow-always" | "deny">
 ]);
 
 type ParsedApproveCommand =
-  | { ok: true; id: string; decision: "allow-once" | "allow-always" | "deny" }
+  | {
+      ok: true;
+      id: string;
+      reviewedLogin: boolean;
+      decision: "allow-once" | "allow-always" | "deny";
+    }
   | { ok: false; error: string };
 
 const APPROVE_USAGE_TEXT =
@@ -123,7 +129,11 @@ function parseApproveCommand(raw: string): ParsedApproveCommand | null {
   }
   const rest = trimmed.slice(commandMatch[0].length).trim();
   const tokens = rest.split(/\s+/);
-  if (tokens.length < 2) {
+  const reviewedLogin = tokens[0] === "--reviewed-login";
+  if (reviewedLogin) {
+    tokens.shift();
+  }
+  if (tokens.length < 2 || (reviewedLogin && tokens.length !== 2)) {
     return { ok: false, error: APPROVE_USAGE_TEXT };
   }
 
@@ -135,6 +145,7 @@ function parseApproveCommand(raw: string): ParsedApproveCommand | null {
   if (decision) {
     return {
       ok: true,
+      reviewedLogin,
       decision,
       id: firstDecision ? tokens.slice(1).join(" ") : expectDefined(tokens[0], "tokens entry at 0"),
     };
@@ -288,6 +299,9 @@ export async function handleApproveCommandFromContext(
       cfg: params.cfg,
       approvalId: parsed.id,
       decision: parsed.decision,
+      ...(parsed.reviewedLogin && parsed.decision !== "deny" && approvalKind === "exec"
+        ? { reviewedOperation: "dynamic-login" as const }
+        : {}),
       ...reviewer,
       clientDisplayName,
     };
@@ -342,6 +356,11 @@ export async function handleApproveCommandFromContext(
         }
         return commandReply(
           "That approval is no longer available. Check the request in the OpenClaw app.",
+        );
+      }
+      if (method === "exec" && error instanceof Error && error.message === LOGIN_REVIEW_REQUIRED) {
+        return commandReply(
+          "This request is still pending. Review the full login startup warning in the approval message. To approve, use /approve --reviewed-login <id> <decision> or a supported approval view.",
         );
       }
       log.warn(`Approval submission failed: ${formatErrorMessage(error)}`);

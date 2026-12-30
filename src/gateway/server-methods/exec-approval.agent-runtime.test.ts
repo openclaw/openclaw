@@ -226,6 +226,67 @@ describe("exec approval signed agent runtime", () => {
   });
 
   it.for(["approval.resolve", "exec.approval.resolve"] as const)(
+    "keeps login approval pending for a legacy client and accepts a reviewed decision via %s",
+    async (method, testContext) => {
+      await withApproval(testContext, async (fixture) => {
+        const opts = requestOptions(identity(false));
+        Object.assign(opts.params, {
+          host: "gateway",
+          command: "/bin/sh -lc 'echo ok'",
+          loginOperation: "a".repeat(64),
+          warningText: "A separate warning",
+          timeoutMs: 60_000,
+        });
+        const { pending } = await requestApproval(fixture, opts);
+        const record = await pendingRecord(fixture);
+        expect(record.request.warningText).toContain("files the agent can edit");
+        expect(record.request.warningText).toContain("A separate warning");
+        const handlers =
+          method === "approval.resolve"
+            ? createApprovalHandlers({
+                execApprovalManager: fixture.manager,
+                pluginApprovalManager: createTestApprovalManager<PluginApprovalRequestPayload>(
+                  testContext,
+                  { approvalKind: "plugin" },
+                ),
+                databaseOptions: fixture.databaseOptions,
+              })
+            : createExecApprovalHandlers(fixture.manager);
+        const resolve = expectDefined(handlers[method], "resolve handler");
+        const client = createClient({
+          deviceId: "reviewer",
+          scopes: ["operator.admin", "operator.approvals"],
+        });
+        const decide = async (reviewed: boolean) => {
+          const params = {
+            id: record.id,
+            decision: "allow-once",
+            ...(method === "approval.resolve" ? { kind: "exec" } : {}),
+            ...(reviewed ? { reviewedOperation: "dynamic-login" } : {}),
+          };
+          const respond = vi.fn();
+          await resolve({
+            req: { type: "req", method, id: "resolve", params },
+            params,
+            client,
+            respond,
+            context: createContext(),
+            isWebchatConnect: () => false,
+          });
+          return respond.mock.calls[0];
+        };
+        expect(await decide(false)).toMatchObject({
+          0: false,
+          2: { message: expect.stringContaining("still pending") },
+        });
+        expect((await pendingRecord(fixture)).id).toBe(record.id);
+        expect(await decide(true)).toMatchObject({ 0: true });
+        await pending;
+      });
+    },
+  );
+
+  it.for(["approval.resolve", "exec.approval.resolve"] as const)(
     "records only the winning reviewer and verified sessionId via %s",
     async (method, testContext) => {
       await withApproval(testContext, async (fixture) => {

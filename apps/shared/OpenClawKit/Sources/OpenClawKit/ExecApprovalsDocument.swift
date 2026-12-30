@@ -20,11 +20,25 @@ public enum ExecApprovalsAsk: String, CaseIterable, Codable, Identifiable, Senda
     }
 }
 
+public enum ExecLoginReview {
+    public static let warning =
+        "Review the whole login operation. Startup files and helpers, including files the agent can edit, " +
+        "can change the directory, environment, code, script contents and arguments. Always allow saves this " +
+        "exact command and initial context for this agent on this host. Future runs can execute changed code " +
+        "without asking."
+}
+
 public struct ExecApprovalsAllowlistEntry: Codable, Hashable, Identifiable, Sendable {
     public var id: String
     public var pattern: String
     public var source: String?
     public var commandText: String?
+    public struct LoginStartup: Codable, Hashable, Sendable {
+        public let binding: String
+        public let expiresAt: Int?
+    }
+
+    public var loginStartup: LoginStartup?
     public var argPattern: String?
     public var lastUsedAt: Double?
     public var lastUsedCommand: String?
@@ -55,6 +69,7 @@ public struct ExecApprovalsAllowlistEntry: Codable, Hashable, Identifiable, Send
         case pattern
         case source
         case commandText
+        case loginStartup
         case argPattern
         case lastUsedAt
         case lastUsedCommand
@@ -80,6 +95,7 @@ public struct ExecApprovalsAllowlistEntry: Codable, Hashable, Identifiable, Send
             lastUsedAt: container.decodeIfPresent(Double.self, forKey: .lastUsedAt),
             lastUsedCommand: container.decodeIfPresent(String.self, forKey: .lastUsedCommand),
             lastResolvedPath: container.decodeIfPresent(String.self, forKey: .lastResolvedPath))
+        self.loginStartup = try? container.decodeIfPresent(LoginStartup.self, forKey: .loginStartup)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -88,6 +104,7 @@ public struct ExecApprovalsAllowlistEntry: Codable, Hashable, Identifiable, Send
         try container.encode(self.pattern, forKey: .pattern)
         try container.encodeIfPresent(self.source, forKey: .source)
         try container.encodeIfPresent(self.argPattern, forKey: .argPattern)
+        try container.encodeIfPresent(self.loginStartup, forKey: .loginStartup)
         try container.encodeIfPresent(self.lastUsedAt, forKey: .lastUsedAt)
         try container.encodeIfPresent(self.lastUsedCommand, forKey: .lastUsedCommand)
         try container.encodeIfPresent(self.lastResolvedPath, forKey: .lastResolvedPath)

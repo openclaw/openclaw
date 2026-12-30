@@ -99,9 +99,14 @@ struct StatusApprovalCard: View {
                 }
             }
 
+            if let warning = self.request.warningText, !warning.isEmpty {
+                Text(ExecApprovalCommandDisplaySanitizer.sanitize(warning))
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text(self.request.preview)
                 .font(.caption.monospaced())
-                .lineLimit(3)
+                .lineLimit(self.request.warningText == nil ? 3 : nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
 

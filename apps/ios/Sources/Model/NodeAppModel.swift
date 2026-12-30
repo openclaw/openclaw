@@ -9809,6 +9809,9 @@ extension NodeAppModel {
             self.dismissPendingExecApprovalPrompt()
             return
         }
+        let loginReview = prompt.kind == "exec" && prompt.warningText?.hasPrefix(ExecLoginReview.warning) == true
+        if let reviewedPrompt, reviewedPrompt != prompt { return }
+        if loginReview, decision != "deny", reviewedPrompt == nil { return }
         let systemReview = prompt.kind == ApprovalKind.systemAgent.rawValue
         if systemReview {
             guard let reviewedPrompt,
@@ -9828,7 +9831,9 @@ extension NodeAppModel {
             approvalKind: prompt.kind,
             decision: decision,
             expectedGatewayStableID: prompt.gatewayStableID,
-            systemReviewGeneration: systemReview ? reviewedPrompt?.attentionSource?.authorityGeneration : nil,
+            reviewedLogin: loginReview && decision != "deny",
+            systemReviewGeneration: loginReview ? self.operatorAuthorityGeneration :
+                (systemReview ? reviewedPrompt?.attentionSource?.authorityGeneration : nil),
             resolutionAttempt: resolutionAttempt)
         if case let .uncertain(message) = outcome {
             // A gateway switch invalidates this attempt mid-flight, but a lost write
@@ -9861,6 +9866,7 @@ extension NodeAppModel {
         decision: String,
         expectedGatewayStableID: String,
         sourceReason: String? = nil,
+        reviewedLogin: Bool = false,
         systemReviewGeneration: UInt64? = nil,
         resolutionAttempt: ExecApprovalResolutionAttempt) async -> ExecApprovalResolutionOutcome
     {
@@ -9919,14 +9925,18 @@ extension NodeAppModel {
 
         let response: Result<Data, Error>
         do {
+            let reviewedOperation = reviewedLogin && approvalKind == .exec && approvalDecision != .deny
+                ? "dynamic-login" : nil
             let payloadJSON = try rpcFamily == .legacy
                 ? Self.encodePayload(ExecApprovalResolveParams(
                     id: approvalID,
-                    decision: approvalDecision.rawValue))
+                    decision: approvalDecision.rawValue,
+                    reviewedoperation: reviewedOperation))
                 : Self.encodePayload(ApprovalResolveParams(
                     id: approvalID,
                     kind: approvalKind,
-                    decision: approvalDecision))
+                    decision: approvalDecision,
+                    reviewedoperation: reviewedOperation))
             response = try await .success(self.operatorGateway.request(
                 method: rpcFamily == .legacy ? "exec.approval.resolve" : "approval.resolve",
                 paramsJSON: payloadJSON,

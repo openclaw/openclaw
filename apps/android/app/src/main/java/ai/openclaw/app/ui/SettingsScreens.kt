@@ -2847,7 +2847,7 @@ private val GatewayExecApprovalSummary.localDecisions: List<String>
 internal fun ChatExecApprovalCard(
   approval: GatewayExecApprovalSummary,
   agentName: String?,
-  onResolve: (String, String) -> Unit,
+  onResolve: (GatewayExecApprovalSummary, String) -> Unit,
 ) {
   var details by remember { mutableStateOf(false) }
   val command = approval.commandText.resolveNativeTextResource()
@@ -2861,13 +2861,13 @@ internal fun ChatExecApprovalCard(
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       if ("deny" in actions) {
-        TextButton(onClick = { onResolve(approval.id, "deny") }, enabled = enabled) { Text(nativeString("Deny")) }
+        TextButton(onClick = { onResolve(approval, "deny") }, enabled = enabled) { Text(nativeString("Deny")) }
       }
       if (inSheet && "allow-always" in actions) {
-        ClawSecondaryButton(text = nativeString("Always allow"), onClick = { onResolve(approval.id, "allow-always") }, enabled = enabled)
+        ClawSecondaryButton(text = nativeString("Always allow"), onClick = { onResolve(approval, "allow-always") }, enabled = enabled)
       }
       if ("allow-once" in actions) {
-        ClawPrimaryButton(text = nativeString("Allow once"), onClick = { onResolve(approval.id, "allow-once") }, enabled = enabled)
+        ClawPrimaryButton(text = nativeString("Allow once"), onClick = { onResolve(approval, "allow-once") }, enabled = enabled)
       }
     }
   }
@@ -2956,7 +2956,7 @@ private fun ExecApprovalContext(approval: GatewayExecApprovalSummary) {
 @Composable
 private fun ExecApprovalCard(
   approval: GatewayExecApprovalSummary,
-  onResolve: (String, String) -> Unit,
+  onResolve: (GatewayExecApprovalSummary, String) -> Unit,
 ) {
   val resolving = approval.resolvingDecision != null
   ClawPanel {
@@ -2986,14 +2986,14 @@ private fun ExecApprovalCard(
           if (action.decision == "allow-once") {
             ClawPrimaryButton(
               text = action.label,
-              onClick = { onResolve(approval.id, action.decision) },
+              onClick = { onResolve(approval, action.decision) },
               enabled = !resolving,
               modifier = Modifier.fillMaxWidth(),
             )
           } else {
             ClawSecondaryButton(
               text = action.label,
-              onClick = { onResolve(approval.id, action.decision) },
+              onClick = { onResolve(approval, action.decision) },
               enabled = !resolving,
               modifier = Modifier.fillMaxWidth(),
             )

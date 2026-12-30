@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { LOGIN_APPROVAL_WARNING } from "../../../src/infra/exec-approvals-core.ts";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { ExecApprovalRequest } from "../app/exec-approval.ts";
 import { i18n } from "../i18n/index.ts";
@@ -93,6 +94,28 @@ describe("openclaw-exec-approval", () => {
     restoreDialogPolyfill();
     vi.restoreAllMocks();
   });
+
+  it.each(["button", "keyboard"])(
+    "passes the displayed login offer through the %s decision",
+    async (action) => {
+      const shown = createExecRequest({
+        request: { command: "echo shown", warningText: LOGIN_APPROVAL_WARNING },
+      });
+      const { modal, onDecision } = await renderOpenedApproval(shown);
+      const decide = () =>
+        action === "keyboard"
+          ? modal.dispatchEvent(chord("Enter"))
+          : query('.exec-approval-actions button[aria-label="Allow once"]')!.click();
+      expect(modal.textContent).toContain(LOGIN_APPROVAL_WARNING);
+      decide();
+      expect(onDecision).toHaveBeenLastCalledWith(shown, "allow-once");
+      const changed = { ...shown, request: { ...shown.request, command: "echo changed" } };
+      await renderApproval(changed, { onDecision });
+      await flush();
+      decide();
+      expect(onDecision).toHaveBeenLastCalledWith(changed, "allow-once");
+    },
+  );
 
   it("uses one pending presentation for keyboard and button decisions", async () => {
     const pending = createDeferred();
@@ -210,7 +233,7 @@ describe("openclaw-exec-approval", () => {
     container
       .querySelector<HTMLButtonElement>('.exec-approval-actions button[aria-label="Allow once"]')!
       .click();
-    expect(onDecision).toHaveBeenCalledWith("approval-newer", "allow-once");
+    expect(onDecision).toHaveBeenCalledWith(queue[1], "allow-once");
   });
 
   it("keeps focus on a queued request while the dialog receives updates", async () => {
@@ -284,9 +307,10 @@ describe("openclaw-exec-approval", () => {
       [],
     ],
   ] as const)("handles %s without unintended decisions", async (_name, events, decisions) => {
-    const { onDecision, modal } = await renderOpenedApproval();
+    const presented = createExecRequest();
+    const { onDecision, modal } = await renderOpenedApproval(presented);
     events.forEach(([key, init]) => modal.dispatchEvent(chord(key, init)));
-    expect(onDecision.mock.calls).toEqual(decisions.map((decision) => ["approval-1", decision]));
+    expect(onDecision.mock.calls).toEqual(decisions.map((decision) => [presented, decision]));
   });
 
   it.each([true, false])(
@@ -315,7 +339,10 @@ describe("openclaw-exec-approval", () => {
       { canGrant: false },
     );
     modal.dispatchEvent(chord("Enter"));
-    expect(onDecision).toHaveBeenCalledWith("approval-1", "allow-once");
+    expect(onDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "approval-1", canDecide: true }),
+      "allow-once",
+    );
   });
 
   it("keeps the displayed approval pinned when an older request arrives", async () => {

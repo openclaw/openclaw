@@ -11,13 +11,13 @@ import {
   validateApprovalResolveParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { ExecApprovalForwarder } from "../../infra/exec-approval-forwarder.js";
+import { LOGIN_REVIEW_REQUIRED } from "../../infra/exec-approvals-core.js";
 import type {
   ExecApprovalDecision,
   ExecApprovalRequestPayload,
 } from "../../infra/exec-approvals.js";
 import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.js";
 import type { SystemAgentApprovalRequestPayload } from "../../infra/system-agent-approvals.js";
-import { LOGIN_REVIEW_REQUIRED } from "../../infra/system-run-approval-binding.js";
 import type { OpenClawStateDatabaseOptions } from "../../state/openclaw-state-db.js";
 import { prepareApprovalChannelCustody } from "../approval-channel-custody.js";
 import { normalizeControlUiBasePath } from "../control-ui-shared.js";
@@ -420,10 +420,10 @@ export function createApprovalHandlers(
         record.kind === "exec" &&
         requestedDecision &&
         requestedDecision !== "deny" &&
-        params.execApprovalManager.getLiveSnapshot(record.id)?.request.systemRunPlan
-          ?.loginOperation &&
+        params.execApprovalManager.getLiveSnapshot(record.id)?.request.loginOperation &&
         (resolveParams?.reviewedOperation !== "dynamic-login" ||
-          client?.internal?.approvalRuntime === true)
+          (client?.internal?.approvalRuntime === true &&
+            (!custody || client.internal.agentRuntimeIdentity)))
       ) {
         respond(false, undefined, {
           code: ErrorCodes.INVALID_REQUEST,

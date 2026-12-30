@@ -210,15 +210,27 @@ internal fun selectGatewayApprovalRpcFamily(methods: Set<String>): GatewayApprov
 
 internal fun buildGatewayExecApprovalGetParams(id: String): JsonObject = buildJsonObject { put("id", id) }
 
+internal const val LOGIN_REVIEW_WARNING =
+  "Review the whole login operation. Startup files and helpers, including files the agent can edit, " +
+    "can change the directory, environment, code, script contents and arguments. Always allow saves this " +
+    "exact command and initial context for this agent on this host. Future runs can execute changed code " +
+    "without asking."
+
+internal fun GatewayExecApprovalSummary.reviewsLogin(): Boolean =
+  kind == GatewayApprovalKind.Exec && warningText?.startsWith(LOGIN_REVIEW_WARNING) == true
+
 internal fun buildGatewayExecApprovalResolveParams(
   id: String,
   decision: String,
   kind: GatewayApprovalKind = GatewayApprovalKind.Exec,
+  canonical: Boolean = true,
+  reviewedLogin: Boolean = false,
 ): JsonObject =
   buildJsonObject {
     put("id", id)
-    put("kind", kind.wireValue)
+    if (canonical) put("kind", kind.wireValue)
     put("decision", decision)
+    if (reviewedLogin && kind == GatewayApprovalKind.Exec && decision != "deny") put("reviewedOperation", "dynamic-login")
   }
 
 internal fun parseGatewayExecApprovalListPayload(
@@ -320,7 +332,7 @@ internal fun parseLegacyGatewayExecApprovalGetPayload(
     if (id != expectedId) return null
     val normalizedCreatedAtMs = createdAtMs?.takeIf { it >= 0 } ?: return null
     val expiresAtMs = obj.strictNonNegativeLong("expiresAtMs") ?: return null
-    parseExecApprovalCommand(obj, id, normalizedCreatedAtMs, expiresAtMs, includeWarning = false)
+    parseExecApprovalCommand(obj, id, normalizedCreatedAtMs, expiresAtMs)
       ?.let(GatewayExecApprovalSnapshot::Pending)
   }
 
@@ -426,7 +438,7 @@ private fun parseGatewayExecApprovalPresentation(
   }
   if (!presentation.hasOnlyKeys(EXEC_APPROVAL_PRESENTATION_KEYS)) return null
   if (!presentation.keys.containsAll(EXEC_APPROVAL_PRESENTATION_REQUIRED_KEYS)) return null
-  return parseExecApprovalCommand(presentation, id, createdAtMs, expiresAtMs, includeWarning = true)
+  return parseExecApprovalCommand(presentation, id, createdAtMs, expiresAtMs)
 }
 
 private fun parseExecApprovalCommand(
@@ -434,12 +446,11 @@ private fun parseExecApprovalCommand(
   id: String,
   createdAtMs: Long,
   expiresAtMs: Long,
-  includeWarning: Boolean,
 ): GatewayExecApprovalSummary? {
   val commandText = presentation.strictNonEmptyString("commandText") ?: return null
   val allowedDecisions = parseAllowedDecisions(presentation["allowedDecisions"] as? JsonArray) ?: return null
   val commandPreview = presentation.optionalString("commandPreview") ?: return null
-  val warningText = if (includeWarning) presentation.optionalString("warningText") ?: return null else OptionalString(null)
+  val warningText = presentation.optionalString("warningText") ?: return null
   val host = presentation.optionalString("host") ?: return null
   val nodeId = presentation.optionalString("nodeId", requireNonEmpty = true) ?: return null
   val agentId = presentation.optionalString("agentId", requireNonEmpty = true) ?: return null

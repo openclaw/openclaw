@@ -1,6 +1,7 @@
 import { Command } from "commander";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { LOGIN_APPROVAL_WARNING } from "../infra/exec-approvals-core.js";
 import { registerExecApprovalsCli } from "./exec-approvals-cli.js";
 
 const mocks = await vi.hoisted(async () => {
@@ -207,6 +208,17 @@ describe("exec approvals pending and resolve CLI", () => {
     },
   );
 
+  it("sends the login acknowledgement only when the operator specified it", async () => {
+    mockResolution("reviewed", "allow-once");
+    await runApprovalsCommand(resolveArgs("reviewed", "allow-once", "--reviewed-login"));
+    expect(callGatewayFromCli.mock.calls[1]?.[2]).toEqual({
+      id: "reviewed",
+      kind: "exec",
+      decision: "allow-once",
+      reviewedOperation: "dynamic-login",
+    });
+  });
+
   it.each(["3650"])("preserves the maximum grant lifetime (%s)", async (expiresInDays) => {
     mockResolution("lifetime-valid", "allow-always");
 
@@ -231,6 +243,7 @@ describe("exec approvals pending and resolve CLI", () => {
           pendingEntry(
             "exec-\u202E1",
             {
+              warningText: LOGIN_APPROVAL_WARNING,
               command: `printf '${"x".repeat(120)}' \u001B]52;c;--osc-hidden-action\u0007 --full-command-tail`,
               agentId: "m\u202Ea",
               sessionKey: "agent:main:discord:dm:1",
@@ -299,6 +312,8 @@ describe("exec approvals pending and resolve CLI", () => {
       "--osc-hidden-action",
       "\\u{1B}]52;c;",
       "--full-command-tail",
+      LOGIN_APPROVAL_WARNING,
+      "--reviewed-login",
       "Agent / Session",
       "Expires In",
     );

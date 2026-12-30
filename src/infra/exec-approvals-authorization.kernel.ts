@@ -94,14 +94,29 @@ export function assertCurrentUsageAuthorization(params: {
     return;
   }
   const durable = params.authorization.requireDurableAllowlistApproval;
-  if (!params.authorization.allowlistSatisfied || (durable && params.matchKeys.size === 0)) {
+  const login = params.authorization.loginRule;
+  if (
+    !params.authorization.allowlistSatisfied ||
+    ((durable || login) && params.matchKeys.size === 0)
+  ) {
     throw new Error("Exec approval changed before execution");
   }
   const currentKeys = new Set(
     current.allowlist
       .filter(
         (entry) =>
-          (!durable || entry.source === "allow-always") && !requiresExecApprovalRenewal(entry),
+          (!login ||
+            (!entry.source &&
+              entry.id === login.id &&
+              entry.loginStartup?.binding === login.binding &&
+              (entry.loginStartup.expiresAt === undefined ||
+                entry.loginStartup.expiresAt > Date.now()))) &&
+          (!entry.pattern.startsWith(LOGIN_APPROVAL_PREFIX) ||
+            (entry.source === "allow-always" &&
+              entry.argPattern === undefined &&
+              entry.commandText === undefined)) &&
+          (!durable || entry.source === "allow-always") &&
+          !requiresExecApprovalRenewal(entry),
       )
       .map(buildAllowlistEntryMatchKey),
   );

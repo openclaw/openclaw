@@ -1745,9 +1745,9 @@ class MainViewModel internal constructor(
   fun refreshExecApprovals(): Unit = ensureRuntime().refreshExecApprovals()
 
   fun resolveExecApproval(
-    id: String,
+    approval: GatewayExecApprovalSummary,
     decision: String,
-  ): Unit = ensureRuntime().resolveExecApproval(id = id, decision = decision)
+  ): Unit = ensureRuntime().resolveExecApproval(id = approval.id, decision = decision, reviewed = approval)
 
   fun dismissExecApprovalsNotice(expected: GatewayExecApprovalNotice): Unit = ensureRuntime().dismissExecApprovalsNotice(expected)
 

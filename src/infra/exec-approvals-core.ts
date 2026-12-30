@@ -10,6 +10,11 @@ import type { CommandExplanationSummary } from "./command-analysis/explain.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import type { ExecAllowlistEntry, McpToolGrant } from "./exec-approvals.types.js";
 
+export const LOGIN_APPROVAL_WARNING =
+  "Review the whole login operation. Startup files and helpers, including files the agent can edit, can change the directory, environment, code, script contents and arguments. Always allow saves this exact command and initial context for this agent on this host. Future runs can execute changed code without asking.";
+export const LOGIN_REVIEW_REQUIRED =
+  "This request is still pending. Review the full warning about live login startup. Then use a supported approval view or add --reviewed-login to approvals resolve.";
+
 export type ExecHost = "sandbox" | "gateway" | "node";
 export type ExecTarget = "auto" | ExecHost;
 export type ExecSecurity = "deny" | "allowlist" | "full";
@@ -171,6 +176,7 @@ export type ExecApprovalRequestPayload = {
   envKeys?: string[];
   systemRunBinding?: SystemRunApprovalBinding | null;
   systemRunPlan?: SystemRunApprovalPlan | null;
+  loginOperation?: string;
   cwd?: string | null;
   nodeId?: string | null;
   host?: string | null;

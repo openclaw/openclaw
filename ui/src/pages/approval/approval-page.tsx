@@ -22,7 +22,10 @@ import {
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
-import { loadSystemAgentApprovalEvidence } from "../../app/exec-approval.ts";
+import {
+  loadSystemAgentApprovalEvidence,
+  reviewedLoginOperation,
+} from "../../app/exec-approval.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { controlUiPublicAssetPath } from "../../app/public-assets.ts";
 import {
@@ -384,6 +387,7 @@ function createApprovalPage(
       !canDecide() ||
       !id ||
       approval?.status !== "pending" ||
+      approval.id !== id ||
       (decision !== "deny" &&
         approval.presentation.kind === "system-agent" &&
         state.systemAgentEvidence === null) ||
@@ -393,6 +397,11 @@ function createApprovalPage(
       return;
     }
     const kind = approval.presentation.kind;
+    const review = reviewedLoginOperation(
+      kind,
+      decision,
+      approval.presentation.kind === "exec" ? approval.presentation.warningText : undefined,
+    );
     const generation = ++operationGeneration;
     completion.resolve();
     const isCurrentDecision = () => isCurrentOperation(client, generation, id) && canDecide();
@@ -428,6 +437,7 @@ function createApprovalPage(
           id,
           kind,
           decision,
+          ...review,
         });
         if (!isCurrentDecision()) {
           return;

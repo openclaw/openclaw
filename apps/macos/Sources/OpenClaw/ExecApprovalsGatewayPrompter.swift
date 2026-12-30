@@ -156,6 +156,11 @@ final class ExecApprovalsGatewayPrompter {
                 return
             }
             var params = ["id": AnyCodable(request.id), "decision": AnyCodable(decision.rawValue)]
+            if kind == .exec, decision != .deny,
+               request.request.warningText?.hasPrefix(ExecLoginReview.warning) == true
+            {
+                params["reviewedOperation"] = AnyCodable("dynamic-login")
+            }
             if kind == .systemAgent { params["kind"] = AnyCodable("system-agent") }
             let method: GatewayConnection.Method = kind == .systemAgent ? .approvalResolve : .execApprovalResolve
             hasLocalDecision = true

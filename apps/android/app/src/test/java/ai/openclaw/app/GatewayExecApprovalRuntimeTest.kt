@@ -257,6 +257,25 @@ class GatewayExecApprovalRuntimeTest {
     }
 
   @Test
+  fun onlyTheCurrentDisclosedLoginOfferCanBeAcknowledged() =
+    runBlocking {
+      val gateway = createGateway(approvals = listOf(approvalSummary().copy(warningText = LOGIN_REVIEW_WARNING)))
+      val runtime = gateway.runtime
+      val offer = runtime.execApprovalInbox.value.approvals.single()
+      gateway.respond = { request ->
+        if (request.method == "approval.resolve") unifiedResolve(applied = true, status = "allowed", decision = "allow-once") else null
+      }
+      runtime.resolveExecApproval(offer.id, "allow-once", offer.copy(warningText = "A separate warning"))
+      runtime.resolveExecApproval(offer.id, "allow-once", offer)
+      waitUntil { runtime.execApprovalInbox.value.approvals.isEmpty() }
+      val response = approvalRequests(gateway).single()
+      assertEquals("dynamic-login", response.params.getValue("reviewedOperation").jsonPrimitive.content)
+      assertFalse(offer.copy(warningText = "Review the whole login operation.").reviewsLogin())
+      assertFalse(buildGatewayExecApprovalResolveParams(offer.id, "deny", reviewedLogin = true).containsKey("reviewedOperation"))
+      assertFalse(buildGatewayExecApprovalResolveParams(offer.id, "allow-once").containsKey("reviewedOperation"))
+    }
+
+  @Test
   fun anotherSurfaceWinnerClosesLocalCardFromCanonicalResolveResult() =
     runBlocking {
       val gateway = createGateway(approvals = listOf(approvalSummary()))

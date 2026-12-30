@@ -16,6 +16,15 @@ struct ExecApprovalPanelView: View {
         VStack(spacing: 0) {
             self.header
             VStack(alignment: .leading, spacing: 18) {
+                if let warning = self.request.warningText, !warning.isEmpty {
+                    ScrollView {
+                        Text(ExecApprovalCommandDisplaySanitizer.sanitize(warning))
+                            .font(.callout)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(minHeight: 56, maxHeight: 72)
+                }
                 self.commandCard
                 self.context
             }

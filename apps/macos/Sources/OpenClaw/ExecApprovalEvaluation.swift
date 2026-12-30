@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import OpenClawKit
 
@@ -18,6 +19,7 @@ struct ExecApprovalEvaluation {
     let skillTrust: SkillBinsCache.Snapshot?
     let policySnapshot: ExecApprovalPolicySnapshot
     var unavailableReason: String?
+    var loginOperation: String?
 
     var skillAllow: Bool {
         self.boundCommand != nil && ExecApprovalEvaluator.isSkillAutoAllowed(
@@ -212,6 +214,39 @@ struct ExecApprovalExecutionCommit: Sendable {
     }
 }
 
+enum ExecLoginApproval {
+    static let prefix = "=command:login:v1:"
+
+    static func applies(to command: [String]) -> Bool {
+        let argv = ExecEnvInvocationUnwrapper.unwrapDispatchWrappersForResolution(command)
+        guard let launcher = argv.first, ExecShellWrapperParser.isShellWrapperExecutable(launcher) else { return false }
+        return ExecInlineCommandParser.hasPosixLoginStartupBeforeInlineCommand(
+            argv, flags: ExecShellWrapperParser.posixInlineFlags)
+    }
+
+    static func operation(
+        command: [String],
+        resolution: ExecCommandResolution,
+        cwd: String,
+        env: [String: String]?,
+        agentId: String?,
+        nodeId: String?) -> String?
+    {
+        guard let path = resolution.resolvedPath, let real = resolution.resolvedRealPath else { return nil }
+        let entries = (env ?? [:]).sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
+            .map { [$0.key, $0.value] }
+        let context: [Any] = ["node", nodeId as Any, agentId as Any, cwd, entries, [[path, real, NSNull()] as [Any]]]
+        guard let digest = self.digest(context) else { return nil }
+        return self.digest([digest, command])
+    }
+
+    private static func digest(_ value: [Any]) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.withoutEscapingSlashes])
+        else { return nil }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
 enum ExecApprovalEvaluator {
     /// Discover once per app lifetime; relaunch after changing tool installation folders.
     private static let searchPaths = Task { await CommandResolver.preferredPathsAsync() }
@@ -223,6 +258,7 @@ enum ExecApprovalEvaluator {
         cwd: String?,
         envOverrides: [String: String]?,
         agentId: String?,
+        nodeId: String? = nil,
         skillBinsCache: SkillBinsCache = .shared) async -> ExecApprovalEvaluation
     {
         let searchPaths = await self.searchPaths.value
@@ -239,6 +275,38 @@ enum ExecApprovalEvaluator {
             shellWrapper: shellWrapper)
         let effectiveDisplayCommand = displayCommand ??
             ExecCommandFormatter.displayString(for: command, rawCommand: rawCommand)
+        if ExecLoginApproval.applies(to: command) {
+            let launcher = ExecCommandResolution.resolve(command: command, cwd: effectiveCwd, env: env)
+            let operation = launcher.flatMap {
+                ExecLoginApproval.operation(
+                    command: command, resolution: $0, cwd: effectiveCwd, env: envOverrides,
+                    agentId: normalizedAgentId, nodeId: nodeId)
+            }
+            let marker = operation.map { ExecLoginApproval.prefix + $0 }
+            let match = approvals.allowlist.first {
+                ($0.source == "allow-always" && $0.pattern == marker && $0.commandText == nil && $0.argPattern == nil)
+                    || ($0.source == nil && $0.pattern == "*" && $0.argPattern == nil)
+            }
+            return ExecApprovalEvaluation(
+                displayCommand: effectiveDisplayCommand,
+                agentId: normalizedAgentId,
+                security: security,
+                ask: ask,
+                askFallback: approvals.agent.askFallback,
+                env: env,
+                resolution: launcher,
+                allowlistResolutions: [launcher].compactMap(\.self),
+                boundCommand: operation == nil ? nil : command,
+                allowAlwaysPatterns: normalizedAgentId == nil ? [] : marker
+                    .map { [ExecAllowAlwaysPattern(pattern: $0)] } ?? [],
+                allowlistMatches: [match].compactMap(\.self),
+                allowlistAuthorizationSatisfied: match != nil,
+                allowlistMatch: security == .allowlist ? match : nil,
+                skillTrust: nil,
+                policySnapshot: ExecApprovalPolicySnapshot(resolved: approvals),
+                unavailableReason: approvals.unavailableReason,
+                loginOperation: operation)
+        }
         let allowlistRawCommand = ExecSystemRunCommandValidator.allowlistEvaluationRawCommand(
             command: command,
             rawCommand: rawCommand)

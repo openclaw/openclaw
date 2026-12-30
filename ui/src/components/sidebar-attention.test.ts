@@ -3,6 +3,7 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LOGIN_APPROVAL_WARNING } from "../../../src/infra/exec-approvals-core.ts";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
@@ -861,6 +862,61 @@ describe("sidebar attention refresh ownership", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps the displayed sidebar login offer when replaced=%s",
+    async (replace) => {
+      const request = respond({
+        "approval.resolve": { ok: true },
+        "update.status": { sentinel: null, updateAvailable: null },
+        "cron.list": cronResponse(),
+        "exec.approval.list": [],
+        "plugin.approval.list": [],
+        "openclaw.approval.list": [],
+      });
+      const harness = createGatewayHarness(mockClient(request));
+      harness.update({ selfUser: { id: "alice", name: "Alice" } });
+      const overlays = createApplicationOverlays(harness.gateway);
+      const decide = overlays.decideApproval;
+      const offer = {
+        id: "login",
+        createdAtMs: 1,
+        expiresAtMs: Date.now() + 60_000,
+        request: { command: "echo shown", warningText: LOGIN_APPROVAL_WARNING },
+      };
+      try {
+        const { element, trigger } = await mountAttention({ gateway: harness.gateway, overlays });
+        harness.emitEvent("exec.approval.requested", offer);
+        trigger.click();
+        const selector = '[data-approval-id="login"] .sidebar-approval-row__action--allow-once';
+        await waitForFast(() => expect(element.querySelector(selector)).not.toBeNull());
+        expect(element.textContent).toContain(LOGIN_APPROVAL_WARNING);
+        const action = vi.spyOn(overlays, "decideApproval").mockImplementationOnce((...args) => {
+          if (replace) {
+            harness.emitEvent("exec.approval.requested", {
+              ...offer,
+              request: { ...offer.request, command: "echo changed" },
+            });
+          }
+          return decide(...args);
+        });
+        element.querySelector<HTMLButtonElement>(selector)!.click();
+        await action.mock.results[0]!.value;
+        if (replace) {
+          expect(request).not.toHaveBeenCalledWith("approval.resolve", expect.anything());
+          expect(overlays.snapshot.approvalQueue[0]?.request.command).toBe("echo changed");
+        } else {
+          expect(request).toHaveBeenCalledWith("approval.resolve", {
+            id: "login",
+            kind: "exec",
+            decision: "allow-once",
+            reviewedOperation: "dynamic-login",
+          });
+        }
+      } finally {
+        overlays.dispose();
+      }
+    },
+  );
   it.each([
     { name: "same panel", reopen: false },
     { name: "reopened panel", reopen: true },
@@ -887,7 +943,12 @@ describe("sidebar attention refresh ownership", () => {
         '[data-approval-id="selected"] .sidebar-approval-row__action--allow-once';
       await waitForFast(() => expect(element.querySelector(decisionSelector)).not.toBeNull());
       element.querySelector<HTMLButtonElement>(decisionSelector)!.click();
-      expect(decideApproval).toHaveBeenCalledExactlyOnceWith("allow-once", "selected");
+      expect(decideApproval).toHaveBeenCalledExactlyOnceWith(
+        "allow-once",
+        "selected",
+        undefined,
+        expect.objectContaining({ id: "selected" }),
+      );
       expect(request).toHaveBeenCalledWith("approval.resolve", {
         id: "selected",
         kind: "exec",

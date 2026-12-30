@@ -4,6 +4,37 @@ import Testing
 @testable import OpenClaw
 
 struct ExecHostRequestEvaluatorTests {
+    @Test func `settings preserve login consent without granting legacy entries`() throws {
+        let binding = String(repeating: "a", count: 64)
+        let input = """
+        [{"id":"one","pattern":"/bin/echo","loginStartup":{"binding":"\(binding)","expiresAt":4242}},"/bin/date"]
+        """
+        let decoder = JSONDecoder()
+        var entries = try decoder.decode([ExecAllowlistEntry].self, from: Data(input.utf8))
+        entries[1].lastUsedAt = 900
+        let restored = try decoder.decode([ExecAllowlistEntry].self, from: JSONEncoder().encode(entries))
+        #expect(restored[0].loginStartup?.binding == binding)
+        #expect(restored[0].loginStartup?.expiresAt == 4242)
+        #expect(restored[1].loginStartup == nil)
+    }
+
+    @Test func `login approval matches the Node operation including argv and initial context`() {
+        let command = ["/bin/sh", "-lc", "/bin/echo ok"]
+        #expect(ExecLoginApproval.applies(to: command))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/sh", "-c", "/bin/echo ok"]))
+        let resolution = ExecCommandResolution(
+            rawExecutable: "/bin/sh", resolvedPath: "/bin/sh", resolvedRealPath: "/bin/sh",
+            executableName: "sh", cwd: "/private/tmp")
+        func operation(_ argv: [String], node: String = "node-1") -> String? {
+            ExecLoginApproval.operation(
+                command: argv, resolution: resolution, cwd: "/private/tmp", env: ["Z": "2", "A": "1"],
+                agentId: "main", nodeId: node)
+        }
+        #expect(operation(command) == "b6529905df3e4a968df79a23efc28b29880c87c00c051326889fc0078c4d4d15")
+        #expect(operation(command) != operation(command, node: "node-2"))
+        #expect(operation(command) != operation(["/bin/sh", "-lc", "/bin/echo", "ok"]))
+    }
+
     @Test func `host policy rejects permanent approvals but permits one-time execution`() {
         let context = Self.makeContext(
             security: .allowlist,

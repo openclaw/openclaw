@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 
 @MainActor
 enum ExecHostExecutor {
@@ -26,7 +27,8 @@ enum ExecHostExecutor {
             displayCommand: validatedRequest.displayCommand,
             cwd: effectiveCwd,
             envOverrides: request.env,
-            agentId: request.agentId)
+            agentId: request.agentId,
+            nodeId: request.nodeId)
         guard !Task.isCancelled else { return self.cancelledResponse() }
         if let reason = context.unavailableReason {
             return self.errorResponse(
@@ -38,6 +40,17 @@ enum ExecHostExecutor {
             context.allowlistResolutions + [ExecCommandResolution.resolve(
                 command: validatedRequest.command, cwd: effectiveCwd, env: context.env)].compactMap(\.self))
         let approvalSource = validatedRequest.approvalSource
+        let login = ExecLoginApproval.applies(to: validatedRequest.command)
+        let forwarded = request.approvalDecision == .allowOnce || request.approvalDecision == .allowAlways
+        if (request.loginOperation != nil && request.loginOperation != context.loginOperation) ||
+            (login && (approvalSource == .autoReview || (forwarded && request.loginOperation == nil) ||
+                    context.loginOperation == nil || executableSnapshots.isEmpty))
+        {
+            return self.errorResponse(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: review this login operation on an updated node.",
+                reason: "approval-required")
+        }
         let security = ExecHostRequestEvaluator.effectiveSecurity(
             context: context,
             approvalSource: approvalSource)
@@ -68,7 +81,8 @@ enum ExecHostExecutor {
                     sessionKey: request.sessionKey,
                     allowedDecisions: ExecApprovalPromptRequest.allowedDecisions(
                         forAsk: context.ask.rawValue,
-                        allowAlwaysEligible: context.canPersistAllowAlways)),
+                        allowAlwaysEligible: context.canPersistAllowAlways),
+                    warningText: login ? ExecLoginReview.warning : nil),
                 timeoutMs: execApprovalsSocketTimeoutMs)
             else {
                 return self.errorResponse(

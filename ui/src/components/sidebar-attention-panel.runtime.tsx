@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context-types.ts";
-import type { ExecApprovalDecision } from "../app/exec-approval.ts";
+import type { ExecApprovalDecision, ExecApprovalRequest } from "../app/exec-approval.ts";
 import type { MentionsCapability } from "../app/mentions.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { isCustodianPanelAvailable } from "../app/panel-availability.ts";
@@ -261,7 +261,11 @@ function SidebarInboxItem(props: {
   entry: SidebarInboxEntry;
   panel: SidebarAttentionPanelParams;
   approvalPending: boolean;
-  onApprovalDecision: (event: Event, approvalId: string, decision: ExecApprovalDecision) => void;
+  onApprovalDecision: (
+    event: Event,
+    presented: ExecApprovalRequest,
+    decision: ExecApprovalDecision,
+  ) => void;
   dismissMentions: (ids: readonly string[]) => void;
   dismissOpenedMention: MentionsCapability["dismiss"];
   readContext: () => ApplicationContext;
@@ -289,7 +293,12 @@ function SidebarInboxItem(props: {
             pending={props.approvalPending}
             context={props.readContext()}
             onNavigate={(route, options) => props.panel.onNavigate(route, options)}
-            onDecision={props.onApprovalDecision}
+            onDecision={(event, id, decision) => {
+              const presented = entry().approval;
+              if (id === presented.id) {
+                props.onApprovalDecision(event, presented, decision);
+              }
+            }}
           />
         )}
       </Match>
@@ -381,7 +390,7 @@ export function SidebarAttentionPanel(
   let active = true;
   const decideApproval = async (
     event: Event,
-    approvalId: string,
+    presented: ExecApprovalRequest,
     decision: ExecApprovalDecision,
   ) => {
     const target = event.currentTarget;
@@ -390,7 +399,9 @@ export function SidebarAttentionPanel(
     }
     const row = target.closest<HTMLElement>("[data-approval-id]");
     const rowIndex = focus.rows().findIndex((element) => row?.contains(element));
-    await approvalDecision.run(context.overlays.decideApproval(decision, approvalId));
+    await approvalDecision.run(
+      context.overlays.decideApproval(decision, presented.id, undefined, presented),
+    );
     onSettled(() => {
       if (!active || !panel.isConnected || target.isConnected) {
         return;
@@ -713,9 +724,7 @@ export function SidebarAttentionPanel(
                       entry={row().entry}
                       panel={props}
                       approvalPending={approvalDecision.deciding()}
-                      onApprovalDecision={(event, id, decision) =>
-                        void decideApproval(event, id, decision)
-                      }
+                      onApprovalDecision={decideApproval}
                       dismissMentions={dismissMentions}
                       dismissOpenedMention={mentionSource.dismiss}
                       readContext={readContext}

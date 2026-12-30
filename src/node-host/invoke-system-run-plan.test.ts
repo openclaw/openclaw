@@ -588,6 +588,25 @@ describe("hardenApprovedExecutionPaths", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "binds the login operation without claiming the script selected after startup",
+    async () => {
+      const { tmp } = makeScriptFixture("login-script-");
+      const text = "/bin/sh ./run.sh 'two words' ''";
+      const command = ["/bin/sh", "-lc", text];
+      const prepared = await buildSystemRunApprovalPlan(
+        { command, rawCommand: text, cwd: tmp, agentId: "main" },
+        true,
+        [],
+        "node-1",
+      );
+      requireSuccess(prepared);
+      expect(prepared.plan.argv).toEqual(command);
+      expect(prepared.plan.loginOperation).toMatch(/^[a-f0-9]{64}$/u);
+      expect(prepared.plan.mutableFileOperand).toBeUndefined();
+    },
+  );
+
   it("captures mutable shell script operands in approval plans", async () => {
     const { fixture, tmp } = makeScriptFixture("openclaw-approval-script-plan-");
     await expectMutableFileOperandApprovalPlan(fixture, tmp);

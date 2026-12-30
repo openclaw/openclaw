@@ -84,6 +84,32 @@ describe("resolveApprovalOverGateway", () => {
     expect(result).toEqual({ applied: true, approval: recordedApproval });
   });
 
+  it("passes explicit login review through both exec resolution APIs", async () => {
+    const params = {
+      cfg: {},
+      approvalId: "approval-1",
+      decision: "allow-once" as const,
+      reviewedOperation: "dynamic-login" as const,
+    };
+    await resolveApprovalOverGateway({ ...params, approvalKind: "exec" });
+    await resolveApprovalOverGateway({ ...params, resolveMethod: "exec" });
+    expect(hoisted.clientRequest.mock.calls).toEqual([
+      [
+        "approval.resolve",
+        {
+          id: "approval-1",
+          kind: "exec",
+          decision: "allow-once",
+          reviewedOperation: "dynamic-login",
+        },
+      ],
+      [
+        "exec.approval.resolve",
+        { id: "approval-1", decision: "allow-once", reviewedOperation: "dynamic-login" },
+      ],
+    ]);
+  });
+
   it("sends complete reviewer facts directly to the canonical owner", async () => {
     await expect(
       withApprovalAccountContext(() =>

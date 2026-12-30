@@ -47,7 +47,10 @@ export type ExecApprovalProps = {
   sessions?: readonly GatewaySessionRow[];
   describeSourceSession?: (key: string) => Promise<GatewaySessionRow | null | undefined>;
   currentSessionKey?: string;
-  onDecision: ExecApprovalCardProps["onDecision"];
+  onDecision: (
+    approval: ExecApprovalRequest,
+    decision: ExecApprovalDecision,
+  ) => void | Promise<void>;
 };
 
 function ApprovalQueueList(props: {
@@ -205,7 +208,11 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
       },
       { loadingValue: null },
     );
-    let decide: ExecApprovalProps["onDecision"] | undefined;
+    const decisionFor =
+      (presented: ExecApprovalRequest): ExecApprovalCardProps["onDecision"] =>
+      (id, decision) =>
+        id === presented.id ? bridgeProps.props?.onDecision(presented, decision) : undefined;
+    let decide: ExecApprovalCardProps["onDecision"] | undefined;
     let deciding = () => false;
     controls.set(host, {
       show(origin) {
@@ -302,7 +309,7 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
                   queueCount: queue().length,
                   onReviewHeading: (element) => (reviewHeading = element),
                   renderPendingQueue,
-                  onDecision: bridgeProps.props!.onDecision,
+                  onDecision: decisionFor(active()!),
                   onDecisionReady: (handler, busy) => {
                     decide = handler;
                     deciding = busy;

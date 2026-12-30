@@ -20,6 +20,7 @@ import type { ExecAuthorizationPlan } from "./exec-authorization-plan.js";
 import {
   isCwdBoundHashedArgPattern,
   LOGIN_APPROVAL_PREFIX,
+  matchAllowlist,
   requiresExecApprovalRenewal,
 } from "./exec-command-resolution.js";
 import {
@@ -66,13 +67,25 @@ export function matchLoginApproval(allowlist: readonly ExecAllowlistEntry[], ope
   );
 }
 
-export function hasWholeLoginRule(matches: readonly ExecAllowlistEntry[], argv: string[]) {
-  return matches.some(
-    (entry) =>
-      !entry.source &&
-      ((entry.pattern.trim() === "*" && !entry.argPattern) ||
-        (entry.pattern === argv[0] && Boolean(entry.argPattern))),
-  );
+export function hasWholeLoginRule(
+  matches: readonly ExecAllowlistEntry[],
+  argv: string[],
+  execution?: Parameters<typeof matchAllowlist>[1],
+  cwd?: string,
+) {
+  return matches.some((entry) => {
+    if (entry.source) {
+      return false;
+    }
+    if (!entry.argPattern) {
+      return entry.pattern.trim() === "*";
+    }
+    return Boolean(
+      execution &&
+      entry.pattern === execution.resolvedRealPath &&
+      matchAllowlist([entry], execution, argv, process.platform, cwd),
+    );
+  });
 }
 
 function buildNodeCommandApprovalPattern(commandText: string): string {
@@ -322,7 +335,10 @@ export async function resolveAllowAlwaysPersistenceDecision(
   ) {
     return { kind: "one-shot", reasons: ["node-upgrade-required"] };
   }
-  if (params.loginOperation && params.agentId && !params.runtimePayload) {
+  if (params.loginOperation) {
+    if (!params.agentId) {
+      return { kind: "one-shot", reasons: ["no-reusable-pattern"] };
+    }
     return {
       kind: "patterns",
       patterns: [{ pattern: LOGIN_APPROVAL_PREFIX + params.loginOperation }],

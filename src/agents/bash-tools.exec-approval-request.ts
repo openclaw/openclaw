@@ -32,6 +32,7 @@ type RequestExecApprovalDecisionParams = {
   command?: string;
   commandArgv?: string[];
   systemRunPlan?: SystemRunApprovalPlan;
+  loginOperation?: string;
   env?: Record<string, string>;
   cwd: string | undefined;
   nodeId?: string;
@@ -226,6 +227,7 @@ async function buildHostApprovalDecisionParams(
     ...(params.command ? { command: params.command } : {}),
     ...(params.commandArgv ? { commandArgv: params.commandArgv } : {}),
     systemRunPlan: params.systemRunPlan,
+    ...(params.loginOperation ? { loginOperation: params.loginOperation } : {}),
     env: params.env,
     cwd: params.workdir,
     nodeId: params.nodeId,

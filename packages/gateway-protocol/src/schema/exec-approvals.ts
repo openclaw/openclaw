@@ -12,6 +12,12 @@ const ExecApprovalsAllowlistEntrySchema = closedObject({
   commandText: Type.Optional(Type.String()),
   argPattern: Type.Optional(Type.String()),
   lastUsedAt: Type.Optional(Type.Number({ minimum: 0 })),
+  loginStartup: Type.Optional(
+    closedObject({
+      binding: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+      expiresAt: Type.Optional(Type.Integer({ minimum: 1 })),
+    }),
+  ),
   lastUsedCommand: Type.Optional(Type.String()),
   lastResolvedPath: Type.Optional(Type.String()),
 });
@@ -259,6 +265,7 @@ export const ExecApprovalRequestParamsSchema = closedObject({
   id: Type.Optional(NonEmptyString),
   command: Type.Optional(NonEmptyString),
   commandArgv: Type.Optional(Type.Array(Type.String())),
+  loginOperation: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
   systemRunPlan: Type.Optional(
     closedObject({
       argv: Type.Array(Type.String()),

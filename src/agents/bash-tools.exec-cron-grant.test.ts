@@ -403,7 +403,7 @@ it("executes a cron occurrence via a standing grant without prompting", async ()
 });
 
 it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
-  "keeps a standing grant for a login-shell script running without a prompt",
+  "requires informed renewal of a login script grant without spending the previous grant",
   async () => {
     vi.stubEnv("BASH_ENV", undefined);
     vi.stubEnv("ENV", undefined);
@@ -413,11 +413,19 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
     });
     allowlistSegment.argv = ["/bin/bash", "-lc", "./report.sh"];
     await prepareCronRun(true, null, undefined, command);
+    approvalDecisionMock.mockResolvedValue("deny");
     const result = await runCron(command);
-    expectApproved(result);
-    expect(callGatewayToolMock).not.toHaveBeenCalled();
-    await expect(result.revalidateBeforeExecution?.()).resolves.toBeUndefined();
-    expect(await readGrantUseCounts()).toEqual([1]);
+    expect(result.deniedResult?.details.status).toBe("failed");
+    expect(callGatewayToolMock).toHaveBeenCalledWith(
+      "exec.approval.request",
+      expect.anything(),
+      expect.objectContaining({
+        loginOperation: expect.stringMatching(/^[0-9a-f]{64}$/u),
+        warningText: expect.stringContaining("agent can edit"),
+      }),
+      { expectFinal: false },
+    );
+    expect(await readGrantUseCounts()).toEqual([0]);
   },
 );
 

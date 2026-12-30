@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LOGIN_APPROVAL_WARNING } from "../../../src/infra/exec-approvals-core.ts";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import {
@@ -204,6 +205,47 @@ describe("Control UI refresh nudge", () => {
 });
 
 describe("application approval overlays", () => {
+  it.each(["queued", "projected"])(
+    "requires the displayed %s login offer even when a replacement reuses the ID",
+    async (source) => {
+      const request = successfulRequest();
+      const { harness, overlays } = fixture(request, ["operator.approvals"]);
+      await flushMicrotasks();
+      const initial = {
+        ...approval("login", 1),
+        request: { command: "echo ok", warningText: LOGIN_APPROVAL_WARNING, cwd: "/work" },
+      };
+      harness.emitEvent("exec.approval.requested", initial);
+      const displayed = overlays.snapshot.approvalQueue[0]!;
+      const decide = () =>
+        source === "queued"
+          ? overlays.decideApproval("allow-once", initial.id, undefined, displayed)
+          : overlays.decideApproval("allow-once", initial.id, displayed);
+      harness.emitEvent("exec.approval.requested", {
+        ...initial,
+        request: { ...initial.request, cwd: "/changed" },
+      });
+      await decide();
+      await overlays.decideApproval("allow-always", initial.id);
+      expect(request.mock.calls.filter(([method]) => isDecision(method))).toHaveLength(0);
+      expectQueue(overlays, initial.id);
+      harness.emitEvent("exec.approval.resolved", { id: initial.id });
+      if (source === "queued") {
+        await decide();
+        expect(request.mock.calls.filter(([method]) => isDecision(method))).toHaveLength(0);
+        harness.emitEvent("exec.approval.requested", initial);
+      }
+      await decide();
+      expect(request).toHaveBeenCalledWith("approval.resolve", {
+        id: initial.id,
+        kind: "exec",
+        decision: "allow-once",
+        reviewedOperation: "dynamic-login",
+      });
+      expectQueue(overlays);
+    },
+  );
+
   it("admits only the exact creator decision projected by the Gateway without broad approval scope", async () => {
     const request = successfulRequest();
     const { harness, overlays } = fixture(request, ["operator.sessions.read"], {

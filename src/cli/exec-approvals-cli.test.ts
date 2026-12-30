@@ -903,6 +903,96 @@ describe("exec approvals CLI", () => {
   });
 });
 
+describe("exec approvals login rule management", () => {
+  beforeEach(resetExecApprovalsCliMocks);
+  it("previews the live effects and saves or removes only the selected rule's consent", async () => {
+    const entry = { id: "echo", pattern: "/usr/bin/echo", argPattern: "^[a-z]+$" };
+    const snapshot = {
+      exists: true,
+      hash: "initial",
+      path: "/state",
+      file: { version: 1, agents: { main: { allowlist: [entry] } } },
+    };
+    const binding = "ab".repeat(32);
+    const example = "/bin/echo ok";
+    const prompt = vi.spyOn(await import("./prompt.js"), "promptText");
+    const writes: unknown[] = [];
+    const choose = [
+      "approvals",
+      "allowlist",
+      "login",
+      entry.pattern,
+      "--agent",
+      "main",
+      "--node",
+      "linux",
+    ];
+    const review = [...choose, "--example", example, "--cwd", "/work"];
+    const mock = async (method: string, _opts: unknown, params?: unknown) => {
+      if (method === "config.get") {
+        return { config: {} };
+      }
+      if (method === "exec.approvals.node.get") {
+        return snapshot;
+      }
+      if (method === "node.invoke") {
+        expect(params).toMatchObject({
+          nodeId: "node-1",
+          command: "system.run.prepare",
+          params: { command: ["/bin/sh", "-lc", example], cwd: "/work", agentId: "main" },
+        });
+        return {
+          payload: {
+            plan: {
+              agentId: "main",
+              cwd: "/work",
+              commandText: example,
+              argv: ["/bin/sh", "-lc", example],
+              loginOperation: "aa".repeat(32),
+            },
+            loginRule: { id: entry.id, binding, active: false },
+            execPolicy: { security: "allowlist", ask: "on-miss" },
+          },
+        };
+      }
+      if (method === "exec.approvals.node.set") {
+        const { file } = requireRecord(params, "write");
+        writes.push(params);
+        return { ...snapshot, file };
+      }
+      throw new Error(method);
+    };
+    try {
+      await callGatewayFromCli.withImplementation(mock, async () => {
+        prompt.mockResolvedValueOnce("n");
+        await runApprovalsCommand(review);
+        expect(loggedOutput()).toContain("agent can edit");
+        expect(loggedOutput()).toContain("--revoke");
+        expect(writes).toHaveLength(0);
+        prompt.mockResolvedValueOnce("yes");
+        await runApprovalsCommand(review);
+        const allowed = { ...entry, loginStartup: { binding } };
+        expect(writes).toEqual([
+          {
+            nodeId: "node-1",
+            baseHash: "initial",
+            file: { version: 1, agents: { main: { allowlist: [allowed] } } },
+          },
+        ]);
+        snapshot.file.agents.main.allowlist = [allowed];
+        await runApprovalsCommand([...choose, "--revoke"]);
+        expect(writes[1]).toEqual({
+          nodeId: "node-1",
+          baseHash: "initial",
+          file: { version: 1, agents: { main: { allowlist: [entry] } } },
+        });
+      });
+    } finally {
+      prompt.mockRestore();
+    }
+  });
+});
+
 describe("exec approvals allowlist JSON no-ops", () => {
   beforeEach(resetExecApprovalsCliMocks);
 

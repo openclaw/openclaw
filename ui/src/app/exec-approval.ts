@@ -8,7 +8,10 @@ import type {
   PluginApprovalPresentationScope,
   StreamApprovalProposal,
 } from "../../../packages/gateway-protocol/src/schema/approvals.js";
-import type { ExecApprovalCommandSpan } from "../../../src/infra/exec-approvals-core.ts";
+import {
+  LOGIN_APPROVAL_WARNING,
+  type ExecApprovalCommandSpan,
+} from "../../../src/infra/exec-approvals-core.ts";
 import { beginControlUiInteraction, classifyControlUiErrorOutcome } from "./interaction-timing.ts";
 
 export type ExecApprovalRequestPayload = {
@@ -294,17 +297,59 @@ export function parseApprovalRequestedEvent(
   return kind ? parseApprovalRequested(kind, payload) : null;
 }
 
+export function reviewedLoginOperation(
+  kind: string,
+  decision: string,
+  warningText: string | null | undefined,
+) {
+  return kind === "exec" && decision !== "deny" && warningText?.startsWith(LOGIN_APPROVAL_WARNING)
+    ? { reviewedOperation: "dynamic-login" as const }
+    : {};
+}
+
+function loginOffer(approval: ExecApprovalRequest) {
+  const { request } = approval;
+  return JSON.stringify([
+    approval.kind,
+    approval.id,
+    approval.createdAtMs,
+    approval.expiresAtMs,
+    request.warningText,
+    request.command,
+    request.host,
+    request.nodeId,
+    request.agentId,
+    request.cwd,
+    request.envKeys ?? [],
+    request.scope,
+  ]);
+}
+
 export async function resolveApprovalRequest(
   client: NonNullable<ExecApprovalPromptState["client"]>,
   approval: ExecApprovalRequest,
   decision: ExecApprovalDecision,
+  presented?: ExecApprovalRequest,
 ): Promise<void> {
+  const review = reviewedLoginOperation(approval.kind, decision, approval.request.warningText);
+  if (
+    (review.reviewedOperation ||
+      (presented &&
+        reviewedLoginOperation(presented.kind, decision, presented.request.warningText)
+          .reviewedOperation)) &&
+    (!presented ||
+      approval.expiresAtMs <= Date.now() ||
+      loginOffer(presented) !== loginOffer(approval))
+  ) {
+    throw new Error("The approval changed. Review the current request.");
+  }
   const approvalTiming = beginControlUiInteraction("approval_resolve");
   try {
     await client.request("approval.resolve", {
       id: approval.id,
       kind: approval.kind,
       decision,
+      ...review,
     });
     approvalTiming?.finish("ok");
   } catch (err) {

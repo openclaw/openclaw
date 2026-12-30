@@ -366,7 +366,10 @@ extension SettingsProTab {
                     } else {
                         if pendingApproval.allowsAllowOnce {
                             Button {
-                                Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "allow-once") }
+                                Task {
+                                    await self.appModel.resolvePendingExecApprovalPrompt(
+                                        decision: "allow-once", reviewedPrompt: pendingApproval)
+                                }
                             } label: {
                                 Text("Allow Once")
                                     .font(SettingsType.label)
@@ -375,7 +378,10 @@ extension SettingsProTab {
                         }
                         if pendingApproval.allowsAllowAlways {
                             Button {
-                                Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "allow-always") }
+                                Task {
+                                    await self.appModel.resolvePendingExecApprovalPrompt(
+                                        decision: "allow-always", reviewedPrompt: pendingApproval)
+                                }
                             } label: {
                                 Text("Allow Always")
                                     .font(SettingsType.label)
@@ -384,7 +390,10 @@ extension SettingsProTab {
                         }
                         if pendingApproval.allowsDeny {
                             Button(role: .destructive) {
-                                Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "deny") }
+                                Task {
+                                    await self.appModel.resolvePendingExecApprovalPrompt(
+                                        decision: "deny", reviewedPrompt: pendingApproval)
+                                }
                             } label: {
                                 Text("Deny")
                                     .font(SettingsType.label)

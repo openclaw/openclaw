@@ -1,8 +1,27 @@
 import Foundation
+import OpenClawKit
 import Testing
 @testable import OpenClaw
 
 struct ExecApprovalScopeTests {
+    @Test @MainActor func `full login warning survives the pending approval round trip`() throws {
+        let payload = #"""
+        {"approval":{
+          "id":"scope-approval","status":"pending","urlPath":"/approve/scope-approval",
+          "createdAtMs":100,"expiresAtMs":200,
+          "presentation":{"kind":"exec","commandText":"echo ok","warningText":"\#(ExecLoginReview.warning)",
+          "allowedDecisions":["allow-once","allow-always","deny"]}
+        }}
+        """#
+        let decoded = try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(payload, approvalID: "scope-approval")
+        let prompt = try #require(decoded)
+        let restored = try JSONDecoder().decode(
+            NodeAppModel.ExecApprovalPrompt.self,
+            from: JSONEncoder().encode(prompt))
+        #expect(restored.warningText == ExecLoginReview.warning)
+        #expect(restored.allowedDecisions == ["allow-once", "allow-always", "deny"])
+    }
+
     private static let scopes: [(json: String?, summary: String?, command: String?)] = [
         (nil, nil, nil),
         (

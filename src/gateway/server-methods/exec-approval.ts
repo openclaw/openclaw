@@ -23,7 +23,12 @@ import {
   sanitizeExecApprovalDisplayTextWithStatus,
   sanitizeExecApprovalWarningText,
 } from "../../infra/exec-approval-text-sanitize.js";
-import { normalizeExecAsk, normalizeExecSecurity } from "../../infra/exec-approvals-core.js";
+import {
+  LOGIN_APPROVAL_WARNING,
+  LOGIN_REVIEW_REQUIRED,
+  normalizeExecAsk,
+  normalizeExecSecurity,
+} from "../../infra/exec-approvals-core.js";
 import {
   DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
   normalizeExecApprovalUnavailableDecisions,
@@ -33,8 +38,6 @@ import {
   loadExecApprovalsReadOnlyAsync,
 } from "../../infra/exec-approvals.js";
 import {
-  LOGIN_APPROVAL_WARNING,
-  LOGIN_REVIEW_REQUIRED,
   buildSystemRunApprovalBinding,
   buildSystemRunApprovalEnvBinding,
 } from "../../infra/system-run-approval-binding.js";
@@ -202,9 +205,13 @@ export function createExecApprovalHandlers(
           return;
         }
         const envBinding = buildSystemRunApprovalEnvBinding(p.env);
-        const warningText = approvalContext.plan?.loginOperation
-          ? LOGIN_APPROVAL_WARNING
-          : normalizeOptionalString(p.warningText);
+        const loginOperation =
+          host === "gateway" ? p.loginOperation : approvalContext.plan?.loginOperation;
+        const warning = normalizeOptionalString(p.warningText);
+        const warningText =
+          loginOperation && !warning?.startsWith(LOGIN_APPROVAL_WARNING)
+            ? [LOGIN_APPROVAL_WARNING, warning].filter(Boolean).join("\n")
+            : warning;
         const runtimeConfig = context.getRuntimeConfig();
         const commandHighlighting = resolveExecCommandHighlighting({
           config: runtimeConfig,
@@ -310,6 +317,7 @@ export function createExecApprovalHandlers(
           envKeys: envBinding.envKeys.length > 0 ? envBinding.envKeys : undefined,
           systemRunBinding: systemRunBinding?.binding ?? null,
           systemRunPlan: approvalContext.plan,
+          ...(loginOperation ? { loginOperation } : {}),
           cwd: effectiveCwd ? sanitizeExecApprovalDisplayText(effectiveCwd) : null,
           nodeId: host === "node" ? nodeId : null,
           host: host ? sanitizeExecApprovalDisplayText(host) : null,
@@ -346,6 +354,7 @@ export function createExecApprovalHandlers(
           cronOperationBinding: cronExecutionSource
             ? buildCronExecOperationBinding({
                 command: effectiveCommandText,
+                loginOperation,
                 cwd: effectiveCwd,
                 env: p.env,
               })
@@ -529,10 +538,11 @@ export function createExecApprovalHandlers(
         exposeAmbiguousPrefixError: true,
         validateDecision: (snapshot) => {
           if (
-            snapshot.request.systemRunPlan?.loginOperation &&
+            snapshot.request.loginOperation &&
             decision !== "deny" &&
             (params.reviewedOperation !== "dynamic-login" ||
-              client?.internal?.approvalRuntime === true)
+              (client?.internal?.approvalRuntime === true &&
+                (!reviewer || client.internal.agentRuntimeIdentity)))
           ) {
             return { message: LOGIN_REVIEW_REQUIRED };
           }

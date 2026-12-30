@@ -28,6 +28,7 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
     let expiresAtMs: Int
     private(set) var kind: ApprovalKind = .exec
     private(set) var preview: String
+    private(set) var warningText: String?
     private(set) var allowedDecisions: [ExecApprovalDecision]
     private let publicationID = UUID()
     fileprivate var serverLease: GatewayConnection.ServerLease?
@@ -56,6 +57,7 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
         self.expiresAtMs = try container.decode(Int.self, forKey: .expiresAtMs)
         self.sessionKey = try request.decodeIfPresent(String.self, forKey: .sessionKey)
         self.agentID = try request.decodeIfPresent(String.self, forKey: .agentId)
+        self.warningText = try request.decodeIfPresent(String.self, forKey: .warningText)
         let command = try request.decodeIfPresent(String.self, forKey: .command)
         let title = try request.decodeIfPresent(String.self, forKey: .title)
         let description = try request.decodeIfPresent(String.self, forKey: .description)
@@ -81,10 +83,12 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
 
     fileprivate func presenting(_ snapshot: ApprovalSnapshot) -> Self? {
         guard case let .pending(pending) = snapshot, Data(pending.id.utf8) == self.idKey else { return nil }
+        var result = self
         let text: [String]
         let decisions: [String]
         switch (self.kind, pending.presentation) {
         case let (.exec, .exec(presentation)):
+            result.warningText = presentation.warningtext?.value as? String
             text = [presentation.commandtext]
             decisions = presentation.alloweddecisions.map(\.rawValue)
         case let (.plugin, .plugin(presentation)):
@@ -96,7 +100,6 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
         default:
             return nil
         }
-        var result = self
         // Presentation is a safe projection; source routing and age stay with the original request.
         result.preview = Self.safePreview(text)
         result.allowedDecisions = self.allowedDecisions.filter { decisions.contains($0.rawValue) }
@@ -117,7 +120,7 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
     }
 
     private enum RequestCodingKeys: String, CodingKey {
-        case command, title, description, sessionKey, agentId, allowedDecisions
+        case command, title, description, sessionKey, agentId, allowedDecisions, warningText
     }
 }
 
@@ -301,6 +304,9 @@ final class ExecApprovalQueueStore {
         let method: GatewayConnection.Method
         switch request.kind {
         case .exec:
+            if decision != .deny, request.warningText?.hasPrefix(ExecLoginReview.warning) == true {
+                params["reviewedOperation"] = AnyCodable("dynamic-login")
+            }
             method = .execApprovalResolve
         case .plugin:
             return

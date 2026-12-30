@@ -28,7 +28,8 @@ import {
 import { resolvePowerShellFileOperand } from "../infra/shell-inline-command.js";
 import {
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
-  prepareNodeLoginOperation,
+  isLoginScriptPayload,
+  prepareLoginOperation,
   resolveMutableFileOperandSnapshot,
   revalidateApprovedMutableFileOperand,
   revalidateSystemRunMutableFileBinding,
@@ -218,8 +219,15 @@ export async function buildSystemRunApprovalPlan(
   },
   bindApproval = true,
   allowlist: readonly ExecAllowlistEntry[] = [],
+  nodeId?: string,
 ): Promise<
-  { ok: true; plan: SystemRunApprovalPlan; env: Record<string, string> } | SystemRunBindingFailure
+  | {
+      ok: true;
+      plan: SystemRunApprovalPlan;
+      env: Record<string, string>;
+      loginRule?: { id: string; binding: string; active: boolean };
+    }
+  | SystemRunBindingFailure
 > {
   const command = resolveSystemRunCommandRequest({
     command: params.command,
@@ -273,12 +281,15 @@ export async function buildSystemRunApprovalPlan(
   }
   const agentId = normalizeNullableString(params.agentId);
   const login = bindApproval
-    ? await prepareNodeLoginOperation({
+    ? await prepareLoginOperation({
+        host: "node",
         argv: hardening.argv,
         cwd: hardening.cwd,
         agentId,
         env: preparedEnv.env,
         overrides: preparedEnv.overrides,
+        nodeId,
+        allowlist,
       })
     : undefined;
   if (login && !login.ok) {
@@ -287,14 +298,19 @@ export async function buildSystemRunApprovalPlan(
   const commandText = formatExecCommand(hardening.argv);
   const commandPreview =
     command.previewText && command.previewText !== commandText ? command.previewText : null;
-  const mutableFileOperand = bindApproval
-    ? await resolveMutableFileOperandSnapshot({
-        argv: hardening.argv,
-        env: preparedEnv.env,
-        cwd: hardening.cwd,
-        shellCommand: command.shellPayload,
-      })
-    : { ok: true as const, snapshot: null };
+  const loginScript =
+    login &&
+    command.shellPayload &&
+    (await isLoginScriptPayload(command.shellPayload, hardening.cwd));
+  const mutableFileOperand =
+    bindApproval && !loginScript
+      ? await resolveMutableFileOperandSnapshot({
+          argv: hardening.argv,
+          env: preparedEnv.env,
+          cwd: hardening.cwd,
+          shellCommand: command.shellPayload,
+        })
+      : { ok: true as const, snapshot: null };
   if (!mutableFileOperand.ok) {
     return mutableFileOperand;
   }
@@ -335,6 +351,7 @@ export async function buildSystemRunApprovalPlan(
   return {
     ok: true,
     env: preparedEnv.env,
+    ...(login?.rule ? { loginRule: login.rule.preview } : {}),
     plan: {
       argv: hardening.argv,
       cwd: hardening.cwd ?? null,

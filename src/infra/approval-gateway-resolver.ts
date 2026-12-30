@@ -18,6 +18,7 @@ type ResolveApprovalOverGatewayBaseParams = {
   cfg: OpenClawConfig;
   approvalId: string;
   decision: ApprovalDecision;
+  reviewedOperation?: "dynamic-login";
   channel?: string;
   accountId?: string | null;
   senderId?: string | null;
@@ -128,10 +129,15 @@ export async function resolveApprovalOverGateway(
     (channelLabel
       ? `${channelLabel} approval (${senderId ?? "unknown"})`
       : `Approval (${senderId ?? "unknown"})`);
+  const review =
+    params.decision !== "deny" && params.reviewedOperation === "dynamic-login"
+      ? { reviewedOperation: params.reviewedOperation }
+      : {};
   const canonicalResolveParams = (kind: ChannelApprovalKind): ApprovalResolveParams => ({
     id: approvalId,
     kind,
     decision: params.decision,
+    ...(kind === "exec" ? review : {}),
     ...(reviewer ? { reviewer } : {}),
   });
 
@@ -162,6 +168,7 @@ export async function resolveApprovalOverGateway(
       await gatewayClient.request(method, {
         id: approvalId,
         decision: params.decision,
+        ...(method === "exec.approval.resolve" ? review : {}),
         ...(reviewer ? { reviewer } : {}),
       });
     };

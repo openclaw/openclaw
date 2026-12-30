@@ -8,11 +8,14 @@ import type {
   SystemRunApprovalBinding,
   SystemRunApprovalFileOperand,
 } from "./exec-approvals-core.js";
+import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
 import { analyzeArgvCommand } from "./exec-argv-analysis.js";
 import { planShellAuthorization, resolveShellScriptPath } from "./exec-authorization-plan.js";
 import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
   isPosixScriptShell,
+  isGeneratedHashedArgPattern,
+  matchAllowlist,
   realpathForExec,
   resolveExternalLauncher,
   resolveExternalLaunchers,
@@ -57,12 +60,9 @@ import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
 export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval script operand changed before execution";
-export const LOGIN_APPROVAL_WARNING =
-  "Review the whole login operation. Startup files and helpers, including files the agent can edit, can change the directory, environment, code, script contents and arguments. Always allow saves this exact command and initial context for this agent on this host. Future runs can execute changed code without asking.";
+export { LOGIN_APPROVAL_WARNING } from "./exec-approvals-core.js";
 export const LOGIN_APPROVAL_RECOVERY =
   "Review this login operation interactively on the same node with the same agent, command, directory and environment. Choose Always allow here for unattended use if policy permits.";
-export const LOGIN_REVIEW_REQUIRED =
-  "This request is still pending. Review the full login startup warning and approve with a client that supports login operations.";
 export const APPROVAL_CWD_CHANGE_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind commands after cwd changes";
 export const APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE =
@@ -118,7 +118,78 @@ export function buildSystemRunApprovalEnvBinding(env: unknown): {
   };
 }
 
-export async function prepareNodeLoginOperation(params: {
+async function prepareLoginRule(params: {
+  argv: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  context: string;
+  allowlist: readonly ExecAllowlistEntry[];
+}) {
+  const { argv, cwd, env } = params;
+  const command = argv[2];
+  if (argv.length !== 3 || argv[0] !== "/bin/sh" || argv[1] !== "-lc" || !command) {
+    return;
+  }
+  const plan = await planShellAuthorization({ command, cwd, env, platform: process.platform });
+  if (!plan.ok || plan.groups.length !== 1 || plan.groups[0]?.candidates.length !== 1) {
+    return;
+  }
+  const candidate = plan.groups[0].candidates[0];
+  if (!candidate?.allowAlways || candidate.trustMode !== "executable") {
+    return;
+  }
+  const { argv: words, resolution } = candidate.sourceSegment;
+  const execution = resolution?.execution;
+  const executable = words[0];
+  if (
+    !execution?.resolvedRealPath ||
+    !executable ||
+    !path.isAbsolute(executable) ||
+    words.join(" ") !== command ||
+    !words.every((word) => /^[a-zA-Z0-9_./@%:,+=-]+$/u.test(word))
+  ) {
+    return;
+  }
+  const entry = matchAllowlist(
+    params.allowlist.filter(
+      (rule) =>
+        !rule.source &&
+        rule.pattern === execution.resolvedRealPath &&
+        !isGeneratedHashedArgPattern(rule.argPattern),
+    ),
+    execution,
+    words,
+    process.platform,
+    cwd,
+  );
+  if (!entry?.id) {
+    return;
+  }
+  const binding = sha256Hex(
+    JSON.stringify([
+      "login-rule-v1",
+      params.context,
+      argv.slice(0, 2),
+      executable,
+      entry.id,
+      entry.pattern,
+      entry.argPattern ?? null,
+    ]),
+  );
+  const active =
+    entry.loginStartup?.binding === binding &&
+    (entry.loginStartup.expiresAt === undefined || entry.loginStartup.expiresAt > Date.now());
+  return {
+    entry,
+    preview: { id: entry.id, binding, active, expiresAt: entry.loginStartup?.expiresAt },
+  };
+}
+
+export async function prepareLoginOperation(params: {
+  host: "gateway" | "node";
+  gatewayCommand?: SystemRunMutableFileBindingCommand;
+  nodeId?: string;
+  allowlist?: readonly ExecAllowlistEntry[];
   argv: string[];
   cwd?: string;
   agentId?: string | null;
@@ -126,11 +197,14 @@ export async function prepareNodeLoginOperation(params: {
   overrides?: Record<string, string>;
 }) {
   const { argv, env } = params;
-  if (!hasPosixLoginStartup(argv)) {
+  if (params.host === "node" && !hasPosixLoginStartup(argv)) {
     return undefined;
   }
   const cwd = params.cwd ?? process.cwd();
   const execution = await resolveExternalLauncher(argv, { cwd, env, shellCommand: false });
+  if (!execution.resolvedPath) {
+    return { ok: false as const, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
   const prepared = await prepareSystemRunExecutableIdentityBinding({
     segments: [
       {
@@ -146,13 +220,28 @@ export async function prepareNodeLoginOperation(params: {
   if (!prepared.ok) {
     return prepared;
   }
-  const operation = sha256Hex(
-    JSON.stringify([
-      "node",
-      params.agentId ?? null,
-      argv,
+  if (params.gatewayCommand) {
+    const command = await prepareSystemRunMutableFileBinding({
+      command: params.gatewayCommand,
       cwd,
-      normalizeSystemRunEnvEntries(params.overrides),
+      env,
+      liveLogin: true,
+    });
+    if (!command.ok) {
+      return command;
+    }
+    prepared.binding.commands = command.binding.commands;
+    prepared.binding.operands.push(...command.binding.operands);
+  }
+  const context = sha256Hex(
+    JSON.stringify([
+      params.host,
+      params.nodeId ?? null,
+      params.agentId ?? null,
+      cwd,
+      normalizeSystemRunEnvEntries(params.overrides).toSorted(([a], [b]) =>
+        a < b ? -1 : a > b ? 1 : 0,
+      ),
       prepared.binding.operands.map((operand) => [
         operand.executable && operand.invocationPath,
         operand.snapshot.path,
@@ -160,7 +249,12 @@ export async function prepareNodeLoginOperation(params: {
       ]),
     ]),
   );
-  return { ok: true as const, operation, binding: prepared.binding };
+  const operation = sha256Hex(JSON.stringify([context, argv]));
+  const rule =
+    params.nodeId && params.agentId && params.allowlist?.length
+      ? await prepareLoginRule({ argv, cwd, env, context, allowlist: params.allowlist })
+      : undefined;
+  return { ok: true as const, operation, binding: prepared.binding, rule, execution };
 }
 
 export function buildSystemRunApprovalBinding(params: {
@@ -273,6 +367,19 @@ export function toSystemRunApprovalMismatchError(params: {
     message: params.match.message,
     details: Object.assign({ code: params.match.code, runId: params.runId }, params.match.details),
   };
+}
+
+export async function isLoginScriptPayload(command: string, cwd?: string) {
+  const argv = splitShellArgs(command, { rejectShellSyntax: true });
+  if (
+    !argv?.length ||
+    !isPosixScriptShell(argv[0] ?? "") ||
+    !hasLiteralShellWords({ raw: command, argv })
+  ) {
+    return false;
+  }
+  const target = await resolveSystemRunMutableFileOperandTarget({ argv, cwd, shellCommand: null });
+  return target.ok && target.argvIndex !== null;
 }
 
 export async function resolveMutableFileOperandSnapshot(params: {
@@ -644,6 +751,7 @@ async function prepareMutableFileBindingsForArgv(params: {
 
 async function prepareMutableFileBindingsForSegments(params: {
   segments: ExecCommandSegment[];
+  liveLogin?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   shellCommand?: boolean;
@@ -736,7 +844,7 @@ async function prepareMutableFileBindingsForSegments(params: {
       if (payload.argvIndex !== null) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
-    } else {
+    } else if (!params.liveLogin || !hasPosixLoginStartup(segment.argv)) {
       ordinaryCommands.push(shell ? { argv: shell.policyArgv } : bindingCommand(segment));
     }
   }
@@ -875,6 +983,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
 
 export async function prepareSystemRunMutableFileBinding(params: {
   command: SystemRunMutableFileBindingCommand;
+  liveLogin?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
@@ -891,6 +1000,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
   if (params.command.kind === "segments") {
     return await prepareMutableFileBindingsForSegments({
       segments: params.command.segments,
+      liveLogin: params.liveLogin,
       cwd: params.cwd,
       env: params.env,
       shellCommand: params.command.shellCommand,
@@ -955,6 +1065,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
   );
   return await prepareMutableFileBindingsForSegments({
     segments,
+    liveLogin: params.liveLogin,
     cwd: params.cwd,
     env: params.env,
   });

@@ -25,6 +25,7 @@ export type NodeAllowAlwaysCoverage = {
 };
 
 type PreparedRunPayload = {
+  loginRule?: { id: string; binding: string; active: boolean };
   plan: SystemRunApprovalPlan;
   execHost?: "app";
   appSupportsCwdArgvV2?: boolean;
@@ -92,6 +93,7 @@ export function parsePreparedSystemRunPayload(raw: unknown): PreparedRunPayload 
   if (!isRecord(raw)) {
     return null;
   }
+  const { loginRule } = raw;
   const execPolicy = normalizePreparedRunExecPolicy(raw.execPolicy);
   const allowAlwaysCoverage = normalizeAllowAlwaysCoverage(raw.allowAlwaysCoverage);
   const plan = normalizeSystemRunApprovalPlan(raw.plan);
@@ -100,6 +102,15 @@ export function parsePreparedSystemRunPayload(raw: unknown): PreparedRunPayload 
   }
   return {
     plan,
+    ...(plan.loginOperation &&
+    isRecord(loginRule) &&
+    typeof loginRule.id === "string" &&
+    loginRule.id.length > 0 &&
+    typeof loginRule.binding === "string" &&
+    /^[a-f0-9]{64}$/u.test(loginRule.binding) &&
+    typeof loginRule.active === "boolean"
+      ? { loginRule: { id: loginRule.id, binding: loginRule.binding, active: loginRule.active } }
+      : {}),
     ...(raw.execHost === "app"
       ? {
           execHost: raw.execHost,

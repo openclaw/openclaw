@@ -2,6 +2,7 @@
 import type { ProgressCard, ProgressCardChangedEvent } from "@openclaw/gateway-protocol";
 import { createComponent, createMemo } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { LOGIN_APPROVAL_WARNING } from "../../../../src/infra/exec-approvals-core.ts";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -276,6 +277,53 @@ describe("chat pane assistant identity snapshots", () => {
 });
 
 describe("chat pane approval requester identity", () => {
+  it.each(["removed", "replaced", "matching", "projected"])(
+    "keeps the displayed login offer and its source when %s",
+    async (change) => {
+      const pane = createRenderTestChatPane();
+      const approval = makeApproval("login", {
+        command: "echo shown",
+        warningText: LOGIN_APPROVAL_WARNING,
+        sessionKey: "agent:main:main",
+      });
+      const queue = change === "projected" ? [] : [approval];
+      const decide = vi.fn();
+      const state = pane.initialize({
+        ...createInitializationContext(createGatewayBrowserClientFixture()),
+        overlays: overlays(queue, decide),
+      });
+      state.connected = true;
+      state.sessionKey = "agent:main:main";
+      if (change === "projected") {
+        state.chatSessionApprovalQueue = [approval];
+      }
+      try {
+        pane.render();
+        const callback = pane.chatProps?.onApprovalDecision;
+        if (change === "removed") {
+          queue.pop();
+        }
+        if (change === "replaced") {
+          queue[0] = { ...approval, request: { ...approval.request, command: "echo changed" } };
+        }
+        await callback?.(approval.id, "allow-once");
+        if (change === "projected") {
+          expect(decide).toHaveBeenCalledExactlyOnceWith("allow-once", approval.id, approval);
+        } else {
+          expect(decide).toHaveBeenCalledExactlyOnceWith(
+            "allow-once",
+            approval.id,
+            undefined,
+            approval,
+          );
+        }
+      } finally {
+        chatRunPresentation(state).cancelFrame();
+        pane.disconnectedCallback();
+      }
+    },
+  );
+
   it("renders projected approval requester titles from reactive session metadata without changing decision routing", async () => {
     const pane = createRenderTestChatPane();
     const host = {

@@ -95,6 +95,7 @@ type PreparedNodeRun = {
   execPolicy?: PreparedRunExecPolicy;
   allowAlwaysCoverage?: NodeAllowAlwaysCoverage;
   execHost?: "app";
+  loginRuleActive?: boolean;
   unverifiedCompanion?: boolean;
   companionProbeMs?: number;
 };
@@ -473,6 +474,7 @@ export async function prepareNodeSystemRun(params: {
     throw new Error("invalid system.run.prepare response");
   }
   return {
+    loginRuleActive: prepared.loginRule?.active,
     execHost: prepared.execHost,
     unverifiedCompanion: prepared.execHost === "app" && !prepared.appSupportsCwdArgvV2,
     companionProbeMs: prepared.appSupportsCwdArgvV2 ? prepareTimeoutMs : undefined,
@@ -630,111 +632,112 @@ export async function analyzeNodeApprovalRequirement(params: {
       if (allowlist) {
         nodeApprovalsFileKnown = true;
         obsoleteGeneratedApprovalCount = countObsoleteGeneratedExecApprovalRules(allowlist);
-        if (login) {
-          durableApprovalSatisfied = Boolean(
-            loginOperation && matchLoginApproval(allowlist, loginOperation),
-          );
-          const evaluated = await evaluateCommand(autoReviewBindingCommand, approvalCwd, allowlist);
-          allowlistSatisfied =
-            evaluated.allowlistSatisfied &&
-            hasWholeLoginRule(evaluated.allowlistMatches, params.prepared.argv);
-          analysisOk = evaluated.analysisOk;
-        } else {
-          const allowlistEvals = await Promise.all(
-            bindingCommandEvals.map(async (entry) => {
-              const allowlistEval = await evaluateCommand(entry.command, entry.cwd, allowlist);
-              const allowlistEligible =
-                !preparedShellPayload || entry.command.trim() === preparedShellPayload.trim();
-              const remoteMatch =
-                allowlistEligible &&
-                !allowlistEval.allowlistSatisfied &&
-                params.hostSecurity === "full" &&
-                params.prepared.execPolicy?.security === "allowlist" &&
-                (await evaluateCommand(entry.command, entry.cwd, allowlist, true)).allowlistSatisfied;
-              const exactDurableApprovalSatisfied = hasExactCommandDurableExecApproval({
+      }
+      if (allowlist && login) {
+        durableApprovalSatisfied = Boolean(
+          loginOperation && matchLoginApproval(allowlist, loginOperation),
+        );
+        const evaluated = await evaluateCommand(autoReviewBindingCommand, approvalCwd, allowlist);
+        allowlistSatisfied =
+          params.prepared.loginRuleActive === true ||
+          (evaluated.allowlistSatisfied &&
+            hasWholeLoginRule(evaluated.allowlistMatches, params.prepared.argv));
+        analysisOk = evaluated.analysisOk;
+      } else if (allowlist) {
+        const allowlistEvals = await Promise.all(
+          bindingCommandEvals.map(async (entry) => {
+            const allowlistEval = await evaluateCommand(entry.command, entry.cwd, allowlist);
+            const allowlistEligible =
+              !preparedShellPayload || entry.command.trim() === preparedShellPayload.trim();
+            const remoteMatch =
+              allowlistEligible &&
+              !allowlistEval.allowlistSatisfied &&
+              params.hostSecurity === "full" &&
+              params.prepared.execPolicy?.security === "allowlist" &&
+              (await evaluateCommand(entry.command, entry.cwd, allowlist, true)).allowlistSatisfied;
+            const exactDurableApprovalSatisfied = hasExactCommandDurableExecApproval({
+              allowlist,
+              commandText: uncertainCwd ? undefined : entry.command,
+            });
+            let nodeCommandDurableApprovalSatisfied = false;
+            const normalizedCommand = params.prepared.rawCommand.trim();
+            const preparedCoverage = params.prepared.allowAlwaysCoverage;
+            const savedWindowsScript =
+              allowlistEligible &&
+              isNodeTransport &&
+              isWindowsNodePlatform(params.target.platform) &&
+              params.prepared.execPolicy?.security === "allowlist" &&
+              snapshotRules !== undefined &&
+              preparedCoverage?.patterns.length === 1 &&
+              preparedCoverage.patterns.every((rule) =>
+                matchesWindowsPowerShellScriptRule(
+                  allowlistEval.segments,
+                  entry.cwd,
+                  rule,
+                  transport,
+                  preparedCoverage.windowsScriptBinding,
+                ),
+              );
+            if (
+              !uncertainCwd &&
+              normalizedCommand &&
+              entry.allowlistEval.segments.length > 0 &&
+              (savedWindowsScript ||
+                hasNodeCommandAllowAlwaysMarker({ allowlist, commandText: normalizedCommand }))
+            ) {
+              const matchingEntries = new Set<string>();
+              for (const rule of allowlist) {
+                if (
+                  rule.source !== "allow-always" ||
+                  requiresExecApprovalRenewal(rule, params.target.platform)
+                ) {
+                  continue;
+                }
+                matchingEntries.add(`${rule.pattern}\x00${rule.argPattern ?? ""}`);
+              }
+              const coverage =
+                preparedCoverage ??
+                (await resolveAllowAlwaysPatternCoverage({
+                  segments: [...entry.allowlistEval.segments],
+                  cwd: entry.cwd,
+                  env: analysisEnv,
+                  platform: params.target.platform,
+                  strictInlineEval: params.request.strictInlineEval,
+                }));
+              const expectedPatterns = coverage.patterns.map(
+                (pattern) => `${pattern.pattern}\x00${pattern.argPattern ?? ""}`,
+              );
+              nodeCommandDurableApprovalSatisfied =
+                coverage.complete &&
+                expectedPatterns.length > 0 &&
+                expectedPatterns.every((pattern) => matchingEntries.has(pattern));
+            }
+            return {
+              allowlistEligible,
+              remoteMatch,
+              exactDurableApprovalSatisfied,
+              nodeCommandDurableApprovalSatisfied,
+              allowlistEval,
+              durableApprovalSatisfied: hasDurableExecApproval({
+                analysisOk: allowlistEval.analysisOk,
+                segmentAllowlistEntries: allowlistEval.segmentAllowlistEntries,
                 allowlist,
                 commandText: uncertainCwd ? undefined : entry.command,
-              });
-              let nodeCommandDurableApprovalSatisfied = false;
-              const normalizedCommand = params.prepared.rawCommand.trim();
-              const preparedCoverage = params.prepared.allowAlwaysCoverage;
-              const savedWindowsScript =
-                allowlistEligible &&
-                isNodeTransport &&
-                isWindowsNodePlatform(params.target.platform) &&
-                params.prepared.execPolicy?.security === "allowlist" &&
-                snapshotRules !== undefined &&
-                preparedCoverage?.patterns.length === 1 &&
-                preparedCoverage.patterns.every((rule) =>
-                  matchesWindowsPowerShellScriptRule(
-                    allowlistEval.segments,
-                    entry.cwd,
-                    rule,
-                    transport,
-                    preparedCoverage.windowsScriptBinding,
-                  ),
-                );
-              if (
-                !uncertainCwd &&
-                normalizedCommand &&
-                entry.allowlistEval.segments.length > 0 &&
-                (savedWindowsScript ||
-                  hasNodeCommandAllowAlwaysMarker({ allowlist, commandText: normalizedCommand }))
-              ) {
-                const matchingEntries = new Set<string>();
-                for (const rule of allowlist) {
-                  if (
-                    rule.source !== "allow-always" ||
-                    requiresExecApprovalRenewal(rule, params.target.platform)
-                  ) {
-                    continue;
-                  }
-                  matchingEntries.add(`${rule.pattern}\x00${rule.argPattern ?? ""}`);
-                }
-                const coverage =
-                  preparedCoverage ??
-                  (await resolveAllowAlwaysPatternCoverage({
-                    segments: [...entry.allowlistEval.segments],
-                    cwd: entry.cwd,
-                    env: analysisEnv,
-                    platform: params.target.platform,
-                    strictInlineEval: params.request.strictInlineEval,
-                  }));
-                const expectedPatterns = coverage.patterns.map(
-                  (pattern) => `${pattern.pattern}\x00${pattern.argPattern ?? ""}`,
-                );
-                nodeCommandDurableApprovalSatisfied =
-                  coverage.complete &&
-                  expectedPatterns.length > 0 &&
-                  expectedPatterns.every((pattern) => matchingEntries.has(pattern));
-              }
-              return {
-                allowlistEligible,
-                remoteMatch,
-                exactDurableApprovalSatisfied,
-                nodeCommandDurableApprovalSatisfied,
-                allowlistEval,
-                durableApprovalSatisfied: hasDurableExecApproval({
-                  analysisOk: allowlistEval.analysisOk,
-                  segmentAllowlistEntries: allowlistEval.segmentAllowlistEntries,
-                  allowlist,
-                  commandText: uncertainCwd ? undefined : entry.command,
-                }),
-              };
-            }),
-          );
-          durableApprovalSatisfied = allowlistEvals.some(
-            (entry) =>
-              (entry.durableApprovalSatisfied &&
-                (entry.allowlistEligible || entry.exactDurableApprovalSatisfied)) ||
-              entry.nodeCommandDurableApprovalSatisfied,
-          );
-          allowlistSatisfied = allowlistEvals.some(
-            (entry) => entry.allowlistEligible && entry.allowlistEval.allowlistSatisfied,
-          );
-          remoteAllowlistSatisfied = allowlistEvals.some((entry) => entry.remoteMatch);
-          analysisOk = allowlistEvals.some((entry) => entry.allowlistEval.analysisOk);
-        }
+              }),
+            };
+          }),
+        );
+        durableApprovalSatisfied = allowlistEvals.some(
+          (entry) =>
+            (entry.durableApprovalSatisfied &&
+              (entry.allowlistEligible || entry.exactDurableApprovalSatisfied)) ||
+            entry.nodeCommandDurableApprovalSatisfied,
+        );
+        allowlistSatisfied = allowlistEvals.some(
+          (entry) => entry.allowlistEligible && entry.allowlistEval.allowlistSatisfied,
+        );
+        remoteAllowlistSatisfied = allowlistEvals.some((entry) => entry.remoteMatch);
+        analysisOk = allowlistEvals.some((entry) => entry.allowlistEval.analysisOk);
         if (!allowlistSatisfied && !remoteAllowlistSatisfied && !durableApprovalSatisfied) {
           renewalHint = execApprovalRenewalHint(allowlist, params.target.platform);
         }

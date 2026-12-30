@@ -15,6 +15,7 @@ struct ExecApprovalPromptRequest: Codable {
     var resolvedPath: String?
     var sessionKey: String?
     var allowedDecisions: [ExecApprovalDecision]?
+    var warningText: String?
 
     static func allowedDecisions(
         forAsk ask: String?,
@@ -41,6 +42,7 @@ extension ExecApprovalPromptRequest {
         self.agentId = try container.decodeIfPresent(String.self, forKey: .agentId)
         self.resolvedPath = try container.decodeIfPresent(String.self, forKey: .resolvedPath)
         self.sessionKey = try container.decodeIfPresent(String.self, forKey: .sessionKey)
+        self.warningText = try container.decodeIfPresent(String.self, forKey: .warningText)
         let decodedDecisions = (try? container.decodeIfPresent(
             [DecodedExecApprovalDecision].self,
             forKey: .allowedDecisions)) ?? []
@@ -91,6 +93,8 @@ struct ExecHostRequest: Codable {
     var approvalDecision: ExecApprovalDecision?
     var approvalSource: String?
     var policySnapshot: OpenClawSystemRunApprovalPolicySnapshot?
+    var nodeId: String?
+    var loginOperation: String?
 }
 
 struct ExecHostRunResult: Codable {

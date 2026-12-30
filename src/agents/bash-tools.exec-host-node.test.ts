@@ -1265,13 +1265,25 @@ describe("executeNodeHostCommand", () => {
     );
   });
 
+  it("stops before requesting login consent from a node without a scoped operation", async () => {
+    usePlan(
+      nodePlan(["/bin/sh", "-lc", "/bin/echo ok"], '/bin/sh -lc "/bin/echo ok"', "/bin/echo ok"),
+    );
+    requireUnmatchedApproval();
+    setHostPolicy("allowlist", "on-miss");
+    await expect(reviewNode(allowReviewer(), { command: "/bin/echo ok" })).rejects.toThrow(
+      "Update the node",
+    );
+    expect(registerApprovalMock).not.toHaveBeenCalled();
+  });
+
   it("does not let transport wrapper allowlist matches approve shell payloads", async () => {
     const wrapperPlan = nodePlan(
       ["/bin/sh", "-lc", "./scripts/untrusted.sh"],
       `/bin/sh -lc "./scripts/untrusted.sh"`,
       "./scripts/untrusted.sh",
     );
-    usePlan(wrapperPlan);
+    usePlan({ ...wrapperPlan, loginOperation: "a".repeat(64) });
     const nodeAllowlist = [{ pattern: "/bin/sh" }];
     nodeApprovalsMock.mockReturnValue(createNodeApprovals(nodeAllowlist, fullNodePolicy));
     allowlistMock.mockImplementation((params?: { command?: string; allowlist?: unknown[] }) => {
@@ -1314,7 +1326,7 @@ describe("executeNodeHostCommand", () => {
       `/bin/sh -lc "${loginCommand.replaceAll('"', '\\"')}"`,
       loginCommand,
     );
-    usePlan(loginPlan);
+    usePlan({ ...loginPlan, loginOperation: "a".repeat(64) });
     allowlistMock.mockImplementation((params?: { command?: string }) => {
       const command = params?.command ?? "";
       return analysis([

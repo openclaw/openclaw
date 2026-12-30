@@ -81,12 +81,18 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
   appendField("ask", "Ask");
   lines.push(`Expires in: ${formatExecApprovalExpiresIn(request.expiresAtMs, nowMs)}`);
   lines.push("Approval: awaiting your decision in this chat.");
-  lines.push(
-    allowedDecisions.includes("allow-always")
-      ? "Background mode note: non-interactive runs cannot wait for chat approvals; use pre-approved policy (allow-always or ask=off)."
-      : "Approval covers only the action and duration described above. Additional independent actions require their own authorization.",
-  );
-  lines.push(`Reply with: /approve ${request.id} ${decisionText}`);
+  if (request.request.loginOperation || request.request.systemRunPlan?.loginOperation) {
+    lines.push(
+      `After reviewing login startup, reply with /approve --reviewed-login ${request.id} ${decisionText}`,
+    );
+  } else {
+    lines.push(
+      allowedDecisions.includes("allow-always")
+        ? "Background mode note: non-interactive runs cannot wait for chat approvals; use pre-approved policy (allow-always or ask=off)."
+        : "Approval covers only the action and duration described above. Additional independent actions require their own authorization.",
+    );
+    lines.push(`Reply with: /approve ${request.id} ${decisionText}`);
+  }
   if (!allowedDecisions.includes("allow-always")) {
     lines.push("Allow Always is unavailable for this command.");
   }

@@ -39,6 +39,7 @@ import {
   formatExecAutoReviewAssessment,
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
+import { LOGIN_APPROVAL_PREFIX } from "../infra/exec-command-resolution.js";
 import {
   requestExecHostViaSocket,
   supportsExecHostApprovalFormat,
@@ -63,7 +64,7 @@ import { buildExecRoutingEnv, SUBAGENT_EXEC_ENV_VAR } from "../infra/openclaw-ex
 import { resolvePowerShellFileOperand } from "../infra/shell-inline-command.js";
 import {
   LOGIN_APPROVAL_RECOVERY,
-  prepareNodeLoginOperation,
+  prepareLoginOperation,
   prepareSystemRunExecutableIdentityBinding,
   prepareSystemRunMutableFileBinding,
   resolveMutableFileOperandSnapshot,
@@ -149,6 +150,7 @@ export async function resolveEffectiveSystemRunExecPolicy(params: {
 }
 
 type HandleSystemRunInvokeOptions = {
+  nodeId?: string;
   params: SystemRunParams;
   skillBins: SkillBinsProvider;
   deadline?: ExecHostDeadline;
@@ -407,7 +409,13 @@ async function evaluateSystemRunPolicyPhase(
   const login =
     security !== "deny" &&
     (security !== "full" || parsed.delayedApprovalPolicySnapshot || effectivePolicy.autoReview)
-      ? await prepareNodeLoginOperation({ ...parsed, overrides: parsed.envOverrides })
+      ? await prepareLoginOperation({
+          host: "node",
+          ...parsed,
+          nodeId: opts.nodeId,
+          overrides: parsed.envOverrides,
+          allowlist: opts.preferMacAppExecHost ? undefined : approvals.allowlist,
+        })
       : undefined;
   if (login && !login.ok) {
     return parsed.deny(login.message);
@@ -421,8 +429,12 @@ async function evaluateSystemRunPolicyPhase(
     return parsed.deny("SYSTEM_RUN_DENIED: review this login operation again before running it.");
   }
   const savedLogin = login && matchLoginApproval(approvals.allowlist, login.operation);
+  const loginRule = login?.rule?.preview.active && !savedLogin ? login.rule : undefined;
   if (login) {
-    allowlistSatisfied &&= hasWholeLoginRule(allowlistMatches, parsed.argv);
+    allowlistSatisfied =
+      Boolean(loginRule) ||
+      (allowlistSatisfied &&
+        hasWholeLoginRule(allowlistMatches, parsed.argv, login.execution, parsed.cwd));
   }
   const durableApprovalSatisfied = login
     ? Boolean(savedLogin)
@@ -433,6 +445,7 @@ async function evaluateSystemRunPolicyPhase(
         commandText: allowlistEvaluation.uncertainCwd ? undefined : parsed.commandText,
       });
   const inlineEvalExecutableTrusted =
+    !login &&
     inlineEvalHit !== null &&
     segmentAllowlistEntries.some((entry) => entry?.source === "allow-always");
   const forwardedAutoReview = parsed.approvalSource === "auto-review";
@@ -692,11 +705,14 @@ async function evaluateSystemRunPolicyPhase(
     strictInlineEval,
     inlineEvalHit,
     loginOperation: login?.operation,
-    allowlistMatches: savedLogin
-      ? [savedLogin]
-      : login && !allowlistSatisfied
-        ? []
-        : allowlistMatches,
+    loginRule: loginRule?.preview,
+    allowlistMatches: loginRule
+      ? [loginRule.entry]
+      : savedLogin
+        ? [savedLogin]
+        : login && !allowlistSatisfied
+          ? []
+          : allowlistMatches,
     allowlistAuthorizationSatisfied: login ? allowlistSatisfied : allowlistAuthorizationSatisfied,
     segments,
     segmentSatisfiedBy,
@@ -735,6 +751,7 @@ async function executeSystemRunPhase(
     return;
   }
   const expectedMutableFileOperand =
+    !phase.loginOperation &&
     phase.approvalPlan &&
     !phase.approvalPlan.mutableFileOperand &&
     (phase.policy.approvedByAsk ||
@@ -785,22 +802,28 @@ async function executeSystemRunPhase(
         ? "allow-once"
         : phase.approvalDecision;
     if (
-      macApprovalDecision === "allow-always" &&
+      (phase.loginOperation || macApprovalDecision === "allow-always") &&
       !(await supportsExecHostApprovalFormat(
         phase.approvals,
         opts.signal,
         opts.deadline,
         opts.params,
+        phase.loginOperation ? LOGIN_APPROVAL_PREFIX : undefined,
       ))
     ) {
       await phase.deny(
-        "SYSTEM_RUN_DENIED: could not verify permanent approval support. Update the macOS companion app or retry with Allow once.",
+        phase.loginOperation
+          ? "SYSTEM_RUN_DENIED: update the macOS companion app before running this login operation."
+          : "SYSTEM_RUN_DENIED: could not verify permanent approval support. Update the macOS companion app or retry with Allow once.",
         "approval-required",
       );
       return;
     }
     const execRequest: ExecHostRequest = {
       command: execArgv,
+      ...(phase.loginOperation
+        ? { loginOperation: phase.loginOperation, nodeId: opts.nodeId }
+        : {}),
       rawCommand: execArgv === phase.argv ? phase.commandText || null : formatExecCommand(execArgv),
       cwd: phase.cwd ?? null,
       env: phase.envOverrides ?? null,
@@ -891,6 +914,7 @@ async function executeSystemRunPhase(
     ask: phase.ask,
     allowlistSatisfied: phase.allowlistAuthorizationSatisfied || phase.durableApprovalSatisfied,
     ...(delayedAuthorization ? { policySnapshot: phase.evaluationPolicySnapshot } : {}),
+    loginRule: phase.loginRule,
     requireAutoAllowSkills: !phase.loginOperation && phase.segmentSatisfiedBy.includes("skills"),
     requireExactCommandApproval: phase.durableApprovalRequirement === "exact-command",
     requireDurableAllowlistApproval: phase.durableApprovalRequirement === "segment-allowlist",
@@ -925,6 +949,9 @@ async function executeSystemRunPhase(
   let authorizationDenied = false;
   const assertCurrent = () => {
     try {
+      if (phase.loginRule?.expiresAt !== undefined && phase.loginRule.expiresAt <= Date.now()) {
+        throw new Error("Login permission expired before execution");
+      }
       assertCommittedAuthorization();
     } catch (error) {
       authorizationDenied = true;

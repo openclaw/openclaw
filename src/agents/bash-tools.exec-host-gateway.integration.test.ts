@@ -90,6 +90,41 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     });
   }
 
+  it.each([true, false])(
+    "keeps direct script protection beside live login startup (changed=%s)",
+    async (changed) => {
+      const script = path.join(root, "direct.sh");
+      fs.writeFileSync(script, "echo original");
+      vi.mocked(callGatewayTool).mockImplementation(async (method) => {
+        if (method === "exec.approval.request") {
+          return { status: "accepted", id: "mixed-login" };
+        }
+        if (method === "exec.approval.waitDecision" && changed) {
+          fs.writeFileSync(script, "echo changed");
+        }
+        return { decision: "allow-once" };
+      });
+      const command = "/bin/sh ./direct.sh && /bin/sh -lc '/bin/echo ok'";
+      const result = await makeTool("ask").execute("mixed-login-call", { command });
+      expect(callGatewayTool).toHaveBeenCalledWith(
+        "exec.approval.request",
+        expect.anything(),
+        expect.objectContaining({
+          command,
+          warningText: expect.stringContaining("agent can edit"),
+        }),
+        { expectFinal: false },
+      );
+      expect(spawn).toHaveBeenCalledTimes(changed ? 0 : 1);
+      expect(result.details.status).toBe(changed ? "failed" : "completed");
+      if (changed) {
+        expect(result.content[0]).toMatchObject({
+          text: expect.stringContaining("script operand changed"),
+        });
+      }
+    },
+  );
+
   it("runs only the enforced script after a full-policy timeout falls back to the allowlist", async () => {
     const cwd = fs.realpathSync(root);
     const script = path.join(cwd, "job.sh");

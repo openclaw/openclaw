@@ -22,6 +22,7 @@ import {
   createForwarder,
   stopForwarderFixtures,
 } from "./exec-approval-forwarder.test-support.js";
+import { LOGIN_APPROVAL_WARNING } from "./exec-approvals-core.js";
 import type { ExecApprovalRequest } from "./exec-approvals.js";
 
 const { mockLogError } = vi.hoisted(() => ({ mockLogError: vi.fn() }));
@@ -636,6 +637,25 @@ describe("exec approval forwarder", () => {
       }
     },
   );
+
+  it("forwards the login warning with the reviewed reply and only permitted choices", async () => {
+    vi.useFakeTimers();
+    const { deliver, forwarder } = createForwarder({ cfg: TARGETS_CFG });
+    await forwarder.handleRequested({
+      ...baseRequest,
+      request: {
+        ...baseRequest.request,
+        ask: "always",
+        loginOperation: "a".repeat(64),
+        warningText: LOGIN_APPROVAL_WARNING,
+      },
+    });
+    await flushPendingDelivery();
+    const text = getFirstDeliveryText(deliver);
+    expect(text).toContain(LOGIN_APPROVAL_WARNING);
+    expect(text).toContain("/approve --reviewed-login req-1 allow-once|deny");
+    expect(text).not.toContain("ask=off");
+  });
 
   it.each([
     {

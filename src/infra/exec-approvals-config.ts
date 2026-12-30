@@ -37,6 +37,13 @@ const persistedExecAllowlistEntrySchema = z.looseObject({
   source: z.literal("allow-always").optional(),
   commandText: z.never().optional(),
   argPattern: z.string().optional(),
+  loginStartup: z
+    .strictObject({
+      binding: z.string().regex(/^[a-f0-9]{64}$/u),
+      expiresAt: z.number().int().positive().optional(),
+    })
+    .optional()
+    .catch(undefined),
   lastUsedAt: z.number().finite().optional(),
   lastUsedCommand: z.string().optional(),
   lastResolvedPath: z.string().optional(),

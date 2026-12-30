@@ -878,7 +878,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   });
 
   it.runIf(process.platform !== "win32")(
-    "rewrites nested safe-bin shell chains before execution in allowlist mode",
+    "rewrites nested safe-bin chains only for a non-login shell in allowlist mode",
     async () => {
       await withEnvAsync({ PATH: "/usr/bin:/bin" }, async () => {
         const expectedTrPath = fs.realpathSync(
@@ -887,11 +887,17 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         const expectedHeadPath = fs.realpathSync(
           fs.existsSync("/usr/bin/head") ? "/usr/bin/head" : "/bin/head",
         );
-        const { runCommand, sendInvokeResult } = await runLocal({
-          security: "allowlist",
-          command: ["/bin/sh", "-lc", "sh -c 'tr a b && head -c 16'"],
-          rawCommand: "sh -c 'tr a b && head -c 16'",
-        });
+        const rawCommand = "sh -c 'tr a b && head -c 16'";
+        const invoke = (flag: string) =>
+          runLocal({
+            security: "allowlist",
+            command: ["/bin/sh", flag, rawCommand],
+            rawCommand,
+          });
+        const login = await invoke("-lc");
+        expect(login.runCommand).not.toHaveBeenCalled();
+        expectError(login.sendInvokeResult, "login");
+        const { runCommand, sendInvokeResult } = await invoke("-c");
 
         const payload = runArgv(runCommand)[2] ?? "";
         expect(payload).not.toContain("tr a b && head -c 16");
@@ -1331,7 +1337,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
-    "replays a script grant only through a bound Linux node shell command",
+    "keeps script and launcher grants on non-login commands and requires explicit login review",
     async () => {
       const cwd = fixtureDir("node-shell-script-");
       const pattern = executable(cwd, "job.sh");
@@ -1349,8 +1355,10 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const startup = await runLocal({ ...bound, command: ["/bin/bash", "-lc", text] });
       expect(startup.runCommand).not.toHaveBeenCalled();
       const replay = await runLocal(bound);
-      expectOk(replay.sendInvokeResult);
-      expect(runArgv(replay.runCommand)).toEqual(command);
+      expect(replay.runCommand).not.toHaveBeenCalled();
+      expectError(replay.sendInvokeResult, "login");
+      const direct = buildNodeShellCommand(text, "darwin");
+      expect(runArgv((await runLocal({ ...bound, command: direct })).runCommand)).toEqual(direct);
 
       const launcher = executable(cwd, "nice");
       const allowlist = [{ pattern, argPattern }, { pattern: launcher }];
@@ -1362,15 +1370,17 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         command: buildNodeShellCommand(relative, "linux"),
       });
       expect(denied.runCommand).not.toHaveBeenCalled();
-      expectError(denied.sendInvokeResult, "allowlist miss. Login startup can change directories.");
+      expectError(denied.sendInvokeResult, "login");
       const rawCommand = `'${launcher}' /bin/sh '${pattern}' report`;
       const wrapped = {
         ...request,
         rawCommand,
         command: buildNodeShellCommand(rawCommand, "linux"),
       };
+      expect((await runLocal(wrapped)).runCommand).not.toHaveBeenCalled();
+      const nonLogin = { ...wrapped, command: buildNodeShellCommand(rawCommand, "darwin") };
       const changed = await runLocal({
-        ...wrapped,
+        ...nonLogin,
         commitExecAuthorization: async (input) => {
           const assertCurrent = await commitExecAuthorizationLocked(input);
           fs.writeFileSync(launcher, "# changed");
@@ -1384,7 +1394,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         true,
       );
       fs.writeFileSync(launcher, "");
-      expectOk((await runLocal(wrapped)).sendInvokeResult);
+      expectOk((await runLocal(nonLogin)).sendInvokeResult);
     },
   );
 
@@ -1408,23 +1418,24 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         const relative = `${prefix} ${prefix === "/bin/sh" ? "./-x" : "-x"} report`;
         const denied = await invoke(relative);
         expect(denied.runCommand).not.toHaveBeenCalled();
-        expectError(
-          denied.sendInvokeResult,
-          "Verify absolute paths for the launcher and script or run directly with an explicit working directory.",
-        );
+        expectError(denied.sendInvokeResult, "Review this login operation");
         expectOk((await invoke(relative, "darwin")).sendInvokeResult);
-        expectOk((await invoke(`${prefix} '${pattern}' report`)).sendInvokeResult);
+        const absolute = `${prefix} '${pattern}' report`;
+        expect((await invoke(absolute)).runCommand).not.toHaveBeenCalled();
+        expectOk((await invoke(absolute, "darwin")).sendInvokeResult);
       }
       const bare = `bash -- '${pattern}' report`;
       for (const PATH of ["lookup:/usr/bin:/bin", ":/usr/bin:/bin"]) {
         await withEnvAsync({ PATH }, async () => {
           expect((await invoke(bare)).runCommand).not.toHaveBeenCalled();
-          expectOk((await invoke(`/bin/${bare}`)).sendInvokeResult);
+          expect((await invoke(`/bin/${bare}`)).runCommand).not.toHaveBeenCalled();
+          expectOk((await invoke(`/bin/${bare}`, "darwin")).sendInvokeResult);
           expectOk((await invoke(bare, "darwin")).sendInvokeResult);
         });
       }
       await withEnvAsync({ PATH: "/usr/bin:/bin:lookup" }, async () => {
-        expectOk((await invoke(bare)).sendInvokeResult);
+        expect((await invoke(bare)).runCommand).not.toHaveBeenCalled();
+        expectOk((await invoke(bare, "darwin")).sendInvokeResult);
       });
     },
   );

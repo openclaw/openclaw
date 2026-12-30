@@ -23,6 +23,7 @@ export async function prepareCronStandingGrantConsumption(
   >,
   source: CronRunExecSource,
   hostPolicy: Pick<Parameters<typeof prepareCronExecHostPolicyUse>[1], "security" | "ask">,
+  loginOperation?: string,
 ) {
   const authority = source.standingGrantAuthority;
   if (!authority || !params.runId) {
@@ -36,6 +37,7 @@ export async function prepareCronStandingGrantConsumption(
     jobConfigRevision: source.jobConfigRevision,
     operationBinding: buildCronExecOperationBinding({
       command: params.command,
+      loginOperation,
       cwd: params.workdir,
       env: params.requestedEnv,
     }),
@@ -63,7 +65,7 @@ export async function prepareCronStandingGrantConsumption(
         assertCurrent: assertOccurrence,
       });
     initial = await validate();
-    if (initial.outcome === "no-grant" && params.legacyScratchRequestedEnv) {
+    if (!loginOperation && initial.outcome === "no-grant" && params.legacyScratchRequestedEnv) {
       const legacyBinding = buildCronExecOperationBinding({
         command: params.command,
         cwd: params.workdir,

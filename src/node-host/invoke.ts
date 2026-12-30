@@ -38,6 +38,7 @@ import {
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
 import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
+import { LOGIN_APPROVAL_PREFIX } from "../infra/exec-command-resolution.js";
 import { supportsExecHostApprovalFormat } from "../infra/exec-host.js";
 import { extractShellWrapperCommand } from "../infra/exec-wrapper-resolution.js";
 import { isExecutableFile } from "../infra/executable-path.js";
@@ -628,6 +629,7 @@ export async function handleInvoke(
             maxAsk(execPolicy.ask, resolveExecAsk(params.ask)) !== "always"
             ? execPolicy.approvals.allowlist
             : undefined,
+          frame.nodeId,
         );
         if (!prepared.ok) {
           await response.error(
@@ -645,35 +647,55 @@ export async function handleInvoke(
             agentId: prepared.plan.agentId ?? undefined,
           }),
         };
+        if (
+          preferMacAppExecHost &&
+          plan.loginOperation &&
+          !(await supportsExecHostApprovalFormat(
+            execPolicy.approvals,
+            runtime.signal,
+            deadline,
+            undefined,
+            LOGIN_APPROVAL_PREFIX,
+          ))
+        ) {
+          await response.error(
+            "UNAVAILABLE",
+            "Update the macOS companion app before reviewing this login operation.",
+          );
+          return;
+        }
         await response.json({
           plan,
+          ...(prepared.loginRule && !preferMacAppExecHost ? { loginRule: prepared.loginRule } : {}),
           ...(preferMacAppExecHost
             ? {
                 execHost: "app",
                 appSupportsCwdArgvV2:
                   bindApproval &&
-                  (await supportsExecHostApprovalFormat(
-                    execPolicy.approvals,
-                    runtime.signal,
-                    deadline,
-                  )),
+                  (Boolean(plan.loginOperation) ||
+                    (await supportsExecHostApprovalFormat(
+                      execPolicy.approvals,
+                      runtime.signal,
+                      deadline,
+                    ))),
               }
             : {}),
           execPolicy: {
             security: execPolicy.security,
             ask: execPolicy.ask,
           },
-          allowAlwaysCoverage: bindApproval
-            ? await buildSystemRunAllowAlwaysCoverage({
-                argv: prepared.plan.argv,
-                allowlist:
-                  execPolicy.security === "allowlist" ? execPolicy.approvals.allowlist : [],
-                rawCommand: typeof params.rawCommand === "string" ? params.rawCommand : null,
-                cwd: prepared.plan.cwd,
-                env: prepared.env,
-                strictInlineEval: params.strictInlineEval === true,
-              })
-            : { complete: false, patterns: [] },
+          allowAlwaysCoverage:
+            bindApproval && !plan.loginOperation
+              ? await buildSystemRunAllowAlwaysCoverage({
+                  argv: prepared.plan.argv,
+                  allowlist:
+                    execPolicy.security === "allowlist" ? execPolicy.approvals.allowlist : [],
+                  rawCommand: typeof params.rawCommand === "string" ? params.rawCommand : null,
+                  cwd: prepared.plan.cwd,
+                  env: prepared.env,
+                  strictInlineEval: params.strictInlineEval === true,
+                })
+              : { complete: false, patterns: [] },
         });
       } catch (err) {
         logWarn(
@@ -707,6 +729,7 @@ export async function handleInvoke(
 
     await handleSystemRunInvoke({
       params,
+      nodeId: frame.nodeId,
       skillBins,
       deadline,
       signal: runtime.signal,

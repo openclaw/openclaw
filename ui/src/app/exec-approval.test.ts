@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
+import { LOGIN_APPROVAL_WARNING } from "../../../src/infra/exec-approvals-core.ts";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   clearExecApprovalTimers,
@@ -8,6 +9,7 @@ import {
   isStaleApprovalResolutionError,
   parseApprovalRequestedEvent,
   refreshPendingApprovalQueue,
+  resolveApprovalRequest,
   type ExecApprovalPromptState,
   type ExecApprovalRequest,
 } from "./exec-approval.ts";
@@ -56,6 +58,39 @@ function createGatewayError(message: string, details?: unknown): Error {
   });
   return err;
 }
+
+it("acknowledges only a complete login disclosure on the affirmative exec action", async () => {
+  const request = vi.fn<RequestFn>().mockResolvedValue({});
+  const entry = createExecApproval({
+    request: { command: "echo ok", warningText: LOGIN_APPROVAL_WARNING },
+  });
+  await expect(resolveApprovalRequest({ request }, entry, "allow-once")).rejects.toThrow(
+    "approval changed",
+  );
+  const stale = { ...entry, request: { ...entry.request, warningText: "Other warning" } };
+  await expect(resolveApprovalRequest({ request }, entry, "allow-once", stale)).rejects.toThrow(
+    "approval changed",
+  );
+  await expect(resolveApprovalRequest({ request }, stale, "allow-always", entry)).rejects.toThrow(
+    "approval changed",
+  );
+  expect(request).not.toHaveBeenCalled();
+  await resolveApprovalRequest({ request }, entry, "allow-once", entry);
+  expect(request).toHaveBeenCalledWith("approval.resolve", {
+    id: entry.id,
+    kind: "exec",
+    decision: "allow-once",
+    reviewedOperation: "dynamic-login",
+  });
+  request.mockClear();
+  await resolveApprovalRequest({ request }, entry, "deny");
+  await resolveApprovalRequest({ request }, { ...entry, kind: "plugin" }, "allow-once");
+  entry.request.warningText = "Review the whole login operation.";
+  await resolveApprovalRequest({ request }, entry, "allow-always");
+  for (const [, params] of request.mock.calls) {
+    expect(params).not.toHaveProperty("reviewedOperation");
+  }
+});
 
 describe("parseExecApprovalRequested", () => {
   it("preserves environment key names but ignores values and malformed key lists", () => {

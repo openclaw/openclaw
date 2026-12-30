@@ -3,12 +3,14 @@ import { buildSystemRunApprovalEnvBinding } from "../infra/system-run-approval-b
 
 export function buildCronExecOperationBinding(params: {
   command: string;
+  loginOperation?: string;
   cwd: string | null | undefined;
   env: Record<string, string> | undefined;
 }): string {
   return stableStringify({
     v: 1,
-    command: params.command.trim(),
+    ...(params.loginOperation ? { loginOperation: params.loginOperation } : {}),
+    command: params.loginOperation ? params.command : params.command.trim(),
     cwd: params.cwd?.trim() || null,
     envHash: buildSystemRunApprovalEnvBinding(params.env).envHash,
   });

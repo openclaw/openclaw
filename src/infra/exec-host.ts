@@ -15,6 +15,8 @@ const EXEC_HOST_MAX_REQUEST_BYTES = 1024 * 1024;
 
 export type ExecHostRequest = {
   command: string[];
+  nodeId?: string;
+  loginOperation?: string;
   rawCommand?: string | null;
   cwd?: string | null;
   env?: Record<string, string> | null;
@@ -86,6 +88,7 @@ export async function supportsExecHostApprovalFormat(
   signal?: AbortSignal,
   deadline?: ExecHostDeadline,
   run?: ExecHostTiming,
+  format: string = CWD_ARG_V2,
 ): Promise<boolean> {
   const remainingMs = Math.floor((deadline?.at ?? Infinity) - performance.now());
   const reservedMs = deadline && run ? reservedExecTimeMs(deadline.timeoutMs, run) : 0;
@@ -97,7 +100,7 @@ export async function supportsExecHostApprovalFormat(
   if (!socketPath || !token || timeoutMs <= 0) {
     return false;
   }
-  const query = signedExecHostMessage("exec-approval-format", token, JSON.stringify(CWD_ARG_V2));
+  const query = signedExecHostMessage("exec-approval-format", token, JSON.stringify(format));
   const supported = await requestJsonlSocket({
     socketPath,
     requestLine: JSON.stringify(query),

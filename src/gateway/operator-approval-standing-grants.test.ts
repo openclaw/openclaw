@@ -566,6 +566,34 @@ describe("cron standing grant mint", () => {
 });
 
 describe("cron standing grant consumption", () => {
+  it("counts only the reviewed login invocation on the same job revision", async () => {
+    const databaseOptions = createDatabaseOptions();
+    const revision = seedCronJob(databaseOptions);
+    const request = { command: "/bin/sh -lc 'echo ok'", cwd: "/work", env: { LANG: "C" } };
+    const loginOperation = "a".repeat(64);
+    const binding = buildCronExecOperationBinding({ ...request, loginOperation });
+    await mintGrant({ databaseOptions, jobConfigRevision: revision, operationBinding: binding });
+    const use = (operationBinding: string, jobRevision = revision) =>
+      consume({ databaseOptions, revision: jobRevision, operationBinding });
+    expect((await use(binding)).outcome).toBe("consumed");
+    for (const changed of [
+      request,
+      { ...request, loginOperation: "b".repeat(64) },
+      { ...request, loginOperation, command: request.command + " " },
+      { ...request, loginOperation, cwd: "/other" },
+      { ...request, loginOperation, env: { LANG: "en" } },
+    ]) {
+      expect((await use(buildCronExecOperationBinding(changed))).outcome).toBe("no-grant");
+    }
+    expect((await use(binding, "changed")).outcome).not.toBe("consumed");
+    expect((await use(binding)).outcome).toBe("consumed");
+    expect(readGrantRows(databaseOptions)?.[0]?.use_count).toBe(2);
+    expect(parseCronExecOperationBinding(binding)).toEqual({
+      command: request.command,
+      cwd: request.cwd,
+    });
+  });
+
   it("serializes concurrent consumes and records each committed use", async () => {
     const { databaseOptions, revision } = await seedMintedGrant();
     const [first, second] = await Promise.all([
