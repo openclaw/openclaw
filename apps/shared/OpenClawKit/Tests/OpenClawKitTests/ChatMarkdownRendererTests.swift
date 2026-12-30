@@ -434,36 +434,46 @@ struct ChatMarkdownRendererTests {
     }
 
     @Test(arguments: [
-        ("[Open](file:///Users/me/ws/hello.html)", "/Users/me/ws/hello.html", nil),
-        ("[Open](file://localhost/srv/ws/hello.html)", "/srv/ws/hello.html", nil),
-        ("[Open](file:///C:/ws/my%20doc.html)", "C:/ws/my doc.html", nil),
-        ("[Open](file:///ws/report.html#summary)", "/ws/report.html", nil),
-        ("[Open](file:/ws/report.html)", "/ws/report.html", nil),
-        ("[Open](sandbox:/workspace/README#intro)", "/workspace/README", nil),
-        ("[Open](file:///ws/why%3F.html)", "/ws/why?.html", nil),
-        ("[Open](file:///ws/100%2525.txt)", "/ws/100%25.txt", nil),
-        ("[Open](file:///ws/report%3A12)", "/ws/report:12", nil),
-        ("[Open](file:///ws/app.ts:12)", "/ws/app.ts", 12),
-    ] as [(String, String, Int?)]) @MainActor
-    func `a file URL acts like any other file path`(source: String, path: String, line: Int?) throws {
-        let rendered = self.render(source)
-        let chip = try #require(rendered.chips.first)
-        #expect(rendered.text == "Open" && chip.kind == .file)
-        #expect(chip.link.flatMap(URL.init(string:)).flatMap { ChatMarkdownInlineChips.fileTarget(from: $0) } ==
-            .init(path: path, line: line))
+        ("file:///Users/me/ws/hello.html", "/Users/me/ws/hello.html", nil),
+        ("file://localhost/srv/ws/hello.html", "/srv/ws/hello.html", nil),
+        ("file:///C:/ws/my%20doc.html", "C:/ws/my doc.html", nil),
+        ("file:///ws/report.html#summary", "/ws/report.html", nil),
+        ("file:/ws/report.html", "/ws/report.html", nil),
+        ("sandbox:/workspace/README#intro", "/workspace/README", nil),
+        ("file:///ws/why%3F.html", "/ws/why?.html", nil),
+        ("file:///ws/100%2525.txt", "/ws/100%25.txt", nil),
+        ("file:///ws/report%3A12", "/ws/report:12", nil),
+        ("file:///ws/app.ts:12", "/ws/app.ts", 12),
+    ] as [(String, String, Int?)])
+    func `a file URL names a file path`(source: String, path: String, line: Int?) throws {
+        let link = try #require(URL(string: source))
+        #expect(ChatMarkdownInlineChips.localFileTarget(link) == .init(path: path, line: line))
+    }
+
+    @Test(arguments: ["file:///Users/me/ws/hello.html", "sandbox:/workspace/hello.html"]) @MainActor
+    func `a file URL is a chip where the device can't open it`(source: String) {
+        let rendered = self.render("[Open](\(source))")
+        #if os(macOS)
+        let opensNatively = source.hasPrefix("file:")
+        #else
+        let opensNatively = false
+        #endif
+        #expect(rendered.text == "Open" && rendered.chips.map(\.kind) == (opensNatively ? [] : [.file]))
     }
 
     @Test(arguments: [
-        "[Open](file://server/share/hello.html)",
-        "[Open](sandbox://server/hello.html)",
-        "[Open](file:///)",
-        "[Open](file:///ws/a%2F..%2Fsecret.txt)",
-        "[Open](file:///ws/reports%5Ctoday.html)",
-        "[Open](file:///ws/a%0Ab.txt)",
+        "file://server/share/hello.html",
+        "sandbox://server/hello.html",
+        "sandbox://localhost/workspace/hello.html",
+        "sandbox:reports/hello.html",
+        "file:///",
+        "file:///ws/a%2F..%2Fsecret.txt",
+        "file:///ws/reports%5Ctoday.html",
+        "file:///ws/a%0Ab.txt",
     ]) @MainActor
-    func `an unsafe or remote file URL is no file path`(source: String) {
-        let rendered = self.render(source)
-        #expect(rendered.text == "Open" && rendered.chips.isEmpty)
+    func `an unsafe or remote file URL is no file path`(source: String) throws {
+        #expect(try ChatMarkdownInlineChips.localFileTarget(#require(URL(string: source))) == nil)
+        #expect(self.render("[Open](\(source))").chips.isEmpty)
     }
 
     @Test @MainActor func `file labels are unique across the whole message, not per block`() {

@@ -181,6 +181,7 @@ enum ChatMarkdownInlineChips {
     private static let explicitPathPrefix = Self.regex(#"^(?:~/|\.{1,2}/|/|[A-Za-z]:[\\/])"#)
     private static let hostLocalHref = Self.regex(
         #"^(?:~/|/(?:Users|home|tmp|private/tmp|var/folders|private/var/folders)/|/[A-Za-z]:/|[A-Za-z]:[\\/])"#)
+    private static let sandboxPath = Self.regex("^[sS][aA][nN][dD][bB][oO][xX]:/(?!/)")
     private static let encodedSeparator = Self.regex("%2[fF]|%5[cC]")
     private static let windowsURLPath = Self.regex("^/[A-Za-z]:/")
     private static let unsafePath = Self.regex(#"\p{Cc}|(?:^|[\\/])\.{0,2}$|[\\/]\.\.?(?=[\\/])"#)
@@ -220,8 +221,17 @@ enum ChatMarkdownInlineChips {
             (self.matches(self.hostLocalHref, href) ? self.splitLineSuffix(href) : nil)
     }
 
-    private static func localFileTarget(_ link: URL) -> FileTarget? {
-        guard ["file", "sandbox"].contains(link.scheme?.lowercased()),
+    /// A Mac can open a file on its own disk; a phone can't.
+    private static func opensNatively(_ link: URL) -> Bool {
+        #if os(macOS)
+        link.isFileURL
+        #else
+        false
+        #endif
+    }
+
+    static func localFileTarget(_ link: URL) -> FileTarget? {
+        guard link.isFileURL || self.matches(self.sandboxPath, link.absoluteString),
               let parts = URLComponents(url: link, resolvingAgainstBaseURL: false),
               ["", "localhost"].contains(parts.host?.lowercased() ?? "")
         else { return nil }
@@ -513,7 +523,9 @@ enum ChatMarkdownInlineChips {
                 guard generated || (plainLabel && (label == "#\(item.number)" || label == item.reference))
                 else { continue }
                 chips.append(Chip(range: range, mark: .github(kind: item.kind, url: link, label: item.reference)))
-            } else if let target = self.localFileTarget(link) ?? self.relativeFileTarget(link) {
+            } else if !self.opensNatively(link),
+                      let target = self.localFileTarget(link) ?? self.relativeFileTarget(link)
+            {
                 // Authored labels stay as written.
                 chips.append(Chip(range: range, mark: .file(ChatInlineFileReference(
                     path: target.path,
