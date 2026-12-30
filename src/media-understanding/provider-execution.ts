@@ -152,13 +152,26 @@ export function createAudioAuthDirResolver(
     return undefined;
   }
   return async (provider, profile) => {
-    const { listProfilesForProvider } = await import("../agents/auth-profiles/profile-list.js");
+    const { resolveAuthProfileEligibility, resolveAuthProfileOrder } =
+      await import("../agents/auth-profiles/order.js");
+    const { isAuthModeAllowedForModel } = await import("../agents/model-auth-policy.js");
+    const { profileTypeToAuthMode } = await import("../agents/model-auth-provider-config.js");
     const { resolveScopedAuthProfileStoreAsync } = await import("../agents/model-auth-provider.js");
     const store = await resolveScopedAuthProfileStoreAsync({ provider, cfg, agentDir });
-    const hasLogin = profile
-      ? store.profiles[profile]
-      : listProfilesForProvider(store, provider).length > 0;
-    return hasLogin ? agentDir : undefined;
+    const lookup = { cfg, store, provider, includePendingOAuthRefresh: true };
+    const eligible = profile
+      ? resolveAuthProfileEligibility({ ...lookup, profileId: profile }).eligible
+        ? [profile]
+        : []
+      : resolveAuthProfileOrder(lookup);
+    const modelApi = resolveOpenAiAudioAuthModelApi({ capability: "audio", providerId: provider });
+    const usable = eligible.some((id) => {
+      const login = store.profiles[id];
+      const authFlow = login?.type === "oauth" ? login.authFlow : undefined;
+      const mode = login && profileTypeToAuthMode(login.type);
+      return isAuthModeAllowedForModel({ provider, modelApi, mode, authFlow });
+    });
+    return usable ? agentDir : undefined;
   };
 }
 

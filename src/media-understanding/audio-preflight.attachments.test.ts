@@ -130,10 +130,16 @@ describe("audio preflight attachment handoff", () => {
       expected: undefined,
     },
     { name: "no login and a chosen sharing owner", owner: "main", expected: "analyst" },
+    {
+      name: "only a replacement login that isn't active yet",
+      login: "fixture",
+      setup: { replacement: true, modelRef: "fixture/audio", configJson: "{}" },
+      expected: undefined,
+    },
     { name: "no login and no default agent", systemAgent: null, expected: "analyst" },
   ])(
     "picks the login folder once for an agent with $name",
-    async ({ login, profile, owner, systemAgent = "ops", expected }) => {
+    async ({ login, setup, profile, owner, systemAgent = "ops", expected }) => {
       await withTestDir({ prefix: "openclaw-audio-preflight-login-" }, async (dir) => {
         const agentDir = path.join(dir, "agents", "analyst", "agent");
         const media = await audioFiles(dir, ["voice.wav"]);
@@ -143,7 +149,7 @@ describe("audio preflight attachment handoff", () => {
           if (login) {
             setRuntimeAuthProfileStoreSnapshot(
               createAuthProfileStoreFixture({
-                [`${login}:own`]: createApiKeyCredential(login, "own-key"),
+                [`${login}:own`]: { ...createApiKeyCredential(login, "own-key"), setup },
               }),
               agentDir,
             );
