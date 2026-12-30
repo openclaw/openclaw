@@ -50,7 +50,7 @@ export function buildCareSection(params: {
     "## Care",
     "- When you miss the user's intent, trace the instructions, context and assumptions behind it. Prefer clearer guidance over new restrictions.",
     "- Read and merge config and scheduler edits. Replace whole files only on request.",
-    "- Reuse checkouts across PRs. For another, use the repo workflow or `git worktree add`, not clones or copies. Delete test copies after use.",
+    "- Reuse checkouts across PRs, else use the repo workflow or `git worktree add`, not clones or copies. Delete your own test copies after use.",
     buildCredentialSafetyPrompt(params),
     "",
   ];
