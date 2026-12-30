@@ -166,11 +166,15 @@ describe("describeImageWithModelCore", () => {
       registerProviderStreamForModelMock.mockReturnValue(
         createConfiguredOllamaStreamFn(streamConfig),
       );
+      const { fetchWithSsrFGuard } = await vi.importActual<
+        typeof import("../infra/net/fetch-guard.js")
+      >("../infra/net/fetch-guard.js");
+      imageTestFetchWithSsrFGuardMock.mockImplementation(fetchWithSsrFGuard);
       mockImageModel({ provider: ref.provider, id: ref.model, api: "ollama", baseUrl });
       const requestEndpoint = await resolveImageRequestEndpoint(
         {
           baseUrl: visionUrl,
-          headers: { "X-API-Key": "health-key", "X-Plain": "plain" },
+          headers: { Accept: "health-key", "X-Plain": "plain" },
           request: { auth: { mode: "authorization-bearer", token: "vision-bearer" } },
         },
         undefined,
@@ -178,14 +182,22 @@ describe("describeImageWithModelCore", () => {
         {
           provider: "ollama",
           model: ref.model,
-          request: { auth: { mode: "header", headerName: "X-API-Key", value: "vision-key" } },
+          request: { auth: { mode: "header", headerName: "Accept", value: "vision-key" } },
         },
       );
-      let requestUrl: string | undefined;
-      let requestHeaders: Record<string, string> | undefined;
+      const requests: Array<{ url: string; method?: string; headers: Record<string, string> }> = [];
       fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
-        requestUrl = url;
-        requestHeaders = Object.fromEntries(new Headers(init.headers));
+        requests.push({
+          url,
+          method: init.method,
+          headers: Object.fromEntries(new Headers(init.headers)),
+        });
+        if (!managed && requests.length === 1) {
+          return new Response(null, {
+            status: 302,
+            headers: { Location: "http://127.0.0.1:11436/api/chat" },
+          });
+        }
         return Response.json({
           model: ref.model,
           message: { role: "assistant", content: "image received" },
@@ -196,14 +208,17 @@ describe("describeImageWithModelCore", () => {
         text: "image received",
         model: ref.model,
       });
-      expect(fetchMock).toHaveBeenCalledOnce();
-      expect(requestUrl).toBe(`${visionUrl}/api/chat`);
-      expect(requestHeaders).toEqual({
-        "content-type": "application/json",
-        authorization: "Bearer vision-bearer",
-        "x-api-key": "vision-key",
-        "x-plain": "plain",
-        ...(managed ? { "x-chat-only": "chat-header" } : {}),
+      expect(requests).toHaveLength(managed ? 1 : 2);
+      expect(requests[0]).toEqual({
+        url: `${visionUrl}/api/chat`,
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer vision-bearer",
+          accept: "vision-key",
+          "x-plain": "plain",
+          ...(managed ? { "x-chat-only": "chat-header" } : {}),
+        },
       });
       if (managed) {
         expect(acquire).toHaveBeenCalledExactlyOnceWith(
@@ -213,7 +228,7 @@ describe("describeImageWithModelCore", () => {
             headers: {
               "Content-Type": "application/json",
               "X-Chat-Only": "chat-header",
-              "X-API-Key": "health-key",
+              Accept: "health-key",
               "X-Plain": "plain",
               Authorization: "Bearer vision-bearer",
             },
@@ -222,6 +237,11 @@ describe("describeImageWithModelCore", () => {
         );
       } else {
         expect(acquire).not.toHaveBeenCalled();
+        expect(requests[1]).toEqual({
+          url: "http://127.0.0.1:11436/api/chat",
+          method: "GET",
+          headers: {},
+        });
       }
     },
   );

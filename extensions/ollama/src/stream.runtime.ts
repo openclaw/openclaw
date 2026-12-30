@@ -587,6 +587,9 @@ function createRawOllamaStreamFn(
             url: chatUrl,
             onDispatch: requestObservation?.onDispatch,
             init: { method: "POST", headers },
+            ...(imageRequestHeaders && {
+              originBoundHeaderNames: Object.keys(imageRequestHeaders),
+            }),
             capture: {
               sensitiveRequestHeaderNames: Object.keys(headers).filter(
                 (name) =>
