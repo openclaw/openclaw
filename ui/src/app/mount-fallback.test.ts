@@ -316,7 +316,12 @@ describe("Control UI mount fallback", () => {
     const win = createIsolatedWindow(undefined, fetch);
     const readyState = vi.spyOn(win.document, "readyState", "get").mockReturnValue("loading");
     installShell(win);
+    Object.defineProperty(win, "performance", {
+      configurable: true,
+      value: { getEntriesByType: () => [{ initiatorType: "link" }] },
+    });
     await vi.advanceTimersByTimeAsync(mountTimeoutMs + 1_000);
+    expect(fallbackElement(win).hidden).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
     readyState.mockReturnValue("interactive");
     win.document.dispatchEvent(new win.Event("DOMContentLoaded"));

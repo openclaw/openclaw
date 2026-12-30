@@ -1711,7 +1711,6 @@
         var recoveryAttempt = 0;
         var recoveryNavigation = 0;
         var bootSettled = false;
-        // Set once the app import fails, with the file's address if the page doesn't name it.
         var failedImport;
         var refreshFailed;
         var documentLoaded = document.readyState === "complete";
@@ -1780,10 +1779,8 @@
         }
 
         // Safari remembers a failed import across reloads until the file is fetched past its cache.
-        // The names carry their build, so fresh copies never mix two builds.
         function reloadFresh(last) {
           var files = new Set(failedImport);
-          // An app that is only slow keeps the connection for its own download.
           (failedImport
             ? document.querySelectorAll(
                 "[type=importmap],[type=module],[rel=modulepreload],[rel=stylesheet],[as=style]",
@@ -1802,7 +1799,6 @@
             controller.abort();
             window.location.replace(recoveryUrl());
           }
-          // Files of a replaced build never arrive, so a new page is still due if OpenClaw answers.
           recoveryTimer = window.setTimeout(function () {
             if (last) return navigate();
             cancelRecovery();
@@ -1886,7 +1882,7 @@
           window.clearTimeout(timer);
           var count = loadedAssets();
           timer = window.setTimeout(function () {
-            if (loadedAssets() > count) armFallbackTimer();
+            if (documentLoaded && loadedAssets() > count) armFallbackTimer();
             else showFallback();
           }, delay);
         }
@@ -1947,7 +1943,6 @@
           { once: true },
         );
 
-        // The app could not be imported, so waiting for the rest of the grace period can't help.
         window.addEventListener("openclaw-control-ui-import-failed", function (event) {
           if (bootSettled) return;
           failedImport = event.detail ? [event.detail] : [];
