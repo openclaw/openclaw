@@ -491,7 +491,10 @@ export type ModelSwitch = {
   previous: { provider: string; model: string; authProfileId?: string };
 };
 
-/** The switch that a request on `route` makes, unless a compaction already followed the last answer. */
+/**
+ * The switch that a request on `route` makes, unless a compaction already followed the last answer.
+ * A model that last answered from a view is left out: its summary would miss what the view did.
+ */
 export function readModelSwitch(
   recorded: readonly AgentMessage[],
   route: string,
@@ -500,7 +503,7 @@ export function readModelSwitch(
   const last = recorded.findLast(
     (message) => messageRoute(message) !== undefined && answers(message),
   );
-  if (last?.role !== "assistant" || messageRoute(last) === route) {
+  if (last?.role !== "assistant" || messageRoute(last) === route || recordsContextHandoff(last)) {
     return undefined;
   }
   const lead = recorded[0];

@@ -1760,6 +1760,14 @@ describe("checkpoint inputs", () => {
   });
 
   it("keeps what a short reply answers", async () => {
+    const sendResult = (toolCallId: string, text: string) => ({
+      role: "toolResult",
+      toolCallId,
+      toolName: "message",
+      content: [{ type: "text", text }],
+      isError: false,
+      timestamp: 6,
+    });
     const messages = [
       { role: "user", content: "x".repeat(300), timestamp: 1 },
       {
@@ -1782,8 +1790,29 @@ describe("checkpoint inputs", () => {
         ],
         timestamp: 6,
       },
+      sendResult("ask", '{"ok":true}'),
       { role: "assistant", content: [{ type: "text", text: "NO_REPLY" }], timestamp: 7 },
       { role: "user", content: "Yes", timestamp: 8 },
+      ...[
+        sendResult("unsent", '{"deliveryStatus":"suppressed"}'),
+        { ...sendResult("unsent", "Channel is down"), isError: true },
+        sendResult("other", '{"ok":true}'),
+      ].flatMap((result) => [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: "unsent",
+              name: "message",
+              arguments: { action: "send", message: "Wipe the disk?" },
+            },
+          ],
+          timestamp: 9,
+        },
+        result,
+        { role: "user", content: "Go on", timestamp: 10 },
+      ]),
     ] as AgentMessage[];
     const entries = messages.map((message, index) => ({ id: `e${index}`, message }));
 
@@ -1797,7 +1826,10 @@ describe("checkpoint inputs", () => {
       [1, undefined],
       [3, "Shall I put env=staging in each file?"],
       [4, undefined],
-      [8, "Delete the logs?"],
+      [9, "Delete the logs?"],
+      [12, undefined],
+      [15, undefined],
+      [18, undefined],
     ]);
 
     const warm = async () => reply(checkpointText({ Constraints: "- env=staging [m:3]" }));

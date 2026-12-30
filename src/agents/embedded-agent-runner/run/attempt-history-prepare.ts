@@ -24,6 +24,8 @@ import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-
 import { projectRecordedModelPrompt } from "../../../sessions/user-turn-transcript.message.js";
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import { resolveEffectiveCompactionReserveTokens } from "../../agent-compaction-constants.js";
+import { listProfilesForProvider } from "../../auth-profiles/profile-list.js";
+import { ensureAuthProfileStoreAsync } from "../../auth-profiles/store-runtime.js";
 import { waitForHeldSummary } from "../../context-pressure.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
@@ -615,9 +617,14 @@ export async function prepareEmbeddedAttemptHistory(
           ...switching,
           ...(previous ? { previous } : {}),
           // A fallback runs because the model before it failed. Only the account that served the
-          // chat has its cache.
+          // chat has its cache, and a saved account would now replace a plain provider key.
           previousAvailable:
             previous !== undefined &&
+            (previous.authProfileId !== undefined ||
+              listProfilesForProvider(
+                await ensureAuthProfileStoreAsync(attempt.agentDir, { config: attempt.config }),
+                previous.provider,
+              ).length === 0) &&
             !hasSessionActiveAutoModelFallback(sessionEntry) &&
             selected?.provider === attempt.provider &&
             selected.model === attempt.modelId,

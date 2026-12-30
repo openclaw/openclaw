@@ -354,6 +354,7 @@ export function createRequestBoundaryCompaction(params: {
         tokensBefore?: number;
         announced?: AnnouncedCompaction;
         transport?: CompactionTransportBudget;
+        onExtensionCancel?: () => void;
       },
     ): Promise<Error | undefined> => {
       const idle = source.precomputed;
@@ -455,6 +456,7 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     };
     let heldSummaryTried = false;
+    let vetoed = false;
     const applyHeldSummary = async (
       active: boolean,
       transport?: CompactionTransportBudget,
@@ -464,7 +466,7 @@ export function createRequestBoundaryCompaction(params: {
       const idle = idleKey
         ? promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget())
         : undefined;
-      if (idleKey && idle) {
+      if (idleKey && idle && !vetoed) {
         const requestView = captureSessionModelContextView(manager);
         const isAssembledHistoryCurrent = () =>
           assembledView?.isCurrent(manager, (id) => {
@@ -581,7 +583,7 @@ export function createRequestBoundaryCompaction(params: {
           if (idle.notesDue === true || (active && idle.notesDue)) {
             // The notes read the whole history, which the new model may have no room for.
             await runBoundaryMemoryCheckpoint(
-              previousRoute && params.modelSwitch?.previousAvailable ? idle.route : undefined,
+              params.modelSwitch?.previousAvailable ? previousRoute : undefined,
             );
           }
           heldSummaryTried = true;
@@ -589,6 +591,9 @@ export function createRequestBoundaryCompaction(params: {
             precomputed: idle,
             transport,
             announced,
+            onExtensionCancel: () => {
+              vetoed = true;
+            },
             ...(active ? { tokensBefore: outgoing.estimatedPromptTokens } : {}),
           });
           log.info(
@@ -857,6 +862,10 @@ export function createRequestBoundaryCompaction(params: {
     using announced = mayUseHeldSummary ? await settleRunningSummary() : undefined;
     if (mayUseHeldSummary) {
       await applyHeldSummary(true, transportBudget, announced);
+    }
+    if (vetoed) {
+      failed = true;
+      return continueWithoutCompaction();
     }
     const liveHistoryIncomplete =
       params.projectedHistory ||

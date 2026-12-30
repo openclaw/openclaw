@@ -22,6 +22,7 @@ import type {
   SimpleStreamOptions,
   StreamFn,
   Tool,
+  ToolResultMessage,
 } from "@openclaw/llm-core";
 import { hasRuntimeContextMarker } from "@openclaw/llm-core";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
@@ -47,6 +48,7 @@ import {
   classifyToolPairingFacts,
   resolveLegacyToolResultId,
 } from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
+import { isSyntheticMissingToolResult } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import {
   collectToolPairingMessageFact,
   isPlaceholderToolResult,
@@ -66,6 +68,7 @@ import {
   extractObservedOverflowTokenCount,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { dropOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
+import { pluginEnvelopeHas } from "../../embedded-agent-message-delivery.js";
 import { stripThinkingBlocksFromMessage } from "../../embedded-agent-runner/thinking-replay.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
@@ -162,13 +165,25 @@ export type CheckpointRequest = (
 ) => Promise<CheckpointReply>;
 
 /** What the assistant told the user in this message: its text, or what it sent to this chat. */
-function readAssistantReply(message: AssistantHistoryMessage): string {
+function readAssistantReply(
+  message: AssistantHistoryMessage,
+  results: ReadonlyMap<string, ToolResultMessage>,
+): string {
   const sent = (Array.isArray(message.content) ? message.content : []).flatMap((block) => {
     if (block.type !== "toolCall" || block.name !== "message") {
       return [];
     }
     const { action, target, message: text } = block.arguments;
-    return action === "send" && !target && typeof text === "string" ? [text] : [];
+    const result = results.get(block.id);
+    const delivered =
+      result !== undefined &&
+      !result.isError &&
+      !isSyntheticMissingToolResult(result) &&
+      block.arguments.dryRun !== true &&
+      !(["dryRun", "nonDelivery", "failure"] as const).some((signal) =>
+        pluginEnvelopeHas(result, signal),
+      );
+    return delivered && action === "send" && !target && typeof text === "string" ? [text] : [];
   });
   const text = extractCompactionMessageText(
     sent.length > 0 ? { ...message, content: [{ type: "text", text: sent.join("\n") }] } : message,
@@ -183,10 +198,16 @@ export function collectCheckpointMessages(
 ): CheckpointMessage[] {
   const position = new Map(pathEntries.map((entry, index) => [entry.id, index + 1]));
   const messages: CheckpointMessage[] = [];
+  const history = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages];
+  const results = new Map(
+    history.flatMap((message) =>
+      message.role === "toolResult" ? [[message.toolCallId, message] as const] : [],
+    ),
+  );
   let answered = "";
-  for (const message of [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]) {
+  for (const message of history) {
     if (message.role === "assistant") {
-      answered = readAssistantReply(message) || answered;
+      answered = readAssistantReply(message, results) || answered;
     }
     if (message.role !== "user") {
       continue;

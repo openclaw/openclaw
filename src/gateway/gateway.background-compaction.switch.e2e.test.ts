@@ -39,6 +39,7 @@ const fillTasks = async (key: string, size: number) => {
   fx.answerText = Array.from({ length: Math.ceil(((size / 1.2 - 32_000) * 4) / 37) }, () =>
     randomUUID(),
   ).join("\n");
+  const lastLine = fx.answerText.slice(-36);
   await send(key, TASKS[0]!, 1_000);
   fx.answerText = "Short answer.";
   for (const task of TASKS.slice(1, -1)) {
@@ -47,6 +48,7 @@ const fillTasks = async (key: string, size: number) => {
   await send(key, TASKS.at(-1)!, size);
   requests.length = 0;
   answers.length = 0;
+  return lastLine;
 };
 const missingTasks = (body: string) => TASKS.filter((task) => !body.includes(`${task} `));
 
@@ -58,12 +60,13 @@ describe("shared gateway (1M)", () => {
     fx.contextWindow = 1_000_000;
     await start();
     const key = "agent:main:switch-fits";
-    await fillTasks(key, 300_000);
+    const lastLine = await fillTasks(key, 300_000);
     await switchModel(key);
 
     await send(key, "Asked on the new model", 300_000);
     expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
     expect(missingTasks(answers.at(-1)!)).toEqual([]);
+    expect(answers.at(-1)).toContain(lastLine);
     await send(key, "Asked again on the new model", 300_000);
     expect(missingTasks(answers.at(-1)!)).toEqual([]);
     expect(requests).toEqual(["answer", "answer"]);
