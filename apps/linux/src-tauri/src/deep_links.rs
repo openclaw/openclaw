@@ -936,6 +936,17 @@ fn xdg_default(mime: &str) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
+fn handler_id(binary: &OsStr, profile: Option<&str>) -> String {
+    // Tauri used the binary name alone. Keep that ID for existing desktop
+    // preferences, but isolate the hand-test profile that ships the same binary name.
+    let name = binary.to_string_lossy();
+    match profile {
+        Some(profile) => format!("{name}-{profile}-handler.desktop"),
+        None => format!("{name}-handler.desktop"),
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn register_linux(
     app: &tauri::AppHandle,
     scheme: &str,
@@ -957,7 +968,7 @@ pub(crate) fn register_linux(
         return Ok(());
     };
     let product = &app.package_info().name;
-    let generated = format!("{}-handler.desktop", name.to_string_lossy());
+    let generated = handler_id(name, crate::test_profile::profile());
     let launcher = format!("{product}.desktop");
     let current_id = current.as_ref().and_then(|info| info.id());
     if current.is_some() && current_id.is_none() {
@@ -1472,6 +1483,17 @@ fn valid_package_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hand_test_build_has_its_own_launcher_for_the_same_binary_name() {
+        let binary = OsStr::new("openclaw-desktop");
+        assert_eq!(handler_id(binary, None), "openclaw-desktop-handler.desktop");
+        assert_eq!(
+            handler_id(binary, Some("aot-test")),
+            "openclaw-desktop-aot-test-handler.desktop"
+        );
+    }
 
     #[cfg(target_os = "linux")]
     fn make_executable(path: &Path) {
