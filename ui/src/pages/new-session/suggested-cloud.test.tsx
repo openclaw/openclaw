@@ -294,3 +294,28 @@ it("rereads in the background while the Gateway is still discovering backends", 
   });
   expect(reads).toBeGreaterThan(before);
 });
+
+it("keeps rereading for as long as the Gateway is still checking", async () => {
+  vi.useFakeTimers();
+  try {
+    let reads = 0;
+    const { gateway } = createDraftFixture({
+      methods: ["environments.list"],
+      scopes: ["operator.admin", "operator.read", "operator.write"],
+      request: async (method) => {
+        if (method !== "environments.list") {
+          return {};
+        }
+        reads += 1;
+        return reads > 60
+          ? { environments: [], profiles: [profile], suggestedProfiles: [suggestion] }
+          : { environments: [], profiles: [profile], suggestedProfilesChecking: true };
+      },
+    });
+    await gateway.refreshCloudProfiles();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(gateway.suggestedProfiles).toEqual([suggestion]);
+  } finally {
+    vi.useRealTimers();
+  }
+});

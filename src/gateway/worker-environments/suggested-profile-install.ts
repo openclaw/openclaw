@@ -6,26 +6,32 @@ import {
 } from "./node-bootstrap-dependencies.js";
 import { readPackageManifest } from "./node-bootstrap-package.js";
 
-export async function lacksBundledRuntime(
-  profile: Pick<CloudWorkerProfileConfig, "install">,
-  target: { platform: string; arch?: string } | undefined,
-): Promise<boolean> {
-  if ((profile.install ?? "bundle") !== "bundle" || !target) {
-    return false;
-  }
+type BundledRuntimeTargets = readonly { platform: string; arch: string }[] | undefined;
+
+export async function readBundledRuntimeTargets(): Promise<BundledRuntimeTargets> {
   const packageRoot = resolveOpenClawPackageRootSync({
     moduleUrl: import.meta.url,
     argv1: process.argv[1],
     cwd: process.cwd(),
   });
-  if (!packageRoot) {
+  return packageRoot
+    ? await collectNodeBootstrapDependencyTargets(
+        packageRoot,
+        await readPackageManifest(packageRoot),
+      )
+    : undefined;
+}
+
+export async function lacksBundledRuntime(
+  profile: Pick<CloudWorkerProfileConfig, "install">,
+  target: { platform: string; arch?: string } | undefined,
+  readTargets = readBundledRuntimeTargets,
+): Promise<boolean> {
+  if ((profile.install ?? "bundle") !== "bundle" || !target) {
     return false;
   }
-  const prepared = await collectNodeBootstrapDependencyTargets(
-    packageRoot,
-    await readPackageManifest(packageRoot),
-  );
-  return !includesNodeBootstrapTarget(prepared, target);
+  const prepared = await readTargets();
+  return prepared !== undefined && !includesNodeBootstrapTarget(prepared, target);
 }
 
 export async function resolveSuggestedProfileInstall(

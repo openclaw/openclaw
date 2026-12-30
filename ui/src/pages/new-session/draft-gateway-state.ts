@@ -231,6 +231,7 @@ export class DraftGatewayState {
           this.#suggestedProfilesValue = placeCatalog.suggestedProfiles;
         }
         this.#cloudProfilesReadyValue = true;
+        this.#suggestionCheckAttempt = 0;
         if (
           placeCatalog.suggestedProfilesChecking ||
           placeCatalog.suggestedProfiles.some((suggestion) => suggestion.checking)

@@ -253,11 +253,13 @@ it("explains systems a saved profile cannot start", async () => {
     { platform: "linux", arch: "x64", root: "/fixture", prefix: "" },
     { platform: "win32", arch: "x64", root: "/fixture", prefix: "" },
   ]);
+  vi.mocked(collectNodeBootstrapDependencyTargets).mockClear();
   expect(await reasons("openclaw")).toEqual([
     undefined,
     expect.stringContaining("no bundled runtime for macOS"),
     expect.stringContaining("native Windows"),
   ]);
+  expect(collectNodeBootstrapDependencyTargets).toHaveBeenCalledOnce();
   expect(await reasons()).toEqual([
     undefined,
     expect.stringContaining("no bundled runtime for macOS"),

@@ -6,7 +6,10 @@ import {
 } from "../method-scopes.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
 import { workerInferenceMetadata } from "../worker-environments/inference-placement.js";
-import { lacksBundledRuntime } from "../worker-environments/suggested-profile-install.js";
+import {
+  lacksBundledRuntime,
+  readBundledRuntimeTargets,
+} from "../worker-environments/suggested-profile-install.js";
 import { formatForLog } from "../ws-log.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
 
@@ -52,6 +55,7 @@ async function explainUnavailableSystems(
   profileId: string,
   systems: readonly WorkerOperatingSystem[],
   sandboxExec: boolean,
+  readTargets: typeof readBundledRuntimeTargets,
 ): Promise<WorkerOperatingSystem[]> {
   const service = context.workerEnvironmentService;
   const install = context.getRuntimeConfig().cloudWorkers?.profiles?.[profileId]?.install;
@@ -60,7 +64,7 @@ async function explainUnavailableSystems(
       return "This agent runtime can't use native Windows yet.";
     }
     const target = service?.resolveNodeRuntimeTarget?.(profileId, undefined, system.id);
-    return (await lacksBundledRuntime({ install }, target))
+    return (await lacksBundledRuntime({ install }, target, readTargets))
       ? `This Gateway has no bundled runtime for ${system.label}. Set the profile's install method to npm to use it.`
       : undefined;
   };
@@ -85,6 +89,8 @@ export async function listWorkerProfilesWithMachines(
   options: { sandboxExec?: boolean } = {},
 ) {
   const summaries = listWorkerProfiles(context);
+  let bundledTargets: ReturnType<typeof readBundledRuntimeTargets> | undefined;
+  const readTargets = () => (bundledTargets ??= readBundledRuntimeTargets());
   return await Promise.all(
     summaries.map(async (summary) => {
       const executionModes = (["worker-turn", "remote-exec"] as const).filter(
@@ -114,6 +120,7 @@ export async function listWorkerProfilesWithMachines(
                   summary.id,
                   operatingSystems,
                   options.sandboxExec === true,
+                  readTargets,
                 ),
               }
             : {},
