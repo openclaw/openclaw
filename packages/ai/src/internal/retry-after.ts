@@ -619,10 +619,9 @@ export function httpTimingStatusesConflict(
   return active !== undefined && declared !== undefined && active !== declared;
 }
 
-function httpDiagnosticTimingStatus(record: unknown): number | undefined {
-  const status = httpTimingStatus(record);
-  if (status !== undefined || ownDataValue(record, "statusCode") !== undefined) {
-    return status;
+function googleRestHttpTimingStatus(record: unknown): number | undefined {
+  if (ownDataValue(record, "statusCode") !== undefined) {
+    return undefined;
   }
   // AIP-193 represents these Google REST errors as a numeric HTTP code
   // paired with its canonical RPC status.
@@ -632,6 +631,10 @@ function httpDiagnosticTimingStatus(record: unknown): number | undefined {
     (code === 503 && rpcStatus === "UNAVAILABLE")
     ? code
     : undefined;
+}
+
+export function httpDiagnosticTimingStatus(record: unknown): number | undefined {
+  return httpTimingStatus(record) ?? googleRestHttpTimingStatus(record);
 }
 
 function normalizeHttpRetryRecord(
@@ -644,8 +647,10 @@ function normalizeHttpRetryRecord(
   if (
     !record ||
     remaining <= 0 ||
-    (checkResponseStatus &&
-      httpTimingStatusesConflict(transportStatus, httpDiagnosticTimingStatus(record)))
+    httpTimingStatusesConflict(
+      transportStatus,
+      checkResponseStatus ? httpDiagnosticTimingStatus(record) : googleRestHttpTimingStatus(record),
+    )
   ) {
     return undefined;
   }
@@ -698,9 +703,7 @@ function normalizeHttpRetryRecord(
   }
   if (Array.isArray(record.attempts)) {
     const selected = lastProviderAttempt(record.attempts);
-    const attemptStatus = checkResponseStatus
-      ? httpDiagnosticTimingStatus(selected)
-      : httpTimingStatus(selected);
+    const attemptStatus = httpDiagnosticTimingStatus(selected);
     const selectedStatus = attemptStatus ?? transportStatus;
     // The recorded attempt can establish a new status for its own details.
     const attempt = normalizeHttpRetryRecord(
@@ -876,7 +879,8 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     return maxDefined(...delays);
   };
   const filter = (text: string) => withoutRejectedInput(text, { timing: true });
-  const fallback = !body && !Array.isArray(decoded);
+  // A structured body rejected by status must not re-enter as raw text.
+  const fallback = typeof decoded === "string";
   const floorSeconds = maxDefined(
     headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
     nestedRetryInfoSeconds(

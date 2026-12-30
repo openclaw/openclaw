@@ -1135,8 +1135,38 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
   const nestedRetryInfo = () => ({
     details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
   });
+  const googleRestTimingCases = [
+    { name: "stale Google 429", code: 429, status: "RESOURCE_EXHAUSTED", wait: 2_000 },
+    { name: "matching Google 503", code: 503, status: "UNAVAILABLE", wait: 75_000 },
+    {
+      name: "selected Google 429",
+      code: 429,
+      status: "RESOURCE_EXHAUSTED",
+      wait: 75_000,
+      proxy: true,
+    },
+    { name: "application 429", code: 429, status: "APPLICATION_QUOTA", wait: 75_000 },
+    { name: "unqualified code 429", code: 429, wait: 75_000 },
+    { name: "inconsistent Google pair", code: 429, status: "UNAVAILABLE", wait: 75_000 },
+    { name: "gRPC quota code", code: 8, status: "RESOURCE_EXHAUSTED", wait: 75_000 },
+  ];
   it.each(
     [
+      ...googleRestTimingCases.flatMap(({ name, code, status, wait, proxy }) => {
+        const error = { code, status, ...nestedRetryInfo() };
+        const diagnostic = proxy
+          ? { code: 503, status: "UNAVAILABLE", attempts: [{ code, status, details: { error } }] }
+          : error;
+        return [
+          { name: `${name} as the direct HTTP body`, body: diagnostic, wait, typed: true },
+          {
+            name: `${name} in direct HTTP body.error`,
+            body: { error: diagnostic },
+            wait,
+            typed: true,
+          },
+        ];
+      }),
       { name: "matching text", response: { status: 503, error: carrierWaitMessage }, wait: 75_000 },
       { name: "stale text", response: { status: 429, error: carrierWaitMessage }, wait: 2_000 },
       {
@@ -1245,21 +1275,7 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         typed: true,
       },
       ...(["error", "body", "data"] as const).flatMap((carrier) =>
-        [
-          { name: "stale Google 429", code: 429, status: "RESOURCE_EXHAUSTED", wait: 2_000 },
-          { name: "matching Google 503", code: 503, status: "UNAVAILABLE", wait: 75_000 },
-          {
-            name: "selected Google 429",
-            code: 429,
-            status: "RESOURCE_EXHAUSTED",
-            wait: 75_000,
-            proxy: true,
-          },
-          { name: "application 429", code: 429, status: "APPLICATION_QUOTA", wait: 75_000 },
-          { name: "unqualified code 429", code: 429, wait: 75_000 },
-          { name: "inconsistent Google pair", code: 429, status: "UNAVAILABLE", wait: 75_000 },
-          { name: "gRPC quota code", code: 8, status: "RESOURCE_EXHAUSTED", wait: 75_000 },
-        ].flatMap(({ name, code, status, wait, proxy }) =>
+        googleRestTimingCases.flatMap(({ name, code, status, wait, proxy }) =>
           [false, true].map((serialized) => {
             const error = { code, status, ...nestedRetryInfo() };
             const diagnostic = proxy
@@ -1285,11 +1301,11 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
       ),
     ].flatMap((test) => [false, true].map((managed) => Object.assign({ managed }, test))),
   )("uses active Vertex response carrier timing ($name, managed $managed)", async (test) => {
-    const { response: carrierResponse, managed, wait } = test;
+    const { managed, wait } = test;
     vi.useFakeTimers();
     vi.stubEnv("GOOGLE_CLOUD_PROJECT", "fixture");
     vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
-    const body = { response: carrierResponse };
+    const body = "body" in test ? test.body : { response: test.response };
     const started = Date.now();
     const sentAt: number[] = [];
     guardedFetch.mockReset().mockImplementation(async () => {

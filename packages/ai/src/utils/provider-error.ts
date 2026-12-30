@@ -4,6 +4,7 @@ import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { ownDataValue } from "../internal/provider-attempt.js";
 import {
+  httpDiagnosticTimingStatus,
   httpTimingStatus,
   httpTimingStatusesConflict,
   resolveProviderErrorRetrySeconds,
@@ -209,9 +210,8 @@ export function providerTimingBody(snapshot: unknown): {
     // A matching upstream attempt cannot make a different SDK response current.
     if (
       transport &&
-      [transport, envelope].some((entry) =>
-        httpTimingStatusesConflict(activeHttpStatus, httpTimingStatus(entry)),
-      )
+      (httpTimingStatusesConflict(activeHttpStatus, httpTimingStatus(transport)) ||
+        httpTimingStatusesConflict(activeHttpStatus, httpDiagnosticTimingStatus(envelope)))
     ) {
       return [];
     }
@@ -224,7 +224,7 @@ export function providerTimingBody(snapshot: unknown): {
       !Array.isArray(sdk.details) ||
       (transport &&
         !sdkAttempt &&
-        httpTimingStatusesConflict(activeHttpStatus, httpTimingStatus(sdk)))
+        httpTimingStatusesConflict(activeHttpStatus, httpDiagnosticTimingStatus(sdk)))
     ) {
       return [];
     }

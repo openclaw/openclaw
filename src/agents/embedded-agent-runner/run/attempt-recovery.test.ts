@@ -1598,6 +1598,74 @@ describe("recoverEmbeddedRunAttempt", () => {
     },
   );
 
+  it.each(
+    (["error", "body", "data"] as const).flatMap((carrier) =>
+      [false, true].flatMap((projected) =>
+        [
+          { name: "stale Google 429", code: 429, status: "RESOURCE_EXHAUSTED", wait: 2_000 },
+          { name: "matching Google 503", code: 503, status: "UNAVAILABLE", wait: 75_000 },
+          {
+            name: "selected upstream Google 429",
+            code: 429,
+            status: "RESOURCE_EXHAUSTED",
+            wait: 75_000,
+            proxy: true,
+          },
+          { name: "application 429", code: 429, status: "APPLICATION_QUOTA", wait: 75_000 },
+          { name: "unqualified code 429", code: 429, wait: 75_000 },
+          { name: "inconsistent Google pair", code: 429, status: "UNAVAILABLE", wait: 75_000 },
+          { name: "gRPC quota code", code: 8, status: "RESOURCE_EXHAUSTED", wait: 75_000 },
+        ].map((test) => Object.assign({ carrier, projected }, test)),
+      ),
+    ),
+  )(
+    "paces matching-headline SDK companions ($name in response.$carrier, projected $projected)",
+    async ({ carrier, projected, code, status, wait, proxy }) => {
+      const message = "Provider temporarily unavailable";
+      const label = { message, code, status };
+      const diagnostic = {
+        ...label,
+        details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+      };
+      const primary = proxy
+        ? { status: 503, attempts: [{ ...label, details: { error: label } }] }
+        : { message };
+      const companion = proxy
+        ? { status: 503, attempts: [{ ...label, details: { error: diagnostic } }] }
+        : diagnostic;
+      const error = Object.assign(new Error(message), {
+        status: 503,
+        headers: { "retry-after": "2" },
+        errorBody: primary,
+        response: {
+          status: 503,
+          [carrier]: carrier === "error" ? companion : { error: companion },
+        },
+      });
+      const projection = projected ? projectProviderError(error) : undefined;
+      const scenario = {
+        noTools: true,
+        replaySafe: true,
+        providerRetryMaxRetries: 1,
+        providerRetryMaxDelayMs: wait,
+      };
+      if (projection) {
+        const { requests } = await countRequests({
+          ...scenario,
+          assistant: buildEmbeddedRunnerAssistant(projection),
+        });
+        expect.soft(projection.retryAfterMs).toBe(wait);
+        expect.soft(requests).toBe(2);
+        expect(projection.errorBody).toContain(message);
+      } else {
+        const fixture = await recoverAfterTransportDrop({ ...scenario, ...promptError(error) });
+        expect(fixture.recovery.action).toBe("retry");
+        await expect(fixture.recover()).rejects.toBe(error);
+      }
+      expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(wait, undefined);
+    },
+  );
+
   const pacingNow = Date.parse("2026-06-11T00:00:00.000Z");
   const shortWait = { "retry-after": "2" };
   const rejectedBatch = JSON.stringify([
