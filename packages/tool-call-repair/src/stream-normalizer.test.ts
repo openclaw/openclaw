@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import {
+  captureStreamToolTiming,
+  getAssistantEventTimes,
+  recordAssistantEventSnapshot,
+} from "../../llm-core/src/utils/event-stream.js";
 import { createForcedScrubSnapshot } from "./stream-normalizer-snapshot.js";
 import {
   normalizePlainTextToolCallStreamEvents as normalizeStream,
@@ -318,33 +323,45 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
         delta: i === 256 ? "visible" : "\t",
         partial: { marker: i },
       }));
-      const projectEventTiming = vi.fn();
-      const trim = vi.spyOn(String.prototype, "trim");
+      const clock = vi.spyOn(Date, "now");
+      try {
+        for (const [i, event] of fragments.entries()) {
+          clock.mockReturnValue(i);
+          recordAssistantEventSnapshot(event, undefined);
+        }
+      } finally {
+        clock.mockRestore();
+      }
+      const scan = vi.spyOn(RegExp.prototype, "test");
       let events;
       let scans;
       try {
         events = await collect([textEvent(xmlParameter + "pending"), ...fragments], {
           ...streamOptions,
-          projectEventTiming,
-          resolveQueueToolTiming: () => (observed ? () => undefined : undefined),
+          ...captureStreamToolTiming({}, observed),
         });
-        scans = trim.mock.contexts.filter(
-          (value) => String(value).startsWith("\t") && (!observed || String(value).length > 1),
-        ).length;
+        scans = scan.mock.calls.filter(([text], i) => {
+          const pattern = scan.mock.contexts[i];
+          return (
+            pattern instanceof RegExp &&
+            pattern.source === "\\S" &&
+            typeof text === "string" &&
+            text.startsWith("\t") &&
+            (!observed || text.length > 1)
+          );
+        }).length;
       } finally {
-        trim.mockRestore();
+        scan.mockRestore();
       }
       const deltas = events.filter((event) => event.type === type);
       expect(deltas).toMatchObject([
         { delta: "\t".repeat(256) + "visible", partial: { marker: 256 } },
       ]);
+      const timing = getAssistantEventTimes(deltas[0]!);
       if (observed) {
-        expect(projectEventTiming).toHaveBeenCalledWith(
-          fragments[256],
-          deltas[0],
-          false,
-          expect.objectContaining({ last: fragments[256] }),
-        );
+        expect(timing).toMatchObject({ first: 256, last: 256 });
+      } else {
+        expect(timing).toBeUndefined();
       }
       expect(scans).toBe(0);
     },
@@ -359,22 +376,22 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
         delta: index === 1 ? "visible" : "",
         partial: { marker: index },
       }));
-      const record = vi.fn();
-      const projectEventTiming = vi.fn();
-      const events = await collect([textEvent(xmlParameter + "pending"), ...fragments], {
-        ...streamOptions,
-        projectEventTiming,
-        resolveQueueToolTiming: () => ({ record }),
-      });
-      const deltas = events.filter((event) => event.type === type);
-      expect(deltas).toMatchObject([{ delta: "visible", partial: { marker: 256 } }]);
-      expect(projectEventTiming).toHaveBeenCalledWith(
-        fragments[0],
-        deltas[0],
-        false,
-        expect.objectContaining({ last: fragments[256] }),
-      );
-      expect(record).toHaveBeenCalledTimes(1);
+      const visible = fragments[1]!;
+      recordAssistantEventSnapshot(visible, 60);
+      const empty = new Set<unknown>(fragments.slice(2, -1));
+      const read = vi.spyOn(WeakMap.prototype, "get");
+      try {
+        const events = await collect([textEvent(xmlParameter + "pending"), ...fragments], {
+          ...streamOptions,
+          ...captureStreamToolTiming({}, undefined),
+        });
+        const deltas = events.filter((event) => event.type === type);
+        expect(deltas).toMatchObject([{ delta: "visible", partial: { marker: 256 } }]);
+        expect(getAssistantEventTimes(deltas[0]!)?.snapshotAt).toBe(60);
+        expect(read.mock.calls.some(([key]) => empty.has(key))).toBe(false);
+      } finally {
+        read.mockRestore();
+      }
     },
   );
 

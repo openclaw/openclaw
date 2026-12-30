@@ -46,19 +46,17 @@ type ResponsesOutputIdentityItem = {
   call_id?: string | null;
 };
 
-export function retainsResponsesToolArguments(
-  source: string,
-  raw: string,
-  accepted?: ToolCall["arguments"],
+export function retainedResponsesArguments(
+  accepted: Pick<ToolCall, "arguments" | "argumentsSignature">,
 ) {
-  if (raw.startsWith(source)) {
-    return true;
-  }
-  const original = parseJsonObjectPreservingUnsafeIntegers(source);
-  return (
-    original !== null &&
-    isDeepStrictEqual(original, accepted ?? parseJsonObjectPreservingUnsafeIntegers(raw))
-  );
+  const raw = accepted.argumentsSignature?.raw ?? JSON.stringify(accepted.arguments);
+  return (source: string) => {
+    if (raw.startsWith(source)) {
+      return true;
+    }
+    const parsed = parseJsonObjectPreservingUnsafeIntegers(source);
+    return parsed !== null && isDeepStrictEqual(parsed, accepted.arguments);
+  };
 }
 
 type ResponsesOutputState = {
@@ -1080,11 +1078,8 @@ export function createResponsesOutputTracker(
         ) {
           return;
         }
-        const raw = content.argumentsSignature?.raw ?? JSON.stringify(content.arguments);
-        const retained = entries.find(
-          ({ part }) =>
-            part?.text && retainsResponsesToolArguments(part.text, raw, content.arguments),
-        );
+        const retains = retainedResponsesArguments(content);
+        const retained = entries.find(({ part }) => part?.text && retains(part.text));
         if (retained) {
           (options.requestObservation.toolSnapshots ??= []).push({
             contentIndex,
@@ -1106,21 +1101,23 @@ export function createResponsesOutputTracker(
         return;
       }
       const parts = typeof content === "string" ? [] : content.map(sourcePart);
-      let trimmed: Map<SnapshotPart, TrimmedSeed> | undefined;
       const project = typeof content === "string" ? undefined : options?.projectSnapshotText;
-      const current = fromSlot ? undefined : history.current;
-      let offset = 0;
+      const alignment =
+        !fromSlot && history.current
+          ? alignTextSnapshots(history.current, history.priorParts, parts, Boolean(project))
+          : undefined;
+      let end = 0;
       const offsets =
         project &&
-        parts.map((part) => {
-          const start = offset;
-          offset += part.text.length;
+        parts.map(({ text }) => {
+          const start = end;
+          end += text.length;
           return start;
         });
-      const alignment = current
-        ? alignTextSnapshots(current, history.priorParts, parts, Boolean(project))
-        : undefined;
-      for (const candidate of entries) {
+      let trimmed: Map<SnapshotPart, TrimmedSeed> | undefined;
+      const survivingSource = (
+        candidate: Snapshot,
+      ): { text: string; offset?: number; seed?: string } | undefined => {
         const seed = candidate.part;
         if (
           !sameMessage ||
@@ -1128,22 +1125,15 @@ export function createResponsesOutputTracker(
           !sameIdentity(seed.itemId, completed.id) ||
           (!project && !/\S/u.test(seed.text))
         ) {
-          candidates.delete(candidate);
-          continue;
+          return undefined;
         }
         if (fromSlot) {
           const slot = candidate.slotIndex === undefined ? undefined : parts[candidate.slotIndex];
-          if (!slot || slot.refusal !== seed.refusal || !slot.text.startsWith(seed.text)) {
-            candidates.delete(candidate);
-            continue;
-          }
-          if (project) {
-            if (contentIndex !== undefined) {
-              includeText(contentIndex, candidate, seed.text, offsets?.[slot.index]);
-            }
-            continue;
-          }
-        } else if (alignment && candidate.source) {
+          return slot && slot.refusal === seed.refusal && slot.text.startsWith(seed.text)
+            ? { text: seed.text, offset: offsets?.[slot.index] }
+            : undefined;
+        }
+        if (alignment && candidate.source) {
           let retained = seed.text;
           let at = alignment(candidate.source, retained, 0);
           if (at === undefined && project) {
@@ -1154,22 +1144,26 @@ export function createResponsesOutputTracker(
               at = alignment(candidate.source, retained, fragment.inside);
             }
           }
-          if (at === undefined) {
-            candidates.delete(candidate);
-            continue;
-          }
-          if (project) {
-            if (contentIndex !== undefined) {
-              if (typeof at === "number") {
-                includeText(contentIndex, candidate, retained, at);
-              } else {
-                includeText(contentIndex, candidate, at.text, offsets?.[at.index], retained);
-              }
-            }
-            continue;
-          }
-        } else if (typeof content !== "string" || !content.includes(seed.text)) {
+          return at === undefined
+            ? undefined
+            : typeof at === "number"
+              ? { text: retained, offset: at }
+              : { text: at.text, offset: offsets?.[at.index], seed: retained };
+        }
+        return typeof content === "string" && content.includes(seed.text)
+          ? { text: seed.text, offset: 0 }
+          : undefined;
+      };
+      for (const candidate of entries) {
+        const retained = survivingSource(candidate);
+        if (!retained) {
           candidates.delete(candidate);
+          continue;
+        }
+        if (project) {
+          if (contentIndex !== undefined) {
+            includeText(contentIndex, candidate, retained.text, retained.offset, retained.seed);
+          }
           continue;
         }
         candidate.confirmed = true;
