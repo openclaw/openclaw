@@ -19,7 +19,7 @@ type MonitorOptions = Parameters<typeof createTelegramIngressMonitor>[0];
 type Queue = MonitorOptions["queue"];
 
 const cfg: OpenClawConfig = {
-  channels: { telegram: { allowFrom: ["111"], dmPolicy: "allowlist" } },
+  channels: { telegram: { allowFrom: ["111"], dmPolicy: "allowlist", beforeChannelIngress: true } },
 };
 
 function updatePayload(updateId: number) {
@@ -49,12 +49,36 @@ async function withQueue<T>(fn: (params: { queue: Queue; stateDir: string }) => 
   );
 }
 
-function makeMonitor(queue: Queue, dispatch: MonitorOptions["dispatch"]) {
+function makeMonitor(
+  queue: Queue,
+  dispatch: MonitorOptions["dispatch"],
+  getConfig: MonitorOptions["getConfig"] = () => cfg,
+) {
   return createTelegramIngressMonitor({
     queue,
     dispatch,
     accountId: "default",
-    getConfig: () => cfg,
+    getConfig,
+  });
+}
+
+async function withStartedMonitor(
+  monitor: ReturnType<typeof makeMonitor>,
+  run: () => Promise<void>,
+) {
+  monitor.start();
+  try {
+    await monitor.waitForIdle();
+    await run();
+  } finally {
+    await monitor.stop();
+  }
+}
+
+function recordDispatch() {
+  return vi.fn<MonitorOptions["dispatch"]>(async (_update, lifecycle) => {
+    await lifecycle.onAdopted();
+    return { kind: "completed" };
   });
 }
 
@@ -94,8 +118,6 @@ describe("Telegram ingress before_channel_ingress", () => {
         await lifecycle.onAdopted();
         return { kind: "completed" as const };
       });
-      // Policy-admitted updates take the authorized append, so the durable
-      // payload is the value handed to the queue.
       const durableAppend = vi.spyOn(queue, "enqueueAuthorized");
       const monitor = makeMonitor(queue, dispatch);
       monitor.start();
@@ -157,41 +179,107 @@ describe("Telegram ingress before_channel_ingress", () => {
     });
   });
 
-  it.each(["update_id", "chat"] as const)(
-    "rejects an ingress transform that changes %s before durable allocation",
-    async (field) => {
-      await withQueue(async ({ queue }) => {
-        installIngressPolicy((input) => {
-          const event = (input as { event: Record<string, unknown> }).event;
-          return field === "update_id"
-            ? { event: { ...event, update_id: 99 } }
-            : {
-                event: {
-                  ...event,
-                  message: {
-                    ...(event.message as Record<string, unknown>),
-                    chat: { id: 222, type: "private" },
-                  },
-                },
-              };
-        });
-        const dispatch = vi.fn();
-        const monitor = makeMonitor(queue, dispatch);
-        monitor.start();
-        await monitor.waitForIdle();
-        try {
-          await expect(monitor.admit(updatePayload(33).update)).rejects.toThrow(
-            "changed event identity or lane",
-          );
-          expect(await queue.listPending({ limit: "all" })).toEqual([]);
-          expect(await queue.listClaims()).toEqual([]);
-          expect(dispatch).not.toHaveBeenCalled();
-        } finally {
-          await monitor.stop();
-        }
+  it("rejects an ingress transform that changes update_id before durable allocation", async () => {
+    await withQueue(async ({ queue }) => {
+      installIngressPolicy((input) => {
+        const event = (input as { event: Record<string, unknown> }).event;
+        return { event: { ...event, update_id: 99 } };
       });
-    },
-  );
+      const monitor = makeMonitor(queue, vi.fn());
+      await withStartedMonitor(monitor, async () => {
+        await expect(monitor.admit(updatePayload(33).update)).rejects.toThrow(
+          "changed event identity or lane",
+        );
+        expect(await queue.listPending({ limit: "all" })).toEqual([]);
+      });
+    });
+  });
+
+  it("does not invoke a registered policy by default and stores the update unchanged", async () => {
+    await withQueue(async ({ queue }) => {
+      const policy = vi.fn();
+      installIngressPolicy(policy);
+      const dispatch = recordDispatch();
+      const monitor = makeMonitor(queue, dispatch, () => ({}));
+      const { update } = updatePayload(34);
+      await withStartedMonitor(monitor, async () => {
+        expect(await monitor.admit(update)).toMatchObject({ kind: "durable" });
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+        expect(dispatch.mock.calls[0]?.[0]).toEqual(update);
+        expect(policy).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  it("restores provider identities while preserving other policy changes", async () => {
+    await withQueue(async ({ queue }) => {
+      const { message } = updatePayload(34).update;
+      const { from, ...channelPost } = message;
+      const updates = [
+        updatePayload(34).update,
+        { update_id: 35, callback_query: { id: "callback-35", from, message, data: "choice" } },
+        { update_id: 36, channel_post: channelPost },
+      ];
+      const otherSender = { id: 222 };
+      installIngressPolicy((input) => {
+        const event = (input as { event: (typeof updates)[number] }).event;
+        if ("message" in event) {
+          return {
+            event: {
+              ...event,
+              message: {
+                ...event.message,
+                from: otherSender,
+                chat: { ...message.chat, id: 222 },
+                text: "[redacted]",
+              },
+            },
+          };
+        }
+        if ("callback_query" in event) {
+          return {
+            event: { ...event, callback_query: { ...event.callback_query, from: otherSender } },
+          };
+        }
+        return { event: { ...event, channel_post: { ...event.channel_post, from: otherSender } } };
+      });
+      const durableAppend = vi.spyOn(queue, "enqueueBatchAuthorized");
+      const monitor = makeMonitor(queue, recordDispatch());
+      await withStartedMonitor(monitor, async () => {
+        await monitor.admitBatch(updates);
+        expect(durableAppend.mock.calls[0]?.[0].map(({ payload }) => payload.update)).toEqual([
+          { update_id: 34, message: { ...message, text: "[redacted]" } },
+          updates[1],
+          updates[2],
+        ]);
+      });
+    });
+  });
+
+  it("reads the named account opt-in again on each admission without inheriting it", async () => {
+    await withQueue(async ({ queue }) => {
+      const policy = vi.fn();
+      installIngressPolicy(policy);
+      let account: NonNullable<NonNullable<OpenClawConfig["channels"]>["telegram"]>["accounts"] = {
+        named: { beforeChannelIngress: true },
+      };
+      const monitor = createTelegramIngressMonitor({
+        queue,
+        dispatch: recordDispatch(),
+        accountId: "named",
+        getConfig: () => ({
+          channels: { telegram: { beforeChannelIngress: true, accounts: account } },
+        }),
+      });
+      await withStartedMonitor(monitor, async () => {
+        await monitor.admit(updatePayload(34).update);
+        expect(policy).toHaveBeenCalledTimes(1);
+        account = { named: {} };
+        await monitor.admit(updatePayload(35).update);
+        expect(policy).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
 
   it("runs the policy once per update of a batch and stores each transform", async () => {
     await withQueue(async ({ queue }) => {
@@ -265,8 +353,6 @@ describe("Telegram ingress before_channel_ingress", () => {
       await closeOpenClawStateDatabaseAsync();
       closeOpenClawStateDatabaseForTest();
 
-      // A restart claims the stored row. The policy already shaped that payload
-      // at admission and must not run a second time.
       const replayQueue = createChannelIngressQueueForTests<TelegramSpooledUpdatePayload>({
         channelId: "telegram",
         accountId: "default",

@@ -10,6 +10,7 @@ import {
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTelegramAccountConfig } from "./account-config.js";
 import {
   fitsTelegramCallbackData,
   hasTelegramApprovalCallbackPrefix,
@@ -43,6 +44,7 @@ import {
 import { hasTelegramQuestionCallbackPrefix } from "./question-callback-data.js";
 import { getTelegramSequentialKey } from "./sequential-key.js";
 import { normalizeTelegramStateAccountId } from "./state-account-id.js";
+import { restoreTelegramProviderIdentity } from "./telegram-ingress-identity.js";
 import { isTelegramIngressLegacyControlText } from "./telegram-ingress-legacy-control.js";
 import {
   resolveTelegramIngressNonRetryableFailure,
@@ -366,11 +368,15 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
       }
       return inspect(update, context);
     },
-    // Opt in to before_channel_ingress before the durable spool row is written,
-    // so a registered policy also sees updates that DM or group access would
-    // later refuse. Admission re-inspects a transformed value and rejects a
-    // changed update identity or lane.
     prepareAdmission: async (update, { signal }) => {
+      const cfg = params.getConfig();
+      const telegram = cfg.channels?.telegram;
+      const account = Object.keys(telegram?.accounts ?? {}).length
+        ? resolveTelegramAccountConfig(cfg, params.accountId)
+        : telegram;
+      if (account?.beforeChannelIngress !== true) {
+        return undefined;
+      }
       const prepared = await prepareChannelIngressEvent(update, {
         channelId: "telegram",
         accountId: params.accountId,
@@ -379,7 +385,10 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
       if (!prepared) {
         return undefined;
       }
-      return { raw: prepared.event, assertCurrent: prepared.assertCurrent };
+      return {
+        raw: restoreTelegramProviderIdentity(update, prepared.event),
+        assertCurrent: prepared.assertCurrent,
+      };
     },
     reuseAdmissionFactsForFreshClaims: true,
     payload: {

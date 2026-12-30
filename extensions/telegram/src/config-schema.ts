@@ -259,6 +259,7 @@ const TelegramAccountSchemaBase = z
     }),
     linkPreview: z.boolean().optional(),
     silentErrorReplies: z.boolean().optional(),
+    beforeChannelIngress: z.boolean().optional(),
     errorPolicy: TelegramErrorPolicySchema,
     apiRoot: z.string().url().optional(),
     trustedLocalFileRoots: z

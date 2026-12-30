@@ -101,6 +101,11 @@ Primary reference: [Configuration reference - Telegram](/gateway/config-channels
 - actions/capabilities: `capabilities.inlineButtons`, `actions.sendMessage|editMessage|deleteMessage|reactions|sticker|createForumTopic|editForumTopic`
 - reactions: `reactionNotifications`, `reactionLevel`
 - errors: `errorPolicy`, `silentErrorReplies`
+- ingress policy: `beforeChannelIngress` (default: `false`). Set
+  `channels.telegram.beforeChannelIngress: true` for a single account or
+  `channels.telegram.accounts.<id>.beforeChannelIngress: true` for each named
+  account you want to enable. The [plugin hook](/plugins/hooks#before-durable-channel-ingress)
+  sees raw updates before Telegram sender access checks.
 - writes/history: `configWrites`, `historyLimit`, `dmHistoryLimit`, `dms.*.historyLimit`
 
 </Accordion>

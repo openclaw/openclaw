@@ -197,7 +197,10 @@ provider's raw value, not a normalized chat message, so validate its shape. Retu
 previous handler's replacement. Pass `signal` into your I/O.
 
 Discord and Telegram emit this hook inside ordered admission before serializing
-or writing their durable queue. Other channel plugins can opt in through the
+or writing their durable queue. Telegram emits it only when the operator enables
+`beforeChannelIngress` for the account. It can see updates that sender access
+checks later refuse; Telegram restores provider identity fields before storage.
+Other channel plugins can opt in through the
 [ingress monitor preparation contract](/plugins/sdk-channel-outbound#durable-ingress-monitors).
 If a handler fails or times out (15 seconds by default), the message is refused and the
 original is not stored.
