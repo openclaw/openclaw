@@ -21,7 +21,7 @@ export type OutboundSessionContext = {
 
 export type HistoryDestinationSessionContext = OutboundSessionContext & {
   historySessionKey: string;
-  historySource?: { conversation: ConversationRef; boundSessionKey?: string } | null;
+  historySource: { conversation: ConversationRef; boundSessionKey?: string } | null;
 };
 
 export function isHistoryDestinationSessionContext(

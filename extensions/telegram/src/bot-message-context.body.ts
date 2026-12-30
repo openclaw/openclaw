@@ -31,6 +31,7 @@ import {
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { NormalizedAllowFrom } from "./bot-access.js";
@@ -92,6 +93,7 @@ export async function resolveTelegramInboundBody(params: {
   resolvedThreadId?: number;
   threadSpec: TelegramThreadSpec;
   routeAgentId?: string;
+  route?: ResolvedAgentRoute;
   effectiveGroupAllow: NormalizedAllowFrom;
   effectiveDmAllow: NormalizedAllowFrom;
   groupConfig?: TelegramGroupConfig | TelegramDirectConfig;
@@ -265,11 +267,13 @@ export async function resolveTelegramInboundBody(params: {
         MessageSid: String(msg.message_id),
         ChatType: isGroup ? "group" : "direct",
         SessionKey: sessionKey,
+        AgentId: routeAgentId,
         MessageThreadId: replyThreadId,
         media: materializedMedia,
       };
       preflightTranscript = await transcribeFirstAudio({
         ctx: tempCtx,
+        route: params.route,
         cfg,
         agentDir: undefined,
       });

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentIds, resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
+import { resolveConversationBindingSelection } from "../channels/conversation-binding-route-facts.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { isUnobservedDirectParticipant } from "../config/sessions/conversation-record-policy.js";
@@ -16,6 +17,7 @@ import {
   resolveOutboundSessionRoute,
   type OutboundSessionRoute,
 } from "../infra/outbound/outbound-session.js";
+import { getSessionBindingService } from "../infra/outbound/session-binding-service.js";
 import {
   isHistoryDestinationSessionContext,
   type HistoryDestinationSessionContext,
@@ -36,7 +38,6 @@ import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { deliveryContextKey, hasDeliveryTargetFields } from "../utils/delivery-context.shared.js";
 import type { BackgroundPayloadsCommit } from "./background-result-payloads.js";
 import type { BackgroundSessionResultProvenance } from "./background-session-result.js";
-import { readBindingSelection } from "./binding-selection.js";
 
 export type ConfirmedVisibleMessageParams = {
   config: OpenClawConfig;
@@ -355,11 +356,14 @@ async function stillSelectsHistorySession({
   historySource,
 }: HistoryDestinationSessionContext) {
   if (!historySource) {
-    return historySource !== null;
+    return false;
   }
   const { conversation, boundSessionKey } = historySource;
   try {
-    const selected = await readBindingSelection(conversation);
+    const current = resolveConversationBindingSelection(
+      await getSessionBindingService().resolveByConversationAsync(conversation),
+    );
+    const selected = current.kind === "agent" ? current.sessionKey : undefined;
     return selected === boundSessionKey || selected === historySessionKey;
   } catch {
     return boundSessionKey === undefined;

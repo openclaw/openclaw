@@ -384,6 +384,7 @@ export const buildTelegramMessageContext = async ({
     nativeCommandNames,
     accountId: account.accountId,
     routeAgentId: route.agentId,
+    route,
     sessionKey,
     acpBinding: bindingMode.kind === "configured",
     effectiveDmAllow: dmAllow.effectiveAllow,

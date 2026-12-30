@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Bot } from "grammy";
 import type { Message, Update } from "grammy/types";
@@ -6,12 +6,17 @@ import type { OpenClawConfig, TelegramGroupConfig } from "openclaw/plugin-sdk/co
 import * as conversationRuntime from "openclaw/plugin-sdk/conversation-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { clearInternalHooks, registerInternalHook } from "openclaw/plugin-sdk/hook-runtime";
+import type * as MediaRuntime from "openclaw/plugin-sdk/media-runtime";
 import {
   createTestRegistry,
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import {
+  listSessionEntriesAsync,
+  loadTranscriptEvents,
+  upsertSessionEntry,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { makeDirectTelegramConfig } from "./bot.config.test-support.js";
 import {
@@ -533,6 +538,78 @@ it("preserves named-account DM topic voice echo routing without a group mention"
     '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "hello from a voice note"',
   );
 });
+
+it.each([
+  { change: "keeps", history: ["agent:alpha:fork"] },
+  { change: "loses", history: [] },
+])(
+  "follows a voice echo whose topic $change its fork after routing",
+  async ({ change, history }) => {
+    const actual = await vi.importActual<typeof MediaRuntime>("openclaw/plugin-sdk/media-runtime");
+    const voicePath = harness.state.statePath("media", "inbound", "voice.ogg");
+    mkdirSync(path.dirname(voicePath), { recursive: true });
+    writeFileSync(voicePath, Buffer.alloc(4096, 1));
+    let bound = true;
+    transcribe.mockImplementation(async (params) => {
+      bound = change === "keeps";
+      params.ctx.media = [{ path: voicePath, contentType: "audio/ogg" }];
+      return await actual.transcribeFirstAudio(params);
+    });
+    const cfg = config();
+    cfg.session = { store: harness.state.path("echo", "{agentId}", "sessions.json") };
+    cfg.agents = { ownership: "explicit", entries: { alpha: {}, beta: {} } };
+    cfg.bindings = [{ agentId: "alpha", match: { channel: "telegram", accountId: "default" } }];
+    const model = {
+      type: "cli" as const,
+      capabilities: ["audio" as const],
+      command: process.execPath,
+      args: ["-e", "console.log('forked voice note')"],
+    };
+    cfg.tools = { media: { models: [model], audio: { enabled: true, echoTranscript: true } } };
+    const bot = await inputBot(cfg, true);
+    conversationRuntime.registerSessionBindingAdapter({
+      channel: "telegram",
+      accountId: "default",
+      listBySession: () => [],
+      resolveByConversation: (conversation) =>
+        bound
+          ? {
+              bindingId: "fork",
+              targetSessionKey: "agent:alpha:fork",
+              targetKind: "session",
+              status: "active",
+              boundAt: 1,
+              conversation,
+            }
+          : null,
+    });
+
+    await receive(bot, { ...voiceMessage(false), message_thread_id: 77, is_topic_message: true });
+
+    const echoes = apiCalls.mock.calls.filter(
+      ([method, payload]) =>
+        method === "sendMessage" && JSON.stringify(payload).includes("forked voice note"),
+    );
+    expect(echoes).toHaveLength(1);
+    const recorded: string[] = [];
+    const store = harness.state.path("echo", "alpha", "sessions.json");
+    for (const { sessionKey, entry } of await listSessionEntriesAsync({
+      agentId: "alpha",
+      storePath: store,
+    })) {
+      const events = await loadTranscriptEvents({
+        agentId: "alpha",
+        sessionId: entry.sessionId,
+        sessionKey,
+        storePath: store,
+      });
+      if (events.some((event) => JSON.stringify(event).includes('📝 \\"forked voice note'))) {
+        recorded.push(sessionKey);
+      }
+    }
+    expect(recorded).toEqual(history);
+  },
+);
 
 it("inherits disabled group audio preflight when the topic leaves it unset", async () => {
   const cfg = config({
