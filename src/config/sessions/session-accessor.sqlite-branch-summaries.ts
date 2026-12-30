@@ -134,6 +134,7 @@ export function readSessionBranchSummaries(
         .limit(1),
   );
   const readHeadline = (seq: number) => {
+    assertScanWanted(scan?.stop);
     const row = readCandidate(seq).rows[0];
     if (!row) {
       throw new Error("Branch headline row is missing from the transcript snapshot");
@@ -159,6 +160,7 @@ export function readSessionBranchSummaries(
             .as("identity_id"),
         ),
     )) {
+      assertScanWanted(scan?.stop);
       const entry = projectSessionBranchEntry(JSON.parse(row.event_json), row.seq);
       if (
         !isCanonicalSessionTranscriptEntry(entry) ||
@@ -217,7 +219,6 @@ export function readSessionBranchSummaries(
       Number(right.id === tree.leafId) - Number(left.id === tree.leafId) ||
       right.index - left.index,
   )) {
-    assertScanWanted(scan?.stop);
     // SAFETY: The scanner inserts every returned node into its final byId map.
     const leaf = tree.byId.get(node.id)!;
     const summary = summarizeBranchPath(tree, leaf, paths);

@@ -568,6 +568,10 @@ describe("SQLite session branches", () => {
       parentId,
       message: { role: "assistant", content: "third answer" },
     });
+    const stop = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)).fill(1);
+    expect(() => readSessionBranchSummariesInWorker({ ...request, stop })).toThrow(
+      "branch list request ended",
+    );
     expectActiveBranch(
       readSessionBranchSummariesInWorker(request),
       "assistant-3",
