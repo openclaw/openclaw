@@ -2782,6 +2782,53 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     expect(result.permissionDenial).toBeUndefined();
   });
 
+  it("preserves quiet NO_REPLY on cron after final:false progress and a denied tool failure update", async () => {
+    toolsMock.close.mockResolvedValue({
+      didSendViaMessagingTool: true,
+      didDeliverSourceReplyViaMessageTool: false,
+    });
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        await params.onOutputEvent({
+          type: "tool_call",
+          toolCallId: "cmd-1",
+          title: "echo foo",
+          kind: "execute",
+          status: "pending",
+          text: "echo foo",
+        });
+        await params.turn.onPermissionRequest(
+          {
+            ...permissionRequest,
+            raw: {
+              ...permissionRequest.raw,
+              toolCall: { ...permissionRequest.raw.toolCall, toolCallId: "cmd-1" },
+            },
+          },
+          { signal: new AbortController().signal },
+        );
+        await params.onOutputEvent({
+          type: "tool_call",
+          toolCallId: "cmd-1",
+          title: "echo foo",
+          kind: "execute",
+          status: "failed",
+          tag: "tool_call_update",
+          text: "failed",
+        });
+        await params.onOutputEvent({ type: "text_delta", stream: "output", text: "NO_REPLY" });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const result = await runToolsTurn(makeInput({ trigger: "cron" }));
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.assistantTexts).toEqual(["NO_REPLY"]);
+    expect(result.permissionDenial).toBeUndefined();
+  });
+
   it("preserves quiet NO_REPLY on cron after a final:false progress send and denial", async () => {
     toolsMock.close.mockResolvedValue({
       didSendViaMessagingTool: true,
@@ -2958,6 +3005,17 @@ describe("runAcpHarnessAttempt native permission requests", () => {
         before: "",
         after: ['<result status="HEARTBEAT_OK"/>'],
         reply: '<result status="HEARTBEAT_OK"/>',
+        noted: true,
+      },
+      {
+        name: "returns an XML tag after a formatted heartbeat acknowledgement",
+        after: ["<b>HEARTBEAT_OK</b>\n<result/>"],
+        reply: "<b>HEARTBEAT_OK</b>\n<result/>",
+        noted: true,
+      },
+      {
+        name: "returns only a reply_to_current directive after a denial",
+        after: ["[[reply_to_current]]"],
         noted: true,
       },
       {

@@ -111,7 +111,8 @@ type ActiveRunInjection = NonNullable<
 const ACP_TOOL_NARRATION =
   'Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").';
 const HEARTBEAT_EDGE_ACKS =
-  /^(?:[*`~_]*HEARTBEAT_OK[*`~_]*\s*)+|(?:(?:^|\s)[*`~_]*HEARTBEAT_OK[*`~_]*\s*)+$/gu;
+  /^(?:(?:<(?:b|i|em|strong|code|span|p|br|div)\b[^>]*>|&nbsp;|[*`~_])*HEARTBEAT_OK(?:<\/(?:b|i|em|strong|code|span|p|div)>|&nbsp;|[*`~_])*\s*)+|(?:(?:^|\s)(?:<(?:b|i|em|strong|code|span|p|br|div)\b[^>]*>|&nbsp;|[*`~_])*HEARTBEAT_OK(?:<\/(?:b|i|em|strong|code|span|p|div)>|&nbsp;|[*`~_])*\s*)+$/giu;
+const REPLY_DIRECTIVES = /\[\[(?:reply_to_current|reply_to:[^\]]+|audio_as_voice)\]\]/giu;
 
 // Gemini-based ACP agents sometimes close their silent reply with Liquid tags
 // ("NO_REPLY{% endraw %}"). Read that line as the plain token; core rules do the rest.
@@ -711,7 +712,9 @@ export async function runAcpHarnessAttempt(params: {
   const answerText = (value: string) => {
     const visible = sanitizeAssistantVisibleText(
       antigravity ? stripAgyCompletionMarker(value) : value,
-    ).trim();
+    )
+      .replace(REPLY_DIRECTIVES, "")
+      .trim();
     if (!visible || isSilentReplyText(visible)) {
       return "";
     }
@@ -719,15 +722,7 @@ export async function runAcpHarnessAttempt(params: {
       return visible;
     }
     const direct = stripEdgeHeartbeats(visible);
-    if (direct !== visible && direct) {
-      return isSilentReplyText(direct) ? "" : direct;
-    }
-    const stripHtml = visible.replace(/<[^>]*>|&nbsp;/giu, " ").trim();
-    if (!stripHtml.includes("HEARTBEAT_OK")) {
-      return visible;
-    }
-    const normalized = stripEdgeHeartbeats(stripHtml);
-    return isSilentReplyText(normalized) ? "" : normalized;
+    return isSilentReplyText(direct) ? "" : direct;
   };
   const hasVisibleAnswer = (value: string) => Boolean(answerText(value));
   const isSilentCronReply = (value: string) =>
@@ -797,6 +792,7 @@ export async function runAcpHarnessAttempt(params: {
   };
   let timedOut = false;
   let denied = false;
+  const deniedToolCallIds = new Set<string>();
   let permissionDenial: { agentLabel: string } | undefined;
   let approvalFailure: Error | undefined;
   let failure: unknown;
@@ -1735,13 +1731,21 @@ export async function runAcpHarnessAttempt(params: {
           request.raw.options.some(
             (option) => option.optionId === decision.optionId && option.kind === "allow_once",
           );
-        denied ||= !allowed;
+        if (!allowed) {
+          denied = true;
+          if (request.raw.toolCall.toolCallId) {
+            deniedToolCallIds.add(request.raw.toolCall.toolCallId);
+          }
+        }
         return decision ?? denyPermissionOnce(request);
       } catch (error) {
         if (!signal.aborted && !context.signal.aborted) {
           approvalFailure = toErrorObject(error, "Native approval request failed");
         }
         denied = true;
+        if (request.raw.toolCall.toolCallId) {
+          deniedToolCallIds.add(request.raw.toolCall.toolCallId);
+        }
         return { outcome: "cancel" };
       }
     };
@@ -1765,6 +1769,9 @@ export async function runAcpHarnessAttempt(params: {
       }
       if (contained) {
         denied = true;
+        if (request.raw.toolCall.toolCallId) {
+          deniedToolCallIds.add(request.raw.toolCall.toolCallId);
+        }
         return denyPermissionOnce(request);
       }
       return fullAccess
@@ -2256,13 +2263,19 @@ export async function runAcpHarnessAttempt(params: {
         log.warn("ACP turn had a denied permission request", { runId: input.runId });
       }
     }
+    const hasUnrelatedToolError = [...toolUpdates.values()].some(
+      (tool) =>
+        tool.isError && !(denied && (!tool.toolCallId || deniedToolCallIds.has(tool.toolCallId))),
+    );
     if (
       !generationFailure &&
       (emptyReply ||
         (text === SILENT_REPLY_TOKEN &&
           (input.trigger === "cron" || cancelled) &&
           toolFacts?.didSendViaMessagingTool)) &&
-      [...toolUpdates.values()].some((tool) => tool.isError) &&
+      (quietCronReply
+        ? hasUnrelatedToolError
+        : [...toolUpdates.values()].some((tool) => tool.isError)) &&
       !toolFacts?.didDeliverSourceReplyViaMessageTool
     ) {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
