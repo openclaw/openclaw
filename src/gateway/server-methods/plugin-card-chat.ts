@@ -45,10 +45,10 @@ export async function continuePluginCardChat(
           ...(action.providerHints?.length
             ? [
                 ...action.providerHints,
-                "Instead of listing suggestions, tell the user briefly which defaults now use this plugin and what each replaced, and that you can switch any of them back if they ask. Report only the changes stated here. Never probe or spend credits just to demonstrate a provider.",
+                "Summarize the setup results above. For confirmed changes, say which defaults now use this plugin, what each replaced and that you can switch any of them back if they ask. Use only these results for this summary. Reserve provider calls and credits for the user's requested task.",
               ]
             : [
-                "If the user only picked the plugin, suggest two or three concise actions they could ask for next. Use the tool descriptions available for this plugin in the current connection. Offer fewer if needed; do not suggest actions that require another account's consent. Do not access private data or perform an action just to suggest it.",
+                "If the user only picked the plugin, suggest two or three concise actions they could ask for next. Use the tool descriptions available for this plugin in the current connection. Keep suggestions hypothetical and use only those descriptions. Offer fewer if needed to stay within the current account's consent. Leave private data and actions untouched until the user asks.",
               ]),
         ].join(" "),
       },

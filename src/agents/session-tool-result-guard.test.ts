@@ -537,7 +537,6 @@ describe("installSessionToolResultGuard", () => {
       content: [{ type: "text", text: diagnosticWithFragments }],
     });
 
-    // Reusing the guarded SessionManager for an ordinary attempt clears echo suppression.
     guardSessionManager(sm, {});
     sm.appendMessage(assistant(echoed));
     expect(messages(sm)).toHaveLength(4);

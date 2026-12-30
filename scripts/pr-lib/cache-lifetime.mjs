@@ -86,6 +86,7 @@ const ledgers = new WeakMap();
 const ledgerName = "lifetime.sqlite";
 const identityKeys = ["dev", "ino", "uid", "mode"];
 const identityValues = (stat) => identityKeys.map((key) => String(stat[key]));
+const anchorKey = (row) => JSON.stringify([row.anchor_path, row.anchor_dev, row.anchor_ino]);
 const rowMatches = (row, prefix, stat) =>
   identityKeys.every((key) => row[`${prefix}${key}`] === String(stat[key]));
 
@@ -140,6 +141,8 @@ const lifetimeProcessSource = readFileSync(
   "utf8",
 );
 
+const lifetimeTimeoutMs = 60_000;
+
 function processLifetime(command, payload, mutexFd) {
   const stdio = ["pipe", "pipe", "pipe"];
   if (mutexFd !== undefined) {
@@ -157,7 +160,7 @@ function processLifetime(command, payload, mutexFd) {
       input: payload === null ? undefined : JSON.stringify(payload),
       encoding: "utf8",
       stdio,
-      timeout: 60_000,
+      timeout: lifetimeTimeoutMs,
     },
   );
   if (result.error || result.status !== 0) {
@@ -869,7 +872,8 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
   }
   const cacheIdentity = directory(cache);
   const path = join(cache, ".metadata-lock");
-  const deadline = performance.now() + 1_000;
+  const started = performance.now();
+  let deadline = started + 1_000;
   const pause = new Int32Array(new SharedArrayBuffer(4));
   const assertCache = () => {
     try {
@@ -902,10 +906,11 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
     // contention. Bound failed acquisition, not the first admissible attempt.
     if (performance.now() >= deadline) {
       const reason = lstatSync(join(cache, ledgerName), { throwIfNoEntry: false })
-        ? "metadata is busy"
+        ? `metadata is busy after ${Math.round(performance.now() - started)} ms`
         : "ledger is missing";
       throw new Error(`PR dependency cache ${reason}; retain ${path}`);
     }
+    deadline = Math.min(deadline, performance.now() + 1_000);
     if (admissible) {
       let owners;
       try {
@@ -922,6 +927,7 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
         let gone = false;
         try {
           process.kill(pid, 0);
+          deadline = started + lifetimeTimeoutMs;
         } catch (failure) {
           gone = failure.code === "ESRCH";
         }
@@ -969,7 +975,9 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
         }
       }
     }
-    Atomics.wait(pause, 0, 0, Math.max(0, Math.min(10, deadline - performance.now())));
+    const now = performance.now();
+    const pollMs = now - started < 1_000 ? 10 : 100;
+    Atomics.wait(pause, 0, 0, Math.max(0, Math.min(pollMs, deadline - now)));
   }
   assertCache();
   const identity = directory(path);
@@ -1234,12 +1242,155 @@ export function privateDependencyDonor(root, destination) {
 }
 
 export function collectUnusedDependencyCaches(lock, current = "") {
+  const retired = [];
+  collectDependencyRetirements(lock, current, retired);
+  return retired.map(({ path }) => path);
+}
+
+function assertTransitionPath(cache, row) {
+  const name = basename(row.path);
+  if (
+    row.path !== join(cache, name) ||
+    !/^[a-f0-9]{64}$/.test(row.entry_key) ||
+    !(
+      (row.kind === "install" && /^install-[0-9]+-[A-Za-z0-9]+$/.test(name)) ||
+      (row.kind === "retire" && /^retired-[a-f0-9-]+$/.test(name))
+    )
+  ) {
+    throw new Error("PR dependency transition is outside the lifetime namespace");
+  }
+}
+
+function unrecordedStage(row) {
+  return row.kind === "install" && identityKeys.every((key) => row[key] === null);
+}
+
+function hasStageLifetime(cache, row) {
+  return (
+    (row.retired === 0 || row.retired === 1) &&
+    dirname(row.lease_path) === cache &&
+    /^lifetime-[0-9]+-[a-f0-9-]+$/.test(basename(row.lease_path)) &&
+    rowMatches(row, "lease_", physicalFile(row.lease_path))
+  );
+}
+
+function classifyDependencyReplay(cache, rows, identity) {
+  const stages = [];
+  const missing = [];
+  const detaches = [];
+  for (const row of rows) {
+    assertTransitionPath(cache, row);
+    const present = lstatSync(row.path, { throwIfNoEntry: false });
+    if (row.kind === "retire") {
+      if (!present) {
+        detaches.push(row);
+      }
+    } else if (unrecordedStage(row) && hasStageLifetime(cache, row)) {
+      if (present) {
+        directory(row.path);
+        stages.push(row);
+      }
+    } else if (!present) {
+      missing.push(row);
+    } else if (rowMatches(row, "", directory(row.path))) {
+      stages.push(row);
+    } else {
+      throw new Error("PR dependency stage identity changed");
+    }
+  }
+  const publication = missing.find((row) => rowMatches(row, "", identity));
+  const matching = detaches.filter((row) => rowMatches(row, "", identity));
+  if (!publication && matching.length > 1) {
+    throw new Error("PR dependency retirement identity is ambiguous");
+  }
+  if (
+    !publication &&
+    missing.every((row) => row.retired === null && identityKeys.every((key) => row[key] !== null))
+  ) {
+    return { detaches: matching.length ? matching : detaches };
+  }
+  const owners = new Set();
+  const inodes = new Set();
+  for (const row of missing) {
+    const owner = anchorKey(row);
+    if (
+      (!publication && matching.length !== 1) ||
+      !hasStageLifetime(cache, row) ||
+      row.dev !== String(identity.dev) ||
+      row.uid !== String(identity.uid) ||
+      row.mode !== String(identity.mode) ||
+      !/^[1-9][0-9]{0,19}$/.test(row.ino) ||
+      BigInt.asUintN(64, BigInt(row.ino)) !== BigInt(row.ino) ||
+      inodes.has(row.ino) ||
+      owners.has(owner)
+    ) {
+      throw new Error("PR dependency publication identity changed or ambiguous");
+    }
+    inodes.add(row.ino);
+    owners.add(owner);
+  }
+  return publication ? { publication, stages, missing } : { detaches: matching };
+}
+
+function collectDependencyRetirements(lock, current, retired) {
   const context = ledger(lock);
   // Retained workflow versions call this export directly, without the wrapper sweep.
   if (deferCacheCollection === "1") {
-    return [];
+    return;
   }
-  let budget = 4;
+  const eligible = context.db.prepare(`
+    SELECT * FROM installations i WHERE settled = 1
+      AND NOT EXISTS (SELECT 1 FROM holds h WHERE h.entry_key = i.key)
+    ORDER BY last_used DESC, key
+  `);
+  const eligibleInstallations = () =>
+    eligible.all().filter((row) => join(context.cache, row.key) !== current);
+  const registered = context.db.prepare("SELECT 1 FROM installations WHERE key = ?");
+  const transitions = `
+    SELECT t.*, l.retired, l.lease_path, l.dev AS lease_dev, l.ino AS lease_ino,
+      l.uid AS lease_uid, l.mode AS lease_mode FROM dependency_transitions t
+    LEFT JOIN operation_lifetimes l ON l.anchor_path = t.anchor_path
+      AND l.anchor_dev = t.anchor_dev AND l.anchor_ino = t.anchor_ino`;
+  const related = context.db.prepare(`${transitions} WHERE t.entry_key = ?`);
+  const requestedKey = basename(current);
+  const blocking = new Map();
+  const publishers = new Set();
+  if (
+    /^[a-f0-9]{64}$/.test(requestedKey) &&
+    current === join(context.cache, requestedKey) &&
+    !registered.get(requestedKey) &&
+    lstatSync(current, { throwIfNoEntry: false })
+  ) {
+    const replay = classifyDependencyReplay(
+      context.cache,
+      related.all(requestedKey),
+      directory(current),
+    );
+    if (replay.publication) {
+      for (const row of [...replay.stages, ...replay.missing]) {
+        if (row.retired === 0) {
+          publishers.add(anchorKey(row));
+        }
+      }
+      for (const row of replay.stages) {
+        if (row.retired !== null) {
+          blocking.set(row.path, 2);
+        }
+      }
+      blocking.set(replay.publication.path, 1);
+    } else {
+      for (const row of replay.detaches) {
+        blocking.set(row.path, 1);
+      }
+    }
+  }
+  const sweepLimit = 4;
+  const publisherSlots = Math.min(publishers.size, sweepLimit);
+  const replaySlots = Math.min(blocking.size, sweepLimit - publisherSlots);
+  const spare = sweepLimit - publisherSlots - replaySlots;
+  const reserved = spare > 0 && eligibleInstallations().length > 4 ? 1 : 0;
+  let budget = sweepLimit - reserved;
+  const pendingBudget = spare - reserved;
   const pending = context.db
     .prepare("SELECT * FROM pending_lifetimes")
     .all()
@@ -1262,10 +1413,10 @@ export function collectUnusedDependencyCaches(lock, current = "") {
         targets: [row.anchor_path, row.lease_path],
       };
     });
-  if (pending.length) {
+  if (pending.length && pendingBudget) {
     const { results } = processLifetime(
       "retire",
-      { candidates: pending, limit: budget },
+      { candidates: pending, limit: pendingBudget },
       context.mutexFd,
     );
     for (const result of results.filter((item) => item.state === "retired")) {
@@ -1282,7 +1433,6 @@ export function collectUnusedDependencyCaches(lock, current = "") {
   }
   const lifetimes = context.db.prepare("SELECT * FROM operation_lifetimes").all();
   const anchors = new Map();
-  const anchorKey = (row) => JSON.stringify([row.anchor_path, row.anchor_dev, row.anchor_ino]);
   for (const row of context.db
     .prepare(
       "SELECT DISTINCT anchor_path, anchor_dev, anchor_ino, anchor_uid, anchor_mode FROM holds",
@@ -1327,8 +1477,12 @@ export function collectUnusedDependencyCaches(lock, current = "") {
     .filter(
       (candidate) => candidate.lease || Date.now() - candidate.legacy.modifiedMs > 86_400_000,
     );
-  if (candidates.length) {
-    const { results } = processLifetime("retire", { candidates, limit: budget }, context.mutexFd);
+  const limit = budget - replaySlots;
+  if (candidates.length && limit > 0) {
+    if (publishers.size) {
+      candidates.sort((a, b) => Number(publishers.has(b.id)) - Number(publishers.has(a.id)));
+    }
+    const { results } = processLifetime("retire", { candidates, limit }, context.mutexFd);
     for (const result of results.filter((item) => item.state === "retired")) {
       const row = anchors.get(result.id);
       const anchor = {
@@ -1339,61 +1493,114 @@ export function collectUnusedDependencyCaches(lock, current = "") {
       budget--;
     }
   }
-  const retired = [];
-  for (const row of context.db
-    .prepare(
-      "SELECT t.*, l.retired FROM dependency_transitions t LEFT JOIN operation_lifetimes l ON l.anchor_path = t.anchor_path AND l.anchor_dev = t.anchor_dev AND l.anchor_ino = t.anchor_ino ORDER BY t.path",
-    )
-    .all()) {
+  const ordered = context.db.prepare(`${transitions} ORDER BY t.path`).all();
+  const removeTransition = context.db.prepare("DELETE FROM dependency_transitions WHERE path = ?");
+  const absentCompetitors = new Set();
+  if (blocking.size || ordered.some(unrecordedStage)) {
+    const priority = (row) => blocking.get(row.path) ?? (unrecordedStage(row) ? 0 : -1);
+    ordered.sort((a, b) => priority(b) - priority(a));
+  }
+  const waiting = new Map();
+  for (const [index, row] of ordered.entries()) {
     if (budget <= 0) {
       break;
     }
-    if (row.kind === "install" && !row.retired) {
+    if (row.kind === "install" && (row.retired !== 1 || absentCompetitors.has(row.path))) {
+      continue;
+    }
+    assertTransitionPath(context.cache, row);
+    const present = lstatSync(row.path, { throwIfNoEntry: false });
+    if (unrecordedStage(row)) {
+      if (!hasStageLifetime(context.cache, row)) {
+        throw new Error("PR dependency stage lifetime changed");
+      }
+      if (present) {
+        directory(row.path);
+        try {
+          rmdirSync(row.path);
+        } catch (error) {
+          if (error.code !== "ENOTEMPTY" && error.code !== "EEXIST") {
+            throw error;
+          }
+          warnCollection(error);
+          continue;
+        }
+        budget--;
+      }
+      removeTransition.run(row.path);
       continue;
     }
     const entry = join(context.cache, row.entry_key);
+    const source = present ? row.path : entry;
     if (
-      dirname(row.path) !== context.cache ||
-      !/^[a-f0-9]{64}$/.test(row.entry_key) ||
-      !/^(?:install-[0-9]+-[A-Za-z0-9]+|retired-[a-f0-9-]+)$/.test(basename(row.path))
+      (source === entry && registered.get(row.entry_key)) ||
+      !lstatSync(source, { throwIfNoEntry: false })
     ) {
-      throw new Error("PR dependency transition is outside the lifetime namespace");
-    }
-    const source = lstatSync(row.path, { throwIfNoEntry: false }) ? row.path : entry;
-    const registered = context.db
-      .prepare("SELECT 1 FROM installations WHERE key = ?")
-      .get(row.entry_key);
-    if (source === entry && registered) {
-      context.db.prepare("DELETE FROM dependency_transitions WHERE path = ?").run(row.path);
-      continue;
-    }
-    if (!lstatSync(source, { throwIfNoEntry: false })) {
-      context.db.prepare("DELETE FROM dependency_transitions WHERE path = ?").run(row.path);
+      removeTransition.run(row.path);
       continue;
     }
     const identity = directory(source);
-    if (row.dev !== null && !rowMatches(row, "", identity)) {
-      throw new Error("PR dependency transition identity changed");
-    }
-    if (row.kind === "install") {
-      // Do not remove an entry another pending publisher owns.
-      if (
-        source === entry &&
-        context.db
-          .prepare(
-            "SELECT 1 FROM dependency_transitions WHERE entry_key = ? AND path != ? AND kind = 'install'",
-          )
-          .get(row.entry_key, row.path)
-      ) {
+    let completed = [row];
+    if (source === entry) {
+      const replay = classifyDependencyReplay(context.cache, related.all(row.entry_key), identity);
+      if (replay.publication) {
+        for (const stage of replay.missing) {
+          if (stage !== replay.publication) {
+            absentCompetitors.add(stage.path);
+          }
+        }
+        if (
+          replay.publication.path !== row.path ||
+          replay.missing.some((stage) => stage.retired !== 1)
+        ) {
+          continue;
+        }
+        if (replay.stages.length) {
+          if (
+            !waiting.has(row.entry_key) &&
+            replay.stages.length < budget &&
+            replay.stages.every((stage) => stage.retired === 1 && !unrecordedStage(stage))
+          ) {
+            waiting.set(row.entry_key, {
+              publication: row,
+              stages: new Set(replay.stages.map((stage) => stage.path)),
+            });
+          }
+          continue;
+        }
+        if (
+          replay.missing.some((stage) => lstatSync(stage.path, { throwIfNoEntry: false })) ||
+          !same(directory(entry), identity)
+        ) {
+          throw new Error("PR dependency publication changed before replay");
+        }
+        completed = replay.missing;
+      } else if (!replay.detaches.some((detach) => detach.path === row.path)) {
         continue;
       }
+    }
+    if (!rowMatches(row, "", identity)) {
+      throw new Error("PR dependency transition identity changed");
+    } else if (row.kind === "install") {
       rmSync(source, { recursive: true });
-      context.db.prepare("DELETE FROM dependency_transitions WHERE path = ?").run(row.path);
+      transaction(context, () => {
+        for (const stage of completed) {
+          removeTransition.run(stage.path);
+        }
+      });
+      const blocked = waiting.get(row.entry_key);
+      if (blocked?.stages.delete(row.path) && blocked.stages.size === 0) {
+        ordered.splice(index + 1, 0, blocked.publication);
+      }
     } else {
       if (source !== row.path) {
         renameSync(source, row.path);
       }
-      retired.push(row.path);
+      if (!same(directory(row.path), identity)) {
+        throw new Error("PR dependency transition identity changed after detach");
+      }
+      ledger(lock);
+      retired.push({ path: row.path, identity });
     }
     budget--;
   }
@@ -1460,15 +1667,8 @@ export function collectUnusedDependencyCaches(lock, current = "") {
       rmSync(row.lease_path);
     }
   }
-  const rows = context.db
-    .prepare(`
-    SELECT * FROM installations i WHERE settled = 1
-      AND NOT EXISTS (SELECT 1 FROM holds h WHERE h.entry_key = i.key)
-    ORDER BY last_used DESC, key
-  `)
-    .all()
-    .filter((row) => join(context.cache, row.key) !== current);
-  const unused = rows
+  budget += reserved;
+  const unused = eligibleInstallations()
     .map((row) => {
       const entry = join(context.cache, row.key);
       const { identity } = installation(context, entry);
@@ -1508,7 +1708,7 @@ export function collectUnusedDependencyCaches(lock, current = "") {
       throw new Error("PR dependency installation changed after detach; retain it");
     }
     ledger(lock);
-    retired.push(detached);
+    retired.push({ path: detached, identity });
     budget--;
   }
   if (budget > 0) {
@@ -1554,7 +1754,6 @@ export function collectUnusedDependencyCaches(lock, current = "") {
       processLifetime("retire", { candidates: orphans, limit: budget }, context.mutexFd);
     }
   }
-  return retired;
 }
 
 function retirementSnapshot(context, anchor, reviewed) {
@@ -1805,6 +2004,57 @@ export function retireAnchorDependencies(anchor, retire) {
   withCacheOwner(cache, (lock) => settleRetirement(ledger(lock), anchor, snapshot), false);
 }
 
+function collectAndDrain(cache, current, hold) {
+  const retired = [];
+  const failures = [];
+  const outcome = withDependencyCacheLock(cache, (lock) => {
+    try {
+      collectDependencyRetirements(lock, current, retired);
+    } catch (error) {
+      failures.push(error);
+    }
+    try {
+      return { held: hold?.(lock) };
+    } catch (holdError) {
+      return { holdError };
+    }
+  });
+  for (const { path, identity } of retired) {
+    try {
+      if (!lstatSync(path, { throwIfNoEntry: false })) {
+        continue;
+      }
+      if (!same(directory(path), identity)) {
+        throw new Error("PR dependency retirement identity changed after unlock");
+      }
+      rmSync(path, { recursive: true, force: true });
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (hold) {
+    for (const failure of failures) {
+      warnCollection(failure);
+    }
+    if (outcome.holdError) {
+      throw outcome.holdError;
+    }
+  } else if (failures.length === 1) {
+    throw failures[0];
+  } else if (failures.length) {
+    throw new AggregateError(failures, failures.map((error) => error.message).join("; "));
+  }
+  return outcome.held;
+}
+
+function warnCollection(error) {
+  console.error(`Warning: retaining PR dependency cache entries: ${error.message}`);
+}
+
+export function collectAndHoldDependencyCache(cache, entry, anchor) {
+  return collectAndDrain(cache, entry, (lock) => holdDependencyCache(lock, entry, anchor));
+}
+
 export function sweepDependencyCaches() {
   if (deferCacheCollection === "1") {
     return;
@@ -1813,10 +2063,7 @@ export function sweepDependencyCaches() {
   if (!lstatSync(cache, { throwIfNoEntry: false })) {
     return;
   }
-  const retired = withDependencyCacheLock(cache, (lock) => collectUnusedDependencyCaches(lock));
-  for (const path of retired) {
-    rmSync(path, { recursive: true, force: true });
-  }
+  collectAndDrain(cache, "");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -1835,7 +2082,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     try {
       sweepDependencyCaches();
     } catch (error) {
-      console.error(`Warning: retaining PR dependency cache entries: ${error.message}`);
+      warnCollection(error);
     }
   } else {
     throw new Error("Expected create-lifetime, register-lifetime or collect");

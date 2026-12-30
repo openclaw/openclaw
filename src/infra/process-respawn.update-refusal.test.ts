@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import { createBrokerExecaAdmissionFailure } from "../process/spawn-broker/execa-protocol.js";
 import { SpawnBrokerError } from "../process/spawn-broker/protocol.js";
+import * as childRuntime from "./child-runtime-viability.js";
 import { resolveGatewayUpdateRefusal } from "./process-respawn.js";
 
 const directories = useAutoCleanupTempDirTracker(afterEach);
@@ -32,7 +33,6 @@ it.skipIf(process.platform === "win32").each([
   ["cannot load a library", "#!/bin/sh\necho 'libnode.so: cannot open' >&2; exit 127\n"],
   ["has lost its loader", "#!/missing/loader\n"],
   ["may not run its loader", "#!/etc/passwd\n"],
-  ["crashes", "#!/bin/sh\nkill -ILL $$\n"],
   ["is terminated by something else", "#!/bin/sh\nkill -TERM $$\n"],
   ["answers nothing", "#!/bin/sh\nexit 0\n"],
   ["answers something else", "#!/bin/sh\necho hello\n"],
@@ -41,6 +41,19 @@ it.skipIf(process.platform === "win32").each([
   ["is a Bun that is too old", "#!/bin/sh\necho 1.3.5\n"],
 ])("refuses an update when the launcher's Node %s", async (_, content) => {
   expect(await refusalFor(content)).toBe("launcher-node-unavailable");
+});
+
+it.skipIf(process.platform === "win32")("refuses a completed launcher Node crash", async () => {
+  // A host core-dump handler can delay real SIGILL delivery past the probe deadline.
+  using probe = vi.spyOn(childRuntime, "probeChildRuntimeExecutable").mockResolvedValue({
+    stdout: "",
+    stderr: "",
+    status: null,
+    signal: "SIGILL",
+    inconclusive: false,
+  });
+  expect(await refusalFor("#!/bin/sh\necho v24.22.1\n")).toBe("launcher-node-unavailable");
+  expect(probe).toHaveBeenCalledOnce();
 });
 
 it.skipIf(process.platform === "win32")(

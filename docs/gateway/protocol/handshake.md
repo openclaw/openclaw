@@ -66,7 +66,9 @@ You can send up to 15 more frames, each at most 64 KiB, right after `connect` wi
 
 ### Hello response
 
-The Gateway closes the connection if the handshake takes longer than 30 seconds. To change this, set `OPENCLAW_HANDSHAKE_TIMEOUT_MS` on the Gateway and use the same timeout in your client.
+After the WebSocket upgrade, the Gateway allows 65 seconds for a handshake with a nonempty `Origin` header. Worker connections and connections without an origin still have 30 seconds. The header selects a timeout, not who can sign in.
+
+Set `OPENCLAW_HANDSHAKE_TIMEOUT_MS` on the Gateway to override these defaults. This does not change the timeout in your browser.
 
 ```json
 {
@@ -184,8 +186,10 @@ A worker signs in with a short-lived credential, and its build must match the Ga
 | `chat.send.requireIdle`          | Send only when the session is idle. See below.                                                                                                                                     |
 | `chat-send-routing-contract`     | See [Session control](/gateway/protocol/rpc-session-control).                                                                                                                      |
 | `session-approval-recipients-v1` | People without `operator.approvals` may subscribe with `includeApprovals: true` to see approvals they are part of. Without this entry, only clients with `operator.approvals` may. |
+| `session-message-order-v1`       | For the same session and observer ID, cleanup waits for registration, not the reply. Without this entry, do not assume that a timed-out registration ran before cleanup.           |
 | `ios-agent-finished-v1`          | [Agent completion alerts](/platforms/ios#agent-finished-alerts) for the iOS app.                                                                                                   |
 | `control-ui-browser-focus`       | The bundled Control UI can be focused.                                                                                                                                             |
+| `control-ui-dashboard-panels`    | The enabled, bundled Control UI can show plugin panels in a focused session Dashboard.                                                                                             |
 
 To send only when idle, set `requireIdle: true` with matching `sessionId` and `expectedSessionId`, and the active branch's `expectedLeafEntryId`. Omit queue modes and intents. A retryable `UNAVAILABLE` with `details.reason: "chat-session-busy"` means the message was not accepted. Send the same request with the same key later.
 

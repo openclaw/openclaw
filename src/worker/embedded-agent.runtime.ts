@@ -287,6 +287,9 @@ export async function runWorkerEmbeddedTurn(
     let recoveryInstruction: string | undefined;
     const transcriptRuntime = createWorkerTranscriptRuntime(params.transcript, params.signal);
     const sessionManager = guardSessionManager(baseSessionManager, {
+      contextWindowTokens: params.nativeInference
+        ? model.contextWindow
+        : toolSurface.policy.modelContextWindowTokens,
       suppressNextUserMessagePersistence: params.suppressPromptTranscript,
       onMessagePersisted(message) {
         if (!isEchoedAssistantMessage(message, recoveryInstruction)) {

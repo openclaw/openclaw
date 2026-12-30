@@ -16,6 +16,7 @@ import {
   detectInlineEvalInSegments,
   segmentsForInspection,
 } from "../infra/command-analysis/risks.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { hasExactCommandDurableExecApproval } from "../infra/exec-approvals-allow-always.js";
 import {
   type ExecApprovalsFile,
@@ -26,6 +27,8 @@ import {
   type SystemRunApprovalPlan,
   countObsoleteGeneratedExecApprovalRules,
   evaluateShellAllowlistWithAuthorization,
+  execApprovalRenewalHint,
+  requiresExecApprovalRenewal,
   hasDurableExecApproval,
   hasNodeCommandAllowAlwaysMarker,
   resolveExecApprovalsFromFile,
@@ -50,17 +53,19 @@ import {
   resolveSystemRunCommandRequest,
 } from "../infra/system-run-command.js";
 import { resolveEligibleNodeFromList } from "../shared/node-resolve.js";
+import { matchesDeniedSshNode } from "../shared/ssh-nodes.js";
 import { resolveNodeAutoApprovalEligibility } from "./bash-tools.exec-host-node-approval-eligibility.js";
 import {
   formatNodeInvokeFailureToolResult,
   invokeNodeSystemRun,
 } from "./bash-tools.exec-host-node-failure.js";
+import { resolveCurrentSshMachine } from "./bash-tools.exec-host-node-policy.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { appendExecTimeoutRetryGuidance, renderExecUpdateText } from "./bash-tools.exec-output.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
-import type { ExecMachine } from "./bash-tools.exec-ssh.js";
-import { resolveNodeExecTimeouts } from "./exec-tool-timeout.js";
+import { resolveNodeExecTimeouts, resolveNodePrepareTimeoutMs } from "./exec-tool-timeout.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import type { ExecMachine } from "./ssh-machine-credentials.js";
 import { callGatewayTool } from "./tools/gateway.js";
 import { listNodes, resolveNodeIdFromList } from "./tools/nodes-utils.js";
 
@@ -74,7 +79,7 @@ type NodeExecutionTarget = {
   supportsSystemRunPrepare: boolean;
 };
 
-type PreparedNodeRun = ReturnType<typeof resolveNodeExecTimeouts> & {
+type PreparedNodeRun = {
   plan: SystemRunApprovalPlan;
   argv: string[];
   rawCommand: string;
@@ -83,6 +88,9 @@ type PreparedNodeRun = ReturnType<typeof resolveNodeExecTimeouts> & {
   sessionKey: string | undefined;
   execPolicy?: PreparedRunExecPolicy;
   allowAlwaysCoverage?: NodeAllowAlwaysCoverage;
+  execHost?: "app";
+  unverifiedCompanion?: boolean;
+  companionProbeMs?: number;
 };
 
 type NodeApprovalAnalysis = {
@@ -91,6 +99,7 @@ type NodeApprovalAnalysis = {
   remoteAllowlistSatisfied: boolean;
   durableApprovalSatisfied: boolean;
   nodeApprovalPolicyKnown: boolean;
+  renewalHint?: string;
   nodeSecurity?: ExecSecurity;
   nodeAsk?: ExecAsk;
   inlineEvalHit: InterpreterInlineEvalHit | null;
@@ -140,9 +149,19 @@ export async function resolveNodeExecutionTarget(
       "exec host=node needs a reachable Gateway to list paired nodes, and this run cannot reach one. Omit node and host to run the command on the configured exec host (this machine unless that host is node), or tell the user to start the Gateway and pair a node.",
     );
   });
+  const withSshAccess = (message: string) =>
+    [message, params.missingSshAccess].filter(Boolean).join(" ");
   if (nodes.length === 0) {
     throw new Error(
-      "exec host=node requires a paired node (none available). This lasts until the operator pairs a device or sets up SSH access for this agent. Do not retry until a device is available.",
+      `exec host=node requires a paired node (none available). ${params.missingSshAccess ?? "This lasts until the operator pairs a device or sets up SSH access for this agent. Do not retry until a device is available."}`,
+    );
+  }
+  const deniedSshNodes = params.deniedSshNodes ?? [];
+  if (params.boundNode && matchesDeniedSshNode(nodes, deniedSshNodes, params.boundNode)) {
+    throw new Error(
+      withSshAccess(
+        "The default node set for exec is an SSH machine this agent is not allowed to use. Ask an operator to allow it or change the default.",
+      ),
     );
   }
   const resolvedBoundNodeId = params.boundNode
@@ -151,10 +170,15 @@ export async function resolveNodeExecutionTarget(
   let resolvedRequestedNodeId: string | undefined;
   if (params.requestedNode) {
     try {
+      if (matchesDeniedSshNode(nodes, deniedSshNodes, params.requestedNode)) {
+        throw new Error("unknown node");
+      }
       resolvedRequestedNodeId = resolveNodeIdFromList(nodes, params.requestedNode);
     } catch (err) {
       throw new Error(
-        `requested node not found: ${params.requestedNode} (${err instanceof Error ? err.message : String(err)})`,
+        withSshAccess(
+          `requested node not found: ${params.requestedNode} (${formatErrorMessage(err)})${params.missingSshAccess ? "." : ""}`,
+        ),
         { cause: err },
       );
     }
@@ -198,7 +222,9 @@ export async function resolveNodeExecutionTarget(
         );
         return ssh.length
           ? `SSH requires an explicit node. Set node to one of: ${ssh.map((node) => node.nodeId).join(", ")}.`
-          : "exec host=node requires a connected node that supports system.run (none available). This lasts until a node reconnects, so retrying will not help. Run the command on another exec host if the task allows it, or tell the user to start or reconnect the companion app or node host.";
+          : withSshAccess(
+              "exec host=node requires a connected node that supports system.run (none available). This lasts until a node reconnects, so retrying will not help. Run the command on another exec host if the task allows it, or tell the user to start or reconnect the companion app or node host.",
+            );
       },
       multipleEligible: (eligible) =>
         `exec host=node requires a node when multiple executable nodes are connected: ${eligible
@@ -257,25 +283,33 @@ export function buildNodeSystemRunInvoke(params: {
   approvalSource?: "ask-fallback";
   runId?: string;
   suppressNotifyOnExit?: boolean;
-}): Parameters<typeof invokeNodeSystemRun>[0]["invoke"] {
+}): Pick<Parameters<typeof invokeNodeSystemRun>[0], "invoke" | "invokeWaitMs"> {
   const { prepared, request } = params;
+  const { runTimeoutMs, invokeDeadlineMs, invokeWaitMs, companionInvokeReserveMs } =
+    resolveNodeExecTimeouts(
+      request.timeoutSec,
+      request.defaultTimeoutSec,
+      prepared.execHost,
+      params.approvalDecision === "allow-always" ? prepared.companionProbeMs : undefined,
+    );
   const machine = params.target.machine;
   if (machine) {
-    return async () => {
+    const invoke = async () => {
       const { runSshMachineCommand } = await import("./bash-tools.exec-ssh.js");
       return runSshMachineCommand({
-        machine,
+        machine: resolveCurrentSshMachine({ machine, agentId: request.agentId }),
         argv: prepared.argv,
-        timeoutMs: prepared.runTimeoutMs,
+        timeoutMs: runTimeoutMs,
         signal: request.signal,
       });
     };
+    return { invoke, invokeWaitMs };
   }
   const runId = params.runId ?? crypto.randomUUID();
-  return {
+  const invoke = {
     nodeId: params.target.nodeId,
     command: "system.run",
-    timeoutMs: prepared.invokeDeadlineMs,
+    timeoutMs: invokeDeadlineMs,
     params: {
       command: prepared.argv,
       rawCommand: prepared.rawCommand,
@@ -284,7 +318,8 @@ export function buildNodeSystemRunInvoke(params: {
       env: params.target.env,
       executionContext: params.target.executionContext,
       ...(request.pty === true ? { pty: true } : {}),
-      timeoutMs: prepared.runTimeoutMs,
+      timeoutMs: runTimeoutMs,
+      ...(companionInvokeReserveMs !== undefined ? { companionInvokeReserveMs } : {}),
       agentId: prepared.agentId,
       sessionKey: prepared.sessionKey,
       ...(request.turnSourceChannel != null
@@ -306,6 +341,7 @@ export function buildNodeSystemRunInvoke(params: {
     },
     idempotencyKey: crypto.randomUUID(),
   };
+  return { invoke, invokeWaitMs };
 }
 
 export async function dispatchNodeSystemRun(params: {
@@ -381,7 +417,6 @@ export async function prepareNodeSystemRun(params: {
     const { agentId, sessionKey, workdir: cwd, command: rawCommand } = params.request;
     const { argv } = params.target;
     return {
-      ...resolveNodeExecTimeouts(params.request.timeoutSec, params.request.defaultTimeoutSec),
       plan: {
         argv,
         commandText: rawCommand,
@@ -408,12 +443,14 @@ export async function prepareNodeSystemRun(params: {
           ),
         )
       : params.target.env;
+  const prepareTimeoutMs = resolveNodePrepareTimeoutMs();
   const prepareRaw = await callGatewayTool(
     "node.invoke",
-    { timeoutMs: 15_000 },
+    { timeoutMs: prepareTimeoutMs },
     {
       nodeId: params.target.nodeId,
       command: "system.run.prepare",
+      timeoutMs: prepareTimeoutMs,
       params: {
         command: params.target.argv,
         security: params.request.security,
@@ -428,17 +465,16 @@ export async function prepareNodeSystemRun(params: {
       },
       idempotencyKey: crypto.randomUUID(),
     },
+    { signal: params.request.signal },
   );
   const prepared = parsePreparedSystemRunPayload(prepareRaw?.payload);
   if (!prepared) {
     throw new Error("invalid system.run.prepare response");
   }
   return {
-    ...resolveNodeExecTimeouts(
-      params.request.timeoutSec,
-      params.request.defaultTimeoutSec,
-      prepared.execHost,
-    ),
+    execHost: prepared.execHost,
+    unverifiedCompanion: prepared.execHost === "app" && !prepared.appSupportsCwdArgvV2,
+    companionProbeMs: prepared.appSupportsCwdArgvV2 ? prepareTimeoutMs : undefined,
     plan: prepared.plan,
     argv: prepared.plan.argv,
     rawCommand: prepared.plan.commandText,
@@ -536,6 +572,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   let durableApprovalSatisfied = false;
   let nodeApprovalsFileKnown = false;
   let obsoleteGeneratedApprovalCount = 0;
+  let renewalHint: string | undefined;
   const inlineEvalHit =
     params.request.strictInlineEval === true
       ? (policyCommandEvals
@@ -615,7 +652,10 @@ export async function analyzeNodeApprovalRequirement(params: {
             ) {
               const matchingEntries = new Set<string>();
               for (const rule of allowlist) {
-                if (rule.source !== "allow-always") {
+                if (
+                  rule.source !== "allow-always" ||
+                  requiresExecApprovalRenewal(rule, params.target.platform)
+                ) {
                   continue;
                 }
                 matchingEntries.add(`${rule.pattern}\x00${rule.argPattern ?? ""}`);
@@ -663,6 +703,9 @@ export async function analyzeNodeApprovalRequirement(params: {
         );
         remoteAllowlistSatisfied = allowlistEvals.some((entry) => entry.remoteMatch);
         analysisOk = allowlistEvals.some((entry) => entry.allowlistEval.analysisOk);
+        if (!allowlistSatisfied && !remoteAllowlistSatisfied && !durableApprovalSatisfied) {
+          renewalHint = execApprovalRenewalHint(allowlist, params.target.platform);
+        }
       }
     } catch {}
   }
@@ -715,6 +758,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     allowlistSatisfied,
     remoteAllowlistSatisfied,
     durableApprovalSatisfied,
+    renewalHint,
     nodeApprovalPolicyKnown: nodeApprovalsFileKnown && params.prepared.execPolicy !== undefined,
     nodeSecurity: params.prepared.execPolicy?.security,
     nodeAsk: params.prepared.execPolicy?.ask,
@@ -736,6 +780,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       runtimePayload: inlineEvalHit !== null,
       uncertainCwd,
       preparedCoverage: params.prepared.allowAlwaysCoverage,
+      unverifiedCompanion: params.prepared.unverifiedCompanion,
     }),
     autoReviewArgv,
   };

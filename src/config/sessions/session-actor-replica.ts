@@ -47,13 +47,14 @@ import {
   projectSessionRowEntry,
 } from "./session-entry-snapshot-values.js";
 import type { SessionRowDatabaseFacts } from "./session-row-facts.types.js";
+import type { SessionTranscriptAccountingSeed } from "./session-transcript-accounting.types.js";
 import type { SessionTranscriptAnchorSelection } from "./session-transcript-anchor-read.kernel.js";
 import { readPreparedSessionTranscriptChange } from "./session-transcript-authority.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type { SessionTranscriptProjectionReceipt } from "./session-transcript-projection-facts.types.js";
 
 const MAX_SNAPSHOTS = 128;
-const MAX_BYTES = 8 * 1024 * 1024;
+const MAX_BYTES = 64 * 1024 * 1024;
 
 const transcriptSizes = new WeakMap<object, number>();
 
@@ -118,6 +119,7 @@ export function ensureReplicaSubscription(): void {
       const unchangedEntry =
         unchangedMarker && cell.entry ? { ...cell.entry, projection: undefined } : undefined;
       const previousTranscript = cell.transcript;
+      const accountingSeed = cell.accountingSeed;
       const participantPostimage = readSessionActorParticipantPostimage(
         { database, sessionKey },
         cell.snapshot,
@@ -129,7 +131,7 @@ export function ensureReplicaSubscription(): void {
         : cell.entry?.projection;
       discard(cell);
       if (participantPostimage) {
-        retainSnapshot(cell, participantPostimage, cell.generation);
+        retainSnapshot(cell, participantPostimage, cell.generation, accountingSeed);
         if (previousTranscript) {
           retainTranscript(cell, previousTranscript);
         }
@@ -178,7 +180,12 @@ export function ensureReplicaSubscription(): void {
               )))
       ) {
         if (prepared.actorPostimage) {
-          retainSnapshot(cell, prepared.actorPostimage, prepared.source.incarnation);
+          retainSnapshot(
+            cell,
+            prepared.actorPostimage,
+            prepared.source.incarnation,
+            accountingSeed,
+          );
           if (
             previousTranscript &&
             previousTranscript.sessionId === prepared.actorPostimage.entry?.sessionId &&
@@ -237,14 +244,29 @@ function retainEntry(cell: ReplicaCell, entry: SessionActorEntryFacts): void {
 
 function retainSnapshot(
   cell: ReplicaCell,
-  state: SessionActorHotState,
+  incoming: SessionActorHotState,
   generation: string | undefined,
+  seed = cell.accountingSeed,
 ): void {
+  const { transcript } = incoming;
+  const matchingSeed =
+    seed &&
+    generation === cell.generation &&
+    seed.sessionId === incoming.entry?.sessionId &&
+    sameSessionTranscriptContextVersion(seed.version, transcript.version) &&
+    (!transcript.contextStats || transcript.contextStats === seed.stats)
+      ? seed
+      : undefined;
+  const state =
+    matchingSeed && !transcript.contextStats
+      ? { ...incoming, transcript: { ...transcript, contextStats: matchingSeed.stats } }
+      : incoming;
   if (cell.snapshot === state && cell.generation === generation) {
     return touch(cell);
   }
   const previousTranscript = cell.transcript;
   discard(cell);
+  cell.accountingSeed = matchingSeed;
   freezeTrustedJsonSnapshot(state.target);
   state.entry = shareSessionActorEntryFields(state.entry);
   freezeTrustedJsonSnapshot(state.entry);
@@ -457,6 +479,24 @@ export function readSessionActorTranscriptStateFromReplica(params: {
   return snapshot?.entry?.sessionId === params.sessionId ? snapshot : undefined;
 }
 
+export function retainSessionActorAccounting(
+  target: { path: string; sessionKey: string; sessionId: string },
+  seed: SessionTranscriptAccountingSeed,
+) {
+  const cell = readCurrentEntryCellForPath(target)?.cell;
+  const snapshot = cell?.snapshot;
+  if (
+    !cell ||
+    !snapshot ||
+    snapshot.transcript.contextStats ||
+    snapshot.entry?.sessionId !== target.sessionId ||
+    seed.sessionId !== target.sessionId
+  ) {
+    return;
+  }
+  retainSnapshot(cell, snapshot, cell.generation, seed);
+}
+
 export function readSessionActorCompleteTranscriptFromReplica(params: {
   path: string;
   sessionKey: string;
@@ -649,6 +689,8 @@ export function createSessionActorReplica(params: {
       const expectedGeneration = begin();
       return {
         preimage: previousGeneration === expectedGeneration ? reference : undefined,
+        accountingSeed:
+          previousGeneration === expectedGeneration ? owned.accountingSeed : undefined,
         settle<Value>(outcome: SessionActorOutcome<Value>): boolean {
           if (outcome.kind === "rolled-back") {
             const restored = previous !== undefined && install(previous, previousGeneration);

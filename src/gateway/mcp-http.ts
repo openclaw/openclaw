@@ -26,6 +26,7 @@ import {
 } from "../agents/tools/gateway-caller-context.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { readResolvedSessionEntryInWorker } from "../config/sessions/session-accessor.entry.js";
+import { runWithRestoredMcpTrace } from "../infra/diagnostic-trace-propagation.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isRequestBodyLimitError, readRequestBodyWithLimit } from "../infra/http-body.js";
 import { writeJsonWithoutCharset } from "../infra/http-json.js";
@@ -78,6 +79,8 @@ import { GatewayConnectionWork } from "./server-connection-work.js";
 
 const MAX_MCP_BODY_BYTES = 1_048_576;
 const MCP_HTTP_KEEPALIVE_MS = 15_000;
+const ANTIGRAVITY_MCP_CLIENT_TOOL_TIMEOUT_MS = 180_000;
+const ANTIGRAVITY_MCP_COLLECTOR_BUDGET_MS = ANTIGRAVITY_MCP_CLIENT_TOOL_TIMEOUT_MS - 30_000;
 
 function keepMcpResponseAlive(res: ServerResponse, contentType: string, frame: string): () => void {
   const timer = setInterval(() => {
@@ -205,6 +208,10 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
       return;
     }
 
+    const collectorWaitDeadlineMs =
+      auth.boundClientGrant?.context.modelProvider === "acp-antigravity"
+        ? performance.now() + ANTIGRAVITY_MCP_COLLECTOR_BUDGET_MS
+        : undefined;
     const cliCaptureKey = resolveMcpCliCaptureKey(req, auth);
     const cliRequestCaptureHandle = markMcpLoopbackRequestStarted(cliCaptureKey);
     const requestAbort = createHttpRequestAbortSignal(req, res);
@@ -616,6 +623,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                 });
               const callerIdentity = createCallerIdentity(scopedTools.agentId, "execution");
               if (callerIdentity) {
+                callerIdentity.collectorWaitDeadlineMs = collectorWaitDeadlineMs;
                 callerIdentity.assertToolAllowed = (toolName: string) => {
                   if (!servedToolNames.has(normalizeConcreteToolName(toolName))) {
                     throw new Error(
@@ -633,7 +641,13 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                       work.signal,
                       ...(boundClientGrant?.abortSignal ? [boundClientGrant.abortSignal] : []),
                     ]),
-                    handleRequest,
+                    (signal) =>
+                      runWithRestoredMcpTrace(
+                        message.method === "tools/call"
+                          ? boundClientGrant?.activeCaptureTrace
+                          : undefined,
+                        () => handleRequest(signal),
+                      ),
                   ),
                 );
               const handleInGroupThread = () =>
