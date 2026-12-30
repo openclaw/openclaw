@@ -418,7 +418,14 @@ describe("chat.history cursor catch-up", () => {
     expect(avatarUrls[1]).not.toBe(avatarUrls[0]);
   });
 
-  test.each([
+  test.each<{
+    text: Parameters<typeof captureBlockedReply>[0];
+    enforce: boolean;
+    replies: string[];
+    followUp?: Parameters<typeof captureBlockedReply>[3];
+    progress?: string;
+    mediaUrls?: string[];
+  }>([
     { text: "<tool_call>", enforce: false, replies: ["Counter B."] },
     { text: "Tool result: <final>Done.</final>", enforce: true, replies: ["Counter B."] },
     {
@@ -466,6 +473,20 @@ describe("chat.history cursor catch-up", () => {
       replies: ["NO_\nREPLY"],
     },
     { text: ["NO_REPLY"], enforce: false, replies: [] },
+    {
+      text: [
+        {
+          type: "text" as const,
+          text: "Checking.",
+          textSignature: JSON.stringify({ v: 1, id: "photo", phase: "commentary" }),
+        },
+        "Unconfirmed.",
+      ],
+      mediaUrls: ["https://example.test/counter.png"],
+      enforce: true,
+      progress: "Checking.",
+      replies: [],
+    },
     ...["before", "after"].map((order) => {
       const progress = {
         type: "text" as const,
@@ -505,11 +526,17 @@ describe("chat.history cursor catch-up", () => {
     },
   ])(
     "reopens a blocked call without publishing control text: $text (enforced=$enforce, follow-up=$followUp)",
-    async ({ text, enforce, replies, followUp, progress }) => {
+    async ({ text, enforce, replies, followUp, progress, mediaUrls }) => {
       const { context, storePath } = await createCursorSession([]);
       const scope = currentScope(storePath);
       const manager = await SessionManager.openAsync(scope);
-      const { agent, reads, requests } = captureBlockedReply(text, enforce, "Counter B.", followUp);
+      const { agent, reads, requests } = captureBlockedReply(
+        text,
+        enforce,
+        "Counter B.",
+        followUp,
+        mediaUrls,
+      );
       agent.subscribe(async (event) => {
         if (event.type !== "message_end") {
           return;
@@ -546,9 +573,14 @@ describe("chat.history cursor catch-up", () => {
         const original = text.map((part) =>
           typeof part === "string" ? { type: "text", text: part } : part,
         );
-        const projected = original.map((part) =>
-          part.text === progress ? part : { type: "text", text: "Counter B." },
-        );
+        const projected = mediaUrls
+          ? original.filter((part) => part.text === progress)
+          : original.map((part) =>
+              part.text === progress ? part : { type: "text", text: "Counter B." },
+            );
+        if (mediaUrls) {
+          expect(saved.at(-1)).toMatchObject({ message: { openclawDelivery: { mediaUrls } } });
+        }
         expect(saved).toContainEqual(
           expect.objectContaining({
             type: "message",

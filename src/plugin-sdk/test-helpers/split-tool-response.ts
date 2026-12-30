@@ -1,4 +1,4 @@
-import type { Message, TextContent } from "@openclaw/llm-core";
+import type { AssistantMessage, Message, TextContent } from "@openclaw/llm-core";
 import {
   captureAgent,
   makeAssistantMessage,
@@ -13,9 +13,10 @@ export function captureBlockedReply(
   enforceFinalTag: boolean,
   answer: string,
   followUp?: string | TextContent[],
+  mediaUrls?: string[],
 ) {
   const reads: string[] = [];
-  const { agent, requests } = captureAgent([makeTool("read", reads)], {}, [
+  const turns: AssistantMessage["content"][] = [
     Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
     [
       makeCall("read", "blocked"),
@@ -31,7 +32,21 @@ export function captureBlockedReply(
             text: followUp ?? (enforceFinalTag ? "<final>" + answer + "</final>" : answer),
           },
         ],
-  ]);
+  ];
+  let index = 0;
+  const { agent, requests } = captureAgent([makeTool("read", reads)], {
+    streamFn: () => {
+      const content = turns[index++];
+      if (!content) {
+        throw new Error("Unexpected provider request after recovery");
+      }
+      const message = makeAssistantMessage(content);
+      if (index === 2 && mediaUrls) {
+        message.openclawDelivery = { mediaUrls };
+      }
+      return reply(message);
+    },
+  });
   setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1, enforceFinalTag });
   return { agent, requests, reads };
 }

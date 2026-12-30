@@ -93,7 +93,7 @@ export function resolvePostToolReply(
     return { kind };
   }
   if (message.openclawDelivery?.mediaUrls?.some((url) => url.trim())) {
-    return { kind: "media" };
+    return { kind: "media", displayContent: display };
   }
   if (reply.disposition === "silent") {
     return { kind: "silent" };
