@@ -1,7 +1,8 @@
+import { createSignal } from "solid-js";
 import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 import type { MarkdownRenderOptions } from "./markdown-render-options.ts";
 
-export type FenceMarker = { length: number; marker: "`" | "~"; container: boolean };
+export type FenceMarker = { length: number; marker: "`" | "~"; container: number; quoted: boolean };
 const STREAMING_CACHE_LIMIT = 8;
 
 export type StreamingMarkdownLinkReferenceCandidate = {
@@ -19,12 +20,14 @@ export type StreamingMarkdownCursor = {
   containerOffset: number | null;
   hasLinkReferenceDefinition: boolean;
   index: number;
+  inRawHtml: boolean;
   lastLiteralOffset: number;
   lineMode: "fence" | "plain" | null;
   listMarker: string | null;
   openFence: FenceMarker | null;
   mathCloser: "$$" | "\\]" | null;
   mathScanEnd: number;
+  mathStart: number | null;
   pendingLinkReference: StreamingMarkdownLinkReferenceCandidate | null;
 };
 
@@ -58,9 +61,11 @@ export function streamingMarkdownStableHtml(streamKey?: string): string {
 let prepareDisplay:
   | ((source: string, options: MarkdownRenderOptions, streamKey: string) => void)
   | undefined;
+const [displayPreparerReady, setDisplayPreparerReady] = createSignal(false);
 
 export function setStreamingMarkdownDisplayPreparer(prepare: NonNullable<typeof prepareDisplay>) {
   prepareDisplay = prepare;
+  setDisplayPreparerReady(true);
 }
 
 export function streamingMarkdownDisplay(
@@ -68,6 +73,7 @@ export function streamingMarkdownDisplay(
   source: string,
   options: MarkdownRenderOptions,
 ): readonly StreamingMarkdownSegment[] | undefined {
+  displayPreparerReady();
   if (!streamingCache.get(streamKey)?.display) {
     prepareDisplay?.(source, options, streamKey);
   }

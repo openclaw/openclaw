@@ -115,7 +115,19 @@ function getFenceMarker(line: string): FenceMarker | null {
   if (!match || !fence || (fence.startsWith("`") && content.slice(match[0].length).includes("`"))) {
     return null;
   }
-  return { length: fence.length, marker: fence.startsWith("`") ? "`" : "~", container: offset > 0 };
+  return {
+    length: fence.length,
+    marker: fence.startsWith("`") ? "`" : "~",
+    container: offset,
+    quoted: /^ {0,3}>/u.test(line),
+  };
+}
+
+function leavesFenceContainer(line: string, fence: FenceMarker): boolean {
+  if (!fence.container || !line.trim()) {
+    return false;
+  }
+  return fence.quoted ? !/^ {0,3}>/u.test(line) : line.search(/[^ \t]/u) < fence.container;
 }
 
 function isFenceClose(line: string, fence: FenceMarker): boolean {
@@ -182,11 +194,12 @@ let streamingBlockParser: ReturnType<typeof createMarkdownParser> | undefined;
 function findCompletedStreamingContainerBoundary(
   markdown: string,
   start: number,
+  end: number,
 ): { boundary: number; containerOffset: number | null } | undefined {
-  const source = markdown.slice(start, markdown.lastIndexOf("\n") + 1);
+  const source = markdown.slice(start, markdown.lastIndexOf("\n", end - 1) + 1);
   const rawHtmlLine = /^(?:[ \t]{0,3}<)/mu.exec(source);
   const containerSource = rawHtmlLine ? source.slice(0, rawHtmlLine.index) : source;
-  if (!containerSource || containerSource.includes("<")) {
+  if (!containerSource || containerSource.includes("<") || /\$\$|\\\[/u.test(containerSource)) {
     return undefined;
   }
   if (containerSource.length > MARKDOWN_PARSE_LIMIT) {
@@ -219,6 +232,7 @@ function createStreamingRawHtmlScanner(
   markdown: string,
   start: number,
   getCodeSpans: () => ReadonlyArray<readonly [number, number]>,
+  resumesRawHtml = false,
 ) {
   let ranges: Array<[number, number]> | undefined;
   let current = 0;
@@ -226,13 +240,14 @@ function createStreamingRawHtmlScanner(
     const stripped = stripMarkdownContainerPrefixes(line);
     if (
       !ranges &&
-      stripped.content.trimStart().startsWith("<") &&
-      consumeMarkdownRawHtmlLine(
-        stripped.content,
-        { context: null },
-        getCodeSpans(),
-        index + stripped.offset,
-      )
+      (resumesRawHtml ||
+        (stripped.content.trimStart().startsWith("<") &&
+          consumeMarkdownRawHtmlLine(
+            stripped.content,
+            { context: null },
+            getCodeSpans(),
+            index + stripped.offset,
+          )))
     ) {
       ranges = findMarkdownRawHtmlRanges(
         markdown.slice(start),
@@ -290,12 +305,14 @@ function scanStableStreamingMarkdown(
     containerOffset: null,
     hasLinkReferenceDefinition: false,
     index: 0,
+    inRawHtml: false,
     lastLiteralOffset: 0,
     lineMode: null,
     listMarker: null,
     openFence: null,
     mathCloser: null,
     mathScanEnd: 0,
+    mathStart: null,
     pendingLinkReference: null,
   },
 ): { cursor: StreamingMarkdownCursor; rawTail: boolean; result: StreamingMarkdownSplit } {
@@ -305,6 +322,7 @@ function scanStableStreamingMarkdown(
   let openFence = cursor.openFence;
   let mathCloser = cursor.mathCloser;
   let mathScanEnd = cursor.mathScanEnd;
+  let mathStart = cursor.mathStart;
   let pendingLinkReference = cursor.pendingLinkReference;
   const detailsStack: MarkdownDetailsFrame[] = [];
   const codeStart = cursor.openFence
@@ -325,9 +343,12 @@ function scanStableStreamingMarkdown(
     markdownLocal,
     Math.min(cursor.boundary, cursor.containerOffset ?? cursor.boundary),
     () => (codeSpans ??= findStreamingCodeSpans(markdownLocal, containerOffset ?? boundary)),
+    cursor.inRawHtml,
   );
+  let inRawHtml = cursor.inRawHtml;
   let resumeCursor = cursor;
   let rawTail = false;
+  let openMathStart = cursor.mathStart;
 
   while (index < markdownLocal.length) {
     const nextLineBreak = markdownLocal.indexOf("\n", index);
@@ -340,12 +361,14 @@ function scanStableStreamingMarkdown(
         containerOffset,
         hasLinkReferenceDefinition,
         index,
+        inRawHtml,
         lastLiteralOffset,
         lineMode,
         listMarker,
         openFence,
         mathCloser,
         mathScanEnd,
+        mathStart,
         pendingLinkReference,
       };
       continue;
@@ -353,8 +376,14 @@ function scanStableStreamingMarkdown(
     const line = markdownLocal.slice(index, nextLineBreak === -1 ? lineEnd : nextLineBreak);
     if (mathCloser && (index >= mathScanEnd || isMarkdownFenceOpener(line))) {
       mathCloser = null;
+      mathStart = null;
+    }
+    if (openFence && leavesFenceContainer(line, openFence)) {
+      openFence = null;
+      lastLiteralOffset = index;
     }
     const lineFence = openFence;
+    const lineMath = mathCloser;
     let rawHtmlLine = false;
 
     if (openFence) {
@@ -366,7 +395,7 @@ function scanStableStreamingMarkdown(
           boundary = lineEnd;
         }
       }
-    } else if (mathCloser) {
+    } else if (mathCloser && !findRawHtmlRange(line, index)) {
       pendingLinkReference = null;
       const content = line.trimStart();
       const closeIndex = findUnescapedMathDelimiter(content, mathCloser, 0);
@@ -376,6 +405,7 @@ function scanStableStreamingMarkdown(
         !content.slice(closeIndex + 2).trim()
       ) {
         mathCloser = null;
+        mathStart = null;
         if (detailsStack.length === 0 && nextLineBreak !== -1) {
           boundary = lineEnd;
         }
@@ -432,6 +462,7 @@ function scanStableStreamingMarkdown(
           if (closer && findUnescapedMathDelimiter(content, closer, 2) < 0) {
             pendingLinkReference = null;
             mathCloser = closer;
+            mathStart = index;
             mathScanEnd = index + line.length - content.length + 2 + MAX_MATH_SCAN;
           }
           if (DISCLOSURE_LINE_CANDIDATE_RE.test(strippedLine.content)) {
@@ -467,13 +498,21 @@ function scanStableStreamingMarkdown(
         }
       }
     }
+    inRawHtml = rawHtmlLine;
+    if (nextLineBreak !== -1 || !lineMath) {
+      openMathStart = mathStart;
+    }
     index = lineEnd;
+    const settledBudget =
+      containerOffset === null || markdownLocal.length - containerOffset > MARKDOWN_PARSE_LIMIT;
     if (
       detailsStack.length === 0 &&
       !rawHtmlLine &&
       (nextLineBreak !== -1 ||
-        (pendingLinkReference === null &&
+        (settledBudget &&
+          pendingLinkReference === null &&
           !mathCloser &&
+          !lineMath &&
           !PARTIAL_INTERRUPTING_MARKER_RE.test(line) &&
           canResumeStreamingLine(line, lineFence)))
     ) {
@@ -483,20 +522,26 @@ function scanStableStreamingMarkdown(
         containerOffset,
         hasLinkReferenceDefinition,
         index,
+        inRawHtml,
         lastLiteralOffset,
         lineMode,
         listMarker,
         openFence,
         mathCloser,
         mathScanEnd,
+        mathStart,
         pendingLinkReference,
       };
     }
   }
 
   // Unclosed math parses as ordinary blocks, which must not retire the surrounding list.
-  if (containerOffset !== null && !hasLinkReferenceDefinition && !mathCloser) {
-    const retired = findCompletedStreamingContainerBoundary(markdownLocal, containerOffset);
+  if (containerOffset !== null && !hasLinkReferenceDefinition) {
+    const retired = findCompletedStreamingContainerBoundary(
+      markdownLocal,
+      containerOffset,
+      openMathStart ?? markdownLocal.length,
+    );
     if (retired) {
       containerOffset = retired.containerOffset;
       boundary = Math.max(boundary, retired.boundary);
@@ -557,7 +602,8 @@ export function canAppendStreamingMarkdown(previous: string, next: string): bool
   const lastLineStart = previous.lastIndexOf("\n", previous.length - 2) + 1;
   const lastLine = previous.slice(lastLineStart);
   return (
-    (!lastLine.trim() || /^(?:`{3,}|~{3,})[ \t]*\n$/u.test(lastLine)) &&
+    (!lastLine.trim() ||
+      (/^(?:`{3,}|~{3,})[ \t]*\n$/u.test(lastLine) && !hasStreamingMarkdownHtml(previous))) &&
     /^\n*(?![-+*][ \t]|\d{1,9}[.)][ \t])\S/u.test(next.slice(previous.length))
   );
 }
@@ -570,7 +616,7 @@ function canResumeStreamingLine(line: string, fence: FenceMarker | null): boolea
   if (!first || (!fence && (content === "$" || content === "\\" || LIST_ITEM_OPEN_RE.test(line)))) {
     return false;
   }
-  return fence ? first !== fence.marker : !/[\s`~<[\]*+_\-\d>]/u.test(first);
+  return fence ? first !== fence.marker : !/[\s`~<[\]*+_\-\d>$\\]/u.test(first);
 }
 
 export function streamingTailParseLimit(parseLimit: number, unstableTailLength: number): number {
@@ -634,6 +680,9 @@ export function repairStreamingMarkdownTail(tail: string, repairStart: number): 
     const nextLineBreak = repaired.indexOf("\n", index);
     const lineEnd = nextLineBreak === -1 ? repaired.length : nextLineBreak + 1;
     const line = repaired.slice(index, nextLineBreak === -1 ? lineEnd : nextLineBreak);
+    if (openFence && leavesFenceContainer(line, openFence)) {
+      openFence = null;
+    }
     if (openFence) {
       if (isFenceClose(line, openFence)) {
         openFence = null;

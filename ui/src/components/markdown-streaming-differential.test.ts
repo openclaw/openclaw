@@ -201,6 +201,25 @@ describe("blocks that end an oversized list", () => {
     }
   });
 
+  it.each(["# Summary", "> Summary", "````\nSummary\n````"])(
+    "formats after %j when a later delta first crosses the live budget",
+    (block) => {
+      const head = `${item.repeat(49)}${"- filler\n".repeat(10)}`;
+      const list = `${head}${"- x\n".repeat(Math.floor((39_990 - head.length) / 4))}`;
+      const added = `${block}${block.includes("\n") ? "" : " of everything"}\n**Done**\n`;
+      expect(list.length).toBeLessThan(40_000);
+      for (let cut = 1; cut <= added.indexOf("\n"); cut += 1) {
+        const key = `crossing-${block}-${cut}`;
+        toStreamingMarkdownParts(list + added.slice(0, cut), options, key);
+        const source = list + added;
+        const html = toStreamingMarkdownParts(source, options, key).join("");
+        expect(dom(html), added.slice(0, cut)).toBe(
+          dom(toStreamingMarkdownParts(source, options, `${key}-fresh`).join("")),
+        );
+      }
+    },
+  );
+
   it.each(["***", "* * *", "# Summary"])(
     "formats after %j when the whole reply arrives at once",
     (block) => {
