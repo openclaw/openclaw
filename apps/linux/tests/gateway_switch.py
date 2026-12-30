@@ -614,6 +614,29 @@ class GatewaySwitchFixture(GatewayFixture):
         write_launcher(binary.name)
         record("restart restores the desktop choice with a working or unavailable XDG query")
 
+        # XDG can report a deleted ID while GIO skips the next missing
+        # command too. A refresh can then sort the fallback router first.
+        preferences.unlink()
+        os.environ["XDG_DATA_DIRS"] = system_data
+        router = applications / "chosen-router.desktop"
+        router.write_text(f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo %u\nMimeType={mime};\n")
+        generated.write_text(old_entry)
+        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{generated.name};{router.name};\n")
+        expect_handler(router.name)
+        if self.chrome.command("xdg-mime", "query", "default", mime) != "deleted.desktop":
+            raise RuntimeError("Expected a stale XDG entry ahead of the missing launcher")
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+            raise RuntimeError("Repair lost the original cache order or wrote a default")
+        router.unlink()
+        cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
+        os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
+        preferences.write_bytes(single_default)
+        record("restart restores the earlier launcher behind a deleted cache entry")
+
         # GIO can skip a stale Exec and use a working launcher with the same
         # desktop ID. Check actual delivery since the ID can stay unchanged.
         (installed / binary.name).unlink()

@@ -116,6 +116,9 @@ const IMAGE_VERSION: &str = "X-AppImage-Version";
 const REGISTERED_EXEC: &str = "X-OpenClaw-Exec";
 
 #[cfg(target_os = "linux")]
+const PACKAGED_EXECUTABLE: &str = concat!("/usr/bin/", env!("CARGO_BIN_NAME"));
+
+#[cfg(target_os = "linux")]
 fn exec_is_last(entry: &KeyFile) -> bool {
     entry
         .keys("Desktop Entry")
@@ -153,7 +156,7 @@ fn can_replace_legacy_command(
     }
     // The package installs here. A missing user wrapper with the same
     // basename elsewhere must retain its command until it returns.
-    !live && path == Path::new(concat!("/usr/bin/", env!("CARGO_BIN_NAME")))
+    !live && path == Path::new(PACKAGED_EXECUTABLE)
 }
 
 #[cfg(target_os = "linux")]
@@ -264,6 +267,11 @@ fn can_repair_target(
         // Only a native command with this binary's name can move with it.
         return same_name && !image && state == PreviousTarget::SameOrMissing;
     };
+    // The package path identifies the native install even after removal.
+    // A portable image can have the same basename.
+    if recorded.is_none() && previous == Path::new(PACKAGED_EXECUTABLE) {
+        return false;
+    }
     // Tauri also registered images renamed to the product name alone.
     if !image && !same_name && previous.file_name() != Some(OsStr::new(product)) {
         return false;
@@ -362,7 +370,7 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 enum Registration {
     Keep,
     Repair,
-    Reindex,
+    Reindex { restore_order: bool },
     SetDefault,
 }
 
@@ -558,25 +566,30 @@ fn saved_registration(
     // A stale cache can disagree with GIO even when GIO finds the old
     // package that drops URLs. Drop only the stale result. Saved choices
     // still count below, including a temporarily unavailable router.
-    let repair = if xdg != gio
+    let stale_index = xdg != gio
         && others.contains(&xdg)
         && application_directories().any(|dir| cache_position(&dir, mime, xdg).is_some())
-        && !active(xdg)
-    {
+        && !active(xdg);
+    // GIO skips missing commands. When XDG has no usable answer, the
+    // local index still orders implicit handlers after saved choices.
+    let user_apps = glib::user_data_dir().join("applications");
+    let no_xdg = xdg.is_empty() || stale_index;
+    let cached_fallback =
+        no_xdg && !gio.is_empty() && cached_before(&user_apps, mime, generated, gio).is_some();
+    let repair = if stale_index {
         others.retain(|id| *id != xdg);
-        Registration::Reindex
+        Registration::Reindex {
+            restore_order: cached_fallback,
+        }
     } else {
         Registration::Repair
     };
     let mut selected = false;
     let mut check_association = true;
     let mut offline_choice = false;
-    let mut assign = query.is_ok()
-        && others.is_empty()
-        && (bare.is_some() || !matches!(repair, Registration::Reindex));
+    let mut assign = query.is_ok() && others.is_empty() && (bare.is_some() || !stale_index);
     let mut replace_bare = false;
     let user_config = glib::user_config_dir();
-    let user_apps = glib::user_data_dir().join("applications");
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
         .split(':')
@@ -679,7 +692,7 @@ fn saved_registration(
             // XDG and GIO can both skip a missing desktop-specific first
             // choice and report the generic default. That fallback has
             // lower priority here but still applies on other desktops.
-            if !offline_choice && first.as_str() == generated && (xdg.is_empty() || xdg == gio) {
+            if !offline_choice && first.as_str() == generated && (no_xdg || xdg == gio) {
                 others.clear();
             }
         }
@@ -692,11 +705,6 @@ fn saved_registration(
             return Ok(repair);
         }
     }
-    // GIO skips missing commands. Without an XDG answer, the local
-    // index still orders implicit handlers after the saved choices above.
-    let cached_fallback = xdg.is_empty()
-        && !gio.is_empty()
-        && cached_before(&user_apps, mime, generated, gio).is_some();
     let stale_target =
         installed && gio != generated && (cached_fallback || (xdg == generated && !*installed_xdg));
     // Generic XDG scans desktop files without an index. GIO needs the
@@ -919,17 +927,18 @@ pub(crate) fn register_linux(
         }
         entry.save_to_file(&file)?;
     }
-    if !cached || matches!(action, Registration::Reindex) {
+    if !cached || matches!(action, Registration::Reindex { .. }) {
         refresh_association(&applications, &mime, &generated, true)?;
     }
-    let promote_to = if matches!(action, Registration::Reindex) {
-        // A rebuild drops deleted entries but can promote a second
-        // router whose executable is offline. Check the new winner.
+    let promote_to = if let Registration::Reindex { restore_order } = action {
+        // A rebuild can move the former fallback or another offline
+        // router ahead of the launcher we just repaired.
         let winner = lookup()?;
         (winner != generated
             && !winner.is_empty()
             && cache_position(&applications, &mime, &winner).is_some()
-            && !installed_handler(&winner))
+            && ((restore_order && current_id.as_deref() == Some(winner.as_str()))
+                || !installed_handler(&winner)))
         .then_some(0)
     } else {
         None
@@ -1221,6 +1230,16 @@ mod tests {
         };
         let current = "2026.12.23";
         let package = Path::new("/usr/bin/openclaw-desktop");
+        let legacy = recorded_launcher(mime);
+        legacy.set_string("Desktop Entry", "MimeType", mime);
+        assert!(!can_repair_target(
+            &legacy,
+            package,
+            &wrapper,
+            "OpenClaw",
+            mime,
+            Some(current)
+        ));
         let restore =
             |path, version, live| can_replace_legacy_command(path, "OpenClaw", version, live);
         assert!(restore(package, Some(current), false));
