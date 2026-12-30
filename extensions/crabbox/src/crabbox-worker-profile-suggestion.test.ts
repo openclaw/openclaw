@@ -154,6 +154,7 @@ it("suggests every brokered backend with readiness and machine choices", async (
       provider: "crabbox",
       install: "bundle",
       suspendAfter: "45m",
+      readyWorkers: 0,
       settings: {
         provider: "aws",
         target: "linux",

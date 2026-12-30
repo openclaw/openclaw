@@ -45,7 +45,13 @@ function suggestionSettings(provider: string, target: string, machineClass: stri
 }
 
 function suggestionProfile(settings: Record<string, unknown>) {
-  return { provider: "crabbox", install: "bundle" as const, suspendAfter: "45m", settings };
+  return {
+    provider: "crabbox",
+    install: "bundle" as const,
+    suspendAfter: "45m",
+    readyWorkers: 0,
+    settings,
+  };
 }
 
 function doctorReadiness(stdout: string): string | undefined {
