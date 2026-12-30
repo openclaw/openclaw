@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import * as backoff from "../../infra/backoff.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
+import { defaultRuntime } from "../../runtime.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { writeFixtureJson } from "../cli-fixtures.test-support.js";
 import {
@@ -97,14 +98,38 @@ it("refreshes standalone completion without a loose launcher", async () => {
 
 it.each([false, true])("propagates uncertain completion cleanup: %s", async (uncertain) => {
   await fs.writeFile(path.join(base, "openclaw.mjs"), "");
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   const error = uncertain ? new CommandProcessCleanupError() : new Error("cache write failed");
   runCommandWithTimeout.mockRejectedValueOnce(error);
-  const result = tryWriteCompletionCache(base, true, 500);
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  const result = tryWriteCompletionCache(base, uncertain, 500);
   if (uncertain) {
     await expect(result).rejects.toBe(error);
   } else {
     await expect(result).resolves.toBe("failed");
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "refresh manually with: openclaw --profile work completion --write-state",
+      ),
+    );
   }
+});
+
+it("keeps an explicit default profile in the completion refresh hint", async () => {
+  await fs.writeFile(path.join(base, "openclaw.mjs"), "");
+  vi.stubEnv("OPENCLAW_PROFILE", "default");
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+  runCommandWithTimeout.mockRejectedValueOnce(new Error("cache write failed"));
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+
+  await expect(tryWriteCompletionCache(base, false, 500)).resolves.toBe("failed");
+
+  expect(log).toHaveBeenCalledWith(
+    expect.stringContaining(
+      "refresh manually with: openclaw --profile default completion --write-state",
+    ),
+  );
 });
 
 it("validates timeout seconds after trimming and preserves the absent default", () => {

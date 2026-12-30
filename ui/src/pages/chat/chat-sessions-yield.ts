@@ -402,12 +402,12 @@ function projectContinuations(items: ChatItem[], live?: ChatRunContinuation | nu
       wake = null;
     }
     answered = starts ? false : answered || item.kind === "message";
-    return opens ? reached?.source : undefined;
+    return opens ? reached : undefined;
   };
   return items.flatMap<ChatItem>((item) => {
-    const liveSource = openLiveWake(item);
-    if (liveSource) {
-      return [projectedContinuationBoundary(item.key, 0, liveSource), item];
+    const opened = openLiveWake(item);
+    if (opened) {
+      return [projectedContinuationBoundary(item.key, opened.startedAt, opened.source), item];
     }
     if (item.kind !== "message") {
       return [item];

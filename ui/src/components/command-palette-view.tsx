@@ -22,6 +22,7 @@ import {
 import { elementRef } from "../lib/reactive/element-ref.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { createParkedProjection } from "../lib/reactive/parked-projection.ts";
+import { resolveKnownSessionChannelLabel } from "../lib/session-display.ts";
 import {
   resolveSessionPreferredFace,
   sessionNavigationTarget,
@@ -197,6 +198,16 @@ function PaletteSearch(props: {
     return null;
   };
   const results = () => props.results;
+  const sessionsByTitle = createMemo(() =>
+    Map.groupBy(
+      results().items.filter((item) => item.session),
+      (item) => item.label,
+    ),
+  );
+  const channelLabel = (item: CommandPaletteItem) =>
+    item.session && (sessionsByTitle().get(item.label)?.length ?? 0) > 1
+      ? resolveKnownSessionChannelLabel(item.session)
+      : undefined;
   const showInventoryNotices = () =>
     current().filter === "all" && Boolean(current().searchQuery.trim());
   const skillSearchFailed = () => showInventoryNotices() && current().skillSearchFailed;
@@ -351,6 +362,7 @@ function PaletteSearch(props: {
                       <CommandPaletteResult
                         item={item()}
                         query={current().searchQuery}
+                        channelLabel={channelLabel(item())}
                         agent={agent()}
                         identity={current().agentIdentity?.get(agentId())}
                         pluginIconUrls={current().pluginIconUrls}

@@ -102,6 +102,7 @@ export type FallbackStatus = {
 export type ChatRunContinuation = {
   runId: string;
   source: ProjectedContinuationSource;
+  startedAt: number;
 };
 
 export type WaitingApprovalStatus = {

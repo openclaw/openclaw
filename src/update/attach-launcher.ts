@@ -3,7 +3,6 @@ import path from "node:path";
 import { isNamedProfile } from "../config/paths.js";
 import { resolveServiceEntrypointIndex } from "../daemon/service-layout.js";
 import { readSystemdUserGatewayCommand } from "../daemon/systemd-scope.js";
-import { stageReleaseService } from "./convert-service.js";
 import { writeLauncher } from "./launcher.js";
 import { switchLink } from "./store.js";
 
@@ -25,6 +24,7 @@ export async function attachLauncher(params: {
   }
   const releases = path.join(await fs.realpath(prefix), "releases") + path.sep;
   if (params.convertService !== false && !runningRoot.startsWith(releases)) {
+    const { stageReleaseService } = await import("./convert-service.js");
     await stageReleaseService({
       runningRoot,
       launcher,

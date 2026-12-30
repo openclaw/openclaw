@@ -69,7 +69,6 @@ const MIMO_THINKING_PROFILE = {
   levels: (["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).map((id) => ({
     id,
   })),
-  defaultLevel: "high",
 } satisfies ProviderThinkingProfile;
 
 function isXiaomiProvider(provider: string) {
@@ -153,6 +152,7 @@ function wrapMiMoStream({
       ["high", "max"],
       thinkingLevel,
       extraParams,
+      options,
     );
     const overrideOff = override === "none" || override === "off";
     const configuredType = isRecord(configuredThinking) ? configuredThinking.type : undefined;
@@ -221,11 +221,10 @@ function wrapMiMoSimpleCompletion({
   }
   return (model, context, options) => {
     const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
-    const highOnly = efforts?.length === 1 && efforts[0] === "high";
     if (
       model.api !== "openai-completions" ||
       !isMiMoRoute(model.provider, model.id) ||
-      (!highOnly && efforts?.length !== 0)
+      efforts?.includes("max") !== false
     ) {
       return streamFn(model, context, options);
     }
@@ -246,7 +245,8 @@ function wrapMiMoSimpleCompletion({
           return result;
         },
         (payload) => {
-          encodedHigh = highOnly && isRecord(payload) && payload.reasoning_effort === "high";
+          encodedHigh =
+            efforts.includes("high") && isRecord(payload) && payload.reasoning_effort === "high";
         },
         true,
       ),
@@ -267,15 +267,15 @@ const XIAOMI_PROVIDER_HOOKS = {
     if (!defaultLevel) {
       return undefined;
     }
+    const profile = { ...MIMO_THINKING_PROFILE, defaultLevel };
     if (
       ctx.agentRuntime !== "openclaw" ||
       ctx.api !== "openai-completions" ||
       !isMiMoRoute(ctx.provider, ctx.modelId)
     ) {
-      return MIMO_THINKING_PROFILE;
+      return profile;
     }
     const requestedDefaultLevel = ctx.modelProfileDefaultThinkingLevel;
-    const profile = { ...MIMO_THINKING_PROFILE, defaultLevel };
     return requestedDefaultLevel !== undefined &&
       (requestedDefaultLevel === "adaptive" ||
         ctx.thinkingLevelMap?.[requestedDefaultLevel] !== null)
