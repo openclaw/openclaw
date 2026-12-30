@@ -491,16 +491,26 @@ export function resolveChosenTtsProvider(
     : undefined;
 }
 
-export function resolvePreparedTtsProvider(params: {
+export async function resolvePreparedTtsProvider(params: {
   config: ResolvedTtsConfig;
   prefs: TtsUserPrefs;
   configuredByProvider: ReadonlyMap<string, boolean>;
-}): TtsProvider {
+}): Promise<TtsProvider> {
   for (const choice of ttsProviderChoices(params.config, params.prefs)) {
     if ("chosen" in choice) {
       return choice.chosen;
     }
-    if (params.configuredByProvider.get(choice.candidate.id) === true) {
+    if (
+      choice.persona
+        ? await isSpeechProviderConfiguredAsync(
+            params.config,
+            choice.candidate,
+            params.config.sourceConfig,
+            defaultProviderRegistry,
+            choice.persona,
+          )
+        : params.configuredByProvider.get(choice.candidate.id) === true
+    ) {
       return choice.candidate.id;
     }
   }

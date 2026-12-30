@@ -56,21 +56,21 @@ describe("speech provider registry", () => {
     expect(order).toEqual(["openai", "azure", "google", "elevenlabs"]);
   });
 
-  it("preserves explicit selection", () => {
+  it("preserves explicit selection", async () => {
     mocks.canonicalizeSpeechProviderId.mockReturnValueOnce("openai");
     expect(
-      select({}, { tts: { provider: "oai" } }, [provider("openai", { aliases: ["oai"] })]),
+      await select({}, { tts: { provider: "oai" } }, [provider("openai", { aliases: ["oai"] })]),
     ).toBe("openai");
-    expect(select({ tts: { provider: "custom" } }, {}, [])).toBe("custom");
+    expect(await select({ tts: { provider: "custom" } }, {}, [])).toBe("custom");
   });
 
-  it("keeps persona selection conditional on provider availability", () => {
+  it("keeps persona selection conditional on provider availability", async () => {
     mocks.getSpeechProvider.mockReturnValueOnce(provider("persona-provider"));
 
-    expect(select(personaCfg(), {}, [])).toBe("persona-provider");
-    expect(select(personaCfg(), {}, [provider("fallback")], new Map([["fallback", true]]))).toBe(
-      "fallback",
-    );
+    expect(await select(personaCfg(), {}, [])).toBe("persona-provider");
+    expect(
+      await select(personaCfg(), {}, [provider("fallback")], new Map([["fallback", true]])),
+    ).toBe("fallback");
   });
 
   it("falls through an unregistered persona to tts.provider on every path", async () => {
@@ -78,7 +78,7 @@ describe("speech provider registry", () => {
     const ready = provider("ready", { isConfigured: () => true });
     mocks.getSpeechProvider.mockReturnValue(undefined);
 
-    expect(select(cfg, {}, [ready], new Map([["ready", true]]))).toBe("custom");
+    expect(await select(cfg, {}, [ready], new Map([["ready", true]]))).toBe("custom");
     expect(await resolveTtsProviderAsync(resolveTtsConfig(cfg), "/unused", undefined, {})).toBe(
       "custom",
     );
@@ -120,16 +120,27 @@ describe("speech provider registry", () => {
     expect(await resolveTtsProviderAsync(fallbackOnly, "/unused", registry, {})).toBe("fallback");
     fallbackConfigured = false;
     expect(await resolveTtsProviderAsync(fallbackOnly, "/unused", registry, {})).toBe("first");
-    const personaFallback = resolveTtsConfig({
+    const personaConfig = {
       ...fallbackOnly.sourceConfig,
       tts: {
         persona: "narrator",
         personas: { narrator: { providers: { fallback: { apiKey: "persona-key" } } } },
       },
-    });
-    expect(await resolveTtsProviderAsync(personaFallback, "/unused", registry, {})).toBe(
-      "fallback",
-    );
+    };
+    expect(
+      await resolveTtsProviderAsync(resolveTtsConfig(personaConfig), "/unused", registry, {}),
+    ).toBe("fallback");
+    expect(
+      await select(
+        personaConfig,
+        {},
+        availableProviders,
+        new Map([
+          ["first", true],
+          ["fallback", false],
+        ]),
+      ),
+    ).toBe("fallback");
     const explicit = resolveTtsConfig({
       agents: { defaults: { voiceModel: { primary: "fallback/voice" } } },
     });

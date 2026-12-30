@@ -148,17 +148,47 @@ describe("speech with a saved ElevenLabs key", () => {
   );
 
   it.each([
-    { reason: "no provider is chosen" },
-    { reason: "another provider is chosen", provider: "unavailable" },
-    { reason: "only the reply names ElevenLabs", overrides: { provider: "elevenlabs" } },
-  ])("leaves the saved key alone when $reason", ({ provider, overrides }) =>
-    withSpeech({ provider }, async ({ cfg, keys, state }) => {
-      await saveKey(state, "synthetic-saved");
-      await expect(synthesizeSpeech({ text, cfg, overrides })).resolves.toMatchObject({
-        success: false,
-      });
-      expect(keys).toEqual([]);
-    }),
+    { reason: "no provider is chosen", success: false },
+    { reason: "another provider is chosen", provider: "unavailable", success: false },
+    {
+      reason: "only the reply names ElevenLabs",
+      overrides: { provider: "elevenlabs" },
+      success: false,
+    },
+    { reason: "a configured fallback is pinned", fallback: true, pinned: true, success: true },
+    { reason: "only the request pins ElevenLabs", pinned: true, success: false },
+    {
+      reason: "another provider is chosen before a pinned fallback",
+      provider: "unavailable",
+      fallback: true,
+      pinned: true,
+      success: false,
+    },
+  ])(
+    "preserves saved-key eligibility when $reason",
+    ({ provider, overrides, fallback, pinned, success }) =>
+      withSpeech({ provider }, async ({ cfg, keys, state }) => {
+        await saveKey(state, "synthetic-saved");
+        if (fallback) {
+          cfg.agents = {
+            ...cfg.agents,
+            defaults: { voiceModel: { fallbacks: ["elevenlabs/eleven_multilingual_v2"] } },
+          };
+          await state.writeConfig(cfg);
+          setRuntimeConfigSnapshot(cfg, cfg);
+        }
+        await expect(
+          synthesizeSpeech({
+            text,
+            cfg,
+            overrides: pinned ? { provider: "elevenlabs" } : overrides,
+            disableFallback: pinned,
+          }),
+        ).resolves.toMatchObject({
+          success,
+        });
+        expect(keys).toEqual(success ? ["synthetic-saved"] : []);
+      }),
   );
 
   it.each([

@@ -218,11 +218,11 @@ export async function acquireTtsRequest(
       const provider =
         providerRegistry.canonicalizeSpeechProviderId(params.providerOverride, cfg) ?? userProvider;
       return {
-        chosenProvider: resolveChosenTtsProvider(
-          config,
-          params.isTalk ? undefined : prefs,
-          providerRegistry,
-        ),
+        chosenProvider:
+          resolveChosenTtsProvider(config, params.isTalk ? undefined : prefs, providerRegistry) ??
+          (params.disableFallback && !params.isTalk
+            ? resolveConfiguredSpeechVoiceModelRefs(cfg, providers, providerRegistry)[0]?.provider
+            : undefined),
         agentDir: params.agentId ? resolveAgentDir(cfg, params.agentId) : undefined,
         cfg,
         config,

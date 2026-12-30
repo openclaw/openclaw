@@ -51,7 +51,7 @@ async function resolveTtsGatewayStatusFacts(cfg: OpenClawConfig) {
       ),
     ),
   );
-  const provider = resolvePreparedTtsProvider({
+  const provider = await resolvePreparedTtsProvider({
     config: settings.config,
     prefs: settings.prefs,
     configuredByProvider,
