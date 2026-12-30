@@ -472,7 +472,10 @@ export async function executeUsageCostWorker(
   const decodeEnvelope = (row: SessionCostUsageRollupRow) =>
     decodeUsageCostRollupEnvelope(row.valueJson, operation.pricingFingerprint);
   const selectedFiles = operation.sessionFiles
-    ? await resolveUsageCostTranscriptFiles(operation.sessionFiles, access)
+    ? await resolveUsageCostTranscriptFiles(operation.sessionFiles, {
+        ...access,
+        deferredArchives: operation.deferredArchives,
+      })
     : [];
 
   const disappearedDuringScan = new Set<string>();
@@ -1394,8 +1397,6 @@ export async function executeUsageCostWorker(
   }
   await pruner.flush();
   await settleReadPacing();
-  // A single rollup can serve several SQLite markers, or a newer archive can
-  // replace the requested one. Settle every selector, but diagnose physical reads only.
   const missingTranscripts: string[] = [];
   const unreadableSelectors: string[] = [];
   const remainingFiles: UsageCostPendingFile[] = [];
@@ -1408,7 +1409,13 @@ export async function executeUsageCostWorker(
       ) {
         missingTranscripts.push(sessionFile);
       } else if (remainingPaths.has(file.filePath)) {
-        remainingFiles.push({ sessionFile, rollupId: file.filePath });
+        remainingFiles.push({
+          sessionFile,
+          rollupId: file.filePath,
+          ...(file.kind === "jsonl" && file.sourcePath !== sessionFile
+            ? { sourcePath: file.sourcePath }
+            : {}),
+        });
       } else if (unreadableRollups.has(file.filePath)) {
         unreadableSelectors.push(sessionFile);
       }

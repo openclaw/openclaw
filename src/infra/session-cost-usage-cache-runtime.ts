@@ -307,8 +307,6 @@ async function flushPendingUsageCostRefresh(
   const lost = new Map<string, "missing" | "unreadable">();
   const clearLoss = (file: string, publication: "pending" | "published") => {
     for (const name of aliases(file)) {
-      // A replacement in flight can explain a missing alias. Only a successful publication
-      // supersedes a worker's confirmed read failure.
       if (publication === "published" || lost.get(name) === "missing") {
         lost.delete(name);
       }
@@ -353,8 +351,6 @@ async function flushPendingUsageCostRefresh(
         const equivalents = aliases(requested);
         const files = requests
           ? equivalents.filter((file) =>
-              // A replacement can queue on the publisher reporting the loss.
-              // Join its next batch, never the batch that just failed.
               state === source
                 ? state.pendingSessionFiles.has(file)
                 : hasUsagePublication(state, file),
@@ -1112,6 +1108,7 @@ async function runQueuedUsageCostRefresh(
 ): Promise<{ error: unknown } | void> {
   let busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
   let retryAt = 0;
+  const deferredArchives = new Map<string, string>();
   let recoveredPartialFailure = false;
   let refreshError: unknown;
   const hasReader = () => state.readingSessionFiles.size > 0;
@@ -1178,6 +1175,7 @@ async function runQueuedUsageCostRefresh(
             for (const file of state.pendingSessionFiles.keys()) {
               if (!state.dirtySessionFiles.has(file)) {
                 state.pendingSessionFiles.delete(file);
+                deferredArchives.delete(file);
               }
             }
           } else {
@@ -1218,6 +1216,7 @@ async function runQueuedUsageCostRefresh(
             databasePath: state.databasePath,
             storePath: state.storePath,
             sessionFiles: fullRefreshRequested ? undefined : sessionFiles,
+            deferredArchives,
             background: true,
             maxFiles: USAGE_COST_REFRESH_BATCH_SIZE,
             onMissingTranscripts: (files) => {
@@ -1228,7 +1227,6 @@ async function runQueuedUsageCostRefresh(
               if (files.length) {
                 rememberUnreadableUsageSources(state, files);
               }
-              // A carried checkpoint still blocks its reader, but only a real read restarts backoff.
               unreadable = new Set(selectors);
               missing.push(...selectors);
             },
@@ -1349,6 +1347,7 @@ async function runQueuedUsageCostRefresh(
               retryAfter,
             );
             state.pendingSessionFiles.delete(file);
+            deferredArchives.delete(file);
             state.pendingRebuildRows.delete(file);
             state.dirtySessionFiles.delete(file);
             state.readingSessionFiles.get(file)?.resolve();

@@ -53,8 +53,12 @@ import {
 import {
   createUsageCostPublicationDeadline,
   loadUsageOverviewSqlFromCache,
+  requestCostUsageCacheRefresh,
 } from "./session-cost-usage-cache-runtime.js";
-import { createUsageCacheWrite } from "./session-cost-usage-cache.fixtures.test-support.js";
+import {
+  acquireUsageLock,
+  createUsageCacheWrite,
+} from "./session-cost-usage-cache.fixtures.test-support.js";
 import { writeSessionCostUsageRollupsInDatabase } from "./session-cost-usage-cache.kernel.js";
 import { readSessionCostUsageRollupRows as readRollups } from "./session-cost-usage-cache.test-support.js";
 import { createUsageArchiveIndex } from "./session-cost-usage-collection.js";
@@ -1365,34 +1369,115 @@ describe("usage archive identity", () => {
     ]);
   });
 
-  it("keeps the requested archive alias when a targeted refresh yields", async () => {
-    const rollupBySelector = new Map<string, string>();
-    for (let i = 0; i < 2; i++) {
-      const { manager, sessionFile } = await archiveFixture();
-      const selected = await writeArchive(manager, {
-        reason: "deleted",
-        mtime: archiveTime + 1000,
-      });
-      rollupBySelector.set(
-        sessionFile,
-        expectDefined(await resolveTranscript(selected), "selected archive").filePath,
-      );
-    }
-    const pending: Array<{ sessionFile: string; rollupId: string }> = [];
-    await expect(
-      refreshCostUsageCacheForAgent({
-        ...main,
-        sessionFiles: [...rollupBySelector.keys()],
-        maxFiles: 1,
-        onRemaining: (files) => {
-          pending.push(...files);
-        },
-      }),
-    ).resolves.toBe("refreshed");
-    expect(pending).toHaveLength(1);
-    const item = pending[0]!;
-    expect(rollupBySelector.get(item.sessionFile)).toBe(item.rollupId);
-  });
+  it.each(["selector", "winner", "primary", "both", "damaged", "queued", "busy"] as const)(
+    "resumes a deferred archive after retention changes (%s)",
+    async (change) => {
+      const fixtures = new Map<
+        string,
+        { sourcePath: string; rollupId: string; manager: SessionManager }
+      >();
+      for (let i = 0; i < 2; i++) {
+        const { manager, sessionFile } = await archiveFixture();
+        manager.appendMessage(assistant(29));
+        const sourcePath = await writeArchive(manager, {
+          reason: "deleted",
+          mtime: archiveTime + 1000,
+        });
+        const rollupId = expectDefined(
+          await resolveTranscript(sourcePath),
+          "selected archive",
+        ).filePath;
+        fixtures.set(sessionFile, { sourcePath, rollupId, manager });
+      }
+      const sessionFiles = [...fixtures.keys()];
+      const worker = await import("./session-cost-usage-worker-runtime.js");
+      const run = worker.runUsageCostWorker;
+      let selector = "";
+      const spy = vi
+        .spyOn(worker, "runUsageCostWorker")
+        .mockImplementationOnce(async (prepared, operation, wait) => {
+          if (operation.kind !== "refresh") {
+            throw new Error("Expected a targeted refresh");
+          }
+          const result = await run(prepared, { ...operation, maxFiles: 1 }, wait);
+          if (result.kind !== "refresh" || result.remainingFiles?.length !== 1) {
+            throw new Error("Expected one deferred archive");
+          }
+          const item = result.remainingFiles[0]!;
+          selector = item.sessionFile;
+          const { sourcePath, rollupId, manager } = expectDefined(
+            fixtures.get(selector),
+            "requested archive",
+          );
+          expect(item.rollupId).toBe(rollupId);
+          await fs.rm(change === "winner" ? sourcePath : selector);
+          if (change === "both") {
+            await fs.rm(sourcePath);
+          } else if (change === "damaged") {
+            await fs.writeFile(sourcePath, "not a zstd frame");
+          } else if (change === "primary") {
+            manager.appendMessage(assistant(13));
+            await fs.writeFile(
+              path.join(state.sessionsDir(), manager.getSessionId() + ".jsonl"),
+              serialize(manager),
+            );
+          }
+          return result;
+        });
+      const read = () =>
+        loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false });
+      if (change === "queued") {
+        await withWork(async (work) => {
+          const report = await work.track(() => {
+            requestCostUsageCacheRefresh({
+              ...main,
+              storePath: path.join(state.sessionsDir(), "sessions.json"),
+              sessionFiles,
+              coalesce: true,
+            });
+            return read();
+          });
+          expect(report.totals.totalTokens).toBe(92);
+          expect(report.cacheStatus?.status).not.toBe("partial");
+        });
+      } else if (change === "busy") {
+        spy.mockImplementationOnce(async (...args) => {
+          await using lock = await acquireUsageLock("main");
+          return await run(...args);
+        });
+        const onBusyContinuation = vi.fn();
+        await expect(
+          refreshCostUsageCacheForAgent({ ...main, sessionFiles, onBusyContinuation }),
+        ).resolves.toBe("busy");
+        expect(onBusyContinuation.mock.calls).toEqual([[undefined]]);
+      } else {
+        const onMissingTranscripts = vi.fn();
+        const onUnreadableTranscripts = vi.fn();
+        await expect(
+          refreshCostUsageCacheForAgent({
+            ...main,
+            sessionFiles,
+            onMissingTranscripts,
+            onUnreadableTranscripts,
+          }),
+        ).resolves.toBe("refreshed");
+        expect(onMissingTranscripts.mock.calls).toEqual(change === "both" ? [[[selector]]] : []);
+        expect(onUnreadableTranscripts.mock.calls).toEqual(
+          change === "damaged"
+            ? [[[expectDefined(fixtures.get(selector), "winner").sourcePath], [selector]]]
+            : [],
+        );
+      }
+      expect(
+        spy.mock.calls.flatMap(([, op]) => (op.kind === "refresh" ? [op.sessionFiles] : [])),
+      ).toEqual([sessionFiles, [selector]]);
+      if (change !== "both" && change !== "damaged" && change !== "busy") {
+        expect(readRollups("main")).toHaveLength(2);
+        const tokens = change === "winner" ? 17 : change === "primary" ? 59 : 46;
+        await expect(read()).resolves.toMatchObject({ totals: { totalTokens: 46 + tokens } });
+      }
+    },
+  );
 
   const count = USAGE_COST_REFRESH_BATCH_SIZE + 12;
   const writeBatchArchive = (index: number) =>

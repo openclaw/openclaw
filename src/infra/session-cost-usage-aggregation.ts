@@ -36,6 +36,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   onForkRecount?: (forks: string[] | undefined) => void;
   storePath?: string;
   sessionFiles?: string[];
+  deferredArchives?: Map<string, string>;
   startMs?: number;
   rebuildRows?: SessionCostUsageRollupRow[];
   sessionActor?: SessionActorStorageBinding;
@@ -48,16 +49,28 @@ export async function refreshCostUsageCacheForAgent(params: {
     const missing: string[] = [];
     let sessionFiles =
       params.maxFiles === undefined ? params.sessionFiles?.slice() : params.sessionFiles;
+    const deferred = params.deferredArchives ?? new Map<string, string>();
     let forkRecount = params.forkRecount;
     do {
+      const batch =
+        params.maxFiles === undefined
+          ? sessionFiles?.splice(0, USAGE_COST_REFRESH_BATCH_SIZE)
+          : sessionFiles;
+      const archives =
+        deferred.size && batch
+          ? new Map(
+              batch.flatMap((file) => {
+                const source = deferred.get(file);
+                return source ? [[file, source] as const] : [];
+              }),
+            )
+          : undefined;
       const operation = {
         kind: "refresh",
         background: params.background,
         maxFiles: params.maxFiles ?? USAGE_COST_REFRESH_BATCH_SIZE,
-        sessionFiles:
-          params.maxFiles === undefined
-            ? sessionFiles?.splice(0, USAGE_COST_REFRESH_BATCH_SIZE)
-            : sessionFiles,
+        sessionFiles: batch,
+        ...(archives?.size ? { deferredArchives: archives } : {}),
         startMs: params.startMs,
         rebuildRows: params.rebuildRows,
         ...(forkRecount?.length ? { forkRecount } : {}),
@@ -66,7 +79,9 @@ export async function refreshCostUsageCacheForAgent(params: {
       if (result.kind === "busy") {
         if (params.maxFiles === undefined && operation.sessionFiles?.length) {
           params.onBusyContinuation?.(
-            forkRecount?.length ? undefined : [...operation.sessionFiles, ...(sessionFiles ?? [])],
+            forkRecount?.length || deferred.size > 0
+              ? undefined
+              : [...operation.sessionFiles, ...(sessionFiles ?? [])],
           );
         }
         if (missing.length > 0) {
@@ -100,6 +115,14 @@ export async function refreshCostUsageCacheForAgent(params: {
       }
       if (result.disappearedDuringScan?.length) {
         missing.push(...result.disappearedDuringScan);
+      }
+      for (const file of archives?.keys() ?? []) {
+        deferred.delete(file);
+      }
+      for (const { sessionFile, sourcePath } of result.remainingFiles ?? []) {
+        if (sourcePath) {
+          deferred.set(sessionFile, sourcePath);
+        }
       }
       forkRecount = result.forkRecount;
       if (params.maxFiles !== undefined) {

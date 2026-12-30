@@ -108,6 +108,7 @@ export type UsageCostWorkerOperation =
       maxFiles?: number;
       sessionsDir?: string;
       sessionFiles?: string[];
+      deferredArchives?: ReadonlyMap<string, string>;
       startMs?: number;
       rebuildRows?: SessionCostUsageRollupRow[];
       forkRecount?: string[];
@@ -122,7 +123,7 @@ export type UsageCostWorkerInput = {
   operation: UsageCostWorkerOperation;
 };
 
-export type UsageCostPendingFile = { sessionFile: string; rollupId: string };
+export type UsageCostPendingFile = { sessionFile: string; rollupId: string; sourcePath?: string };
 
 export type UsageCostWorkerResult =
   | {
@@ -163,7 +164,6 @@ export type UsageCostWorkerResult =
       missingTranscripts?: string[];
       disappearedDuringScan?: string[];
       forkRecount?: string[];
-      /** Targeted requests with unreadable history. Only new read failures need backoff. */
       unreadableSelectors?: string[];
       unreadableFiles?: Array<{ sessionFile: string; message: string }>;
     };

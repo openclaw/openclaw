@@ -39,6 +39,7 @@ type UsageArchiveScope = {
 
 export type UsageCostCollectionAccess = {
   archiveScope?: UsageArchiveScope;
+  deferredArchives?: ReadonlyMap<string, string>;
   env?: NodeJS.ProcessEnv;
   listSqliteMetadataStores: (storePath: string) => readonly string[];
   resolveSqliteStorePath: (agentId: string, storePath: string) => string;
@@ -469,7 +470,11 @@ async function resolveUsageCostTranscriptSources(
       const file = requestedSource(sqliteFiles[sqliteIndex++], index);
       return async () => file;
     }
-    return () => readUsageJsonlSource(sessionFile);
+    return async () => {
+      const file = await readUsageJsonlSource(sessionFile);
+      const deferred = access.deferredArchives?.get(sessionFile);
+      return !file && deferred ? readUsageJsonlSource(deferred) : file;
+    };
   });
   const { results, hasError, firstError } = await runTasksWithConcurrency<
     UsageCostTranscriptSource | undefined

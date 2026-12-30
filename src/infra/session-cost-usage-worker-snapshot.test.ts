@@ -252,7 +252,6 @@ it.for(["full", "targeted"])("reports a transcript deleted after %s selection", 
   const alias = corrupt + ".older";
   const requested = mode === "targeted" ? [file + ".older", alias, corrupt] : undefined;
   fixture.inventory.mockResolvedValue([bad, gone]);
-  // Two selectors can share a rollup. Only the winning source fails a physical read.
   fixture.selectedFiles.mockResolvedValue([gone, { ...bad, sourcePath: alias, mtimeMs: 0 }, bad]);
   const db = cacheDatabase();
   borrowDatabase(db);
