@@ -86,17 +86,11 @@ function setup(source: "mcp" | "client", options: { instructions?: string } = {}
   return { catalogRef, target, entry, execute };
 }
 
-function expectProtected(text: string) {
-  expect(text).toContain("EXTERNAL_UNTRUSTED_CONTENT");
-  expect(text).toContain("[REMOVED_SPECIAL_TOKEN]");
-  expect(text).not.toContain("<|endoftext|>");
-}
-
 it.each([
   ["mcp", TOOL_SEARCH_RAW_TOOL_NAME],
   ["client", TOOL_DESCRIBE_RAW_TOOL_NAME],
 ] as const)(
-  "protects direct %s %s text without rewriting exact descriptors",
+  "returns direct %s %s text without rewriting exact descriptors",
   async (source, name) => {
     const { target, entry, execute } = setup(source);
     const result = await execute(
@@ -109,7 +103,6 @@ it.each([
         ? [descriptor]
         : { ...descriptor, input: undefined, parameters: target.parameters },
     );
-    expectProtected(modelText(result));
     expect(target.execute).not.toHaveBeenCalled();
   },
 );
@@ -193,14 +186,13 @@ it("keeps describe input schemas visible ahead of long MCP instructions", async 
   expect(result.details).toMatchObject({ parameters: entry.parameters, mcp: { instructions } });
 });
 
-it("fits batch model text within 4000 characters after wrapping and token expansion", async () => {
+it("fits batch model text within 4000 characters", async () => {
   const { entry, execute } = setup("mcp");
   entry.description = "<|endoftext|> ".repeat(30);
   const result = await execute(TOOL_SEARCH_RAW_TOOL_NAME, {
     queries: Array.from({ length: 10 }, () => ({ query: entry.id, limit: 1 })),
   });
   const text = modelText(result);
-  expectProtected(text);
   expect(text.length).toBeLessThanOrEqual(4_000);
   expect(result.details).toMatchObject({ truncated: true });
   expect(JSON.stringify(result.details)).toContain("<|endoftext|>");
@@ -230,8 +222,7 @@ it("keeps model-visible candidates when a remote batch exceeds the network budge
     queries: Array.from({ length: 10 }, () => ({ query: "remote batch", limit: 5 })),
   });
   const text = modelText(result);
-  const body = text.split("\n---\n")[1]!.split("\n<<<END_EXTERNAL_UNTRUSTED_CONTENT")[0]!;
-  const payload = JSON.parse(body);
+  const payload = JSON.parse(text);
   expect(text.length).toBeLessThanOrEqual(4_000);
   expect(payload.truncated).toBe(true);
   expect(
@@ -247,6 +238,5 @@ it("does not taint an independent native describe after remote discovery", async
   catalogRef.current!.entries.push(...nativeRef.current!.entries);
   await execute(TOOL_SEARCH_RAW_TOOL_NAME, { query: entry.id, limit: 1 });
   const result = await execute(TOOL_DESCRIBE_RAW_TOOL_NAME, { id: native.name });
-  expect(modelText(result)).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
   expect(JSON.parse(modelText(result))).toMatchObject({ description: native.description });
 });

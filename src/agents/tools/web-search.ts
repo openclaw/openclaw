@@ -3,10 +3,7 @@ import type { WebSearchProviderToolExecutionContext } from "../../plugins/web-pr
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
 import type { RuntimeWebSearchMetadata } from "../../secrets/runtime-web-tools.types.js";
-import {
-  truncateSanitizedExternalContent,
-  wrapWebContent,
-} from "../../security/external-content.js";
+import { truncateSanitizedExternalContent } from "../../security/external-content.js";
 import { WebSearchProviderError } from "../../web-search/runtime-error.js";
 import { runWebSearch } from "../../web-search/runtime.js";
 import type { OpenClawSharedToolsOptions } from "../openclaw-tools.types.js";
@@ -187,7 +184,7 @@ export function createWebSearchTool(options?: {
       const modelText = bounded.truncated
         ? `${truncateSanitizedExternalContent(rawText, 19_988).text}\n[truncated]`
         : bounded.text;
-      return textResult(wrapWebContent(modelText, "web_search"), normalized);
+      return textResult(modelText, normalized);
     },
   };
 }

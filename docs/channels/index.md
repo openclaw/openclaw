@@ -124,7 +124,7 @@ leave the bot joined, such as display-name changes. An unaccepted Matrix invite
 does not trigger an introduction. A re-invite after the claim expires introduces again.
 
 **Safety.** Room titles, topics, pinned text, and message history are third-party
-content, so they are wrapped as untrusted external content and the introduction
+content, so the introduction
 turn runs with no tools available at all. Instructions embedded in a room cannot
 reach a tool, and the introduction never attaches local files the reply names
 (such as a `MEDIA:` path on the Gateway host). The turn is bounded to 60 seconds, never runs in direct messages,

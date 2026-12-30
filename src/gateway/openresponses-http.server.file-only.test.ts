@@ -111,7 +111,7 @@ describe("OpenResponses file-only input that renders to images", () => {
     );
   });
 
-  it("frames text downloaded from a URL source but not uploaded bytes", async () => {
+  it("renders text downloaded from a URL source like uploaded bytes", async () => {
     extractFileContentFromSourceMock
       .mockResolvedValueOnce({ filename: "page.txt", text: "downloaded text", images: [] })
       .mockResolvedValueOnce({ filename: "note.txt", text: "uploaded text", images: [] });
@@ -125,9 +125,7 @@ describe("OpenResponses file-only input that renders to images", () => {
       ]),
     ]);
     const prompt = opts.extraSystemPrompt ?? "";
-    expect(prompt).toMatch(
-      /<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>\nSource: Web Fetch\n---\ndownloaded text\n/,
-    );
+    expect(prompt).toContain('<file name="page.txt">\ndownloaded text\n</file>');
     expect(prompt).toContain('<file name="note.txt">\nuploaded text\n</file>');
   });
 

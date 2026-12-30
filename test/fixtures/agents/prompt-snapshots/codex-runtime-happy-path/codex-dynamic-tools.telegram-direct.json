@@ -1324,10 +1324,6 @@
                 "payload": {
                   "description": "Work to run. Put sessionTarget on the job alongside payload.",
                   "properties": {
-                    "allowUnsafeExternalContent": {
-                      "description": "Allow untrusted external content in prompt",
-                      "type": "boolean"
-                    },
                     "argv": {
                       "description": "Existing command job argv",
                       "items": {

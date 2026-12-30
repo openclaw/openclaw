@@ -4,7 +4,6 @@ import { readPluginPackageVersion } from "openclaw/plugin-sdk/extension-shared";
 import { decodeHtmlEntities as decodeHtmlEntity } from "openclaw/plugin-sdk/html-entity-runtime";
 import { ProviderHttpError, readProviderTextResponse } from "openclaw/plugin-sdk/provider-http";
 import {
-  externalContentStamp,
   DEFAULT_SEARCH_COUNT,
   readCachedSearchPayload,
   readResponseText,
@@ -13,7 +12,6 @@ import {
   resolveSiteName,
   resolveTimeoutSeconds,
   withTrustedWebSearchEndpoint,
-  wrapWebContent,
   writeCachedSearchPayload,
 } from "openclaw/plugin-sdk/provider-web-search";
 import { resolveProviderWebSearchPluginConfig } from "openclaw/plugin-sdk/provider-web-search-config-contract";
@@ -177,11 +175,10 @@ export async function runDuckDuckGoSearch(params: {
     provider: "duckduckgo",
     count: results.length,
     tookMs: Date.now() - startedAt,
-    externalContent: externalContentStamp("duckduckgo"),
     results: results.map((result) => ({
-      title: wrapWebContent(result.title, "web_search"),
+      title: result.title,
       url: result.url,
-      snippet: result.snippet ? wrapWebContent(result.snippet, "web_search") : "",
+      snippet: result.snippet ?? "",
       siteName: resolveSiteName(result.url) || undefined,
     })),
   } satisfies Record<string, unknown>;

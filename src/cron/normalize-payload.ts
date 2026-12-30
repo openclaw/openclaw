@@ -58,8 +58,7 @@ function hasAgentTurnOnlyPayloadHint(payload: UnknownRecord): boolean {
     "timeoutSeconds" in payload ||
     typeof payload.lightContext === "boolean" ||
     typeof payload.skipIfScratchEmpty === "boolean" ||
-    typeof payload.includeReasoning === "boolean" ||
-    typeof payload.allowUnsafeExternalContent === "boolean"
+    typeof payload.includeReasoning === "boolean"
   );
 }
 
@@ -172,15 +171,7 @@ export function normalizeCronPayload(payload: UnknownRecord, authored = false): 
     }
     delete next.input;
   }
-  if (
-    "allowUnsafeExternalContent" in next &&
-    typeof next.allowUnsafeExternalContent !== "boolean"
-  ) {
-    if (authoredKind === "agentTurn" && next.allowUnsafeExternalContent !== undefined) {
-      throw new Error("agentTurn allowUnsafeExternalContent must be a boolean");
-    }
-    delete next.allowUnsafeExternalContent;
-  }
+  delete next.allowUnsafeExternalContent;
   if (!("kind" in next) && typeof next.text === "string" && hasAgentTurnOnlyPayloadHint(next)) {
     next.kind = "agentTurn";
     next.message = next.text;
@@ -200,7 +191,6 @@ export function normalizeCronPayload(payload: UnknownRecord, authored = false): 
       delete next.lightContext;
       delete next.skipIfScratchEmpty;
       delete next.includeReasoning;
-      delete next.allowUnsafeExternalContent;
     }
     if (kind !== "command") {
       delete next.argv;

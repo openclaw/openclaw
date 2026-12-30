@@ -537,7 +537,7 @@ try {
   });
   const outputs: Record<
     string,
-    { count: number; truncated: number; errorTruncated: number; wrapped: number; first: string }
+    { count: number; truncated: number; errorTruncated: number; first: string }
   > = {};
   for await (const line of createInterface({
     input: createReadStream(requestLog),
@@ -561,22 +561,17 @@ try {
       count: 0,
       truncated: 0,
       errorTruncated: 0,
-      wrapped: 0,
       first: tool.content,
     });
     result.count++;
     result.truncated += Number(tool.content.includes('"truncated":true'));
     result.errorTruncated += Number(tool.content.includes(" [error truncated]"));
-    result.wrapped += Number(tool.content.includes("EXTERNAL_UNTRUSTED_CONTENT"));
     const expectedStatus = body.model === "json-fit-error" ? "failed" : "completed";
     if (!tool.content.includes(`"status":"${expectedStatus}"`)) {
       failures.push(`Unexpected Code Mode status for ${body.model}`);
     }
   }
   report.modelVisibleOutputs = outputs;
-  if (!outputs["json-fit-network"]?.wrapped) {
-    failures.push("Network result wrapper was not observed");
-  }
   for (const variant of variants) {
     if (!outputs[`json-fit-${variant.name}`]?.count) {
       failures.push(`No model-visible ${variant.name} output`);

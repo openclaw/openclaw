@@ -28,8 +28,8 @@ import {
   appendNavigatedPageState,
   executeSnapshotAction,
   formatBrowserDebugLogResult,
-  wrapBrowserExternalJson,
-  wrapBrowserExternalText,
+  boundBrowserJson,
+  boundBrowserText,
 } from "./browser-tool.snapshot.js";
 import { BROWSER_ACT_KIND_FACTS } from "./browser/act-kinds.js";
 import type { BrowserActionOk } from "./browser/client-actions-types.js";
@@ -117,12 +117,11 @@ function formatBrowserExternalToolResult(params: {
   kind: "act" | "download" | "tabs";
   payload: unknown;
 }): AgentToolResult<unknown> {
-  const wrapped = wrapBrowserExternalJson({
+  const wrapped = boundBrowserJson({
     kind: params.kind,
     payload: params.payload,
-    includeWarning: false,
   });
-  return textResult(wrapped.wrappedText, params.payload);
+  return textResult(wrapped.text, params.payload);
 }
 
 /** A browser request failed because its tab is gone, directly or as the cause. */
@@ -245,12 +244,11 @@ export async function executeBrowserTabAction(context: {
     );
     const running = result.running;
     const formattedTabs = tabs.map(formatAgentTab);
-    const wrapped = wrapBrowserExternalJson({
+    const wrapped = boundBrowserJson({
       kind: "tabs",
       payload: { running, tabs: formattedTabs },
-      includeWarning: false,
     });
-    return textResult(wrapped.wrappedText, {
+    return textResult(wrapped.text, {
       ...wrapped.safeDetails,
       running,
       tabCount: formattedTabs.length,
@@ -265,12 +263,11 @@ export async function executeBrowserTabAction(context: {
       profile,
       signal,
     });
-    const wrapped = wrapBrowserExternalJson({
+    const wrapped = boundBrowserJson({
       kind: "console",
       payload: result,
-      includeWarning: false,
     });
-    return textResult(wrapped.wrappedText, {
+    return textResult(wrapped.text, {
       ...wrapped.safeDetails,
       targetId: readStringValue(result.targetId),
       url: readStringValue(result.url),
@@ -317,10 +314,9 @@ export async function executeBrowserTabAction(context: {
       profile,
       signal,
     });
-    const wrapped = wrapBrowserExternalText({
+    const wrapped = boundBrowserText({
       value: result.text,
       marker: "\n[truncated — retry with a narrower selector]",
-      includeWarning: true,
       maxChars,
       prefix: result.truncated
         ? "Page text was truncated. Retry with a narrower selector."
@@ -332,7 +328,6 @@ export async function executeBrowserTabAction(context: {
       targetId: result.targetId,
       url: result.url,
       truncated: result.truncated || wrapped.truncated,
-      externalContent: { untrusted: true, source: "browser", kind: "text", wrapped: true },
     });
   }
 
@@ -639,8 +634,8 @@ export async function executeBrowserTabAction(context: {
         ...context.judgment,
       });
       await touchTab(result.targetId);
-      const wrapped = wrapBrowserExternalJson({ kind: "judge", payload: result });
-      return textResult(wrapped.wrappedText, { ...wrapped.safeDetails, ...result });
+      const wrapped = boundBrowserJson({ kind: "judge", payload: result });
+      return textResult(wrapped.text, { ...wrapped.safeDetails, ...result });
     }
     case "requests":
     case "errors":

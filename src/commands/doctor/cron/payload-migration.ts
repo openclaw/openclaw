@@ -83,7 +83,6 @@ export function copyTopLevelAgentTurnFields(raw: UnknownRecord, payload: Unknown
       mutated = true;
     }
   };
-  copyField("allowUnsafeExternalContent", "boolean");
   copyField("deliver", "boolean");
   copyField("channel", "string");
   copyField("to", "string");

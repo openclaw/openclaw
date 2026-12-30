@@ -20,16 +20,6 @@ function readJson(value) {
   }
 }
 
-function readToolOutput(value) {
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  const framed = value.match(
-    /(?:^|\n)<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\nSource: API\n---\n([\s\S]*)\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>$/u,
-  );
-  return framed?.[2];
-}
-
 function isTarget(value) {
   return (
     isRecord(value) &&
@@ -72,7 +62,7 @@ export function resolveAgentPluginBundleResponse(body) {
       return failure("unexpected-tool-output");
     }
     callIds.add(call.call_id);
-    const text = readToolOutput(output.output);
+    const text = typeof output.output === "string" ? output.output : undefined;
     rounds.push({
       name: call.name,
       args: readJson(call.arguments),

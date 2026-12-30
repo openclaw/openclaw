@@ -163,9 +163,8 @@ browser-specific model settings.
 2. The browser tool asks the existing image-understanding runtime whether it
    can describe the screenshot using configured media image models, shared media
    models, image-model defaults, or an auth-backed image provider.
-3. The vision model returns a text description, which is wrapped with
-   `wrapExternalContent` (prompt injection guard) and returned to the agent
-   as a text block instead of an image block.
+3. The vision model returns a text description, which is returned to the
+   agent as a text block instead of an image block.
 4. If image understanding is unavailable, skipped, or fails, the browser falls
    back to returning the original image block.
 

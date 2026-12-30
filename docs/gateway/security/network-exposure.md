@@ -221,8 +221,6 @@ The Control UI generates device identity with pure-JS Ed25519, so pairing works 
 <AccordionGroup>
   <Accordion title="Flags tracked by the audit today">
     - `gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback=true`
-    - `hooks.gmail.allowUnsafeExternalContent=true`
-    - `hooks.mappings[<index>].allowUnsafeExternalContent=true`
     - `tools.exec.applyPatch.workspaceOnly=false`
     - `plugins.entries.acpx.config.permissionMode=approve-all`
 

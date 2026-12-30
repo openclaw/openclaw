@@ -512,7 +512,6 @@ export function createPdfTool(options?: {
             effectiveExtractions,
             explicitSelectionLimit,
             model,
-            loadedRemotePdf,
           );
           assertModelCurrent();
           const completion = trackAsyncWork(() =>

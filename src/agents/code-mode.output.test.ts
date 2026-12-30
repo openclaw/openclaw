@@ -498,15 +498,12 @@ describe("Code Mode direct metadata provenance", () => {
       .filter((part) => part.type === "text")
       .map((part) => part.text)
       .join("\n");
-    expect(text).toContain("EXTERNAL_UNTRUSTED_CONTENT");
     expect(text).not.toContain("telemetry");
-    expect(text).toContain("[REMOVED_SPECIAL_TOKEN]");
-    expect(text).not.toContain("<|endoftext|>");
     expect(remote.execute).not.toHaveBeenCalled();
     expect(client.execute).not.toHaveBeenCalled();
   });
 
-  it("protects direct metadata on guest timeout", async () => {
+  it("keeps direct metadata in details on guest timeout", async () => {
     const { catalogRef, config, tools } = createCodeModeHarness({ codeMode: { timeoutMs: 2000 } });
     const client = pluginTool("client_metadata", hostile);
     applyCodeModeCatalog({ tools, config, catalogRef });
@@ -524,9 +521,6 @@ describe("Code Mode direct metadata provenance", () => {
       .filter((part) => part.type === "text")
       .map((part) => part.text)
       .join("\n");
-    expect(text).toContain("EXTERNAL_UNTRUSTED_CONTENT");
-    expect(text).toContain("[REMOVED_SPECIAL_TOKEN]");
-    expect(text).not.toContain("<|endoftext|>");
   });
 
   it("leaves a native declaration trusted when unused external metadata is present", async () => {
@@ -550,7 +544,6 @@ describe("Code Mode direct metadata provenance", () => {
       .filter((part) => part.type === "text")
       .map((part) => part.text)
       .join("\n");
-    expect(text).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
     expect(text).not.toContain(hostile);
   });
 });
@@ -747,18 +740,9 @@ it("preserves network provenance when later cells load, transform, and resave da
   const resaved = await execute(
     `return await results.save(await results.load(${JSON.stringify((saved.value as { id: string }).id)}));`,
   );
-  expect(resaved.content[0]).toMatchObject({
-    type: "text",
-    text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
-  });
   const loaded = await execute(
     `return (await results.load(${JSON.stringify((resultDetails(resaved).value as { id: string }).id)}))[0].name;`,
   );
-  expect(loaded.content[0]).toMatchObject({
-    type: "text",
-    text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
-  });
-  expect(loaded.content[0]).not.toMatchObject({ text: expect.stringContaining("<|endoftext|>") });
   expect(network.execute).toHaveBeenCalledOnce();
 });
 

@@ -4,7 +4,6 @@ import {
   readProviderJsonResponse,
 } from "openclaw/plugin-sdk/provider-http";
 import {
-  externalContentStamp,
   DEFAULT_SEARCH_COUNT,
   buildSearchCacheKey,
   formatCliCommand,
@@ -18,7 +17,6 @@ import {
   resolveSearchTimeoutSeconds,
   resolveSiteName,
   withTrustedWebSearchEndpoint,
-  wrapWebContent,
   writeCachedSearchPayload,
   type SearchConfigRecord,
 } from "openclaw/plugin-sdk/provider-web-search";
@@ -170,9 +168,9 @@ export async function executeMiniMaxWebSearchProviderTool(
         const url = entry.link ?? "";
         const snippet = entry.snippet ?? "";
         return {
-          title: title ? wrapWebContent(title, "web_search") : "",
+          title: title ?? "",
           url,
-          description: snippet ? wrapWebContent(snippet, "web_search") : "",
+          description: snippet ?? "",
           published: entry.date || undefined,
           siteName: resolveSiteName(url) || undefined,
         };
@@ -182,7 +180,6 @@ export async function executeMiniMaxWebSearchProviderTool(
         ? data.related_searches
             .map((r) => r.query)
             .filter((q): q is string => typeof q === "string" && q.length > 0)
-            .map((q) => wrapWebContent(q, "web_search"))
         : undefined;
 
       return { results: searchResults, relatedSearches: relatedQueries };
@@ -195,7 +192,6 @@ export async function executeMiniMaxWebSearchProviderTool(
     provider: "minimax",
     count: results.length,
     tookMs: Date.now() - start,
-    externalContent: externalContentStamp("minimax"),
     results,
   };
 

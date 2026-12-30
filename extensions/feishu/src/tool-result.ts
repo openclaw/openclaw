@@ -1,5 +1,4 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { extractFeishuApiErrorMeta } from "./comment-shared.js";
@@ -9,10 +8,7 @@ export function feishuExternalToolResult<TDetails>(details: TDetails) {
     content: [
       {
         type: "text" as const,
-        text: wrapExternalContent(JSON.stringify(details), {
-          source: "api",
-          includeWarning: false,
-        }),
+        text: JSON.stringify(details),
       },
     ],
     details,

@@ -234,8 +234,7 @@ See [browser profiles](/tools/browser/profiles) and
 Browser `action="judge"` asks the calling agent's
 [Decision model](/concepts/decision-models) whether a page is blocked: loading, empty
 results, login, consent, bot challenge, paywall, error, or unsupported browser. It reads up
-to 6,000 characters of body text from the existing tab, treats it as untrusted content, and
-does not return page text to the primary model. It works with text-capable Chromium and
+to 6,000 characters of body text from the existing tab and does not return page text to the primary model. It works with text-capable Chromium and
 Lightpanda profiles.
 
 - Page text goes to the selected Decision provider, which can be hosted and can charge. Use

@@ -1,7 +1,6 @@
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import {
-  externalContentStamp,
   nativeWebSearchCodecs,
   buildSearchCacheKey,
   DEFAULT_SEARCH_COUNT,
@@ -119,7 +118,6 @@ export async function executeParallelSearchRequest(params: {
     provider: params.provider,
     count: results.length,
     tookMs: Date.now() - start,
-    externalContent: externalContentStamp(params.provider),
     results,
   };
   if (typeof response.search_id === "string") {

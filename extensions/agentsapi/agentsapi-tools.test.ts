@@ -19,7 +19,6 @@ import {
   createAgentHarnessHostCapabilitiesForTest,
   createMockPluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { Type } from "typebox";
 import { afterEach, assert, describe, expect, it, vi, type Mock } from "vitest";
@@ -212,89 +211,6 @@ it("bounds oversized output with head, tail and a size-only notice", async () =>
     expect(result.output).toMatch(/\[\.\.\. \d+ chars omitted\. Incomplete result[^\]]*\]/u);
     expect(result.output).not.toContain("Full output:");
   });
-});
-
-it("keeps both untrusted-content markers when an image precedes the envelope", async () => {
-  const wrapped = wrapExternalContent(
-    Array.from({ length: 40_000 }, (_, i) => `line ${i}`).join("\n"),
-    { source: "web_fetch" },
-  );
-  const id = /<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>/u.exec(wrapped)?.[1];
-  assert(id);
-  const tool: AnyAgentTool = {
-    name: "fixture_envelope",
-    label: "Fixture envelope",
-    description: "Returns a synthetic wrapped page after an image",
-    parameters: Type.Object({}, { additionalProperties: false }),
-    execute: async () => ({
-      content: [
-        { type: "image", data: "AA==", mimeType: "image/png" },
-        { type: "text", text: wrapped },
-      ],
-      details: {},
-    }),
-  };
-  await withFixtureTool(
-    tool,
-    async (surface) => {
-      const result = await execute(surface, tool.name, "envelope", {});
-      assert(result.success);
-      const placeholder = "[Image result omitted from Agents API function output]\n";
-      expect(result.output.startsWith(placeholder)).toBe(true);
-      expect(result.output).toContain(`<<<EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>`);
-      const end = `<<<END_EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>\n\n`;
-      const notice = /\[\.\.\. (\d+) chars omitted\. Incomplete result[^\]]*\]$/u.exec(
-        result.output,
-      );
-      assert(notice);
-      expect(result.output.slice(0, notice.index).endsWith(end)).toBe(true);
-      const kept = notice.index - placeholder.length - 2 - "\n…\n".length;
-      expect(Number(notice[1])).toBe(wrapped.length - kept);
-    },
-    undefined,
-    4_000,
-  );
-});
-
-it("keeps every wrapped page's frame when several blocks are joined", async () => {
-  const header = "Fetched 2 pages.";
-  const frame = wrapExternalContent("", { source: "api" }).length;
-  const pageA = wrapExternalContent("a".repeat(22_400 - header.length - 1 - frame), {
-    source: "api",
-  });
-  const pageB = wrapExternalContent("b".repeat(31_999 - header.length - pageA.length - frame), {
-    source: "api",
-  });
-  const tool: AnyAgentTool = {
-    name: "fixture_pages",
-    label: "Fixture pages",
-    description: "Returns a header and two wrapped pages",
-    parameters: Type.Object({}, { additionalProperties: false }),
-    execute: async () => ({
-      content: [
-        { type: "text", text: header },
-        { type: "text", text: pageA },
-        { type: "text", text: pageB },
-      ],
-      details: {},
-    }),
-  };
-  await withFixtureTool(
-    tool,
-    async (surface) => {
-      const result = await execute(surface, tool.name, "pages", {});
-      assert(result.success);
-      const markers = [
-        ...result.output.matchAll(/<<<(END_)?EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>/gu),
-      ].map((match) => `${match[1] ? "end" : "start"}:${match[2]}`);
-      expect(result.output.length).toBeLessThanOrEqual(32_000);
-      expect(markers).toHaveLength(4);
-      expect(markers[1]).toBe(markers[0]!.replace("start:", "end:"));
-      expect(markers[3]).toBe(markers[2]!.replace("start:", "end:"));
-    },
-    undefined,
-    128_000,
-  );
 });
 
 describe("a delivered send to a configured delivery target", () => {

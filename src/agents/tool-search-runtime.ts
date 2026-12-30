@@ -45,11 +45,7 @@ import {
 } from "./tool-execution-error.js";
 import { isAgentToolReplaySafe } from "./tool-replay-safety.js";
 import { isToolResultError, resolveToolResultFailureKind } from "./tool-result-error.js";
-import {
-  resolveToolResultBudget,
-  runWithToolResultDelivery,
-  type ToolResultBudget,
-} from "./tool-result-limits.js";
+import { runWithToolResultDelivery } from "./tool-result-limits.js";
 import { findToolSearchCatalogEntry } from "./tool-search-catalog-lookup.js";
 import {
   compactToolSearchCatalogEntry,
@@ -59,10 +55,7 @@ import {
   resolveCatalog,
   visibleCatalogEntries,
 } from "./tool-search-catalog.js";
-import {
-  renderToolSearchControlText,
-  serializeToolSearchControlResult,
-} from "./tool-search-control-result.js";
+import { serializeToolSearchControlResult } from "./tool-search-control-result.js";
 import { getToolSearchLexicalIndex } from "./tool-search-index.js";
 import type {
   CatalogVisibilityOptions,
@@ -200,7 +193,6 @@ function entryTaintsDiscovery(entry: ToolSearchCatalogEntry): boolean {
 
 export class ToolSearchRuntime {
   readonly sourceReplyCell = new ToolSourceReplyCell();
-  readonly resultBudget: ToolResultBudget | undefined;
   private readonly pluginRuntimeRefresh = captureAgentPluginRuntimeRefresh();
   private readonly applyToolResultMiddleware;
   completedReadCalls = 0;
@@ -225,7 +217,6 @@ export class ToolSearchRuntime {
     } = {},
   ) {
     const { agentId, sessionId, sessionKey, runId } = ctx;
-    this.resultBudget = resolveToolResultBudget(ctx.modelContextWindowTokens);
     this.applyToolResultMiddleware = createAgentToolResultMiddlewareApplier({
       runtime: "openclaw",
       agentId,
@@ -794,17 +785,12 @@ export function formatToolSearchControlResult<T>(
   } = {},
 ): AgentToolResult<T> {
   const networkContent = runtime?.hasNetworkContent(options.parentToolCallId) ?? false;
-  const render = (text: string) => renderToolSearchControlText(text, networkContent).text;
   const result: AgentToolResult<T> = {
-    content: options.modelContent?.map((block) =>
-      block.type === "text" ? { ...block, text: render(block.text) } : block,
-    ) ?? [
+    content: options.modelContent ?? [
       {
         type: "text",
-        text: render(
-          serializeToolSearchControlResult(
-            "modelPayload" in options ? options.modelPayload : payload,
-          ),
+        text: serializeToolSearchControlResult(
+          "modelPayload" in options ? options.modelPayload : payload,
         ),
       },
     ],

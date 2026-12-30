@@ -45,7 +45,7 @@ const EXAMPLE_RESULT = {
   publish_date: "2024-01-01",
   excerpts: ["hi"],
 };
-const WRAPPED_TITLE = expect.stringContaining("\n---\nExample\n<<<END_EXTERNAL_UNTRUSTED_CONTENT");
+const TITLE = "Example";
 function enqueueJson(body: unknown = EMPTY_SEARCH_RESPONSE): void {
   endpointMockState.responses.push(Response.json(body));
 }
@@ -489,7 +489,7 @@ describe("parallel-free MCP transport", () => {
       results: [
         {
           url: "https://example.com",
-          title: WRAPPED_TITLE,
+          title: TITLE,
           published: "2024-01-01",
         },
       ],

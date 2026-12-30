@@ -80,11 +80,6 @@ const wakeEvents = resolveGlobalSingleton(
   () => new WeakSet<SystemEvent>(),
 );
 
-const systemEventIdentities = resolveGlobalSingleton(
-  Symbol.for("openclaw.systemEvents.identities"),
-  () => new WeakMap<SystemEvent, string>(),
-);
-
 function settleSystemEventReceipt(event: SystemEvent, adopted: boolean): void {
   const settle = receiptSettlements.get(event);
   receiptSettlements.delete(event);
@@ -188,7 +183,6 @@ type SystemEventOptions = {
   contextKey?: string | null;
   deliveryContext?: DeliveryContext;
   replace?: boolean;
-  dedupeText?: string;
 };
 
 type ReceiptOptions = { allowDuplicate?: boolean; occurrenceId?: string };
@@ -334,9 +328,7 @@ function enqueueOwnedSystemEventEntry(
   const wake = receiptOptions?.wake === true;
   const pool = wake ? "wake" : "passive";
   const trace = entry.saturation?.[pool];
-  const identity = options.dedupeText?.trim() || cleaned;
-  const sameIdentity = (event: SystemEvent) =>
-    (systemEventIdentities.get(event) ?? event.text) === identity;
+  const sameIdentity = (event: SystemEvent) => event.text === cleaned;
   if (
     receiptOptions?.occurrenceId &&
     entry.queue.some((event) => event.id === receiptOptions.occurrenceId)
@@ -411,9 +403,6 @@ function enqueueOwnedSystemEventEntry(
   );
   if (wake) {
     wakeEvents.add(event);
-  }
-  if (identity !== cleaned) {
-    systemEventIdentities.set(event, identity);
   }
   entry.queue.push(event);
   if (trace) {

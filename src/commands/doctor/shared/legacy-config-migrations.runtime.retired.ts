@@ -744,8 +744,22 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
         ["agents", "defaults", "compaction", "memoryFlush", "model"],
         "agents.defaults.compaction.memoryFlush.model is retired; memory flushes now use the active session model and its fallback chain.",
       ),
+      rule(["hooks"], "hooks allowUnsafeExternalContent was retired and is ignored.", (value) => {
+        const hooks = getRecord(value);
+        return [hooks?.gmail, ...(Array.isArray(hooks?.mappings) ? hooks.mappings : [])].some(
+          (scope) => Object.hasOwn(getRecord(scope) ?? {}, "allowUnsafeExternalContent"),
+        );
+      }),
     ],
     apply: (raw, changes) => {
+      const hooks = getRecord(raw.hooks);
+      let removedUnsafe = deleteRetiredPath(hooks?.gmail, ["allowUnsafeExternalContent"]);
+      for (const mapping of Array.isArray(hooks?.mappings) ? hooks.mappings : []) {
+        removedUnsafe = deleteRetiredPath(mapping, ["allowUnsafeExternalContent"]) || removedUnsafe;
+      }
+      if (removedUnsafe) {
+        changes.push("Removed retired hooks allowUnsafeExternalContent.");
+      }
       migrateTruncateAfterCompaction(raw, changes);
       if (deleteRetiredPath(raw, ["agents", "defaults", "compaction", "memoryFlush", "model"])) {
         changes.push(

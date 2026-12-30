@@ -294,7 +294,7 @@ describe("fresh producer results through persistence and model guards", () => {
       }),
   );
 
-  it("preserves wrapped network result structure and terminal batches", async () => {
+  it("preserves network result structure and terminal batches", async () => {
     const network = fakeTool("network_fixture", "Read a network fixture");
     network.resultContentSource = "network";
     network.execute = async () => ({
@@ -319,9 +319,8 @@ describe("fresh producer results through persistence and model guards", () => {
       expect(final.terminate).toBe(true);
       for (const result of [first, final]) {
         const rendered = text(result);
-        expect(rendered).toMatch(/<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
         expect(rendered).not.toContain("\n[truncated]");
-        const body = rendered.split("\n---\n")[1]?.split("\n<<<END_EXTERNAL_UNTRUSTED_CONTENT")[0];
+        const body = rendered;
         expect(rendered.length).toBeLessThanOrEqual(32_000);
         if (result === first) {
           expect(JSON.parse(body!)).toMatchObject({ status: "waiting" });

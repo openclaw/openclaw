@@ -88,7 +88,7 @@ Why this shape is safer:
 
 Combined tool policies only narrow. If an inherited policy removes `session_status`, the effective tool set is empty and the run aborts before the model sees the email.
 
-Routing Gmail to a more capable agent is a security decision: keep external-content wrapping, sandbox the run, and grant only the tools the workflow needs.
+Routing Gmail to a more capable agent is a security decision: sandbox the run and grant only the tools the workflow needs.
 
 ### Authenticate the reader model
 

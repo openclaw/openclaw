@@ -1914,13 +1914,6 @@ describe("resolvePluginTools optional tools", () => {
       status: "completed",
       value: { body: hostile, marker: "original" },
     });
-    expect(result.content[0]).toMatchObject({
-      type: "text",
-      text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
-    });
-    expect(result.content[0]).not.toMatchObject({
-      text: expect.stringContaining("<|endoftext|>"),
-    });
     expect(turnTaint.isTainted()).toBe(true);
     expect(factory).toHaveBeenCalledTimes(2);
   });

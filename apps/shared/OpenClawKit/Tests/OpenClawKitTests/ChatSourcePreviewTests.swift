@@ -49,14 +49,13 @@ struct ChatSourcePreviewTests {
         #expect(result.map(\.url.absoluteString) == [self.second])
     }
 
-    @Test func `failures mismatched tool identity and unproven payloads are excluded`() throws {
+    @Test func `failures and mismatched tool identity are excluded`() throws {
         let answer = self.answer("[source](\(self.first))")
         let payload = self.searchPayload([self.row(self.first)])
         let cases: [[OpenClawChatMessage]] = [
             [self.tool(payload, name: "web_search", error: true)],
             [self.tool(payload, name: "exec")],
             [self.call("web_fetch"), self.tool(payload, name: "web_search")],
-            [self.tool(["kind": "results", "results": [self.row(self.first)]], name: "web_search")],
             [self.fetch(self.first, final: self.first, status: 403)],
             [self.tool(payload, name: "web_search", run: "other-run")],
         ]
@@ -105,11 +104,12 @@ struct ChatSourcePreviewTests {
         var projector = ChatSourcePreviewProjector()
         let result = projector.project([
             self.tool([
-                "kind": "answer", "externalContent": self.external("web_search"),
-                "answer": self.wrap("Combined answer", name: "web_search"),
+                "kind": "answer", "answer": "Combined answer",
                 "citations": [self.row(self.first)],
             ], name: "web_search"),
-            self.fetch(self.first, final: self.first, text: "# Heading\n\n- Navigation\n- More navigation"),
+            self.fetch(
+                self.first, final: self.first,
+                text: "# Heading\n\n- Navigation\n- More navigation\n\n[Full output: /tmp/openclaw-web-fetch-\(String(repeating: "x", count: 60)).txt]"),
             answer,
         ])[answer.id] ?? []
         #expect(result.count == 1)
@@ -334,7 +334,7 @@ struct ChatSourcePreviewTests {
         #expect((projector.project([answer, inline])[answer.id] ?? []).isEmpty)
     }
 
-    @Test func `unfinished replies never become previews and unframed or whole-framed fields are read`() throws {
+    @Test func `unfinished replies never become previews and legacy whole-framed fields are read`() throws {
         let commentary = OpenClawChatMessage(
             role: "assistant",
             content: [.init(type: "text", text: "[source](\(self.first))", mimeType: nil, fileName: nil, content: nil)],
@@ -541,7 +541,7 @@ struct ChatSourcePreviewTests {
     }
 
     private func searchPayload(_ rows: [[String: Any]]) -> [String: Any] {
-        ["kind": "results", "results": rows, "externalContent": self.external("web_search")]
+        ["kind": "results", "results": rows]
     }
 
     private func row(
@@ -549,7 +549,7 @@ struct ChatSourcePreviewTests {
         title: String = "Source title",
         snippet: String = "Recorded snippet") -> [String: Any]
     {
-        ["url": url, "title": self.wrap(title, name: "web_search"), "snippet": self.wrap(snippet, name: "web_search")]
+        ["url": url, "title": title, "snippet": snippet]
     }
 
     private func fetch(
@@ -557,13 +557,8 @@ struct ChatSourcePreviewTests {
         text: String = "") -> OpenClawChatMessage
     {
         self.tool([
-            "url": url, "finalUrl": final, "status": status, "externalContent": self.external("web_fetch"),
-            "title": self.wrap(title, name: "web_fetch"), "text": self.wrap(text, name: "web_fetch"),
+            "url": url, "finalUrl": final, "status": status, "title": title, "text": text,
         ], name: "web_fetch")
-    }
-
-    private func external(_ name: String) -> [String: Any] {
-        ["source": name, "untrusted": true, "wrapped": true]
     }
 
     private func wrap(_ text: String, name: String) -> String {

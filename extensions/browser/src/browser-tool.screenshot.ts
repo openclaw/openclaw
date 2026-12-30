@@ -11,7 +11,7 @@ import { readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { resolveRuntimeImageSanitization } from "./browser-tool.runtime.js";
-import { wrapBrowserExternalContent } from "./browser-tool.snapshot.js";
+import { sanitizeBrowserText } from "./browser-tool.snapshot.js";
 import { browserScreenshotAction } from "./browser/client-actions.js";
 import type { BrowserClientTarget } from "./browser/client-request.js";
 import { DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS } from "./browser/constants.js";
@@ -120,8 +120,8 @@ export async function executeScreenshotAction({
         described.provider && described.model
           ? `${described.provider}/${described.model}`
           : "media image understanding";
-      const wrappedDescription = wrapBrowserExternalContent(described.text.trim(), true);
-      const text = `[analyzed by ${analyzedBy}]\n${wrappedDescription}\n${shareHint}`;
+      const description = sanitizeBrowserText(described.text.trim());
+      const text = `[analyzed by ${analyzedBy}]\n${description}\n${shareHint}`;
       return textResult(text, {
         ...result,
         vision: {
@@ -133,7 +133,7 @@ export async function executeScreenshotAction({
     }
   } catch (err) {
     const rawReason = err instanceof Error ? err.message : String(err);
-    const reason = wrapBrowserExternalContent(rawReason, false);
+    const reason = sanitizeBrowserText(rawReason);
     extraText = `[browser screenshot vision failed: ${reason}]\n${shareHint}`;
   }
   const imageResult = await imageResultFromFile({

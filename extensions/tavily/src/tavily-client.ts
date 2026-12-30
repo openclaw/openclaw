@@ -6,7 +6,6 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import {
-  externalContentStamp,
   normalizeCacheKey,
   postPinnedTrustedHostWebToolsJson,
   postTrustedWebToolsJson,
@@ -21,11 +20,7 @@ import { resolveProviderWebSearchPluginConfig } from "openclaw/plugin-sdk/provid
 import { normalizeSecretInput } from "openclaw/plugin-sdk/secret-input";
 import { assertPluginCapabilitySecretAvailable } from "openclaw/plugin-sdk/secret-input-runtime";
 import { resolveReadOnlyEnvSecretRef } from "openclaw/plugin-sdk/secret-ref-readonly";
-import {
-  truncateSanitizedExternalContent,
-  wrapExternalContent,
-  wrapWebContent,
-} from "openclaw/plugin-sdk/security-runtime";
+import { truncateSanitizedExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const DEFAULT_TAVILY_BASE_URL = "https://api.tavily.com";
@@ -224,11 +219,11 @@ export async function runTavilySearch(params: {
   const rawResults = Array.isArray(payload.results) ? payload.results : [];
   let remainingSearchContentChars = TAVILY_SEARCH_MAX_CONTENT_CHARS;
   let searchTruncated = rawResults.length > count;
-  const wrapBoundedSearchContent = (value: string): string => {
+  const boundSearchContent = (value: string): string => {
     const bounded = truncateSanitizedExternalContent(value, remainingSearchContentChars);
     searchTruncated ||= bounded.truncated;
     remainingSearchContentChars -= bounded.text.length;
-    return wrapWebContent(bounded.text, "web_search");
+    return bounded.text;
   };
   const results = rawResults.slice(0, count).flatMap((entry: unknown) => {
     if (!isRecord(entry)) {
@@ -241,9 +236,9 @@ export async function runTavilySearch(params: {
     const published = normalizeTavilyPublishedDate(entry.published_date);
     return [
       {
-        title: typeof entry.title === "string" ? wrapBoundedSearchContent(entry.title) : "",
+        title: typeof entry.title === "string" ? boundSearchContent(entry.title) : "",
         url,
-        snippet: typeof entry.content === "string" ? wrapBoundedSearchContent(entry.content) : "",
+        snippet: typeof entry.content === "string" ? boundSearchContent(entry.content) : "",
         score: typeof entry.score === "number" ? entry.score : undefined,
         ...(published ? { published } : {}),
       },
@@ -255,11 +250,10 @@ export async function runTavilySearch(params: {
     provider: "tavily",
     count: results.length,
     tookMs: Date.now() - start,
-    externalContent: externalContentStamp("tavily"),
     results,
   };
   if (typeof payload.answer === "string" && payload.answer) {
-    result.answer = wrapBoundedSearchContent(payload.answer);
+    result.answer = boundSearchContent(payload.answer);
   }
   if (searchTruncated) {
     result.truncated = true;
@@ -330,7 +324,7 @@ export async function runTavilyExtract(params: {
   let remainingErrorChars = TAVILY_EXTRACT_MAX_ERROR_CHARS;
   let remainingImages = TAVILY_EXTRACT_MAX_RESULTS;
   let truncated = rawResults.length > TAVILY_EXTRACT_MAX_RESULTS;
-  const wrapBoundedContent = (value: string, budget: "content" | "error"): string => {
+  const boundContent = (value: string, budget: "content" | "error"): string => {
     const available = budget === "content" ? remainingContentChars : remainingErrorChars;
     const bounded = truncateSanitizedExternalContent(value, available);
     truncated ||= bounded.truncated;
@@ -339,7 +333,7 @@ export async function runTavilyExtract(params: {
     } else {
       remainingErrorChars -= bounded.text.length;
     }
-    return wrapExternalContent(bounded.text, { source: "web_fetch", includeWarning: false });
+    return bounded.text;
   };
   const results = rawResults.slice(0, TAVILY_EXTRACT_MAX_RESULTS).flatMap((entry: unknown) => {
     if (!isRecord(entry)) {
@@ -352,9 +346,7 @@ export async function runTavilyExtract(params: {
     const rawImages = Array.isArray(entry.images) ? entry.images : undefined;
     const images = rawImages?.slice(0, remainingImages).flatMap((image: unknown) => {
       const imageUrl = normalizeTavilyResultUrl(image);
-      return imageUrl
-        ? [wrapExternalContent(imageUrl, { source: "web_fetch", includeWarning: false })]
-        : [];
+      return imageUrl ? [imageUrl] : [];
     });
     if (rawImages && images) {
       truncated ||= rawImages.length > remainingImages;
@@ -364,11 +356,9 @@ export async function runTavilyExtract(params: {
       {
         url,
         rawContent:
-          typeof entry.raw_content === "string"
-            ? wrapBoundedContent(entry.raw_content, "content")
-            : "",
+          typeof entry.raw_content === "string" ? boundContent(entry.raw_content, "content") : "",
         ...(typeof entry.content === "string"
-          ? { content: wrapBoundedContent(entry.content, "content") }
+          ? { content: boundContent(entry.content, "content") }
           : {}),
         ...(images ? { images } : {}),
       },
@@ -384,7 +374,7 @@ export async function runTavilyExtract(params: {
       }
       const url = normalizeTavilyResultUrl(entry.url);
       return url && typeof entry.error === "string"
-        ? [{ url, error: wrapBoundedContent(entry.error, "error") }]
+        ? [{ url, error: boundContent(entry.error, "error") }]
         : [];
     });
 
@@ -392,12 +382,6 @@ export async function runTavilyExtract(params: {
     provider: "tavily",
     count: results.length,
     tookMs: Date.now() - start,
-    externalContent: {
-      untrusted: true,
-      source: "web_fetch",
-      provider: "tavily",
-      wrapped: true,
-    },
     results,
     ...(failedResults.length > 0 ? { failedResults } : {}),
     ...(truncated ? { truncated: true } : {}),

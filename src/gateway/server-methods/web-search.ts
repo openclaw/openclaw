@@ -24,10 +24,7 @@ import {
 } from "../../agents/model-selection.js";
 import { resolveNativeWebSearchRoute } from "../../agents/native-web-search.js";
 import { hasAuthProfileForProvider } from "../../agents/tools/model-config.helpers.js";
-import {
-  normalizeWebSearchOutput,
-  unwrapWebSearchOutputText,
-} from "../../agents/tools/web-search-output.js";
+import { normalizeWebSearchOutput } from "../../agents/tools/web-search-output.js";
 import { resolveWebSearchToolPolicy } from "../../agents/web-search-tool-policy.js";
 import { resolveConfigWidePluginMetadataSnapshotAsync } from "../../config/io.plugin-metadata.js";
 import { getRuntimeConfigSourceSnapshot } from "../../config/runtime-snapshot.js";
@@ -578,16 +575,16 @@ export const webSearchHandlers: GatewayRequestHandlers = {
             ...(normalized.kind === "results"
               ? {
                   results: normalized.results.map((row) => ({
-                    title: unwrapWebSearchOutputText(row.title),
+                    title: row.title,
                     url: row.url,
-                    ...(row.snippet ? { snippet: unwrapWebSearchOutputText(row.snippet) } : {}),
+                    ...(row.snippet ? { snippet: row.snippet } : {}),
                   })),
                 }
               : {
-                  content: unwrapWebSearchOutputText(normalized.content),
+                  content: normalized.content,
                   citations: normalized.citations?.map((row) => ({
                     url: row.url,
-                    ...(row.title ? { title: unwrapWebSearchOutputText(row.title) } : {}),
+                    ...(row.title ? { title: row.title } : {}),
                   })),
                 }),
             cached: normalized.cached === true,

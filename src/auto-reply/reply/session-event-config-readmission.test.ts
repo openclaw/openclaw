@@ -756,17 +756,13 @@ it.for([
   },
 );
 
-it.for(["changed", "unchanged", "no-delivery", "gmail-policy"] as const)(
+it.for(["changed", "unchanged", "no-delivery"] as const)(
   "revalidates queued scheduled content and destination: %s",
   async (scenario, { signal }) => {
     await withOpenClawTestState(
       { label: "scheduled-message-route", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
-        const gmail = scenario === "gmail-policy";
         const config = completionConfig(state.workspaceDir);
-        if (gmail) {
-          config.hooks = { gmail: { allowUnsafeExternalContent: true } };
-        }
         setRuntimeConfigSnapshot(config);
         await state.writeConfig(config);
         openOpenClawStateDatabase();
@@ -804,16 +800,14 @@ it.for(["changed", "unchanged", "no-delivery", "gmail-policy"] as const)(
         });
         const scope = {
           agentId: "main",
-          sessionKey: gmail
-            ? "agent:main:hook:gmail:readmission"
-            : "agent:main:scheduled-message-route",
+          sessionKey: "agent:main:scheduled-message-route",
         };
         const route = { channel: "telegram", to: "-100001", accountId: "default" };
         await replaceSessionEntry(scope, {
           sessionId: "scheduled-message-route",
           lifecycleRevision: "original",
           permissionMode: "full",
-          ...(gmail ? {} : { delivery: normalizeSessionDeliveryState({ context: route }) }),
+          delivery: normalizeSessionDeliveryState({ context: route }),
           updatedAt: Date.now(),
         });
         const firstStarted = createTestCheckpoint();
@@ -829,7 +823,7 @@ it.for(["changed", "unchanged", "no-delivery", "gmail-policy"] as const)(
             if (prompts.length === 1) {
               firstStarted.resolve();
               await releaseFirst.promise;
-            } else if (!gmail) {
+            } else {
               const tool = createMessageTool({
                 config: params.config,
                 agentId: params.agentId,
@@ -879,17 +873,10 @@ it.for(["changed", "unchanged", "no-delivery", "gmail-policy"] as const)(
             ...scope,
             cfg: config,
             job: makeCronJob({
-              ...(gmail
-                ? {
-                    id: "gmail-policy-readmission",
-                    name: "Queued Gmail report",
-                    payload: { kind: "agentTurn", message: "Summarize this synthetic email." },
-                  }
-                : {}),
               sessionTarget: `session:${scope.sessionKey}`,
-              delivery: { mode: gmail || scenario === "no-delivery" ? "none" : "announce" },
+              delivery: { mode: scenario === "no-delivery" ? "none" : "announce" },
             }),
-            text: gmail ? "Summarize this synthetic email." : "Send the scheduled report",
+            text: "Send the scheduled report",
             deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
             abortSignal: signal,
             onLaneWait(info) {
@@ -899,12 +886,7 @@ it.for(["changed", "unchanged", "no-delivery", "gmail-policy"] as const)(
             },
           });
           await queued.waitBefore(scheduled, "scheduled turn never queued", signal);
-          if (gmail) {
-            setRuntimeConfigSnapshot({
-              ...config,
-              hooks: { gmail: { allowUnsafeExternalContent: false } },
-            });
-          } else if (scenario !== "unchanged") {
+          if (scenario !== "unchanged") {
             await patchSessionEntryCore(scope, () => ({
               delivery: normalizeSessionDeliveryState({ context: { ...route, to: "-100002" } }),
             }));
@@ -913,23 +895,7 @@ it.for(["changed", "unchanged", "no-delivery", "gmail-policy"] as const)(
           await expect(first.settled).resolves.toMatchObject({ status: "completed" });
           const outcome = await scheduled;
           expect(prompts).toHaveLength(2);
-          if (gmail) {
-            expect(outcome).toMatchObject({ status: "ok", executionStarted: true });
-            const prompt = expectDefined(prompts[1], "readmitted scheduled prompt");
-            expect(prompt).toMatch(
-              /<<<EXTERNAL_UNTRUSTED_CONTENT id="[^"]+">>>[\s\S]*Summarize this synthetic email\.[\s\S]*<<<END_EXTERNAL_UNTRUSTED_CONTENT id="[^"]+">>>/,
-            );
-            for (const text of [
-              "Job ID: gmail-policy-readmission",
-              "Queued Gmail report",
-              "Source: Email",
-              "Current time:",
-              "Reference UTC:",
-            ]) {
-              expect(prompt).toContain(text);
-            }
-            expect(prompt.match(/This is an unattended scheduled run\./g)).toHaveLength(1);
-          } else if (scenario === "changed") {
+          if (scenario === "changed") {
             expect(outcome.delivered).toBe(false);
             expect(sendText).not.toHaveBeenCalled();
             expect(String(messageError)).toContain("Automation delivery policy or route changed");

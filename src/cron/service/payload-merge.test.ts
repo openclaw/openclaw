@@ -17,7 +17,6 @@ const agentPayload = {
   thinking: "high",
   timeoutSeconds: 30,
   lightContext: true,
-  allowUnsafeExternalContent: false,
 } satisfies CronPayload;
 const commandPayload = {
   kind: "command",

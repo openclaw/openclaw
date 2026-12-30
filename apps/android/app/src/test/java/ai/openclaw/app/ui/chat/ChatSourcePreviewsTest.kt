@@ -37,16 +37,15 @@ class ChatSourcePreviewsTest {
     kind: String = "results",
   ) = buildJsonObject {
     put("kind", JsonPrimitive(kind))
-    put("externalContent", external("web_search"))
-    put("text", JsonPrimitive(framed("Combined provider answer must never become a page excerpt.")))
+    put("text", JsonPrimitive("Combined provider answer must never become a page excerpt."))
     put(
       if (kind == "results") "results" else "citations",
       JsonArray(
         urls.map { url ->
           buildJsonObject {
             put("url", JsonPrimitive(url))
-            put("title", JsonPrimitive(framed("**Coastal guide**")))
-            put("snippet", JsonPrimitive(framed("A quiet route beside the inlet.")))
+            put("title", JsonPrimitive("**Coastal guide**"))
+            put("snippet", JsonPrimitive("A quiet route beside the inlet."))
           }
         },
       ),
@@ -61,17 +60,9 @@ class ChatSourcePreviewsTest {
     put("url", JsonPrimitive(requested))
     put("finalUrl", JsonPrimitive(destination))
     put("status", JsonPrimitive(200))
-    put("title", JsonPrimitive(framed("Updated guide", "web_fetch")))
-    put("text", JsonPrimitive(framed("# Navigation\n\n$text", "web_fetch") + "\n[truncated] Debug spill path"))
-    put("externalContent", external("web_fetch"))
+    put("title", JsonPrimitive("Updated guide"))
+    put("text", JsonPrimitive("# Navigation\n\n$text\n\n[Showing truncated web_fetch content. Full output: /tmp/openclaw-web-fetch-${"x".repeat(40)}.txt.]"))
   }
-
-  private fun external(tool: String) =
-    buildJsonObject {
-      put("source", JsonPrimitive(tool))
-      put("wrapped", JsonPrimitive(true))
-      put("untrusted", JsonPrimitive(true))
-    }
 
   private fun result(
     payload: JsonObject,
@@ -156,7 +147,6 @@ class ChatSourcePreviewsTest {
           listOf(result(search(), name = "exec")),
           listOf(JsonObject(valid + ("isError" to JsonPrimitive(true)))),
           listOf(call, valid),
-          listOf(result(JsonObject(search() - "externalContent"))),
           listOf(JsonObject(valid + ("__openclaw" to buildJsonObject { put("runId", JsonPrimitive("other-run")) }))),
           listOf(JsonObject(valid + ("provenance" to buildJsonObject { put("kind", JsonPrimitive("internal_system")) }))),
         )
@@ -279,37 +269,19 @@ class ChatSourcePreviewsTest {
     }
 
   @Test
-  fun answerCitationsHaveNoInventedExcerptAndUnframedFieldsAreTheirOwnText() =
+  fun answerCitationsHaveNoInventedExcerptAndLegacyFramesAreRead() =
     runTest {
       val citation = previews(listOf(result(search(kind = "answer")))).single()
       assertNull(citation.excerpt)
-      val unframed =
-        JsonObject(
-          search() + (
-            "results" to
-              JsonArray(
-                listOf(
-                  buildJsonObject {
-                    put("url", JsonPrimitive(original))
-                    put("title", JsonPrimitive("Unwrapped title"))
-                    put("snippet", JsonPrimitive("Unwrapped snippet"))
-                  },
-                ),
-              )
-          ),
-        )
-      val unwrapped = previews(listOf(result(unframed))).single()
-      assertEquals("Unwrapped title", unwrapped.title)
-      assertEquals("Unwrapped snippet", unwrapped.excerpt)
       val wholeFrame =
         buildJsonObject {
           put("role", JsonPrimitive("toolResult"))
           put("runId", JsonPrimitive("run-1"))
           put("toolName", JsonPrimitive("web_search"))
           put("toolCallId", JsonPrimitive("call-1"))
-          put("content", JsonPrimitive(framed(JsonObject(unframed - "text").toString())))
+          put("content", JsonPrimitive(framed(JsonObject(search() - "text").toString())))
         }
-      assertEquals("Unwrapped title", previews(listOf(wholeFrame)).single().title)
+      assertEquals("Coastal guide", previews(listOf(wholeFrame)).single().title)
       val snippet = previews(listOf(result(search()), result(fetch(text = "Navigation only"), "web_fetch"))).single()
       assertEquals("A quiet route beside the inlet.", snippet.excerpt)
       assertEquals(false, snippet.pageExcerpt)

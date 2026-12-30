@@ -362,7 +362,6 @@ test("honors immediate wake overrides from mapped hook transforms", async () => 
 test("does not let mapped hook payload source claim gmail provenance", async () => {
   configureHooks({
     allowedSessionKeyPrefixes: ["hook:"],
-    gmail: { allowUnsafeExternalContent: true },
     mappings: [
       agentMapping("github", {
         id: "github-source",
@@ -384,7 +383,6 @@ test("does not let mapped hook payload source claim gmail provenance", async () 
       sessionKey: "hook:webhook:github",
       job: { payload: { externalContentSource: "webhook" } },
     });
-    expect(call?.job?.payload?.allowUnsafeExternalContent).toBeUndefined();
     expect(call.executionIdentity).toEqual({
       ingress: {
         kind: "webhook",

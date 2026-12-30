@@ -22,24 +22,15 @@ function resolveSystemEventSessionKey(sessionKey: string, agentId?: string): str
   );
 }
 
-type SdkSystemEventOptions = Omit<Parameters<typeof events.enqueueSystemEvent>[1], "dedupeText">;
-type SdkSystemEventEntryOptions = Omit<
-  Parameters<typeof events.enqueueSystemEventEntry>[1],
-  "dedupeText"
->;
-
-function withoutDedupeText<T extends object>(options: T): T {
-  const rest = { ...options };
-  Reflect.deleteProperty(rest, "dedupeText");
-  return rest;
-}
+type SdkSystemEventOptions = Parameters<typeof events.enqueueSystemEvent>[1];
+type SdkSystemEventEntryOptions = Parameters<typeof events.enqueueSystemEventEntry>[1];
 
 export const enqueueSystemEventFromSdk = (
   text: string,
   { agentId, ...options }: SdkSystemEventOptions & { agentId?: string },
 ) =>
   events.enqueueSystemEvent(text, {
-    ...withoutDedupeText(options),
+    ...options,
     sessionKey: resolveSystemEventSessionKey(options.sessionKey, agentId),
   });
 
@@ -48,7 +39,7 @@ export const enqueueSystemEventEntryFromSdk = (
   options: SdkSystemEventEntryOptions,
 ): ReturnType<typeof events.enqueueSystemEventEntry> =>
   events.enqueueSystemEventEntry(text, {
-    ...withoutDedupeText(options),
+    ...options,
     sessionKey: resolveSystemEventSessionKey(options.sessionKey),
   });
 

@@ -137,8 +137,7 @@ set for search.
 - Put operators such as `site:`, `-site:`, `lang:`, `after:`, `before:`, and
   quoted phrases in `query`. Structured filter parameters return an error.
 - Results: titles, URLs, model-oriented summaries (or short snippets),
-  publication dates, site names. URLs and dates are validated and prose is
-  wrapped as untrusted web content. Full page content is not fetched.
+  publication dates, site names. URLs and dates are validated. Full page content is not fetched.
 
 ```javascript
 await web_search({

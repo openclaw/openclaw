@@ -333,7 +333,6 @@ unavailable. For small values across turns, use the
 [session store](/tools/code-mode/guest-api#session-store).
 
 Model-facing `exec` and `wait` results also fit the model's per-result context
-and persistence limits, including the result envelope. Network-derived results
-keep the untrusted-content wrapper and its smaller limit. Headless execution
+and persistence limits, including the result envelope. Headless execution
 keeps byte-only limits. Later history reduction, cache-TTL pruning, or replay
 into a smaller model can still shorten historical tool text.

@@ -6,7 +6,6 @@ import {
 } from "openclaw/plugin-sdk/provider-http";
 import type { SearchConfigRecord } from "openclaw/plugin-sdk/provider-web-search";
 import {
-  externalContentStamp,
   nativeWebSearchCodecs,
   buildSearchCacheKey,
   DEFAULT_SEARCH_COUNT,
@@ -23,7 +22,6 @@ import {
   resolveSiteName,
   withSelfHostedWebToolsEndpoint,
   withTrustedWebToolsEndpoint,
-  wrapWebContent,
   writeCachedSearchPayload,
 } from "openclaw/plugin-sdk/provider-web-search";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
@@ -457,10 +455,10 @@ export async function executeBraveSearch(
             mode: "llm-context" as const,
             results: genericResults.slice(0, requestedCount).map((entry) => ({
               url: entry.url ?? "",
-              title: entry.title ? wrapWebContent(entry.title, "web_search") : "",
-              snippets: (entry.snippets ?? [])
-                .filter((snippet) => typeof snippet === "string" && snippet.length > 0)
-                .map((snippet) => wrapWebContent(snippet, "web_search")),
+              title: entry.title ?? "",
+              snippets: (entry.snippets ?? []).filter(
+                (snippet) => typeof snippet === "string" && snippet.length > 0,
+              ),
               siteName: resolveSiteName(entry.url) || undefined,
               published:
                 data.sources?.[entry.url]?.age?.[3] ||
@@ -485,7 +483,6 @@ export async function executeBraveSearch(
       ...(response.mode === "llm-context" ? { mode: response.mode } : {}),
       count: results.length,
       tookMs: Date.now() - start,
-      externalContent: externalContentStamp("brave"),
       results,
       ...(response.mode === "llm-context" ? { sources: response.sources } : {}),
     };

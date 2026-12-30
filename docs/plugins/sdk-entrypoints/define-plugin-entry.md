@@ -191,7 +191,7 @@ export default definePluginEntry({
   may implement `copyToGatewaySession(...)` to return a bounded display name and
   optional preferred model for an independent Gateway-owned continuation. Core
   owns operator and agent authorization, session creation, model readiness and
-  policy checks, rollback, and untrusted-content wrapping. The provider supplies
+  policy checks, and rollback. The provider supplies
   transcript text through `read(...)`; it must not write the destination session.
 
   A provider with a durable continuation can implement `resolveGatewayConversation`.

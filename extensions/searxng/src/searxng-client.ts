@@ -3,7 +3,6 @@ import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { ProviderHttpError } from "openclaw/plugin-sdk/provider-http";
 import {
   buildUnsupportedSearchFilterResponse,
-  externalContentStamp,
   nativeWebSearchCodecs,
   DEFAULT_CACHE_TTL_MINUTES,
   DEFAULT_SEARCH_COUNT,
@@ -283,7 +282,6 @@ export async function runSearxngSearch(params: {
       provider: "searxng",
       count: results.length,
       tookMs: Date.now() - startedAt,
-      externalContent: externalContentStamp("searxng"),
       results,
     } satisfies Record<string, unknown>;
 

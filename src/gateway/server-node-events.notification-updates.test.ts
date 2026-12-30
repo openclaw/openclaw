@@ -20,12 +20,7 @@ const realQueue = await vi.importActual<typeof import("../infra/system-events.js
 const sessionKey = "agent:ops:main";
 
 function pendingLines() {
-  return peekSystemEvents(sessionKey).map((line) =>
-    line.replace(
-      /:\n[\s\S]*?<<<EXTERNAL_UNTRUSTED_CONTENT id="([0-9a-f]+)">>>\nSource: Device notification\n---\n([\s\S]*)\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>$/,
-      ": $2",
-    ),
-  );
+  return peekSystemEvents(sessionKey);
 }
 const cancelled = { status: "cancelled", executionStarted: false, delivered: false } as const;
 

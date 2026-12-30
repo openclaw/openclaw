@@ -343,7 +343,7 @@ it.each([
     expect(Object.hasOwn(run, "cwd")).toBe(false);
     expect(agent).toMatchObject({
       sessionKey: route.sessionKey,
-      message: expect.stringContaining("<<<BEGIN_UNTRUSTED_EXEC_OUTPUT>>>"),
+      message: expect.stringContaining("An async command the user already approved has completed."),
       internalRuntimeHandoffId: expect.any(String),
       deliver: true,
       bestEffortDeliver: true,

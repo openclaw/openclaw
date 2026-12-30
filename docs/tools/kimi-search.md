@@ -95,8 +95,7 @@ Kimi `baseUrl` to override this inheritance.
 OpenClaw sends `{ "text_query": "your query", "limit": 5 }` to
 `<baseUrl>/tools/search`. The requested `count` becomes `limit`. Results expose
 `title`, `url`, `description` (from the search snippet), `siteName`, and
-`published` when available. Titles and descriptions are wrapped as untrusted
-web content. An empty result list is a successful search with `count: 0`.
+`published` when available. An empty result list is a successful search with `count: 0`.
 
 This replaces Moonshot's chat-completions search builtin, which retires on
 October 20, 2026. Search billing follows Moonshot's

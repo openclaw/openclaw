@@ -682,7 +682,7 @@ characters and no control characters. Never include credentials or bearer URLs.
 
 `openclaw/plugin-sdk/provider-web-search` exports `nativeWebSearchCodecs` for Brave web search, Exa search,
 Parallel REST search, and SearXNG JSON search. Each declares its HTTP method, builds the query or body, and
-projects results with untrusted-content marking.
+projects results.
 
 It also exports `buildResponsesSearchRequest`, `buildResponsesSearchPayload`,
 `requireResponsesSearchTextAndCitations`, `requireResponsesSearchTextCitationsAndInline`, and

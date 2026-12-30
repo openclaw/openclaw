@@ -89,6 +89,8 @@ function markdownTokens(text: string): Token[] {
   return parser.parse(normalizeMarkdownLineBreaks(text), {});
 }
 
+const FULL_OUTPUT_NOTICE =
+  /(?:^|\n\n)\[(?:Showing truncated web_fetch content\. )?Full output[^\n]*\]$/u;
 const SOURCE_FRAME =
   /(?:^|\n)<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\r?\nSource: ([^\r\n]+)\r?\n---\r?\n([\s\S]*?)\r?\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>/u;
 
@@ -104,7 +106,7 @@ function sourceProse(value: unknown, name: WebToolName): string | undefined {
       : undefined
     : value.includes("<<<EXTERNAL_UNTRUSTED_CONTENT")
       ? undefined
-      : value;
+      : value.replace(FULL_OUTPUT_NOTICE, "");
   return truncateUtf16Safe(text?.trim() ?? "", MAX_TEXT_CHARS) || undefined;
 }
 
@@ -161,13 +163,7 @@ function readSourceCandidates(
         : (safeParseJsonRecord(card.outputText) ??
           safeParseJsonRecord(SOURCE_FRAME.exec(card.outputText)?.[3] ?? "") ??
           null);
-  const external = asNullableRecord(payload?.externalContent);
-  if (
-    !payload ||
-    external?.source !== name ||
-    external.untrusted !== true ||
-    external.wrapped !== true
-  ) {
+  if (!payload) {
     return [];
   }
   const candidate = (
@@ -179,17 +175,13 @@ function readSourceCandidates(
     if (!keys.some((key) => cited.has(key))) {
       return [];
     }
-    const prose = (value: unknown) =>
-      payload.spill === undefined || (typeof value === "string" && SOURCE_FRAME.test(value))
-        ? value
-        : undefined;
     return [
       {
         candidate: {
           url,
           name,
-          title: prose(row.title),
-          excerpt: excerptField ? prose(row[excerptField]) : undefined,
+          title: row.title,
+          excerpt: excerptField ? row[excerptField] : undefined,
         },
         keys,
       },

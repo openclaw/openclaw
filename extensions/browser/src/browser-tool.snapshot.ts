@@ -9,7 +9,6 @@ import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runti
 import {
   formatErrorMessage,
   truncateSanitizedExternalContent,
-  wrapExternalContent,
 } from "openclaw/plugin-sdk/security-runtime";
 import {
   asRecord,
@@ -41,11 +40,9 @@ const BROWSER_EXTERNAL_JSON_TRUNCATION_MARKERS = {
 
 type BrowserExternalJsonKind = keyof typeof BROWSER_EXTERNAL_JSON_TRUNCATION_MARKERS;
 
-export function wrapBrowserExternalContent(value: string, includeWarning: boolean): string {
-  return wrapExternalContent(neutralizeMediaDirectives(value), {
-    source: "browser",
-    includeWarning,
-  });
+export function sanitizeBrowserText(value: string): string {
+  return truncateSanitizedExternalContent(neutralizeMediaDirectives(value), Number.MAX_SAFE_INTEGER)
+    .text;
 }
 
 function truncateBrowserToolText(value: string, marker: string, maxChars: number) {
@@ -60,43 +57,30 @@ function truncateBrowserToolText(value: string, marker: string, maxChars: number
   };
 }
 
-export function wrapBrowserExternalText(params: {
+export function boundBrowserText(params: {
   value: string;
   marker: string;
-  includeWarning: boolean;
   maxChars?: number;
   prefix?: string;
 }) {
-  const wrap = (value: string) =>
-    wrapExternalContent(value, {
-      source: "browser",
-      includeWarning: params.includeWarning,
-    });
   const prefix = params.prefix ? `${params.prefix}\n` : "";
-  const wrapperOverhead = prefix.length + wrap("").length;
-  let maxInnerChars = Math.max(
+  const maxInnerChars = Math.max(
     0,
-    Math.min(params.maxChars ?? Infinity, DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS - wrapperOverhead),
+    Math.min(params.maxChars ?? Infinity, DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS - prefix.length),
   );
-  const value = neutralizeMediaDirectives(params.value);
-  let bounded = truncateBrowserToolText(value, params.marker, maxInnerChars);
-  let wrappedText = prefix + wrap(bounded.text);
-  if (wrappedText.length > DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS) {
-    maxInnerChars = Math.max(
-      0,
-      maxInnerChars - (wrappedText.length - DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS),
-    );
-    bounded = truncateBrowserToolText(value, params.marker, maxInnerChars);
-    wrappedText = prefix + wrap(bounded.text);
-  }
-  return { text: wrappedText, boundedText: bounded.text, truncated: bounded.truncated };
+  const bounded = truncateBrowserToolText(
+    neutralizeMediaDirectives(params.value),
+    params.marker,
+    maxInnerChars,
+  );
+  return { text: prefix + bounded.text, boundedText: bounded.text, truncated: bounded.truncated };
 }
 
-export function wrapBrowserExternalJson(params: {
-  kind: BrowserExternalJsonKind;
-  payload: unknown;
-  includeWarning?: boolean;
-}): { wrappedText: string; truncated: boolean; safeDetails: Record<string, unknown> } {
+export function boundBrowserJson(params: { kind: BrowserExternalJsonKind; payload: unknown }): {
+  text: string;
+  truncated: boolean;
+  safeDetails: Record<string, unknown>;
+} {
   const serialized =
     JSON.stringify(
       params.payload,
@@ -104,24 +88,14 @@ export function wrapBrowserExternalJson(params: {
         typeof value === "string" ? neutralizeMediaDirectives(value) : value,
       2,
     ) ?? "null";
-  const wrapped = wrapBrowserExternalText({
+  const bounded = boundBrowserText({
     value: serialized,
     marker: BROWSER_EXTERNAL_JSON_TRUNCATION_MARKERS[params.kind],
-    includeWarning: params.includeWarning ?? true,
   });
   return {
-    wrappedText: wrapped.text,
-    truncated: wrapped.truncated,
-    safeDetails: {
-      ok: true,
-      text: wrapped.text,
-      externalContent: {
-        untrusted: true,
-        source: "browser",
-        kind: params.kind,
-        wrapped: true,
-      },
-    },
+    text: bounded.text,
+    truncated: bounded.truncated,
+    safeDetails: { ok: true, text: bounded.text },
   };
 }
 
@@ -141,12 +115,7 @@ export function formatBrowserDebugLogResult(
     returned: records.length,
     truncated: records.length < total,
   });
-  const wrap = () =>
-    wrapBrowserExternalJson({
-      kind,
-      payload: { ...details(), [kind]: records },
-      includeWarning: false,
-    });
+  const wrap = () => boundBrowserJson({ kind, payload: { ...details(), [kind]: records } });
   let wrapped = wrap();
   if (wrapped.truncated && records.length > 0) {
     const initialRecords = records;
@@ -167,7 +136,7 @@ export function formatBrowserDebugLogResult(
       wrapped = wrap();
     }
   }
-  return textResult(wrapped.wrappedText, {
+  return textResult(wrapped.text, {
     ...wrapped.safeDetails,
     ...details(),
     truncated: records.length < total || wrapped.truncated,
@@ -277,13 +246,6 @@ export async function executeSnapshotAction(params: {
           refsFallback,
         }
       : {};
-  const externalContent = {
-    untrusted: true,
-    source: "browser",
-    kind: "snapshot",
-    format: snapshot.format,
-    wrapped: true,
-  };
   const finishSnapshot = async (
     text: string,
     details: Record<string, unknown>,
@@ -321,11 +283,10 @@ export async function executeSnapshotAction(params: {
     const summary = matchCount
       ? `${matchCount} matching line(s) in the returned snapshot${snapshot.truncated ? " (source truncated)" : ""}.`
       : "No matching lines in the returned snapshot. Refine the query or take a broader snapshot.";
-    const wrapped = wrapBrowserExternalText({
+    const wrapped = boundBrowserText({
       value: matchedText,
       marker: BROWSER_EXTERNAL_JSON_TRUNCATION_MARKERS.snapshot,
       maxChars: maxChars ?? DEFAULT_AI_SNAPSHOT_MAX_CHARS,
-      includeWarning: true,
       prefix: summary,
     });
     const snapshotRefs =
@@ -348,14 +309,12 @@ export async function executeSnapshotAction(params: {
       truncated: snapshot.truncated || wrapped.truncated || undefined,
       ...dialogState,
       ...aiMetadata,
-      externalContent,
     });
   }
   if (snapshot.format === "ai" && !snapshot.blockedByDialog) {
-    const boundedSnapshot = wrapBrowserExternalText({
+    const boundedSnapshot = boundBrowserText({
       value: snapshot.snapshot ?? "",
       marker: BROWSER_EXTERNAL_JSON_TRUNCATION_MARKERS.snapshot,
-      includeWarning: true,
     });
     return await finishSnapshot(boundedSnapshot.text, {
       ok: true,
@@ -366,19 +325,18 @@ export async function executeSnapshotAction(params: {
       refs: snapshot.refs ? Object.keys(snapshot.refs).length : undefined,
       ...aiMetadata,
       ...dialogState,
-      externalContent,
     });
   }
-  const wrapped = wrapBrowserExternalJson({
+  const wrapped = boundBrowserJson({
     kind: "snapshot",
     payload: snapshot.format === "ai" ? { ...identity, ...dialogState } : snapshot,
   });
-  return textResult(wrapped.wrappedText, {
+  return textResult(wrapped.text, {
     ...wrapped.safeDetails,
     ...identity,
     ...(snapshot.format === "ai"
       ? dialogState
-      : { nodeCount: snapshot.nodes.length, ...dialogState, externalContent }),
+      : { nodeCount: snapshot.nodes.length, ...dialogState }),
   });
 }
 
@@ -404,7 +362,7 @@ export async function appendNavigatedPageState(params: {
     if (err instanceof Error && err.name === "AbortError") {
       throw err;
     }
-    const reason = wrapBrowserExternalContent(formatErrorMessage(err), false);
+    const reason = sanitizeBrowserText(formatErrorMessage(err));
     return {
       ...params.result,
       content: [

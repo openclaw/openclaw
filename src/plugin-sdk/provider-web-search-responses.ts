@@ -1,4 +1,7 @@
-import { truncateSanitizedExternalContent, wrapWebContent } from "../security/external-content.js";
+import {
+  sanitizeModelSpecialTokens,
+  truncateSanitizedExternalContent,
+} from "../security/external-content.js";
 import { isRecord, truncateUtf16Safe } from "./string-coerce-runtime.js";
 
 export type ResponsesSearchResponse = {
@@ -232,6 +235,7 @@ export function buildResponsesSearchPayload(params: {
   citations: string[];
   inlineCitations?: ResponsesSearchResponse["inline_citations"];
   truncated?: boolean;
+  /** @deprecated Ignored. Removal: after 2027-01-15. */
   source?: "web_search" | "x_search";
 }): Record<string, unknown> {
   return {
@@ -239,13 +243,7 @@ export function buildResponsesSearchPayload(params: {
     provider: params.provider,
     model: params.model,
     tookMs: params.tookMs,
-    externalContent: {
-      untrusted: true,
-      source: params.source ?? "web_search",
-      provider: params.provider,
-      wrapped: true,
-    },
-    content: wrapWebContent(params.content, "web_search"),
+    content: sanitizeModelSpecialTokens(params.content),
     citations: params.citations,
     ...(params.inlineCitations ? { inlineCitations: params.inlineCitations } : {}),
     ...(params.truncated ? { truncated: true } : {}),

@@ -309,8 +309,7 @@ before relying on the write.
 
 Values live in the session transcript. Forks and branches see only writes on
 their own path, and compaction keeps them. Stored values do not enter model
-context. Network-derived values keep their untrusted-content wrapper when
-loaded.
+context.
 
 Both executors support the store in interactive cells with a bound session.
 Headless cells and cells without a session reject store operations. See

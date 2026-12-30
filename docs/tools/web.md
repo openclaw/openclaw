@@ -138,12 +138,6 @@ type WebSearchOutput =
         published?: string;
         siteName?: string;
       }>;
-      externalContent: {
-        untrusted: true;
-        source: "web_search";
-        wrapped: true;
-        provider: string;
-      };
       cached?: true;
     }
   | {
@@ -153,12 +147,6 @@ type WebSearchOutput =
       tookMs?: number;
       content: string;
       citations?: Array<{ url: string; title?: string }>;
-      externalContent: {
-        untrusted: true;
-        source: "web_search";
-        wrapped: true;
-        provider: string;
-      };
       cached?: true;
     }
   | {
@@ -172,8 +160,7 @@ External plugin payloads that match neither `results` nor `answer` pass through 
 Provider-specific fields such as scores and excerpts are dropped; use the provider's own tool when
 you need them.
 
-Provider text is wrapped as untrusted external content. URLs must be http(s), and `published` must
-be an ISO date. Structured results share a 20,000-character budget; truncated output sets
+URLs must be http(s), and `published` must be an ISO date. Structured results share a 20,000-character budget; truncated output sets
 `truncated: true`.
 
 If a provider signs in through a model auth profile (for example Grok through xAI OAuth) and the

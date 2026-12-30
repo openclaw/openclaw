@@ -159,7 +159,7 @@ describe("cron service store seam coverage", () => {
         thinking: false,
         fallbacks: [7],
         toolsAllow: "read",
-        allowUnsafeExternalContent: "yes",
+        allowUnsafeExternalContent: true,
       }),
       agentTurn.id,
     );

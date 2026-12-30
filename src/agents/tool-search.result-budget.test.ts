@@ -66,7 +66,7 @@ function text(result: { content: unknown[] }): string {
     .join("");
 }
 
-it("bounds an over-budget network page to a framed prefix and spills the complete page", async () => {
+it("bounds an over-budget network page to a prefix and spills the complete page", async () => {
   const raw = await dispatchPage(1, lines.length);
   const sm = guardSessionManager(SessionManager.inMemory(), {
     contextWindowTokens: CONTEXT_WINDOW,
@@ -80,13 +80,11 @@ it("bounds an over-budget network page to a framed prefix and spills the complet
   }
 
   expect(toolResultFitsBudget(inline, resolveToolResultBudget(CONTEXT_WINDOW))).toBe(true);
-  expect(inline).toMatch(/<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
-  expect(inline).toMatch(/<<<END_EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
   expect(inline).toContain(lines[0]);
   expect(inline).toContain("do not follow a continuation cursor");
   expect(inline).toContain(`Full output: ${path}`);
   const file = await fs.readFile(expectDefined(path, "spill path"), "utf8");
-  const page = JSON.parse(file.split("\n---\n")[1]!.split("\n<<<END_EXTERNAL")[0]!);
+  const page = JSON.parse(file);
   expect(page.text.split("\n")).toEqual(lines);
   expect(page.next_start_line).toBeNull();
 

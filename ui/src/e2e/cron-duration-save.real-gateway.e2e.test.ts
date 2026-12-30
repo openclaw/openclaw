@@ -874,8 +874,8 @@ suite.define(() => {
   it("clone payload policy: preserves public options through the real Gateway and CLI readback", async () => {
     await withGatewayCommands(async (cliJson) => {
       for (const variant of [
-        { name: "finite-cap", toolsAllow: ["read"], allowUnsafeExternalContent: false },
-        { name: "empty-cap", toolsAllow: [], allowUnsafeExternalContent: true },
+        { name: "finite-cap", toolsAllow: ["read"] },
+        { name: "empty-cap", toolsAllow: [] },
       ]) {
         const sourceName = `Synthetic clone ${variant.name} source`;
         const payload = {
@@ -884,7 +884,6 @@ suite.define(() => {
           toolsAllow: variant.toolsAllow,
           fallbacks: [],
           lightContext: false,
-          allowUnsafeExternalContent: variant.allowUnsafeExternalContent,
           timeoutSeconds: 0,
         };
         const created = await seedPausedAgentJob(sourceName, payload);

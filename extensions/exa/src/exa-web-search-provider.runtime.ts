@@ -6,7 +6,6 @@ import {
   redactProviderResponseErrorText,
 } from "openclaw/plugin-sdk/provider-http";
 import {
-  externalContentStamp,
   nativeWebSearchCodecs,
   buildSearchCacheKey,
   DEFAULT_SEARCH_COUNT,
@@ -337,7 +336,6 @@ export async function executeExaWebSearchProviderTool(
     provider: "exa",
     count: results.length,
     tookMs: Date.now() - start,
-    externalContent: externalContentStamp("exa"),
     results,
   };
 

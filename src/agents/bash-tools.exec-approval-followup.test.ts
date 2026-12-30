@@ -314,7 +314,7 @@ describe("exec approval followup", () => {
     await sendExecApprovalFollowupResult(target, finished);
     const params = agentArgs({ sessionKey, channel: "telegram" });
     expect(params).toMatchObject({
-      message: expect.stringContaining("<<<BEGIN_UNTRUSTED_EXEC_OUTPUT>>>"),
+      message: expect.stringContaining("An async command the user already approved has completed."),
       internalRuntimeHandoffId: expect.any(String),
       idempotencyKey: expect.stringMatching(/^exec-approval-followup:req-1:nonce:[0-9a-f-]{36}$/),
     });

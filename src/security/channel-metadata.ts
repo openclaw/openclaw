@@ -1,6 +1,5 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
-import { wrapExternalContent } from "./external-content.js";
 
 const DEFAULT_MAX_CHARS = 800;
 const DEFAULT_MAX_ENTRY_CHARS = 400;
@@ -36,10 +35,7 @@ export function buildChannelMetadata(params: {
   const labeled = `${params.label}:\n${body}`;
   const truncated = truncateText(`${header}\n${labeled}`, params.maxChars ?? DEFAULT_MAX_CHARS);
 
-  return wrapExternalContent(truncated, {
-    source: "channel_metadata",
-    includeWarning: false,
-  });
+  return truncated;
 }
 
 /** @deprecated Use buildChannelMetadata. Removal: after 2026-09-08 (see sdk-untrusted-context-identifier-aliases). */

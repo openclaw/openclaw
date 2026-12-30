@@ -288,7 +288,6 @@ export async function runCronSessionTurn(
           assertCurrent();
           const { commandBody } = buildCronCommandBody({
             job,
-            cfg,
             message,
             baseSessionKey,
             hookExternalContentSource: externalSource,

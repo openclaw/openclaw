@@ -573,7 +573,6 @@ describe("OpenResponses HTTP API (e2e)", () => {
       );
       const prompt = firstAgentOpts().extraSystemPrompt;
       expect(prompt).toContain('<file name="spaces.txt">\n  hello  \n</file>');
-      expect(prompt).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
       await accept(
         {
           input: buildFileInputMessage(

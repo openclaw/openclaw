@@ -120,7 +120,6 @@ describe("cron scratch worker service", () => {
       cronStorePath: storePath,
       assertCurrent: () => {},
       baseSessionKey: "agent:alpha:main",
-      formattedTime: "2026-10-22",
       timeLine: "Current time: 2026-10-22",
     };
     const first = await withoutCallerSql(() => prepareCronAutomationPrompt(params));

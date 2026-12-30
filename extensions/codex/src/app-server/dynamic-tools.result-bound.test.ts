@@ -1,5 +1,4 @@
 import type { AgentToolResult } from "openclaw/plugin-sdk/agent-core";
-import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import { estimateToolResultTextChars } from "openclaw/plugin-sdk/text-utility-runtime";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -30,19 +29,16 @@ function texts(response: Awaited<ReturnType<typeof callTool>>) {
 }
 
 describe("Codex dynamic-tool results go through the one tool-result bound", () => {
-  it("keeps head and tail with the wrapper intact and names no Gateway path", async () => {
+  it("keeps head and tail and names no Gateway path", async () => {
     const rows = Array.from({ length: 6_000 }, (_, i) => `row ${String(i).padStart(6, "0")}`);
-    const wrapped = wrapExternalContent([...rows, "LAST-ROW"].join("\n"), { source: "api" });
-    const bridge = bridgeReturning("github_read", textToolResult(wrapped), {
-      contextWindowTokens: 128_000,
-    });
+    const bridge = bridgeReturning(
+      "github_read",
+      textToolResult([...rows, "LAST-ROW"].join("\n")),
+      {
+        contextWindowTokens: 128_000,
+      },
+    );
     const text = texts(await callTool(bridge, "github_read", {}, "call-wrapped"));
-    const markers = [
-      ...text.matchAll(/<<<(END_)?EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>/gu),
-    ];
-
-    expect(markers.map((match) => (match[1] ? "end" : "start"))).toEqual(["start", "end"]);
-    expect(markers[0]?.[2]).toBe(markers[1]?.[2]);
     expect(text).toContain("row 000000");
     expect(text).toContain("LAST-ROW");
     expect(estimateToolResultTextChars(text)).toBeLessThanOrEqual(32_000);

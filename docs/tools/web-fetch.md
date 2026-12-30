@@ -47,14 +47,14 @@ Truncate output to this many characters. Clamped to `tools.web.fetch.maxCharsCap
 
 - Request metadata: `url`, `finalUrl`, `status`, `extractMode`, and `extractor`
 - Optional response metadata: `contentType`, `title`, and `warning` (omitted when absent)
-- Wrapped content metadata: `externalContent`, `truncated`, `length`, `rawLength`,
-  `fetchedAt`, `tookMs`, and `text`
+- Content metadata: `truncated`, `length`, `rawLength`, `fetchedAt`, `tookMs`,
+  and `text`
 - Optional `cached: true` on a cache hit
 - Optional `spill: { path, chars, truncated? }` when truncated content was saved
   to a file (see [Saved output](#saved-output))
 
-`length` is the wrapped `text` length; `rawLength` is the length before
-external-content wrapping. The model does not see `extractor`, `length`,
+`length` is the returned `text` length; `rawLength` is the length before
+truncation. The model does not see `extractor`, `length`,
 `rawLength`, `fetchedAt`, and `tookMs`; tool details, hooks, and Code Mode keep
 them.
 
@@ -296,7 +296,7 @@ resolution.
 When content exceeds the inline limit, the result includes `spill.path` and a
 **Full output** location. Use `read` with that path and bounded `offset`/`limit`
 to get the rest, including the rest of a document Firecrawl extracted. Saved
-output keeps the untrusted-content warning and is capped at 2,000,000 characters;
+output is capped at 2,000,000 characters;
 `spill.truncated` marks an incomplete save.
 
 Local Docker and Podman sandboxes save the file in their private input-staging

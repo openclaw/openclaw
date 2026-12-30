@@ -6,25 +6,12 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { Static } from "typebox";
 import { Type } from "typebox";
-import {
-  truncateSanitizedExternalContent,
-  wrapWebContent,
-} from "../../security/external-content.js";
+import { truncateSanitizedExternalContent } from "../../security/external-content.js";
 import {
   formatWebSearchNotConfiguredMessage,
   isMissingCredentialCode,
 } from "../../web-search/runtime-error.js";
-import { externalContentStamp, MAX_SEARCH_COUNT } from "./web-search-provider-common.js";
-
-const WebSearchExternalContentSchema = Type.Object(
-  {
-    untrusted: Type.Literal(true),
-    source: Type.Literal("web_search"),
-    wrapped: Type.Literal(true),
-    provider: Type.String(),
-  },
-  { additionalProperties: false },
-);
+import { MAX_SEARCH_COUNT } from "./web-search-provider-common.js";
 
 const WebSearchResultSchema = Type.Object(
   {
@@ -64,7 +51,6 @@ export const WebSearchOutputSchema = Type.Union([
       count: Type.Number(),
       tookMs: Type.Optional(Type.Number()),
       results: Type.Array(WebSearchResultSchema),
-      externalContent: WebSearchExternalContentSchema,
       cached: Type.Optional(Type.Literal(true)),
       truncated: Type.Optional(Type.Literal(true)),
     },
@@ -78,7 +64,6 @@ export const WebSearchOutputSchema = Type.Union([
       tookMs: Type.Optional(Type.Number()),
       content: Type.String(),
       citations: Type.Optional(Type.Array(WebSearchCitationSchema)),
-      externalContent: WebSearchExternalContentSchema,
       cached: Type.Optional(Type.Literal(true)),
       truncated: Type.Optional(Type.Literal(true)),
     },
@@ -96,18 +81,11 @@ export const WebSearchOutputSchema = Type.Union([
 
 type WebSearchOutput = Static<typeof WebSearchOutputSchema>;
 
-const ENVELOPE_OPEN_RE =
-  /^[ \t]*<<<EXTERNAL_UNTRUSTED_CONTENT id="[0-9a-f]+">>>[ \t]*\r?\n(?:Source: [^\n]*\r?\n---\r?\n)?/gmu;
-const ENVELOPE_END_RE = /^[ \t]*<<<END_EXTERNAL_UNTRUSTED_CONTENT id="[0-9a-f]+">>>[ \t]*\r?\n?/gmu;
 const WEB_SEARCH_OUTPUT_MAX_CHARS = 20_000;
 const WEB_SEARCH_CITATION_MAX_COUNT = 20;
 const WEB_SEARCH_CITATION_MAX_SCAN = 1_000;
 
 type WebSearchOutputBudget = { remaining: number; truncated: boolean };
-
-export function unwrapWebSearchOutputText(value: string): string {
-  return value.replace(ENVELOPE_OPEN_RE, "").replace(ENVELOPE_END_RE, "").trim();
-}
 
 function toHttpUrl(value: string): string | undefined {
   if (value.length > 2_048) {
@@ -122,15 +100,16 @@ function toHttpUrl(value: string): string | undefined {
 }
 const PUBLISHED_RE = /^\d{4}-\d{2}-\d{2}(?:[T ][\d:.+Z-]{0,20})?$/u;
 
-function wrapProse(value: string, budget?: WebSearchOutputBudget): string {
-  let inner = unwrapWebSearchOutputText(value);
+function boundProse(value: string, budget?: WebSearchOutputBudget): string {
+  const bounded = truncateSanitizedExternalContent(
+    value.trim(),
+    budget?.remaining ?? Number.MAX_SAFE_INTEGER,
+  );
   if (budget) {
-    const bounded = truncateSanitizedExternalContent(inner, budget.remaining);
     budget.truncated ||= bounded.truncated;
     budget.remaining -= bounded.text.length;
-    inner = bounded.text;
   }
-  return inner.length === 0 ? "" : wrapWebContent(inner, "web_search");
+  return bounded.text;
 }
 
 function consumeUrlBudget(url: string, budget: WebSearchOutputBudget): boolean {
@@ -198,7 +177,7 @@ export function normalizeWebSearchOutput(params: {
       kind: "error",
       provider,
       error: "provider_error",
-      message: wrapProse("web_search provider returned a value that could not be normalized."),
+      message: boundProse("web_search provider returned a value that could not be normalized."),
     };
   }
   const tookMs = readFiniteNumber(result.tookMs);
@@ -218,7 +197,7 @@ export function normalizeWebSearchOutput(params: {
     );
     const rawMessage = typeof result.message === "string" ? result.message : rawError;
     const docs = typeof result.docs === "string" ? toHttpUrl(result.docs) : undefined;
-    const detail = wrapProse(rawMessage === rawError ? rawError : `${rawError}: ${rawMessage}`, {
+    const detail = boundProse(rawMessage === rawError ? rawError : `${rawError}: ${rawMessage}`, {
       remaining: 4_000,
       truncated: false,
     });
@@ -273,10 +252,7 @@ export function normalizeWebSearchOutput(params: {
           total +
           (value === undefined
             ? 0
-            : truncateSanitizedExternalContent(
-                unwrapWebSearchOutputText(value),
-                Number.MAX_SAFE_INTEGER,
-              ).text.length),
+            : truncateSanitizedExternalContent(value.trim(), Number.MAX_SAFE_INTEGER).text.length),
         0,
       );
       return { url, title, snippet, published, siteName, proseChars };
@@ -288,12 +264,12 @@ export function normalizeWebSearchOutput(params: {
     for (const [position, { entry, index }] of order.entries()) {
       const share = Math.floor(budget.remaining / (order.length - position));
       const rowBudget: WebSearchOutputBudget = { remaining: share, truncated: false };
-      const title = wrapProse(entry.title, rowBudget);
+      const title = boundProse(entry.title, rowBudget);
       const siteName =
-        entry.siteName === undefined ? undefined : wrapProse(entry.siteName, rowBudget);
+        entry.siteName === undefined ? undefined : boundProse(entry.siteName, rowBudget);
       const normalizedRow: Static<typeof WebSearchResultSchema> = { title, url: entry.url };
       if (entry.snippet !== undefined) {
-        normalizedRow.snippet = wrapProse(entry.snippet, rowBudget);
+        normalizedRow.snippet = boundProse(entry.snippet, rowBudget);
       }
       if (entry.published !== undefined) {
         normalizedRow.published = entry.published;
@@ -313,7 +289,6 @@ export function normalizeWebSearchOutput(params: {
       count: rowsWereReduced ? results.length : (readFiniteNumber(result.count) ?? results.length),
       ...(tookMs !== undefined ? { tookMs } : {}),
       results,
-      externalContent: externalContentStamp(provider),
       ...(cached ? { cached } : {}),
       ...(budget.truncated ? { truncated: true } : {}),
     };
@@ -321,10 +296,10 @@ export function normalizeWebSearchOutput(params: {
 
   if (typeof result.content === "string") {
     const citations = normalizeCitations(result.citations, budget);
-    const content = wrapProse(result.content, budget);
+    const content = boundProse(result.content, budget);
     for (const citation of citations ?? []) {
       if (citation.title !== undefined) {
-        citation.title = wrapProse(citation.title, budget);
+        citation.title = boundProse(citation.title, budget);
       }
     }
     return {
@@ -334,7 +309,6 @@ export function normalizeWebSearchOutput(params: {
       ...(tookMs !== undefined ? { tookMs } : {}),
       content,
       ...(citations !== undefined ? { citations } : {}),
-      externalContent: externalContentStamp(provider),
       ...(cached ? { cached } : {}),
       ...(budget.truncated ? { truncated: true } : {}),
     };

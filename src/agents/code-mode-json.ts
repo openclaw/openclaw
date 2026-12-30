@@ -7,10 +7,7 @@ import {
 } from "./code-mode-result-preview.js";
 import { estimateToolResultTextChars } from "./embedded-agent-runner/tool-result-text-budget.js";
 import { toolResultFitsBudget, type ToolResultBudget } from "./tool-result-limits.js";
-import {
-  renderToolSearchControlText,
-  serializeToolSearchControlResult,
-} from "./tool-search-control-result.js";
+import { serializeToolSearchControlResult } from "./tool-search-control-result.js";
 
 export function toCodeModeJsonSafe(value: unknown): unknown {
   if (value === undefined) {
@@ -274,25 +271,22 @@ export class CodeModeOutputState {
   takeResult<T extends object>(
     metadata: T,
     params: TerminalChannels & { error: string },
-    networkContent?: boolean,
     retainValue?: (source: CodeModeJsonSource) => CodeModeValueRetention,
   ): T & DeliveredChannels & { error: string };
   takeResult<T extends object>(
     metadata: T,
     params?: TerminalChannels,
-    networkContent?: boolean,
     retainValue?: (source: CodeModeJsonSource) => CodeModeValueRetention,
   ): T & DeliveredChannels;
   takeResult<T extends object>(
     metadata: T,
     params: TerminalChannels = {},
-    networkContent = false,
     retainValue?: (source: CodeModeJsonSource) => CodeModeValueRetention,
   ): T & DeliveredChannels {
     const fit = (channels: TerminalChannels) => {
       const project = this.createProjector(channels, metadata);
       const fitsTrial = (limit: number) => {
-        if (networkContent || !this.modelBudget) {
+        if (!this.modelBudget) {
           return fits(project(limit));
         }
         const measured = project(limit, "budget");
@@ -301,16 +295,12 @@ export class CodeModeOutputState {
           measured.contextChars <= this.modelBudget.maxContextChars
         );
       };
-      const fits = (candidate: ReturnType<typeof project>) => {
-        const rendered = renderToolSearchControlText(
+      const fits = (candidate: ReturnType<typeof project>) =>
+        toolResultFitsBudget(
           serializeToolSearchControlResult({ ...metadata, ...candidate.channels }),
-          networkContent,
-          { budget: this.modelBudget },
+          this.modelBudget,
         );
-        return !rendered.overBudget && toolResultFitsBudget(rendered.text, this.modelBudget);
-      };
       const projection =
-        !networkContent &&
         this.modelBudget &&
         Math.max(
           this.source.source.json.length,
@@ -319,10 +309,7 @@ export class CodeModeOutputState {
         ) > this.modelBudget.maxChars
           ? undefined
           : project(this.maxBytes);
-      if (
-        (this.modelBudget || networkContent) &&
-        !(projection ? fits(projection) : fitsTrial(this.maxBytes))
-      ) {
+      if (this.modelBudget && !(projection ? fits(projection) : fitsTrial(this.maxBytes))) {
         let low = 0;
         let high = this.maxBytes - 1;
         let best: number | undefined;

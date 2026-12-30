@@ -62,7 +62,7 @@ it("retains conversion rejection code, message and request log identity", async 
         "POST /open-apis/docx/v1/documents/blocks/convert",
       ]);
       expect(result).toMatchObject({
-        content: [{ type: "text", text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT") }],
+        content: [{ type: "text", text: expect.any(String) }],
       });
     },
   );

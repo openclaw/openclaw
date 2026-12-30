@@ -196,7 +196,6 @@ it("normalizes only the leading BOM of inline text", async () => {
     },
   );
   expect(text).toContain("--- contents ---\n# Title\nembedded marker: \uFEFFkeep\n");
-  expect(text).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
 });
 
 it.each([Buffer.alloc(0), Buffer.from([1, 2, 3, 4])])(

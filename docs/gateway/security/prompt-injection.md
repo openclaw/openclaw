@@ -49,11 +49,11 @@ For tool-enabled agents or agents that read untrusted content, prompt-injection 
 - If you must use a smaller model, limit potential damage: read-only tools, strong sandboxing, minimal filesystem access, strict allowlists. Enable sandboxing for all sessions and disable `web_search`/`web_fetch`/`browser` unless inputs are tightly controlled.
 - For chat-only personal assistants with trusted input and no tools, smaller models are usually fine.
 
-### External content and untrusted-input wrapping
+<a id="external-content-and-untrusted-input-wrapping" />
 
-Documents the sender attaches (OpenResponses `input_file` bytes, inbound channel attachments, local files given to the `pdf` tool) are the sender's own input: their text goes inside a `<file>` block with no trust label, like the message itself. Third-party content (web pages, search results, hooks, network-backed tools, an OpenResponses `input_file` downloaded from a URL, a PDF the `pdf` tool downloads) keeps the `<<<EXTERNAL_UNTRUSTED_CONTENT ...>>>` boundary. A `pdf` call that downloads a remote PDF also marks its result as network content, like `web_fetch`.
+### Chat-template special tokens
 
-OpenClaw also strips common self-hosted LLM chat-template special-token literals (Qwen/ChatML, Llama, Gemma, Mistral, Phi, GPT-OSS role/turn tokens) from wrapped external content and metadata before they reach the model. Self-hosted OpenAI-compatible backends (vLLM, SGLang, TGI, LM Studio, custom Hugging Face tokenizer stacks) sometimes tokenize literal strings like `<|im_start|>` or `<|start_header_id|>` as structural chat-template tokens inside user content; without this sanitization, untrusted text in a fetched page, email body, or file-contents tool output could forge a synthetic `assistant`/`system` role boundary. Sanitization happens at the external-content wrapping layer, so it applies uniformly across fetch/read tools and inbound channel content. Hosted providers (OpenAI, Anthropic) already apply their own request-side sanitization; keep external-content wrapping enabled and prefer backend settings that split/escape special tokens when available.
+OpenClaw strips common self-hosted LLM chat-template special-token literals (Qwen/ChatML, Llama, Gemma, Mistral, Phi, GPT-OSS role/turn tokens) from fetched content and metadata before they reach the model. Self-hosted OpenAI-compatible backends (vLLM, SGLang, TGI, LM Studio, custom Hugging Face tokenizer stacks) sometimes tokenize literal strings like `<|im_start|>` or `<|start_header_id|>` as structural chat-template tokens inside user content; without this sanitization, untrusted text in a fetched page, email body, or file-contents tool output could forge a synthetic `assistant`/`system` role boundary. Hosted providers (OpenAI, Anthropic) already apply their own request-side sanitization; prefer backend settings that split/escape special tokens when available.
 
 Outbound model responses have a separate sanitizer that strips leaked `<tool_call>`, `<function_calls>`, `<system-reminder>`, `<previous_response>`, and similar internal markup from user-visible replies at the final channel delivery boundary.
 
@@ -114,14 +114,6 @@ export default definePluginEntry({
 ```
 
 Pattern matching catches common credential formats, not every secret; keep secrets out of the agent's reachable filesystem and environment as the first layer. The hook covers embedded agent runs and CLI-backed agent turns; on CLI runtimes it sees the turn and steered prompt text (`{ prompt, prependContext?, appendContext? }`), not the tool results the CLI reads inside its own loop. Embedded compaction requests (`requestKind: "compaction"`) and side questions or session forks (`requestKind: "side_question"`) pass through the same hook; compaction a CLI runtime runs itself, turns on cloud workers, and external harnesses such as Codex are not intercepted. The hook redacts only the outgoing request, not stored history: to keep a secret out of the transcript, and so out of every later request, also redact tool results when they are written with `tool_result_persist`. See [Final model request policy](/plugins/hooks/prompt-and-session#final-model-request-policy) for the full contract.
-
-### Bypass flags (keep off in production)
-
-- `hooks.mappings[].allowUnsafeExternalContent`
-- `hooks.gmail.allowUnsafeExternalContent`
-- Cron payload field `allowUnsafeExternalContent`
-
-Only enable temporarily for tightly scoped debugging; if enabled, isolate that agent (sandbox + minimal tools + dedicated session namespace).
 
 Hook payloads are untrusted content even when delivery comes from systems you control (mail/docs/web content can carry prompt injection). Weak model tiers increase this risk - for hook-driven automation, prefer strong modern model tiers and keep tool policy tight (`tools.profile: "messaging"` or stricter), plus sandboxing where possible.
 

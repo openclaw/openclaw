@@ -499,7 +499,7 @@ it.each(["openai-completions", "anthropic-messages"] as const)(
         expect(body).not.toHaveProperty("tool_choice");
         const text = JSON.stringify(body?.messages);
         expect(text).not.toMatch(/"tool_(use|result)"|Reason privately/);
-        expect(text).toContain("untrusted data");
+        expect(text).toContain("Tool results:");
         for (const id of ["call_a", "call_b"]) {
           expect(text.split(id)).toHaveLength(3);
         }

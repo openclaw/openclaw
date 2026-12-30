@@ -5,13 +5,12 @@ import { fitOversizedCurrentInput } from "./current-input-budget.js";
 
 const instruction = "Reply with exactly ZEBRA-4217.";
 const prompt =
-  `${instruction}\n<<<EXTERNAL_UNTRUSTED_CONTENT id="a1">>>\n${"b".repeat(20_000)}` +
-  `\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="a1">>>\nCollect results in this turn.`;
+  `${instruction}\n<page>\n${"b".repeat(20_000)}` + `\n</page>\nCollect results in this turn.`;
 
 function expectInstructionAndMarkers(fitted: string) {
   expect(fitted.length).toBeLessThanOrEqual(2_000);
   expect(fitted).toContain(instruction);
-  expect(fitted).toContain('<<<EXTERNAL_UNTRUSTED_CONTENT id="a1">>>');
+  expect(fitted).toContain("<page>");
   expect(fitted).toContain("Collect results in this turn.");
 }
 

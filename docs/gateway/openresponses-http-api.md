@@ -160,7 +160,7 @@ Current behavior:
 
 - Text inferred from otherwise untyped bytes retains its detected encoding, including UTF-16 and Windows-1252. Declared text charsets remain supported.
 - File content is decoded and added to the **system prompt**, not the user message, so it stays ephemeral (not persisted in session history).
-- Decoded file text goes inside a `<file name="...">` block. Text that would close or open a `<file>` tag is escaped. Bytes sent in the request carry no trust label, the same as the message text; text downloaded from a `url` source is web content and stays inside `<<<EXTERNAL_UNTRUSTED_CONTENT id="...">>>` / `Source: Web Fetch` boundary markers.
+- Decoded file text goes inside a `<file name="...">` block. Text that would close or open a `<file>` tag is escaped.
 - PDFs are parsed for text first. If little text is found, the first pages are rasterized into images and passed to the model, and the injected file block uses the placeholder `[PDF content rendered to images]`.
 - When page, text, or image limits make extraction partial, the injected file block starts with a bounded `[Partial document: ...]` marker before the file text.
 

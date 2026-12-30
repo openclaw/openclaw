@@ -282,7 +282,6 @@ describe("web_fetch extraction fallbacks", () => {
     expect(details.text).toContain("Spilled available content from truncated response.");
     expect(details.warning).toContain("Response body incomplete after 32000 bytes");
     const spilledText = await readSpill(details, 32_000);
-    expect(spilledText).toMatch(/<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
     expect(spilledText).not.toContain(fullText);
   });
 
@@ -477,7 +476,6 @@ describe("web_fetch extraction fallbacks", () => {
       assert(error instanceof Error);
       const message = error.message;
       expect(message).toContain(`Web fetch failed (${status}):`);
-      expect(message).toMatch(/<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
       expect(message).toContain(title);
       expect(message).not.toContain("<html");
       expect(message.length).toBeLessThan(5_000);

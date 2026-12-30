@@ -129,7 +129,6 @@ function buildAgentPayload(name: string) {
     model: undefined,
     thinking: undefined,
     timeoutSeconds: undefined,
-    allowUnsafeExternalContent: undefined,
     externalContentSource: undefined,
   };
 }

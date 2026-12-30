@@ -185,11 +185,11 @@ describe("gateway startup log", () => {
 
   it("warns when dangerous config flags are enabled", async () => {
     const { warn } = await startup({
-      cfg: { hooks: { gmail: { allowUnsafeExternalContent: true } } },
+      cfg: { tools: { exec: { applyPatch: { workspaceOnly: false } } } },
     });
 
     expect(warn.mock.calls).toContainEqual([
-      "security warning: dangerous config flags enabled: hooks.gmail.allowUnsafeExternalContent=true. Run `openclaw security audit`.",
+      "security warning: dangerous config flags enabled: tools.exec.applyPatch.workspaceOnly=false. Run `openclaw security audit`.",
     ]);
   });
 

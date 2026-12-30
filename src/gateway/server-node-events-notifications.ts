@@ -14,7 +14,6 @@ import {
   consumeSelectedSystemEventEntries,
   enqueueSystemEventEntry,
 } from "../infra/system-events.js";
-import { wrapExternalContent } from "../security/external-content.js";
 import { resolveAgentHarnessSessionContextError } from "../sessions/agent-harness-session-key.js";
 import { exactToolGrant } from "../shared/tool-grant.js";
 import {
@@ -102,8 +101,7 @@ export async function handleNodeNotificationEvent(
   if (message) {
     details += `: ${message}`;
   }
-  const summary = `${header}:\n${wrapExternalContent(details, { source: "device_notification" })}`;
-  const dedupeText = `${header}: ${details}`;
+  const summary = `${header}: ${details}`;
 
   const assertAcceptanceCurrent = () => {
     config.assertCurrent();
@@ -127,7 +125,6 @@ export async function handleNodeNotificationEvent(
       contextKey: posted ? `notification:${hex(nodeId)}:${hex(key)}` : `notification:${key}`,
       deliveryContext: expectedTarget.deliveryContext,
       replace: posted,
-      dedupeText,
     },
     agentId,
   );

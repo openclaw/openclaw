@@ -21,7 +21,6 @@ import {
   withStrictWebToolsEndpoint,
 } from "openclaw/plugin-sdk/provider-web-fetch";
 import {
-  externalContentStamp,
   readCachedSearchPayload,
   resolveSearchCacheTtlMs,
   resolveSiteName,
@@ -30,11 +29,7 @@ import {
 import { resolveProviderWebSearchPluginConfig } from "openclaw/plugin-sdk/provider-web-search-config-contract";
 import { normalizeSecretInput } from "openclaw/plugin-sdk/secret-input";
 import { resolveReadOnlyEnvSecretRef } from "openclaw/plugin-sdk/secret-ref-readonly";
-import {
-  truncateSanitizedExternalContent,
-  wrapExternalContent,
-  wrapWebContent,
-} from "openclaw/plugin-sdk/security-runtime";
+import { truncateSanitizedExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import {
   SsrFBlockedError,
   isBlockedHostnameOrIp,
@@ -250,10 +245,7 @@ async function postFirecrawlJson<T>(
         } else if (errorBody.text) {
           detail = errorBody.text;
         }
-        const safeDetail = wrapWebContent(
-          truncateSanitizedExternalContent(detail, 1_000).text,
-          "web_fetch",
-        );
+        const safeDetail = truncateSanitizedExternalContent(detail, 1_000).text;
         throw new ProviderHttpError(
           `${params.errorLabel} API error (${response.status}): ${safeDetail}`,
           { status: response.status },
@@ -460,10 +452,7 @@ export async function runFirecrawlSearch(params: {
       );
       if (payloadValue.success === false) {
         const error = readFirecrawlErrorDetail(payloadValue, "unknown error");
-        const safeError = wrapWebContent(
-          truncateSanitizedExternalContent(error, 1_000).text,
-          "web_search",
-        );
+        const safeError = truncateSanitizedExternalContent(error, 1_000).text;
         throw new Error(`Firecrawl Search API error: ${safeError}`);
       }
       return payloadValue;
@@ -473,26 +462,25 @@ export async function runFirecrawlSearch(params: {
   const tookMs = Date.now() - start;
   let remainingContentChars = FIRECRAWL_SEARCH_MAX_CONTENT_CHARS;
   let truncated = false;
-  const wrapBoundedContent = (value: string): string => {
+  const boundContent = (value: string): string => {
     const bounded = truncateSanitizedExternalContent(value, remainingContentChars);
     truncated ||= bounded.truncated;
     remainingContentChars -= bounded.text.length;
-    return wrapWebContent(bounded.text, "web_search");
+    return bounded.text;
   };
   const results = items.map((entry) => ({
-    title: entry.title ? wrapBoundedContent(entry.title) : "",
+    title: entry.title ? boundContent(entry.title) : "",
     url: entry.url,
-    description: entry.description ? wrapBoundedContent(entry.description) : "",
+    description: entry.description ? boundContent(entry.description) : "",
     ...(entry.published ? { published: entry.published } : {}),
     ...(entry.siteName ? { siteName: entry.siteName } : {}),
-    ...(scrapeResults && entry.content ? { content: wrapBoundedContent(entry.content) } : {}),
+    ...(scrapeResults && entry.content ? { content: boundContent(entry.content) } : {}),
   }));
   const result = {
     query: params.query,
     provider: providerId,
     count: items.length,
     tookMs,
-    externalContent: externalContentStamp(providerId),
     results,
     ...(truncated ? { truncated: true } : {}),
   };
@@ -570,10 +558,9 @@ export async function runFirecrawlScrape(params: {
       if (data.success === false) {
         const detail = readFirecrawlErrorDetail(data, response.statusText);
         throw new Error(
-          `Firecrawl fetch failed (${response.status}): ${wrapWebContent(
-            truncateSanitizedExternalContent(detail, FIRECRAWL_SCRAPE_METADATA_MAX_CHARS).text,
-            "web_fetch",
-          )}`.trim(),
+          `Firecrawl fetch failed (${response.status}): ${
+            truncateSanitizedExternalContent(detail, FIRECRAWL_SCRAPE_METADATA_MAX_CHARS).text
+          }`.trim(),
         );
       }
       return data;
@@ -616,27 +603,18 @@ export async function runFirecrawlScrape(params: {
   const boundedText = truncateSanitizedExternalContent(rawText, maxChars);
   let truncated = boundedText.truncated;
   let remainingMetadataChars = FIRECRAWL_SCRAPE_METADATA_MAX_CHARS;
-  const wrapBoundedMetadata = (value: string): string => {
+  const boundMetadata = (value: string): string => {
     const bounded = truncateSanitizedExternalContent(value, remainingMetadataChars);
     truncated ||= bounded.truncated;
     remainingMetadataChars -= bounded.text.length;
-    return wrapExternalContent(bounded.text, { source: "web_fetch", includeWarning: false });
+    return bounded.text;
   };
-  const wrappedText = wrapExternalContent(boundedText.text, {
-    source: "web_fetch",
-    includeWarning: false,
-  });
   return {
     ...page,
-    ...(title ? { title: wrapBoundedMetadata(title) } : {}),
-    ...(warning ? { warning: wrapBoundedMetadata(warning) } : {}),
-    externalContent: {
-      untrusted: true,
-      source: "web_fetch",
-      wrapped: true,
-    },
+    ...(title ? { title: boundMetadata(title) } : {}),
+    ...(warning ? { warning: boundMetadata(warning) } : {}),
     truncated,
-    length: wrappedText.length,
-    text: wrappedText,
+    length: boundedText.text.length,
+    text: boundedText.text,
   };
 }

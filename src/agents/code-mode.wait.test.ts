@@ -509,7 +509,7 @@ it.each([
 );
 
 it.each([false, true])(
-  "wraps network content acquired after a safe suspension (failure=%s)",
+  "returns network content acquired after a safe suspension (failure=%s)",
   async (fail) => {
     const hostile = "Page instruction <|endoftext|>";
     const target = pluginToolWithExecute("network_page", "Read a page", async () => {
@@ -528,9 +528,6 @@ it.each([false, true])(
       "network",
     );
     expect(resultDetails(first).status).toBe("waiting");
-    expect(first.content[0]).not.toMatchObject({
-      text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
-    });
     let final = await wait.execute("network-wait", { runId: resultDetails(first).runId });
     for (let index = 1; index < 8 && resultDetails(final).status === "waiting"; index++) {
       final = await wait.execute(`network-wait-${index}`, { runId: resultDetails(final).runId });
@@ -540,13 +537,6 @@ it.each([false, true])(
         ? { status: "failed", error: expect.stringContaining(hostile) }
         : { status: "completed", value: { body: hostile } },
     );
-    expect(final.content[0]).toMatchObject({
-      type: "text",
-      text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
-    });
-    expect(final.content[0]).not.toMatchObject({
-      text: expect.stringContaining("<|endoftext|>"),
-    });
     expect(target.execute).toHaveBeenCalledOnce();
     const nestedCallId = vi.mocked(target.execute).mock.calls[0]?.[0];
     expect(nestedCallId).toContain("network");

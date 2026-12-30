@@ -1,5 +1,4 @@
 import { resolveSiteName } from "../agents/tools/web-search-provider-common.js";
-import { wrapWebContent } from "../security/external-content.js";
 import {
   asOptionalObjectRecord,
   filterStringEntries,
@@ -13,7 +12,6 @@ function resultRows(payload: unknown, count: number): Record<string, unknown>[] 
   return (Array.isArray(rows) ? rows.filter(isRecord) : []).slice(0, count);
 }
 
-const wrapped = (text: string) => (text ? wrapWebContent(text, "web_search") : "");
 const string = (value: unknown) => (typeof value === "string" ? value : "");
 
 export const nativeWebSearchCodecs = {
@@ -31,9 +29,9 @@ export const nativeWebSearchCodecs = {
         }
         return [
           {
-            title: wrapped(string(entry.title)),
+            title: string(entry.title),
             url: entry.url,
-            snippet: wrapped(string(entry.snippet)),
+            snippet: string(entry.snippet),
             published: string(entry.date) || undefined,
           },
         ];
@@ -52,9 +50,9 @@ export const nativeWebSearchCodecs = {
       return resultRows(asOptionalObjectRecord(payload)?.web, count).map((entry) => {
         const url = string(entry.url);
         return {
-          title: wrapped(string(entry.title)),
+          title: string(entry.title),
           url,
-          description: wrapped(string(entry.description)),
+          description: string(entry.description),
           published: string(entry.page_age) || undefined,
           siteName: resolveSiteName(url) || undefined,
         };
@@ -88,13 +86,13 @@ export const nativeWebSearchCodecs = {
           : [];
         return Object.assign(
           {
-            title: wrapped(string(entry.title)),
+            title: string(entry.title),
             url,
-            description: wrapped(description),
+            description,
             published: string(entry.publishedDate) || undefined,
             siteName: resolveSiteName(url) || undefined,
           },
-          summary ? { summary: wrapped(summary) } : {},
+          summary ? { summary } : {},
           highlightScores.length ? { highlightScores } : {},
         );
       });
@@ -113,12 +111,10 @@ export const nativeWebSearchCodecs = {
       return resultRows(payload, count).map((entry) => {
         const url = string(entry.url);
         const published = string(entry.publish_date);
-        const excerpts = filterStringEntries(entry.excerpts).map((text) =>
-          wrapWebContent(text, "web_search"),
-        );
+        const excerpts = filterStringEntries(entry.excerpts);
         return Object.assign(
           {
-            title: wrapped(string(entry.title)),
+            title: string(entry.title),
             url,
             description: excerpts.join("\n\n"),
             siteName: resolveSiteName(url) || undefined,
@@ -146,9 +142,9 @@ export const nativeWebSearchCodecs = {
         })
         .slice(0, count)
         .map((entry) => ({
-          title: wrapWebContent(entry.title, "web_search"),
+          title: entry.title,
           url: entry.url,
-          snippet: wrapped(string(entry.content)),
+          snippet: string(entry.content),
           published: string(entry.publishedDate) || undefined,
           siteName: resolveSiteName(entry.url) || undefined,
           img_src: string(entry.img_src) || undefined,

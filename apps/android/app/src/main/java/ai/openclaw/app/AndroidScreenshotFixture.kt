@@ -671,11 +671,6 @@ internal object AndroidScreenshotFixture {
           put("timestamp", JsonPrimitive(1_783_555_275_000))
           putJsonObject("details") {
             put("kind", JsonPrimitive("results"))
-            putJsonObject("externalContent") {
-              put("source", JsonPrimitive("web_search"))
-              put("untrusted", JsonPrimitive(true))
-              put("wrapped", JsonPrimitive(true))
-            }
             putJsonArray("results") {
               listOf(
                 Triple("https://parks.example.org/coast", "Coastal trail guide", "A sheltered coastal path with open sea views, gentle grades, and several quiet picnic spots."),
@@ -683,11 +678,10 @@ internal object AndroidScreenshotFixture {
                 Triple("https://gateway.example/chat/main/source-preview", "Research session", "Related research session."),
                 Triple("https://github.com/openclaw/openclaw/issues/123", "Tracking issue", "Related tracking issue."),
               ).forEach { (url, title, snippet) ->
-                fun wrapped(value: String) = "<<<EXTERNAL_UNTRUSTED_CONTENT id=\"0123456789abcdef\">>>\nSource: Web Search\n---\n$value\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\"0123456789abcdef\">>>"
                 addJsonObject {
                   put("url", JsonPrimitive(url))
-                  put("title", JsonPrimitive(wrapped(title)))
-                  put("snippet", JsonPrimitive(wrapped(snippet)))
+                  put("title", JsonPrimitive(title))
+                  put("snippet", JsonPrimitive(snippet))
                 }
               }
             }

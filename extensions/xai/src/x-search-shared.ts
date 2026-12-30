@@ -51,7 +51,7 @@ export function buildXaiXSearchPayload(params: {
   options?: XaiXSearchOptions;
 }): Record<string, unknown> {
   return {
-    ...buildResponsesSearchPayload({ ...params, provider: "xai", source: "x_search" }),
+    ...buildResponsesSearchPayload({ ...params, provider: "xai" }),
     ...(params.options?.allowedXHandles?.length
       ? { allowedXHandles: params.options.allowedXHandles }
       : {}),

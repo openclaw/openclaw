@@ -595,12 +595,11 @@ describe("projectContextEngineAssemblyForCodex", () => {
   });
 
   it.each(["preserved", "request", "after-context"] as const)(
-    "keeps the instruction and both content boundaries of an oversized current request (%s)",
+    "keeps the instruction and both ends of an oversized current request (%s)",
     (mode) => {
       const instruction = "Reply with ONLY the final codeword.";
       const request =
-        `${instruction}\n<<<EXTERNAL_UNTRUSTED_CONTENT id="a1">>>\n${"b".repeat(5_000)}` +
-        `\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="a1">>>\nCollect results in this turn.`;
+        `${instruction}\n<page>\n${"b".repeat(5_000)}` + `\n</page>\nCollect results in this turn.`;
       const context = `older ${"c".repeat(300)}`;
       const maxChars = 400;
       const fit = () => {
@@ -630,7 +629,7 @@ describe("projectContextEngineAssemblyForCodex", () => {
 
       expect(fitted.length).toBeLessThanOrEqual(maxChars);
       expect(fitted).toContain(instruction);
-      expect(fitted).toContain('<<<EXTERNAL_UNTRUSTED_CONTENT id="a1">>>');
+      expect(fitted).toContain("<page>");
       expect(fitted).toMatch(/\[truncated \d+ chars from the middle of the current request\]/);
       expect(fitted).toContain("Collect results in this turn.");
       expect(fitted).not.toContain("older");

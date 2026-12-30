@@ -188,7 +188,6 @@ export async function runCodeModeExec(params: {
         bridgeDispatchStarted: bridgeDispatch.started,
       },
       { error: signal.aborted ? "code mode execution aborted" : codeModeFailureMessage(error) },
-      runtime.hasNetworkContent(),
     );
   } finally {
     releaseReservation?.();
@@ -238,7 +237,6 @@ function takeToolTurnHandoffResult(
   return params.output.takeResult(
     { status: "completed" as const },
     { value: captureCodeModeValue(handoff.receipt, params.config.maxOutputBytes) },
-    params.runtime.hasNetworkContent(),
   );
 }
 
@@ -571,7 +569,7 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
     ...(storeWarning ? { warnings: [storeWarning] } : {}),
   };
   const networkContent = params.runtime.hasNetworkContent();
-  const delivered = output.takeResult(metadata, channels, networkContent, (source) => {
+  const delivered = output.takeResult(metadata, channels, (source) => {
     params.bridgeDispatch.catalogCalls = undefined;
     return params.owner.results.retain(source, networkContent);
   });
@@ -599,7 +597,6 @@ export async function runWait(params: {
     return state.output.takeResult(
       { status: "completed" as const },
       { value: captureCodeModeValue(retainedHandoff.receipt, state.config.maxOutputBytes) },
-      state.runtime.hasNetworkContent(),
     );
   }
   resumingRunIds.add(state.runId);
@@ -716,7 +713,6 @@ export async function runWait(params: {
         bridgeDispatchStarted: state.bridgeDispatch.started,
       },
       { error: aborted ? "code mode execution aborted" : codeModeFailureMessage(error) },
-      state.runtime.hasNetworkContent(),
     );
   } finally {
     approvalWait.onChange = undefined;

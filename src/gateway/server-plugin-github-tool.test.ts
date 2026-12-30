@@ -325,7 +325,6 @@ describe("GitHub agent reader", () => {
       );
       expect(result.content).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT") }),
           expect.objectContaining({ text: expect.stringContaining("Failed check") }),
         ]),
       );
@@ -369,11 +368,6 @@ describe("GitHub agent reader", () => {
     );
     expect(urls[0]?.searchParams.get("per_page")).toBe("20");
     expect(JSON.stringify(first)).not.toContain(token);
-    expect(first.content).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT") }),
-      ]),
-    );
   });
 
   it("reports no matches, incomplete results, the search cap and rate-limit retry information", async () => {
@@ -576,8 +570,6 @@ describe("GitHub agent reader", () => {
     expect(JSON.stringify(result)).not.toContain(token);
     expect(JSON.stringify(result)).not.toContain("synthetic-unused-service-credential");
     const text = result.content.find((item) => item.type === "text");
-    expect(text).toMatchObject({ text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT") });
-    expect(text).toMatchObject({ text: expect.not.stringContaining("<|im_start|>") });
     expect(
       fixture.fetcher.mock.calls.every(
         ([, init]) => new Headers(init?.headers).get("authorization") === `Bearer ${token}`,

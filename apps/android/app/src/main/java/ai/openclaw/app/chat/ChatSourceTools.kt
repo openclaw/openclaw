@@ -95,11 +95,8 @@ private fun parseRecordedSources(
         }
       text?.takeIf { it.length <= 100_000 }?.let { parseJsonObject(it) ?: sourceFrame.find(it)?.let { frame -> parseJsonObject(frame.groupValues[3]) } }
     } ?: return emptyList()
-  val external = payload["externalContent"] as? JsonObject ?: return emptyList()
-  val tool = external.sourceString("source")
-  if (external["untrusted"] != JsonPrimitive(true) || external["wrapped"] != JsonPrimitive(true)) return emptyList()
-  // A spilled result's unframed text can be only the producer's spill notice.
-  val framedOnly = payload.containsKey("spill")
+  val kind = payload.sourceString("kind")
+  val tool = if (kind == "results" || kind == "answer") "web_search" else "web_fetch"
 
   fun source(
     row: JsonObject,
@@ -109,20 +106,13 @@ private fun parseRecordedSources(
   ) = ChatRecordedSource(
     url = url,
     requestedUrl = requestedUrl,
-    toolName = checkNotNull(tool),
-    title = sourceProse(row.sourceString("title"), tool, framedOnly),
-    prose = proseField?.let { sourceProse(row.sourceString(it), tool, framedOnly) },
+    toolName = tool,
+    title = sourceProse(row.sourceString("title"), tool),
+    prose = proseField?.let { sourceProse(row.sourceString(it), tool) },
   )
   return when (tool) {
     "web_search" -> {
-      val kind = payload.sourceString("kind")
-      val rowsKey =
-        when (kind) {
-          "results" -> "results"
-          "answer" -> "citations"
-          else -> return emptyList()
-        }
-      val rows = payload[rowsKey] as? JsonArray
+      val rows = payload[if (kind == "results") "results" else "citations"] as? JsonArray
       rows.orEmpty().take(20).mapNotNull { item ->
         val row = item as? JsonObject ?: return@mapNotNull null
         val url = row.sourceString("url")?.takeIf { it.length <= 2_048 } ?: return@mapNotNull null
@@ -144,14 +134,15 @@ private fun parseRecordedSources(
   }
 }
 
+private val fullOutputNotice = Regex("(?:^|\\n\\n)\\[(?:Showing truncated web_fetch content\\. )?Full output[^\\n]*\\]$")
+
 private fun parseJsonObject(text: String): JsonObject? = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
 
-// A framed field keeps its source check; an unframed field is the text itself, unless it holds a
-// clipped envelope (an opening marker without its frame).
+// A framed field keeps its source check; an unframed field is the text itself without a trailing
+// full-output notice, unless it holds a clipped envelope (an opening marker without its frame).
 private fun sourceProse(
   value: String?,
   tool: String,
-  framedOnly: Boolean,
 ): String? {
   if (value == null || value.length > 100_000) return null
   val frame = sourceFrame.find(value)
@@ -159,8 +150,8 @@ private fun sourceProse(
   val text =
     when {
       frame != null -> frame.groupValues[3].takeIf { frame.groupValues[2] == expected }
-      framedOnly || value.contains("<<<EXTERNAL_UNTRUSTED_CONTENT") -> null
-      else -> value
+      value.contains("<<<EXTERNAL_UNTRUSTED_CONTENT") -> null
+      else -> value.replace(fullOutputNotice, "")
     }
   return text
     ?.trim()

@@ -15,12 +15,6 @@ export function resolveHookExternalContentSource(
   return undefined;
 }
 
-export function mapHookExternalContentSource(
-  source: HookExternalContentSource,
-): "email" | "webhook" {
-  return source === "webhook" ? "webhook" : "email";
-}
-
 export function isExternalHookSession(sessionKey: string): boolean {
   return resolveHookExternalContentSource(sessionKey) !== undefined;
 }

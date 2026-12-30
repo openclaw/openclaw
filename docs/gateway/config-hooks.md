@@ -195,29 +195,28 @@ request, including a transform that returns `null`; later mappings are not tried
 Both match predicates must pass when supplied. Omitting them matches any custom
 hook path.
 
-| Mapping field                | Default                     | Contract                                                                                                                                          |
-| ---------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                         | `mapping-<index>`           | Bounded ingress-source attribution for admitted agent actions, not an authenticated principal or invoker.                                         |
-| `match.path`                 | any custom path             | Subpath after `hooks.path`, with leading/trailing slashes removed (`gmail` matches `/hooks/gmail`).                                               |
-| `match.source`               | any source                  | Exact match against the payload's string `source` field.                                                                                          |
-| `action`                     | `"agent"`                   | `"agent"` or `"wake"`.                                                                                                                            |
-| `wakeMode`                   | `"now"`                     | `"now"` or `"next-heartbeat"`; becomes `mode` for wake actions.                                                                                   |
-| `name`                       | `"Hook"` at dispatch        | Templated agent-run label.                                                                                                                        |
-| `agentId`                    | resolved owner              | Static target agent id; subject to effective-agent allowlist.                                                                                     |
-| `sessionKey`                 | default/generated key       | Static or templated logical key; see session policy.                                                                                              |
-| `sessionMode`                | `"isolated"`                | `"isolated"` or `"persistent"` for agent actions.                                                                                                 |
-| `messageTemplate`            | empty                       | Agent input template; the final action must have a nonempty message.                                                                              |
-| `textTemplate`               | empty                       | Wake text template; the final action must have nonempty text. Use trusted notification text, not raw untrusted content.                           |
-| `forEach`                    | unset                       | Top-level payload array key; one action per item, with a 200-item cap. Nested/prototype paths are rejected.                                       |
-| `deliver`                    | `true`                      | Agent announcement policy. Unlike direct `/agent`, mapped delivery may use `"last"` or defer partial targets to the automation delivery resolver. |
-| `channel`                    | `"last"`                    | Registered channel id or `"last"`. Mappings do not expose `accountId`.                                                                            |
-| `to`                         | unset                       | Templated delivery target. Prefer explicit `channel` and `to`.                                                                                    |
-| `model`                      | agent/model defaults        | Templated model override.                                                                                                                         |
-| `thinking`                   | agent/model defaults        | Templated thinking override.                                                                                                                      |
-| `timeoutSeconds`             | agent timeout               | Positive integer turn timeout.                                                                                                                    |
-| `allowUnsafeExternalContent` | `false`                     | Dangerous: disables agent external-content wrapping for this mapping. Gmail's global unsafe flag can also disable wrapping.                       |
-| `transform.module`           | unset                       | Safe relative JS/TS module under `transformsDir`; absolute, traversal, URL/drive forms, and symlink escapes are rejected.                         |
-| `transform.export`           | `default`, then `transform` | Named function export; an explicitly named export must exist.                                                                                     |
+| Mapping field      | Default                     | Contract                                                                                                                                          |
+| ------------------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`               | `mapping-<index>`           | Bounded ingress-source attribution for admitted agent actions, not an authenticated principal or invoker.                                         |
+| `match.path`       | any custom path             | Subpath after `hooks.path`, with leading/trailing slashes removed (`gmail` matches `/hooks/gmail`).                                               |
+| `match.source`     | any source                  | Exact match against the payload's string `source` field.                                                                                          |
+| `action`           | `"agent"`                   | `"agent"` or `"wake"`.                                                                                                                            |
+| `wakeMode`         | `"now"`                     | `"now"` or `"next-heartbeat"`; becomes `mode` for wake actions.                                                                                   |
+| `name`             | `"Hook"` at dispatch        | Templated agent-run label.                                                                                                                        |
+| `agentId`          | resolved owner              | Static target agent id; subject to effective-agent allowlist.                                                                                     |
+| `sessionKey`       | default/generated key       | Static or templated logical key; see session policy.                                                                                              |
+| `sessionMode`      | `"isolated"`                | `"isolated"` or `"persistent"` for agent actions.                                                                                                 |
+| `messageTemplate`  | empty                       | Agent input template; the final action must have a nonempty message.                                                                              |
+| `textTemplate`     | empty                       | Wake text template; the final action must have nonempty text. Use trusted notification text, not raw untrusted content.                           |
+| `forEach`          | unset                       | Top-level payload array key; one action per item, with a 200-item cap. Nested/prototype paths are rejected.                                       |
+| `deliver`          | `true`                      | Agent announcement policy. Unlike direct `/agent`, mapped delivery may use `"last"` or defer partial targets to the automation delivery resolver. |
+| `channel`          | `"last"`                    | Registered channel id or `"last"`. Mappings do not expose `accountId`.                                                                            |
+| `to`               | unset                       | Templated delivery target. Prefer explicit `channel` and `to`.                                                                                    |
+| `model`            | agent/model defaults        | Templated model override.                                                                                                                         |
+| `thinking`         | agent/model defaults        | Templated thinking override.                                                                                                                      |
+| `timeoutSeconds`   | agent timeout               | Positive integer turn timeout.                                                                                                                    |
+| `transform.module` | unset                       | Safe relative JS/TS module under `transformsDir`; absolute, traversal, URL/drive forms, and symlink escapes are rejected.                         |
+| `transform.export` | `default`, then `transform` | Named function export; an explicitly named export must exist.                                                                                     |
 
 Templates support `{{payload.field}}` or `{{field}}`, array indexing such as
 `{{messages[0].subject}}`, `{{headers.x-event-type}}`, `{{query.kind}}`, `{{path}}`,
@@ -337,26 +336,25 @@ using a static `sessionKey`. Keep isolated mode unless context reuse is intended
 This is the transport block, not the complete reader setup. The model is an
 example and must be available to the reader. Gmail fields:
 
-| `hooks.gmail` field          | Runtime default              | Contract                                                                                                                                                      |
-| ---------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `account`                    | required                     | Gmail account already authorized in `gog`.                                                                                                                    |
-| `label`                      | `"INBOX"`                    | Gmail label to watch. OpenClaw excludes `SPAM`, `TRASH`, `DRAFT`, and `SENT` when launching the watcher.                                                      |
-| `topic`                      | required                     | Full Pub/Sub topic path. Setup can provision the `gog-gmail-watch` topic.                                                                                     |
-| `subscription`               | `"gog-gmail-watch-push"`     | Pub/Sub subscription used by setup.                                                                                                                           |
-| `pushToken`                  | required                     | Authenticates incoming pushes to the watcher. Separate from `hooks.token`, which authenticates forwarding to OpenClaw. Setup generates one if absent.         |
-| `hookUrl`                    | local Gateway `/hooks/gmail` | Forwarding URL built from `hooks.path` and Gateway port unless configured.                                                                                    |
-| `includeBody`                | `true`                       | Include email body snippets. Set `false` in config to omit them.                                                                                              |
-| `maxBytes`                   | `20000`                      | Positive integer per-message body limit passed to the watcher. Also used to derive the Gmail HTTP body allowance.                                             |
-| `renewEveryMinutes`          | `720`                        | Positive integer watch-renewal interval.                                                                                                                      |
-| `serve.bind`                 | `"127.0.0.1"`                | Watcher bind host.                                                                                                                                            |
-| `serve.port`                 | `8788`                       | Positive integer watcher port.                                                                                                                                |
-| `serve.path`                 | `"/gmail-pubsub"`            | Watcher path. With Tailscale enabled and no explicit target, it becomes `/` because the exposed prefix is stripped.                                           |
-| `tailscale.mode`             | `"off"`                      | `"off"`, `"serve"`, or `"funnel"`. Setup defaults to `"funnel"`; runtime without saved config defaults to `"off"`.                                            |
-| `tailscale.path`             | resolved serve path          | Exposed Tailscale path, normally `/gmail-pubsub` in setup.                                                                                                    |
-| `tailscale.target`           | local watcher                | Optional port, `host:port`, or URL target. An explicit target preserves the configured serve path.                                                            |
-| `model`                      | agent/model defaults         | Gmail model default; an explicit mapping model overrides it. A disallowed Gmail default is ignored, while an invalid explicit run override fails preparation. |
-| `thinking`                   | agent/model defaults         | `"off"`, `"minimal"`, `"low"`, `"medium"`, or `"high"`; explicit mapping thinking takes precedence.                                                           |
-| `allowUnsafeExternalContent` | `false`                      | Dangerous: disable email safety wrapping for Gmail agent turns. Leave off for untrusted inboxes.                                                              |
+| `hooks.gmail` field | Runtime default              | Contract                                                                                                                                                      |
+| ------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `account`           | required                     | Gmail account already authorized in `gog`.                                                                                                                    |
+| `label`             | `"INBOX"`                    | Gmail label to watch. OpenClaw excludes `SPAM`, `TRASH`, `DRAFT`, and `SENT` when launching the watcher.                                                      |
+| `topic`             | required                     | Full Pub/Sub topic path. Setup can provision the `gog-gmail-watch` topic.                                                                                     |
+| `subscription`      | `"gog-gmail-watch-push"`     | Pub/Sub subscription used by setup.                                                                                                                           |
+| `pushToken`         | required                     | Authenticates incoming pushes to the watcher. Separate from `hooks.token`, which authenticates forwarding to OpenClaw. Setup generates one if absent.         |
+| `hookUrl`           | local Gateway `/hooks/gmail` | Forwarding URL built from `hooks.path` and Gateway port unless configured.                                                                                    |
+| `includeBody`       | `true`                       | Include email body snippets. Set `false` in config to omit them.                                                                                              |
+| `maxBytes`          | `20000`                      | Positive integer per-message body limit passed to the watcher. Also used to derive the Gmail HTTP body allowance.                                             |
+| `renewEveryMinutes` | `720`                        | Positive integer watch-renewal interval.                                                                                                                      |
+| `serve.bind`        | `"127.0.0.1"`                | Watcher bind host.                                                                                                                                            |
+| `serve.port`        | `8788`                       | Positive integer watcher port.                                                                                                                                |
+| `serve.path`        | `"/gmail-pubsub"`            | Watcher path. With Tailscale enabled and no explicit target, it becomes `/` because the exposed prefix is stripped.                                           |
+| `tailscale.mode`    | `"off"`                      | `"off"`, `"serve"`, or `"funnel"`. Setup defaults to `"funnel"`; runtime without saved config defaults to `"off"`.                                            |
+| `tailscale.path`    | resolved serve path          | Exposed Tailscale path, normally `/gmail-pubsub` in setup.                                                                                                    |
+| `tailscale.target`  | local watcher                | Optional port, `host:port`, or URL target. An explicit target preserves the configured serve path.                                                            |
+| `model`             | agent/model defaults         | Gmail model default; an explicit mapping model overrides it. A disallowed Gmail default is ignored, while an invalid explicit run override fails preparation. |
+| `thinking`          | agent/model defaults         | `"off"`, `"minimal"`, `"low"`, `"medium"`, or `"high"`; explicit mapping thinking takes precedence.                                                           |
 
 Gmail-path mappings use a request-body allowance of
 `max(1 MiB, min(32 MiB, 100 × (3 × maxBytes + 8192)))`. The multiplier reserves

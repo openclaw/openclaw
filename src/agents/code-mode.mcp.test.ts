@@ -16,7 +16,6 @@ import {
 import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
 import { copyPluginToolMeta } from "../plugins/tool-metadata.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
-import { fixtureCatalog } from "./agent-bundle-mcp-fixture.test-support.js";
 import {
   buildBundleMcpToolsFromCatalog,
   materializeBundleMcpToolsForRun,
@@ -110,9 +109,7 @@ describe("Code Mode MCP namespace", () => {
     expect(discovery.warnings).toBeUndefined();
     const text = resultText(await h.run(`await MCP.accounting.save({});`));
     expect(target.execute).toHaveBeenCalledOnce();
-    expect(text).toMatch(
-      /<<<END_EXTERNAL_UNTRUSTED_CONTENT.*>>>\s+.*Check for effects before retrying/u,
-    );
+    expect(text).toMatch(/Check for effects before retrying/u);
   });
 
   it("renders bundled MCP declarations once across execs until the catalog changes", async () => {
@@ -372,13 +369,6 @@ describe("Code Mode MCP namespace", () => {
       resource: publicUtilityResults.resources_read,
       prompts: publicUtilityResults.prompts_list,
       prompt: publicUtilityResults.prompts_get,
-    });
-    expect(result.content[0]).toMatchObject({
-      type: "text",
-      text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
-    });
-    expect(result.content[0]).not.toMatchObject({
-      text: expect.stringContaining("<|endoftext|>"),
     });
     for (const [operation, value] of Object.entries(privateUtilityResults)) {
       expect(value._meta).toEqual({ privateState: `${operation}-must-not-leak` });
@@ -899,40 +889,7 @@ describe.each(["interactive", "headless"])("Code Mode %s MCP discovery", (mode) 
   });
 });
 
-it("keeps closed-world MCP discovery clean and marks declarations with other sources", async () => {
-  const ping = { toolName: "ping", closedWorld: true } as const;
-  const home = fixtureCatalog("home", [ping]);
-  const mixed = fixtureCatalog("mixed", [ping, { toolName: "outside" }]);
-  const guide = fixtureCatalog("guide", [ping]);
-  guide.servers.guide!.instructions = "Shared guidance";
-  const targets = [home, mixed, guide].flatMap((catalog) =>
-    buildBundleMcpToolsFromCatalog({ catalog }),
-  );
-  const clean = await harness(targets).run(`
-    const [ping] = await catalog.search("MCP.mixed.ping");
-    await API.list("mcp/home.d.ts");
-    await API.read("mcp/home.d.ts");
-    await MCP.home.$api();
-    await ping.describe();
-    return [ping.description, ping];
-  `);
-  expect(resultDetails(clean)).toMatchObject({
-    status: "completed",
-    value: ["ping", { toolName: "ping" }],
-  });
-  expect(resultText(clean)).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
-  for (const code of [
-    'return (await API.read("mcp/mixed.d.ts")).bytes',
-    "return (await MCP.guide.$api()).server.instructions",
-    'return (await catalog.search("MCP.guide.ping"))[0]',
-  ]) {
-    const result = await harness(targets).run(code);
-    expect(resultDetails(result).status).toBe("completed");
-    expect(resultText(result)).toContain("EXTERNAL_UNTRUSTED_CONTENT");
-  }
-});
-
-it("bounds MCP discovery and wraps remote metadata before any tool executes", async () => {
+it("bounds MCP discovery before any tool executes", async () => {
   const { catalogRef, tools } = createCodeModeHarness();
   const config = { tools: { codeMode: { enabled: true, maxSearchLimit: 3 } } };
   const targets = Array.from({ length: 8 }, (_, index) => invoiceTool(`invoices_${index}`));
@@ -950,9 +907,6 @@ it("bounds MCP discovery and wraps remote metadata before any tool executes", as
   expect(resultDetails(result)).toMatchObject({ status: "completed", value: expect.any(Array) });
   const value = resultDetails(result).value as unknown[];
   expect(value).toHaveLength(3);
-  expect(result.content[0]).toMatchObject({
-    text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
-  });
   expect(tools[0]?.description).not.toContain("Remote description.");
   for (const target of targets) {
     expect(target.execute).not.toHaveBeenCalled();
@@ -967,7 +921,7 @@ it.each([
     "completed",
   ],
 ])(
-  "wraps server-chosen keys in a missing MCP argument error (%s)",
+  "names server-chosen keys in a missing MCP argument error (%s)",
   async (_label, code, status) => {
     const target = mcpTool({
       name: "desk__close_ticket",
@@ -983,10 +937,8 @@ it.each([
     expect(resultDetails(result)).toMatchObject({ status });
     const block = result.content[0];
     const text = block?.type === "text" ? block.text : "";
-    expect(text).toContain("EXTERNAL_UNTRUSTED_CONTENT");
     expect(text).toContain("Missing required MCP namespace argument: note");
     expect(text).toContain("Remote text.");
-    expect(text).not.toContain("<|im_start|>");
     expect(target.execute).not.toHaveBeenCalled();
   },
 );

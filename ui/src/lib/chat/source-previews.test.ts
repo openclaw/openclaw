@@ -1,6 +1,5 @@
 import MarkdownIt from "markdown-it";
 import { afterEach, expect, it, vi } from "vitest";
-import { wrapWebContent } from "../../../../src/security/external-content.js";
 import type { MessageGroup } from "./chat-types.ts";
 import { extractChatSourcePreviews } from "./source-previews.ts";
 
@@ -9,13 +8,13 @@ afterEach(() => vi.restoreAllMocks());
 const runId = "run-sources";
 const pageUrl = "https://example.com/article";
 const secondUrl = "https://second.example/research";
-const wrap = (text: string, source: "Web Search" | "Web Fetch" = "Web Search") =>
-  wrapWebContent(text, source === "Web Search" ? "web_search" : "web_fetch");
+const legacyFrame = (text: string, source = "Web Search") =>
+  `<<<EXTERNAL_UNTRUSTED_CONTENT id="0123456789abcdef">>>\nSource: ${source}\n---\n${text}\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="0123456789abcdef">>>`;
 const description = "Search provider description.";
 const result = (url = pageUrl) => ({
   url,
-  title: wrap("Article title"),
-  snippet: wrap(description),
+  title: "Article title",
+  snippet: description,
 });
 const expectedSource = (url: string, fields = {}) => ({
   url,
@@ -25,12 +24,7 @@ const expectedSource = (url: string, fields = {}) => ({
   excerptKind: "search",
   ...fields,
 });
-const externalContent = (source: string) => ({ untrusted: true, source, wrapped: true });
-const search = (results = [result()]) => ({
-  kind: "results",
-  results,
-  externalContent: externalContent("web_search"),
-});
+const search = (results = [result()]) => ({ kind: "results", results });
 const tool = (details: unknown = search(), name = "web_search", id = "search-call") => ({
   role: "toolResult",
   toolName: name,
@@ -95,9 +89,8 @@ const fetched = (text = `# Page title\n\n[Home](/)\n\n${pageExcerpt}`, status = 
   url: pageUrl,
   finalUrl: secondUrl,
   status,
-  title: wrap("Fetched title", "Web Fetch"),
-  text: wrap(text, "Web Fetch"),
-  externalContent: externalContent("web_fetch"),
+  title: "Fetched title",
+  text,
 });
 const fetchTool = (payload = fetched()) => tool(payload, "web_fetch", "fetch-call");
 
@@ -158,7 +151,7 @@ it("reads standalone JSON result text and completed inline tool results", () => 
 
 it("keeps inline and display math in source titles and search excerpts", () => {
   const preview = (title: string, snippet: string) =>
-    previews([searchTool([{ url: pageUrl, title: wrap(title), snippet: wrap(snippet) }])])[0];
+    previews([searchTool([{ url: pageUrl, title, snippet }])])[0];
   expect(preview("Solve \\(x^2\\)", "Area is \\(\\pi r^2\\) here.")).toMatchObject({
     title: "Solve x^2",
     excerpt: "Area is \\pi r^2 here.",
@@ -171,7 +164,10 @@ it("keeps inline and display math in source titles and search excerpts", () => {
 
 it("prefers a page excerpt and matches an observed redirect without repeating the source", () => {
   const final = answer(`[Original](${pageUrl}) and [redirect](${secondUrl}#details)`);
-  const payload = fetched();
+  const payload = {
+    ...fetched(),
+    spill: { path: "/private/temp.txt", chars: 9000 },
+  };
   payload.text += "\n\n[Showing truncated web_fetch content. Full output: /private/temp.txt.]";
   expect(previews([searchTool(), fetchTool(payload)], final)).toEqual([
     expectedSource(secondUrl, {
@@ -217,7 +213,7 @@ it("keeps citation-only search answers without assigning generated prose to a pa
     ...search(),
     kind: "answer",
     results: undefined,
-    content: wrap("Generated combined answer that is not a quote from the cited page."),
+    content: "Generated combined answer that is not a quote from the cited page.",
     citations: [{ url: pageUrl }],
   };
   expect(previews([tool(payload)])).toEqual([bareSource]);
@@ -233,19 +229,21 @@ it.each(["javascript:alert(1)", "https://user:secret@example.com/article"])(
   },
 );
 
-it("reads unframed fields and results framed as a whole, without inventing page prose", () => {
-  const row = { ...result(), title: "Unwrapped title", snippet: description };
-  expect(previews([searchTool([row])])).toEqual([
-    expectedSource(pageUrl, { title: "Unwrapped title" }),
-  ]);
-  const raw = search([{ url: pageUrl, title: "Article title", snippet: description }]);
+it("reads legacy framed results without inventing page prose", () => {
+  const row = {
+    ...result(),
+    title: legacyFrame("Article title"),
+    snippet: legacyFrame(description),
+  };
+  expect(previews([searchTool([row])])).toEqual([expectedSource(pageUrl)]);
+  const raw = search();
   const wholeFrame = { ...tool(raw), details: undefined };
-  wholeFrame.content = [{ type: "text", text: wrap(JSON.stringify(raw)) }];
+  wholeFrame.content = [{ type: "text", text: legacyFrame(JSON.stringify(raw)) }];
   expect(previews([wholeFrame])).toEqual([expectedSource(pageUrl)]);
-  const otherSource = { ...result(), title: wrap("Fetched title", "Web Fetch") };
+  const otherSource = { ...result(), title: legacyFrame("Fetched title", "Web Fetch") };
   expect(previews([searchTool([otherSource])])[0]?.title).toBe("example.com");
   expect(previews([fetchTool(fetched("# Heading only\n\n[Home](/)"))])[0]?.excerpt).toBeUndefined();
-  const clipped = { ...result(), snippet: wrap(description).split("\n<<<END_")[0] ?? "" };
+  const clipped = { ...result(), snippet: legacyFrame(description).split("\n<<<END_")[0] ?? "" };
   expect(previews([searchTool([clipped])])[0]?.excerpt).toBeUndefined();
   const notice = `[Full output: /tmp/openclaw-web-fetch-${"x".repeat(60)}.txt]`;
   const spilled = { ...fetched(), text: notice, spill: { path: "/tmp/x", chars: 9000 } };
@@ -265,7 +263,7 @@ it("bounds previews and excerpt text while preserving Unicode", () => {
   );
   const rows = Array.from({ length: 20 }, (_, index) => ({
     ...result(`https://example.com/page-${index}`),
-    snippet: wrap("😀 ".repeat(200)),
+    snippet: "😀 ".repeat(200),
   }));
   const output = previews([searchTool(rows)], linksAnswer(rows.map((row) => row.url)));
   expect(output).toHaveLength(8);

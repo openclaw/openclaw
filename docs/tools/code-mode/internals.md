@@ -83,7 +83,6 @@ continue. A rejected program cancels its remaining bridge calls; successful
 programs drain every dispatched call. Cancellation does not undo completed
 actions; follow the
 [tool-error guidance](/tools/code-mode/quickstart#recover-from-tool-errors).
-Network-controlled output keeps its untrusted-content wrapping.
 
 A suspended cell is parked: its pending calls keep running so `wait` can deliver
 their results. A rejected program, canceled cell, expired continuation, or closed
@@ -154,9 +153,7 @@ fails, the completed result carries a warning.
 
 The transcript is the only storage. Loads read the branch ending at the
 session's current leaf, so values follow branch ancestry, survive compaction,
-and exclude other branches. Entries stay outside model context. Loading a
-network-derived value keeps the untrusted-content wrapper in the receiving
-cell. See the [guest store contract](/tools/code-mode/guest-api#session-store)
+and exclude other branches. Entries stay outside model context. See the [guest store contract](/tools/code-mode/guest-api#session-store)
 for limits.
 
 ## QuickJS-WASI runtime

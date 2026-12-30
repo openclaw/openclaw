@@ -13,7 +13,6 @@ import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-truncation.js";
 import type { AgentToolResult, AgentToolUpdateCallback } from "./runtime/index.js";
 import { resolveToolResultFailureKind } from "./tool-result-error.js";
-import type { ToolResultBudget } from "./tool-result-limits.js";
 import {
   INCOMPLETE_INSTRUCTIONS_HINT,
   TOOL_DESCRIBE_OUTPUT_SCHEMA_OPTION,
@@ -24,7 +23,6 @@ import {
   resolveCatalog,
 } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
-import { renderToolSearchControlText } from "./tool-search-control-result.js";
 import { applyToolSchemaDirectoryCatalog } from "./tool-search-directory.js";
 import {
   MAX_TOOL_SEARCH_BATCH_QUERIES,
@@ -168,7 +166,6 @@ function compactBatchCandidate(candidate: ToolSearchCandidate): ToolSearchCandid
 function formatToolSearchBatchResponse(
   results: ToolSearchBatchGroup[],
   networkContent: boolean,
-  budget?: ToolResultBudget,
 ): AgentToolResult<{
   results: ToolSearchBatchGroup[];
   truncated?: true;
@@ -187,8 +184,8 @@ function formatToolSearchBatchResponse(
   let truncated = bounded.some((result) => result.truncated);
   const render = () => ({ results: bounded, ...(truncated ? { truncated: true as const } : {}) });
   let payload = render();
-  let rendered = renderToolSearchControlText(JSON.stringify(payload), networkContent, { budget });
-  while (rendered.overBudget || rendered.text.length > MAX_TOOL_SEARCH_BATCH_RESPONSE_CHARS) {
+  let text = JSON.stringify(payload);
+  while (text.length > MAX_TOOL_SEARCH_BATCH_RESPONSE_CHARS) {
     let removable: ToolSearchBatchGroup | undefined;
     for (const group of bounded) {
       if (group.candidates.length === 0) {
@@ -211,9 +208,9 @@ function formatToolSearchBatchResponse(
     removable.truncated = true;
     truncated = true;
     payload = render();
-    rendered = renderToolSearchControlText(JSON.stringify(payload), networkContent, { budget });
+    text = JSON.stringify(payload);
   }
-  const result = textResult(rendered.text, payload);
+  const result = textResult(text, payload);
   return networkContent ? attachInternalToolResultContentSource(result, "network") : result;
 }
 
@@ -354,11 +351,7 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
               }),
             })),
           );
-          return formatToolSearchBatchResponse(
-            results,
-            runtime.hasNetworkContent(toolCallId),
-            runtime.resultBudget,
-          );
+          return formatToolSearchBatchResponse(results, runtime.hasNetworkContent(toolCallId));
         } finally {
           runtime.clearControlInvocation(toolCallId);
         }

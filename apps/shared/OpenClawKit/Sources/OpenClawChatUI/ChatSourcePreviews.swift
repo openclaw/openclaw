@@ -284,31 +284,24 @@ struct ChatSourcePreviewProjector {
         } else {
             nil
         }
-        guard let payload,
-              let external = payload["externalContent"]?.dictionaryValue,
-              let source = external["source"]?.stringValue,
-              external["untrusted"]?.boolValue == true, external["wrapped"]?.boolValue == true
-        else { return Result(
+        guard let payload else { return Result(
             callID: ChatPayloadDecoding.trimmedNonEmptyString(callID),
             name: ChatPayloadDecoding.trimmedNonEmptyString(name),
             candidates: []) }
-        // A spilled result's unframed text can be only the producer's spill notice.
-        let prose: (String?) -> String? = { value in
-            payload["spill"] == nil || value.flatMap(Self.frameBody) != nil ? value : nil
-        }
+        let kind = payload["kind"]?.stringValue
+        let source = kind == "results" || kind == "answer" ? "web_search" : "web_fetch"
         var candidates: [Candidate] = []
         if source == "web_search" {
-            let isResults = payload["kind"]?.stringValue == "results"
-            let rows = isResults ? payload["results"] : payload["kind"]?
-                .stringValue == "answer" ? payload["citations"] : nil
+            let isResults = kind == "results"
+            let rows = isResults ? payload["results"] : payload["citations"]
             candidates = (rows?.arrayValue ?? []).prefix(20).compactMap { value in
                 guard let row = value.dictionaryValue, let url = Self.url(row["url"]?.stringValue) else { return nil }
                 return Candidate(
                     url: url,
                     keys: [Self.key(url)],
                     name: source,
-                    title: prose(row["title"]?.stringValue),
-                    excerpt: isResults ? prose(row["snippet"]?.stringValue) : nil)
+                    title: row["title"]?.stringValue,
+                    excerpt: isResults ? row["snippet"]?.stringValue : nil)
             }
         } else if source == "web_fetch", let status = payload["status"]?.doubleValue,
                   status >= 200, status < 300,
@@ -319,8 +312,8 @@ struct ChatSourcePreviewProjector {
                 url: final,
                 keys: [Self.key(requested), Self.key(final)],
                 name: source,
-                title: prose(payload["title"]?.stringValue),
-                excerpt: prose(payload["text"]?.stringValue))]
+                title: payload["title"]?.stringValue,
+                excerpt: payload["text"]?.stringValue)]
         }
         return Result(
             callID: ChatPayloadDecoding.trimmedNonEmptyString(callID),
@@ -368,7 +361,11 @@ struct ChatSourcePreviewProjector {
             // An opening marker without its frame is a clipped envelope, not prose.
             return nil
         } else {
-            text = value[...]
+            // A truncated fetch ends with its own full-output notice, not page prose.
+            text = value.replacingOccurrences(
+                of: #"(?:^|\n\n)\[(?:Showing truncated web_fetch content\. )?Full output[^\n]*\]$"#,
+                with: "",
+                options: .regularExpression)[...]
         }
         return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(30000))
     }

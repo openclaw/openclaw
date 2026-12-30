@@ -250,7 +250,6 @@ it("selects later pages and reports partial extraction to both models", async ()
   );
   const notice = "[Partial document: requested page selection limited to 2 pages.]";
   expect(contextText()).toContain(`${notice}\n`);
-  expect(contextText()).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
   expect(result.content).toEqual(textContent(`${notice}\nfallback summary`));
   expect(result.details).toMatchObject({ native: false, model: OPENAI });
 });

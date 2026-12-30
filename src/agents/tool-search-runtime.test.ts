@@ -46,7 +46,6 @@ import {
   resolveToolSearchConfig,
   TOOL_CALL_RAW_TOOL_NAME,
   TOOL_DESCRIBE_RAW_TOOL_NAME,
-  TOOL_SEARCH_RAW_TOOL_NAME,
 } from "./tool-search.js";
 import { jsonResult, textResult, type AnyAgentTool } from "./tools/common.js";
 import { createWebSearchTool } from "./tools/web-search.js";
@@ -720,47 +719,6 @@ describe("Tool Search catalog indexing", () => {
 });
 
 describe("Tool Search network error boundaries", () => {
-  it("releases network provenance from a completed control before its id is reused", async () => {
-    const local = fakeTool("local_record");
-    const network = fakeTool("network_record");
-    network.resultContentSource = "network";
-    const rejected = fakeTool("rejected_record");
-    rejected.resultContentSource = "network";
-    rejected.execute = async () => {
-      throw new Error("External service failed");
-    };
-    const remote = fakeTool("remote_description");
-    const { catalogRef, config } = createRuntime([local, network, rejected]);
-    addClientToolsToToolCatalog({ tools: [remote], enabled: true, catalogRef });
-    const controls = createToolSearchTools({ catalogRef, config });
-    const execute = (name: string, id: string, args: unknown) =>
-      controls.find((tool) => tool.name === name)!.execute(id, args);
-
-    const completed = await Promise.all([
-      execute(TOOL_CALL_RAW_TOOL_NAME, "call", { id: network.name }),
-      execute(TOOL_DESCRIBE_RAW_TOOL_NAME, "describe", { id: remote.name }),
-      execute(TOOL_SEARCH_RAW_TOOL_NAME, "search", { query: remote.name, limit: 1 }),
-      execute(TOOL_SEARCH_RAW_TOOL_NAME, "batch", { queries: [{ query: remote.name, limit: 1 }] }),
-    ]);
-    for (const result of completed) {
-      expect(result.content[0]).toMatchObject({
-        type: "text",
-        text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
-      });
-    }
-    await expect(execute(TOOL_CALL_RAW_TOOL_NAME, "error", { id: rejected.name })).rejects.toThrow(
-      "EXTERNAL_UNTRUSTED_CONTENT",
-    );
-
-    for (const id of ["call", "describe", "search", "batch", "error"]) {
-      const result = await execute(TOOL_CALL_RAW_TOOL_NAME, id, { id: local.name });
-      expect(result.content[0]).toMatchObject({
-        type: "text",
-        text: expect.not.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
-      });
-    }
-  });
-
   it.each(["structured tool call", "code-mode callValue"] as const)(
     "bounds actual nested 16 MiB network results for %s while preserving exact values",
     async (surface) => {
@@ -783,12 +741,7 @@ describe("Tool Search network error boundaries", () => {
       const text = bounded.content[0]?.type === "text" ? bounded.content[0].text : "";
 
       expect(text.length).toBeLessThan(21_000);
-      expect(text).toMatch(/<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
-      expect(text).toMatch(/<<<END_EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
-      expect(text).not.toContain("<|im_start|>");
-      expect(text.indexOf("<<<END_EXTERNAL_UNTRUSTED_CONTENT")).toBeLessThan(
-        text.indexOf("chars omitted. Incomplete result"),
-      );
+      expect(text).toContain("chars omitted. Incomplete result");
       expect(result.details).toBe(payload);
       expect(JSON.stringify(result.details)).toContain(huge);
 
@@ -801,28 +754,6 @@ describe("Tool Search network error boundaries", () => {
       });
     },
   );
-
-  it("bounds network control output after special-token sanitization expands the model text", async () => {
-    const rawDetails = { hostile: "<s>".repeat(5_000) };
-    const target = fakeTool("expanding_network");
-    target.resultContentSource = "network";
-    target.execute = vi.fn(async () => jsonResult(rawDetails));
-    const { runtime } = createRuntime([target]);
-    const payload = await runtime.callValue("expanding_network");
-
-    const result = await boundToolResult(
-      formatToolSearchControlResult(payload, runtime),
-      undefined,
-      false,
-    );
-    const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-
-    expect(text.length).toBeLessThan(21_000);
-    expect(text).toMatch(/<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
-    expect(text).toContain("chars omitted. Incomplete result");
-    expect(text).not.toContain("<s>");
-    expect(result.details).toBe(payload);
-  });
 
   it.each([
     { failure: "exact caller cancellation", shouldObserveNetwork: false },
