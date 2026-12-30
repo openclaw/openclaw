@@ -1988,7 +1988,6 @@ export async function sampleFinalGateway(
   child: GatewayStatusChild,
   sample: () => Promise<ProcessSample | null>,
 ) {
-  // A process tree can change during ps. Require a fresh, complete snapshot, never a prior peak.
   for (let attempt = 0; attempt < 3 && !hasChildExited(child); attempt++) {
     const snapshot = await sample();
     if (snapshot) {
