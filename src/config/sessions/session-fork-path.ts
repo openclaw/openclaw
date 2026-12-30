@@ -41,12 +41,35 @@ export function readActiveForkPosition(
   );
 }
 
+/**
+ * Finds the stretches that hold a chat's history before a position. A path read earlier from the
+ * same generation stays valid while its last entry keeps its position, because that entry fixes
+ * every one before it. Only later entries are read then.
+ */
 export function readSharedForkPath(
   database: OpenClawAgentDatabase,
   sessionId: string,
   endPosition: number,
+  earlier?: SharedForkPath,
 ): SharedForkPath | undefined {
   const db = getForkPathKysely(database);
+  const earlierEnd = earlier?.runs.reduce((sum, run) => sum + run.end - run.first, 0) ?? 0;
+  const known =
+    earlier &&
+    earlierEnd <= endPosition &&
+    executeSqliteQueryTakeFirstSync(
+      database.db,
+      db
+        .selectFrom("session_transcript_active_events")
+        .select("event_seq")
+        .where("session_id", "=", sessionId)
+        .where("active_position", "=", earlierEnd - 1),
+    )?.event_seq === earlier.lastSeq
+      ? earlier
+      : undefined;
+  if (known && earlierEnd === endPosition) {
+    return known;
+  }
   const steps = db
     .selectFrom("session_transcript_active_events as active")
     .innerJoin("transcript_event_identities as identity", (join) =>
@@ -64,11 +87,15 @@ export function readSharedForkPath(
         .as("previous_id"),
     ])
     .where("active.session_id", "=", sessionId)
-    .where("active.active_position", "<", endPosition);
+    .where("active.active_position", "<", endPosition)
+    .$if(known !== undefined, (query) =>
+      query.where("active.active_position", ">=", earlierEnd - 1),
+    );
   const stretches = executeSqliteQuerySync(
     database.db,
     db
       .selectFrom(steps.as("step"))
+      .$if(known !== undefined, (query) => query.where("step.active_position", ">=", earlierEnd))
       .select((eb) => [
         eb.fn.min("step.event_seq").as("first"),
         eb.fn.max("step.event_seq").as("last"),
@@ -86,9 +113,9 @@ export function readSharedForkPath(
       .groupBy((eb) => eb("step.event_seq", "-", eb.ref("step.active_position")))
       .orderBy((eb) => eb.fn.min("step.active_position")),
   ).rows;
-  const runs: TranscriptRun[] = [];
-  let events = 0;
-  let lastSeq = 0;
+  const runs: TranscriptRun[] = known ? known.runs.map((run) => ({ ...run })) : [];
+  let events = known ? earlierEnd : 0;
+  let lastSeq = known?.lastSeq ?? 0;
   for (const stretch of stretches) {
     if (
       Number(stretch.broken) > 0 ||
@@ -97,7 +124,12 @@ export function readSharedForkPath(
     ) {
       return undefined;
     }
-    runs.push({ first: stretch.first, end: stretch.last + 1 });
+    const previous = runs.at(-1);
+    if (previous?.end === stretch.first) {
+      previous.end = stretch.last + 1;
+    } else {
+      runs.push({ first: stretch.first, end: stretch.last + 1 });
+    }
     events += stretch.events;
     lastSeq = stretch.last;
   }

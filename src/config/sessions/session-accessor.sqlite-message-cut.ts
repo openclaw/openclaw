@@ -52,7 +52,10 @@ import {
   readSessionMessageCut,
   SESSION_MESSAGE_CUT_MAX_BYTES,
 } from "./session-message-cut-read.js";
-import { forkSharedSessionAtMessage } from "./session-message-cut-shared.js";
+import {
+  forkSharedSessionAtMessage,
+  type SharedMessageCutPath,
+} from "./session-message-cut-shared.js";
 import type {
   SessionMessageCutIntent,
   SessionMessageCutPreconditions,
@@ -452,6 +455,7 @@ export function mutateSqliteSessionAtMessageInTransaction(
     scheduleProjectionReconcile?: boolean;
     onProjectionReconcileNeeded?: () => void;
     sourceRepositoryWorkspaceId?: string;
+    sharedPath?: SharedMessageCutPath;
   },
 ): SessionMessageCutResult {
   const currentEntry = readSessionEntryRow(database, params.sourceKey)?.entry;
@@ -471,6 +475,7 @@ export function mutateSqliteSessionAtMessageInTransaction(
         { ...params, mode: "fork" },
         currentEntry,
         projection?.sourceRepositoryWorkspaceId,
+        projection?.sharedPath,
       )
     : undefined;
   if (shared) {

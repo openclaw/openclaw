@@ -295,6 +295,7 @@ const coreCommands = new Set([
   "session.maintenance.size",
   "session.messageCut.commit",
   "session.messageCut.fork",
+  "session.messageCut.forkPath",
   "session.messageCut.preflight",
   "session.messageRewrite.commit",
   "session.messageRewrite.modelPrompt",

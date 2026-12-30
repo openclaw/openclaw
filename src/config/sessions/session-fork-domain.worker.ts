@@ -3,7 +3,10 @@ import {
   bindSessionWorkerBackend,
   type SessionWorkerDatabaseBinding,
 } from "./session-entry-patch.worker.js";
-import { commitSessionForkMessageCut } from "./session-message-cut.worker.js";
+import {
+  commitSessionForkMessageCut,
+  prepareSessionForkMessageCut,
+} from "./session-message-cut.worker.js";
 import type { SessionForkOperations } from "./session-parent-fork.types.js";
 import {
   commitParentFork,
@@ -32,6 +35,9 @@ export function bindSqliteWorkerBackend(
       }
       if (command.type === "session.parentFork.commit") {
         return commitParentFork(command.input, context);
+      }
+      if (command.type === "session.messageCut.forkPath") {
+        return prepareSessionForkMessageCut(command.input, context);
       }
       return commitSessionForkMessageCut(command.input, context);
     },

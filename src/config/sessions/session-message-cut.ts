@@ -27,6 +27,7 @@ import type {
 } from "./session-message-cut.types.js";
 import { runSessionNativeBindingWorkerOperation } from "./session-native-binding.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import { newTranscriptStorage } from "./transcript-storage-policy.js";
 
 export async function mutateSessionHistoryInWorker(
   params: SessionMessageCutMutationParams,
@@ -197,6 +198,18 @@ export async function mutateSessionHistoryInWorker(
       onCommitted: createSessionIdentityResultPublisher(resolved),
     };
     if (intent.mode === "fork") {
+      const sharedPath =
+        newTranscriptStorage() === "v2"
+          ? await withSessionEntryWorker(database, undefined, assertHeld, (reader, workerSource) =>
+              reader.runExisting(workerSource, (worker) =>
+                executeSessionForkOperation(worker, database.agentId, {
+                  type: "session.messageCut.forkPath",
+                  input: { sessionId: preparedEntry.sessionId, entryId: intent.entryId },
+                }),
+              ),
+            )
+          : undefined;
+      assertHeld();
       return runSessionEntryWorkerOperation<SessionMessageCutCandidate, SessionMessageCutResult>({
         ...operation,
         run: (worker, commit) =>
@@ -207,6 +220,7 @@ export async function mutateSessionHistoryInWorker(
                 agentId: resolved.agentId,
                 intent: { ...preparedIntent, mode: "fork" },
                 sourceRepositoryWorkspaceId: preconditions?.sourceRepositoryWorkspaceId,
+                sharedPath,
               },
             }),
           ),

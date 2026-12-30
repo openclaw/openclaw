@@ -8,6 +8,7 @@ import type {
   SessionParentForkDecision,
 } from "./session-accessor.types.js";
 import type { SessionEntryPatchReceipt } from "./session-entry-patch.types.js";
+import type { SharedMessageCutPath } from "./session-message-cut-shared.js";
 import type { SessionMessageCutIntent } from "./session-message-cut.types.js";
 import type { SessionEntry } from "./types.js";
 
@@ -59,6 +60,7 @@ export type SessionForkMessageCutCommit = {
   agentId: string;
   intent: SessionMessageCutIntent & { mode: "fork" };
   sourceRepositoryWorkspaceId?: string;
+  sharedPath?: SharedMessageCutPath;
 };
 
 export type SharedParentForkLimit = { parentEntry: SessionEntry; maxTokens?: number };
@@ -89,6 +91,10 @@ export type SessionForkOperations = {
     output: ReturnType<typeof import("./session-parent-fork.worker.js").readSharedParentFork>;
   };
   "session.parentFork.commit": { input: ParentForkCommit; output: SessionEntryPatchReceipt };
+  "session.messageCut.forkPath": {
+    input: { sessionId: string; entryId: string };
+    output: SharedMessageCutPath | undefined;
+  };
   "session.messageCut.fork": {
     input: SessionForkMessageCutCommit;
     output: ReturnType<

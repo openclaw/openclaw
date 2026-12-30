@@ -315,6 +315,7 @@ function readForkLabels(
 function selectSharedSessionFork(
   database: OpenClawAgentDatabase,
   input: SharedForkInput,
+  earlier?: SharedForkPath,
 ): { events: TranscriptEvent[]; sharedFork: SessionSharedForkIntent } | undefined {
   if (
     !isTranscriptV2(database.db, input.sessionId) ||
@@ -372,7 +373,7 @@ function selectSharedSessionFork(
       continue;
     }
     const last = tail[branch.length - 1];
-    const path = last && readSharedForkPath(database, input.sessionId, last.position + 1);
+    const path = last && readSharedForkPath(database, input.sessionId, last.position + 1, earlier);
     const labelsToWrite =
       path && readForkLabels(database, input.sessionId, path, last.position + 1, markers);
     if (
@@ -538,7 +539,7 @@ export function commitSharedSessionFork(
     }
   }
   if (!unchanged) {
-    const selected = selectSharedSessionFork(database, input);
+    const selected = selectSharedSessionFork(database, input, intent.path);
     if (!selected) {
       const source = resolveParentForkSourceTranscript(
         loadTranscriptEventsFromDatabase(database, input.sessionId),

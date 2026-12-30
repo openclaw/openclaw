@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { expect } from "vitest";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
@@ -6,7 +7,9 @@ import {
   resolveParentForkSourceTranscript,
 } from "./session-accessor.sqlite-parent-fork.js";
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
+import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { readSharedForkPath, type SharedForkPath } from "./session-fork-path.js";
 import { prepareSharedSessionFork } from "./session-shared-fork.js";
 import {
   transcriptScope,
@@ -159,18 +162,53 @@ export async function compareSharedForkSelection(
     own: 0,
     bookmarks: 0,
     removedBookmarks: 0,
+    extended: 0,
+    moved: 0,
   };
   await withTranscriptDatabase("root", async ({ database, scope }) => {
     for (let seed = 1; seed <= seeds; seed++) {
       const parent = transcriptScope(scope.env, "history-" + String(seed), database.path);
-      runSqliteImmediateTransactionSync(database.db, () =>
-        appendTranscriptEventsInTransaction(database, parent, history(parent.sessionId, seed), {
-          transcriptStorage: "v2",
-        }),
-      );
-      runSqliteImmediateTransactionSync(database.db, () =>
-        reconcileSessionTranscriptIndexInTransaction(database.db, parent.sessionId),
-      );
+      const events = history(parent.sessionId, seed);
+      const half = Math.ceil(events.length / 2);
+      const store = (part: readonly TranscriptEvent[]) => {
+        runSqliteImmediateTransactionSync(database.db, () =>
+          appendTranscriptEventsInTransaction(database, parent, part, { transcriptStorage: "v2" }),
+        );
+        runSqliteImmediateTransactionSync(database.db, () =>
+          reconcileSessionTranscriptIndexInTransaction(database.db, parent.sessionId),
+        );
+        const { generation } = readTranscriptContextVersionInTransaction(
+          database,
+          parent.sessionId,
+        );
+        const active = Number(
+          database.db
+            .prepare(
+              "SELECT count(*) AS n FROM session_transcript_active_events WHERE session_id = ?",
+            )
+            .get(parent.sessionId)?.n,
+        );
+        return { generation, ends: [Math.ceil(active / 2), active].filter((end) => end > 0) };
+      };
+      const path = (end: number, earlier?: SharedForkPath) =>
+        readSharedForkPath(database, parent.sessionId, end, earlier);
+      const before = store(events.slice(0, half));
+      const earlierPaths = before.ends.flatMap((end) => path(end) ?? []);
+      const after = store(events.slice(half));
+      for (const earlier of after.generation === before.generation ? earlierPaths : []) {
+        const seqs = (runs: SharedForkPath["runs"]) =>
+          runs.flatMap((run) =>
+            Array.from({ length: run.end - run.first }, (_, i) => run.first + i),
+          );
+        for (const end of after.ends) {
+          const complete = path(end);
+          expect(path(end, earlier), "seed " + String(seed)).toEqual(complete);
+          if (complete) {
+            const start = seqs(complete.runs).slice(0, seqs(earlier.runs).length);
+            accepted[isDeepStrictEqual(start, seqs(earlier.runs)) ? "extended" : "moved"]++;
+          }
+        }
+      }
       const stored = loadTranscriptEventsFromDatabase(database, parent.sessionId);
       for (const forkFrom of [undefined, "last-completed"] as const) {
         const input = { parentSessionFile: "parent", targetSessionId: "child", forkFrom };
@@ -216,4 +254,6 @@ export async function compareSharedForkSelection(
   expect(accepted.own).toBeGreaterThan(Math.floor((5 * seeds) / FULL_SEEDS));
   expect(accepted.bookmarks).toBeGreaterThan(0);
   expect(accepted.removedBookmarks).toBeGreaterThan(0);
+  expect(accepted.extended).toBeGreaterThan(0);
+  expect(accepted.moved).toBeGreaterThan(0);
 }

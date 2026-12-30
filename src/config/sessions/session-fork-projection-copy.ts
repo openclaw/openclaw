@@ -1,3 +1,4 @@
+import type { Kysely } from "kysely";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -9,6 +10,7 @@ import {
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { selectSessionTranscriptProjectionState } from "./session-transcript-index.js";
+import { readTranscriptInOrder } from "./transcript-v2-ranges.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 type ForkProjectionDatabase = Pick<
@@ -105,6 +107,29 @@ function hasHeaderOnlyProjection(database: OpenClawAgentDatabase, targetId: stri
   );
 }
 
+/** Positions are consecutive from zero, so the last one gives the count without reading the rest. */
+function countActive(
+  database: OpenClawAgentDatabase,
+  sessionId: string,
+  position: "active_position" | "message_position",
+): number {
+  const [last] = readTranscriptInOrder(
+    database.db,
+    sessionId,
+    { by: "position", descending: true, limit: 1 },
+    (stored: Kysely<ForkProjectionDatabase>, { ownerId, first, last: end }) =>
+      stored
+        .selectFrom("session_transcript_active_events")
+        .select(position)
+        .where("session_id", "=", ownerId)
+        .where("active_position", ">=", first)
+        .where("active_position", "<=", end)
+        .where(position, "is not", null)
+        .orderBy("active_position", "desc"),
+  );
+  return (last?.[position] ?? -1) + 1;
+}
+
 export function copySessionForkProjection(
   database: OpenClawAgentDatabase,
   sourceId: string,
@@ -128,9 +153,6 @@ export function copySessionForkProjection(
   const prefix = lastSeq < sourceHead;
   withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(targetId)], () => {
     if (prefix) {
-      const active = db
-        .selectFrom("session_transcript_active_events")
-        .where("session_id", "=", targetId);
       executeSqliteQuerySync(
         database.db,
         db
@@ -138,10 +160,8 @@ export function copySessionForkProjection(
           .set({
             indexed_seq: lastSeq,
             leaf_event_id: leafEventId,
-            active_event_count: active.select((eb) => eb.fn.countAll<number>().as("count")),
-            active_message_count: active.select((eb) =>
-              eb.fn.count<number>("message_position").as("count"),
-            ),
+            active_event_count: countActive(database, targetId, "active_position"),
+            active_message_count: countActive(database, targetId, "message_position"),
           })
           .where("session_id", "=", targetId),
       );

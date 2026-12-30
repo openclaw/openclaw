@@ -12,6 +12,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
 import { TRANSCRIPT_V2_MIN_READER } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import {
@@ -33,6 +34,10 @@ import {
   appendTranscriptEventsInTransaction,
   replaceSqliteTranscriptEventsInTransaction,
 } from "./session-accessor.sqlite-transcript-store.js";
+import {
+  commitSessionForkMessageCut,
+  prepareSessionForkMessageCut,
+} from "./session-message-cut.worker.js";
 import { commitParentFork, readSharedParentFork } from "./session-parent-fork.worker.js";
 import { commitSharedSessionFork, prepareSharedSessionFork } from "./session-shared-fork.js";
 import {
@@ -222,11 +227,43 @@ it("forks a long chat automatically without opening its older messages", () =>
     }
   }));
 
-it("walks the parent's history before the write transaction of an automatic fork", () =>
+it("reads a parent's history before a fork's write transaction, not inside it", () =>
   withTranscriptDatabase("parent", async ({ database, scope: parent }) => {
     choose("v2");
     await startChat(parent);
     const options = { agentId: "main", path: parent.storePath };
+    const open = () => database;
+    const wholeHistoryReads = (commit: (context: AgentWorkerOperationContext) => void) => {
+      const observer = observeSqliteReadSql(StatementSync.prototype);
+      try {
+        commit({
+          options,
+          open,
+          admit() {},
+          writeTransaction: (operationLabel, _owner, write) =>
+            runOpenClawAgentWriteTransaction(
+              (writer) => {
+                const admission = createSqliteWorkerOperationAdmission((_request, grant) =>
+                  grant(),
+                );
+                return withSqliteWorkerOperationAdmission({ port: admission.port }, () =>
+                  write(writer),
+                );
+              },
+              options,
+              { operationLabel },
+            ),
+        });
+      } finally {
+        observer.restore();
+      }
+      const reads = observer.queries.filter((query) => query.includes("count(*)"));
+      return {
+        walks: reads.filter((query) => query.includes("lag(") && !query.includes(" >= ?) as "))
+          .length,
+        checks: reads.filter((query) => query.includes('"transcript_v2_ranges"')).length,
+      };
+    };
     const prepare = (targetSessionId: string) => {
       const shared = readSharedParentFork(
         {
@@ -235,66 +272,80 @@ it("walks the parent's history before the write transaction of an automatic fork
           parentSessionFile: "parent",
           targetSessionId,
         },
-        { open: () => database },
+        { open },
       );
       expect.assert(shared && "sharedFork" in shared);
-      return { ...shared, targetSessionId };
-    };
-    const historyWalks = (shared: ReturnType<typeof prepare>) => {
-      const observer = observeSqliteReadSql(StatementSync.prototype);
-      try {
-        commitParentFork(
-          {
-            kind: "transcript",
-            agentId: "main",
-            params: {
-              parentEntry: { sessionId: parent.sessionId, updatedAt: 1 },
-              parentSessionKey: parent.sessionKey,
-              sessionKey: "agent:main:" + shared.targetSessionId,
-              storePath: parent.storePath,
+      return () =>
+        wholeHistoryReads((context) =>
+          commitParentFork(
+            {
+              kind: "transcript",
+              agentId: "main",
+              params: {
+                parentEntry: { sessionId: parent.sessionId, updatedAt: 1 },
+                parentSessionKey: parent.sessionKey,
+                sessionKey: "agent:main:" + targetSessionId,
+                storePath: parent.storePath,
+              },
+              parentSessionFile: "parent",
+              shared: { ...shared, targetSessionId },
             },
-            parentSessionFile: "parent",
-            shared,
-          },
-          {
-            options,
-            open: () => database,
-            admit() {},
-            writeTransaction: (operationLabel, _owner, write) =>
-              runOpenClawAgentWriteTransaction(
-                (writer) => {
-                  const admission = createSqliteWorkerOperationAdmission((_request, grant) =>
-                    grant(),
-                  );
-                  return withSqliteWorkerOperationAdmission({ port: admission.port }, () =>
-                    write(writer),
-                  );
-                },
-                options,
-                { operationLabel },
-              ),
-          },
+            context,
+          ),
         );
-      } finally {
-        observer.restore();
-      }
-      return observer.queries.filter((query) => /\blag\(|count\(\*\)/u.test(query)).length;
     };
+    const inherited = async (sessionId: string) =>
+      (await loadTranscriptEvents(transcriptScope(parent.env, sessionId, parent.storePath))).slice(
+        1,
+      );
 
-    const prepared = prepare("prepared");
-    expect(historyWalks(prepared)).toBe(0);
-    expect(owners(parent, "prepared")).toEqual(["parent"]);
+    expect(prepare("unchanged")()).toEqual({ walks: 0, checks: 0 });
+    expect(owners(parent, "unchanged")).toEqual(["parent"]);
 
-    const stale = prepare("stale");
-    const rewritten = (await loadTranscriptEvents(parent)).slice(0, 3);
+    const commitAfterReply = prepare("replied");
+    for (const role of ["user", "assistant"]) {
+      await appendTranscriptMessage(parent, { message: { role, content: "meanwhile" } });
+    }
+    expect(commitAfterReply()).toEqual({ walks: 0, checks: 0 });
+    expect(owners(parent, "replied")).toEqual(["parent"]);
+    const replied = await loadTranscriptEvents(parent);
+    expect(await inherited("replied")).toEqual(replied.slice(1));
+
+    const cut = { sessionId: parent.sessionId, entryId: "parent-2" };
+    const sharedPath = prepareSessionForkMessageCut(cut, { open });
+    const forkAtMessage = (targetKey: string, path?: typeof sharedPath) =>
+      wholeHistoryReads((context) =>
+        commitSessionForkMessageCut(
+          {
+            agentId: "main",
+            intent: {
+              mode: "fork",
+              entryId: cut.entryId,
+              sourceKey: parent.sessionKey,
+              targetKey,
+              expectedState: {
+                sessionId: parent.sessionId,
+                lifecycleRevision: loadSessionEntry(parent)!.lifecycleRevision,
+              },
+            },
+            sharedPath: path,
+          },
+          context,
+        ),
+      );
+    expect(forkAtMessage("agent:main:message", sharedPath).walks).toBe(0);
+    const message = loadSessionEntry({ ...parent, sessionKey: "agent:main:message" });
+    expect(await inherited(message!.sessionId)).toEqual(replied.slice(1, 3));
+
+    const commitAfterRewrite = prepare("rewritten");
+    const rewritten = replied.slice(0, 3);
     runOpenClawAgentWriteTransaction(
       (writer) => replaceSqliteTranscriptEventsInTransaction(writer, parent, rewritten),
       options,
     );
     await waitForSessionTranscriptIndexReconcile(options);
-    expect(historyWalks(stale)).toBeGreaterThan(0);
-    const child = transcriptScope(parent.env, "stale", parent.storePath);
-    expect((await loadTranscriptEvents(child)).slice(1)).toEqual(rewritten.slice(1));
+    expect(commitAfterRewrite().walks).toBe(1);
+    expect(await inherited("rewritten")).toEqual(rewritten.slice(1));
   }));
 
 it("reads a reused session ID by the way its new chat is stored, even before it is saved", () =>
