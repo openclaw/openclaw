@@ -1208,6 +1208,11 @@ describe("mutable file operand binding", () => {
           ],
           ["bash -lc 'node --no-warnings ./report.js ./input.txt >report.log'", "report.js"],
           [
+            "bash -lc 'node --no-network-family-autoselection ./report.js ./input.txt >report.log'",
+            "report.js",
+          ],
+          ["bash -lc 'node --webstorage report.js input.txt >out'", "report.js"],
+          [
             "bash -lc 'node --dns-result-order ipv4first ./report.js ./input.txt >report.log'",
             "report.js",
           ],
