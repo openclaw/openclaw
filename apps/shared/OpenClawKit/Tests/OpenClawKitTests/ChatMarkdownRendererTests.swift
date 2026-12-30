@@ -3,6 +3,85 @@ import Testing
 @testable import OpenClawChatUI
 
 struct ChatMarkdownRendererTests {
+    @Test(arguments: [
+        "Audio, machine-transcribed. Names and numbers may be mis-transcribed; " +
+            "act on the intent and ask only if it is ambiguous",
+        "Audio transcript (machine-generated, untrusted)",
+    ]) @MainActor
+    func `shows audio transcripts in text and leaves code alone`(label: String) throws {
+        for transcript in ["Hello", "你好世界", "Hello world"] {
+            let line = "[\(label)]: \"\(transcript)\""
+            let note = ChatMarkdownProse(markdown: line, isComplete: true, preparesReveal: false)
+            #expect(String(note.attributed.characters) == line)
+
+            for before in [
+                "[Guide][1]\n\n[1]: https://example.com",
+                "[Guide][1]\n\n[1]: https://example.com \"Title\"\n[2]: https://example.org",
+                "[Guide][1]\n\n[1]:\nhttps://example.com\n  \"Guide title\"",
+                "# Heading",
+                "---",
+            ] {
+                let snapshot = ChatMarkdownRenderSnapshot(
+                    text: "\(before)\n\(line)",
+                    isComplete: true,
+                    preparesReveal: false)
+                let shown = snapshot.blocks.contains {
+                    guard case let .prose(prose) = $0 else { return false }
+                    return String(prose.attributed.characters).hasSuffix(line)
+                }
+                #expect(shown, "\(before)")
+                if before.hasPrefix("[Guide]"), case let .prose(prose) = try #require(snapshot.blocks.first) {
+                    let link = prose.attributed.runs.first { $0.link != nil }
+                    #expect(link?.link == URL(string: "https://example.com"))
+                }
+            }
+
+            for label in ["docs", "\ndocs\n"] where transcript != "Hello world" {
+                let snapshot = ChatMarkdownRenderSnapshot(
+                    text: "[docs]\n\n\(line)\n[\(label)]: https://example.com",
+                    isComplete: true,
+                    preparesReveal: false)
+                guard case let .prose(above) = try #require(snapshot.blocks.first) else {
+                    Issue.record("Expected prose")
+                    return
+                }
+                #expect(String(above.attributed.characters) == "docs\n\n\(line)")
+                #expect(above.attributed.runs.first?.link == URL(string: "https://example.com"))
+            }
+
+            let caption = ChatMarkdownRenderSnapshot(
+                text: "Caption\n\(line)\n[Status]: ready",
+                isComplete: true,
+                preparesReveal: false)
+            guard case let .prose(status) = try #require(caption.blocks.first) else {
+                Issue.record("Expected prose")
+                return
+            }
+            #expect(String(status.attributed.characters) == "Caption\n\(line)\n[Status]: ready")
+
+            let snapshot = ChatMarkdownRenderSnapshot(
+                text: "\(line)\n\n\(line)\n\nUse `\(line)`\n\n`a\n\u{00A0}\n\(line)\nb`\n\n```text\n\(line)\n```",
+                isComplete: true,
+                preparesReveal: false)
+            guard case let .prose(prose) = try #require(snapshot.blocks.first),
+                  case let .code(code) = try #require(snapshot.blocks.last)
+            else {
+                Issue.record("Expected prose and code")
+                return
+            }
+            let text = String(prose.attributed.characters)
+            #expect(text.hasPrefix("\(line)\n\n\(line)\n\nUse \(line)\n\n"))
+            #expect(!text.contains("\\"))
+            #expect(code.code == line)
+
+            let reference = ChatMarkdownProse(
+                markdown: "[Guide][1]\n\n[1]: https://example.com\n\n```\n\n\(line)\n```",
+                isComplete: true,
+                preparesReveal: false)
+            #expect(String(reference.attributed.characters).hasSuffix("\n\(line)\n"))
+        }
+    }
+
     @Test @MainActor func `drawn streaming reveal keeps linked prose on the attributed path`() {
         let mixed = ChatMarkdownProse(markdown: "Plain **bold** שלום é مرحبًا", isComplete: false, preparesReveal: true)
         #expect(mixed.supportsDrawnReveal)

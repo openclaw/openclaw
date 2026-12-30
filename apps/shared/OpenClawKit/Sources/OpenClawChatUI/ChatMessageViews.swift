@@ -994,8 +994,13 @@ extension ChatMessageBubble {
         let textColor = self.textColor
         let shouldRenderBubble = self.shouldRenderBubble
         let toolActivityItems = self.toolActivityItems
+        #if os(iOS)
+        let spacing: CGFloat = toolActivityItems.isEmpty ? 6 : 0
+        #else
+        let spacing: CGFloat = 6
+        #endif
 
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: spacing) {
             if shouldRenderBubble {
                 if self.isUser {
                     #if os(iOS)

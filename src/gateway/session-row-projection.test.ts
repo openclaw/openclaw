@@ -7,7 +7,7 @@ import { withinTest } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { seedCanonicalAcpSessionMeta } from "../acp/runtime/session-meta-fixture.test-support.js";
 import * as acpRows from "../acp/runtime/session-meta-keys.js";
-import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
 import { SqliteBoardStore } from "../boards/sqlite-board-store.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -40,7 +40,6 @@ import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { readOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
@@ -443,8 +442,7 @@ it("retains config changes published while topology discovery is pending", ({ si
     let cfg = { agents: { entries: { main: {} } }, session: { store: oldStore } };
     setRuntimeConfigSnapshot(cfg);
     const projection = await createSessionRowProjection({ cfg, getConfig: () => cfg });
-    const captured = createTestCheckpoint();
-    const release = createDeferredCore();
+    const discovery = createEnteredGate();
     let reading: Promise<void> | undefined;
     try {
       await projection.ensureMaterialized();
@@ -455,22 +453,21 @@ it("retains config changes published while topology discovery is pending", ({ si
           const reply = await read(...args);
           if (args[1].type === "agentDatabaseDeletion.snapshot" && !held) {
             held = true;
-            captured.resolve();
-            await release.promise;
+            await discovery.hold();
           }
           return reply;
         },
       );
       sessionChanges.emit({ all: true, scope: "config" });
       reading = projection.ensureMaterialized();
-      await captured.waitBefore(reading, "Topology discovery was not held", signal);
+      await discovery.waitForEntry(reading, "Topology discovery was not held", signal);
       const latestConfig = {
         agents: { entries: { main: {}, work: {} } },
         session: { store: newStore },
       };
       cfg = latestConfig;
       setRuntimeConfigSnapshot(cfg);
-      release.resolve();
+      discovery.release();
       await withinTest(reading, signal);
 
       expect(projection.state.cfg).toEqual(latestConfig);
@@ -478,7 +475,7 @@ it("retains config changes published while topology discovery is pending", ({ si
         sessionId: "new-topology",
       });
     } finally {
-      release.resolve();
+      discovery.release();
       await Promise.allSettled(reading ? [reading] : []);
       projection.dispose();
     }
@@ -788,8 +785,8 @@ it("publishes local placement receipts without rereading or adopting another sto
       runId: "receipt-run",
       owner: { kind: "local" as const },
     };
-    const resumeRead = createDeferredCore();
-    cleanup.defer(resumeRead.resolve);
+    const placementRead = createEnteredGate();
+    cleanup.defer(placementRead.release);
     await projection.ensureMaterialized();
     const readProjection = placements.readProjection.bind(placements);
     const reads = vi.spyOn(placements, "readProjection");
@@ -806,18 +803,16 @@ it("publishes local placement receipts without rereading or adopting another sto
       metadataReads.mock.calls.filter(([, command]) => command.type === "sessionRows.sharedFacts"),
     ).toEqual([]);
 
-    const reading = createDeferredCore();
     reads.mockImplementationOnce(async (...args) => {
       const snapshot = await readProjection(...args);
-      reading.resolve();
-      await resumeRead.promise;
+      await placementRead.hold();
       return snapshot;
     });
     sessionChanges.emit(target);
-    await reading.promise;
+    await placementRead.entered;
     nowMs = 30;
     const next = await placements.claimTurn({ ...claimInput, claimId: "next-receipt-claim" });
-    resumeRead.resolve();
+    placementRead.release();
     await describe(30);
     expect(reads).toHaveBeenCalledTimes(1);
     await placements.releaseTurn(next);
