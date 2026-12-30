@@ -92,17 +92,25 @@ class ChatMessageViewsTest {
   @Test
   @Config(sdk = [36], qualifiers = "en-rUS")
   fun rateLimitWaitHasStableAccessibleWording() {
-    val message = "Try again in 12s."
+    assertRetryLabel("rate_limit", "Try again in 12s.", "Rate Limit · Retrying automatically")
+  }
+
+  @Test
+  @Config(sdk = [36], qualifiers = "en-rUS")
+  fun offlineWaitUsesNativeWording() {
+    assertRetryLabel("offline", "Waiting for network", "Offline · Retrying automatically")
+  }
+
+  private fun assertRetryLabel(reason: String, message: String, label: String) {
     val resolver = RuntimeEnvironment.getApplication().contentResolver
     val originalScale = Settings.Global.getString(resolver, Settings.Global.ANIMATOR_DURATION_SCALE)
     Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
     try {
       composeRule.setContent {
         ClawDesignTheme {
-          ChatTypingIndicatorBubble("waiting", 0L, retry = ai.openclaw.app.chat.ChatRunRetry(null, null, message, reason = "rate_limit"))
+          ChatTypingIndicatorBubble("waiting", 0L, retry = ai.openclaw.app.chat.ChatRunRetry(null, null, message, reason = reason))
         }
       }
-      val label = "Rate Limit · Retrying automatically"
       composeRule.onNodeWithContentDescription(label).assertExists()
       composeRule.onNodeWithText(label, substring = true, useUnmergedTree = true).assertIsDisplayed()
       composeRule.onNodeWithText(message).assertDoesNotExist()

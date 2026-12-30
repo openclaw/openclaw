@@ -830,7 +830,6 @@ class ChatController internal constructor(
   private data class LiveRunTelemetryState(
     val highestSequence: Long,
     // Assistant output may share a sequence with the lifecycle event that ends a run.
-    // Usage events update token counts independently and do not end a wait.
     val retrySequence: Long = 0L,
     val outputTokens: Long? = null,
     val terminalAtHistoryRequest: Long? = null,
@@ -3803,12 +3802,25 @@ class ChatController internal constructor(
   private fun hasAssistantOutput(data: JsonObject): Boolean =
     !data["text"].asStringOrNull().isNullOrEmpty() || !data["delta"].asStringOrNull().isNullOrEmpty()
 
+  private fun isFallbackSwitch(data: JsonObject): Boolean =
+    data.nonBlankString("phase") == "fallback_step" &&
+      data.nonBlankString("fallbackStepFinalOutcome") == "next_fallback"
+
   private fun recordLiveRunStatus(
     runId: String,
     sequence: Long,
     data: JsonObject,
+    fromHistory: Boolean = false,
   ): Boolean {
     val phase = data.nonBlankString("phase") ?: return false
+    // Older Gateways can retain a timed wait after suppressing starting_model behind a tool entry.
+    if (fromHistory && phase == "retrying" && data.nonBlankString("reason") == "rate_limit") {
+      val retryAt = data["retryAt"].asPositiveJsonLongOrNull()
+      val offset = gatewayClockSample?.takeIf { it.first == currentCacheScope() }?.second ?: 0L
+      if (retryAt != null && retryAt <= System.currentTimeMillis() - offset) {
+        return updateRunRetry(runId, sequence, null, expired = true)
+      }
+    }
     val retry =
       if (phase == "retrying") {
         ChatRunRetry(
@@ -3823,10 +3835,15 @@ class ChatController internal constructor(
     return updateRunRetry(runId, sequence, retry)
   }
 
-  private fun updateRunRetry(runId: String, sequence: Long, retry: ChatRunRetry?): Boolean {
+  private fun updateRunRetry(
+    runId: String,
+    sequence: Long,
+    retry: ChatRunRetry?,
+    expired: Boolean = false,
+  ): Boolean {
     return synchronized(liveRunTelemetryLock) {
       val current = liveRunTelemetryByRunId[runId] ?: LiveRunTelemetryState(highestSequence = 0L)
-      if (current.terminal || sequence <= current.retrySequence) return@synchronized false
+      if (current.terminal || sequence < current.retrySequence || (sequence == current.retrySequence && !expired)) return@synchronized false
       liveRunTelemetryByRunId[runId] = current.copy(retrySequence = sequence, retry = retry)
       current.retry != retry
     }
@@ -7601,6 +7618,12 @@ class ChatController internal constructor(
       val lifecycleRunId = runId ?: locallyOwnedRunIds().singleOrNull() ?: return
       val sequence = payload["seq"].asPositiveJsonLongOrNull()
       when (phase) {
+        "fallback_step" -> {
+          if (sequence != null && data != null && isFallbackSwitch(data) && updateRunRetry(lifecycleRunId, sequence, null)) {
+            publishRunPresentation()
+          }
+        }
+
         "start" -> {
           val orderedSequence = sequence ?: return
           if (applyLiveRunLifecycle(lifecycleRunId, orderedSequence, terminal = false)) publishRunPresentation()
@@ -8122,7 +8145,8 @@ class ChatController internal constructor(
       val data = event["data"].asObjectOrNull() ?: continue
       val changed =
         when (event.nonBlankString("stream")) {
-          "run_status" -> recordLiveRunStatus(runId, sequence, data)
+          "run_status" -> recordLiveRunStatus(runId, sequence, data, fromHistory = true)
+          "lifecycle" -> isFallbackSwitch(data) && updateRunRetry(runId, sequence, null)
           // History stores assistant text on the run itself and leaves an empty progress marker.
           "assistant", "tool", "item" -> updateRunRetry(runId, sequence, null)
           else -> false
@@ -8922,7 +8946,7 @@ class ChatController internal constructor(
       text = obj["text"].asStringOrNull().orEmpty(),
       statusEvents =
         obj["events"].asArrayOrNull().orEmpty().filterIsInstance<JsonObject>().filter {
-          it.nonBlankString("runId") == runId && it.nonBlankString("stream") in setOf("run_status", "assistant", "tool", "item")
+          it.nonBlankString("runId") == runId && it.nonBlankString("stream") in setOf("run_status", "assistant", "tool", "item", "lifecycle")
         },
     )
   }

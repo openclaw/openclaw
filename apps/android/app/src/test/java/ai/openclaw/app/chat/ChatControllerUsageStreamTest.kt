@@ -142,6 +142,62 @@ class ChatControllerUsageStreamTest {
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
+  fun fallbackSwitchEndsOnlyAnOlderRetryLiveAndFromHistory() =
+    runTest {
+      val (controller, gateway, id) = startRun()
+      val presentation = controller.selectedActiveRunPresentation
+      val retry = """{"phase":"retrying","reason":"rate_limit","message":"Waiting"}"""
+      val fallback = """{"phase":"fallback_step","fallbackStepFinalOutcome":"next_fallback"}"""
+      fun event(seq: Int, stream: String, data: String) =
+        """{"sessionKey":"main","runId":"$id","seq":$seq,"ts":12,"stream":"$stream","data":$data}"""
+      fun recover(payload: String) {
+        gateway.respondWith(
+          "chat.history",
+          """{"sessionId":"session-1","messages":[],"inFlightRun":{"runId":"$id","text":"","events":[$payload]}}""",
+        )
+        controller.handleGatewayEvent("seqGap", null)
+        runCurrent()
+      }
+      controller.handleGatewayEvent("agent", event(3, "run_status", retry))
+      controller.handleGatewayEvent("agent", event(2, "lifecycle", fallback))
+      assertNotNull(presentation.value.retry)
+      controller.handleGatewayEvent("agent", event(4, "lifecycle", fallback))
+      assertNull(presentation.value.retry)
+      controller.handleGatewayEvent("agent", event(5, "run_status", retry))
+      recover(event(4, "lifecycle", fallback))
+      assertNotNull(presentation.value.retry)
+      recover(event(6, "lifecycle", fallback))
+      assertNull(presentation.value.retry)
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun legacyHistoryAfterToolWorkDoesNotReviveExpiredRateLimit() =
+    runTest {
+      val (controller, gateway, id) = startRun()
+      val presentation = controller.selectedActiveRunPresentation
+      fun recover(seq: Int, retryAt: Long) {
+        val tool = """{"runId":"$id","seq":2,"stream":"tool","data":{"phase":"result","toolCallId":"read-1"}}"""
+        val status = """{"runId":"$id","seq":$seq,"stream":"run_status","data":{"phase":"retrying","reason":"rate_limit","retryAt":$retryAt}}"""
+        gateway.respondWith(
+          "chat.history",
+          """{"sessionId":"session-1","messages":[],"inFlightRun":{"runId":"$id","text":"","events":[$tool,$status]}}""",
+        )
+        controller.handleGatewayEvent("seqGap", null)
+        runCurrent()
+      }
+      recover(3, 1L)
+      assertNull(presentation.value.retry)
+      recover(4, System.currentTimeMillis() + 60_000)
+      assertNotNull(presentation.value.retry)
+      recover(3, 1L)
+      assertNotNull(presentation.value.retry)
+      recover(4, 1L)
+      assertNull(presentation.value.retry)
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
   fun reconnectRestoresOnlyTheOwnedRetryAndIgnoresOlderEvents() =
     runTest {
       val (controller, gateway, runId) = startRun()

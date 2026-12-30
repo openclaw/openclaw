@@ -415,6 +415,17 @@ describe("createChatRunState", () => {
     );
   });
 
+  it.each(["summary", "full"] as const)("ends a retry after tool work in %s history", (mode) => {
+    const { send, events } = progressHarness(mode);
+    send("tool", { phase: "result", toolCallId: "read-1", name: "read", result: "done" });
+    send("run_status", { phase: "retrying", reason: "rate_limit", retryAt: 12345 });
+    send("run_status", { phase: "starting_model" });
+    expect(events()?.filter((event) => event.stream === "run_status")).toMatchObject([
+      { seq: 3, data: { phase: "starting_model" } },
+    ]);
+    expect(events()?.some((event) => event.stream === "tool")).toBe(true);
+  });
+
   it("replays completed owners and standalone notices", () => {
     const { event, tool, events } = progressHarness(undefined, 1_000, "main");
     const review = (seq: number, id: string, status: string) =>

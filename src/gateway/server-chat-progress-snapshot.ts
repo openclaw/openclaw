@@ -240,7 +240,8 @@ export function updateChatRunProgressSnapshot(
       (phase === "starting_model" &&
         snapshot?.entries.some(
           ({ facts: candidate }) =>
-            candidate.stream === "run_status" && candidate.data.phase === "waiting_for_model",
+            candidate.stream === "run_status" &&
+            (candidate.data.phase === "waiting_for_model" || candidate.data.phase === "retrying"),
         )));
   const isToolPreparation = event.stream === "run_status" && phase === "preparing_tool";
   const isRetryStatus = event.stream === "run_status" && phase === "retrying";
