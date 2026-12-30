@@ -154,7 +154,7 @@ is_probe() {
           esac
         done
         return 1 ;;
-      commit) command=$1; return 1 ;;
+      commit|worktree) command=$1; return 1 ;;
       cat-file)
         prepare_history=1
         shift
@@ -264,6 +264,8 @@ query_repository() {
   case $query in
     projection) "$git" "$@" config --bool --get openclaw.projection 2>/dev/null ;;
     pre_commit_hook) "$git" "$@" rev-parse --path-format=absolute --git-path hooks/pre-commit 2>/dev/null ;;
+    post_checkout_hook) "$git" "$@" rev-parse --path-format=absolute --git-path hooks/post-checkout 2>/dev/null ;;
+    common) "$git" "$@" rev-parse --path-format=absolute --git-common-dir 2>/dev/null ;;
     shared)
       common=$("$git" "$@" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
       for linked in "$common"/worktrees/*/gitdir; do
@@ -1246,6 +1248,96 @@ check_local_prefetch() {
   fi
   exit "$?"
 }
+worktree_destination() {
+  case $global_count:$1 in 0:*) worktree_base= ;; 2:-C) worktree_base=$2 ;; *) return 1 ;; esac
+  [ -z "\${GIT_DIR-}\${GIT_WORK_TREE-}\${GIT_COMMON_DIR-}\${GIT_INDEX_FILE-}" ] || return 1
+  shift "$((global_count + 1))"
+  [ "\${1-}" = add ] || return 1
+  shift
+  worktree_path=
+  worktree_quiet=
+  worktree_operands=0
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      -q|--quiet) worktree_quiet=--quiet ;;
+      -d|--detach|-f|--force|--track|--no-track) ;;
+      -b|-B) [ "$#" -ge 2 ] || return 1; shift ;;
+      ''|-*) return 1 ;;
+      *)
+        worktree_operands=$((worktree_operands + 1))
+        [ "$worktree_operands" -gt 1 ] || worktree_path=\${1%/} ;;
+    esac
+    shift
+  done
+  case $worktree_operands:$worktree_path in 1:?*|2:?*) ;; *) return 1 ;; esac
+  case $worktree_path in /*) ;; *) worktree_path=\${worktree_base:-.}/$worktree_path ;; esac
+  case $worktree_path in /*) ;; *) worktree_path=$PWD/$worktree_path ;; esac
+  [ ! -e "$worktree_path" ] && [ ! -L "$worktree_path" ]
+}
+worktree_template() {
+  command -p -v btrfs >/dev/null 2>&1 || return 1
+  common=$(query_repository common "$@") && [ -d "$common/worktrees" ] || return 1
+  hook=$(query_repository post_checkout_hook "$@") && [ ! -x "$hook" ] || return 1
+  template_name=$(
+    cd "$common/worktrees" 2>/dev/null || exit 1
+    # Managed templates are clean linked worktrees; prefer the one updated last.
+    command -p ls -t $(command -p grep -l '/\\.templates/[0-9a-f-]*/\\.git$' */gitdir 2>/dev/null | command -p sed 's/gitdir$/index/') 2>/dev/null |
+      command -p head -n 1
+  )
+  case $template_name in ?*/index) ;; *) return 1 ;; esac
+  template_index=$common/worktrees/$template_name
+  template=$(command -p cat "\${template_index%/index}/gitdir" 2>/dev/null) || return 1
+  template=\${template%/.git}
+  case $(command -p stat -f -c %T "$template" 2>/dev/null):$(command -p stat -c %i "$template" 2>/dev/null) in
+    btrfs:256) ;; *) return 1 ;;
+  esac
+  template_settings=$("$git" -C "$template" config --name-only --get-regexp '^(core[.](sparsecheckout|autocrlf|eol|attributesfile)|filter[.].*)$' 2>/dev/null)
+  case $template_settings in
+    '') ;;
+    *core.*) return 1 ;;
+    *)
+      [ ! -s "$common/info/attributes" ] || return 1
+      "$git" -C "$template" grep --cached -q 'filter=' -- '.gitattributes' ':(glob)**/.gitattributes' 2>/dev/null
+      [ "$?" = 1 ] || return 1 ;;
+  esac
+}
+fill_worktree() {
+  worktree_index=$("$git" -C "$worktree_path" rev-parse --path-format=absolute --git-path index) || return 1
+  worktree_snapshot=$worktree_path.openclaw-$$
+  [ ! -e "$worktree_snapshot" ] || return 1
+  trap 'command -p rm -rf -- "$worktree_snapshot"' 0
+  trap 'exit 1' HUP INT TERM
+  # An unchanged index without a lock proves that no template update overlapped the snapshot.
+  if command -p cp "$template_index" "$worktree_index" 2>/dev/null &&
+      command -p btrfs subvolume snapshot "$template" "$worktree_snapshot" >/dev/null 2>&1 &&
+      [ ! -e "$template_index.lock" ] && command -p cmp -s "$template_index" "$worktree_index" &&
+      command -p rm -f "$worktree_snapshot/.git" &&
+      command -p cp "$worktree_path/.git" "$worktree_snapshot/.git" &&
+      command -p rm "$worktree_path/.git" && command -p rmdir "$worktree_path" &&
+      command -p mv "$worktree_snapshot" "$worktree_path"; then
+    return 0
+  fi
+  if [ ! -e "$worktree_path/.git" ] && [ -f "$worktree_snapshot/.git" ]; then
+    command -p mkdir -p "$worktree_path" && command -p cp "$worktree_snapshot/.git" "$worktree_path/.git"
+  fi
+  command -p rm -f "$worktree_index"
+}
+add_worktree() {
+  worktree_destination "$@" && worktree_template "$@" || return 0
+  prefix_count=$((global_count + 2))
+  tail_count=$(($# - prefix_count))
+  while [ "$prefix_count" -gt 0 ]; do
+    set -- "$@" "$1"; shift; prefix_count=$((prefix_count - 1))
+  done
+  set -- "$@" --no-checkout
+  while [ "$tail_count" -gt 0 ]; do
+    set -- "$@" "$1"; shift; tail_count=$((tail_count - 1))
+  done
+  "$git" "$@" || exit "$?"
+  fill_worktree
+  "$git" -C "$worktree_path" reset --hard --no-recurse-submodules $worktree_quiet
+  exit "$?"
+}
 case $0 in
   */openclaw-prefetch.????????/git)
     if [ "$0" = "\${GIT_EXEC_PATH-}/git" ]; then handle_prefetch_git "$@"; fi ;;
@@ -1300,6 +1392,7 @@ if ! is_probe "$@"; then
     fi
     case $verb in log|blame|show|diff|merge-tree|grep) prepare_content_search "$@" ;; esac
   fi
+  if [ "$command" = worktree ]; then add_worktree "$@"; fi
   case $command in commit|rebase|merge) check_local_prefetch "$@" ;; esac
   if [ "$projection_fetch" = 1 ]; then fetch_defaults "$@" || exit 2; fi
   if [ "$shallow_change" = 1 ] || [ -n "$fetch_depth" ]; then
