@@ -3,7 +3,12 @@ import type { AssistantMessage, Model, ModelRequestHeaders, StreamFn } from "@op
 import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
-import { codeModeToolSurfaceObserver, providerToolResultObserver } from "../provider-options.js";
+import {
+  codeModeToolSurfaceObserver,
+  providerRequestObservation,
+  providerSnapshotText,
+  providerToolResultObserver,
+} from "../provider-options.js";
 import { projectProviderMessages } from "../provider-transcript-transform.js";
 import {
   PROVIDER_MODEL_INPUT,
@@ -208,6 +213,8 @@ function createResponsesTransportExecutor(config: {
           model,
         );
         const client = await config.createClient(model, apiKey, httpHeaders, fetchOverride);
+        const requestObservation = providerRequestObservation.get(options);
+        requestObservation?.onEndpoint?.(client.baseURL);
         const nativeEndpoint = supportsNativeOpenAIResponsesEndpoint(model);
         const astraModel = "gpt-6-astra";
         const nativeAstra = nativeEndpoint && model.id === astraModel;
@@ -578,13 +585,14 @@ function createResponsesTransportExecutor(config: {
         } else {
           responseStream = await createSseStream();
         }
+        let terminalAt: number;
         try {
           const acceptedResponseStream = withResponsesRequestAcceptance(
             responseStream,
             requestLifecycle,
             transport === "websocket" ? websocketSignal : firstEvent.signal,
           );
-          const terminal = await processResponsesStream(
+          const result = await processResponsesStream(
             acceptedResponseStream,
             output,
             stream,
@@ -612,9 +620,13 @@ function createResponsesTransportExecutor(config: {
               asyncToolExecution: asyncTools,
               getResponseHeaders: () => responseHeaders,
               onProviderToolResult: providerToolResultObserver.get(options),
+              requestObservation,
+              projectSnapshotText: providerSnapshotText.get(options),
               ...responseModelTracker.terminalOptions,
             },
           );
+          terminalAt = result.terminalAt;
+          const terminal = result.response;
           finishWebSocket?.();
           if (options?.signal?.aborted) {
             throw transportAbortError(options.signal);
@@ -652,7 +664,7 @@ function createResponsesTransportExecutor(config: {
             `[responses] completed provider=${model.provider} api=${model.api} model=${model.id} ` +
             `transport=${transport} elapsedMs=${Date.now() - requestStartedAt}`,
         );
-        finalizeTransportStream({ stream, output, signal: options?.signal });
+        finalizeTransportStream({ stream, output, signal: options?.signal, terminalAt });
       } catch (error) {
         itemRecovery.reject(error);
         if (requestLifecycle) {

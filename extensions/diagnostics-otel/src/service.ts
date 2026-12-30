@@ -625,6 +625,7 @@ export function createDiagnosticsOtelService(
         ...diagnosticMetrics,
         ...diagnosticsTrace,
         captureContent,
+        captureModelServerAddress: otel.captureModelServerAddress === true,
         tracesEnabled: tracesActive,
       };
       const recordLogEvent = diagnosticsLogs.recordLogEvent;
@@ -657,6 +658,7 @@ export function createDiagnosticsOtelService(
             : {
                 exclude: ["diagnostic.phase.completed", "worker.request"],
                 includePromptStats: false,
+                includeOutputTiming: false,
               }
           : tracesActive
             ? {
