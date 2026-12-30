@@ -29,6 +29,7 @@ import {
   assertOutboundHandoffCurrent,
   findOutboundHandoffRejectedError,
 } from "./deliver-handoff.js";
+import { retainPrecedingDeliveries } from "./deliver-types.js";
 import {
   resolveOutboundDurableFinalDeliverySupport,
   type OutboundDeliveryResult,
@@ -468,7 +469,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
     const payloadOutcomes = serializeDurableMessagePayloadOutcomes(send.payloadOutcomes);
     const sentBeforeError = send.status !== "sent" && sendMayHaveReachedRecipient;
 
-    return {
+    const response: MessageSendResult = {
       ...baseResult,
       result: results.at(-1),
       deliveryStatus: send.status,
@@ -482,6 +483,10 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
       ...(sentBeforeError ? { sentBeforeError: true as const } : {}),
       ...(payloadOutcomes ? { payloadOutcomes } : {}),
     };
+    if (send.status === "sent") {
+      retainPrecedingDeliveries(response, results);
+    }
+    return response;
   }
 
   return await callMessageGateway<{ messageId: string }>({

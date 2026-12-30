@@ -4,6 +4,7 @@ export const deliveredMessageTextKey = Symbol.for("openclaw.messageDelivery.deli
 export const progressPostKey = Symbol.for("openclaw.messageDelivery.progressPost");
 const progressSendKey = Symbol.for("openclaw.messageDelivery.progressSend");
 export type ProgressPost = {
+  sendEvidence?: "text" | "visibility-only";
   text: string;
   normalized: string;
   channel: string;

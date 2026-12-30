@@ -32,6 +32,23 @@ export type OutboundDeliveryResult = {
   meta?: Record<string, unknown>;
 };
 
+const precedingDeliveries = Symbol.for("openclaw.messageSend.precedingDeliveries");
+
+export function retainPrecedingDeliveries(
+  result: object,
+  deliveries: readonly OutboundDeliveryResult[],
+) {
+  if (deliveries.length > 1) {
+    Object.defineProperty(result, precedingDeliveries, { value: deliveries.slice(0, -1) });
+  }
+}
+
+export function readPrecedingDeliveries(
+  result?: object & { [precedingDeliveries]?: readonly OutboundDeliveryResult[] },
+) {
+  return result?.[precedingDeliveries];
+}
+
 export type OutboundAuditTerminal =
   | {
       outcome: "sent";

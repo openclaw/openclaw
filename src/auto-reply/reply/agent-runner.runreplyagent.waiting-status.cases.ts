@@ -3,9 +3,15 @@ import { assert, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import {
+  deliveredMessageTextKey,
+  progressPostKey,
+} from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
+import {
   projectEmbeddedMessageDeliveryFact,
+  readDeliveredMessageText,
   recordSourceReplySettlement,
 } from "../../agents/embedded-agent-message-delivery.js";
+import { applyProgressPostMutation } from "../../agents/embedded-agent-messaging-evidence.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { hasPendingGeneratedMediaTaskForSessionKey } from "../../agents/media-generation-activity.js";
@@ -29,11 +35,13 @@ import {
   createSessionsYieldTool,
   type SessionsYieldCallback,
 } from "../../agents/tools/sessions-yield-tool.js";
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   noteReplyOperationSourceReply,
   noteReplyOperationSteeredUserInput,
 } from "../../sessions/reply-operation-steered-input.js";
+import { readSourceReplyProgress } from "../../sessions/session-controller.contracts.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
@@ -102,13 +110,23 @@ export function registerWaitingStatusCases({
   it.each([
     { scenario: "a waiting reply", acknowledgment: "I’ll reply when the review is done." },
     { scenario: "a second yield without a reply" },
-    { scenario: "progress already sent", progress: "sent" },
+    { scenario: "progress already sent", progress: "sent", visible: true },
     { scenario: "only partial progress delivery", progress: "partial" },
-  ])("handles the original user request with $scenario", async ({ acknowledgment, progress }) => {
+    { scenario: "the only progress post deleted", deletion: "confirmed" },
+    { scenario: "a visible progress card", progress: "card", visible: true },
+    { scenario: "the only progress card deleted", progress: "card", deletion: "confirmed" },
+    { scenario: "a visible Discord file", progress: "file", visible: true },
+    { scenario: "the only Discord file deleted", progress: "file", deletion: "confirmed" },
+    { scenario: "another progress post still visible", deletion: "one of two", visible: true },
+    { scenario: "an unconfirmed deletion", deletion: "unconfirmed", visible: true },
+  ])("handles the original user request with $scenario", async (testCase) => {
+    const { acknowledgment, progress, deletion, visible } = testCase;
+    const hasPost = deletion || progress === "card" || progress === "file";
+    const channel = progress === "file" ? "discord" : hasPost ? "slack" : "telegram";
     const { options } = await prepareReplySourceInput(
       {
         SessionKey: "main",
-        Provider: "telegram",
+        Provider: channel,
         SenderId: "sender-42",
         InboundEventKind: "user_request",
       },
@@ -120,16 +138,56 @@ export function registerWaitingStatusCases({
     await mockAcceptedWaitingStatusRun(runEmbeddedAgentMock, async (params) => {
       const operation = findSessionControllerOperationByRunId(params.runId);
       assert(operation);
-      if (progress) {
+      const posts = readSourceReplyProgress(operation);
+      const route =
+        channel === "discord"
+          ? { channelId: "222", accountId: "work" }
+          : { channelId: "C1", teamId: "T1" };
+      const send = (messageId: string) => {
+        const sendResult =
+          channel === "discord"
+            ? ({
+                channel,
+                to: "channel:222",
+                via: "direct",
+                mediaUrl: "file:///tmp/report.pdf",
+                deliveryStatus: "sent",
+                mediaDelivered: 1,
+                result: {
+                  channel,
+                  messageId,
+                  target: { kind: "channel", id: route.channelId },
+                  receipt: createMessageReceiptFromOutboundResults({
+                    results: [{ channel, channelId: route.channelId, messageId }],
+                    kind: "media",
+                  }),
+                },
+              } as const)
+            : undefined;
+        const payload = { ok: true, messageId, sentBeforeError: progress === "partial" };
         const result = {
           kind: "send",
           action: "send",
-          channel: "telegram",
-          handledBy: "plugin",
-          to: "chat",
+          channel,
+          handledBy: sendResult ? "core" : "plugin",
+          to: sendResult?.to ?? "chat",
+          accountId: route.accountId,
           dryRun: false,
-          payload: { ok: true, messageId: "1", sentBeforeError: progress === "partial" },
-        } as const;
+          payload: sendResult ?? payload,
+          sendResult,
+          toolResult:
+            channel === "slack"
+              ? {
+                  content: [],
+                  details: payload,
+                  [Symbol.for("openclaw.messageAction.sentPost")]: {
+                    ...route,
+                    messageIds: [messageId],
+                    text: progress === "card" ? "" : "Checking.",
+                  },
+                }
+              : undefined,
+        } satisfies Parameters<typeof projectEmbeddedMessageDeliveryFact>[0];
         const delivery = projectEmbeddedMessageDeliveryFact(result, true);
         assert(
           delivery?.status === "settled" && delivery.partialDelivery === (progress === "partial"),
@@ -138,10 +196,38 @@ export function registerWaitingStatusCases({
           result,
           delivery,
           operation,
-          progress: undefined,
+          progress: hasPost ? posts : undefined,
           currentSourceReply: true,
           final: false,
         });
+        if (sendResult) {
+          expect(
+            readDeliveredMessageText({ details: { messageDelivery: delivery } }),
+          ).toBeUndefined();
+          expect(deliveredMessageTextKey in delivery).toBe(false);
+          expect(progressPostKey in delivery).toBe(false);
+        }
+      };
+      if (progress || deletion) {
+        send("1");
+        if (deletion) {
+          assert(posts);
+          if (deletion === "one of two") {
+            send("2");
+          }
+          applyProgressPostMutation(posts, "delete", channel, undefined, {
+            content: [],
+            details: { ok: true },
+            ...(deletion === "unconfirmed"
+              ? {}
+              : {
+                  [Symbol.for("openclaw.messageAction.appliedMutation")]: {
+                    ...route,
+                    messageId: "1",
+                  },
+                }),
+          });
+        }
         expect(operation.sourceReplyDelivered).toBe(false);
       }
       const requester = {
@@ -155,9 +241,12 @@ export function registerWaitingStatusCases({
         claimAcknowledgmentGate: createRequesterAcknowledgmentGate(requester),
         onYield,
       });
-      first = (await tool.execute("wait", { message: "private handoff" })).details;
+      const response = await tool.execute("wait", { message: "private handoff" });
+      expect(JSON.stringify(response)).not.toContain("private handoff");
+      first = response.details;
       if (!onYield.mock.calls.length) {
-        await tool.execute("retry", { acknowledgment });
+        const retry = await tool.execute("retry", { acknowledgment });
+        expect(retry.details).toMatchObject({ status: "yielded" });
       }
       return {
         payloads: [],
@@ -166,11 +255,11 @@ export function registerWaitingStatusCases({
     });
     const result = await createMinimalRun({
       opts: options,
-      sessionCtx: { Provider: "telegram", Surface: "telegram" },
-      runOverrides: { messageProvider: "telegram" },
+      sessionCtx: { Provider: channel, Surface: channel },
+      runOverrides: { messageProvider: channel },
     }).run();
     expect(first).toMatchObject({
-      status: progress === "sent" ? "yielded" : "acknowledgment_required",
+      status: visible ? "yielded" : "acknowledgment_required",
     });
     expect(onYield).toHaveBeenCalledOnce();
     if (acknowledgment) {

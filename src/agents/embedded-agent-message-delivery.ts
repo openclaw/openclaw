@@ -7,13 +7,14 @@ import {
   resolveMessageReceiptPrimaryId,
 } from "../channels/message/receipt.js";
 import type { MessageReceipt } from "../channels/message/types.js";
+import { readPrecedingDeliveries } from "../infra/outbound/deliver-types.js";
 import {
   isQueuedMessageActionPayload,
   type MessageActionResult,
 } from "../infra/outbound/message-action-contracts.js";
 import type { MessagePollResult, MessageSendResult } from "../infra/outbound/message.js";
 import { copySentMediaDigests } from "../media/sent-media-digests.js";
-import { noteReplyOperationSourceProgress } from "../sessions/reply-operation-steered-input.js";
+import { noteReplyOperationProgressWithoutPost } from "../sessions/reply-operation-steered-input.js";
 import {
   readSourceReplyProgress,
   type ReplyOperation,
@@ -89,7 +90,7 @@ function confirmedMessagePost(
       text: post.text,
     };
   }
-  if (result.deliveredText === undefined) {
+  if (result.handledBy !== "core" && result.deliveredText === undefined) {
     return undefined;
   }
   const physical = result.sendResult?.result;
@@ -105,6 +106,36 @@ function confirmedMessagePost(
         : [],
     text: result.deliveredText,
   };
+}
+
+function precedingProgressIds(post: ProgressPost, send?: MessageSendResult) {
+  const preceding = readPrecedingDeliveries(send);
+  if (!preceding || !post.channelId) {
+    return [];
+  }
+  const ids = new Set<string>();
+  for (const part of preceding) {
+    if (
+      part.outcome === "not_sent" ||
+      part.channel !== post.channel ||
+      part.target?.kind !== "channel" ||
+      part.target.id !== post.channelId ||
+      readMessageReceiptTeamId(part.receipt?.parts[0]) !== post.teamId ||
+      part.receipt?.parts.some((item) => readMessageReceiptTeamId(item) !== post.teamId) ||
+      listMessageReceiptSourceTargets(part).some((id) => id !== post.channelId)
+    ) {
+      continue;
+    }
+    const messageIds = part.receipt?.platformMessageIds.length
+      ? part.receipt.platformMessageIds
+      : [projectReceiptDelivery(part).primaryPlatformMessageId];
+    for (const id of messageIds) {
+      if (id && !post.messageIds.includes(id)) {
+        ids.add(id);
+      }
+    }
+  }
+  return [...ids];
 }
 
 export type EmbeddedMessageDeliveryFact = {
@@ -148,9 +179,6 @@ export function recordSourceReplySettlement({
   if (!currentSourceReply || delivery?.status !== "settled" || delivery.partialDelivery) {
     return;
   }
-  if (operation && result.kind === "send" && final === false) {
-    noteReplyOperationSourceProgress(operation);
-  }
   const createsConversation = isMessageToolConversationCreateActionName(result.action);
   if (!createsConversation && final !== false) {
     delivery.sourceReplyDelivered = true;
@@ -160,30 +188,52 @@ export function recordSourceReplySettlement({
     return;
   }
   const confirmed = confirmedMessagePost(result, delivery, requestedText);
-  if (!confirmed) {
-    return;
-  }
-  if (!createsConversation) {
+  if (confirmed?.text !== undefined && !createsConversation) {
     delivery[deliveredMessageTextKey] = confirmed.text;
   }
-  if (!posts || (!createsConversation && final !== false) || !confirmed.text) {
+  if (!createsConversation && final !== false) {
     return;
   }
-  const text = readSourceReplyProgress(operation) === posts ? confirmed.text : "";
+  const current = readSourceReplyProgress(operation) === posts;
+  const mutableSend =
+    !createsConversation && confirmed?.channelId && confirmed.messageIds.length > 0;
+  if (!posts || !confirmed || (!confirmed.text && !mutableSend)) {
+    if (operation && !createsConversation && (!posts || current)) {
+      noteReplyOperationProgressWithoutPost(operation);
+    }
+    return;
+  }
   const post: ProgressPost = {
     ...confirmed,
+    sendEvidence: createsConversation ? undefined : confirmed.text ? "text" : "visibility-only",
     channel: result.channel,
     accountId: result.accountId,
-    ...visibleMessageText(text),
+    ...visibleMessageText(current ? (confirmed.text ?? "") : ""),
   };
-  if (text) {
+  if (current) {
+    if (result.kind === "send" && result.handledBy === "core") {
+      const earlier = precedingProgressIds(post, result.sendResult);
+      if (earlier.length) {
+        if (confirmed.text) {
+          posts.push({
+            ...post,
+            ...visibleMessageText(""),
+            sendEvidence: "visibility-only",
+            messageIds: earlier,
+          });
+        } else {
+          post.messageIds = [...earlier, ...post.messageIds];
+        }
+      }
+    }
     posts.push(post);
-    const expired = posts.length > MAX_MESSAGING_HISTORY_ENTRIES ? posts.shift() : undefined;
-    if (expired) {
-      Object.assign(expired, visibleMessageText(""));
+    while (posts.length > MAX_MESSAGING_HISTORY_ENTRIES) {
+      Object.assign(posts.shift()!, visibleMessageText(""));
     }
   }
-  delivery[progressPostKey] = post;
+  if (confirmed.text) {
+    delivery[progressPostKey] = post;
+  }
 }
 
 const NON_DELIVERY_IDS = new Set(["skipped", "suppressed"]);
