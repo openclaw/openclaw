@@ -102,14 +102,21 @@ const steeredRepliesLoader = createLazyImportLoader(
 );
 
 export function startChatDispatch(params: StartChatDispatchParams): Promise<void> {
-  const turnTrace = { runId: params.session.clientRunId };
-  return runWithDashboardTurnTrace(turnTrace, () => dispatchChatInScope(params, turnTrace));
+  const { sourceRef } = params.admission;
+  const { resolveGatewayContext } = params.context;
+  return runWithDashboardTurnTrace(
+    (runId) => {
+      const operation = sourceRef.input.claim?.operation;
+      return (
+        (operation && getOperationBackendRunIds(operation)?.has(runId)) ||
+        getRpcSourceForGateway(runId, resolveGatewayContext) === sourceRef
+      );
+    },
+    () => dispatchChatInScope(params),
+  );
 }
 
-function dispatchChatInScope(
-  params: StartChatDispatchParams,
-  turnTrace: { runId: string },
-): Promise<void> {
+function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
   const {
     diagnostics,
     admissionStartedAt,
@@ -504,7 +511,6 @@ function dispatchChatInScope(
             transcriptStart,
           ) => {
             queuedFollowup.onRunStarted(runId);
-            turnTrace.runId = runId;
             diagnostics.finish();
             replyDispatchRun = options;
             if (activeRunAbort.markExecutionStarted()) {

@@ -93,15 +93,17 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
 );
 
 type DashboardTurn = {
-  runId: string;
+  ownsHarness: (runId: string) => boolean;
   dispatch?: DiagnosticTraceContext;
   harness?: DiagnosticTraceContext;
 };
 const dashboardTurn = new AsyncContext<DashboardTurn>(Symbol.for("openclaw.dashboardTurnTrace"));
 
-export function runWithDashboardTurnTrace<T>(turn: DashboardTurn, run: () => T): T {
-  turn.dispatch = getActiveDiagnosticTraceContext();
-  return dashboardTurn.run(turn, run);
+export function runWithDashboardTurnTrace<T>(
+  ownsHarness: DashboardTurn["ownsHarness"],
+  run: () => T,
+): T {
+  return dashboardTurn.run({ ownsHarness, dispatch: getActiveDiagnosticTraceContext() }, run);
 }
 
 export function noteDashboardHarnessTrace(
@@ -109,7 +111,7 @@ export function noteDashboardHarnessTrace(
   trace: DiagnosticTraceContext | undefined,
 ) {
   const turn = dashboardTurn.getStore();
-  if (turn && trace?.spanId && turn.runId === runId) {
+  if (turn && trace?.spanId && turn.ownsHarness(runId)) {
     turn.harness = trace;
   }
 }

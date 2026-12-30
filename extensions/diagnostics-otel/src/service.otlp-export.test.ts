@@ -820,55 +820,58 @@ test.each(["internal logger", "public event"] as const)(
     let liveMessageId: string | undefined;
     emit({ ...rpc, phase: "received" });
     await runWithDiagnosticTraceContext(request, () =>
-      runWithDashboardTurnTrace({ runId: runBase.runId }, async () => {
-        const first = {
-          ...runBase,
-          harnessId: "openclaw",
-          trace: createDiagnosticTraceContextFromActiveScope(),
-        };
-        const sibling = {
-          ...first,
-          runId: "other",
-          harnessId: "other",
-          trace: createDiagnosticTraceContextFromActiveScope(),
-        };
-        const proceed = Promise.withResolvers<void>();
-        const started = Promise.withResolvers<void>();
-        const early = runOtelBackgroundCompletion("conversation-label", () => {
-          started.resolve();
-          return proceed.promise;
-        });
-        try {
-          await started.promise;
-          const messageStart = { channel: "webchat", source: "replyResolver" } as const;
-          if (source === "internal logger") {
-            logMessageDispatchStarted(messageStart);
-          } else {
-            emitDiagnosticEvent({ type: "message.dispatch.started", ...messageStart });
-          }
-          await waitForDiagnosticEventsDrained();
-          liveMessageId = getExportedTrace()?.spanId;
-          emit({ type: "harness.run.started", ...first });
-          emit({ type: "harness.run.started", ...sibling });
-          await waitForDiagnosticEventsDrained();
-          await runOtelBackgroundCompletion("conversation-label");
-          emit({ type: "harness.run.completed", ...sibling, ...completed });
-          emit({ type: "harness.run.completed", ...first, ...completed });
-          logMessageProcessed({ channel: "webchat", ...completed });
-          emit({
-            ...rpc,
-            phase: "dispatch",
-            outcome: "returned",
-            response: "sent",
-            durationMs: 100,
+      runWithDashboardTurnTrace(
+        (runId) => runId === runBase.runId,
+        async () => {
+          const first = {
+            ...runBase,
+            harnessId: "openclaw",
+            trace: createDiagnosticTraceContextFromActiveScope(),
+          };
+          const sibling = {
+            ...first,
+            runId: "other",
+            harnessId: "other",
+            trace: createDiagnosticTraceContextFromActiveScope(),
+          };
+          const proceed = Promise.withResolvers<void>();
+          const started = Promise.withResolvers<void>();
+          const early = runOtelBackgroundCompletion("conversation-label", () => {
+            started.resolve();
+            return proceed.promise;
           });
-          await waitForDiagnosticEventsDrained();
-        } finally {
-          proceed.resolve();
-        }
-        await early;
-        await runOtelBackgroundCompletion("conversation-label");
-      }),
+          try {
+            await started.promise;
+            const messageStart = { channel: "webchat", source: "replyResolver" } as const;
+            if (source === "internal logger") {
+              logMessageDispatchStarted(messageStart);
+            } else {
+              emitDiagnosticEvent({ type: "message.dispatch.started", ...messageStart });
+            }
+            await waitForDiagnosticEventsDrained();
+            liveMessageId = getExportedTrace()?.spanId;
+            emit({ type: "harness.run.started", ...first });
+            emit({ type: "harness.run.started", ...sibling });
+            await waitForDiagnosticEventsDrained();
+            await runOtelBackgroundCompletion("conversation-label");
+            emit({ type: "harness.run.completed", ...sibling, ...completed });
+            emit({ type: "harness.run.completed", ...first, ...completed });
+            logMessageProcessed({ channel: "webchat", ...completed });
+            emit({
+              ...rpc,
+              phase: "dispatch",
+              outcome: "returned",
+              response: "sent",
+              durationMs: 100,
+            });
+            await waitForDiagnosticEventsDrained();
+          } finally {
+            proceed.resolve();
+          }
+          await early;
+          await runOtelBackgroundCompletion("conversation-label");
+        },
+      ),
     );
     await waitForDiagnosticEventsDrained();
     await service.stop?.(ctx);
