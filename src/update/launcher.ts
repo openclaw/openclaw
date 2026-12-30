@@ -239,7 +239,7 @@ if (!gatewayRun) {
     child = fork(path.join(slot, "dist", "index.js"), childArgs, {
       stdio: ["inherit", "inherit", "pipe", "ipc"],
       windowsHide: true,
-      env: { ...process.env, OPENCLAW_LAUNCHER_IPC: "1", OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" },
+      env: { ...(process.platform === "linux" && { MALLOC_ARENA_MAX: "2" }), ...process.env, OPENCLAW_LAUNCHER_IPC: "1", OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" },
       detached: process.platform !== "win32",
     });
     [args, childArgs] = [unreset(args), unreset(childArgs)];

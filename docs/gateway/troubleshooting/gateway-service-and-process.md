@@ -261,7 +261,7 @@ Setting it in OpenClaw config or a `.env` file has no effect on a foreground Gat
 
 ### Linux memory fragmentation
 
-On Linux with glibc, managed services and the Docker image set `MALLOC_ARENA_MAX=2` to reduce memory use. To change it, set the variable in the service or container environment, for example `docker run -e MALLOC_ARENA_MAX=4 ...`, and restart the Gateway.
+On Linux with glibc, the Gateway runs with `MALLOC_ARENA_MAX=2` to reduce memory use, however you start it. To change it, set the variable in the service, container or shell environment, for example `docker run -e MALLOC_ARENA_MAX=4 ...`, and restart the Gateway. Setting it in OpenClaw config or a `.env` file has no effect on a foreground Gateway.
 
 Related:
 

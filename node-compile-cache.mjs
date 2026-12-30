@@ -44,6 +44,19 @@ function isCurrentCompileCache(directory, env) {
   );
 }
 
+function needsGatewayArenaLimit(env) {
+  if (process.platform !== "linux" || !process.execve || env.MALLOC_ARENA_MAX !== undefined) {
+    return false;
+  }
+  const { excludeNetwork } = process.report;
+  process.report.excludeNetwork = true;
+  try {
+    return Boolean(process.report.getReport().header.glibcVersionRuntime);
+  } finally {
+    process.report.excludeNetwork = excludeNetwork;
+  }
+}
+
 export function resolveOpenClawCompileCacheRespawnEnv({
   directory,
   env = process.env,
@@ -51,26 +64,32 @@ export function resolveOpenClawCompileCacheRespawnEnv({
   replacingRuntime = false,
 }) {
   // Keep caller-owned caches when replacement would lose IPC or violate permissions.
+  if (process.permission || (typeof process.send === "function" && process.connected === true)) {
+    return undefined;
+  }
+  // glibc reads the arena limit once at startup: https://sourceware.org/glibc/manual/latest/html_node/Memory-Allocation-Tunables.html
+  const arenaEnv =
+    foregroundGateway && isMainThread && needsGatewayArenaLimit(env)
+      ? { ...env, MALLOC_ARENA_MAX: "2" }
+      : undefined;
   if (
-    process.permission ||
-    (typeof process.send === "function" && process.connected === true) ||
     env.NODE_DISABLE_COMPILE_CACHE !== undefined ||
     (env.OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED === "1" && !foregroundGateway) ||
     (!replacingRuntime && !module.getCompileCacheDir?.())
   ) {
-    return undefined;
+    return arenaEnv;
   }
   if (!directory) {
     if (!replacingRuntime || !foregroundGateway) {
-      return undefined;
+      return arenaEnv;
     }
-    const uncached = { ...env, NODE_DISABLE_COMPILE_CACHE: "1" };
+    const uncached = { ...(arenaEnv ?? env), NODE_DISABLE_COMPILE_CACHE: "1" };
     delete uncached.NODE_COMPILE_CACHE;
     return uncached;
   }
   if (foregroundGateway && isMainThread) {
     return {
-      ...env,
+      ...(arenaEnv ?? env),
       NODE_COMPILE_CACHE: directory,
       NODE_DISABLE_COMPILE_CACHE: "1",
       OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED: "gateway",
