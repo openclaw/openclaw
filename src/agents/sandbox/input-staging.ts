@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { logVerbose } from "../../globals.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import type { SandboxFsBridge } from "./fs-bridge.types.js";
 
 export type SandboxInputStager = (params: {
@@ -44,14 +46,21 @@ export function createSandboxInputStager(owner: {
       throw new Error("Sandbox input staging is shadowed by another mount");
     }
     const root = await fsRoot(owner.root);
-    for (const [file, data] of [
-      [`${directory}/.gitignore`, STAGED_INPUT_GITIGNORE],
-      [filePath, input.content],
-    ] as const) {
+    try {
+      for (const [file, data] of [
+        [`${directory}/.gitignore`, STAGED_INPUT_GITIGNORE],
+        [filePath, input.content],
+      ] as const) {
+        assertCurrent();
+        await root.create(file, data, { mode: 0o600, assertBeforeMutation: assertCurrent });
+      }
       assertCurrent();
-      await root.create(file, data, { mode: 0o600, assertBeforeMutation: assertCurrent });
+      return target.containerPath;
+    } catch (error) {
+      await root.remove(directory, { recursive: true, force: true }).catch((cleanupError) => {
+        logVerbose(`Sandbox input cleanup failed: ${formatErrorMessage(cleanupError)}`);
+      });
+      throw error;
     }
-    assertCurrent();
-    return target.containerPath;
   };
 }
