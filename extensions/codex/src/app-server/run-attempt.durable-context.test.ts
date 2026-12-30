@@ -404,19 +404,24 @@ it("prepares missed history once and adds nothing when Codex already has all of 
     const attempt = runCodexAppServerAttempt(params);
     await attempt.waitForTurnAccepted();
     const request = harness.requests.find((item) => item.method === "turn/start");
+    if (!request) {
+      throw new Error("turn/start was not sent");
+    }
     await harness.completeTurn({ threadId, turnId: "turn-1" });
     await attempt;
     await nativeHookRelayUnregisterQueue.flush();
     harness.close();
-    return { input: (request?.params as { input?: unknown }).input, prepared };
+    return { input: (request.params as { input?: unknown }).input, prepared };
   };
   try {
     const nothingMissed = await send("nothing-missed", now, []);
     const allListed = await send("all-listed", now - 10_000, texts);
     const noneListed = await send("none-listed", now - 10_000, []);
     expect.soft(allListed.input).toEqual(nothingMissed.input);
-    expect.soft(allListed.prepared.toSorted()).toEqual(texts);
-    expect.soft(noneListed.prepared.toSorted()).toEqual(texts);
+    for (const { prepared } of [allListed, noneListed]) {
+      expect.soft(prepared).toHaveLength(texts.length);
+      expect.soft(new Set(prepared)).toEqual(new Set(texts));
+    }
     for (const text of texts) {
       expect(JSON.stringify(noneListed.input)).toContain(text);
     }
