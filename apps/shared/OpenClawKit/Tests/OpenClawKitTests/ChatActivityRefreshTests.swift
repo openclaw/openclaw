@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import OpenClawKit
+import OpenClawProtocol
 import Synchronization
 import Testing
 @testable import OpenClawChatUI
@@ -96,6 +97,73 @@ struct ChatActivityRefreshTests {
             hasActiveRun: true,
             startedAt: 260)))
         checkRoster()
+    }
+
+    enum OtherChatWork: CaseIterable { case starts, openedMidRun, openedOutsideList, startsWhileReconnecting }
+
+    @MainActor @Test(arguments: OtherChatWork.allCases)
+    func `work started by another chat shows while it runs`(_ work: OtherChatWork) async throws {
+        let openedMidRun = work == .openedMidRun || work == .openedOutsideList
+        let listed = work != .openedOutsideList
+        let session = "agent:main:main"
+        let row = OpenClawChatSessionEntry(
+            key: session, updatedAt: 100, sessionId: "one", hasActiveRun: openedMidRun)
+        let model = OpenClawChatViewModel(sessionKey: session, transport: TestChatTransport(
+            historyResponses: [],
+            listSessionsHook: { _ in
+                .init(ts: 1, path: nil, count: listed ? 1 : 0, defaults: nil, sessions: listed ? [row] : [])
+            }))
+        defer { model.detachTransport() }
+        await model.fetchSessions(limit: 50)
+        if !listed { model.retainedActiveSession = row }
+        let held: Set<String> = work == .startsWhileReconnecting ? ["run-held"] : []
+        model.pendingRuns = held
+        model.holdRunsAcrossGap()
+
+        func receive(_ seq: Int, _ stream: String, in key: String, _ data: [String: String]) throws {
+            let name = stream == "tool" ? "session.tool" : "agent"
+            let frame = EventFrame(type: "event", event: name, payload: AnyCodable([
+                "runId": AnyCodable("run-\(key)"), "seq": AnyCodable(seq), "stream": AnyCodable(stream),
+                "ts": AnyCodable(1000 + seq), "sessionKey": AnyCodable(key), "agentId": AnyCodable("main"),
+                "data": AnyCodable(data.mapValues { AnyCodable($0) }),
+            ]))
+            try model.handleTransportEvent(#require(OpenClawChatGatewayPayloadCodec.event(from: frame)))
+        }
+        for (offset, key) in ["agent:main:other", session].enumerated() {
+            if !openedMidRun { try receive(1 + offset, "lifecycle", in: key, ["phase": "start"]) }
+            try receive(3 + offset, "item", in: key, [
+                "kind": "preamble", "itemId": "note-\(offset)", "phase": "end", "progressText": "Reading the report",
+            ])
+            try receive(5 + offset, "tool", in: key, ["phase": "start", "name": "exec", "toolCallId": "call-\(offset)"])
+            #expect(model.pendingRuns == (offset == 0 ? held : ["run-\(session)"]))
+        }
+        #expect(model.narration.projecting([]).map(\.rawText) == ["Reading the report"])
+        #expect(Array(model.turnToolCallsById.keys) == ["call-1"])
+    }
+
+    @MainActor @Test(arguments: [false, true])
+    func `work that carries the chat's own ID is not followed as a separate run`(openedMidRun: Bool) async {
+        let session = "agent:main:main"
+        let row = OpenClawChatSessionEntry(
+            key: session, updatedAt: 100, sessionId: "one", hasActiveRun: openedMidRun)
+        let model = OpenClawChatViewModel(sessionKey: session, transport: TestChatTransport(
+            historyResponses: [],
+            listSessionsHook: { _ in
+                .init(ts: 1, path: nil, count: 1, defaults: nil, sessions: [row])
+            }))
+        defer { model.detachTransport() }
+        model.sessionId = "one"
+        await model.fetchSessions(limit: 50)
+
+        model.handleTransportEvent(.agent(OpenClawAgentEventPayload(
+            runId: "one",
+            seq: 1,
+            stream: openedMidRun ? "tool" : "lifecycle",
+            ts: 1001,
+            data: ["phase": AnyCodable("start"), "name": AnyCodable("exec"), "toolCallId": AnyCodable("call-1")],
+            sessionKey: session,
+            agentId: "main")))
+        #expect(model.pendingRuns.isEmpty)
     }
 
     @MainActor @Test func `events that change nothing do not notify activity readers`() async {

@@ -90,12 +90,3 @@ export function resolvePackageTimeoutMs(
 ): number {
   return configuredTimeoutMs(key, cfg, env) ?? fallbackMs;
 }
-
-export function resolvePackageTimeoutSeconds(
-  key: string,
-  fallbackSeconds: number,
-  cfg?: TimeoutSettings,
-): number {
-  const value = configuredTimeoutMs(key, cfg);
-  return value === undefined ? fallbackSeconds : Math.ceil(value / 1000);
-}
