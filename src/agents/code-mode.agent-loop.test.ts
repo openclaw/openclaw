@@ -441,7 +441,14 @@ describe("Code Mode agent-loop error recovery", () => {
     expect(await readFile(join(state.workspaceDir, "executions.txt"), "utf8")).toBe("run\n");
   });
 
-  it.for(["exec", "process poll", "queued exec", "queued process poll"])(
+  it.for([
+    "exec",
+    "process poll",
+    "queued exec",
+    "queued long exec",
+    "queued short execs",
+    "queued process poll",
+  ])(
     "delivers input during %s and keeps the exact result",
     async (waitKind, { onTestFinished }) => {
       const { state, shell, scopeKey } = await nativeExecFixture(
@@ -478,7 +485,13 @@ describe("Code Mode agent-loop error recovery", () => {
         embeddedSession: true,
         execInput: {
           code: !polling
-            ? `return (await exec({command:${JSON.stringify(command)}})).aggregated;`
+            ? waitKind === "queued short execs"
+              ? `const held = exec({command:${JSON.stringify(command)}});
+                 let done = false;
+                 held.then(() => { done = true; });
+                 while (!done) await exec({command:${JSON.stringify(nodeCommand("setTimeout(() => {}, 400)"))}});
+                 return (await held).aggregated;`
+              : `return (await exec({command:${JSON.stringify(command)}})).aggregated;`
             : `let result = await exec({command:${JSON.stringify(command)}, background:true});
              const sessionId = result.sessionId;
              while (result.status === "running") {

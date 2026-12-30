@@ -12,7 +12,9 @@ import {
   type CodeModeRunOwner,
 } from "./code-mode-state.js";
 
-export type CodeModeCallBudget = { deadlineMs: number };
+export type CodeModeCallBudget = { deadlineMs: number; steeredCommandEndMs?: number };
+
+const STEERED_COMMAND_GRACE_MS = 3_000;
 
 export function usableResumeBudgetMs(
   deadlineMs: number,
@@ -44,20 +46,30 @@ export async function waitForRequiredCodeModePending(
   params: {
     signal: AbortSignal;
     owner: CodeModeRunOwner;
+    budget: CodeModeCallBudget;
     catalogProjection: CodeModeCatalogProjection;
   },
   reserveForSteering: () => boolean,
 ): Promise<boolean> {
   const input = getAgentToolExecutionContext()?.pendingInput;
   const yieldWait = new AbortController();
+  let commandGrace: ReturnType<typeof setTimeout> | undefined;
   const onInput = () => {
-    if (yieldWait.signal.aborted || !input?.hasPending("wait")) {
+    if (yieldWait.signal.aborted) {
       return;
     }
+    if (!input?.hasPending("wait")) {
+      params.budget.steeredCommandEndMs = undefined;
+      return;
+    }
+    const commandEndMs = (params.budget.steeredCommandEndMs ??=
+      performance.now() + STEERED_COMMAND_GRACE_MS);
+    const commandGraceMs = input.hasPending() ? 0 : commandEndMs - performance.now();
     const outstanding = pending.filter((entry) => !entry.settled);
+    let commandHoldsInput = false;
     if (
-      outstanding.length &&
-      outstanding.every((entry) => {
+      !outstanding.length ||
+      !outstanding.every((entry) => {
         if (entry.method !== "callValue" || typeof entry.args[0] !== "string") {
           return false;
         }
@@ -65,10 +77,21 @@ export async function waitForRequiredCodeModePending(
         if (!tool || tool.id !== `openclaw:core:${tool.name}`) {
           return false;
         }
-        return tool.name === "exec" ? input.hasPending() : isSteeringWait(tool.name, entry.args[1]);
-      }) &&
-      reserveForSteering()
+        if (tool.name === "exec") {
+          commandHoldsInput ||= commandGraceMs > 0;
+          return true;
+        }
+        return isSteeringWait(tool.name, entry.args[1]);
+      })
     ) {
+      return;
+    }
+    if (commandHoldsInput) {
+      clearTimeout(commandGrace);
+      commandGrace = setTimeout(onInput, Math.ceil(commandGraceMs) + 1);
+      return;
+    }
+    if (reserveForSteering()) {
       yieldWait.abort();
     }
   };
@@ -86,6 +109,7 @@ export async function waitForRequiredCodeModePending(
     );
     return yieldWait.signal.aborted && !params.signal.aborted;
   } finally {
+    clearTimeout(commandGrace);
     unsubscribe?.();
   }
 }
