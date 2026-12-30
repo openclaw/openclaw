@@ -512,7 +512,7 @@ describe("self-woken continuation projection", () => {
     ];
     for (const visible of [messages.slice(0, 3), messages]) {
       const sessionKey = `agent:main:dashboard:late-receipt-${visible.length}`;
-      const frames = historyFrames(sessionKey, visible).map((frame) => [
+      const reported = historyFrames(sessionKey, visible).map((frame) => [
         frame.runId,
         frame.parts
           .flatMap(chatItemGroups)
@@ -520,7 +520,7 @@ describe("self-woken continuation projection", () => {
             group.messages.map(({ message }) => readSessionMessageIdentity(message)?.id),
           ),
       ]);
-      expect(frames).toEqual([
+      expect(reported).toEqual([
         ["ask", [readSessionMessageIdentity(visible[1])?.id]],
         [
           "announce",
