@@ -165,6 +165,7 @@ import {
   resolveMockSubagentTurn,
   splitMockConversationContext,
   isMockSubagentSettledWake,
+  hasReceiptError,
   hasToolOutput,
   scenarioPromptDigest,
   extractToolOutput,
@@ -188,7 +189,11 @@ import {
 import { createMockOpenAiRequestLog } from "./mock-openai-request-log.js";
 import { writeMockOpenAiResponsesHttp } from "./mock-openai-responses-http.js";
 import { attachQaMockResponsesWebSocketServer } from "./mock-openai-responses-websocket.js";
-import { imageGenerationFailed, resolveActiveScenarioTask } from "./mock-openai-scenario-task.js";
+import {
+  imageGenerationFailed,
+  missingReadError,
+  resolveActiveScenarioTask,
+} from "./mock-openai-scenario-task.js";
 import {
   buildSlackOwnedRequesterEvents,
   readSlackProgressTurn,
@@ -543,10 +548,30 @@ async function buildResponsesPayload(
   } = options.completion;
   const buildToolCallEventsWithArgs = (name: string, args: Record<string, unknown>) =>
     buildScenarioToolCallEvents(toolDeclarationBody, name, args);
-  const assistantReply = () =>
-    buildAssistantEvents(
+  const assistantReply = () => {
+    const { completedToolArgs, readState, toolOutputStructuredError } = options.completion;
+    const path = completedToolArgs?.path;
+    if (
+      completedToolName === "read" &&
+      (toolOutputStructuredError === true ||
+        (hasCodeModeControlOutput &&
+          (readState === "failed" ||
+            (codeModeControlJson?.status === "completed" &&
+              hasReceiptError(codeModeControlJson.value)))) ||
+        (toolJson?.tool === "read" &&
+          toolJson.status === "error" &&
+          typeof toolJson.error === "string") ||
+        (toolOutputStructuredError === undefined &&
+          typeof path === "string" &&
+          missingReadError("read", toolOutput, false, undefined, path.split(/[/\\]/u).at(-1)) ===
+            "ENOENT"))
+    ) {
+      return buildAssistantEvents("The requested file could not be read.");
+    }
+    return buildAssistantEvents(
       buildAssistantText(input, body, options.completion.rawToolOutput, options.activeTask),
     );
+  };
   if (options.requestKind === "compaction-summary") {
     return buildCompactionSummaryEvents(allInputText, options.compactionSummaryFaultMode);
   }

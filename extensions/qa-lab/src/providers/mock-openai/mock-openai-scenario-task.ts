@@ -26,6 +26,7 @@ export function missingReadError(
   output: string,
   knownRead: boolean,
   isError?: boolean,
+  expectedPath: string = QA_MISSING_READ_PATH,
 ): string | null | undefined {
   let errorFlag = isError;
   let diagnostic = output.trim();
@@ -109,7 +110,7 @@ export function missingReadError(
     return path
       .replace(/^['"]|['"]$/gu, "")
       .split(/[/\\]/u)
-      .at(-1) === QA_MISSING_READ_PATH
+      .at(-1) === expectedPath
       ? "ENOENT"
       : undefined;
   }

@@ -4706,6 +4706,24 @@ describe("qa mock openai server", () => {
       expect(resumed.content.some((block) => block.type === "tool_use")).toBe(false);
       expect((await retry("I'll check the file.")).stop_reason).toBe("tool_use");
       expect((await retry(answer.content, prompt)).stop_reason).toBe("tool_use");
+      for (const result of [
+        makeAnthropicErrorToolResult(read?.id, "EACCES: permission denied"),
+        anthropicResult(
+          read?.id,
+          JSON.stringify({ status: "error", tool: "read", error: "EACCES" }),
+        ),
+      ]) {
+        const denied = await anthropicJson(server, {
+          tools,
+          messages: [user, { role: "assistant", content: first.content }, result],
+        });
+        expect(denied.content[0]?.text).toBe("The requested file could not be read.");
+        const again = await retry(denied.content);
+        expect(again.content.find((block) => block.type === "tool_use")).toMatchObject({
+          name: "read",
+          input: read?.input,
+        });
+      }
     },
   );
 
@@ -4732,6 +4750,19 @@ describe("qa mock openai server", () => {
       expectNoTool(await respondOpenAi(server, userInputs(prompt, final, resume)));
       const unfinished = { ...final, content: "I could not read the file before compaction." };
       findToolCall(await respondOpenAi(server, userInputs(prompt, unfinished, resume)), "read");
+      const failed = await openAiReply(
+        server,
+        userInputs(
+          prompt,
+          call,
+          toolResult(callIdOf(call, "read"), "File not found: QA_KICKOFF_TASK.md."),
+        ),
+      );
+      expect(failed).toBe("The requested file could not be read.");
+      findToolCall(
+        await respondOpenAi(server, userInputs(prompt, { ...assistant, content: failed }, resume)),
+        "read",
+      );
     }
   });
 
@@ -4784,6 +4815,7 @@ describe("qa mock openai server", () => {
       const id = name === "read" ? "ordinary-read" : "direct-exec";
       for (const result of [
         { status: "waiting", runId: id },
+        { status: "failed", reference: id },
         { status: "completed", value: { status: "waiting", runId: `${id}-completed-value` } },
       ]) {
         const body = await anthropicJson(server, {
@@ -4796,6 +4828,9 @@ describe("qa mock openai server", () => {
         });
         expect(body.stop_reason).toBe("end_turn");
         expect(body.content.some((block) => block.type === "tool_use")).toBe(false);
+        if (name === "read") {
+          expect(body.content[0]?.text).toContain("Read seeded QA material");
+        }
       }
     },
   );
