@@ -213,23 +213,18 @@ fn can_repair_target(
     // Only portable registrations store a version. Once we have a command
     // record, an offline native binary and a renamed image are distinct.
     let original = entry.string("Desktop Entry", REGISTERED_EXEC).ok();
-    let keeps_record = original
-        .as_deref()
-        .is_some_and(|saved| desktop_exec(target).as_deref() == Some(saved));
-    if previous != target || !keeps_record {
-        // Only adopt a command while its launch settings are intact.
-        // Tauri omits the MIME delimiter and preserves ours when it appends
-        // Exec. A second MIME type would also be redirected by a repair.
-        let matching_type = entry.value("Desktop Entry", "MimeType").is_ok_and(|value| {
-            if original.is_some() {
-                value.strip_suffix(';') == Some(mime)
-            } else {
-                value.as_str() == mime
-            }
-        });
-        if !matching_type || !matches!(entry.boolean("Desktop Entry", "Terminal"), Ok(false)) {
-            return false;
+    // Removing the type opts out even if the command still matches. Tauri
+    // omits the delimiter on creation and preserves ours when appending
+    // Exec. Never redirect additional types along with this scheme.
+    let matching_type = entry.value("Desktop Entry", "MimeType").is_ok_and(|value| {
+        if original.is_some() {
+            value.strip_suffix(';') == Some(mime)
+        } else {
+            value.as_str() == mime
         }
+    });
+    if !matching_type || !matches!(entry.boolean("Desktop Entry", "Terminal"), Ok(false)) {
+        return false;
     }
     if let Some(original) = original.as_deref() {
         if recorded.is_some() != image_version.is_some() {
@@ -476,6 +471,7 @@ fn saved_registration(
         others.retain(|id| *id != xdg);
     }
     let mut selected = false;
+    let mut check_association = true;
     let mut offline_choice = false;
     let mut assign = query.is_ok() && others.is_empty();
     let mut replace_bare = false;
@@ -503,7 +499,24 @@ fn saved_registration(
                 }
                 return Err(error.into());
             }
-            if !entry.has_group(DEFAULTS) || !entry.has_key(DEFAULTS, mime)? {
+            // MIME Applications §3. Only generic lists can add or remove
+            // associations. The first mention wins through the directory
+            // containing our launcher, even without a saved default.
+            if check_association && name == "mimeapps.list" {
+                let lists = |group: &str| {
+                    entry
+                        .string_list(group, mime)
+                        .is_ok_and(|ids| ids.iter().any(|id| id.as_str() == generated))
+                };
+                if lists("Removed Associations") {
+                    return Ok(Registration::Keep);
+                }
+                check_association = !lists("Added Associations");
+            }
+            if (selected && others.is_empty())
+                || !entry.has_group(DEFAULTS)
+                || !entry.has_key(DEFAULTS, mime)?
+            {
                 continue;
             }
             let ids = entry.string_list(DEFAULTS, mime)?;
@@ -565,9 +578,17 @@ fn saved_registration(
             others.retain(|id| !ids.iter().any(|fallback| fallback.as_str() == *id));
             // With no XDG result, GIO can fall through a missing first
             // choice to the next file. Repair only the preferred launcher.
-            if others.is_empty() || (xdg.is_empty() && first.as_str() == generated) {
-                return Ok(Registration::Repair);
+            if xdg.is_empty() && first.as_str() == generated {
+                others.clear();
             }
+        }
+        // The first applications directory is the user's. Lower data
+        // directories cannot remove this association.
+        if legacy.is_some() {
+            check_association = false;
+        }
+        if selected && others.is_empty() && !check_association {
+            return Ok(Registration::Repair);
         }
     }
     if !selected && (offline_choice || !others.is_empty()) {
@@ -702,7 +723,7 @@ pub(crate) fn register_linux(
     let Some(exec) = desktop_exec(target) else {
         return Ok(());
     };
-    let moved = if installed {
+    let write_launcher = if installed {
         entry.load_from_file(
             &file,
             KeyFileFlags::KEEP_COMMENTS | KeyFileFlags::KEEP_TRANSLATIONS,
@@ -736,7 +757,10 @@ pub(crate) fn register_linux(
                 entry.remove_key("Desktop Entry", IMAGE_VERSION)?;
             }
         }
-        restore_order || command.as_str() != exec
+        registered.is_none()
+            || restore_order
+            || command.as_str() != exec
+            || entry.value("Desktop Entry", IMAGE_VERSION).ok().as_deref() != image_version
     } else {
         if !owns_entry(&generated, Some(&file), None)? {
             return Ok(());
@@ -748,24 +772,9 @@ pub(crate) fn register_linux(
         entry.set_boolean("Desktop Entry", "Terminal", false);
         true
     };
-    // The generic cacheless scan looks for a literal trailing delimiter,
-    // which older Tauri entries omitted. Preserve any other advertised types.
-    let types = entry.value("Desktop Entry", "MimeType").unwrap_or_default();
-    let needs_type = !types.split(';').any(|value| value == mime);
-    // Preserve the package version even if a user renames the AppImage.
-    let recorded = entry.value("Desktop Entry", IMAGE_VERSION).ok();
-    let changed =
-        moved || needs_type || !types.ends_with(';') || recorded.as_deref() != image_version;
-    if changed {
-        let mut list = types.to_string();
-        if !list.is_empty() && !list.ends_with(';') {
-            list.push(';');
-        }
-        if needs_type {
-            list.push_str(&mime);
-            list.push(';');
-        }
-        entry.set_value("Desktop Entry", "MimeType", &list);
+    if write_launcher {
+        // The generic cacheless scan needs a literal trailing delimiter.
+        entry.set_value("Desktop Entry", "MimeType", &format!("{mime};"));
         entry.set_string("Desktop Entry", "Exec", &exec);
         entry.set_string("Desktop Entry", REGISTERED_EXEC, &exec);
         if let Some(version) = image_version {
@@ -774,7 +783,7 @@ pub(crate) fn register_linux(
         entry.save_to_file(&file)?;
     }
     // A previous run may have saved the command without an indexer installed.
-    let cached = !changed && is_indexed(&applications, &mime, &generated);
+    let cached = !write_launcher && is_indexed(&applications, &mime, &generated);
     let indexed = if cached {
         true
     } else {
@@ -1227,6 +1236,15 @@ mod tests {
         assert!(repair(Some(version)));
         entry.set_string("Desktop Entry", "MimeType", &format!("{mime};text/plain;"));
         assert!(!repair(Some(version)));
+        entry.remove_key("Desktop Entry", "MimeType").unwrap();
+        assert!(!can_repair_target(
+            &entry,
+            &previous,
+            &previous,
+            "OpenClaw",
+            mime,
+            Some(version)
+        ));
     }
 
     #[cfg(target_os = "linux")]

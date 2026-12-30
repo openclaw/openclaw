@@ -329,6 +329,33 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_current_handler()
         record("restart registers a handler when the saved default list is empty")
         preferences.unlink()
+        # Removing the advertised scheme is different from losing an index.
+        original = generated.read_bytes()
+        opted_out = original.replace(f"MimeType={mime};\n".encode(), b"")
+        if opted_out == original:
+            raise RuntimeError("No advertised URL scheme to remove")
+        generated.write_bytes(opted_out)
+        cache.unlink(missing_ok=True)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        if generated.read_bytes() != opted_out or preferences.exists():
+            raise RuntimeError("Restart restored an explicitly removed MIME type")
+        record("restart respects a removed URL scheme even at the same path")
+
+        # A desktop can also persist a removal outside the launcher itself.
+        generated.unlink()
+        removed = f"[Removed Associations]\n{mime}={generated.name};\n".encode()
+        preferences.write_bytes(removed)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        if preferences.read_bytes() != removed or generated.exists():
+            raise RuntimeError("Restart reclaimed an explicitly removed association")
+        preferences.unlink()
+        generated.write_bytes(original)
+        record("restart respects a removal in mimeapps.list without a default")
+
         inactive = preferences.with_name("other-mimeapps.list")
         broken = b"[Default Applications]\nbroken\n"
         for invalid, moved in ((preferences, False), (preferences, True), (inactive, False)):
