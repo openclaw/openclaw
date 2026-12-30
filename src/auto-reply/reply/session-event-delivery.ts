@@ -35,6 +35,11 @@ const UNCONFIRMED_ANSWER = {
 
 const WITHHELD_PROGRESS = { visibleReplySent: false } as const;
 
+const WITHHELD_STATUS = {
+  visibleReplySent: false,
+  suppression: { reason: "channel_transform" },
+} as const;
+
 async function prepareSessionEventDelivery(
   route: DeliveryContext,
   assertCurrent: () => void,
@@ -105,7 +110,9 @@ export function createSessionEventReplyDelivery(params: {
     deliver: (
       payload: ReplyPayload,
       kind: "tool" | "block" | "final",
-    ) => Promise<typeof UNCONFIRMED_ANSWER | typeof WITHHELD_PROGRESS | undefined>;
+    ) => Promise<
+      typeof UNCONFIRMED_ANSWER | typeof WITHHELD_PROGRESS | typeof WITHHELD_STATUS | undefined
+    >;
     confirmSources: () => Promise<void>;
   } = {
     delivered: false,
@@ -176,7 +183,7 @@ export function createSessionEventReplyDelivery(params: {
           }
           return UNCONFIRMED_ANSWER;
         }
-        return WITHHELD_PROGRESS;
+        return kind === "final" ? WITHHELD_STATUS : WITHHELD_PROGRESS;
       }
       if (saved?.reportRoute !== undefined) {
         const target = params.target();

@@ -97,6 +97,8 @@ type Waiting = Omit<OwedWake, "admit"> & {
    */
   standIn?: ExecRequestOwner;
   parts: Part[];
+  /** The reply reader of every folded part. */
+  replyReaders: NonNullable<SessionEventOptions["readYieldedSourceReplies"]>[];
   releaseRequest: () => void;
   /** The loop is working on it, so only the loop may end it: its row may already hold others. */
   taken?: boolean;
@@ -167,6 +169,9 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
       admits: new Set([admit]),
       standIn,
       parts: [part],
+      replyReaders: wake.options?.readYieldedSourceReplies
+        ? [wake.options.readYieldedSourceReplies]
+        : [],
       // Stop saves its decision at once; the loop may be asleep and only tidies up afterwards.
       releaseRequest: holdExecRequestOwners(
         requestOwners,
@@ -388,6 +393,7 @@ async function gather(
     head.admits = admits;
     for (const item of others) {
       head.parts.push(...item.parts);
+      head.replyReaders.push(...item.replyReaders);
       item.releaseRequest();
       waiting.splice(waiting.indexOf(item), 1);
     }
@@ -435,6 +441,8 @@ async function runTurn(item: Waiting, target: SessionEventTarget): Promise<Sessi
         withExecRequestOwners(
           {
             ...item.options,
+            readYieldedSourceReplies: () =>
+              new Set(item.replyReaders.flatMap((read) => [...read()])),
             agentId: owed.to.agentId,
             sessionKey: owed.to.sessionKey,
             source: owed.kind,

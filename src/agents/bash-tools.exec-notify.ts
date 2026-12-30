@@ -715,6 +715,7 @@ async function notifyOnExit(
             options: {
               ...eventOptions,
               readYieldedSourceReplies: () => {
+                session.exitInWake = true;
                 session.yieldedSourceReplies?.forEach((reply) => sourceReplies.add(reply));
                 return sourceReplies;
               },

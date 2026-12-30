@@ -15,7 +15,7 @@ import {
   type ExecRequestOwner,
 } from "../../infra/exec-request-context.js";
 import type { QueuedFollowupReplyDelivery } from "../get-reply-options.types.js";
-import type { ReplyPayload } from "../reply-payload.js";
+import { setReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
 import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
@@ -73,6 +73,7 @@ async function yieldFor(
 }
 
 function wakeDelivery(command: ProcessSession) {
+  command.exitInWake = true;
   const waiting = new Set(command.yieldedSourceReplies);
   const onDelivered = vi.fn();
   const delivery = createSessionEventReplyDelivery({
@@ -262,26 +263,48 @@ it("records a file as suppressed when the request took no text", async () => {
   expect(onDelivered).not.toHaveBeenCalled();
 });
 
-it("closes the record of a file when two commands end in the same wake", async () => {
+it.each(["closes", "keeps"] as const)(
+  "%s the record of a file when two commands end in the same wake",
+  async (end) => {
+    const [source, other] = [request(), request()];
+    if (end === "keeps") {
+      other.mockRejectedValue(new Error("store is full"));
+    }
+    const commands = ["one", "two"].map((id) => startCommand(`${end}-${id}`, `${end}-run`));
+    await yieldFor(`${end}-run`, source, commands);
+    await yieldFor(`${end}-later`, other, commands);
+    commands[1]!.exitInWake = true;
+    const { delivery } = wakeDelivery(commands[0]!);
+    const file = { mediaUrl: "file:///chart.png" };
+    vi.mocked(settleReplyPendingFinalDelivery).mockClear();
+    await delivery.deliver(file, "final");
+    await delivery.confirmSources();
+    expect(source).toHaveBeenCalledOnce();
+    expect(other).toHaveBeenCalledOnce();
+    expect(vi.mocked(settleReplyPendingFinalDelivery).mock.calls).toEqual(
+      end === "closes" ? [[file, "suppressed", ["unknown"]]] : [],
+    );
+  },
+);
+
+it("suppresses a waiting status that the request does not get", async () => {
+  const command = startCommand("status", "status-run");
+  await yieldFor("status-run", request(), [command]);
+  const status = setReplyPayloadMetadata({ text: "waiting" }, { continuationStatus: true });
+  expect(await wakeDelivery(command).delivery.deliver(status, "final")).toEqual({
+    visibleReplySent: false,
+    suppression: { reason: "channel_transform" },
+  });
+});
+
+it("does not wait for a service that the same turn started", async () => {
   const source = request();
-  const commands = ["folded-one", "folded-two"].map((id) => startCommand(id, "folded-run"));
-  await yieldFor("folded-run", source, commands);
-  const { delivery } = wakeDelivery(commands[0]!);
-  const file = { mediaUrl: "file:///chart.png" };
-  await delivery.deliver(file, "final");
-  await delivery.confirmSources();
-  expect(source).not.toHaveBeenCalled();
-  vi.mocked(settleReplyPendingFinalDelivery).mockClear();
-  for (const command of commands) {
-    markExitNoticeAdopted(command);
-    settleNotifyOnExit(command);
-    deleteSession(command.id);
-  }
-  await new Promise(setImmediate);
-  expect(source).toHaveBeenCalledOnce();
-  expect(vi.mocked(settleReplyPendingFinalDelivery).mock.calls).toEqual([
-    [file, "suppressed", ["unknown"]],
-  ]);
+  const service = startCommand("service", "service-run");
+  service.independentService = true;
+  const command = startCommand("beside-service", "service-run");
+  await yieldFor("service-run", source, [service, command]);
+  await finish(command, undefined, false);
+  expect(source.mock.calls).toMatchObject([[{ completion: { kind: "failed" } }]]);
 });
 
 it.each(["rejects it", "still waits"])(

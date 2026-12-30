@@ -117,6 +117,8 @@ export interface ProcessSession {
   resumeOwnerRunId?: string;
   yieldWakeListeners?: Set<(adopted: boolean) => void>;
   yieldedSourceReplies?: Set<YieldedSourceReply>;
+  /** True once a wake turn has this exit, so that turn answers for the command. */
+  exitInWake?: true;
   runWaitsForExit?: true;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
@@ -423,6 +425,7 @@ export function waitForExecYieldWake(
         matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }),
       )
     : [];
+  const ownCommands = own.filter((session) => !session.independentService);
   const waiting: ProcessSession[] = [];
   const owners: ExecRequestOwner[] = [];
   let pending = 0;
@@ -431,12 +434,15 @@ export function waitForExecYieldWake(
       ? awaited.filter(
           (session) =>
             session.yieldWaiterRunId &&
+            !session.independentService &&
             !waiting.includes(session) &&
             !session.yieldedSourceReplies?.size,
         )
       : [];
   if (sourceReply) {
-    sourceReply.awaitsOtherCommands = () => pending > 1 || earlierCommands().length > 0;
+    sourceReply.awaitsOtherCommands = () =>
+      earlierCommands().length > 0 ||
+      waiting.some((session) => !session.exitInWake && session.yieldWakeListeners?.has(settled));
     sourceReply.wasStopped = () =>
       waiting.some((session) => session.requestCancelled) ||
       owners.some((owner) => owner.signal.aborted);
@@ -475,7 +481,7 @@ export function waitForExecYieldWake(
       }
     }
   };
-  awaitCommands(own.length ? own : awaited);
+  awaitCommands([ownCommands, own, awaited].find((commands) => commands.length > 0) ?? []);
   return wake.promise;
 }
 

@@ -129,6 +129,7 @@ function owed(
     execDelivery?: SessionEventOptions["execDelivery"];
     mcpTask?: true;
     replies?: ReadonlySet<YieldedSourceReply>;
+    read?: () => ReadonlySet<YieldedSourceReply>;
     onStartFailed?: () => void;
   } = {},
 ) {
@@ -148,7 +149,10 @@ function owed(
     requester: options.requester ?? "owner",
     options: {
       ...(options.request && withExecRequestOwners({}, [options.request])),
-      ...(options.replies && { peekYieldedSourceReplies: () => options.replies! }),
+      ...(options.replies && {
+        peekYieldedSourceReplies: () => options.replies!,
+        readYieldedSourceReplies: options.read ?? (() => options.replies!),
+      }),
     },
     admit: options.admit ?? (async () => ({ target })),
     onStartFailed: options.onStartFailed,
@@ -166,10 +170,14 @@ test("results share a turn only when the same waiting requests await them", asyn
     send: async () => [],
   });
   const [first, second] = [waitingReply(), waitingReply()];
-  owed("a", { replies: new Set([first]) });
-  owed("b", { replies: new Set([first]) });
+  const [readA, readB] = [vi.fn(() => new Set([first])), vi.fn(() => new Set([first]))];
+  owed("a", { replies: new Set([first]), read: readA });
+  owed("b", { replies: new Set([first]), read: readB });
   await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual(["a\nb"]);
+  expect(mocks.enqueue.mock.lastCall![1].readYieldedSourceReplies!()).toEqual(new Set([first]));
+  expect(readA).toHaveBeenCalledOnce();
+  expect(readB).toHaveBeenCalledOnce();
 
   owed("c", { replies: new Set([first]) });
   owed("d", { replies: new Set([second]) });
