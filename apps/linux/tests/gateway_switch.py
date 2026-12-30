@@ -1140,6 +1140,30 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("XDG still resolves the old AppImage path")
             if preferences.read_bytes() != single_default or lower.read_bytes() != saved_router:
                 raise RuntimeError("Moving a selected AppImage changed saved preferences")
+            # After clearing a removal, XFCE can select a legacy launcher
+            # whose shared declaration is still withdrawn.
+            router.write_text(direct)
+            preferences.unlink()
+            cache.unlink(missing_ok=True)
+            desktop.write_bytes(single_default)
+            private = legacy_entry.replace(str(previous), str(outer)).replace(
+                f"MimeType={mime}\n", f"MimeType=\nX-OpenClaw-Removed={mime}\n"
+            )
+            generated.write_text(private)
+            os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+            app = restart_for_registration(inner)
+            if not set(private.splitlines()).issubset(generated.read_text().splitlines()):
+                raise RuntimeError("Adoption changed the withdrawn launcher's command or types")
+            outer = outer.rename(outer.with_name("Relocated.AppImage"))
+            os.environ["APPIMAGE"] = str(outer)
+            app = restart_for_registration(inner)
+            expect_current_handler(outer, declaration="")
+            del os.environ["XDG_CURRENT_DESKTOP"]
+            if desktop.read_bytes() != single_default or lower.read_bytes() != saved_router or cache.exists():
+                raise RuntimeError("An XFCE-only move changed shared routing")
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("The desktop-only AppImage replaced the shared router")
+            desktop.unlink()
             lower.unlink()
         finally:
             del os.environ["APPIMAGE"], os.environ["APPDIR"]

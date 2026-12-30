@@ -1240,7 +1240,10 @@ pub(crate) fn register_linux(
                 set_position(None)?;
                 cached = false;
             }
-            if !defer {
+            // A saved desktop choice can still launch a withdrawn image.
+            // Retain its command record across a move without restoring
+            // the shared association or changing the other desktop's route.
+            if !(defer || (record_only && withdrawn && types.is_empty())) {
                 return Ok(());
             }
         }
