@@ -292,6 +292,7 @@ export async function openRepositoryCaptureTransport(
           kind: "repository",
           repository: (await store.get(repository.workspaceId))!,
         }),
+        resolveDeletedSessionWorktree: async () => undefined,
       }),
     );
     events.length = 0;

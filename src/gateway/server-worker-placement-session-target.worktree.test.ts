@@ -15,11 +15,14 @@ import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import {
   WorkerDispatchTargetChangedError,
+  createWorkerPlacementNodeWorkspaceBindingResolver,
+  resolveDeletedSessionWorktree,
   resolveWorkerPlacementSessionTarget,
   type WorkerPlacementSessionRuntime,
 } from "./server-worker-placement-session-target.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 import { resolveCanonicalSessionEntryFromStoreKeys } from "./session-utils-store.js";
+import type { WorkerSessionPlacementRecord } from "./worker-environments/placement-store.js";
 import { WorkerPlacementWorkspaceUnavailableError } from "./worker-environments/placement-workspace-unavailable.js";
 
 afterEach(() => resetConfigRuntimeState());
@@ -258,4 +261,49 @@ test("prepares concurrent empty workspaces while another session registers its c
       readGate.release();
       (await pending.catch(() => undefined))?.[Symbol.dispose]();
     }
+  }));
+
+test("binds an active placement to its live worktree after the session entry is deleted", () =>
+  withEmptyTargetState("deleted-entry-placement-", async () => {
+    const fixture = targetFixture("agent:main:cron:job:run:finished");
+    const worktree = await createWorktree("deleted-entry", fixture.identity.sessionKey);
+    const placement = {
+      ...fixture.identity,
+      state: "active",
+      generation: 1,
+      environmentId: "env-node",
+      activeOwnerEpoch: 3,
+      remoteWorkspaceDir: "/remote/workspace",
+      workspaceBaseManifestRef: "manifest-ref",
+    } as WorkerSessionPlacementRecord;
+    const runtime = sessionRuntime();
+    const resolve = createWorkerPlacementNodeWorkspaceBindingResolver({
+      placements: { get: () => placement, getAsync: async () => placement },
+      resolveWorkspace: async (identity) => {
+        using resolved = await resolveWorkerPlacementSessionTarget({
+          ...identity,
+          sessionRuntime: runtime,
+          config: getRuntimeConfig(),
+          errorMessage: "dispatch requires a session-owned workspace",
+        });
+        return resolved.workspace;
+      },
+      resolveDeletedSessionWorktree: (identity) =>
+        resolveDeletedSessionWorktree({
+          ...identity,
+          sessionRuntime: runtime,
+          config: getRuntimeConfig(),
+        }),
+    });
+    const binding = { environmentId: "env-node", ownerEpoch: 3, sessionId: placement.sessionId };
+
+    await expect(resolve(binding)).resolves.toEqual({
+      source: { kind: "local", path: worktree.path },
+      manifestRef: "manifest-ref",
+      remoteWorkspaceDir: "/remote/workspace",
+      sessionKey: fixture.identity.sessionKey,
+    });
+
+    await fixture.write({ sessionId: "replacement-session" });
+    await expect(resolve(binding)).rejects.toBeInstanceOf(WorkerPlacementWorkspaceUnavailableError);
   }));

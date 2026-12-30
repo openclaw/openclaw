@@ -537,9 +537,35 @@ export const loadWorkerPlacementSessionRuntimeModule = createLazyRuntimeModule(a
   };
 });
 
+export async function resolveDeletedSessionWorktree(params: {
+  sessionRuntime: WorkerPlacementSessionRuntime;
+  config: OpenClawConfig;
+  sessionKey: string;
+  agentId: string;
+}): Promise<WorkerSessionWorkspace | undefined> {
+  const target = await resolveWorkerPlacementSessionStoreTarget(
+    params.sessionRuntime,
+    params.config,
+    params,
+  );
+  if (
+    params.sessionRuntime.resolveCanonicalSessionEntryFromStoreKeys(target.store, target.storeKeys)
+  ) {
+    return undefined;
+  }
+  const worktree = await params.sessionRuntime.managedWorktrees.findLiveByOwner(
+    "session",
+    target.canonicalKey,
+  );
+  return worktree ? { kind: "local", path: worktree.path } : undefined;
+}
+
 export function createWorkerPlacementNodeWorkspaceBindingResolver(options: {
   placements: Pick<WorkerSessionPlacementStore, "get" | "getAsync">;
   resolveWorkspace: (identity: WorkerSessionPlacementIdentity) => Promise<WorkerSessionWorkspace>;
+  resolveDeletedSessionWorktree: (
+    identity: WorkerSessionPlacementIdentity,
+  ) => Promise<WorkerSessionWorkspace | undefined>;
 }) {
   type Binding = { environmentId: string; ownerEpoch: number; sessionId: string };
   const readPlacement = async (binding: Binding) => {
@@ -558,10 +584,20 @@ export function createWorkerPlacementNodeWorkspaceBindingResolver(options: {
     if (!placement) {
       return undefined;
     }
-    const workspace = await options.resolveWorkspace({
+    const identity = {
       sessionId: placement.sessionId,
       sessionKey: placement.sessionKey,
       agentId: placement.agentId,
+    };
+    const workspace = await options.resolveWorkspace(identity).catch(async (error: unknown) => {
+      const retained =
+        error instanceof WorkerPlacementWorkspaceUnavailableError
+          ? await options.resolveDeletedSessionWorktree(identity)
+          : undefined;
+      if (!retained) {
+        throw error;
+      }
+      return retained;
     });
     const current = options.placements.get(binding.sessionId);
     if (

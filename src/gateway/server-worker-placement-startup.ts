@@ -39,6 +39,7 @@ import {
   createWorkerPlacementNodeWorkspaceBindingResolver,
   createWorkerWorkspaceRecoveryPreparer,
   loadWorkerPlacementSessionRuntimeModule,
+  resolveDeletedSessionWorktree,
   resolveWorkerPlacementSessionTarget,
   runWorkerPlacementSessionBarrier,
 } from "./server-worker-placement-session-target.js";
@@ -216,6 +217,12 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
   const resolveNodeWorkspaceBinding = createWorkerPlacementNodeWorkspaceBindingResolver({
     placements: params.placements,
     resolveWorkspace,
+    resolveDeletedSessionWorktree: async (identity) =>
+      await resolveDeletedSessionWorktree({
+        sessionRuntime: await loadWorkerPlacementSessionRuntimeModule(),
+        config: getRuntimeConfig(),
+        ...identity,
+      }),
   });
   const publishPlacementChanges = createGatewayWorkerPlacementChangePublisher(params);
   const dispatchService = coordinateWorkerPlacementDispatch(
