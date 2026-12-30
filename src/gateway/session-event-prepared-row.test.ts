@@ -587,7 +587,7 @@ it.each([queued, "agent.input.settled", "background-processes", "run-capacity", 
       { agentId: "main", sessionKey, reason, ...inputs, ts: expect.any(Number) },
       new Set(["viewer"]),
       {
-        dropIfSlow: false,
+        dropIfSlow: reason === queued,
         sessionEventSubscriptionKeys: [sessionKey],
         prepareSessionProjection: expect.any(Function),
       },

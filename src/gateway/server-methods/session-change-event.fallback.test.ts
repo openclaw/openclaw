@@ -540,23 +540,29 @@ it("shares row buffers but preserves each subscriber's input notification cadenc
       expect.soft(getChatHistoryLoadState(host).phase).toBe("committed");
       expect.soft(requestCalls(host.request, "chat.history")).toHaveLength(1);
     }
+    const slow = createBroadcastPeer("slow", true, clientA.connect);
+    connection.clients.add(slow.client);
+    connIds.add(slow.client.connId);
+    let buffered = MAX_BUFFERED_BYTES - 1;
     context.broadcastToConnIds = (...args) => {
       const payload = args[1];
-      clientB.socket.bufferedAmount =
-        isRecord(payload) && payload.reason === "send" ? MAX_BUFFERED_BYTES + 1 : 0;
+      const staging = isRecord(payload) && payload.reason === "send";
+      clientB.socket.bufferedAmount = staging ? MAX_BUFFERED_BYTES + 1 : 0;
+      slow.socket.bufferedAmount = staging ? buffered : 0;
       connection.broadcastToConnIds(...args);
     };
     await burst(staged, settled, patch);
     expect.soft(payloadsOf(deliveredB)).toMatchObject([patch, patch]);
     const [leading, trailing] = deliveredB.map(decode);
     expect.soft(trailing.seq).toBe(leading.seq + 1);
+    expect.soft(slow.frames).toMatchObject([
+      { seq: 1, payload: patch },
+      { seq: 2, payload: patch },
+    ]);
     expect.soft(payloadsOf(deliveredA)).toMatchObject([patch, sent, patch]);
     const update = { reason: "update", agentId: "main", ts: expect.any(Number) };
     const notice = { ...incomplete, sessionKey, agentId: "main", ts: expect.any(Number) };
-    const slow = createBroadcastPeer("slow", true, clientA.connect);
-    slow.socket.bufferedAmount = MAX_BUFFERED_BYTES + 1;
-    connection.clients.add(slow.client);
-    connIds.add(slow.client.connId);
+    buffered = MAX_BUFFERED_BYTES + 1;
     for (const failed of [true, false]) {
       using _ = failed
         ? vi
@@ -568,7 +574,17 @@ it("shares row buffers but preserves each subscriber's input notification cadenc
       expect.soft(payloadsOf(deliveredB)).toEqual(failed ? [update, update] : []);
       expect.soft(payloadsOf(deliveredA)).toEqual(failed ? [update, notice, update] : [notice]);
     }
-    expect(slow.socket.close).not.toHaveBeenCalled();
+    expect.soft(slow.frames.map((frame) => frame.seq)).toEqual([1, 2, 3, 4]);
+    expect.soft(slow.socket.close).not.toHaveBeenCalled();
+    clientB.socket.bufferedAmount = MAX_BUFFERED_BYTES + 1;
+    using _ = vi.spyOn(projection, "capture").mockReturnValue(undefined);
+    await lifecycle(queued);
+    expect(payloadsOf(deliveredA).at(-1)).toEqual({
+      ...queued,
+      inputIdsIncomplete: true,
+      ts: expect.any(Number),
+    });
+    expect(clientB.socket.close).not.toHaveBeenCalled();
     expect(denied.frames).toEqual([]);
   } finally {
     lease.revoke();

@@ -47,7 +47,9 @@ export function createLifecycleEventBroadcastHandler(params: {
       return;
     }
     const [eventAgentId, routingAgentId, compatibilityOwnerAgentId] = agentScope;
+    const queued = emittedEvent.reason === "agent.input.queued";
     const runStatusChange =
+      emittedEvent.reason === "run-settled" ||
       emittedEvent.reason === "agent.input.settled" ||
       emittedEvent.reason === "background-processes" ||
       emittedEvent.reason === "run-capacity" ||
@@ -88,14 +90,10 @@ export function createLifecycleEventBroadcastHandler(params: {
         },
         params.sessionEventSubscribers.getAll(),
         withoutRow
-          ? { ...broadcastOptions, dropIfSlow: false, prepareSessionProjection: () => undefined }
+          ? { ...broadcastOptions, prepareSessionProjection: () => undefined }
           : broadcastOptions,
       );
     };
-    const queued = emittedEvent.reason === "agent.input.queued";
-    if (queued && emittedEvent.inputIdsIncomplete) {
-      return broadcastInvalidation(true);
-    }
     if (
       emittedEvent.reason === "delete" ||
       emittedEvent.reason === "run-settled" ||
@@ -115,7 +113,11 @@ export function createLifecycleEventBroadcastHandler(params: {
       return;
     }
     const query = incognito?.query ?? { key: emittedEvent.sessionKey, agentId: routingAgentId };
-    const captured = incognito ? incognito.record : projection?.capture(query);
+    const captured = incognito
+      ? incognito.record
+      : queued && emittedEvent.inputIdsIncomplete
+        ? undefined
+        : projection?.capture(query);
     const event: SessionLifecycleEvent =
       projection && !captured
         ? {

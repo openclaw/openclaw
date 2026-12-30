@@ -457,6 +457,9 @@ export function createGatewayBroadcaster(params: {
       const nextSeq = (state.lastEventSeq ?? 0) + 1;
       const bufferedAmount = delivery.bufferedBytes(state);
       if (bufferedAmount > MAX_BUFFERED_BYTES) {
+        if (echoOnly) {
+          continue;
+        }
         if (!reportedSlowPayloadClients.has(c)) {
           reportedSlowPayloadClients.add(c);
           logRejectedLargePayload({
@@ -685,6 +688,12 @@ export function createGatewayBroadcaster(params: {
             !singleRecipient,
           );
           sequenceFrames.set(nextSeq, frame);
+        }
+        if (
+          echoOnly &&
+          bufferedAmount + frame.byteLength + MAX_SERVER_FRAME_HEADER_BYTES > MAX_BUFFERED_BYTES
+        ) {
+          continue;
         }
         if (sessionEventMetrics === null) {
           sessionEventMetrics = prepareSessionEventMetrics(
