@@ -741,6 +741,32 @@ export function refreshPreparedModelRuntimeSnapshots(
   return publicationQueue.complete(publication, isPublicationCurrent, options, startup);
 }
 
+function commitAuthPublication(
+  transaction: PreparedModelRuntimeAuthTransaction,
+  publishStartup?: () => void,
+): void {
+  const replacement = getBlockingReplacement();
+  if (replacement) {
+    authPublication.adoptTransaction(transaction, replacement.gateId);
+    return;
+  }
+  const publishedOwners = authPublication.finishPublication(transaction, owners);
+  if (publishStartup) {
+    publishStartup();
+  } else if (
+    publishedOwners &&
+    (pendingModelRuntimeReplacement?.degraded ||
+      (getPreparedModelRuntimeStartupStatus()?.pendingAgents.length &&
+        [...publishedOwners].some((owner) => owner.provenance === "configured")) ||
+      configuredOwnersAreRequestVisible(owners))
+  ) {
+    notifyPreparedModelRuntimePublication({ phase: "published" });
+  }
+  if (publishedOwners?.size) {
+    refreshCommittedProviderCatalogs(publishedOwners);
+  }
+}
+
 async function drainPendingAuthMutations(
   commit?: () => void,
   pluginMetadataSnapshot?: PreparedModelRuntimeRefreshOptions["pluginMetadataSnapshot"],
@@ -782,32 +808,6 @@ async function drainPendingAuthMutations(
       log.warn(`auth-triggered model runtime refresh failed: ${String(refreshError)}`);
     },
   });
-}
-
-function commitAuthPublication(
-  transaction: PreparedModelRuntimeAuthTransaction,
-  publishStartup?: () => void,
-): void {
-  const replacement = getBlockingReplacement();
-  if (replacement) {
-    authPublication.adoptTransaction(transaction, replacement.gateId);
-    return;
-  }
-  const publishedOwners = authPublication.finishPublication(transaction, owners);
-  if (publishStartup) {
-    publishStartup();
-  } else if (
-    publishedOwners &&
-    (pendingModelRuntimeReplacement?.degraded ||
-      (getPreparedModelRuntimeStartupStatus()?.pendingAgents.length &&
-        [...publishedOwners].some((owner) => owner.provenance === "configured")) ||
-      configuredOwnersAreRequestVisible(owners))
-  ) {
-    notifyPreparedModelRuntimePublication({ phase: "published" });
-  }
-  if (publishedOwners?.size) {
-    refreshCommittedProviderCatalogs(publishedOwners);
-  }
 }
 
 function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): void {
