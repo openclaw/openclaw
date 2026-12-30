@@ -267,7 +267,6 @@ src/agents/bash-tools.exec-approval-followup-state.ts	2
 src/agents/bash-tools.exec-approval-followup.ts	18
 src/agents/bash-tools.exec-approval-output.ts	1
 src/agents/bash-tools.exec-cron-grant.ts	2
-src/agents/bash-tools.exec-host-gateway.ts	1
 src/agents/bash-tools.exec-host-node-policy.ts	2
 src/agents/bash-tools.exec-host-shared.ts	3
 src/agents/cli-output-events.ts	4

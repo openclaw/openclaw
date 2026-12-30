@@ -38,11 +38,12 @@ export async function resolveGatewayExecApprovalDrift(
 }
 
 export async function revalidateGatewayExecApprovalBinding(
-  params: GatewayExecApprovalContext & { command: string },
+  params: GatewayExecApprovalContext & { command: string; approvalId?: string },
 ): Promise<AgentToolResult<ExecToolDetails> | undefined> {
   const deniedReason = await resolveGatewayExecApprovalDrift(params);
   return deniedReason
     ? buildGatewayExecApprovalDeniedToolResult({
+        approvalId: params.approvalId,
         deniedReason,
         command: params.command,
         cwd: params.cwd,

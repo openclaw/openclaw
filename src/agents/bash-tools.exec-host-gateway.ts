@@ -90,6 +90,7 @@ import {
 } from "./bash-tools.exec-host-shared.js";
 import { resolveHostShellPath, resolveHostShellCommand } from "./bash-tools.exec-host-spawn.js";
 import { inlineEvalFact, opaqueProgramAsk } from "./bash-tools.exec-interpreter-approval.js";
+import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveExecLifetime } from "./exec-tool-timeout.js";
@@ -198,8 +199,8 @@ export async function processGatewayAllowlist(
       ? { ...shell, invocationPath: receiver.invocationPath, beforeSnapshot: revalidateShell }
       : undefined;
   const analysisOk = allowlistEval.analysisOk;
-  const allowlistAuthorizationSatisfied =
-    receiverAllowed && analysisOk && allowlistEval.allowlistSatisfied;
+  const commandAllowed = analysisOk && allowlistEval.allowlistSatisfied;
+  const allowlistAuthorizationSatisfied = receiverAllowed && commandAllowed;
   const allowlistSatisfied = hostSecurity === "allowlist" && allowlistAuthorizationSatisfied;
   const obsoleteGeneratedApprovalCount = countObsoleteGeneratedExecApprovals(approvals.file);
   if (hostSecurity === "allowlist" && !allowlistSatisfied && obsoleteGeneratedApprovalCount > 0) {
@@ -207,20 +208,23 @@ export async function processGatewayAllowlist(
       `${obsoleteGeneratedApprovalCount} older generated exec ${obsoleteGeneratedApprovalCount === 1 ? "approval is" : "approvals are"} inactive because they are not tied to a working directory. Run "openclaw doctor --fix", then rerun the workflow and choose "Always allow here".`,
     );
   }
-  const durableApprovalSatisfied =
-    receiverAllowed &&
-    hasDurableExecApproval({
-      analysisOk,
-      segmentAllowlistEntries: allowlistEval.segmentAllowlistEntries,
-      allowlist: approvals.allowlist,
-      commandText: allowlistEval.uncertainCwd ? undefined : params.command,
-    });
+  const durableCommandAllowed = hasDurableExecApproval({
+    analysisOk,
+    segmentAllowlistEntries: allowlistEval.segmentAllowlistEntries,
+    allowlist: approvals.allowlist,
+    commandText: allowlistEval.uncertainCwd ? undefined : params.command,
+  });
+  const durableApprovalSatisfied = receiverAllowed && durableCommandAllowed;
   const hasAllowlistMiss =
     hostSecurity === "allowlist" &&
     (!analysisOk || !allowlistSatisfied) &&
     !durableApprovalSatisfied;
   if (params.participationDenyMisses && hasAllowlistMiss) {
-    return deny("participant-allowlist-miss");
+    return deny(
+      commandAllowed || durableCommandAllowed
+        ? "participant-shell-allowlist-miss"
+        : "participant-allowlist-miss",
+    );
   }
   function emitApprovalEvent(event: {
     action: "exec.approval.requested" | "exec.approval.approved" | "exec.approval.denied";
@@ -1114,17 +1118,18 @@ export async function processGatewayAllowlist(
             return { status: "run-aborted" as const };
           }
 
-          const bindingDenied = await resolveApprovalDrift();
-          if (bindingDenied) {
-            return {
-              status: "operand-drift" as const,
-              message: bindingDenied,
-            };
-          }
+          const deferredContext = {
+            ...approvalContext,
+            approvalId,
+            command: maskExecApprovalCommand(params.command),
+          };
+          const beforeSpawn = () => revalidateGatewayExecApprovalBinding(deferredContext);
           let run: Awaited<ReturnType<typeof runExecProcess>>;
-          let finalBindingDenied: string | undefined;
-          const finalBindingDeniedError = new Error("gateway approval changed before spawn");
           try {
+            const denied = await beforeSpawn();
+            if (denied) {
+              throw new ExecProcessPreflightError(denied);
+            }
             gatewayInvocationStarted = true;
             run = await runExecProcess({
               approvalTransport: params.approvalTransport,
@@ -1132,7 +1137,7 @@ export async function processGatewayAllowlist(
               command: params.command,
               title: params.title,
               execCommand: approvalDecision.execCommandOverride,
-              shellConfig,
+              shellConfig: shellConfig && { ...shellConfig, beforeSnapshot: beforeSpawn },
               workdir: params.workdir,
               env: params.env,
               shellPathBaseline: params.shellPathBaseline,
@@ -1157,20 +1162,17 @@ export async function processGatewayAllowlist(
               timeoutSec: lifetime.killAfterSec,
               startupSignal: params.signal,
               assertCurrent,
-              beforeSpawn: async () => {
-                finalBindingDenied = await resolveApprovalDrift();
-                if (finalBindingDenied) {
-                  throw finalBindingDeniedError;
-                }
-                return undefined;
-              },
+              beforeSpawn,
             });
           } catch (error) {
             if (params.signal?.aborted) {
               return { status: "run-aborted" as const };
             }
-            if (error === finalBindingDeniedError && finalBindingDenied) {
-              return { status: "operand-drift" as const, message: finalBindingDenied };
+            if (
+              error instanceof ExecProcessPreflightError &&
+              error.result.details.status === "failed"
+            ) {
+              return { status: "operand-drift" as const, message: error.result.details.aggregated };
             }
             return { status: "spawn-failed" as const };
           }

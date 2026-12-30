@@ -117,14 +117,22 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     });
   }
 
-  function approve(decision: "allow-once" | "allow-always" | "deny", beforeDecision?: () => void) {
-    vi.mocked(callGatewayTool).mockImplementation(async (method) => {
+  function approve(
+    decision: "allow-once" | "allow-always" | "deny",
+    beforeDecision?: () => void,
+    onFollowup?: (payload: unknown) => void,
+  ) {
+    vi.mocked(callGatewayTool).mockImplementation(async (method, _options, payload) => {
       if (method === "exec.approval.request") {
         return { status: "accepted", id: "fixture-approval" };
       }
       if (method === "exec.approval.waitDecision") {
         beforeDecision?.();
         return { decision };
+      }
+      if (method === "agent") {
+        onFollowup?.(payload);
+        return { status: "ok" };
       }
       return { ok: true };
     });
@@ -970,6 +978,63 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     vi.stubEnv("SHELL", bash);
     return bash;
   }
+
+  it("settles a deferred approval when the shell changes before startup capture", async () => {
+    const shell = selectPrivateBash();
+    const followup = Promise.withResolvers<unknown>();
+    approve("allow-once", undefined, followup.resolve);
+    boundary.prepare.mockImplementationOnce(async () => fs.appendFileSync(shell, "\n"));
+    const recordDeferredOutcome = vi.fn();
+    const exec = createExecTool({
+      host: "gateway",
+      mode: "ask",
+      cwd: root,
+      messageProvider: "webchat",
+      sessionKey: "agent:main:main",
+      approvalFollowupMode: "agent",
+      admitShellCall: async (callId) => ({
+        runId: "run",
+        callId,
+        key: "key",
+        recordDeferredOutcome,
+      }),
+    });
+    const result = await exec.execute("deferred", { command: "command -v ls && ls" });
+    expect(result.details.status).toBe("approval-pending");
+    await expect(followup.promise).resolves.toMatchObject({
+      message: expect.stringMatching(/shell or script no longer matches.*fresh approval/),
+    });
+    expect(boundary.spawn).not.toHaveBeenCalled();
+    expect(recordDeferredOutcome).toHaveBeenCalledExactlyOnceWith({ kind: "not-dispatched" });
+  });
+
+  it("directs a participant to the session creator when only the shell rule is missing", async () => {
+    const shell = selectPrivateBash();
+    const exec = createExecTool({
+      agentId: "main",
+      host: "gateway",
+      cwd: root,
+      participationDenyMisses: true,
+      security: "allowlist",
+      ask: "on-miss",
+      safeBins: [],
+    });
+    const input = { command: "/bin/ls" };
+    setPolicy("allowlist", input.command);
+    const denied = await exec.execute("participant", input);
+    expect(denied.details).toMatchObject({ status: "failed", code: "SYSTEM_RUN_DENIED" });
+    expect(denied.content[0]).toMatchObject({
+      text: expect.stringMatching(
+        /No rule matches the selected shell.*participant cannot request approval.*session creator/,
+      ),
+    });
+    expect(JSON.stringify(denied.content)).not.toContain(shell);
+    expect(boundary.spawn).not.toHaveBeenCalled();
+    setPolicy("allowlist", input.command, shell);
+    expect((await exec.execute("allowed", input)).details.status).toBe("completed");
+    expect(boundary.spawn).toHaveBeenCalledOnce();
+    expect(callGatewayTool).not.toHaveBeenCalled();
+  });
 
   it("identifies a missing shell rule for a headless command and keeps custom follow-up", async () => {
     const shell = selectPrivateBash();
