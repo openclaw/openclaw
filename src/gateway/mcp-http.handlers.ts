@@ -11,6 +11,7 @@ import { runLoopbackTool } from "../agents/cli-runner/loopback-tool-interruption
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
+import { createAgentToolResultMiddlewareApplier } from "../agents/harness/tool-result-middleware.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { presentToolError, presentToolErrorResult } from "../agents/tool-error-text.js";
 import {
@@ -129,6 +130,7 @@ export async function handleMcpJsonRpc(params: {
         return toolError(`Tool not available: ${toolName || "unknown"}`);
       }
       const errorSource = { toolName, toolCallId: `mcp-${crypto.randomUUID()}` };
+      let resultArgs: Record<string, unknown> | undefined;
       const execution = await executeMcpLoopbackToolCall({
         tool,
         ...errorSource,
@@ -136,31 +138,57 @@ export async function handleMcpJsonRpc(params: {
         hookContext: params.hookContext,
         signal: params.signal,
         authorizeToolCall: params.authorizeToolCall,
-        onToolCallResult: params.onToolCallResult,
+        onToolCallResult: (call) => {
+          if (call.outcome !== "blocked" && call.outcome !== "cancelled") {
+            resultArgs = call.args;
+          }
+          params.onToolCallResult?.(call);
+        },
         onToolCallPrepared: params.onToolCallPrepared,
-        present: (result, isError) =>
-          copyInternalToolResultState(
-            result,
-            jsonRpcResult(id, {
-              content: presentToolErrorResult(
-                {
-                  content: normalizeToolCallContent(result),
-                  details: readToolResultDetails(result),
-                  isError,
-                },
-                errorSource,
-              ).content,
-              isError,
-            }),
-          ),
+        present: (result, isError) => ({ result, isError }),
       });
-      if (!("message" in execution)) {
-        return execution.value;
+      if ("message" in execution && !execution.thrown) {
+        return toolError(execution.message);
       }
-      return toolError(
-        execution.thrown
-          ? presentToolError({ ...errorSource, text: execution.message })
-          : execution.message,
+      // Tool Search processes its own targets. Only rewrite the direct response here,
+      // after the original result has been reported to the CLI runner.
+      const raw =
+        "message" in execution
+          ? {
+              content: [{ type: "text" as const, text: execution.message }],
+              details: { status: "error" },
+            }
+          : execution.value.result;
+      const failed = "message" in execution || execution.value.isError;
+      const { agentId, sessionId, sessionKey, runId } = params.hookContext ?? {};
+      const updated = resultArgs
+        ? await createAgentToolResultMiddlewareApplier({
+            runtime: "openclaw",
+            agentId,
+            sessionId,
+            sessionKey,
+            runId,
+          })({ ...errorSource, args: resultArgs, result: raw, isError: failed })
+        : undefined;
+      if ("message" in execution && !updated) {
+        return toolError(presentToolError({ ...errorSource, text: execution.message }));
+      }
+      const result = updated ?? raw;
+      const isError =
+        failed || (updated !== undefined && resolveToolResultFailureKind(updated) !== undefined);
+      return copyInternalToolResultState(
+        raw,
+        jsonRpcResult(id, {
+          content: presentToolErrorResult(
+            {
+              content: normalizeToolCallContent(result),
+              details: readToolResultDetails(result),
+              isError,
+            },
+            errorSource,
+          ).content,
+          isError,
+        }),
       );
     }
     default:

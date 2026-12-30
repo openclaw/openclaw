@@ -217,6 +217,10 @@ Declare each targeted runtime in `contracts.agentToolResultMiddleware`. Supporte
 ids are `agentsapi`, `codex`, and `openclaw`. Registration `runtimes` can select a
 subset; without it, all declared runtimes apply. Installed plugins need this
 contract and explicit enablement.
+
+The `openclaw` runtime includes OpenClaw tools called through the Gateway's
+loopback MCP server by CLI backends such as Claude Code. Tools built into the
+CLI itself stay under the CLI's control.
 </Accordion>
 
 ## Sandbox backends
