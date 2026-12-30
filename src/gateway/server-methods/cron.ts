@@ -738,6 +738,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           nextJob,
           creatorScope,
           {
+            previousJob: currentJob,
             client,
             context,
             signal,

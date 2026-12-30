@@ -20,6 +20,7 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
@@ -2149,6 +2150,30 @@ async function expectSharedOfferAccess(
   expect(read).toMatchObject(expected);
   return { id, expectedConfigRevision: configRevision, patch: { ownerProfileId: "gateway-owner" } };
 }
+
+it("edits an isolated prompt without adopting another agent's reporting chat", async () => {
+  await withSharedOwner(async ({ cron, context, tokenAdmin, rpc, readJobs }) => {
+    const cfg = { ...context.getRuntimeConfig(), agents: { entries: { main: {}, worker: {} } } };
+    context.getRuntimeConfig = () => cfg;
+    const sessionKey = "agent:main:discord:channel:999";
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey },
+      { sessionId: "reporting-chat", updatedAt: Date.now() },
+    );
+    const { id } = await cron.add({ ...jobInput, agentId: "worker", sessionKey });
+    const payload = { kind: "agentTurn", message: "Updated review" };
+    await rpc(tokenAdmin, { id, patch: { payload } });
+    const [saved] = (await readJobs()).jobs;
+    expect(saved).toMatchObject({
+      id,
+      agentId: "worker",
+      sessionKey,
+      payload: { ...payload, toolsAllow: [] },
+      operatorSource: { source: { kind: "gateway", agentId: "worker" } },
+    });
+    expect(saved?.sourceConversation).toBeUndefined();
+  });
+});
 
 it("offers an ownerless automation to the verified Shared recipient", async () => {
   await withSharedOwner(async ({ cron, admin, tokenAdmin, rpc, context }) => {
