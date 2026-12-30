@@ -3,7 +3,6 @@ import type { ServedAccount, ServedRoute } from "../../prompt-cache-keep-warm-ca
 import type { AgentRuntimePlan } from "../../runtime-plan/types.js";
 import { log } from "../logger.js";
 import { outsideExecutionCapacity } from "./execution-capacity.js";
-import type { EmbeddedRunFastModeParam } from "./types.js";
 
 export type MemoryCheckpointContext = {
   sessionId: string;
@@ -16,15 +15,9 @@ export type MemoryCheckpointContext = {
   onlyAccount?: ServedAccount;
   reuseChatPrompt?: boolean;
   fastMode?: ServedRoute["fastMode"];
-  fastModeOverride?: true;
+  fastModeOverride?: boolean;
   signal?: AbortSignal;
 };
-
-export function readAttemptFastMode(
-  fastMode: EmbeddedRunFastModeParam | undefined,
-): ServedRoute["fastMode"] {
-  return typeof fastMode === "function" ? fastMode() : fastMode;
-}
 
 export function combineMemoryCheckpointSignal(
   turnSignal: AbortSignal | undefined,
@@ -43,7 +36,6 @@ export function buildAttemptMemoryCheckpoint(
     provider: string;
     modelId: string;
     abortSignal?: AbortSignal;
-    fastMode?: EmbeddedRunFastModeParam;
     runtimePlan?: Pick<AgentRuntimePlan, "auth">;
     userTurnTranscriptRecorder?: {
       getAdmissionReceipt: () => UserTurnTranscriptAdmissionReceipt | undefined;
@@ -51,6 +43,7 @@ export function buildAttemptMemoryCheckpoint(
   },
   contextTokenBudget: number,
   attemptSignal?: AbortSignal,
+  readSpeed?: () => ServedRoute["fastMode"],
 ): ((route?: ServedRoute, reuseChatPrompt?: boolean) => Promise<string>) | undefined {
   const checkpoint = attempt.beforeRecoveryCompaction;
   if (!checkpoint) {
@@ -58,10 +51,12 @@ export function buildAttemptMemoryCheckpoint(
   }
   const forwardedAuthProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
   return async (route, reuseChatPrompt) => {
-    const fastMode = route ? route.fastMode : readAttemptFastMode(attempt.fastMode);
+    const fastMode = route ? route.fastMode : readSpeed?.();
     return await checkpoint({
       sessionId: attempt.sessionId,
-      ...(fastMode === undefined ? {} : { fastMode, fastModeOverride: true as const }),
+      ...(route || fastMode !== undefined
+        ? { fastMode, fastModeOverride: fastMode !== undefined }
+        : {}),
       ...(reuseChatPrompt ? { reuseChatPrompt } : {}),
       ...(route
         ? {

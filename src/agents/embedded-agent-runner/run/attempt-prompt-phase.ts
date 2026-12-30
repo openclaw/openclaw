@@ -54,7 +54,7 @@ import type { PreparedStreamRuntime } from "./attempt-stream-runtime.types.js";
 import { removeTrailingRequestBoundaryCompactedMessage } from "./attempt-transcript-helpers.js";
 import { captureOverflowSystemPrompt } from "./context-recovery-state.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
-import { buildAttemptMemoryCheckpoint, readAttemptFastMode } from "./memory-checkpoint.js";
+import { buildAttemptMemoryCheckpoint } from "./memory-checkpoint.js";
 import { reportOmittedHistory } from "./omitted-history-notice.js";
 import { sessionMessagesContainIdempotencyKey } from "./pre-persisted-user-turn.js";
 import {
@@ -560,15 +560,23 @@ export async function runEmbeddedAttemptPromptPhase(
     publishDispatchState(state);
 
     if (!state.skipPromptSubmission) {
+      const readCurrentSpeed = () =>
+        typeof attempt.fastMode === "function" ? attempt.fastMode() : attempt.fastMode;
+      let lastRequestSpeed: ReturnType<typeof readCurrentSpeed>;
+      const readRequestSpeed = () => lastRequestSpeed ?? readCurrentSpeed();
       const beforeBoundaryCompaction = useRequestBoundary
         ? buildAttemptMemoryCheckpoint(
             attempt,
             promptContext.contextTokenBudget,
             runAbortController.signal,
+            readRequestSpeed,
           )
         : undefined;
       await submitEmbeddedAttemptPrompt({
         beforePrompt: prepareNotice,
+        onForegroundRequest: () => {
+          lastRequestSpeed = readCurrentSpeed();
+        },
         ...(promptBuildAppendContext ? { appendContext: promptBuildAppendContext } : {}),
         attempt,
         registration: preparedStreamRuntime.stream.registration,
@@ -745,7 +753,7 @@ export async function runEmbeddedAttemptPromptPhase(
           {
             provider: attempt.provider,
             model: attempt.modelId,
-            fastMode: readAttemptFastMode(attempt.fastMode),
+            fastMode: readRequestSpeed(),
             ...readAttemptAccount(attempt),
           },
           Date.now(),
