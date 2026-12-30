@@ -36,6 +36,8 @@ it.each([
   "opaque ended",
   "rejected",
   "recovered",
+  "recovered end",
+  "recovered missing end",
   "drained",
   "terminal only",
   "no terminal",
@@ -136,6 +138,14 @@ it.each([
         writes.mockRestore();
       }
       clock.mockReturnValue(origin + 100);
+      if (mode === "recovered end" || mode === "recovered missing end") {
+        output.end(
+          mode === "recovered end"
+            ? { ...message, stopReason: "error", errorMessage: "failed end" }
+            : undefined,
+        );
+        return;
+      }
       if (mode === "no terminal") {
         return;
       }
@@ -195,7 +205,12 @@ it.each([
       if (mode === "late content") {
         message.content = [{ type: "text", text: "configured" }];
       }
-      if (mode === "opaque result" || mode === "recovered" || mode === "no terminal" || unstamped) {
+      if (
+        mode === "opaque result" ||
+        mode.startsWith("recovered") ||
+        mode === "no terminal" ||
+        unstamped
+      ) {
         return final;
       }
       try {
@@ -223,16 +238,21 @@ it.each([
     }
     expect(providerStream).toHaveBeenCalledTimes(1);
     await waitForDiagnosticEventsDrained();
+    if (enabled) {
+      if (rejected) {
+        expect.soft(calls[0]).not.toHaveProperty("timeToFirstByteMs");
+        expect.soft(calls[0]).not.toHaveProperty("responseStreamBytes");
+      } else {
+        expect.soft(calls[0]).toMatchObject({
+          timeToFirstByteMs: 750,
+          responseStreamBytes: Buffer.byteLength(JSON.stringify(final)),
+        });
+      }
+    }
     if (!enabled || mode === "metrics") {
       expect({ clockReads, timingWrites }).toEqual({ clockReads: 0, timingWrites: 0 });
       if (enabled) {
-        expect(calls).toMatchObject([
-          {
-            type: "model.call.completed",
-            timeToFirstByteMs: 750,
-            responseStreamBytes: expect.any(Number),
-          },
-        ]);
+        expect(calls).toMatchObject([{ type: "model.call.completed" }]);
         expect(calls[0]).not.toHaveProperty("timeToFirstTokenMs");
       }
       return;
@@ -243,20 +263,6 @@ it.each([
       durationMs: 750,
       purpose: "session-activity-summary",
     });
-    expect
-      .soft(calls[0])
-      .toHaveProperty(
-        "timeToFirstByteMs",
-        mode === "result only" || opaque ? 750 : unstamped || mode === "unstamped text" ? 100 : 20,
-      );
-    expect.soft(calls[0]).toHaveProperty("responseStreamBytes", expect.any(Number));
-    if (mode === "terminal only") {
-      expect(calls[0]).toHaveProperty(
-        "responseStreamBytes",
-        Buffer.byteLength(JSON.stringify({ type: "start" })) +
-          Buffer.byteLength(JSON.stringify({ type: "done", reason: "stop", message })),
-      );
-    }
     if (
       mode === "result only" ||
       opaque ||
@@ -284,8 +290,7 @@ it.each([
       mode === "traced" ||
       mode === "end only" ||
       mode === "result driven" ||
-      mode === "drained" ||
-      mode === "recovered"
+      mode === "drained"
     ) {
       expect(calls[0]).toHaveProperty("generationDurationMs", 40);
     } else {

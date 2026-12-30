@@ -243,6 +243,10 @@ function streamContextModelPromptStats(
   };
 }
 
+function isSuccessfulModelStop(reason: unknown): reason is "stop" | "length" | "toolUse" {
+  return reason === "stop" || reason === "length" || reason === "toolUse";
+}
+
 function observeModelCallTerminalMessage(
   state: ModelCallObservationState,
   value: unknown,
@@ -275,10 +279,7 @@ function observeModelCallTerminalMessage(
     const stopReason = value.stopReason;
     state.previews?.retain(value);
     state.retainedTools = undefined;
-    if (
-      value.role === "assistant" &&
-      (stopReason === "stop" || stopReason === "length" || stopReason === "toolUse")
-    ) {
+    if (value.role === "assistant" && isSuccessfulModelStop(stopReason)) {
       state.terminalSucceeded = true;
       state.terminalReason = stopReason;
     }
@@ -501,7 +502,9 @@ function observeModelResponse(
   if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
     state.lastProviderActivityAtMs = now;
   }
-  state.timeToFirstByteMs ??= isolated ? elapsed : Math.max(0, now - startedAt);
+  if (!isolated) {
+    state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
+  }
   if (kind === "chunk") {
     if (state.previews && isRecord(value) && value.type === "start") {
       state.previews.reset();
@@ -544,14 +547,17 @@ function observeModelResponse(
         });
       }
     } else if (isolated && isRecord(value) && (value.type === "done" || value.type === "error")) {
-      state.completionTerminal = {
-        output:
-          value.type === "done" && modelCallResultOutput(value.message, deferredTools)
-            ? value.message
-            : undefined,
-        elapsed,
-        endedAt: timing?.last,
-      };
+      if (
+        value.type === "done" &&
+        isRecord(value.message) &&
+        isSuccessfulModelStop(value.message.stopReason)
+      ) {
+        state.completionTerminal = {
+          output: modelCallResultOutput(value.message, deferredTools) ? value.message : undefined,
+          elapsed,
+          endedAt: timing?.last,
+        };
+      }
     } else {
       observeOutputMessageContent(state, value, elapsed, observeTiming, deferredTools);
     }
@@ -561,7 +567,7 @@ function observeModelResponse(
       state.outputMessages = [cloneDiagnosticContentValue(value)];
     }
   }
-  if (captureByteStats && (kind === "chunk" || state.responseStreamBytes === 0)) {
+  if (!isolated && captureByteStats && (kind === "chunk" || state.responseStreamBytes === 0)) {
     const bytes = kind === "chunk" ? responseStreamChunkByteLength(value) : jsonLength(value, true);
     if (bytes !== undefined) {
       state.responseStreamBytes += bytes;

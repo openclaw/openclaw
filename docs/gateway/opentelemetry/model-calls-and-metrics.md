@@ -77,8 +77,13 @@ is when that subsequent response was observed, not when it was sent. Retries hid
 inside a provider SDK without callbacks are not observable here. A new model call
 has its own span.
 
-These timing attributes do not change the existing time-to-first-byte metric,
-which measures the first stream event, or whole-turn CLI observations.
+These attributes do not change existing metrics or whole-turn CLI observations.
+For chat streams, time to first byte measures the first stream event. For isolated
+completions such as titles and Activity recaps, the first-byte and response-byte
+histograms still measure when the result arrives and the size of that message.
+A trace can show earlier output. If a provider recovers after a stream error, the
+span keeps the first output but omits generation duration without a successful
+producer stop.
 
 ## Claude Code CLI model-call fidelity
 
