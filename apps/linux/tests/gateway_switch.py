@@ -1076,6 +1076,24 @@ class GatewaySwitchFixture(GatewayFixture):
             f"[Desktop Entry]\nType=Application\nName=Router\nExec={receiver.name} %u\nMimeType={mime};\n"
         )
         cache.write_text(f"[MIME Cache]\n{mime}={fallback_router.name};{generated.name};\n")
+        # 1.1.3 needs the first cache slot to reach the second saved ID.
+        # 1.2.1 can reach it from the preference list alone.
+        ordered = f"[Default Applications]\n{mime}={generated.name};{fallback_router.name};\n".encode()
+        preferences.write_bytes(ordered)
+        saved_order = cache.read_bytes()
+        app = restart_for_registration(executable)
+        if preferences.read_bytes() != ordered or cache.read_bytes() != saved_order:
+            raise RuntimeError("Startup displaced a saved fallback for the quoted app")
+        expect_current_handler(executable)
+        self.chrome.command("xdg-open", "openclaw://dashboard")
+        self.chrome.until(lambda: received.exists() and received.read_text() == "openclaw://dashboard\n",
+                          "dashboard link delivered to the cached fallback")
+        received.unlink()
+        wait("Studio Gateway", "heading")
+        expect_dashboard_link(self.chrome.until(lambda: next(iter(self.windows(app)), None), "quoted primary"))
+        record("restart leaves the named fallback reachable behind a quoted choice")
+
+        preferences.write_bytes(single_default)
         app = restart_for_registration(executable)
         expect_current_handler(executable)
         if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:

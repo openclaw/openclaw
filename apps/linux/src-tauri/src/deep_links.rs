@@ -370,7 +370,7 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 enum Registration {
     Keep,
     Removed,
-    Selected { global_first: bool },
+    Selected { promote_quoted: bool },
     Repair,
     RecoverXdg,
 }
@@ -652,10 +652,20 @@ fn saved_registration(
                 offline_choice = true;
                 continue;
             }
+            // Older xdg-utils check only the first saved ID. The cache
+            // may be their only way to reach a named fallback. Newer
+            // versions can return that fallback even with a different cache.
+            let named_fallback = || {
+                let first = application_directories()
+                    .find_map(|dir| cached_handlers(&dir, mime)?.into_iter().next());
+                let id = first.as_deref().unwrap_or(xdg);
+                rest.iter().any(|fallback| fallback.as_str() == id) && installed_handler(id)
+            };
             selected = Some(Registration::Selected {
-                global_first: !higher_default
+                promote_quoted: !higher_default
                     && name == "mimeapps.list"
-                    && first.as_str() == generated,
+                    && first.as_str() == generated
+                    && (rest.is_empty() || !named_fallback()),
             });
             others.retain(|id| !ids.iter().any(|fallback| fallback.as_str() == *id));
             // XDG and GIO can both skip a missing desktop-specific first
@@ -987,10 +997,10 @@ pub(crate) fn register_linux(
         }
         entry.save_to_file(&file)?;
     }
-    if let Registration::Selected { global_first } = action {
+    if let Registration::Selected { promote_quoted } = action {
         // Generic xdg-mime can skip a quoted Exec and send links to the
         // first cached router. Only a global first choice can take that slot.
-        if global_first && exec.starts_with('"') && prior_order.first() != Some(&generated) {
+        if promote_quoted && exec.starts_with('"') && prior_order.first() != Some(&generated) {
             set_position(Some(0))?;
         }
         return Ok(());
