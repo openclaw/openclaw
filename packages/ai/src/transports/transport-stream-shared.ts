@@ -590,6 +590,7 @@ export function finalizeTransportStream(params: {
   stream: WritableTransportStream;
   output: AssistantMessage;
   signal?: AbortSignal;
+  terminalAt?: number;
 }): void {
   const { stream, output, signal } = params;
   if (signal?.aborted) {
@@ -599,7 +600,7 @@ export function finalizeTransportStream(params: {
     throw new Error(output.errorMessage ?? "An unknown error occurred");
   }
   output.usage.contextUsage ??= { state: "unavailable" };
-  stream.push({ type: "done", reason: output.stopReason, message: output });
+  stream.push({ type: "done", reason: output.stopReason, message: output }, params.terminalAt);
   stream.end();
 }
 
