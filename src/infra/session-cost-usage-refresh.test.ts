@@ -413,7 +413,6 @@ test("bounds cross-agent refreshes and yields partial batches to queued agents",
   });
 
   await vi.waitFor(() => expect(started).toHaveLength(2), { timeout: 1_000, interval: 1 });
-  // Both permit holders read their deletion journals independently before reporting a start.
   const initial = new Map(started.map(({ label, release }) => [label, release]));
   expect([...initial.keys()].toSorted()).toEqual(["refresh-fair-a:full", "refresh-fair-b:full"]);
   expect(maxActive).toBe(2);
@@ -533,14 +532,14 @@ test.for(["timeout", "cancel", "overlap"] as const)(
       }
       const selected = params.sessionFiles ?? [];
       batches.push(selected);
-      if (batches.length === 1) {
+      const firstSchedulerBatch = batches.length === 1;
+      if (firstSchedulerBatch) {
         await first.promise;
       }
-      // Commit the scheduler's first 50 files together, independent of the worker's wall-clock yield.
       const result = await actual.refreshCostUsageCacheForAgent(
-        batches.length === 1 ? { ...params, maxFiles: undefined } : params,
+        firstSchedulerBatch ? { ...params, maxFiles: undefined } : params,
       );
-      if (batches.length === 1) {
+      if (firstSchedulerBatch) {
         firstPublished.resolve();
       }
       return result;
@@ -578,7 +577,6 @@ test.for(["timeout", "cancel", "overlap"] as const)(
     }
     first.resolve();
     await withinTest(firstPublished.promise, signal);
-    // The next batch must regain admission before it can even read deletion state.
     const journal = await import("../state/agent-deletion-journal.read.js");
     using lookup = vi.spyOn(journal, "readAgentDeletionJournalStatusInWorker");
     await vi.advanceTimersByTimeAsync(1);
@@ -1249,17 +1247,25 @@ test("keeps same-agent refreshes owned by independent scopes", async ({
   expect(completed).toEqual(["first", "second"]);
 });
 
-it.for(["coalesced", "immediate"] as const)(
-  "preserves a %s append's priority after a busy retry with a live sibling reader",
-  async (mode) => {
+it.for([
+  { response: "busy", append: "coalesced", due: 30_010 },
+  { response: "busy", append: "immediate", due: 0 },
+  { response: "yield", append: "unchanged", due: 30_000 },
+  { response: "yield", append: "coalesced", due: 30_010 },
+  { response: "yield", append: "immediate", due: 0 },
+  { response: "yield", append: "shared", due: 0 },
+  { response: "yield", append: "late", due: 300_000 },
+] as const)(
+  "retains publication timing across a $response with $append work after a reader leaves",
+  async ({ response, append, due }) => {
     const worker = await import("./session-cost-usage-worker-runtime.js");
     const journal = await import("../state/agent-deletion-journal.read.js");
-    const agentId = "busy-window";
+    const agentId = "publication-window";
     const { location } = worker.prepareUsageCostWorker({ config, agentId });
-    const first = path.join(location.storePath, "first.jsonl");
-    const second = path.join(location.storePath, "second.jsonl");
-    const fixture = makeRefreshFixture(agentId, [first, second]);
-    const busy = fixture.hold("busy");
+    const deferredFile = path.join(location.storePath, "deferred.jsonl");
+    const liveFile = path.join(location.storePath, "live.jsonl");
+    const fixture = makeRefreshFixture(agentId, [deferredFile, liveFile]);
+    const release = fixture.event();
     const published = new Set<string>();
     using journalSpy = vi.spyOn(journal, "readAgentDeletionJournalStatusInWorker");
     journalSpy.mockResolvedValue("absent");
@@ -1283,7 +1289,15 @@ it.for(["coalesced", "immediate"] as const)(
       };
     });
     fixture.refresh
-      .mockReturnValueOnce(busy.promise)
+      .mockImplementationOnce(async ({ onRemaining }) => {
+        await release.promise;
+        if (response === "busy") {
+          return "busy";
+        }
+        published.add(liveFile);
+        onRemaining?.([{ sessionFile: deferredFile, rollupId: deferredFile }]);
+        return "refreshed";
+      })
       .mockImplementation(async ({ sessionFiles = [] }) => {
         for (const file of sessionFiles) {
           published.add(file);
@@ -1292,26 +1306,50 @@ it.for(["coalesced", "immediate"] as const)(
       });
     vi.useFakeTimers();
     try {
-      fixture.request({ ...location, sessionFiles: [first, second], coalesce: true });
-      const expires = fixture.read(first, { maxPublicationWaitMs: 10 });
-      const live = fixture.read(second);
+      const queuedAt = Date.now();
+      const markDirty = () =>
+        fixture.request({ ...location, sessionFiles: [liveFile, deferredFile], coalesce: true });
+      markDirty();
+      if (append === "late") {
+        for (let i = 0; i < 10; i++) {
+          await tick(28_500, 0);
+          markDirty();
+        }
+      }
+      const live = fixture.read(liveFile, { maxPublicationWaitMs: Infinity });
+      const expires = fixture.read(deferredFile, { maxPublicationWaitMs: 10 });
+      const sibling = append === "shared" ? fixture.read(deferredFile) : undefined;
       await tick(0, 1);
-      expect(fixture.refresh.mock.lastCall?.[0].sessionFiles).toEqual([first, second]);
-      busy.resolve("busy");
-      await vi.advanceTimersByTimeAsync(10);
+      expect(fixture.refresh.mock.lastCall?.[0].sessionFiles).toEqual([liveFile, deferredFile]);
+      if (response === "busy") {
+        release.resolve();
+      }
+      await tick(10, 1);
       expect((await expires).cacheStatus.status).toBe("stale");
-      fixture.request({ ...location, sessionFiles: [first], coalesce: mode === "coalesced" });
+      if (append !== "unchanged" && append !== "shared") {
+        fixture.request({
+          ...location,
+          sessionFiles: [deferredFile],
+          coalesce: append !== "immediate",
+        });
+      }
+      if (response === "yield") {
+        release.resolve();
+      }
       await vi.advanceTimersByTimeAsync(42);
       expect((await live).cacheStatus.status).toBe("fresh");
-      expect(fixture.refresh.mock.calls[1]?.[0].sessionFiles).toEqual([second]);
-      if (mode === "coalesced") {
-        await tick(29_957, 2);
-        await tick(1, 3);
+      if (sibling) {
+        expect((await sibling).cacheStatus.status).toBe("fresh");
+      }
+      const batches =
+        response === "busy" ? [[liveFile, deferredFile], [liveFile]] : [[liveFile, deferredFile]];
+      if (due) {
+        await tick(queuedAt + due - Date.now() - 1, batches.length);
+        await tick(1, batches.length + 1);
       }
       expect(fixture.refresh.mock.calls.map(([params]) => params.sessionFiles)).toEqual([
-        [first, second],
-        [second],
-        [first],
+        ...batches,
+        [deferredFile],
       ]);
     } finally {
       await fixture.close();

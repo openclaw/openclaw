@@ -83,6 +83,7 @@ class UsageCostPublication {
 }
 
 type UsageCostRefreshWindow = { firstAt: number; lastAt: number };
+type UsageCostRefreshBatch = Map<string, UsageCostRefreshWindow | null | undefined>;
 
 type UsageCostRefreshState = {
   agentId: string;
@@ -102,7 +103,7 @@ type UsageCostRefreshState = {
   storePath: string;
   dirtySessionFiles: Set<string>;
   readingSessionFiles: Map<string, UsageCostPublication>;
-  runningSessionFiles: Set<string> | "all";
+  runningSessionFiles: UsageCostRefreshBatch | "all";
   agentBusy: boolean;
   idleAt: number;
   resume?: () => void;
@@ -147,7 +148,7 @@ function usageCostRefreshQueueSize(databasePath: string): number {
   if (state.runningSessionFiles === "all") {
     return Math.max(files.size, 1);
   }
-  for (const file of state.runningSessionFiles) {
+  for (const file of state.runningSessionFiles.keys()) {
     if (!state.dirtySessionFiles.has(file)) {
       files.add(file);
     }
@@ -233,7 +234,6 @@ async function flushPendingUsageCostRefresh(
     try {
       await waitForUsageCostPublication(published.promise, maxPublicationWaitMs, signal);
     } finally {
-      // A sibling can still be reading this file, or a new publication may have taken its place.
       for (const completion of pending) {
         const { file, state } = completion;
         completion.readers.delete(reader);
@@ -744,7 +744,7 @@ function enqueueUsageCostCacheRefresh(
     dirtySessionFiles: new Set(),
     readingSessionFiles: new Map(),
     lossReaders: new Set(),
-    runningSessionFiles: new Set(),
+    runningSessionFiles: new Map(),
     agentBusy: false,
     idleAt: monotonicNow(),
   };
@@ -845,6 +845,24 @@ function waitForUsageCostRefresh(
   });
 }
 
+function usageCostRetryWindow(
+  state: UsageCostRefreshState,
+  file: string,
+): UsageCostRefreshWindow | null {
+  const running = state.runningSessionFiles;
+  if (running === "all" || !running.has(file)) {
+    return null;
+  }
+  const selected = running.get(file);
+  const queued = state.pendingSessionFiles.get(file);
+  if (selected === null || queued === null) {
+    return null;
+  }
+  return selected && queued
+    ? { firstAt: selected.firstAt, lastAt: queued.lastAt }
+    : (queued ?? selected ?? null);
+}
+
 async function runQueuedUsageCostRefresh(
   state: UsageCostRefreshState,
   refreshes: Map<string, UsageCostRefreshState>,
@@ -890,13 +908,11 @@ async function runQueuedUsageCostRefresh(
         });
         state.resume = undefined;
       }
-      // A reader can leave or an append can restart the quiet window during either wait.
       const ready = () =>
         (release !== null || state.sessionActor || hasReader()) &&
         usageCostRefreshDelay(state, monotonicNow()) === 0;
       let partialBatch = false;
-      const sessionFiles: string[] = [];
-      const selectedWindows: Array<UsageCostRefreshWindow | null | undefined> = [];
+      const selected: UsageCostRefreshBatch = new Map();
       try {
         if (signal?.aborted) {
           return;
@@ -909,7 +925,6 @@ async function runQueuedUsageCostRefresh(
           { path: state.statePath, env: state.env },
           signal,
         );
-        // A cached or shared lookup can resolve normally after its publisher closes.
         if (signal?.aborted || deletion !== "absent") {
           return;
         }
@@ -931,19 +946,18 @@ async function runQueuedUsageCostRefresh(
               if (usageCostRefreshDelay(state, now, file) > 0) {
                 continue;
               }
-              sessionFiles.push(file);
               const pending = state.pendingSessionFiles.get(file);
-              // A batch already due before selection keeps its normal busy retry.
-              selectedWindows.push(
+              selected.set(
+                file,
                 pending && usageCostRefreshDueAt(state, file, pending) <= now ? null : pending,
               );
               state.pendingSessionFiles.delete(file);
-              if (sessionFiles.length === USAGE_COST_REFRESH_BATCH_SIZE) {
+              if (selected.size === USAGE_COST_REFRESH_BATCH_SIZE) {
                 break;
               }
             }
           }
-          if (partialBatch && sessionFiles.length === 0) {
+          if (partialBatch && selected.size === 0) {
             continue;
           }
           const rebuildRows = [...state.pendingRebuildRows.values()];
@@ -952,7 +966,8 @@ async function runQueuedUsageCostRefresh(
             state.fullRefreshRequested = false;
             state.publishRequested = false;
           }
-          state.runningSessionFiles = fullRefreshRequested ? "all" : new Set(sessionFiles);
+          state.runningSessionFiles = fullRefreshRequested ? "all" : selected;
+          const sessionFiles = [...selected.keys()];
           const missing: string[] = [];
           const result = await refreshCostUsageCacheForAgent({
             config: state.config,
@@ -968,7 +983,10 @@ async function runQueuedUsageCostRefresh(
             },
             onRemaining: (files) => {
               for (const { sessionFile, rollupId } of files) {
-                state.pendingSessionFiles.set(sessionFile, null);
+                state.pendingSessionFiles.set(
+                  sessionFile,
+                  usageCostRetryWindow(state, sessionFile),
+                );
                 if (state.pendingRebuildRows.has(rollupId)) {
                   state.pendingSessionFiles.set(rollupId, null);
                 }
@@ -1013,18 +1031,9 @@ async function runQueuedUsageCostRefresh(
               state.fullRefreshRequested = true;
               state.publishRequested ||= publish;
             } else {
-              const retries = sessionFiles.map((file, index) => {
-                const selected = selectedWindows[index];
-                const queued = state.pendingSessionFiles.get(file);
+              const retries = sessionFiles.map((file) => {
+                const window = usageCostRetryWindow(state, file);
                 state.pendingSessionFiles.delete(file);
-                if (selected === null || queued === null) {
-                  return [file, null] as const;
-                }
-                // The first enqueue bounds the wait. An append during refresh restarts the quiet interval.
-                const window =
-                  selected && queued
-                    ? { firstAt: selected.firstAt, lastAt: queued.lastAt }
-                    : (queued ?? selected ?? null);
                 return [file, window] as const;
               });
               state.pendingSessionFiles = new Map([...retries, ...state.pendingSessionFiles]);
@@ -1035,7 +1044,7 @@ async function runQueuedUsageCostRefresh(
           }
           for (const row of rebuildRows) {
             if (
-              (fullRefreshRequested || sessionFiles.includes(row.key)) &&
+              (fullRefreshRequested || selected.has(row.key)) &&
               !state.pendingSessionFiles.has(row.key) &&
               state.pendingRebuildRows.get(row.key) === row
             ) {
@@ -1049,7 +1058,7 @@ async function runQueuedUsageCostRefresh(
               state.readingSessionFiles.delete(file);
             }
           }
-          state.runningSessionFiles = new Set();
+          state.runningSessionFiles = new Map();
           busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
         }
       } catch (error) {
@@ -1080,7 +1089,7 @@ async function runQueuedUsageCostRefresh(
             return;
           }
           usageCostMemoryFailures.set(`${scopeKey}:discovery`, retryAfter);
-          for (const file of sessionFiles) {
+          for (const file of selected.keys()) {
             usageCostMemoryFailures.set(
               memoryFailureKey(state.databasePath, state, file),
               retryAfter,
@@ -1091,7 +1100,7 @@ async function runQueuedUsageCostRefresh(
             state.readingSessionFiles.get(file)?.resolve();
             state.readingSessionFiles.delete(file);
           }
-          state.runningSessionFiles = new Set();
+          state.runningSessionFiles = new Map();
           continue;
         }
         if (signal?.aborted || !partialBatch || recoveredPartialFailure) {
