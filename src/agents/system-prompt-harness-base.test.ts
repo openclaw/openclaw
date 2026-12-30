@@ -20,7 +20,11 @@ function sectionBody(prompt: string, heading: string) {
 
 describe("buildAgentHarnessBasePrompt", () => {
   it("renders the regular prompt's policy sections byte for byte, without turn facts", () => {
-    const regular = buildAgentSystemPrompt({ workspaceDir: "/work", toolNames });
+    const regular = buildAgentSystemPrompt({
+      workspaceDir: "/work",
+      toolNames,
+      runtimeInfo: { channel: "webchat" },
+    });
     const base = buildAgentHarnessBasePrompt({ toolNames });
 
     for (const heading of [

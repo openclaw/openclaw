@@ -83,6 +83,7 @@ export type CronFormState = {
   failureAlertAccountId: string;
   failureAlertThreadId: CronDelivery["threadId"] | undefined;
   timeoutSeconds: string;
+  tokenBudget: string;
 };
 
 export type CronFieldKey =
@@ -104,6 +105,7 @@ export type CronFieldKey =
   | "payloadModel"
   | "payloadThinking"
   | "timeoutSeconds"
+  | "tokenBudget"
   | "deliveryMode"
   | "deliveryDirectPolicy"
   | "deliveryTo"
@@ -141,6 +143,12 @@ export type CronJobsState<Row = CronJob> = {
 
 export type CronState<Row = CronJob> = CronJobsState<Row> & {
   canRefreshRuns?: () => boolean;
+  canExecuteJob?: (job: CronJob) => boolean;
+  cronEditingDisplayName?: boolean;
+  cronTransferConflict?: {
+    job: CronJob;
+    status: "current" | "unavailable" | "missing";
+  };
   cronStatus: CronStatus | null;
   cronScopedTotal: number | null;
   cronScopedNextWakeAtMs: number | null;

@@ -14,6 +14,7 @@ import type {
 } from "./bot-message-dispatch.types.js";
 import type { TelegramDraftPreview } from "./draft-stream-message.js";
 import { createTelegramDraftStream } from "./draft-stream.js";
+import { isTelegramInlineButtonsAvailableInChat } from "./inline-buttons.js";
 import type { DraftLaneState, LaneName } from "./lane-delivery-text-deliverer.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import { splitTelegramReasoningText } from "./reasoning-lane-coordinator.js";
@@ -74,6 +75,11 @@ export function createDraftState(params: TurnConfig): TelegramDraftStateSlice {
         }
       : { text, markdownSource: { text, tableMode: params.tableMode } };
 
+  const stopButtonAvailable = isTelegramInlineButtonsAvailableInChat({
+    cfg: params.cfg,
+    accountId: params.context.route.accountId,
+    isGroup: params.context.isGroup,
+  });
   const createLaneStream = (laneName: LaneName) =>
     createTelegramDraftStream({
       api: params.bot.api,
@@ -89,6 +95,9 @@ export function createDraftState(params: TurnConfig): TelegramDraftStateSlice {
       richMessages: params.richMessages,
       linkPreview: params.telegramCfg.linkPreview,
       minInitialChars: DRAFT_MIN_INITIAL_CHARS,
+      ...(laneName === "answer" && stopButtonAvailable
+        ? { stopButtonAccountId: params.context.route.accountId }
+        : {}),
       renderText: renderDraftText,
       onRetainedPage: (page) => {
         lanes[laneName].retainedPromptContextPages.push({
@@ -228,14 +237,32 @@ export async function rotateAnswerLaneForNewMessage(turn: Turn) {
   await retireAnswerLane(turn);
 }
 
-async function rotateAnswerLaneAfterToolProgress(turn: Turn): Promise<boolean> {
+export function canSharePartialAnswerPreview(turn: Turn): boolean {
+  // Queued answer blocks own separate deliveries. Transient progress can reuse the live answer.
+  return (
+    turn.streamMode === "partial" &&
+    turn.progressCompositor.previewToolProgressEnabled &&
+    !turn.answerLane.finalized &&
+    !turn.activeAnswerBlockDelivery &&
+    !turn.rotateAnswerLaneWhenQueuedBlocksSettle &&
+    turn.queuedAnswerBlockRotations.length === 0
+  );
+}
+
+async function prepareAnswerLaneAfterToolProgress(turn: Turn): Promise<boolean> {
   if (!turn.activeAnswerDraftIsToolProgressOnly) {
     return false;
   }
-  await retireAnswerLane(turn);
+  const reusePreview = canSharePartialAnswerPreview(turn);
+  if (reusePreview) {
+    turn.activeAnswerDraftIsToolProgressOnly = false;
+    turn.lastAnswerPartialText = "";
+  } else {
+    await retireAnswerLane(turn);
+  }
   turn.progressCompositor.resetActivity({ suppressed: true });
   turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
-  return true;
+  return !reusePreview;
 }
 
 export async function rotateAnswerLaneAfterQueuedBlocksSettle(turn: Turn): Promise<boolean> {
@@ -255,7 +282,7 @@ export async function prepareAnswerLaneForText(turn: Turn): Promise<boolean> {
     return false;
   }
   if (
-    (await rotateAnswerLaneAfterToolProgress(turn)) ||
+    (await prepareAnswerLaneAfterToolProgress(turn)) ||
     (await rotateAnswerLaneAfterQueuedBlocksSettle(turn))
   ) {
     return true;
@@ -277,7 +304,11 @@ export async function prepareAnswerLaneForToolProgress(turn: Turn): Promise<void
   if (turn.activeAnswerDraftIsToolProgressOnly) {
     return;
   }
-  if (turn.streamMode !== "progress" && turn.answerLane.hasStreamedMessage) {
+  if (
+    turn.streamMode !== "progress" &&
+    turn.answerLane.hasStreamedMessage &&
+    !canSharePartialAnswerPreview(turn)
+  ) {
     await rotateAnswerLaneForNewMessage(turn);
   }
   turn.activeAnswerDraftIsToolProgressOnly = true;
@@ -517,4 +548,5 @@ export async function cleanupDrafts(turn: Turn, superseded: boolean): Promise<vo
   await turn.previewLifecycle.cleanup({
     failed: superseded || turn.dispatchError != null || turn.agentRunFailed,
   });
+  await turn.answerLane.stream?.removeStopButton();
 }

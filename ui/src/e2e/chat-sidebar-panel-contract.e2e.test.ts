@@ -426,13 +426,17 @@ suite.define(() => {
   });
 
   it("refreshes retained Browser state when its sidebar tab becomes active", async () => {
+    const browserControl = {
+      match: { method: "GET", path: "/control" },
+      response: { available: true, controlled: false, byYou: false, login: null },
+    };
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       await mediaRoute(page);
       const gateway = await installMockGateway(page, {
         featureMethods: ["browser.request", "chat.metadata", "chat.startup"],
         methodResponses: {
           "browser.request": {
-            cases: [browserTabs(true)],
+            cases: [browserTabs(true), browserControl],
           },
         },
       });
@@ -443,34 +447,30 @@ suite.define(() => {
       const browser = page.locator("openclaw-browser-panel");
       await browser.locator("openclaw-panel-empty-state").waitFor();
 
-      const initialRequests = await gateway.getRequests("browser.request");
-      expect(initialRequests.map((request) => request.params)).toEqual([
+      const startupRequests = [
         {
           method: "GET",
           path: "/tabs",
           tabScope: { sessionKey: "agent:main:main", referencedTabs: [] },
         },
-      ]);
+        { method: "GET", path: "/control", tabScope: { sessionKey: "agent:main:main" } },
+      ];
+      const initialRequests = await gateway.getRequests("browser.request");
+      expect(initialRequests.map((request) => request.params)).toEqual(startupRequests);
 
       await openChatSidePanelType(page, "Files");
       expect(await browser.evaluate((element) => element.isConnected)).toBe(true);
       const hiddenRequestCount = (await gateway.getRequests("browser.request")).length;
       await gateway.setMethodResponse("browser.request", {
-        cases: populatedBrowser("blacksmith", "Blacksmith", "https://blacksmith.sh/"),
+        cases: [
+          ...populatedBrowser("blacksmith", "Blacksmith", "https://blacksmith.sh/"),
+          browserControl,
+        ],
       });
       await nextPaint(page);
       expect((await gateway.getRequests("browser.request")).length).toBe(hiddenRequestCount);
 
       await clickSidebarTab(page, "Browser");
-      await expect
-        .poll(async () => {
-          const requests = await gateway.getRequests("browser.request");
-          return requests.filter((request) => {
-            const params = request.params as { method?: string; path?: string };
-            return params.method === "GET" && params.path === "/tabs";
-          }).length;
-        })
-        .toBe(2);
       await expect
         .poll(async () =>
           (await gateway.getRequests("browser.request")).map((request) => request.params),
@@ -488,6 +488,12 @@ suite.define(() => {
         /^data:image\/png;base64,/,
       );
       expect(await browser.locator(".bp-url").inputValue()).toBe("https://blacksmith.sh/");
+      const reactivatedRequests = (await gateway.getRequests("browser.request"))
+        .slice(hiddenRequestCount)
+        .map((request) => request.params);
+      expect(
+        reactivatedRequests.filter((params) => (params as { method?: string }).method === "GET"),
+      ).toEqual(startupRequests);
     });
   });
 

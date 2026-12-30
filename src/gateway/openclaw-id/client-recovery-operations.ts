@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  MAX_MEMBER_PEER_KEYS,
+  MAX_OWNER_DEVICES,
   base64urlToBytes,
   bytesToBase64url,
   canonicalize,
@@ -12,8 +14,10 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { emptyRecord, type StoredClaw } from "./claw-store.js";
 import {
+  canRequestEnrollment,
   completeClientRecovery,
   prepareClientRecovery,
+  type EnrollmentSelection,
   type RecoveryAuthority,
 } from "./client-recovery.js";
 import type {
@@ -22,6 +26,7 @@ import type {
   PendingReset,
   ResetScheduler,
   Subject,
+  V2Node,
 } from "./client-trust.js";
 import { registrationForRun, type ExclusiveRegistration } from "./exclusive-registration.js";
 import { deliver, planDelivery, type GrantPublisher } from "./grant-publisher.js";
@@ -37,10 +42,12 @@ type Binding = RecoveryAuthority["binding"];
 type Registration = NonNullable<RecoveryAuthority["registration"]>;
 type Grant = NonNullable<RecoveryAuthority["liveGrant"]>;
 export type ClientRecoveryTrustSource = {
+  upgradedEndpoint?: boolean;
   exclusiveRegistration?: ExclusiveRegistration;
   binding?: LocalBindingOwner;
   publication?: GrantPublisher;
   resetOwner?: PublicationResetOwner;
+  stopPredecessorWork?: (lineage: GenerationLineage) => Promise<void>;
   authenticatedAccount(connection: object): string | null;
   approvedRegistration(accountId: string): Registration | null;
   liveGrant(binding: Binding, accountId: string): Grant | null;
@@ -63,6 +70,13 @@ export function scheduleLineageOfBinding({ clawId, generation }: Binding): Gener
   return { v: 2, clawId, generation };
 }
 
+/** Sent to the browser that asked, so none of these describes another account or device. */
+export type EnrollmentRefusal =
+  | "already_set_up"
+  | "device_limit"
+  | "no_recovery_kit"
+  | "not_available";
+
 function bindingOf({ clawId, generation, rootPin, bindingDigest }: Binding): Binding {
   return { clawId, generation, rootPin, bindingDigest };
 }
@@ -84,23 +98,62 @@ function validRegistration(r: Registration) {
   );
 }
 
-export async function recoveryMembership(binding: Binding, revision: number, subjects: Subject[]) {
-  const membership = subjects.map(({ registration, devices }) => ({ registration, devices }));
+export function deviceLimitReached(subject: Subject) {
+  return (
+    subject.devices.length >=
+    (subject.registration.role === "member" ? MAX_MEMBER_PEER_KEYS : MAX_OWNER_DEVICES)
+  );
+}
+
+export async function recoveryMembership(
+  binding: Binding,
+  revision: number,
+  subjects: Subject[],
+  nodes: V2Node[] = [],
+) {
+  const membership = subjects.map(({ registration, devices, member }) =>
+    member ? { registration, devices, member } : { registration, devices },
+  );
   const digest = bytesToBase64url(
     await sha256(
-      utf8("openclaw/client-recovery/state/v2\0" + canonicalize({ binding, revision, membership })),
+      utf8(
+        "openclaw/client-recovery/state/v2\0" +
+          canonicalize({ binding, revision, membership, ...(nodes.length ? { nodes } : {}) }),
+      ),
     ),
   );
   return { membership, digest };
 }
 
-async function advance(
+function unchangedPending(previous: ClientTrust | undefined, next: Omit<Subject, "pending">) {
+  const before = previous?.subjects.find(
+    (s) => s.registration.accountId === next.registration.accountId,
+  );
+  return before?.pending &&
+    isDeepStrictEqual(before.registration, next.registration) &&
+    isDeepStrictEqual(before.member, next.member) &&
+    isDeepStrictEqual(before.devices, next.devices)
+    ? before.pending
+    : null;
+}
+
+export async function advance(
   previous: ClientTrust | undefined,
   binding: Binding,
   subjects: Subject[],
+  nodes = previous && sameGeneration(previous.binding, binding) ? (previous.nodes ?? []) : [],
 ): Promise<ClientTrust> {
   const revision = (previous?.revision ?? 0) + 1;
-  const { membership, digest } = await recoveryMembership(binding, revision, subjects);
+  const { membership, digest } = await recoveryMembership(binding, revision, subjects, nodes);
+  const activity =
+    previous?.activity && sameGeneration(previous.binding, binding)
+      ? Object.fromEntries(
+          [...subjects.flatMap((s) => s.devices), ...nodes].flatMap((d) => {
+            const time = previous.activity?.[d.peerKey];
+            return time === undefined ? [] : [[d.peerKey, time]];
+          }),
+        )
+      : undefined;
   return {
     binding,
     ...(previous?.delivery ? { delivery: previous.delivery } : {}),
@@ -108,11 +161,20 @@ async function advance(
       previous?.binding.bindingDigest === binding.bindingDigest ? previous.publicBinding : null,
     revision,
     digest,
-    subjects: membership.map(({ registration, devices }) => ({
-      registration,
-      devices,
-      pending: null,
-    })),
+    ...(nodes.length ? { nodes } : {}),
+    ...(activity ? { activity } : {}),
+    ...(previous?.binding.bindingDigest === binding.bindingDigest && previous.invites?.length
+      ? { invites: previous.invites }
+      : {}),
+    ...(previous?.delivery?.accepted
+      ? { previousGrantDigest: previous.delivery.accepted.checkpoint.grantDigest }
+      : {}),
+    ...(previous?.delivery?.pending
+      ? { stagedGrantDigest: previous.delivery.pending.target.checkpoint.grantDigest }
+      : {}),
+    subjects: membership.map((subject) =>
+      Object.assign({ pending: unchangedPending(previous, subject) }, subject),
+    ),
     notices: previous?.notices ?? [],
   };
 }
@@ -189,13 +251,33 @@ export function createClientRecoveryOperations(owner: {
     return (
       isIrohEndpointKey(peerKey) &&
       trust.delivery?.accepted?.serverKey !== peerKey &&
+      !trust.nodes?.some((node) => node.peerKey === peerKey) &&
       !trust.subjects.some(({ devices }) => devices.some((device) => device.peerKey === peerKey))
+    );
+  }
+  /**
+   * The device that a recovery kit replaces: the same account's entry for the same connection key,
+   * whose browser lost its device keys. It keeps its place, so it does not count as another device.
+   */
+  function replacedDevice(
+    subject: Subject,
+    { peerKey, method }: Pick<EnrollmentSelection, "peerKey" | "method">,
+  ) {
+    return method === "kit" ? subject.devices.find((d) => d.peerKey === peerKey) : undefined;
+  }
+  function hasRoom(trust: ClientTrust, subject: Subject, selection: EnrollmentSelection) {
+    return Boolean(
+      replacedDevice(subject, selection) ||
+      (!deviceLimitReached(subject) && availablePeer(trust, selection.peerKey)),
     );
   }
   function available(trust: ClientTrust, mlDsa87: string, ed25519?: string) {
     return (
       trust.publicBinding?.ownerKey !== mlDsa87 &&
       trust.publicBinding?.gatewayKey !== mlDsa87 &&
+      !trust.nodes?.some(
+        (node) => node.keys.mlDsa87 === mlDsa87 || node.keys.ed25519 === ed25519,
+      ) &&
       !trust.subjects.some(
         ({ registration, devices }) =>
           registration.recoveryKey === mlDsa87 ||
@@ -222,6 +304,8 @@ export function createClientRecoveryOperations(owner: {
     }
     const local = trustSource.resetOwner;
     const publisher = trustSource.publication;
+    await trustSource.stopPredecessorWork?.(intent.lineage);
+    signal.throwIfAborted();
     const { accepted, registered } = await reconcileReset(
       resetting,
       trustSource,
@@ -361,7 +445,14 @@ export function createClientRecoveryOperations(owner: {
           throw new Error("OpenClaw ID publication superseded");
         }
         await commit(
-          { ...current, client_trust: { ...latest, delivery: { accepted, pending: null } } },
+          {
+            ...current,
+            client_trust: {
+              ...latest,
+              previousGrantDigest: accepted.checkpoint.grantDigest,
+              delivery: { accepted, pending: null },
+            },
+          },
           settle,
         );
         return latest.revision > accepted.checkpoint.membershipRevision;
@@ -419,6 +510,7 @@ export function createClientRecoveryOperations(owner: {
         await commit(
           {
             ...(current ?? emptyRecord(binding.clawId)),
+            ...(source?.upgradedEndpoint ? { upgradedEndpoint: true } : {}),
             hostname: statement.hostname,
             client_trust: next,
           },
@@ -487,40 +579,62 @@ export function createClientRecoveryOperations(owner: {
         return true;
       });
     },
-    prepare(
+    async prepare(connection: object, pair: BrowserDeviceKeys, selection: EnrollmentSelection) {
+      const decided = await this.decide(connection, pair, selection);
+      return "request" in decided ? decided.request : null;
+    },
+    /** Prepares a request, or says why not. A null refusal can still pass without a change to access. */
+    decide(
       connection: object,
       pair: BrowserDeviceKeys,
-      { peerKey, method }: Pick<ClientRecoveryRequest, "peerKey" | "method">,
-    ) {
+      selection: EnrollmentSelection,
+    ): Promise<{ request: ClientRecoveryRequest } | { refusal: EnrollmentRefusal | null }> {
+      const { peerKey, method } = selection;
       const keys = { ed25519: pair.ed25519, mlDsa87: pair.mlDsa87 };
       return serialize(async () => {
         const current = await load();
         const trust = current?.client_trust;
-        if (
-          !current ||
-          !trust ||
-          trust.pendingReset ||
-          !availablePeer(trust, peerKey) ||
-          !available(trust, keys.mlDsa87, keys.ed25519)
-        ) {
-          return null;
+        const registered = trust && registrationFor(trust.binding);
+        if (!current || !trust || trust.pendingReset || !registered) {
+          return { refusal: null };
         }
-        const registered = registrationFor(trust.binding);
-        if (!registered) {
-          return null;
-        }
+        // Accounts can't be told apart until Discovery confirms this Gateway's first publication.
         const id = source?.authenticatedAccount(connection);
+        if (!id) {
+          return { refusal: null };
+        }
         const subject = trust.subjects.find((s) => s.registration.accountId === id);
-        if (!subject) {
-          return null;
+        const replaced = subject && replacedDevice(subject, selection);
+        if (
+          subject?.devices.some(
+            (device) =>
+              (device.peerKey === peerKey && device !== replaced) ||
+              device.keys.ed25519 === keys.ed25519 ||
+              device.keys.mlDsa87 === keys.mlDsa87,
+          )
+        ) {
+          return { refusal: "already_set_up" };
+        }
+        if (!subject || !canRequestEnrollment(subject.registration.role, selection)) {
+          return { refusal: "not_available" };
+        }
+        if (!replaced && deviceLimitReached(subject)) {
+          return { refusal: "device_limit" };
+        }
+        if (method === "kit" && !subject.registration.recoveryKey) {
+          return { refusal: "no_recovery_kit" };
+        }
+        // Checked last, so a blocked account can't learn whether someone else holds these keys.
+        if (!hasRoom(trust, subject, selection) || !available(trust, keys.mlDsa87, keys.ed25519)) {
+          return { refusal: "not_available" };
         }
         const pending = prepareClientRecovery(
           readAttempt(trust, connection, subject).authority,
           keys,
-          { peerKey, method },
+          selection,
         );
         if (!pending) {
-          return null;
+          return { refusal: null };
         }
         const subjects = trust.subjects.map((s) => (s === subject ? { ...subject, pending } : s));
         await commit({ ...current, client_trust: { ...trust, subjects } }, () => {
@@ -537,7 +651,36 @@ export function createClientRecoveryOperations(owner: {
             throw new Error("Expired recovery request");
           }
         });
-        return structuredClone(pending);
+        return { request: structuredClone(pending) };
+      });
+    },
+    deny(request: ClientRecoveryRequest, guard: () => void) {
+      return serialize(async () => {
+        const current = await load();
+        const trust = current?.client_trust;
+        if (!current || !trust || trust.pendingReset || request.method !== "approval") {
+          return false;
+        }
+        const registered = registrationFor(trust.binding);
+        const index = trust.subjects.findIndex(
+          (s) => s.pending?.operationId === request.operationId,
+        );
+        const subject = trust.subjects[index];
+        if (
+          !registered ||
+          !subject ||
+          !isDeepStrictEqual(subject.pending, request) ||
+          Date.now() >= request.expiresAtMs
+        ) {
+          return false;
+        }
+        const subjects = trust.subjects.with(index, { ...subject, pending: null });
+        await commit({ ...current, client_trust: { ...trust, subjects } }, () => {
+          guard();
+          assertSame(registered(), true);
+          assertSame(Date.now() < request.expiresAtMs, true);
+        });
+        return true;
       });
     },
     complete(
@@ -555,7 +698,7 @@ export function createClientRecoveryOperations(owner: {
         const subject = trust.subjects.find((s) => s.pending?.operationId === operationId);
         if (
           !subject?.pending ||
-          !availablePeer(trust, subject.pending.peerKey) ||
+          !hasRoom(trust, subject, subject.pending) ||
           !available(trust, subject.pending.keys.mlDsa87, subject.pending.keys.ed25519)
         ) {
           return false;
@@ -573,15 +716,28 @@ export function createClientRecoveryOperations(owner: {
             if (!request) {
               return false;
             }
+            const replaced = replacedDevice(subject, request);
             const device = {
+              ...(replaced?.label ? { label: replaced.label } : {}),
               keys: request.keys,
               peerKey: request.peerKey,
               scopeDigest: request.scopeDigest,
               operationId,
               enrolledAtMs: Date.now(),
+              // Removing the device that approved this browser must still remove it.
+              approvedBy: isIrohEndpointKey(replaced?.approvedBy)
+                ? replaced.approvedBy
+                : (approval?.approvedBy ?? (request.method === "kit" ? "kit" : "owner")),
             };
             const subjects = trust.subjects.map((s) =>
-              s === subject ? { ...s, devices: [...s.devices, device] } : s,
+              s === subject
+                ? {
+                    ...s,
+                    devices: replaced
+                      ? s.devices.map((d) => (d === replaced ? device : d))
+                      : [...s.devices, device],
+                  }
+                : s,
             );
             const next = await advance(trust, trust.binding, subjects);
             if (request.method === "kit") {
@@ -592,6 +748,7 @@ export function createClientRecoveryOperations(owner: {
             }
             await commit({ ...current, client_trust: next }, () => {
               assertSame(registered(), true);
+              assertSame(hasRoom(trust, subject, request), true);
               assertSame(decide(read()), request);
             });
             return true;

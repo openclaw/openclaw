@@ -3,6 +3,9 @@
   "categories": ["models"],
   "name": "LongCat",
   "description": "OpenClaw LongCat provider plugin.",
+  "homepage": "https://longcat.chat/platform/docs/",
+  "privacyPolicyUrl": "https://longcat.chat/platform/private/policy",
+  "termsOfServiceUrl": "https://longcat.chat/platform/private/",
   "doctorContract": {
     "configRepair": true
   },

@@ -1,3 +1,4 @@
+import { observeAsyncIterator } from "@openclaw/llm-core";
 import { assertProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { getModelTransportContext } from "./model-transport-context.js";
 import { createProviderRateLimitRequest } from "./provider-rate-limit.js";
@@ -34,16 +35,17 @@ export async function admitProviderRateLimitStream(
   };
   const iterate = stream[Symbol.asyncIterator].bind(stream);
   const result = stream.result.bind(stream);
-  stream[Symbol.asyncIterator] = async function* () {
-    for await (const event of { [Symbol.asyncIterator]: iterate }) {
-      if (event.type === "error") {
-        observe(event.error);
-      } else if (event.type === "done") {
-        observe(event.message);
-      }
-      yield event;
-    }
-  };
+  stream[Symbol.asyncIterator] = () =>
+    observeAsyncIterator({
+      iterator: iterate,
+      onEvent(event) {
+        if (event.type === "error") {
+          observe(event.error);
+        } else if (event.type === "done") {
+          observe(event.message);
+        }
+      },
+    });
   stream.result = async () => {
     try {
       const message = await result();

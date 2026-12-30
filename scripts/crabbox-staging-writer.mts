@@ -83,6 +83,7 @@ export async function prepareStagingWriter(
   closureTimeoutMs: number,
 ) {
   const generation = randomUUID();
+  const stoppedClosureMs = graceMs * 2 + 1_000;
   const entry = new URL(
     import.meta.url.endsWith(".mts")
       ? "./crabbox-staging-writer-owner.mts"
@@ -120,7 +121,7 @@ export async function prepareStagingWriter(
       reportReady(true);
     } else {
       if (message.code !== 0 || message.signal) {
-        interrupt(graceMs);
+        interrupt(stoppedClosureMs);
       }
       reportExit(message);
     }
@@ -141,7 +142,7 @@ export async function prepareStagingWriter(
     return undefined;
   }
   function cancel(signal: NodeJS.Signals) {
-    interrupt(graceMs * 2 + 1_000);
+    interrupt(stoppedClosureMs);
     if (child.exitCode === null && child.signalCode === null) {
       child.kill(signal);
     }

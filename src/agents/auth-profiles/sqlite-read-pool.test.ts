@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import { SqliteSnapshotCleanupError } from "../../infra/sqlite-lifecycle-errors.js";
 import { openSqliteReadOnlyDatabase as openReader } from "../../infra/sqlite-snapshot-source.js";
 import { readDatabasePathIdentitySync as pathIdentity } from "../../infra/sqlite-worker-identity.js";
+import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import { readAuthProfileRowsReadOnly as readRows } from "./sqlite-json.js";
 import {
   acquireAuthProfileReadDatabase as acquireReader,
@@ -36,6 +38,22 @@ function withDatabase(databasePath: string, store: object, run = (_writer: Datab
 
 const readerArgs = (file: string) => [file, openReader, undefined, pathIdentity(file).key] as const;
 const read = (file: string) => readRows(...readerArgs(file));
+
+it("skips snapshots of missing agent databases and inspects them once created", () => {
+  const file = path.join(tempDirs.make("auth-reader-inspection-"), "agent.sqlite");
+  const open = vi.fn(openReader);
+  withArtifactPreservingStateReads(
+    () => {
+      expect(acquireReader(file, open)).toEqual({ status: "missing" });
+      expect(open).not.toHaveBeenCalled();
+      withDatabase(file, { version: 1, profiles: {} }, () => {
+        expect(acquireReader(file, open).status).toBe("readable");
+        expect(open).toHaveBeenCalledTimes(1);
+      });
+    },
+    { agentDatabases: true },
+  );
+});
 
 it("keeps the auth reader alive across committed writes until owner disposal", () => {
   const databasePath = path.join(tempDirs.make("auth-reader-lifetime-"), "agent.sqlite");
@@ -73,3 +91,34 @@ it.skipIf(process.platform === "win32")("does not reuse credentials from a repla
     closeAuthProfileReadPool({ kind: "database", databasePath });
   }
 });
+
+it.each(["ordinary", "aggregate", "cleanup"] as const)(
+  "keeps opener cleanup failure distinct from unavailable auth (%s)",
+  (kind) => {
+    const file = path.join(tempDirs.make("auth-opener-failure-"), "agent.sqlite");
+    withDatabase(file, credentials("preserved"), () => {
+      const failure =
+        kind === "ordinary"
+          ? new Error("source unavailable")
+          : new AggregateError(
+              [
+                new Error("read failed"),
+                ...(kind === "cleanup" ? [new SqliteSnapshotCleanupError("cleanup denied")] : []),
+              ],
+              "read failed",
+            );
+      const opening = () =>
+        readRows(file, () => {
+          throw failure;
+        });
+      if (kind === "cleanup") {
+        expect(opening).toThrow(failure);
+      } else {
+        expect(opening()).toMatchObject({
+          store: { status: "unreadable" },
+          state: { status: "unreadable" },
+        });
+      }
+    });
+  },
+);

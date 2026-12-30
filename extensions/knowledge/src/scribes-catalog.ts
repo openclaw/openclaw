@@ -11,7 +11,7 @@ export type ScribeId =
 export type ScribeMode = "once" | "ongoing";
 export type ConversationScope = "active" | "all";
 export type ConversationSince = "30d" | "90d" | "all" | "today";
-export type MemorySource = "memory-md" | "lancedb" | "daily-notes" | "dreams";
+export type MemorySource = "memory-md" | "lancedb" | "daily-notes";
 export type GranolaMeetings = "mine" | "all";
 export type GranolaSince = "7d" | "30d" | "today";
 export type NotionCoverage = "edited" | "created";
@@ -265,7 +265,6 @@ const MEMORY_WORDS: Record<MemorySource, string> = {
   lancedb: "this agent’s saved memories",
   "daily-notes":
     "notes in memory/ and the configured memory folders, including daily and reset notes",
-  dreams: "the Dreaming diary (DREAMS.md)",
 };
 
 export const SCHEDULE_CHOICES: Partial<Record<ScribeId, readonly string[]>> = {
@@ -284,9 +283,13 @@ export function previousMemorySources(value: unknown): MemorySource[] {
   if (!Array.isArray(value)) {
     return [];
   }
-  const selected = new Set<unknown>(value);
+  const current = value.filter((source) => source !== "dreams");
+  const selected = new Set<unknown>(current);
   const sources = choicesOf(MEMORY_WORDS).filter((source) => selected.has(source));
-  if (sources.length !== value.length || (selected.has("lancedb") && !selected.has("memory-md"))) {
+  if (
+    sources.length !== current.length ||
+    (selected.has("lancedb") && !selected.has("memory-md"))
+  ) {
     return [];
   }
   return sources;
@@ -310,7 +313,12 @@ function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = t
   const scheduled = amounts && wording.amounts && setup.mode === "ongoing";
   if ("scope" in options) {
     const which = options.scope === "all" ? "active and archived" : "active only";
-    return [`Conversations: ${which}, ${SINCE_WORDS[options.since] ?? options.since}.`];
+    return [
+      `Conversations: ${which}, ${SINCE_WORDS[options.since] ?? options.since}.`,
+      ...(scheduled && (wording === CURRENT_WORDING || (options.since === "all" && wording.batch))
+        ? [`${EACH_RUN} learn up to 8 pending conversations.`]
+        : []),
+    ];
   }
   if ("meetings" in options) {
     const since = GRANOLA_SINCE_WORDS[options.since] ?? options.since;
@@ -414,6 +422,7 @@ type RunWording = {
   counts?: Partial<Record<ScribeId, string>>;
   rules?: Partial<Record<ScribeId, string>>;
   amounts?: true;
+  batch?: true;
 };
 
 const ACCESS_UNPROVISIONED =
@@ -434,7 +443,10 @@ const GRANOLA_ATTENTION = {
   },
 };
 
-const RUN_WORDINGS: readonly RunWording[] = [
+const TRUNCATED_RECOVERY_RULE =
+  "Incomplete history is not a failed step. Finish the other pending sources before ending. After the skill's targeted limit: 1, maxChars: 64000 retry on an oversized message, continue paging and publish the window with its truncation note. If any history remains incomplete without that retry or after a read failure, keep its checkpoint unchanged and end with `Scribe status: needs attention — <counts and incomplete history needs a later retry>` instead of on or done. Do not include source identifiers or content.";
+
+const EARLIER_WORDINGS: readonly RunWording[] = [
   { access: ACCESS_UNPROVISIONED, ...CLAIMS_ONLY },
   { access: ACCESS_NEVER_WRITTEN, ...CLAIMS_ONLY },
   { access: ACCESS_NEVER_WRITTEN },
@@ -465,6 +477,55 @@ const RUN_WORDINGS: readonly RunWording[] = [
         "Incomplete history is not a failed step. Finish the other pending sources before ending. If any history remains incomplete after the skill's bounded retry, keep its checkpoint unchanged and end with `Scribe status: needs attention — <counts and incomplete history needs a later retry>` instead of on or done. Do not include source identifiers or content.",
     },
   },
+  {
+    access: ACCESS_NEVER_WRITTEN,
+    amounts: true,
+    batch: true,
+    work: {
+      conversations:
+        "Read references/learning.md from knowledge-ingest with skills_read. List every selected page with sessions_list (limit 200). If sessions_list says batchInventory, follow nextOffset to the end, then call knowledge_plan_conversations with an empty sources array. Otherwise submit each visible page explicitly as the skill directs. Learn pending chats with sessions_history and knowledge_finish_conversation. Finish the batch including refills; report on even when remaining is positive.",
+    },
+    counts: {
+      conversations:
+        "conversations learned, skipped, incomplete and remaining, claims and pages written",
+    },
+    rules: {
+      ...GRANOLA_ATTENTION.rules,
+      conversations:
+        "Incomplete history is not a failed step. Finish the other pending sources before ending. If any history remains incomplete after the skill's bounded retry, keep its checkpoint unchanged and end with `Scribe status: needs attention — <counts and incomplete history needs a later retry>` instead of on or done. Do not include source identifiers or content.",
+    },
+  },
+  {
+    access: ACCESS_NEVER_WRITTEN,
+    amounts: true,
+    work: {
+      conversations:
+        "Read references/learning.md from the knowledge-ingest skill with skills_read; it is a document, not a tool. List the selected sources with sessions_list and submit every eligible page to knowledge_plan_conversations, even an empty list. Read each pending key with sessions_history using conversationOnly: true and offset pagination. Follow the skill for bounded recovery of narrowed or clipped pages. A missing or unretried incomplete source leaves its checkpoint unchanged; continue the other pending keys. Call knowledge_finish_conversation for each completed window (including after a targeted limit: 1, maxChars: 64000 retry on an oversized message) with its source key, last processed timestamp and excerpt-backed lessons. Its published receipt saves lessons and checkpoint together.",
+    },
+    counts: {
+      conversations: "conversations learned, skipped and incomplete, claims and pages written",
+    },
+    rules: {
+      ...GRANOLA_ATTENTION.rules,
+      conversations: TRUNCATED_RECOVERY_RULE,
+    },
+  },
+];
+
+const RUN_WORDINGS: readonly RunWording[] = [
+  ...EARLIER_WORDINGS,
+  {
+    ...EARLIER_WORDINGS.at(-1)!,
+    batch: true,
+    work: {
+      conversations:
+        "Read references/learning.md from knowledge-ingest with skills_read. List every selected page with sessions_list (limit 200). If sessions_list says batchInventory, follow nextOffset to the end, then call knowledge_plan_conversations with an empty sources array. Otherwise submit each visible page explicitly as the skill directs. Learn pending chats with sessions_history and knowledge_finish_conversation. Finish the batch including refills; report on even when remaining is positive.",
+    },
+    counts: {
+      conversations:
+        "conversations learned, skipped, incomplete and remaining, claims and pages written",
+    },
+  },
 ];
 
 const wordingParts = (id: ScribeId, wording: RunWording) => [
@@ -474,7 +535,6 @@ const wordingParts = (id: ScribeId, wording: RunWording) => [
   wording.rules?.[id] ?? "",
 ];
 const CURRENT_WORDING = RUN_WORDINGS.at(-1)!;
-
 const accessStep = (fix: string, wording = CURRENT_WORDING) => `${wording.access} ${fix}`;
 
 const endStep = (state: "on" | "done", what: string) =>
@@ -485,9 +545,40 @@ const FAILED =
 const numbered = (steps: string[]) =>
   steps.map((step, i) => `${i + 1}. ${step.replaceAll("\n", "\n   ")}`);
 
-export function runPrompt(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = true) {
+export const KEEP_CAUGHT_UP =
+  "Keep caught up: continue while work remains and wake on new chat activity.";
+
+export function isLearningPrompt(message: string) {
+  return (
+    message.includes(`\n- ${KEEP_CAUGHT_UP}\n`) &&
+    /\n- Conversations: (?:active only|active and archived), from any time\.\n/.test(message)
+  );
+}
+export const ongoingPrompt = (setup: ScribeSetup) => runPrompt(setup, undefined, true, true);
+
+export function runPrompt(
+  setup: ScribeSetup,
+  version?: RunWording,
+  amounts = true,
+  keepCaughtUp = false,
+) {
   const scribe = scribeById(setup.scribe)!;
+  const allTime =
+    setup.scribe === "conversations" && "since" in setup.options && setup.options.since === "all";
+  const wording = version ?? CURRENT_WORDING;
   const settings = workSettings(setup, wording, amounts);
+  if (
+    allTime &&
+    wording.batch &&
+    keepCaughtUp &&
+    setup.mode === "ongoing" &&
+    "scope" in setup.options
+  ) {
+    settings.push(
+      KEEP_CAUGHT_UP,
+      `List this agent only with archived: ${setup.options.scope === "all" ? '"all"' : "false"}, excludeSubagents: true, limit: 200 and no other filters. Read independent chats in pairs. Publish one at a time. Finish other chats if a read fails.`,
+    );
+  }
   return [
     `Scheduled run of the Knowledge scribe "${scribe.title}". ${UNATTENDED}`,
     ...(settings.length ? ["", "Settings:", ...settings.map((line) => `- ${line}`)] : []),
@@ -527,7 +618,7 @@ export function setupPrompt(setup: ScribeSetup) {
       ...(scribe.id === "memory"
         ? []
         : [accessStep("Starting the scribe again from the Scribes page fixes it.")]),
-      CURRENT_WORDING.work?.[scribe.id] ?? WORK[scribe.id],
+      EARLIER_WORDINGS.at(-1)!.work?.[scribe.id] ?? WORK[scribe.id],
       endStep("done", `one sentence with counts: ${COUNTS[scribe.id]}`),
     ]),
     "",
@@ -608,7 +699,7 @@ export type RunMessageCheck =
   | { state: "current"; options: ScribeOptions[ScribeId] }
   | { state: "outdated"; current: string; options: ScribeOptions[ScribeId] }
   | { state: "custom" }
-  | { state: "differs"; current: string };
+  | { state: "differs"; current: string; options?: ScribeOptions[ScribeId] };
 
 export type RunSchedule = { kind: string; expr?: string };
 
@@ -616,6 +707,7 @@ export function checkRunMessage(
   id: ScribeId,
   message: string,
   schedule?: RunSchedule,
+  offerLearning = false,
 ): RunMessageCheck {
   const all = settingsChoices(id);
   const expr = schedule?.kind === "cron" ? schedule.expr : undefined;
@@ -631,15 +723,52 @@ export function checkRunMessage(
   const generate = (options: ScribeOptions[ScribeId], wording?: RunWording) =>
     runPrompt({ scribe: id, mode: "ongoing", options, timezone: "UTC" }, wording, amounts);
   for (const options of choices) {
+    if (id === "conversations" && "since" in options && options.since === "all") {
+      const current = ongoingPrompt({ scribe: id, mode: "ongoing", options, timezone: "UTC" });
+      if (message === current) {
+        return { state: "current", options };
+      }
+      if (
+        EARLIER_WORDINGS.some(
+          (wording) =>
+            wording.batch &&
+            message ===
+              runPrompt(
+                { scribe: id, mode: "ongoing", options, timezone: "UTC" },
+                wording,
+                amounts,
+                true,
+              ),
+        )
+      ) {
+        return { state: "outdated", current, options };
+      }
+      if (
+        message === generate(options) ||
+        EARLIER_WORDINGS.some((wording) => message === generate(options, wording))
+      ) {
+        return offerLearning
+          ? { state: "differs", current, options }
+          : message === generate(options)
+            ? { state: "current", options }
+            : { state: "outdated", current: generate(options), options };
+      }
+    }
     if (message === generate(options)) {
       return { state: "current", options };
     }
-    if (RUN_WORDINGS.slice(0, -1).some((wording) => message === generate(options, wording))) {
+    if (EARLIER_WORDINGS.some((wording) => message === generate(options, wording))) {
       return { state: "outdated", current: generate(options), options };
     }
   }
+  const named = choices.find((options) =>
+    workSettings(scribeSetup(id, "ongoing", options), { access: CURRENT_WORDING.access }).every(
+      (line) => message.includes(`- ${line}`),
+    ),
+  );
+  const target = named ?? scheduled ?? defaultOptions(id);
   const current = wordingParts(id, CURRENT_WORDING);
-  const replaced = RUN_WORDINGS.slice(0, -1).some((wording) =>
+  const replaced = EARLIER_WORDINGS.some((wording) =>
     wordingParts(id, wording).some(
       (text, part) =>
         text !== "" &&
@@ -648,12 +777,6 @@ export function checkRunMessage(
         !message.includes(current[part]!),
     ),
   );
-  const named = choices.find((options) =>
-    workSettings(scribeSetup(id, "ongoing", options), { access: CURRENT_WORDING.access }).every(
-      (line) => message.includes(`- ${line}`),
-    ),
-  );
-  const target = named ?? scheduled ?? defaultOptions(id);
   const missingAmount =
     message.includes(current[1]!) &&
     !message.includes(`- ${EACH_RUN}`) &&

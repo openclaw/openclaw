@@ -34,6 +34,8 @@ export type PreparedAuthProfileStoreReads = {
   options: LoadAuthProfileStoreOptions;
   runInCapturedScope: <T>(operation: () => T) => T;
   sharedPath: () => Promise<string>;
+  /** Database path of the owner this read inherits from: the captured inherited agent dir, else the shared store. */
+  inheritedPath: () => Promise<string>;
   readStore: (
     ownerAgentDir: string | undefined,
     options: LoadAuthProfileStoreOptions,

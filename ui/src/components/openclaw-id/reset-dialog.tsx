@@ -9,13 +9,17 @@ import {
   type ResetReplies,
   type ResetStatus,
 } from "../../../../src/shared/openclaw-id-reset.ts";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { GatewayBrowserClient, GatewayEventListener } from "../../api/gateway.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { registerOpenClawIdDialogsEnglish } from "../../i18n/locales/en-openclaw-id-dialogs.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
+import {
+  UNKNOWN_COMMANDS_GUIDE,
+  unknownCommandsText,
+} from "../../lib/openclaw-id/unknown-commands.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { AutomationResetReview } from "../automation-reset-review.tsx";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
@@ -185,6 +189,10 @@ export function showResetDialog({ gateway, client, revision }: ResetTarget) {
             if (modal.settled) {
               return;
             }
+            if (next.state === "idle" && state() === "published" && action === "status") {
+              modal.finish(true);
+              return;
+            }
             const sameReview =
               previousReview?.state === next.state &&
               previousReview.operationId === next.operationId;
@@ -227,15 +235,16 @@ export function showResetDialog({ gateway, client, revision }: ResetTarget) {
             }
           }
         };
+        const onGatewayEvent: GatewayEventListener = ({ event, payload }) => {
+          if (
+            event === "openclawId.people.changed" &&
+            asNullableRecord(payload)?.activityOnly !== true
+          ) {
+            void update("status");
+          }
+        };
         onSettled(() => {
-          const stopEvents = gateway.subscribeEvents(({ event, payload }) => {
-            if (
-              event === "openclawId.people.changed" &&
-              asNullableRecord(payload)?.activityOnly !== true
-            ) {
-              void update("status");
-            }
-          });
+          const stopEvents = gateway.subscribeEvents(onGatewayEvent);
           const stopConnection = gateway.subscribe(() => {
             if (!current()) {
               modal.finish(false);
@@ -278,6 +287,19 @@ export function showResetDialog({ gateway, client, revision }: ResetTarget) {
                         </Show>
                         <Show when={state() === "published"}>
                           <p>{t("openclawId.resetEnroll")}</p>
+                          <Show when={status().unknownCommands}>
+                            {(unknown) => {
+                              const text = () => unknownCommandsText(unknown().count);
+                              return (
+                                <p class="callout warning" role="alert">
+                                  {text().label}. {text().detail}{" "}
+                                  <a href={UNKNOWN_COMMANDS_GUIDE} target="_blank" rel="noreferrer">
+                                    {text().guide}
+                                  </a>
+                                </p>
+                              );
+                            }}
+                          </Show>
                           <AutomationResetReview gateway={gateway} />
                         </Show>
                         <Show when={status().error}>

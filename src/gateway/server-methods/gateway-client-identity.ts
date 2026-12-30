@@ -93,6 +93,11 @@ export function gatewayClientSenderFields(client: GatewayClient | null): {
       },
     };
   }
+  // An internal review has an admitted owner but no connected chat client.
+  const workerOwner = client?.internal?.agentToolCaller?.workerMessageOwner;
+  if (workerOwner && client?.internal?.operatorRunAuthority?.profileId === workerOwner) {
+    return { sender: { id: workerOwner, identity: { type: "profile", id: workerOwner } } };
+  }
   return !client?.authenticatedGitHubIdentitySync && client?.authenticatedUserId
     ? { sender: { id: client.authenticatedUserId } }
     : {};

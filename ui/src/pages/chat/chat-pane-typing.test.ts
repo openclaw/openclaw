@@ -2,12 +2,13 @@
 /* @vitest-environment-options {"url":"http://chat-pane-typing.test/"} */
 
 import { createEffect, flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SessionTypingEvent } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { PresencePayload } from "../../app/user-profile.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
@@ -16,10 +17,7 @@ import { createSessionCapabilityFixture } from "./chat-session-capability.test-s
 import { renderTypingIndicator } from "./components/chat-status.test-support.ts";
 import { scheduleCommittedChatScroll } from "./scroll.ts";
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 
 function setGlobalSession(
   state: ReturnType<typeof createTestChatPane>["state"],
@@ -40,7 +38,11 @@ function typingDom() {
     container,
     query: (selector: string) => container.querySelector(selector),
     all: (selector: string) => container.querySelectorAll(selector),
-    text: (selector: string) => container.querySelector(selector)?.textContent,
+    text: (selector: string) => {
+      const element = container.querySelector(selector)?.cloneNode(true) as Element | undefined;
+      element?.querySelectorAll("[inert]").forEach((copy) => copy.remove());
+      return element?.textContent;
+    },
     render: (
       actors: Parameters<typeof renderTypingIndicator>[0],
       placement?: Parameters<typeof renderTypingIndicator>[2],
@@ -474,7 +476,7 @@ describe("chat pane typing presence", () => {
   });
 
   it("retains overflow avatars, shimmers live text, and renders unsafe names as text", () => {
-    const { render, query, all } = typingDom();
+    const { render, query, all, text } = typingDom();
     const actors = ["Alice", "Ben", "Camila", "Dev", "Emilia", "Farid", "Grace"].map(
       (label, index) => ({ id: "peer-" + index, label, preview: "Draft" }),
     );
@@ -484,7 +486,7 @@ describe("chat pane typing presence", () => {
     const stack = query(".agent-chat__typing-identities");
     const avatars = [...all(".agent-chat__typing-person")];
     render(actors, "gutter", { several: true });
-    expect(summary?.textContent).toBe("Several people are typing…");
+    expect(text(".agent-chat__typing-summary")).toBe("Several people are typing…");
     expect(query(".agent-chat__typing-group")).toBe(group);
     expect(query(".agent-chat__typing-identities")).toBe(stack);
     expect(
@@ -495,8 +497,12 @@ describe("chat pane typing presence", () => {
     );
     const longName = "<script>not markup</script> " + "LongName".repeat(30);
     render([actors[0]!, actors[1]!, { id: "new", label: longName }]);
-    expect(summary?.textContent).toBe(longName + " is typing…");
+    expect(text(".agent-chat__typing-summary")).toBe(longName + " is typing…");
     expect(query(".agent-chat__typing-name")?.getAttribute("title")).toBe(longName);
+    expect([...all(".agent-chat__typing-name")].map((name) => name.textContent)).toEqual([
+      longName,
+      longName,
+    ]);
     expect(all("script")).toHaveLength(0);
   });
 

@@ -56,6 +56,21 @@ export function isSessionTranscriptSideAppendEntry(record: unknown): boolean {
   return isCanonicalSessionTranscriptEntry(record) && record.appendMode === "side";
 }
 
+export function relinkSelectedTranscriptEntry(
+  entry: TranscriptRecord,
+  parentId: string | null,
+): TranscriptRecord {
+  const side = isSessionTranscriptSideAppendEntry(entry);
+  if (!side && entry.parentId === parentId) {
+    return entry;
+  }
+  const linked: TranscriptRecord = { ...entry, parentId };
+  if (side) {
+    delete linked.appendMode;
+  }
+  return linked;
+}
+
 export function isSessionTranscriptLeafControl(
   record: unknown,
 ): record is TranscriptRecord & { type: "leaf" } {
@@ -471,7 +486,10 @@ export function mergeSessionTranscriptVisiblePathWithOpaqueAppendPath<T>(params:
   nodes: Array<SessionTranscriptTreeNode<T> & { selectedParentId: string | null }>;
   appendParentId: string | null;
 } {
-  const nodes = mergeSessionTranscriptTreePaths([params.visiblePath]);
+  const nodes = params.visiblePath.map((node, index) => ({
+    ...node,
+    selectedParentId: params.visiblePath[index - 1]?.id ?? null,
+  }));
   const selectedIds = new Set(nodes.map((node) => node.id));
   let opaqueStart = params.appendPath.length;
   for (; opaqueStart > 0; opaqueStart -= 1) {

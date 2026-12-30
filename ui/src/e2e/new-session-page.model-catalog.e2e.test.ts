@@ -301,6 +301,7 @@ suite.define(() => {
         await modelSelect.click();
         await expect.poll(async () => (await gateway.getRequests("models.list")).length).toBe(2);
         await revealChatModelOption(page, "openai/gpt-5.6-luna");
+        await page.locator(".chat-controls__model-menu:visible [data-chat-model-search]").fill("");
         await pollCount(page.locator("[data-chat-model-option]")).toBe(models.length);
         expect(await page.locator("[data-chat-model-catalog-state]").count()).toBe(0);
         if (startup) {

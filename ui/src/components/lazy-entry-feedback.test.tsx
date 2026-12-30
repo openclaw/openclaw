@@ -73,7 +73,6 @@ it("reports an agent creation import failure after closing the picker", async ()
   const view = mountSolid(() => {
     const menus = createSidebarMenus({
       host,
-      element: document.createElement("div"),
       commit: () => Promise.resolve(true),
     });
     onCleanup(() => menus.dispose());

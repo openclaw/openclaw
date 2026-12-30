@@ -5,6 +5,7 @@ import { useQueuedCollectorFixture } from "./session-utils.queued-collector.test
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import * as killRuntime from "../agents/subagents/registry/subagent-control-kill-runtime.js";
 import * as subagentKill from "../agents/subagents/registry/subagent-control-kill.js";
 import * as killSession from "../agents/subagents/registry/subagent-control-session.js";
@@ -270,7 +271,7 @@ describe("queued collector session projection", () => {
   it("keeps native spawn's normalized duplicate-label contract", async () => {
     const label = `  ${"Shared collector title ".repeat(4)}  `;
     const gate = createDeferred();
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const readDepth = subagentDepth.getSubagentDepthFromSessionStoreInWorker;
     const spy = vi
       .spyOn(subagentDepth, "getSubagentDepthFromSessionStoreInWorker")
@@ -281,11 +282,7 @@ describe("queued collector session projection", () => {
       });
     const first = spawnCollector(label);
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        first,
-        "First collector skipped depth preparation",
-      );
+      await entered.waitBefore(first, "First collector skipped depth preparation");
       const second = await spawnCollector(label);
       gate.resolve();
       const results = [await first, second];
@@ -310,7 +307,7 @@ describe("queued collector session projection", () => {
 
   it("withdraws FIFO admission when depth preparation fails", async () => {
     const gate = createDeferred();
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const spy = vi
       .spyOn(subagentDepth, "getSubagentDepthFromSessionStoreInWorker")
       .mockImplementationOnce(async () => {
@@ -321,11 +318,7 @@ describe("queued collector session projection", () => {
     const first = spawnCollector("Failed depth");
     const failed = expect(first).rejects.toThrow("depth preparation failed");
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        first,
-        "First collector skipped depth preparation",
-      );
+      await entered.waitBefore(first, "First collector skipped depth preparation");
       const second = await spawnCollector("Surviving collector");
       expect(second.status).toBe("accepted");
       expect(launchedRunIds).toEqual([]);

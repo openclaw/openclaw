@@ -14,6 +14,7 @@ export type LeaseSigner = {
 };
 type LeaseAnswer =
   | { status: "granted"; holder: string; validForMs: number; current?: unknown }
+  | { status: "unlinked" }
   | { status: "refused" }
   | { status: "released" };
 type LeaseTransport = {
@@ -26,6 +27,7 @@ export type RegistrationLeaseState =
    * holds the registration; `unreachable` after a request fails or a held lease lapses without an answer.
    */
   | { state: "stopped" | "checking" | "held_elsewhere" | "unreachable" | "stale" }
+  | { state: "unlinked"; clawId: string }
   | { state: "held"; holder: string; remainingMs: number };
 
 /** The run's registration plus change notification and release on shutdown. */
@@ -61,6 +63,7 @@ export function createRegistrationLease(params: {
   const listeners = new Set<() => void>();
   let held: Held | null = null;
   let stale = false;
+  let retired: string | undefined;
   let waiting: "checking" | "held_elsewhere" | "unreachable" = "checking";
   let started = false;
   let lifecycle = new AbortController();
@@ -167,18 +170,38 @@ export function createRegistrationLease(params: {
     return { sentAt, answer: await params.transport.lease(pin.clawId, statement, signal) };
   }
 
+  function retire(clawId: string) {
+    clearTimeout(expiry);
+    held = null;
+    stale = false;
+    waiting = "checking";
+    retired = clawId;
+    notify();
+    schedule(params.retryMs, acquire);
+  }
+
   async function acquire() {
     if (!started || held) {
       return;
     }
     const pin = params.signer.pin();
-    if (!pin) {
+    if (retired) {
+      if (retired !== pin?.clawId) {
+        retired = undefined;
+      }
+      notify();
+    }
+    if (!pin || retired) {
       schedule(params.retryMs, acquire);
       return;
     }
     try {
       const result = await request(pin, "acquire", null);
       if (!started) {
+        return;
+      }
+      if (result?.answer.status === "unlinked") {
+        retire(pin.clawId);
         return;
       }
       if (result?.answer.status === "refused") {
@@ -231,6 +254,10 @@ export function createRegistrationLease(params: {
     try {
       const result = await request(pin, "renew", current.holder, current.deadline);
       if (!started || held !== current) {
+        return;
+      }
+      if (result?.answer.status === "unlinked") {
+        retire(pin.clawId);
         return;
       }
       if (result?.answer.status === "refused") {
@@ -302,6 +329,7 @@ export function createRegistrationLease(params: {
         return;
       }
       started = true;
+      retired = undefined;
       stale = false;
       waiting = "checking";
       lifecycle = new AbortController();
@@ -328,6 +356,9 @@ export function createRegistrationLease(params: {
       return () => listeners.delete(listener);
     },
     status() {
+      if (started && retired) {
+        return { state: "unlinked", clawId: retired };
+      }
       const current = live();
       if (current) {
         return { state: "held", holder: current.holder, remainingMs: current.deadline - now() };
@@ -369,10 +400,25 @@ export function createLeaseTransport(
     async lease(clawId, statement, signal) {
       const response = await fetchImpl(url(clawId, "lease"), {
         method: "POST",
+        redirect: "error",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ statement }),
         signal,
       });
+      if (response.status === 410) {
+        const result: unknown = await response.json();
+        if (
+          result &&
+          typeof result === "object" &&
+          "status" in result &&
+          result.status === "unlinked" &&
+          "clawId" in result &&
+          result.clawId === clawId
+        ) {
+          return { status: "unlinked" };
+        }
+        throw new Error("Discovery returned an invalid retirement");
+      }
       if (response.status === 409) {
         return { status: "refused" };
       }

@@ -8,6 +8,7 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { expectRpcFailure } from "./rpc-frame.test-support.js";
 import {
   placementReader,
   workerPlacement,
@@ -170,13 +171,10 @@ test("sessions.patch retries failed cleanup during unrelated dispatch and reject
     await waitForPhase(reclaimGate.entered, first);
     expect(reclaim).toHaveBeenCalledOnce();
     const duplicate = await archive();
-    expect(duplicate).toMatchObject({
-      ok: false,
-      error: {
-        code: "UNAVAILABLE",
-        retryable: true,
-        message: expect.stringContaining("already being stopped by another archive or delete"),
-      },
+    expectRpcFailure(duplicate, {
+      code: "UNAVAILABLE",
+      retryable: true,
+      message: expect.stringContaining("already being stopped by another archive or delete"),
     });
     expect(reclaim).toHaveBeenCalledOnce();
     expect(archivedAt(storePath)).toBeUndefined();

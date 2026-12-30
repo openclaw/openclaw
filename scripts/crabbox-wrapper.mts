@@ -339,7 +339,7 @@ const jsRuntimeEntrypoints = new Set([
 ]);
 const awsMacosCorepackEntrypoints = new Set(["pnpm", "yarn", "corepack"]);
 const awsMacosBunEntrypoints = new Set(["bun", "bunx"]);
-const awsMacosBunVersion = "1.4.4";
+const awsMacosBunVersion = "1.5.0";
 const awsMacosSwiftEntrypoints = new Set(["swift", "xcodebuild"]);
 const awsMacosSwiftScriptTargets = new Set([
   "mac:package",
@@ -4055,6 +4055,13 @@ if (canonicalProvider === "blacksmith-testbox") {
   if (normalizedArgs[0] === "run" && hasOption(normalizedArgs, "--no-sync")) {
     console.error(
       "[crabbox] provider=blacksmith-testbox does not support --no-sync. Omit the flag only when source synchronization is intended.",
+    );
+    process.exit(2);
+  }
+
+  if (normalizedArgs[0] === "run" && leaseRetentionOptions(normalizedArgs).stopAfter) {
+    console.error(
+      "[crabbox] provider=blacksmith-testbox does not support --stop-after. Omit the flag to use Testbox's default lease handling.",
     );
     process.exit(2);
   }

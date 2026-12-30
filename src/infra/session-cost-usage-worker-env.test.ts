@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it as test, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import * as configEnv from "../config/config-env-vars.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -315,7 +316,7 @@ it("commits full-refresh repairs before expanding the next batch of transcripts"
       .prepare("DELETE FROM session_usage_sources WHERE session_id = ?")
       .run(target.sessionId);
   }
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   const runPool = costRefreshLane.pool.run.bind(costRefreshLane.pool);
   let runs = 0;
@@ -335,11 +336,7 @@ it("commits full-refresh repairs before expanding the next batch of transcripts"
   const refreshing = refresh({ ...scope, config: {} });
   const settled = Promise.allSettled([refreshing]);
   try {
-    await awaitGateBeforeSettlement(
-      entered.promise,
-      refreshing,
-      "Full refresh did not yield a batch",
-    );
+    await entered.waitBefore(refreshing, "Full refresh did not yield a batch");
     expect(current.get()).toEqual({ count: 51 });
     release.resolve();
     await expect(refreshing).resolves.toBe("refreshed");
@@ -582,7 +579,7 @@ test.each(["none", "cleanup", "after-open", "during-open"] as const)(
         const sessionKey = "agent:main:competing-creation";
         const entry = { sessionId: "competing-creation", label: "Preserved reader", updatedAt: 1 };
         const releaseReader = createDeferred();
-        const readerHeld = createDeferred();
+        const readerHeld = createTestCheckpoint();
         const cleanupFailure = new Error("Cache creator admission cleanup failed");
         const refreshRefusal = new Error("Cache creator admission refused after native open");
         let refusedRequests = 0;
@@ -630,8 +627,7 @@ test.each(["none", "cleanup", "after-open", "during-open"] as const)(
           }
           expect(refusedRequests).toBe(failAfterOpen ? 1 : 0);
           assert(reading, "Cache creator did not reach the reader capture boundary");
-          await awaitGateBeforeSettlement(
-            readerHeld.promise,
+          await readerHeld.waitBefore(
             reading,
             "Reader completed without reaching its worker barrier",
           );

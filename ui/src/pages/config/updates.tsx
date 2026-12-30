@@ -185,6 +185,11 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
   const serving = () =>
     props.connected ? { version: props.gatewayVersion, buildId: props.gatewayBuildId } : undefined;
   const schedule = () => props.update.updateSchedule;
+  const hostInstall = () => {
+    const install = schedule()?.install;
+    return install?.kind === "host" ? install : undefined;
+  };
+  const canUpdate = () => props.canUpdate && !hostInstall();
   const run = () => props.update.updateRun;
   const restartScheduled = () => props.update.updateRunRestartScheduled;
   const historical = () => {
@@ -229,7 +234,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
   const retryBlocked = () =>
     !props.connected ||
     !props.canAdmin ||
-    !props.canUpdate ||
+    !canUpdate() ||
     confirming() ||
     props.updateBusy ||
     checking();
@@ -299,8 +304,20 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
     },
   );
 
+  const checkInTimeline = () => !props.full && now().kind === "status" && canUpdate();
+
   const baseStatus = createMemo(() => {
     getLocale();
+    const host = hostInstall();
+    if (host) {
+      return {
+        tone: "muted",
+        available: false,
+        title: host.owner
+          ? t("updates.page.managedBy", { name: host.owner.displayName })
+          : t("updates.page.managedByHost"),
+      } as const;
+    }
     const git = schedule()?.install?.git;
     const update = props.update.updateAvailable;
     const behind = comparison()?.commitsBehind;
@@ -365,7 +382,13 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
     if (git?.status === "current" || schedule()?.install?.kind === "package") {
       return { tone: "ok", available: false, title: t("updates.history.now.upToDate") } as const;
     }
-    return { tone: "muted", available: false, title: t("updates.page.statusUnavailable") } as const;
+    return {
+      tone: "muted",
+      available: false,
+      title: t(
+        props.connected ? "updates.page.statusUnavailable" : "updates.history.now.reconnecting",
+      ),
+    } as const;
   });
   const statusTitle = () => {
     const check = props.update.updateStatusCheckBanner;
@@ -398,7 +421,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
         checking() ||
         !props.connected ||
         !props.canAdmin ||
-        !props.canUpdate ||
+        !canUpdate() ||
         checkRequired()
       }
       onClick={() => void startUpdate()}
@@ -605,7 +628,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
           return Boolean(
             current &&
             current.state !== "applying" &&
-            props.canUpdate &&
+            canUpdate() &&
             props.canHoldUpdate &&
             !(
               current.holdUntilMs !== undefined && current.holdUntilMs > (props.nowMs ?? Date.now())
@@ -687,9 +710,17 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                           })}
                     </p>
                   </Show>
-                  <Show when={props.canUpdate}>
+                  <Show when={hostInstall()}>
+                    {(host) => (
+                      <p class="updates-event__body">
+                        {host().owner?.updateHint ?? t("updates.page.hostUpdateHint")}
+                      </p>
+                    )}
+                  </Show>
+                  <Show when={canUpdate()}>
                     <div class="updates-actions">
                       <UpdateButton label={t("updates.history.now.updateAnyway")} />
+                      <CheckButton label={t("updates.page.checkForUpdates")} />
                     </div>
                   </Show>
                 </>
@@ -724,7 +755,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   </p>
                 </Show>
                 <div class="updates-actions">
-                  <Show when={props.canUpdate}>
+                  <Show when={canUpdate()}>
                     <UpdateButton
                       primary={statusTitle().available}
                       label={
@@ -733,6 +764,9 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                           : t("updates.history.now.updateAnyway")
                       }
                     />
+                  </Show>
+                  <Show when={checkInTimeline()}>
+                    <CheckButton label={t("updates.page.checkForUpdates")} />
                   </Show>
                   <Show when={holdVisible()}>
                     <button
@@ -810,7 +844,21 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       ? [{ value: "extended-stable" as const, label: t("updates.channel.extendedStable") }]
       : []),
   ];
-  const installKind = () => schedule()?.install?.kind;
+  const installedAs = () => {
+    const install = schedule()?.install;
+    if (!install) {
+      return t("common.na");
+    }
+    if (install.kind === "host") {
+      return install.owner?.displayName ?? t("updates.installKind.host");
+    }
+    return install.kind === "git"
+      ? t("updates.history.facts.installedOn", {
+          kind: t("updates.installKind.git"),
+          branch: branch(),
+        })
+      : t(`updates.installKind.${install.kind}`);
+  };
 
   return (
     <>
@@ -902,26 +950,14 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                 </span>
               }
             />
-            <Show when={installKind()}>
-              {(kind) => (
-                <SettingsRow
-                  info
-                  title={t("updates.history.facts.installedAs")}
-                  control={
-                    kind() === "git"
-                      ? t("updates.history.facts.installedOn", {
-                          kind: t("updates.installKind.git"),
-                          branch: branch(),
-                        })
-                      : t(`updates.installKind.${kind()}`)
-                  }
-                />
-              )}
-            </Show>
+            <SettingsRow
+              info
+              title={t("updates.history.facts.installedAs")}
+              control={installedAs()}
+            />
             <SettingsRow
               setting="update.channel"
               title={t("updates.page.channel")}
-              description={t("updates.page.channelDescription")}
               stacked
               control={
                 <SettingsSegmented
@@ -936,13 +972,12 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             <SettingsToggleRow
               setting="update.checkOnStart"
               title={t("updates.page.checkForUpdates")}
-              description={t("updates.page.checkForUpdatesDescription")}
               checked={!settings().checksDisabled}
               disabled={props.configBusy}
               onChange={props.onUpdateChecksChange}
             />
             <Show
-              when={props.canUpdate}
+              when={canUpdate()}
               fallback={
                 <SettingsRow
                   info
@@ -1008,7 +1043,12 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             </Errored>
           </div>
           <div class="updates-facts__links">
-            <Show when={props.update.updateStatusCheckBanner || now().kind === "status"}>
+            <Show
+              when={
+                !checkInTimeline() &&
+                (props.update.updateStatusCheckBanner || now().kind === "status")
+              }
+            >
               <CheckButton label={t("updates.page.checkForUpdates")} />
             </Show>
             <a href={EARLIER_VERSION_DOCS} target="_blank" rel="noreferrer">

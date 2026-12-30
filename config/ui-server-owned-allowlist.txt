@@ -1,7 +1,9 @@
 # Control UI reads of usage and cost off transcript rows, per file.
 # Ratchet: counts may only shrink. Read the Gateway's projected fact or session row instead.
-# Remaining: the prompt-size estimate for replies saved without contextUsage (#173854); it goes
-# when every reply records contextUsage (follow-up f-reply-context-usage).
+# Remaining: display of each reply's own projected usage and context snapshot.
 # Format: repo-relative path, tab, positive count. Zero-count files are omitted.
+# message.usage: the reply's own projected contextUsage snapshot (promptTokens), shown as growth.
 ui/src/pages/chat/chat-context-growth.ts	1
+# m.usage, m.cost: the group footer's display of each reply's projected counters, cost and
+# contextUsage snapshot; the Gateway projects both fields (chat-display-projection.sanitize.ts).
 ui/src/pages/chat/components/chat-message-timestamp-view.tsx	2

@@ -100,11 +100,12 @@ import {
   type CodexNativeSubagentNotification,
 } from "./native-subagent-notification.js";
 import {
-  canNativeParentConsumeCompletion,
+  nativeParentCompletionOwner,
   readNativeSubagentObservations,
   listNativePendingChildren,
   listNativeRequesterParents,
   observeNativeParentTurn,
+  isCapturedNativeReceiptCurrent,
   registerNativeSubagentParent,
   type NativeParentRegistration,
 } from "./native-subagent-parent-owner.js";
@@ -120,10 +121,27 @@ import { CodexNativeSubagentSubmissionOwner } from "./native-subagent-submission
 import { CodexNativeSubagentTurnObservation } from "./native-subagent-turn-observation.js";
 import type { CodexServerNotification, JsonObject } from "./protocol.js";
 import { isJsonObject } from "./protocol.js";
+import { captureCodexTurnReceipt } from "./turn-router.js";
 
 function finalRecoveredCompletion(recovery: HistoryCompletion) {
   const completion = recovery.completion;
   return completion && !isNoFinalCompletion(completion) ? completion : undefined;
+}
+
+function matchesAssignedRun(known: KnownChild, runId: string): boolean {
+  return known.assignment.runId === runId;
+}
+
+function matchesRecoveredTurn(
+  known: KnownChild,
+  child: ChildState,
+  recovery: ThreadRecovery,
+): boolean {
+  return (
+    Boolean(recovery.nativeTurnId) &&
+    recovery.nativeTurnId === child.nativeTurnId &&
+    matchesAssignedRun(known, child.runId)
+  );
 }
 
 function transferQueuedModelExecution(
@@ -472,19 +490,13 @@ class Monitor {
             this.registerAgentPath(state, existing.childThreadId, recovery.agentPath);
           }
           const known = this.knownChildren.get(existing.childThreadId);
-          if (
-            existing.nativeTurnId &&
-            recovery.nativeTurnId === existing.nativeTurnId &&
-            known?.parent === state &&
-            known.assignment.runId === existing.runId
-          ) {
+          if (known?.parent === state && matchesRecoveredTurn(known, existing, recovery)) {
             this.recordRecoveredInterruptions(known, recovery);
           }
           if (
             recovery.nativeTurnState === "active" &&
-            recovery.nativeTurnId &&
-            recovery.nativeTurnId === existing.nativeTurnId &&
-            known?.assignment.runId === existing.runId &&
+            known &&
+            matchesRecoveredTurn(known, existing, recovery) &&
             !known.pendingTurns.length &&
             !existing.terminal &&
             !existing.settledWithoutCompletion &&
@@ -625,7 +637,7 @@ class Monitor {
           const known = this.knownChildren.get(childThreadId);
           if (
             known?.parent === state &&
-            known.assignment.runId === runId &&
+            matchesAssignedRun(known, runId) &&
             known.assignment.nativeTurnId === nativeTurnId
           ) {
             this.admitChildAssignment(
@@ -1411,6 +1423,31 @@ class Monitor {
     ) {
       this.submissions.observeTurn(readString(params, "threadId") ?? "", params.turn);
     }
+    const nativeNotification = readCodexNativeSubagentNotification(notification);
+    const receiptTurn = readString(params, "turnId");
+    const receiptParent =
+      nativeNotification.receipts.length && threadId ? this.parentStates.get(threadId) : undefined;
+    const arrivalOwner = receiptParent && nativeParentCompletionOwner(receiptParent, receiptTurn);
+    const waitCallId =
+      !replay &&
+      notification.method === "item/completed" &&
+      isJsonObject(params?.item) &&
+      params.item.tool === "wait"
+        ? readString(params.item, "id")
+        : undefined;
+    const capture = () =>
+      receiptParent && receiptTurn
+        ? arrivalOwner?.captureNativeWaitDecisions?.(
+            receiptParent.parentThreadId,
+            receiptTurn,
+            waitCallId,
+          )
+        : undefined;
+    const receiptContext =
+      !replay && arrivalOwner?.captureNativeWaitDecisions && receiptParent && params
+        ? captureCodexTurnReceipt(this.client, receiptParent.parentThreadId, params, capture)
+        : undefined;
+    const immediateGroup = receiptContext ? undefined : capture();
     if (
       notification.method === "rawResponseItem/completed" &&
       params &&
@@ -1463,15 +1500,48 @@ class Monitor {
       return;
     }
     const childState = threadId && !pendingNativeTurn ? this.currentChild(threadId) : undefined;
-    const nativeNotification = readCodexNativeSubagentNotification(notification);
-    if (parent && canNativeParentConsumeCompletion(parent, readString(params, "turnId"))) {
-      observeCodexNativeSubagentDeliveryReceipts({
-        state: parent,
-        notification: nativeNotification,
-        knownChildren: this.knownChildren.values(),
-        canSettleEarly: (runId) => this.completionDelivery.canSettleEarly(runId),
-        applyReceipts: (runIds) => this.completionDelivery.applyReceipts(parent, runIds),
-      });
+    const recipient = nativeNotification.receipts.length
+      ? arrivalOwner
+      : parent && nativeParentCompletionOwner(parent, receiptTurn);
+    if (
+      parent &&
+      recipient &&
+      receiptTurn &&
+      (!nativeNotification.receipts.length || parent === receiptParent)
+    ) {
+      const apply = (receiptGroup: ReturnType<typeof capture>) => {
+        if (
+          this.disposed ||
+          !this.isCurrentParent(parent) ||
+          !isCapturedNativeReceiptCurrent(parent, receiptTurn, recipient)
+        ) {
+          return;
+        }
+        observeCodexNativeSubagentDeliveryReceipts({
+          state: parent,
+          notification: nativeNotification,
+          explicitWait: waitCallId !== undefined,
+          captureWaits:
+            receiptGroup &&
+            ((tracker, refresh) =>
+              receiptGroup(tracker, () => {
+                if (
+                  this.isCurrentParent(parent) &&
+                  isCapturedNativeReceiptCurrent(parent, receiptTurn, recipient)
+                ) {
+                  refresh();
+                }
+              })),
+          knownChildren: this.knownChildren.values(),
+          canSettleEarly: (runId) => this.completionDelivery.canSettleEarly(runId),
+          applyReceipts: (runIds) => this.completionDelivery.applyReceipts(parent, runIds),
+        });
+      };
+      if (receiptContext) {
+        receiptContext(apply);
+      } else {
+        apply(immediateGroup);
+      }
     }
     if (
       replay !== "recovery" &&
@@ -1960,7 +2030,7 @@ class Monitor {
       return child;
     }
     this.assignments.record(state, child);
-    const current = known.assignment.runId === child.runId;
+    const current = matchesAssignedRun(known, child.runId);
     const observed = known.observedTurns.get(child.nativeTurnId);
     if (!observed) {
       known.observedTurns.set(child.nativeTurnId, {
@@ -2011,7 +2081,7 @@ class Monitor {
     releaseNativeModelExecution(childState);
     childState.terminal = true;
     const known = this.knownChildren.get(childState.childThreadId);
-    if (known?.assignment.runId === childState.runId) {
+    if (known && matchesAssignedRun(known, childState.runId)) {
       known.assignment.terminal = true;
       known.assignment.unanchored = undefined;
       known.assignment.nativeTurnId = childState.nativeTurnId;
@@ -2031,7 +2101,8 @@ class Monitor {
     );
     const delivery = this.completionDelivery.deliverPending(state, childState);
     if (
-      known?.assignment.runId === childState.runId &&
+      known &&
+      matchesAssignedRun(known, childState.runId) &&
       known.pendingTurns[0]?.admittedSubmission &&
       this.isCurrentParent(state) &&
       !childState.cancellationRequested
@@ -2178,11 +2249,11 @@ class Monitor {
       }
     }
     this.dropEndedTurns(known, ended);
-    if (known.assignment.runId !== (child?.runId ?? runId)) {
+    if (!matchesAssignedRun(known, child?.runId ?? runId)) {
       if (
         !known.assignment.terminal ||
-        !verified.some(
-          ({ runId: id }) => (registered.get(id)?.runId ?? id) === known.assignment.runId,
+        !verified.some(({ runId: id }) =>
+          matchesAssignedRun(known, registered.get(id)?.runId ?? id),
         )
       ) {
         return;
@@ -2213,14 +2284,14 @@ class Monitor {
     { runId, nativeTurnId, childThreadId }: NativeSubagentAssignment,
     terminal: boolean,
   ): void {
-    const previous = known.assignment;
+    const sameRun = matchesAssignedRun(known, runId);
     known.assignment = {
       runId,
       childThreadId,
       nativeTurnId,
-      terminal: terminal || (previous.runId === runId && previous.terminal),
+      terminal: terminal || (sameRun && known.assignment.terminal),
     };
-    if (previous.runId !== runId) {
+    if (!sameRun) {
       this.refreshWaitDependency(known.parent, childThreadId);
     }
   }
@@ -2921,7 +2992,7 @@ class Monitor {
       options.retainSubscription !== false &&
       !this.disposed &&
       known?.parent.parentThreadId === childState.parentThreadId &&
-      known.assignment.runId === childState.runId
+      matchesAssignedRun(known, childState.runId)
     ) {
       this.updateChildThreadOwnership("retain", childState.childThreadId, this.retainChildThread);
     }

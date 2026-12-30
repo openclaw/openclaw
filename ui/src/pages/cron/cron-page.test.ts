@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob, CronJobsListResult } from "../../api/types.ts";
@@ -10,6 +10,7 @@ import { startCronClone } from "../../lib/cron/index.ts";
 import { clearCronInventory } from "../../lib/cron/inventory-connection.ts";
 import { updateCronRunsFilter } from "../../lib/cron/runs.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import * as dom from "./cron-assertions.test-support.ts";
 import * as harness from "./cron-page.test-support.tsx";
 import { waitForCronPage as waitFor } from "./cron-page.test-support.tsx";
@@ -70,10 +71,7 @@ async function chooseOneTime(page: ReturnType<typeof harness.createPage>) {
   dom.fillInput(page, "#cron-schedule-at", "2099-01-01T12:00");
 }
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 it("allows offline drafting but disables submission without a live connection", async () => {
   const request = harness.createRequest();

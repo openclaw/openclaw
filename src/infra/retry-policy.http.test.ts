@@ -1,11 +1,8 @@
 import { createServer } from "node:http";
 import { expect, it } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import { waitForGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { parseRetryAfterHeaderSeconds } from "./retry-after.js";
 import { createChannelApiRetryRunner } from "./retry-policy.js";
@@ -16,7 +13,7 @@ it(
   async ({ signal }) => {
     let phase = "control";
     const requests: Array<{ phase: string; atMs: number }> = [];
-    const heldRequest = createDeferred();
+    const heldRequest = createTestCheckpoint();
     const reservation = await reserveTestPortListener({
       offsets: [0],
       signal,
@@ -69,12 +66,10 @@ it(
             read(AbortSignal.abort(new Error("fixture cancelled before arrival"))),
           );
           await expect(
-            withinTest(
-              awaitGateBeforeSettlement(
-                createDeferred().promise,
-                preAborted,
-                "pre-aborted request unexpectedly completed",
-              ),
+            waitForGate(
+              createDeferred().promise,
+              preAborted,
+              "pre-aborted request unexpectedly completed",
               signal,
             ),
           ).rejects.toMatchObject({ message: "fixture cancelled before arrival" });
@@ -82,12 +77,9 @@ it(
           const controller = new AbortController();
           const cancelled = runner(() => read(AbortSignal.any([signal, controller.signal])));
           try {
-            await withinTest(
-              awaitGateBeforeSettlement(
-                heldRequest.promise,
-                cancelled,
-                "request settled before reaching the cancellation gate",
-              ),
+            await heldRequest.waitBefore(
+              cancelled,
+              "request settled before reaching the cancellation gate",
               signal,
             );
             const cancelledAt = performance.now();

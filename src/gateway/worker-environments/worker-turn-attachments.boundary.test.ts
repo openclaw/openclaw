@@ -88,6 +88,7 @@ it("stages image and PDF originals for the remote-exec local run without retaini
     }
     expect(files).toHaveLength(2);
     expect(files).toEqual(expect.arrayContaining([pdf, image]));
+    expect(prompt).toContain("write changed files elsewhere in this workspace");
     expect(await readFile(path.join(remote, "remote-edits.txt"), "utf8")).toBe("preserve me");
     for (const [file, content] of Object.entries(outputFiles)) {
       await mkdir(path.dirname(path.join(remote, file)), { recursive: true });

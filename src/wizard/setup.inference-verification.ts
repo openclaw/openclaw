@@ -41,6 +41,7 @@ import { readSetupConfigAuthority } from "./setup.shared.js";
 export async function completeSetupModelAuth(params: {
   config: OpenClawConfig;
   baseConfig: OpenClawConfig;
+  sourceConfig?: OpenClawConfig;
   stagedCandidate?: SetupModelAuthCandidate;
   opts: OnboardOptions;
   prompter: WizardPrompter;
@@ -79,6 +80,7 @@ export async function completeSetupModelAuth(params: {
     const verification = await offerLiveModelVerification({
       config: params.config,
       baseConfig,
+      sourceConfig: params.sourceConfig,
       ...(stagedCandidate
         ? { initialCandidate: { ...stagedCandidate, config: params.config } }
         : {}),
@@ -106,6 +108,7 @@ export async function completeSetupModelAuth(params: {
 export async function offerLiveModelVerification(params: {
   config: OpenClawConfig;
   baseConfig?: OpenClawConfig;
+  sourceConfig?: OpenClawConfig;
   initialCandidate?: SetupModelAuthCandidate;
   opts: OnboardOptions;
   prompter: WizardPrompter;
@@ -195,6 +198,7 @@ export async function offerLiveModelVerification(params: {
           modelRef,
           config: candidate.config,
           baseConfig: params.baseConfig ?? params.config,
+          sourceConfig: params.sourceConfig,
           agentDir: params.agentDir ?? resolveAgentDir(config, agentId),
           persistAuthProfiles: candidate.persistAuthProfiles,
         });

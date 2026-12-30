@@ -4,6 +4,7 @@ export const GATEWAY_HTTP_AUTHORIZATION = "gateway-http-authorization-v1";
 export const SESSION_ABORT_KEEPS_QUEUE = "session-abort-keeps-queue";
 export const SESSION_APPROVAL_RECIPIENTS = "session-approval-recipients-v1";
 export const SESSION_LIST_EXCLUDE_SUBAGENT_KEYS = "session-list-exclude-subagent-keys";
+const SESSION_MESSAGE_ORDER = "session-message-order-v1";
 export const SYSTEM_AGENT_WIZARD_CANCEL = "openclaw-chat-wizard-cancel";
 
 export const GATEWAY_SERVER_CAPS = {
@@ -14,10 +15,12 @@ export const GATEWAY_SERVER_CAPS = {
   CHAT_SEND_ROUTING_CONTRACT: "chat-send-routing-contract",
   COMPUTER_RUN_STEPS: "computer-run-steps",
   CONTROL_UI_BROWSER_FOCUS: "control-ui-browser-focus",
+  CONTROL_UI_DASHBOARD_PANELS: "control-ui-dashboard-panels",
   GATEWAY_HTTP_AUTHORIZATION,
   GATEWAY_RESTART_TARGET_SAFE: "gateway-restart-target-safe-v1",
   IOS_AGENT_FINISHED: "ios-agent-finished-v1",
   LOCAL_STATE_OWNER_ROUTING: "local-state-owner-routing-v1",
+  MODELS_AUTH_SET_API_KEY_AGENT: "models-auth-set-api-key-agent-v1",
   MODELS_AUTH_SET_API_KEY_OWNER: "models-auth-set-api-key-owner-v1",
   MODELS_AUTH_SET_API_KEY_PROFILE_ID: "models-auth-set-api-key-profile-id-v1",
   MODELS_AUTH_LOGIN_OWNER: "models-auth-login-owner-v1",
@@ -32,6 +35,7 @@ export const GATEWAY_SERVER_CAPS = {
   WORKTREES_RECOVER_REMOVAL_OWNER: "worktrees-recover-removal-owner-v1",
   WORKTREES_RETIRE_SNAPSHOT_OWNER: "worktrees-retire-snapshot-owner-v1",
   CHAT_CURSOR_SUBSCRIBE_PIPELINE: "chat-cursor-subscribe-pipeline-v1",
+  MODEL_CATALOG_REVISION: "model-catalog-revision",
   MODEL_CATALOG_SNAPSHOT: "model-catalog-snapshot",
   NODE_PERMISSION_ERRORS: "node-permission-errors",
   NODE_HOST_STATS_DETAILS: "node-host-stats-details-v1",
@@ -55,12 +59,15 @@ export const GATEWAY_SERVER_CAPS = {
   NODE_WORKER_SANDBOX_EXEC: "node-worker-sandbox-exec-v1",
   NODE_WORKER_STATUS_WAIT: "node-worker-status-wait-v1",
   SKILL_PLUGIN_CATALOG_NAMES: "skill-plugin-catalog-names",
+  PLUGIN_RUNTIME_VERSION: "plugin-runtime-version",
   PUBLISHED_MODEL_CATALOG: "published-model-catalog",
+  PRESENCE_ON_DEMAND: "presence-on-demand",
   PROFILE_BINDING: "profile-binding-v1",
   PROGRESS_CARD_AGENT_SCOPE: "progress-card-agent-scope-v1",
   SESSION_ABORT_KEEPS_QUEUE,
   SESSION_APPROVAL_RECIPIENTS,
   SESSION_LIST_EXCLUDE_SUBAGENT_KEYS,
+  SESSION_MESSAGE_ORDER,
   SESSION_SIDE_CHAT: "session-side-chat-v1",
   SESSION_SCOPED_CHAT_METADATA: "session-scoped-chat-metadata",
   SESSION_SCOPED_MODEL_CATALOG: "session-scoped-model-catalog",

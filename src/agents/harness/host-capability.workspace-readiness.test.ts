@@ -14,6 +14,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { resetAgentRunRegistryForTest } from "../../infra/agent-run-registry.js";
 import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { recordAcceptedSteeredInput } from "../../sessions/reply-operation-steered-input.js";
 import { runBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
 import { markCodeModeControlTool } from "../code-mode-control-tools.js";
 import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
@@ -340,7 +341,14 @@ describe("agent harness workspace readiness and boundaries", () => {
         getPersistedMessage: () => committed,
       };
 
+      const replyOperation = {};
+      const steeredMessage = {
+        role: "user" as const,
+        content: "Skip the holiday week.",
+        timestamp: 1_700_000_000_002,
+      };
       const normal = await admittedAttempt("loopback-excerpt-normal", {
+        replyOperation: replyOperation as never,
         workspaceDir: root,
         cwd: root,
         trigger: "user",
@@ -366,6 +374,10 @@ describe("agent harness workspace readiness and boundaries", () => {
 
         committed = persistedMessage;
         expect(normalCall?.getCurrentUserMessages?.()).toEqual([persistedMessage]);
+        recordAcceptedSteeredInput(replyOperation, {
+          getPersistedMessage: () => steeredMessage,
+        } as never);
+        expect(normalCall?.getCurrentUserMessages?.()).toEqual([persistedMessage, steeredMessage]);
         const { context } = resolveOpenClawPluginToolInputs({
           options: {
             getCurrentUserMessages: normalCall?.getCurrentUserMessages as never,

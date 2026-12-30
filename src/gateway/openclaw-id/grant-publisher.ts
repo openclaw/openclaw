@@ -46,7 +46,7 @@ function check(value: unknown): asserts value {
     throw new Error("OpenClaw ID publication evidence unavailable or changed");
   }
 }
-function project(input: Listing): DiscoveryProjection {
+export function project(input: Listing): DiscoveryProjection {
   const grants = new Map(
     input.inventory.subjects
       .filter((s) => s.grant.role === "member")
@@ -120,7 +120,11 @@ export async function planDelivery(
   } else {
     const publication = await signGrantPublication(
       state,
-      { membershipRevision, grantDigest, issuedAtMs: Date.now() },
+      {
+        membershipRevision,
+        grantDigest,
+        issuedAtMs: Math.max(Date.now(), (previous?.checkpoint.issuedAtMs ?? 0) + 1),
+      },
       sign,
     );
     const projection = await signDiscoveryProjection(state, publication, rows, sign, nativeMlDsa87);

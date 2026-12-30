@@ -82,6 +82,29 @@ function expectRequest(
 }
 
 describe("BrowserPanel capture and input ownership", () => {
+  it("retires an unfinished screenshot before restoring fixture globals", async ({
+    onTestFinished,
+  }) => {
+    stubScreenshotMedia();
+    const screenshot = createDeferred<unknown>();
+    const started = createDeferred();
+    const { controller } = scenario("active-tab", initialUrl, {
+      "/screenshot": () => {
+        started.resolve();
+        return screenshot.promise;
+      },
+      "/act": () => metrics(initialUrl),
+    });
+    const capture = controller.refreshView("active-tab");
+    await started.promise;
+    onTestFinished(async () => {
+      screenshot.resolve({ path: "/fresh.png", targetId: "raw-active", url: initialUrl });
+      await capture;
+      expect(controller.errorText).toBeNull();
+      expect(controller.loading).toBe(false);
+    });
+  });
+
   it.each([false, "allocation", "navigation", "listing"] as const)(
     "opens a submitted address in the pending new tab (reselect during: %s)",
     async (reselectDuring) => {

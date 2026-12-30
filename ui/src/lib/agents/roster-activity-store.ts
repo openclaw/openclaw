@@ -18,6 +18,7 @@ import { agentRosterCards } from "./roster-activity.ts";
 
 type RosterContext = Pick<ApplicationContext, "gateway" | "agents" | "agentIdentity" | "sessions">;
 type RosterActivitySnapshot = {
+  readonly agentIds: readonly string[];
   readonly cards: ReadonlyArray<Readonly<ReturnType<typeof agentRosterCards>[number]>>;
   readonly result: SessionsListResult | null;
   readonly involvingMe: boolean;
@@ -39,6 +40,7 @@ type RosterBinding = {
 };
 
 const emptySnapshot: RosterActivitySnapshot = {
+  agentIds: [],
   cards: [],
   result: null,
   involvingMe: false,
@@ -63,7 +65,7 @@ class RosterActivityStore {
   private current = emptySnapshot;
   private readonly listeners = new Set<() => void>();
   private readonly observation: ReturnType<typeof createGatewaySetSyncLifecycle>;
-  private binding: RosterBinding | null = null;
+  binding: RosterBinding | null = null;
   private involvingMe = false;
   private client: RosterContext["gateway"]["snapshot"]["client"];
   private presentationKey: number;
@@ -128,6 +130,19 @@ class RosterActivityStore {
     }
     const { loading, error } = binding.snapshot;
     const result = binding.snapshot.result ?? this.current.result;
+    const cards = agentRosterCards(
+      this.context.agents.state.agentsList ?? undefined,
+      result?.sessions ?? [],
+      (id) => this.context.agentIdentity.get(id),
+      result?.agentActivity,
+      result?.activityExclusions?.keys(),
+    );
+    // Activity can replace every card without changing the ordered roster used by sidebar memos.
+    const previous = this.current.agentIds;
+    const agentIds =
+      cards.length === previous.length && cards.every((card, index) => card.id === previous[index])
+        ? previous
+        : cards.map((card) => card.id);
     this.publish({
       result,
       involvingMe: this.involvingMe,
@@ -139,13 +154,8 @@ class RosterActivityStore {
       loading: binding.metadataLoading || loading,
       error: binding.metadataError ?? error,
       subscriptionError: this.context.sessions.eventSubscriptionError,
-      cards: agentRosterCards(
-        this.context.agents.state.agentsList ?? undefined,
-        result?.sessions ?? [],
-        (id) => this.context.agentIdentity.get(id),
-        result?.agentActivity,
-        result?.activityExclusions?.keys(),
-      ),
+      cards,
+      agentIds,
     });
   }
 
@@ -161,7 +171,7 @@ class RosterActivityStore {
     previous?.observation?.dispose();
   }
 
-  private synchronize() {
+  synchronize() {
     if (this.listeners.size === 0) {
       return;
     }
@@ -240,8 +250,13 @@ class RosterActivityStore {
     }
   }
 
+  /** Set by an app badge, which needs this list even when its window is behind another app. */
+  background = false;
+
   private visible() {
-    return typeof document === "undefined" || document.visibilityState !== "hidden";
+    return (
+      this.background || typeof document === "undefined" || document.visibilityState !== "hidden"
+    );
   }
 
   refresh(): Promise<void> {

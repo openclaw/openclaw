@@ -2,6 +2,8 @@ import { resolveSessionPermissionCoreToolPolicy } from "../../agents/session-per
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { readSessionWorkerPlacementAsync } from "../../gateway/worker-environments/session-placement-lifecycle.js";
+import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
 import type { RuntimeMsgContext, TemplateContext } from "../templating.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
@@ -31,6 +33,17 @@ export async function stageReplyMedia(params: {
   assertCurrent();
   if (sessionEntry?.deviceFolder) {
     return { staged: new Map<number, string>() };
+  }
+  const gateway = params.ctx.MediaRemoteHost ? undefined : getInProcessGatewayRequestContext();
+  if (gateway && sessionEntry) {
+    const placement = await readSessionWorkerPlacementAsync({
+      context: gateway,
+      sessionId: sessionEntry.sessionId,
+    });
+    assertCurrent();
+    if (placement && placement.state !== "local") {
+      return { staged: new Map<number, string>() };
+    }
   }
   const stagingWorkspaceDir =
     resolveIngressWorkspaceOverrideForSessionRun({

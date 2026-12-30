@@ -3,12 +3,14 @@ import {
   bindMessageInjectionAdmission,
   MessageInjectionAcceptedUnconfirmedError,
 } from "../../../auto-reply/reply/message-injection-authority.js";
+import type { UserMessage } from "../../../llm/types.js";
 import { resolveReplyMessageInjectionFailure } from "../../../sessions/session-controller.message-injection-failure.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../../sessions/user-turn-transcript.test-support.js";
 import { createDeferredCore as deferred } from "../../../shared/deferred.js";
 import type { AgentHarnessQuestionGatewayCall } from "../../harness/gateway-question-dispatch.js";
 import { runAgentHarnessGatewayQuestion } from "../../harness/gateway-question.js";
+import { createAgentRunRestartAbortError } from "../../run-termination.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -190,6 +192,20 @@ it("keeps a steer through a long tool and delivers it at the next model boundary
   expect(session.getSteeringMessages()).toEqual([]);
 });
 
+it("withdraws an accepted, unread steer when its sender loses access", async () => {
+  const f = fixture([message("pending correction")]);
+  await steerActiveSessionWithOptionalDeliveryWait(f.session, "pending correction", {
+    queueIdentity: "pending correction",
+    waitForTranscriptCommit: false,
+    withdrawalSignal: f.abort.signal,
+    onQueueSettled: f.settled,
+  });
+  expect(f.settled).not.toHaveBeenCalled();
+  f.abort.abort();
+  await vi.waitFor(() => expect(f.settled).toHaveBeenCalledOnce());
+  expect(f.settled.mock.calls[0]?.[0]).toMatchObject({ name: "MessageInjectionWithdrawnError" });
+});
+
 it.each([
   "transcript_commit_timeout",
   "tool_boundary_timeout",
@@ -218,13 +234,14 @@ it.each([
         deliveryTimeoutMs: runtimeReason.endsWith("timeout") ? 120_000 : undefined,
         abortSignal: f.abort.signal,
         onQueueAccepted: f.accepted,
+        onQueueSettled: f.settled,
       },
       undefined,
       undefined,
       undefined,
       undefined,
       undefined,
-      { closedSignal: closed.signal, withdrawnYieldMail: [] },
+      { closedSignal: closed.signal, withdrawnMail: [] },
     ),
   );
   await vi.advanceTimersByTimeAsync(0);
@@ -235,7 +252,7 @@ it.each([
   } else if (runtimeReason === "session_ended" || runtimeReason === "session_handoff") {
     f.emit({ type: runtimeReason === "session_ended" ? "agent_settled" : "agent_handoff" });
   } else if (runtimeReason === "steering_closed") {
-    closed.abort();
+    closed.abort(createAgentRunRestartAbortError());
   } else {
     f.abort.abort();
   }
@@ -244,6 +261,7 @@ it.each([
     name: "MessageInjectionWithdrawnError",
     runtimeReason,
   });
+  expect(f.settled).toHaveBeenCalledExactlyOnceWith(waiting.result.error, closed.signal.reason);
   expect(
     resolveReplyMessageInjectionFailure(waiting.result.error, { accepted: true }),
   ).toMatchObject({
@@ -253,6 +271,46 @@ it.each([
   });
   expect(f.queue).toEqual([]);
   expect(f.listeners).toHaveLength(0);
+});
+
+it("collects accepted session mail before closing returns and refuses a send still in flight", async () => {
+  const { session } = await createTestSession();
+  const closed = new AbortController();
+  const withdrawnMail: UserMessage[] = [];
+  const send = (text: string, withdrawalSignal?: AbortSignal) =>
+    steerActiveSessionWithOptionalDeliveryWait(
+      session,
+      text,
+      {
+        waitForTranscriptCommit: false,
+        withdrawalSignal,
+        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+          input: { text, provenance: { kind: "inter_session", sourceTool: "sessions_send" } },
+          target: createTestUserTurnTranscriptTarget(),
+        }),
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { closedSignal: closed.signal, withdrawnMail },
+    );
+  await send("first");
+  await send("second");
+  await send("withdrawable", new AbortController().signal);
+  const inFlight = observe(send("in flight"));
+
+  closed.abort();
+  // No await in between: the attempt saves this list once, right after closing.
+  expect(withdrawnMail.map((entry) => JSON.stringify(entry.content))).toEqual([
+    expect.stringContaining("first"),
+    expect.stringContaining("second"),
+  ]);
+  await inFlight.done;
+  expect(inFlight.result.error).toBeInstanceOf(Error);
+  expect(withdrawnMail).toHaveLength(2);
+  expect(session.getSteeringMessages()).toEqual([]);
 });
 
 it("retains real enqueued input when admission cleanup fails", async () => {
@@ -388,7 +446,12 @@ it.each(["message_end", "agent_handoff"] as const)(
     await vi.advanceTimersByTimeAsync(0);
     expect(f.queue).toEqual([unrelated]);
     expect(f.listeners).toHaveLength(0);
-    expect(f.settled).toHaveBeenCalledOnce();
+    expect(f.settled).toHaveBeenCalledExactlyOnceWith(
+      terminal === "message_end"
+        ? undefined
+        : expect.objectContaining({ name: "MessageInjectionWithdrawnError" }),
+      undefined,
+    );
     expect(f.retire).toHaveBeenCalledTimes(terminal === "message_end" ? 0 : 1);
     expect(f.accepted).toHaveBeenCalledExactlyOnceWith(true);
   },
@@ -683,3 +746,40 @@ it.each(["claim", "text", "image"] as const)(
     }
   },
 );
+
+it("does not consume a recording as a plain text answer to a pending question", async () => {
+  const sessionKey = "agent:main:question-recording";
+  const abort = new AbortController();
+  const pending = runAgentHarnessGatewayQuestion({
+    questions: [
+      { id: "answer", header: "Answer", question: "Continue?", isSecret: true, options: [] },
+    ],
+    sessionKey,
+    timeoutMs: 60000,
+    signal: abort.signal,
+    gatewayCall: vi.fn<AgentHarnessQuestionGatewayCall>(),
+    delivery: { onBlockReply: vi.fn(async () => undefined) },
+  });
+  const steer = vi.fn<Session["steer"]>(async () => undefined);
+  const media = [
+    { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true as const },
+  ];
+  const options = { isInboundUserMessage: true, media };
+  try {
+    await expect(
+      claimEmbeddedPendingUserInputAnswer("Listen to this", options, sessionKey),
+    ).resolves.toBe(false);
+    await steerActiveSessionWithOptionalDeliveryWait(
+      { steer, subscribe: () => () => {} },
+      "Listen to this",
+      options,
+      sessionKey,
+    );
+    expect(steer).toHaveBeenCalledOnce();
+    expect(steer.mock.calls[0]?.[3]).toBe(media);
+    await expect(pending).resolves.toMatchObject({ status: "cancelled" });
+  } finally {
+    abort.abort();
+    await pending;
+  }
+});

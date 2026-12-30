@@ -71,7 +71,7 @@ export class PluginAdmittedWorkTimeoutError extends PluginAdmittedWorkDeferredEr
   ) {
     const ids = [...pluginIds].join(", ");
     super(
-      `plugin ${ids} admitted work did not settle within ${timeoutMs / 1_000}s; the previous plugin generation stays active. Retry \`openclaw plugins reload ${[...pluginIds].join(" ")}\` after the work finishes, or use --wait for a bounded 10-minute drain that blocks new agent runs. If an agent turn holds this plugin, end that turn first or use the plugins tool with action reloadAndResume; waiting inside the same turn cannot make progress.`,
+      `plugin ${ids} admitted work did not settle within ${timeoutMs / 1_000}s; the previous plugin generation stays active, and new versions or config changes apply once that work finishes. For edited source at the same version, retry after that work or use \`openclaw plugins reload ${[...pluginIds].join(" ")} --wait\` for a bounded 10-minute drain that blocks new agent runs. If an agent turn holds this plugin, end that turn first or use the plugins tool with action reloadAndResume; waiting inside the same turn cannot make progress.`,
       instances,
       { cause },
     );
@@ -542,7 +542,11 @@ export function createPluginReloadCleanup({
       pendingServiceCleanup && pendingServiceCleanup.error !== error
         ? new AggregateError([pendingServiceCleanup.error, error], "Previous plugin cleanup failed")
         : error,
-    assertResourceHandoff: (pluginIds: ReadonlySet<string>, automatic = false) => {
+    assertResourceHandoff: (
+      pluginIds: ReadonlySet<string>,
+      automatic = false,
+      drainedPluginInstances?: ReadonlySet<PluginInstanceHandle>,
+    ) => {
       const releases: Array<() => void> = [];
       const heldInstances = new Set(pluginInvocationContext.getStore()?.retainedInstances);
       const predecessors = pendingPredecessors();
@@ -553,7 +557,11 @@ export function createPluginReloadCleanup({
       if (
         automatic &&
         (predecessors.length ||
-          instances.some((instance) => instance.retainedWorkCount || instance.ordinaryCallCount))
+          instances.some((instance) =>
+            drainedPluginInstances?.has(instance) && pluginHandsOverTurns(instance.owner?.record)
+              ? instance.pinnedWorkCount
+              : instance.retainedWorkCount || instance.ordinaryCallCount,
+          ))
       ) {
         throw new PluginAdmittedWorkDeferredError(
           `Plugin ${[...pluginIds].join(", ")} reload is waiting for retained work, calls, or previous-generation cleanup; the previous plugin configuration remains active.`,

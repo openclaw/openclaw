@@ -159,12 +159,19 @@ export function registerSlackMessageEvents(params: {
           let assistantChangedInbound: SlackMessageEvent | undefined;
           if (source === "message") {
             ctx.rememberSlackChannelType(message.channel, message.channel_type, eventScope);
-            if (event.type === "message" && event.subtype === "message_changed") {
-              const editedTs = event.message?.ts ?? event.previous_message?.ts;
-              if (editedTs) {
-                invalidateSlackThreadStarter({
+            if (
+              event.type === "message" &&
+              (event.subtype === "message_changed" || event.subtype === "message_deleted")
+            ) {
+              const messageTs =
+                event.subtype === "message_deleted"
+                  ? event.deleted_ts
+                  : (event.message?.ts ?? event.previous_message?.ts);
+              if (messageTs) {
+                await invalidateSlackThreadStarter({
                   channelId: message.channel,
-                  threadTs: editedTs,
+                  threadTs: messageTs,
+                  deleted: event.subtype === "message_deleted",
                   workspaceScope: {
                     accountId: ctx.accountId,
                     teamId: eventScope?.teamId ?? ctx.teamId,

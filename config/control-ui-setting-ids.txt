@@ -114,6 +114,7 @@ devices.execApprovals.defaults.*
 devices.execApprovals.defaults.autoAllowSkills
 devices.execApprovals.host
 devices.gateway
+gateway.controlUi.experimental.audioRecordings
 gateway.controlUi.experimental.chatBubbles
 gateway.controlUi.experimental.composerPredictions.enabled
 gateway.controlUi.experimental.composerPredictions.model
@@ -140,6 +141,7 @@ local.gatewayUrl
 local.lobsterPetSounds
 local.lobsterPetVisits
 local.locale
+local.openGitHubLinksExternally
 local.openLinksExternally
 local.openLinksInControlUiBrowser
 local.realtimeTalkInputDeviceId
@@ -200,6 +202,7 @@ profile.discord
 profile.displayName
 profile.gitCoauthor
 profile.github.agents.*
+profile.github.allowConversationalPublishing
 profile.github.mine
 profile.github.shared
 profile.modelAccounts.*

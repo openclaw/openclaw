@@ -565,7 +565,7 @@ describe("createVideoGenerateTool", () => {
   });
 
   it.each(["qa-primary/primary-v1", "primary-v1"])(
-    "tries %s before attributing detached fallback delivery to the successful provider",
+    "attributes fallback delivery and retries %s when explicitly requested",
     verifyFallbackDelivery,
   );
 
@@ -688,7 +688,22 @@ describe("createVideoGenerateTool", () => {
       model: "fallback-v1",
       status: "succeeded",
     });
-    expect(primary.generateVideo).toHaveBeenCalledOnce();
+    expect((await executeVideo(tool)).details).toMatchObject({
+      duplicateGuard: true,
+      provider: "qa-fallback",
+    });
+    vi.mocked(primary.generateVideo).mockResolvedValueOnce({
+      model: "primary-v1-normalized",
+      videos: [videoAsset("video", "primary.mp4")],
+    });
+    const retry = await executeVideo(tool, { model: primaryRef });
+    expect(retry.details).toMatchObject({ status: "started" });
+    await settlement.wait(2);
+    expect((await executeVideo(tool, { model: primaryRef })).details).toMatchObject({
+      duplicateGuard: true,
+      provider: "qa-primary",
+    });
+    expect(primary.generateVideo).toHaveBeenCalledTimes(2);
     expect(fallback.generateVideo).toHaveBeenCalledOnce();
   }
 
@@ -921,6 +936,43 @@ describe("createVideoGenerateTool", () => {
     expect(text).toContain(
       "model image-video: modes=imageToVideo, maxInputImages=1, maxDurationSeconds=15, supportedDurationSeconds=5/10/15, resolution, aspectRatio",
     );
+  });
+
+  it("lists model-scoped reference-image examples without implying requirements", async () => {
+    const references = {
+      generate: { maxVideos: 1 },
+      imageToVideo: { enabled: true, supportedImageRoles: ["reference_image"] },
+    };
+    mockProvider({ capabilities: references });
+    const catalog = vi.spyOn(
+      await import("../../media-generation/live-models.js"),
+      "listLiveGenerationModels",
+    );
+    const row = { kind: "video_generation", provider: "video-plugin", source: "live" } as const;
+    catalog.mockResolvedValue([
+      { ...row, model: "references", capabilities: references },
+      { ...row, model: "text", capabilities: references, modes: ["generate"] },
+      {
+        ...row,
+        model: "frames",
+        capabilities: {
+          generate: {},
+          imageToVideo: { enabled: true, supportedImageRoles: ["first_frame"] },
+        },
+      },
+    ]);
+
+    const { text } = await executeVideo("video-plugin/references", { action: "list" });
+    expect(text).toContain("  models: references, text, frames");
+    expect(text).toContain(
+      '  model references: reference-image example: imageRoles: ["reference_image"]',
+    );
+    expect(text).toContain("provider validates model support on submit");
+    expect(text.match(/imageRoles/gu)).toHaveLength(1);
+    expect(text).not.toContain("  inputs:");
+    expect(text).not.toMatch(/\b(?:require|requires|must)\b/u);
+    expect(text).toContain("  model text: modes=generate");
+    expect(text).not.toMatch(/model frames:.*reference_image/u);
   });
 
   it("lists only the input limits and options accepted by each video mode", async () => {

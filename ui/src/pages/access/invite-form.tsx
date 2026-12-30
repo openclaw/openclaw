@@ -1,5 +1,6 @@
 import { createSignal, For, latest, onSettled, Show } from "solid-js";
 import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/index.ts";
+import { beginClipboardCopy } from "../../lib/clipboard.ts";
 import { roleText } from "./access-text.ts";
 import { CodeModeRoleNotice, type QuickjsSwitch } from "./code-mode-role-notice.tsx";
 import { RoleClassificationChangedError, type CreatedInvite } from "./invites.ts";
@@ -40,9 +41,10 @@ export function InviteForm(props: {
   const canInvite = () => selectedRole()?.sandbox?.ready !== false;
   const [confirmAdmin, setConfirmAdmin] = createSignal(false);
   const [created, setCreated] = createSignal<(CreatedInvite & { role: MemberRole }) | null>(null);
-  const [copied, setCopied] = createSignal(false);
+  const [copied, setCopied] = createSignal<boolean>();
+  let copyAttempt = 0;
   let emailInput!: HTMLInputElement;
-  let inviteAgain!: HTMLButtonElement;
+  let inviteAgain: HTMLButtonElement | undefined;
   const submit = async (confirmedAdmin = false) => {
     const invitedRole = selectedRole()?.name;
     if (!invitedRole || !canInvite() || props.disabled || !EMAIL.test(email().trim())) {
@@ -66,19 +68,25 @@ export function InviteForm(props: {
     if (made) {
       props.motion.update(() => {
         setCreated({ ...made, role: invitedRole });
-        setCopied(false);
+        copyAttempt++;
+        setCopied(undefined);
         setEmail("");
         setExistingProfileId("");
       });
-      onSettled(() => inviteAgain.focus());
+      onSettled(() => inviteAgain?.focus());
     }
   };
   const copy = async (url: string) => {
+    beginClipboardCopy();
+    const attempt = ++copyAttempt;
+    setCopied(undefined);
+    let ok = false;
     try {
       await navigator.clipboard.writeText(url);
-      setCopied(true);
-    } catch {
-      setCopied(false);
+      ok = true;
+    } catch {}
+    if (attempt === copyAttempt) {
+      setCopied(ok);
     }
   };
   return (
@@ -240,6 +248,11 @@ export function InviteForm(props: {
                     <span role="status">{latest(copied) ? "Copied" : "Copy link"}</span>
                   </button>
                 </div>
+                <Show when={latest(copied) === false}>
+                  <p class="ocid-access__hint" role="status">
+                    {roleText("copyFailed")}
+                  </p>
+                </Show>
                 <p class="ocid-access__hint">
                   Send this link privately. Anyone with it can request access, but only you can
                   approve them.

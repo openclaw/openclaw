@@ -14,6 +14,8 @@ import nativeProtocolInputs from "./native-protocol-inputs.json" with { type: "j
 /** @typedef {{ runNode: boolean; runMacos: boolean; runMacosNode: boolean; runIosBuild: boolean; runAndroid: boolean; runWindows: boolean; runSkillsPython: boolean; runControlUiI18n: boolean; runUiTests: boolean }} ChangedScope */
 /** @typedef {{ runFastOnly: boolean; runPluginContracts: boolean; runCiRouting: boolean }} NodeFastScope */
 
+/** @typedef {{ paths: string[]; addedOrModified: ReadonlySet<string> }} ChangedFiles */
+
 const CHANGED_PATHS_OUTPUT_MAX_BYTES = 64 * 1024;
 
 /** @param {string} changedPath */
@@ -118,7 +120,7 @@ const EMPTY_SCOPE = {
 };
 
 const SKILLS_WATCH_SCOPE_RE = /^src\/skills\/runtime\/refresh(?:[.-][^/]+)?\.ts$/;
-const SKILLS_PYTHON_SCOPE_RE = /^(skills\/|skills\/pyproject\.toml$)/;
+const SKILLS_PYTHON_SCOPE_RE = /^(?:skills\/|\.pre-commit-config\.yaml$)/u;
 const NATIVE_PROTOCOL_GEN_RE = /^apps\/shared\/OpenClawKit\/Sources\/OpenClawProtocol\//;
 const APPLE_SWIFT_CONFIG_RE = /^config\/(?:swiftformat|swiftlint\.yml)$/;
 const SWIFT_LINT_OWNER_RE = /^scripts\/(?:run-swiftlint|lib\/check-limits)\.mts$/;
@@ -128,13 +130,17 @@ const MACOS_NATIVE_RE =
 const GIT_OWNER_SCOPE_RE =
   /^(?:\.github\/(?:actions\/(?:git-owner|ensure-base-commit|publish-generated-pr|mantis-validate-trusted-ref)\/|workflows\/(?:workflow-sanity|qa-profile-evidence|maturity-scorecard|docs-agent|docs-sync-publish|openclaw-performance|linux-app-release|macos-release|npm-placeholder-bootstrap|plugin-clawhub-release|plugin-npm-release|mantis-(?:discord-(?:smoke|status-reactions|thread-attachment)|slack-desktop-smoke|web-ui-chat-proof))\.yml$)|scripts\/generate-ci-git-owner\.mts$|test\/scripts\/(?:ci-(?:checkout|git-owner|linux-git|platform-checkout|windows-process-census)\.test(?:-support)?\.ts|generated-publisher\.test-support\.ts|openclaw-performance-(?:workflow\.test(?:-support)?|git-lifecycle\.test)\.ts|plugin-release-git-lifecycle\.test\.ts|release-workflow-git-lifecycle\.test\.ts|fixtures\/(?:ci-platform-checkout\.mjs|ci-windows-process-census\.(?:mjs|py)))$)/;
 const MACOS_SCRIPT_SCOPE_RE =
-  /^(?:scripts\/(?:build-and-run-mac|check-swift-tools|codesign-mac-app|create-dmg|format-swift|install-swift-tools|install-xcodegen|lint-swift|mac-elevation-host|notarize-mac-artifact|package-mac-app|package-mac-dist|prepush-ci|restart-mac|stage-cua-driver-macos|stage-mac-runtime|stage-openclaw-bun|build-mac-sqlite)\.sh|scripts\/lib\/(?:openclaw-bun|sqlite-macos)\.json|scripts\/test-macos-native\.mts|scripts\/lib\/macos-mlx-settings-(?:manifest|producer)\.mts|test\/scripts\/macos-mlx-settings-producer\.test\.ts|scripts\/(?:verify-mac-runtime(?:-fs)?|lib\/(?:mac-node-worker-proof-state|mac-runtime-portability|desktop-runtime-prune))\.mjs|scripts\/(?:materialize-mac-runtime|swift-build-cache-metadata|lib\/(?:mac-native-inventory|mac-bundle-mutation))\.py|scripts\/lib\/(?:mac-app-bundle|mac-signing-identity|plistbuddy|swift-toolchain)\.sh|test\/helpers\/mac-(?:native|signing)\.ts|test\/scripts\/(?:build-mac-sqlite|stage-openclaw-bun|codesign-mac-app|create-dmg|mac-elevation-artifact|mac-elevation-host|mac-runtime|macos-native-test-launch|notarize-mac-artifact|package-mac-app|package-mac-dist|restart-mac|swift-build-cache-metadata|verify-mac-runtime-fs)\.test\.ts|test\/scripts\/(?:mac-elevation-artifact|mac-native-fixtures|mac-runtime-materialization)\.test-support\.ts)$/;
+  /^(?:scripts\/(?:build-and-run-mac|check-swift-tools|codesign-mac-app|create-dmg|format-swift|install-swift-tools|install-xcodegen|lint-swift|mac-elevation-host|notarize-mac-artifact|package-mac-app|package-mac-dist|prepush-ci|restart-mac|stage-cua-driver-macos|stage-mac-runtime|stage-openclaw-bun|build-mac-sqlite)\.sh|scripts\/lib\/(?:openclaw-bun|sqlite-macos)\.json|scripts\/test-macos-native\.mts|scripts\/lib\/macos-mlx-settings-(?:manifest|producer)\.mts|test\/scripts\/macos-mlx-settings-producer\.test\.ts|scripts\/(?:verify-mac-runtime(?:-fs)?|lib\/(?:mac-node-worker-proof-state|mac-runtime-portability|desktop-runtime-prune))\.mjs|scripts\/(?:materialize-mac-runtime|lib\/(?:mac-native-inventory|mac-bundle-mutation))\.py|scripts\/lib\/(?:mac-app-bundle|mac-signing-identity|plistbuddy|swift-toolchain)\.sh|test\/helpers\/mac-(?:native|signing)\.ts|test\/scripts\/(?:build-mac-sqlite|stage-openclaw-bun|codesign-mac-app|create-dmg|mac-elevation-artifact|mac-elevation-host|mac-runtime|macos-native-test-launch|notarize-mac-artifact|package-mac-app|package-mac-dist|restart-mac|swift-build-cache-metadata|verify-mac-runtime-fs)\.test\.ts|test\/scripts\/(?:mac-elevation-artifact|mac-native-fixtures|mac-runtime-materialization)\.test-support\.ts)$/;
 const WORKER_DEPLOY_ARTIFACT_SCOPE_RE =
   /^src\/(?:agents\/github-exec-(?:launcher|credential)\.ts|shared\/worker-bundle-hash\.ts|worker\/workspace-rsync-receiver\.ts|gateway\/worker-environments\/workspace-(?:accepted-(?:remote-script|sync)|mutation-remote-script|rsync-path\.test|sync(?:-helpers)?)\.ts)$/;
 const IOS_BUILD_RE =
   /^(apps\/ios\/|apps\/shared\/|apps\/swabble\/|Swabble\/|scripts\/(?:check-swift-tools|format-swift|install-simslim|install-swift-tools|install-xcodegen|lint-swift)\.sh$|scripts\/(?:ios-(?:configure-signing|screenshots|simulator-prepare|team-id|write-version-xcconfig)\.sh|ios-screenshot-evidence\.(?:mjs|d\.mts)|ios-write-swift-filelist\.m[jt]s|ios-version\.ts)$|scripts\/lib\/(?:(?:ios-fastlane|swift-toolchain)\.sh|(?:ios|mobile)-version\.ts|ios-test-results\.(?:mjs|d\.mts)|release-version\.mjs|version-script-args\.ts)$)/;
 const IOS_SCREENSHOT_APP_SCOPE_RE =
-  /^(?:apps\/ios\/(?!(?:Tests|WatchTests)\/.*\.swift$)|apps\/shared\/OpenClawKit\/|apps\/swabble\/|Swabble\/)/;
+  /^(?:apps\/ios\/|apps\/shared\/OpenClawKit\/|apps\/swabble\/|Swabble\/)/;
+const IOS_UNIT_TEST_SWIFT_RE =
+  /^apps\/(?:ios\/(?:Tests|WatchTests|ThirdParty\/ESPProvision\/Tests\/ESPProvisionTests)|shared\/OpenClawKit\/Tests\/(?:OpenClawKitTests|OpenClawNativeStateTests)|swabble\/Tests\/(?:SwabbleKitTests|swabbleTests))\/.*\.swift$/;
+const IOS_LINKED_MAC_TEST_RE =
+  /^apps\/macos\/Tests\/OpenClawIPCTests\/(?:AsyncTestGate|DashboardHTTPFixture|TestWait|GatewayWebSocketTestSupport)\.swift$/;
 const IOS_SCREENSHOT_SCRIPT_SCOPE_RE =
   /^scripts\/(?:check-swift-tools|format-swift|install-simslim|install-swift-tools|install-xcodegen|lint-swift)\.sh$|^scripts\/(?:ios-(?:configure-signing|screenshots|simulator-prepare|team-id|write-version-xcconfig)\.sh|ios-screenshot-evidence\.(?:mjs|d\.mts)|ios-write-swift-filelist\.m[jt]s|ios-version\.ts)$|^scripts\/lib\/(?:(?:ios-fastlane|swift-toolchain)\.sh|(?:ios|mobile)-version\.ts|ios-test-results\.(?:mjs|d\.mts)|release-version\.mjs|version-script-args\.ts)$/;
 const ANDROID_NATIVE_RE =
@@ -200,7 +206,7 @@ const RELEASE_BRANCH_RE = /^release\/\d{4}\.\d+\.\d+$/;
 class ControlUiGeneratedArtifactsMixedError extends Error {}
 class NativeGeneratedArtifactsMixedError extends Error {}
 const CHROMIUM_UI_TEST_SCOPE_RE =
-  /^(ui\/|extensions\/(?:active-memory|memory-wiki)\/control-ui\.presentation\.json$|extensions\/[^/]+\/control-ui\.(?:channel-detail|settings-presentation|session-source)\.json$|extensions\/[^/]+\/browser(?:\/|$)|extensions\/browser\/chrome-extension\/|extensions\/qa-lab\/src\/[^/]+\.real-gateway\.e2e\.test\.ts$|test\/vitest\/vitest\.(?:ui-(?:e2e|browser)(?:-[^/.]+)?\.[^/]+\.ts|(?:pattern-file|performance-config|timeouts|weighted-sharding)\.ts|ui-(?:isolated-)?paths\.mjs)$|test\/helpers\/temp-dir\.ts$|scripts\/(?:ensure-playwright-chromium\.mts|test-desktop-resize-real\.mts|check-control-ui-(?:performance(?:-base)?|precompressed-assets)\.mts|ui\.(?:mts|js)|control-ui-mock-[^/]+\.ts|lib\/(?:ci-test-(?:runtime|timings(?:-schema)?)|desktop-resize-proof|vitest-local-scheduling)\.mts)$|config\/(?:ci-test-timings|control-ui-startup-budget-baseline)\.json$|\.github\/workflows\/ci\.yml$)/;
+  /^(ui\/|extensions\/(?:active-memory|memory-wiki)\/control-ui\.presentation\.json$|extensions\/[^/]+\/control-ui\.(?:channel-detail|settings-presentation|session-source)\.json$|extensions\/[^/]+\/browser(?:\/|$)|extensions\/browser\/chrome-extension\/|extensions\/qa-lab\/src\/[^/]+\.real-gateway\.e2e\.test\.ts$|test\/vitest\/vitest\.(?:ui-(?:e2e|browser)(?:-[^/.]+)?\.[^/]+\.ts|(?:pattern-file|performance-config|timeouts|weighted-sharding)\.ts|ui-(?:isolated-)?paths\.mjs)$|test\/helpers\/temp-dir\.ts$|scripts\/(?:ensure-playwright-chromium\.mts|test-desktop-resize-real\.mts|check-control-ui-(?:interaction-budgets|performance(?:-base)?|precompressed-assets)\.mts|ui\.(?:mts|js)|control-ui-mock-[^/]+\.ts|lib\/(?:ci-test-(?:runtime|timings(?:-schema)?)|desktop-resize-proof|vitest-local-scheduling)\.mts)$|config\/(?:ci-test-timings|control-ui-(?:interaction-budgets|startup-budget-baseline))\.json$|\.github\/workflows\/ci\.yml$)/;
 const NATIVE_I18N_SCOPE_RE =
   /^(?:apps\/\.i18n\/|apps\/android\/(?:app\/src\/(?:main|play|thirdParty)\/|wear\/src\/main\/)|apps\/ios\/|apps\/macos\/Sources\/|apps\/shared\/OpenClawKit\/Sources\/|scripts\/(?:android-app-i18n|apple-app-i18n|native-(?:app-i18n|i18n-(?:inventory|locales)))\.ts$|test\/scripts\/(?:android-app-i18n|apple-app-i18n|native-app-i18n)\.test\.ts$|\.github\/workflows\/(?:ci|native-app-locale-refresh)\.yml$)/;
 const NODE_FAST_PLUGIN_CONTRACT_SCOPE_RE =
@@ -212,8 +218,19 @@ const NODE_FAST_SCOPE_RE = new RegExp(
 );
 
 /** @param {string} path Canonical repository-relative script or test path. */
+export function isSwiftBuildCacheMetadataPath(path) {
+  return (
+    path === "scripts/swift-build-cache-metadata.mjs" ||
+    path === "scripts/lib/swift-build-cache-posix.c"
+  );
+}
+
 export function isMacosToolingPath(path) {
-  return MACOS_SCRIPT_SCOPE_RE.test(path) || SWIFT_LINT_OWNER_RE.test(path);
+  return (
+    isSwiftBuildCacheMetadataPath(path) ||
+    MACOS_SCRIPT_SCOPE_RE.test(path) ||
+    SWIFT_LINT_OWNER_RE.test(path)
+  );
 }
 
 /** @param {string} path Canonical repository-relative build input. */
@@ -310,7 +327,7 @@ export function detectChangedScope(changedPaths, workflowEventName = "") {
 
     if (
       IOS_BUILD_RE.test(path) ||
-      path === "scripts/ci-xcodebuild.py" ||
+      path === "scripts/ci-xcodebuild.mjs" ||
       isAppleBuildInput ||
       hasNativeProtocolInput
     ) {
@@ -400,14 +417,18 @@ export function detectChangedScope(changedPaths, workflowEventName = "") {
  * Release screenshot capture is a conservative pipeline-integrity gate. App,
  * linked Swift, and capture-tool changes must prove the real release lane.
  * @param {string[] | null} changedPaths
+ * @param {ReadonlySet<string>} [addedOrModified] Added or modified paths in the tree XcodeGen will validate.
  * @returns {boolean}
  */
-export function shouldRunIosScreenshots(changedPaths) {
+export function shouldRunIosScreenshots(changedPaths, addedOrModified) {
   if (!Array.isArray(changedPaths)) {
     return true;
   }
   return changedPaths.some((rawPath) => {
     const { path } = getChangedPathFacts(rawPath);
+    if (IOS_UNIT_TEST_SWIFT_RE.test(path) || IOS_LINKED_MAC_TEST_RE.test(path)) {
+      return !addedOrModified?.has(rawPath);
+    }
     return (
       IOS_SCREENSHOT_APP_SCOPE_RE.test(path) ||
       IOS_SCREENSHOT_SCRIPT_SCOPE_RE.test(path) ||
@@ -686,19 +707,23 @@ export function detectNodeFastScope(changedPaths) {
 
 /**
  * @param {string} base
- * @param {string} [head]
+ * @param {string} [head] Git tree to compare, which may differ from the checkout.
  * @param {string} [cwd]
  * @param {boolean} [preferMergeHeadFirstParent]
- * @returns {string[]}
+ * @returns {ChangedFiles}
  */
-export function listChangedPaths(
+export function listChangedFiles(
   base,
   head = "HEAD",
   cwd = process.cwd(),
   preferMergeHeadFirstParent = false,
 ) {
+  /** @type {string[]} */
+  const paths = [];
+  /** @type {Set<string>} */
+  const addedOrModified = new Set();
   if (!base) {
-    return [];
+    return { paths, addedOrModified };
   }
   const headCommit = ensureGitCommit(head, cwd);
   const diffBase = resolveMergeHeadDiffBase({
@@ -710,14 +735,29 @@ export function listChangedPaths(
   const baseCommit = ensureGitCommit(diffBase, cwd);
   const output = execFileSync(
     "git",
-    ["diff", "--no-renames", "--name-only", "-z", baseCommit, headCommit],
+    ["diff", "--no-renames", "--name-status", "-z", baseCommit, headCommit],
     {
       cwd,
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf8",
     },
   );
-  return output.split("\0").filter(Boolean);
+  const fields = output.split("\0");
+  if (fields.pop() !== "" || fields.length % 2 !== 0) {
+    throw new Error("Incomplete changed-file status");
+  }
+  for (let index = 0; index < fields.length; index += 2) {
+    const status = fields[index];
+    const path = fields[index + 1];
+    if (!path || !status) {
+      throw new Error("Missing changed-file status or path");
+    }
+    paths.push(path);
+    if (status === "A" || status === "M") {
+      addedOrModified.add(path);
+    }
+  }
+  return { paths, addedOrModified };
 }
 
 /**
@@ -725,7 +765,7 @@ export function listChangedPaths(
  * @param {string} [outputPath]
  * @param {NodeFastScope} [nodeFastScope]
  * @param {boolean} [runNativeI18n]
- * @param {string[] | null} [changedPaths]
+ * @param {ChangedFiles | null} [changes]
  * @param {string} [workflowEventName]
  * @returns {void}
  */
@@ -734,12 +774,13 @@ export function writeGitHubOutput(
   outputPath = process.env.GITHUB_OUTPUT,
   nodeFastScope = { runFastOnly: false, runPluginContracts: false, runCiRouting: false },
   runNativeI18n = true,
-  changedPaths = null,
+  changes = null,
   workflowEventName = "",
 ) {
   if (!outputPath) {
     throw new Error("GITHUB_OUTPUT is required");
   }
+  const changedPaths = changes?.paths ?? null;
   const nodeTestDataOnly =
     changedPaths !== null && changedPaths.length > 0 && changedPaths.every(isNodeTestDataOnlyPath);
   appendFileSync(outputPath, `node_test_data_only=${nodeTestDataOnly}\n`, "utf8");
@@ -749,7 +790,7 @@ export function writeGitHubOutput(
   appendFileSync(outputPath, `run_ios_build=${scope.runIosBuild}\n`, "utf8");
   appendFileSync(
     outputPath,
-    `run_ios_screenshots=${shouldRunIosScreenshots(changedPaths)}\n`,
+    `run_ios_screenshots=${shouldRunIosScreenshots(changedPaths, changes?.addedOrModified)}\n`,
     "utf8",
   );
   appendFileSync(
@@ -820,19 +861,20 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   const workflowEventName = process.env.GITHUB_EVENT_NAME ?? "";
   try {
     const args = parseArgs(process.argv.slice(2));
-    const changedPaths = listChangedPaths(
+    const changes = listChangedFiles(
       args.base,
       args.head,
       process.cwd(),
       args.mergeHeadFirstParent,
     );
+    const changedPaths = changes.paths;
     if (changedPaths.length === 0) {
       writeGitHubOutput(
         EMPTY_SCOPE,
         process.env.GITHUB_OUTPUT,
         undefined,
         false,
-        [],
+        changes,
         workflowEventName,
       );
       process.exit(0);
@@ -845,7 +887,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
       process.env.GITHUB_OUTPUT,
       detectNodeFastScope(changedPaths),
       shouldRunNativeI18n(changedPaths),
-      changedPaths,
+      changes,
       workflowEventName,
     );
   } catch (error) {
