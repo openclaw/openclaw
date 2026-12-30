@@ -86,7 +86,6 @@ public struct OpenClawChatUsage: Codable, Hashable, Sendable {
     public let cacheRead: Int?
     public let cacheWrite: Int?
     public let cost: OpenClawChatUsageCost?
-    public let total: Int?
     /// Counters can cover a whole multi-call turn; context readers size the window from this.
     public let contextUsage: OpenClawChatUsageContextSnapshot?
 
@@ -96,8 +95,6 @@ public struct OpenClawChatUsage: Codable, Hashable, Sendable {
         case cacheRead
         case cacheWrite
         case cost
-        case total
-        case totalTokens
         case contextUsage
     }
 
@@ -108,10 +105,7 @@ public struct OpenClawChatUsage: Codable, Hashable, Sendable {
         self.cacheRead = try container.decodeIfPresent(Int.self, forKey: .cacheRead)
         self.cacheWrite = try container.decodeIfPresent(Int.self, forKey: .cacheWrite)
         self.cost = try container.decodeIfPresent(OpenClawChatUsageCost.self, forKey: .cost)
-        self.total =
-            try container.decodeIfPresent(Int.self, forKey: .total) ??
-            container.decodeIfPresent(Int.self, forKey: .totalTokens)
-        // A malformed marker must not fail the message; readers fall back to the counters.
+        // A malformed marker must not fail the message.
         self.contextUsage = try? container.decodeIfPresent(
             OpenClawChatUsageContextSnapshot.self,
             forKey: .contextUsage)

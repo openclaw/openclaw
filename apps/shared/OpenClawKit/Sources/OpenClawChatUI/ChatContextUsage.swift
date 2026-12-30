@@ -22,16 +22,16 @@ public struct OpenClawChatContextUsage: Equatable, Sendable {
 }
 
 enum ChatContextUsageCalculator {
-    /// Prefers the newest per-run usage (fresh after every reply) and falls
-    /// back to fresh server-side session totals when no message carries usage.
+    /// Prefers the server's fresh session total, which also covers compaction, and
+    /// falls back to the newest reply's context snapshot.
     static func usage(
         messages: [OpenClawChatMessage],
         sessionEntry: OpenClawChatSessionEntry?,
         modelContextWindow: Int?) -> OpenClawChatContextUsage?
     {
         let sessionTokens = sessionEntry?.totalTokensFresh == false ? nil : sessionEntry?.totalTokens
-        let usedTokens = self.latestRunTokens(in: messages) ?? sessionTokens
-        guard let usedTokens, usedTokens > 0 else { return nil }
+        let usedTokens = self.positive(sessionTokens) ?? self.latestSnapshotTokens(in: messages)
+        guard let usedTokens else { return nil }
         let contextWindow = self.positive(sessionEntry?.contextTokens)
             ?? self.positive(modelContextWindow)
         return OpenClawChatContextUsage(
@@ -40,26 +40,8 @@ enum ChatContextUsageCalculator {
             totalCost: self.totalCost(in: messages))
     }
 
-    /// Context pressure comes from the latest run: its usage already counts
-    /// the whole conversation the model saw, so runs are not summed.
-    private static func latestRunTokens(in messages: [OpenClawChatMessage]) -> Int? {
-        for message in messages.reversed() {
-            guard let usage = message.usage else { continue }
-            // Counters can cover a whole multi-call turn; the marker is the latest call alone.
-            if let total = usage.contextUsage?.totalTokens, total > 0 {
-                return total
-            }
-            if let total = usage.total, total > 0 {
-                return total
-            }
-            let summed = [usage.input, usage.cacheRead, usage.cacheWrite, usage.output]
-                .compactMap(\.self)
-                .reduce(0, +)
-            if summed > 0 {
-                return summed
-            }
-        }
-        return nil
+    private static func latestSnapshotTokens(in messages: [OpenClawChatMessage]) -> Int? {
+        messages.reversed().lazy.compactMap { self.positive($0.usage?.contextUsage?.totalTokens) }.first
     }
 
     private static func totalCost(in messages: [OpenClawChatMessage]) -> Double? {
@@ -158,16 +140,14 @@ struct ChatMessageUsagePresentation: Equatable {
         let rows = counters.compactMap { component, tokens in tokens.map { Row(component: component, tokens: $0) } }
         let cost = usage.cost?.total.flatMap { $0 > 0 ? $0 : nil }
 
-        // Context pressure mirrors the Control UI prompt size. Output is response data;
-        // input plus cache reads/writes is the context the model received for this run.
-        // Whole-turn counters sum several calls, so the latest call's marker wins when present.
+        // Counters can sum several calls, so only the latest call's snapshot sizes the prompt.
         let parts: [(Component, Double)] = [
             (.cacheRead, Double(cacheRead ?? 0)),
             (.cacheWrite, Double(cacheWrite ?? 0)),
             (.input, Double(input ?? 0)),
         ]
         let partsTotal = parts.reduce(0) { $0 + $1.1 }
-        let promptTokens = usage.contextUsage.map { Double($0.promptTokens) } ?? partsTotal
+        let promptTokens = Double(usage.contextUsage?.promptTokens ?? 0)
         var context: Context?
         if let contextWindowTokens, contextWindowTokens > 0, promptTokens > 0 {
             let percent = Int(min(100, (promptTokens / Double(contextWindowTokens) * 100).rounded()))
