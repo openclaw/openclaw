@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { decodePostgresError } from "./postgres-sync/protocol.js";
 import {
   classifyGatewayStorageFailure,
+  hasDiskFullCause,
   isLocalStorageOutcomeError,
 } from "./sqlite-error-diagnostics.js";
 import {
@@ -178,5 +179,7 @@ it("never invokes getters, proxy traps, or array iterators", () => {
   const aggregate = new AggregateError([], "Cleanup");
   Object.defineProperty(aggregate, "errors", { value: errors });
   expect(hasSqliteWorkerOutcomeUnknown(aggregate)).toBe(true);
+  expect(hasDiskFullCause(aggregate)).toBe(false);
+  expect(hasDiskFullCause(Object.assign(unknownOutcome(), { cause: aggregate }))).toBe(false);
   expect(unsafe).not.toHaveBeenCalled();
 });

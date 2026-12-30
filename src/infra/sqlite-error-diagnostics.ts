@@ -133,20 +133,22 @@ export function hasDiskFullCause(error: unknown): boolean {
   let insideWrite = false;
   while (pending.length > 0) {
     const current = pending.pop();
-    if (!(current instanceof Error) || seen.has(current)) {
+    if (isProxy(current) || !(current instanceof Error) || seen.has(current)) {
       continue;
     }
-    if (classifyStorageFailure(current) === "SQLITE_FULL") {
+    seen.add(current);
+    insideWrite ||= isSqliteWorkerError(current, "outcome-unknown");
+    if (insideWrite && classifyStorageFailure(current) === "SQLITE_FULL") {
       return true;
     }
-    seen.add(current);
-    insideWrite ||= hasSqliteWorkerErrorCode(current, "outcome-unknown");
     const cause = readOwnErrorDataProperty(current, "cause");
     const errors = readOwnErrorDataProperty(current, "errors");
-    if (cause === undefined && Array.isArray(errors)) {
-      pending.push(...(insideWrite ? errors : errors.slice(0, 1)));
-    } else {
+    if (cause !== undefined || isProxy(errors) || !Array.isArray(errors)) {
       pending.push(cause);
+      continue;
+    }
+    for (const key of insideWrite ? Object.keys(errors) : ["0"]) {
+      pending.push(readOwnErrorDataProperty(errors, key));
     }
   }
   return false;

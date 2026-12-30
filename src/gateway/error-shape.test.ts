@@ -178,6 +178,7 @@ it("names the full disk when a write on it could not be confirmed", () => {
   for (const cleanupOnly of [
     envelope(lost, diskError()),
     new AggregateError([lost, diskError()], "PRIVATE_AGGREGATE"),
+    new AggregateError([diskError(), lost], "PRIVATE_AGGREGATE"),
   ]) {
     const { message } = errorShapeFromError(ErrorCodes.INVALID_REQUEST, cleanupOnly);
     expect(message).not.toMatch(/disk/);
