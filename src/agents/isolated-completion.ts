@@ -20,6 +20,7 @@ import { resolveCliBackendConfig } from "./cli-backends.js";
 import { normalizeCliModel } from "./cli-runner/helpers.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
 import { FailoverError } from "./failover/error.js";
+import { AgentHarnessModelRequestPolicyError } from "./harness/errors.js";
 import { ensureSelectedAgentHarnessPlugin } from "./harness/runtime-plugin.js";
 import type {
   AgentHarnessIsolatedCompletionAuthorization,
@@ -269,6 +270,9 @@ async function runIsolatedCompletionOwned(
           "The check requires the selected host credential and model.",
         );
       }
+      if (request.onWebSearchResults && cliOwner !== "claude-cli") {
+        throw new IsolatedCompletionError("unsupported", "Native web search requires Claude CLI.");
+      }
       if (cliOwner) {
         return await withTempWorkspace(
           { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-isolated-completion-" },
@@ -328,7 +332,11 @@ async function runIsolatedCompletionOwned(
                   assertCurrent: request.assertCurrent,
                   mapOperatorAuthorizationError: request.mapOperatorAuthorizationError,
                   executionMode: "side-question",
-                  cliToolAvailability: { native: [], openClaw: [] },
+                  cliToolAvailability: {
+                    native: request.onWebSearchResults ? ["WebSearch"] : [],
+                    openClaw: [],
+                  },
+                  onWebSearchResults: request.onWebSearchResults,
                   disableTools: true,
                   disableCliLiveSession: true,
                   cleanupCliLiveSessionOnRunEnd: true,
@@ -516,6 +524,10 @@ async function runIsolatedCompletionOwned(
             profileIds: (harnessAuth?.attempts ?? []).flatMap((candidate) =>
               candidate.kind === "profile" ? [candidate.profileId] : [],
             ),
+            authAliasLookupParams: {
+              ...context,
+              metadataSnapshot: lease.snapshot.metadataSnapshot,
+            },
           });
         let firstError: unknown;
         let priorProfileAttempted = false;
@@ -596,6 +608,8 @@ async function runIsolatedCompletionOwned(
                   harness.runIsolatedCompletionV2!({
                     ...commonParams,
                     ...execution,
+                    purpose: request.purpose,
+                    allowProcessReuse: request.operatorAuthority === undefined,
                     onResult,
                     assertCurrent: execution.assertCurrent,
                     timeoutMs: remainingTimeoutMs(),
@@ -620,6 +634,9 @@ async function runIsolatedCompletionOwned(
             break;
           } catch (error) {
             assertCurrent();
+            if (error instanceof AgentHarnessModelRequestPolicyError) {
+              throw error;
+            }
             firstError ??= error;
           }
         }
@@ -681,6 +698,7 @@ async function runIsolatedCompletionOwned(
         model: assistant.model,
         owner: { kind: "harness", id: harness.id },
         usage: assistant.usage,
+        ...(assistant.stopReason === "length" && { truncated: true as const }),
       };
     };
     return await lease.run(() =>

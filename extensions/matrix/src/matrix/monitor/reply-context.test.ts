@@ -94,12 +94,17 @@ describe("matrix reply and thread context", () => {
     },
   );
 
+  it("keeps the answer when a quoted reply starts with a long fallback", async () => {
+    const reply = message(`> <@bob:example.org> ${"x".repeat(600)}\n\nTuesday`);
+    reply.content["m.relates_to"] = { "m.in_reply_to": { event_id: "$question" } };
+    expect(await resolveReplyBody(reply)).toBe("Tuesday");
+  });
+
   it.each(["reply", "thread"] as const)("truncates %s on a code-point boundary", async (kind) => {
     const body = `${"a".repeat(496)}😀bcd`;
     expect(body.length).toBe(501);
     const result = await resolveReplyBody(message(body), kind);
     expect(result).toBe(`${"a".repeat(496)}...`);
-    expect(result).not.toContain("\uD83D");
   });
 
   it.each(["reply", "thread"] as const)("handles media-only %s events", async (kind) => {

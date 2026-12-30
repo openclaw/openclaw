@@ -16,8 +16,12 @@ export function createTranscriptDisplayPositionFromActivity(
   rawSeq: number,
   activity: TranscriptDisplayActivity | undefined,
   entrySeq: (id: string) => number | undefined,
+  inheritedThrough?: number,
 ): TranscriptDisplayPosition {
   const position: TranscriptDisplayPosition = { source, rawSeq };
+  if (inheritedThrough !== undefined && rawSeq <= inheritedThrough) {
+    position.inherited = true;
+  }
   if (!activity) {
     return position;
   }

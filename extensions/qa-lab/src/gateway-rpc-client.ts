@@ -70,6 +70,7 @@ export async function startQaGatewayRpcClient(params: {
   logs: () => string;
   deviceIdentity?: QaGatewayClientOptions["deviceIdentity"];
   scopes?: QaGatewayClientOptions["scopes"];
+  onEvent?: QaGatewayClientOptions["onEvent"];
 }): Promise<QaGatewayRpcClient> {
   const wrapError = (error: unknown) => formatQaGatewayRpcError(error, params.logs);
   let stopped = false;
@@ -91,6 +92,7 @@ export async function startQaGatewayRpcClient(params: {
     deviceIdentity: params.deviceIdentity ?? null,
     ...(params.deviceIdentity ? { sharedStateMode: "read-only" as const } : {}),
     mode: "backend",
+    ...(params.onEvent ? { caps: ["chat-queue-status"], onEvent: params.onEvent } : {}),
     scopes: params.scopes ?? ["operator.admin"],
     onHelloOk: (hello: QaGatewayHello) => {
       const { bootId, version, buildId } = hello.server;

@@ -12,7 +12,7 @@ import {
 const BROWSER_PAIR_POLL_INTERVAL_MS = 2_000;
 const BROWSER_PAIR_FETCH_TIMEOUT_MS = 10_000;
 
-export type BrowserPairFailure =
+type BrowserPairFailure =
   | "declined"
   | "expired"
   | "busy"

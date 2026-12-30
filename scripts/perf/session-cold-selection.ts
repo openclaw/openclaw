@@ -8,7 +8,7 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -536,8 +536,7 @@ try {
     const gc = collections.filter((event) => event.start >= start && event.start < start + wallMs);
     let sampledAllocationBytes: number | undefined;
     if (values.allocation) {
-      const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      sampledAllocationBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+      sampledAllocationBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
       inspector.disconnect();
     }
     while (restorers.length) {

@@ -25,7 +25,7 @@ const buildWorkspaceSkillsPrompt = async (
 vi.mock("./plugin-skills.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./plugin-skills.js")>()),
   resolvePluginSkillRoots: () => [],
-  resolvePluginAgentSkillsDirs: () => ["workshop-skills"],
+  resolvePluginAgentSkillsDirs: () => [{ dirName: "workshop-skills", pluginId: "skill-workshop" }],
 }));
 
 const fixtureSuite = createFixtureSuite("openclaw-skills-prompt-suite-");

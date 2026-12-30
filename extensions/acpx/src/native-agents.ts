@@ -32,7 +32,6 @@ export function listAcpxNativeAgents(
 ): AcpxNativeAgentStatus[] {
   const config = resolveAcpxPluginConfig({ rawConfig });
   const registry = createAgentRegistry({ overrides: config.agents });
-  const enabled = AcpxNativeAgentsSchema.parse(rawConfig?.nativeAgents);
   return agents.map((agent): AcpxNativeAgentStatus => {
     const cli = Object.hasOwn(config.agents, agent.id)
       ? undefined
@@ -40,7 +39,7 @@ export function listAcpxNativeAgents(
     return {
       ...agent,
       installation: cli ? "installed" : (registry.inspect(agent.id)?.launch.kind ?? "unverified"),
-      enabled: enabled?.[agent.id] !== false,
+      enabled: isAcpxNativeAgentEnabled(rawConfig?.nativeAgents, agent.id),
       ...(cli
         ? {
             signInCommand: renderAgentCommand(cli.signInCommand),

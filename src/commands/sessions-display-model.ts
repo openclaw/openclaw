@@ -17,8 +17,8 @@ export function resolveSessionDisplayModelRef(
   row: Pick<SessionEntry, "model" | "modelProvider" | "modelOverride" | "providerOverride"> & {
     key: string;
   },
-  classifyCliProvider: CliProviderClassifier = (provider) => isCliProvider(provider, cfg),
-  ownerAgentId?: string,
+  classifier: CliProviderClassifier | undefined,
+  ownerAgentId: string | undefined,
 ): ModelRef | undefined {
   const agentId =
     ownerAgentId ?? (row.key.startsWith("agent:") ? row.key.split(":")[1] : undefined);
@@ -47,6 +47,7 @@ export function resolveSessionDisplayModelRef(
   if (normalizedOverride.modelOverride) {
     return persistedRef;
   }
+  const classifyCliProvider = classifier ?? ((provider: string) => isCliProvider(provider, cfg));
   if (!classifyCliProvider(persistedRef.provider)) {
     return persistedRef;
   }

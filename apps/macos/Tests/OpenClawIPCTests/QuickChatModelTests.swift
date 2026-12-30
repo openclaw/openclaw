@@ -69,7 +69,7 @@ struct QuickChatModelTests {
         var keys: [String] = []
         let model = self.makeModel(sendHandler: { _, _, _, _, idempotencyKey, _ in
             keys.append(idempotencyKey)
-            if keys.count == 1 { throw FakeSendError.rejected }
+            if keys.count == 1 { throw URLError(.networkConnectionLost) }
             return "started"
         })
         await self.prepare(model)
@@ -90,6 +90,14 @@ struct QuickChatModelTests {
         #expect(await model.send())
         try #require(keys.count == 2)
         #expect((keys[0] == keys[1]) == (sentToRecent == retryInRecent))
+
+        if sentToRecent, !retryInRecent {
+            model.selectSessionOverride(recent)
+            #expect(model.text == "hello")
+            #expect(await model.send())
+            try #require(keys.count == 3)
+            #expect(keys[2] == keys[0])
+        }
     }
 
     @Test func `no-op reasoning selection preserves idempotent retry`() async {
@@ -420,6 +428,39 @@ struct QuickChatModelTests {
         #expect(model.text == (sending ? "" : "Offline draft"))
     }
 
+    @Test func `dismiss before routing keeps the draft across quit and resolves it once`() async throws {
+        let directory = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "test")
+        let target = OpenClawChatSessionTarget(sessionKey: "agent:work:main", agentID: nil)
+        store.saveQuickChatDraft("Earlier", for: target) { _ in }
+        let model = self.makeModel(draftStore: store)
+        _ = model.beginPresentation()
+        model.text = "Unsent"
+        model.endPresentation()
+        await model.persistDrafts()
+
+        var online = false
+        let reopened = self.makeModel(
+            fallbackKey: "main", draftStore: store, gate: online ? .available : .disconnected,
+            agentsProvider: {
+                guard online else { throw FakeSendError.rejected }
+                return Self.agentsResult(defaultID: "work", agentIDs: ["work"])
+            })
+        let id = reopened.beginPresentation()
+        await reopened.refreshForPresentation(id: id)
+        #expect(reopened.text == "Unsent")
+        online = true
+        await reopened.refreshForPresentation(id: id)
+        reopened.endPresentation()
+        await self.prepare(reopened)
+        await reopened.persistDrafts()
+        #expect(reopened.text == "Earlier\n\nUnsent")
+        #expect(await store.quickChatDraft(for: target) == reopened.text)
+    }
+
     @Test(.testWaitLimit, arguments: [false, true])
     func `quit saves the next edit while a send is pending for offline reopening`(screenshot: Bool) async throws {
         let directory = try makeTempDirForTests()
@@ -489,19 +530,23 @@ struct QuickChatModelTests {
         #expect(model.sessionKey == "agent:work:main")
     }
 
-    @Test func `override send uses canonical session key verbatim`() async {
+    @Test func `recent conversation receives only its own message at the canonical session key`() async {
         var sentRoute: OpenClawChatSessionTarget?
-        let model = self.makeModel(sendHandler: { sessionKey, agentID, _, _, _, _ in
+        var sentMessage: String?
+        let model = self.makeModel(sendHandler: { sessionKey, agentID, message, _, _, _ in
             sentRoute = OpenClawChatSessionTarget(sessionKey: sessionKey, agentID: agentID)
+            sentMessage = message
             return "started"
         })
         await self.prepare(model)
+        model.replaceTextContext(QuickChatTextContext(appName: "TextEdit", windowTitle: "Plan", text: "Private"))
         let key = "agent:ops:discord:channel:release"
         model.selectSessionOverride(QuickChatSessionTargetOverride(key: key, displayName: "Release"))
         model.text = "hello"
 
         #expect(await model.send())
         #expect(sentRoute == OpenClawChatSessionTarget(sessionKey: key, agentID: nil))
+        #expect(sentMessage == "hello")
     }
 
     @Test func `global override preserves selected global agent`() async {

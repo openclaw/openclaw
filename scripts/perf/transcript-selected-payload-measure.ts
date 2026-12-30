@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
@@ -37,10 +38,7 @@ for (const ownerPath of [
   sourceHash.update(ownerPath).update("\0").update(readFileSync(source)).update("\0");
 }
 const sourceDigest = sourceHash.digest("hex");
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const { openNodeSqliteDatabase } = await import("../../src/infra/node-sqlite.js");
 const { admitSqliteSchema } = await import("../../src/infra/sqlite-schema-facts.js");
 const { configureSqliteWalMaintenance } = await import("../../src/infra/sqlite-wal.js");

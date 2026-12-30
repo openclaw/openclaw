@@ -9,6 +9,7 @@ import { gatewayRequest } from "../request-frame.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { toolsEffectiveInventoryMocks as inventoryMocks } from "./tools-effective.test-support.js";
 const { toolsEffectiveHandlers, testing } = await import("./tools-effective.js");
 
@@ -159,14 +160,10 @@ test("scoped tool previews preserve useful identities while withholding diagnost
     inventoryMocks.resolveEffectiveToolInventory.mockRejectedValueOnce(new Error(privateDetail));
     const failed = request();
     await failed.pending;
-    expect(failed.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "UNAVAILABLE",
-        message: "Tool preview is unavailable. Retry the request.",
-      }),
-    );
+    expectRpcError(failed.respond, {
+      code: "UNAVAILABLE",
+      message: "Tool preview is unavailable. Retry the request.",
+    });
     expect(JSON.stringify(failed.respond.mock.calls)).not.toContain(privateDetail);
   });
 });

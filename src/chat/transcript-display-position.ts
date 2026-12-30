@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 export type TranscriptDisplayPosition = {
   source: string;
   rawSeq: number;
+  inherited?: true;
   activity?: { afterRawSeq: number | null; scopeId: string; startOrder: number };
 };
 
@@ -25,10 +26,12 @@ export function readTranscriptDisplayPosition(
   if (!record || !isIdentifier(record.source, 128) || !isOrdinal(record.rawSeq)) {
     return undefined;
   }
+  const inherited = record.inherited === true ? { inherited: true as const } : {};
   if (record.activity === undefined) {
     return {
       source: record.source,
       rawSeq: record.rawSeq,
+      ...inherited,
       ...("activity" in record ? { activity: undefined } : {}),
     };
   }
@@ -45,6 +48,7 @@ export function readTranscriptDisplayPosition(
   return {
     source: record.source,
     rawSeq: record.rawSeq,
+    ...inherited,
     activity: {
       afterRawSeq: activity.afterRawSeq,
       scopeId: activity.scopeId,

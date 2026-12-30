@@ -1,4 +1,5 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { createCodexModelHistoryProjector } from "./codex-model-history.js";
 import { CodexHistoryRejection } from "./history-rejection.js";
 import type { JsonValue } from "./protocol.js";
 import { projectSettledCodexMessages, SettledTurnPriorContext } from "./settled-turn-projection.js";
@@ -73,6 +74,7 @@ function* verifiedSettledMessages(
   let matched = 0;
   let throughBoundary = false;
   let currentStarted = false;
+  const priorVisible = createCodexModelHistoryProjector((message) => prior.append(message));
   for (const message of history) {
     const identity = readMirrorIdentity(message);
     if (identity) {
@@ -94,9 +96,14 @@ function* verifiedSettledMessages(
     }
     currentStarted ||= identity === anchorIdentity;
     if (!currentStarted) {
-      prior.append(message);
-    } else if (!throughBoundary) {
-      yield message;
+      priorVisible.push(message);
+    } else {
+      if (identity === anchorIdentity) {
+        priorVisible.finish(message);
+      }
+      if (!throughBoundary) {
+        yield message;
+      }
     }
     throughBoundary ||= identity === boundaryIdentity;
   }

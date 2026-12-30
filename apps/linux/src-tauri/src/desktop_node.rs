@@ -153,7 +153,7 @@ impl DesktopNode {
         match self.sender.try_send(()) {
             Ok(()) | Err(mpsc::TrySendError::Full(())) => Ok(()),
             Err(mpsc::TrySendError::Disconnected(())) => {
-                Err("Desktop sharing stopped unexpectedly. Restart OpenClaw-Tauri.".into())
+                Err("Desktop sharing stopped unexpectedly. Restart OpenClaw.".into())
             }
         }
     }

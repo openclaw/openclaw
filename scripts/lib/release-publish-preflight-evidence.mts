@@ -370,20 +370,38 @@ export function createPublishPreflightEvidenceClient(repo: string) {
   };
 }
 
-export function resolvePreflightTag(runGh: PublishPreflightGh, repo: string, tag: string): string {
+export function resolvePreflightTag(
+  runGh: PublishPreflightGh,
+  repo: string,
+  tag: string,
+  release?: { targetSha?: string },
+): string {
   let object = requirePreflightRecord(
     requirePreflightRecord(preflightApi(runGh, repo, `git/ref/tags/${encodeURI(tag)}`), "tag")
       .object,
     "tag object",
   );
+  if (
+    release &&
+    (object.type !== "tag" || typeof object.sha !== "string" || !/^[a-f0-9]{40}$/u.test(object.sha))
+  ) {
+    throw new Error(`Release ${tag} requires a remote annotated, signed tag.`);
+  }
   if (object.type === "tag") {
-    object = requirePreflightRecord(
-      requirePreflightRecord(
-        preflightApi(runGh, repo, `git/tags/${String(object.sha)}`),
-        "annotated tag",
-      ).object,
-      "annotated tag target",
+    const annotated = requirePreflightRecord(
+      preflightApi(runGh, repo, `git/tags/${String(object.sha)}`),
+      "annotated tag",
     );
+    if (
+      release &&
+      (annotated.sha !== object.sha ||
+        annotated.tag !== tag ||
+        !isRecord(annotated.verification) ||
+        annotated.verification.verified !== true)
+    ) {
+      throw new Error(`Release ${tag} requires a matching signed tag verified by GitHub.`);
+    }
+    object = requirePreflightRecord(annotated.object, "annotated tag target");
   }
   if (
     object.type !== "commit" ||
@@ -391,6 +409,11 @@ export function resolvePreflightTag(runGh: PublishPreflightGh, repo: string, tag
     !/^[a-f0-9]{40}$/u.test(object.sha)
   ) {
     throw new Error(`Tag ${tag} does not resolve to one exact commit.`);
+  }
+  if (release?.targetSha && object.sha !== release.targetSha) {
+    throw new Error(
+      `Release tag ${tag} resolves to ${object.sha}, not candidate ${release.targetSha}.`,
+    );
   }
   return object.sha;
 }

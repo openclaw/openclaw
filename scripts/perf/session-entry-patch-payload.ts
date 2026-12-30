@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -14,7 +14,7 @@ import {
   type SqliteLifecycleTargetSnapshot,
 } from "../../src/config/sessions/session-accessor.sqlite-entry-equality.js";
 import type { SessionEntryPatchCommit } from "../../src/config/sessions/session-entry-patch.types.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 type Arm = "base" | "candidate";
 type Phase = "timing" | "allocation";
@@ -84,10 +84,6 @@ function planned(prepared: SqliteLifecycleTargetSnapshot): SessionEntryPatchComm
   };
 }
 
-function allocationSize(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + allocationSize(child), 0);
-}
-
 async function sampler(phase: Phase) {
   if (phase !== "allocation") {
     return async () => undefined;
@@ -97,7 +93,7 @@ async function sampler(phase: Phase) {
   return async () => {
     const { profile } = await session.post("HeapProfiler.stopSampling");
     session.disconnect();
-    return allocationSize(profile.head);
+    return sumSampledHeapBytes(profile.head);
   };
 }
 

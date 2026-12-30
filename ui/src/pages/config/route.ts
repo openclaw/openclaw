@@ -40,6 +40,9 @@ export function canonicalSettingsLocation(
   location: RouteLocation,
   basePath: string,
 ): RouteLocation | undefined {
+  if (id === "memory" && location.pathname.endsWith("/dreams")) {
+    return { ...location, pathname: pathForRoute(id, basePath) };
+  }
   if (id === "config") {
     return canonicalGeneralSettingsLocation(location, basePath);
   }

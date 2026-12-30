@@ -1,5 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
+import {
+  holdUserInterruption,
+  ToolInterruptedByUser,
+} from "../../packages/agent-core/src/tool-interruption.js";
 import type { ShellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { captureDiagnosticToolExecutionAwaiting } from "../infra/diagnostic-tool-execution-liveness.js";
@@ -17,7 +20,10 @@ import { captureExecRequestProcessOwnership } from "../infra/exec-request-contex
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import { logInfo } from "../logger.js";
 import { parseAgentSessionKey, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
-import { isSecretEgressProxyActive } from "../secrets/egress-proxy/registry.js";
+import {
+  isSecretEgressProxyActive,
+  secretEgressProxyRestrictsTraffic,
+} from "../secrets/egress-proxy/registry.js";
 import type { SecretStoreExecEnvironment } from "../secrets/store/secret-store.js";
 import { readSessionWatchdogFailure } from "../sessions/session-controller.watchdog-error.js";
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
@@ -28,8 +34,9 @@ import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { reserveServiceSlot } from "./bash-process-adopted.js";
 import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
+import { reportExecFileReads } from "./bash-tools.exec-file-reads.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
-import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
+import { executeNodeHostCommand, reviewPlacedNodeCommand } from "./bash-tools.exec-host-node.js";
 import { execDeniedError } from "./bash-tools.exec-host-shared.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import {
@@ -37,6 +44,7 @@ import {
   hasExitWake,
   MAX_EXEC_YIELD_MS,
 } from "./bash-tools.exec-output.js";
+import { shellExecRepeatIdentity } from "./bash-tools.exec-repeat.js";
 import {
   assertSupportedExecParams,
   createExecRequestPreparation,
@@ -65,7 +73,7 @@ import {
   resolveExecElevatedMode,
   resolveExecHost,
 } from "./bash-tools.exec-target.js";
-import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import { formatUnavailableWorkdirFailure, resolveExecWorkdir } from "./bash-tools.exec-workdir.js";
 import { createExecSchema, execSchema } from "./bash-tools.schemas.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
@@ -81,7 +89,13 @@ import { resolveStoredSubagentCapabilities } from "./subagents/spawn/subagent-ca
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
 import { resolveExecTitle } from "./tool-display-exec.js";
+import { ToolInputError } from "./tools/common.js";
 import type { AgentToolWithMeta } from "./tools/common.js";
+import {
+  describeMissingSshAccess,
+  listDeniedSshNodes,
+  resolveAgentSshNodes,
+} from "./tools/ssh-nodes.js";
 
 type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>;
 
@@ -96,7 +110,7 @@ function waitForExecOutcome(outcome: ExecProcessHandle["promise"]) {
   });
 }
 
-export function createExecTool(defaults?: ExecToolDefaults) {
+export function createExecTool(defaults?: RunnerExecToolDefaults) {
   const secretEgressEnabled = isSecretEgressProxyActive();
   const cleanupMs = defaults?.cleanupMs;
   const processOwnership = captureExecRequestProcessOwnership(defaults);
@@ -156,8 +170,9 @@ export function createExecTool(defaults?: ExecToolDefaults) {
     agentId,
     resolveHostForParams: (params) => resolveExecHost(params, defaults),
   });
-  const tool: AgentToolWithMeta<typeof execSchema, ExecToolDetails> = {
+  const tool: AgentToolWithMeta<ReturnType<typeof createExecSchema>, ExecToolDetails> = {
     name: "exec",
+    ...shellExecRepeatIdentity(() => tool.parameters),
     label: "exec",
     displaySummary: EXEC_TOOL_DISPLAY_SUMMARY,
     get description() {
@@ -173,6 +188,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
     finalizeBeforeToolCallParams: requestPreparation.finalizeBeforeToolCallParams,
     execute: async (toolCallId, args, signal, onUpdate) => {
       signal?.throwIfAborted();
+      const releaseUserInterruption = holdUserInterruption();
       const approvalTransport = defaults?.createApprovalTransport?.(toolCallId, signal);
       assertSupportedExecParams(args);
       const { safeBins, safeBinProfiles, trustedSafeBinDirs } = await (safeBinPolicy ??=
@@ -211,13 +227,11 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           return createModelExecAutoReviewer(reviewerParams)(input);
         };
       }
-      const reviewCommand = autoReviewer;
-      autoReviewer = (input) => {
-        const transcript = defaults?.reviewTranscript?.();
-        return reviewCommand(transcript ? { ...input, transcript } : input);
-      };
       let params = requestPreparation.normalizeParams(args);
       const host = resolveExecHost(params, defaults);
+      const sshNodes = defaults?.participationRoot
+        ? undefined
+        : resolveAgentSshNodes(defaults?.config, agentId);
       const required = params.awaitResults === true;
       const requestedYieldMs = required ? undefined : params.yieldMs;
       const explicitDetachedBackground =
@@ -226,10 +240,10 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       const resolveExecEnvPrepared = requestPreparation.isResolveExecEnvPrepared(
         args as ExecToolArgs,
       );
-      const hookContext = requestPreparation.getExecHookContext(params);
+      const { hookContext, note } = requestPreparation.getExecCallState(params) ?? {};
       const preparedWorkdirState = requestPreparation.getResolvedExecWorkdirPreparedState(params);
 
-      const warnings: string[] = [];
+      const warnings: string[] = note ? [note] : [];
       const getWarningText = () => (warnings.length ? `${warnings.join("\n")}\n\n` : "");
       const approvalWarningText = normalizeOptionalString(defaults?.approvalWarningText);
       if (approvalWarningText) {
@@ -288,15 +302,19 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             : "Warning: continuation options are unavailable; running synchronously."
           : undefined;
 
+      const placed = host === "sandbox" && defaults?.sandbox?.placement === true;
       const explicitSecurity = defaults?.security;
-      const configuredSecurity = explicitSecurity ?? (host === "sandbox" ? "deny" : "full");
+      // A placed command is reviewed like host=node on its device, so it takes
+      // host=node's default rather than the local sandbox's.
+      const configuredSecurity =
+        explicitSecurity ?? (host === "sandbox" && !placed ? "deny" : "full");
       const modePolicy = resolveExecModePolicy({
         mode: defaults?.mode,
         security: configuredSecurity,
         ask: defaults?.ask ?? "off",
       });
       const approvalPolicy =
-        host === "sandbox" || defaults?.bypassHostApprovalFloors === true
+        (host === "sandbox" && !placed) || defaults?.bypassHostApprovalFloors === true
           ? undefined
           : resolveExecApprovalsFromFile({
               file: await loadExecApprovalsReadOnlyAsync(),
@@ -333,6 +351,20 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         ask = "off";
       }
       const autoReview = modePolicy.autoReview && ask === modePolicy.ask && !bypassApprovals;
+      if (placed && approvalPolicy?.security === "deny") {
+        throw execDeniedError("exec denied: host=gateway security=deny");
+      }
+      // A device command is reviewed like host=node on that device, which also
+      // applies the device's own approval policy; an SSH worker has no node to
+      // resolve the command against the allowlist.
+      const gatewayReview =
+        placed && !bypassApprovals && (ask !== "off" || security === "allowlist");
+      const placementNodeId = defaults?.sandbox?.placementNodeId;
+      if (gatewayReview && !placementNodeId) {
+        throw execDeniedError(
+          "exec needs command review, which commands on an SSH worker can't request yet. Switch this session to Full access, or run it on the Gateway.",
+        );
+      }
 
       const sandbox = host === "sandbox" ? defaults?.sandbox : undefined;
       if (host === "sandbox" && !sandbox) {
@@ -417,28 +449,47 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         const subagentExecution = await resolveSubagentExecution();
         signal?.throwIfAborted();
         const storeBindings = storeEnv.secretEgressBindings ?? [];
+        const skipsSecretEgress =
+          secretEgressEnabled && host === "gateway" && params.secretProxy === false;
+        if (skipsSecretEgress) {
+          if (secretEgressProxyRestrictsTraffic()) {
+            throw new ToolInputError(
+              "exec secretProxy=false is not available: secrets.egressProxy.allowedHosts limits where commands may connect. Run the command without secretProxy.",
+            );
+          }
+          warnings.push(
+            "Secret proxy off for this command: it skips OpenClaw's secret egress proxy and gets no protected stored secrets.",
+          );
+        }
+        const useSecretEgress = secretEgressEnabled && host === "gateway" && !skipsSecretEgress;
         const durable =
-          startsService && host === "gateway" && params.pty !== true && !secretEgressEnabled;
-        const useSecretEgress = secretEgressEnabled && host === "gateway";
+          startsService && host === "gateway" && params.pty !== true && !useSecretEgress;
         const secretEgressBindings = useSecretEgress ? storeBindings : undefined;
         if (useSecretEgress && !defaults?.operationalRunInstance) {
           throw new Error("Secret egress proxy requires an admitted agent run instance");
         }
-        const { env, requestedEnv, hostAddedEnvKeys, legacyScratchRequestedEnv, executionContext } =
-          resolvePreparedExecEnvironment({
-            execParams: params,
-            host,
-            sandbox,
-            channelContext: defaults?.channelContext,
-            subagentExecution,
-            defaultPathPrepend,
-            pluginEnv: resolvedExecEnvState?.pluginEnv,
-            storeEnv: host === "gateway" ? storeEnv.env : undefined,
-            storeSecretEnv: useSecretEgress ? storeEnv.secretSentinels : undefined,
-            ...preparedRunEnvironment,
-            scratchEnv: await requestPreparation.prepareScratchEnv(host),
-            warnings,
-          });
+        const {
+          env,
+          shellPathBaseline,
+          requestedEnv,
+          hostAddedEnvKeys,
+          legacyScratchRequestedEnv,
+          executionContext,
+        } = resolvePreparedExecEnvironment({
+          execParams: params,
+          host,
+          sandbox,
+          channelContext: defaults?.channelContext,
+          subagentExecution,
+          defaultPathPrepend,
+          pluginEnv: resolvedExecEnvState?.pluginEnv,
+          storeEnv: host === "gateway" ? storeEnv.env : undefined,
+          storeSecretEnv: useSecretEgress ? storeEnv.secretSentinels : undefined,
+          ...preparedRunEnvironment,
+          scratchEnv: await requestPreparation.prepareScratchEnv(host),
+          skillEnv: defaults?.skillEnv,
+          warnings,
+        });
 
         const hostApprovalParams = () => ({
           admitShellDispatch,
@@ -480,19 +531,27 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           trustedSafeBinDirs,
         });
 
+        // Recorded Full access consent clears the Gateway's strict inline-eval
+        // floor on both device routes; the device's own policy still applies.
+        const nodeStrictInlineEval =
+          defaults?.sessionFullAccessConsent && security === "full" && ask === "off"
+            ? false
+            : defaults?.strictInlineEval;
         if (host === "node") {
           return finish(
             await executeNodeHostCommand({
               ...hostApprovalParams(),
-              strictInlineEval:
-                defaults?.sessionFullAccessConsent && security === "full" && ask === "off"
-                  ? false
-                  : defaults?.strictInlineEval,
+              strictInlineEval: nodeStrictInlineEval,
               pty: params.pty,
               workdir,
               executionContext,
+              sshNodes,
+              missingSshAccess: defaults?.participationRoot
+                ? undefined
+                : describeMissingSshAccess(defaults?.config, agentId),
               requestedNode: params.node?.trim(),
               boundNode: defaults?.node?.trim(),
+              deniedSshNodes: listDeniedSshNodes(defaults?.config?.gateway?.nodes?.ssh, sshNodes),
               foregroundWarnings: foregroundFallbackWarning ? [foregroundFallbackWarning] : [],
               processContinuationAvailable: false,
               notifyOnExit,
@@ -534,6 +593,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         if (host === "gateway" && !bypassApprovals) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
+            shellPathBaseline,
             title,
             legacyScratchRequestedEnv,
             hostAddedEnvKeys,
@@ -563,6 +623,62 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             : gatewayApproval.execCommandOverride;
         }
 
+        if (placed && placementNodeId && sandbox) {
+          const reviewed = await reviewPlacedNodeCommand({
+            ...hostApprovalParams(),
+            strictInlineEval: nodeStrictInlineEval,
+            workdir: containerWorkdir,
+            executionContext,
+            boundNode: placementNodeId,
+            foregroundWarnings: [],
+            processContinuationAvailable: false,
+            notifyOnExit: false,
+            placementDispatch: {
+              deferred: async () => {
+                const deferredRun = await runExecProcess({
+                  command: params.command,
+                  title,
+                  spillOwner: defaults?.spillOwner,
+                  workdir,
+                  env,
+                  shellPathBaseline,
+                  sessionId: defaults?.sessionId,
+                  pathPrepend: defaultPathPrepend,
+                  sandbox,
+                  workerMemoryBoundary: defaults?.workerMemoryBoundary,
+                  containerWorkdir,
+                  usePty: false,
+                  warnings: [],
+                  maxOutput: DEFAULT_MAX_OUTPUT,
+                  pendingMaxOutput: DEFAULT_PENDING_MAX_OUTPUT,
+                  cleanupMs,
+                  notifyOnExit: false,
+                  notifyOnExitEmptySuccess: false,
+                  scopeKey: defaults?.scopeKey,
+                  sessionKey: notifySessionKey,
+                  startedByRunId: defaults?.runId,
+                  agentId,
+                  timeoutSec,
+                  startupSignal: signal,
+                  approvalTransport,
+                });
+                markBackgrounded(deferredRun.session);
+                const outcome = await deferredRun.promise;
+                return {
+                  stdout: outcome.aggregated,
+                  exitCode: outcome.exitCode,
+                  timedOut: outcome.timedOut,
+                  error: outcome.status === "failed" ? outcome.reason : null,
+                };
+              },
+            },
+          });
+          if (reviewed) {
+            return finish(reviewed);
+          }
+          signal?.throwIfAborted();
+        }
+
         if (foregroundFallbackWarning) {
           warnings.push(foregroundFallbackWarning);
         }
@@ -583,6 +699,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           execCommand: execCommandOverride,
           workdir,
           env,
+          shellPathBaseline,
           secretEgressBindings,
           durable: durable ? durableNotifications : undefined,
           sessionId: defaults?.sessionId,
@@ -601,6 +718,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           sessionsYieldAvailable: defaults?.sessionsYieldAvailabilityRef?.value === true,
           notifyOnExitEmptySuccess,
           ...processOwnership(params.background === true),
+          runWaitsForExit: defaults?.runWaitsForJobs === true && params.background !== true,
           scopeKey: defaults?.scopeKey,
           sessionKey: notifySessionKey,
           startedByRunId: defaults?.runId,
@@ -611,6 +729,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           agentId,
           eventRouting: defaults?.eventRouting,
           notifyDeliveryContext,
+          replyOnExit: params.replyOnExit === true,
           timeoutSec,
           deadlineSource,
           processContinuationAvailable: backgroundAvailable,
@@ -622,7 +741,9 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           initiateSpawn: gatewayApproval?.initiateSpawn,
           releaseSpawn: gatewayApproval?.releaseSpawn,
         });
-        bindShellProcess(run.session, receipt);
+        bindShellProcess(run.session, receipt, {
+          recordBackgroundExit: host === "gateway" && !sandbox,
+        });
         discardPreparedSandboxWorkdir = null;
       } catch (error) {
         gatewayApproval?.releaseSpawn?.();
@@ -692,6 +813,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         signal.addEventListener("abort", onAbortSignal, { once: true });
         registeredAbortSignal = signal;
       }
+      releaseUserInterruption();
 
       try {
         if (required && subagentSession) {
@@ -715,7 +837,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         if (toolAborted) {
           throw createAbortError("Tool execution was aborted", { cause: signal?.reason });
         }
-        return finish(
+        const toolResult =
           completed.status === "settled"
             ? buildExecForegroundResult({
                 outcome: completed.outcome,
@@ -723,9 +845,24 @@ export function createExecTool(defaults?: ExecToolDefaults) {
                 warningText: getWarningText(),
                 session: run.session,
               })
-            : buildExecRunningResult(run, requestedYieldMs, warnings),
-          run.session,
+            : buildExecRunningResult(run, requestedYieldMs, warnings);
+        await reportExecFileReads(
+          params.command,
+          toolResult.details,
+          sandbox ? containerWorkdir : run.session.cwd,
+          !sandbox && process.platform === "win32" ? "powershell" : "posix",
         );
+        const hasSavedSshMachines =
+          !defaults?.participationRoot &&
+          Object.keys(defaults?.config?.gateway?.nodes?.ssh ?? {}).length > 0;
+        if (host === "gateway" && hasSavedSshMachines) {
+          toolResult.details.host = host;
+          const output = toolResult.content[0];
+          if (output?.type === "text") {
+            output.text = `Execution host: local (Gateway). No saved SSH machine was used.\n${output.text}`;
+          }
+        }
+        return finish(toolResult, run.session);
       } catch (error) {
         if (toolAborted) {
           throw createAbortError("Tool execution was aborted", { cause: signal?.reason });

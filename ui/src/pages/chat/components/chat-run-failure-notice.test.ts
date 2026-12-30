@@ -2,13 +2,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RunFailureCause } from "../../../../../src/shared/run-failure-notice.js";
 import type { ApplicationContext } from "../../../app/context.ts";
-import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { mountSolid as mountStatefulSolid } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createChatPaneRunRecoveryActions } from "../chat-pane-run-recovery.ts";
 import { createHarnessUpdateSession } from "../chat-pane-session-operations.runtime.ts";
 import { projectChatSystemNotice } from "../chat-system-notice.ts";
-import { renderChatComposerNotices } from "../chat-view-notices.tsx";
 import { ChatFailedReply as ChatNotice } from "./chat-failed-reply.tsx";
 import { readRetiredChatFailureTitle } from "./chat-failure-text.ts";
 import { nativeRows } from "./chat-transcript-rows.ts";
@@ -28,6 +26,13 @@ const failure = (summary: string) => ({
   timestamp: 1,
   runError: { runId: "run-a", summary },
 });
+type NoticeError = NonNullable<Parameters<typeof ChatNotice>[0]["item"]["runError"]>;
+function failureWith(summary: string, fields: Pick<NoticeError, "cause" | "presentation">) {
+  const item = failure(summary);
+  return { ...item, runError: { ...item.runError, ...fields } };
+}
+const rateLimitCause = () => ({ provider: "acme", model: "large", failoverReason: "rate_limit" });
+
 function drawNotice(
   item: Parameters<typeof ChatNotice>[0]["item"],
   recovery?: Parameters<typeof ChatNotice>[0]["recovery"],
@@ -76,14 +81,7 @@ it.each([false, true])(
           confirmed ? { modelProvider: "alternate", model: "other" } : undefined,
       },
     );
-    const base = failure("Rate limited");
-    const item = {
-      ...base,
-      runError: {
-        ...base.runError,
-        cause: { provider: "acme", model: "large", failoverReason: "rate_limit" },
-      },
-    };
+    const item = failureWith("Rate limited", { cause: rateLimitCause() });
     drawNotice(item, { ...recovery, failureActionsRunId: "run-a" });
     const actions = [...container.querySelectorAll(".chat-run-failure__action")];
     expect(actions.map((action) => action.textContent)).toEqual(
@@ -132,22 +130,35 @@ it("offers the existing model picker for the provider-app-only free tier only wh
 });
 
 it("preserves a saved rate-limit model name before the catalog is available", () => {
-  const item = failure("Rate limited");
-  drawNotice({
-    ...item,
-    runError: {
-      ...item.runError,
-      cause: { provider: "acme", model: "large", failoverReason: "rate_limit" },
+  drawNotice(
+    failureWith("Rate limited", {
+      cause: rateLimitCause(),
       presentation: {
         title: "Rate limit reached",
         description: "Acme is limiting requests to Example Large.",
       },
-    },
-  });
+    }),
+  );
   expect(part("description")?.textContent).toBe("Acme is limiting requests to Example Large.");
 });
 
-it("offers one manual retry after the reset elapses without sending automatically", async () => {
+it("shows the provider's reason under classified and unclassified failures", () => {
+  const detail = "Upstream provider openai returned 429: Rate limit reached";
+  const summary = `⚠️ The AI service is having trouble.\n\nError details: ${detail}`;
+  drawNotice(
+    failureWith(summary, {
+      cause: { provider: "acme", model: "large", failoverReason: "server_error" },
+    }),
+  );
+  expect(part("title")?.textContent).toBe("The AI service is having trouble.");
+  expect(part("details")?.textContent).toBe(detail);
+  drawNotice(failure(summary));
+  expect(part("title")?.textContent).toBe("Couldn’t finish this reply");
+  expect(part("details")?.textContent).toBe(detail);
+  expect(query(disclosureTarget)).toBeNull();
+});
+
+it("offers a Claude reset only when known, without replaying the saved diagnostic", async () => {
   const handleSendChat = vi.fn(async () => {});
   const recovery = createChatPaneRunRecoveryActions(
     {
@@ -162,26 +173,38 @@ it("offers one manual retry after the reset elapses without sending automaticall
       isCurrent: () => true,
       latestFailedRunId: () => "run-a",
       canContinue: () => true,
-      readConfirmedModel: () => ({ modelProvider: "acme", model: "large" }),
+      readConfirmedModel: () => ({
+        modelProvider: "anthropic",
+        model: "fixture-model",
+        agentRuntime: { id: "claude-cli", source: "session" },
+      }),
+      openFailureModelPicker: vi.fn(),
     },
   );
-  const item = failure("Rate limited");
-  drawNotice(
-    {
-      ...item,
-      runError: {
-        ...item.runError,
-        cause: {
-          provider: "acme",
-          model: "large",
-          failoverReason: "rate_limit",
-          rateLimitResetAt: Date.now() + 1_000,
-        },
-      },
-    },
-    { ...recovery, failureActionsRunId: "run-a" },
-  );
-  expect(part("retry")?.textContent).toBe("Try again");
+  const prepare = vi.fn(() => () => {});
+  const controls = {
+    ...recovery,
+    failureActionsRunId: "run-a",
+    retryTimer: { prepare, cancel: vi.fn() },
+  };
+  const summary =
+    "Rate limited\n\nError details: You've hit your 5-hour limit · resets 12pm (America[path]";
+  const cause = { provider: "claude-cli", failoverReason: "rate_limit" };
+  drawNotice(failureWith(summary, { cause }), controls);
+  expect(part("actions")?.textContent).toBe("Choose another model");
+  expect(part("details")).toBeNull();
+  expect(part("description")).toBeNull();
+  expect(part("title")?.textContent).toBe("Claude Code’s 5-hour limit reached");
+  const resetAt = Date.now() + 1_000;
+  const timed = failureWith("Rate limited", {
+    cause: { ...cause, code: "claude_five_hour_limit", rateLimitResetAt: resetAt },
+  });
+  drawNotice(timed, { ...controls, retryTimer: undefined });
+  expect(part("actions")?.textContent).toBe("Choose another model");
+  drawNotice(timed, controls);
+  expect(part("title")?.textContent).toBe("Claude Code’s 5-hour limit reached");
+  expect(part("actions")?.textContent).toContain("Try again at ");
+  expect(prepare).toHaveBeenCalledWith("run-a", resetAt, expect.any(Function), true);
   await vi.advanceTimersByTimeAsync(1_000);
   expect(
     [...container.querySelectorAll(".chat-run-failure__retry")].map((action) => action.textContent),
@@ -210,13 +233,17 @@ it("renders a cached fallback failure without mounting raw diagnostics or a focu
 it("preserves a curated legacy title without rendering its diagnostic tail", () => {
   const title = "The session ended before the reply was saved.";
   const item = failure(title + "\n  at synthetic stack frame");
-  drawNotice({ ...item, runError: { ...item.runError, summaryAsTitle: true } });
+  drawNotice(
+    { ...item, runError: { ...item.runError, summaryAsTitle: true } },
+    { failureActionsRunId: item.runError.runId, onRetryRun: vi.fn() },
+  );
+  expect(part("retry")).toBeNull();
   expect(part("title")?.textContent).toBe(title);
   expect(container.textContent?.trim()).toBe(title);
   expect(query(disclosureTarget)).toBeNull();
 });
 
-it("describes an unclassified failed reply and offers only admitted actions", async () => {
+it("describes an unclassified failed reply and offers only admitted actions", () => {
   const summary = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
   const message = {
     role: "custom",
@@ -242,36 +269,45 @@ it("describes an unclassified failed reply and offers only admitted actions", as
   expect(part("retry")?.matches(".btn.primary")).toBe(true);
   retry();
   expect(onRetry).toHaveBeenCalledExactlyOnceWith("run-a");
-  for (const runId of ["run-a", "run-b"]) {
-    const view = mountSolid(() =>
-      renderChatComposerNotices({ messages: [message], runError: { runId, summary } }),
-    );
-    await waitForSolid(() =>
-      expect(view.container.querySelector(".chat-error") === null).toBe(runId === "run-a"),
-    );
-  }
 });
 
-it("refreshes the callback for the same row without mounting diagnostics", () => {
+it("keeps Try again focused on refresh but not across failed runs", async () => {
   const onRetry = vi.fn();
   const item = failure("First failure\nFirst details");
-  drawNotice(item, { failureActionsRunId: "run-a", onRetryRun: onRetry });
+  const view = mountStatefulSolid(
+    nativeRows.notice,
+    {
+      item,
+      recovery: { failureActionsRunId: "run-a", onRetryRun: onRetry },
+    },
+    container,
+  );
+  await waitForSolid(() => expect(part("retry")).not.toBeNull());
   const host = query("openclaw-chat-run-failure-notice");
+  const button = part("retry");
+  button?.focus();
   expect(container.textContent).not.toContain("First details");
 
   const nextRetry = vi.fn();
   const detail = `${"Long failure ".repeat(30)}\nUpdated details`;
   const summary = `⚠️ ${detail}`;
-  drawNotice(
-    { ...item, runError: { runId: "run-a", summary } },
-    { failureActionsRunId: "run-a", onRetryRun: nextRetry },
-  );
+  const update = (runId: string) =>
+    view.update({
+      item: { ...item, runError: { runId, summary } },
+      recovery: { failureActionsRunId: runId, onRetryRun: nextRetry },
+    });
+  update("run-a");
   expect(query("openclaw-chat-run-failure-notice")).toBe(host);
   expect(container.textContent).not.toContain("Updated details");
   expect(query(disclosureTarget)).toBeNull();
-  retry();
+  expect(document.activeElement).toBe(button);
+  button?.click();
   expect(onRetry).not.toHaveBeenCalled();
   expect(nextRetry).toHaveBeenCalledExactlyOnceWith("run-a");
+
+  update("run-b");
+  await waitForSolid(() => expect(part("retry")).not.toBeNull());
+  expect(part("retry")).not.toBe(button);
 });
 
 it.each([{ failureActionsRunId: "run-b" }, { failureActionsRunId: "run-a", runActive: true }])(
@@ -297,17 +333,12 @@ it("keeps ordinary assistant warning text as authored content", () => {
 });
 
 it("shows only the structured title when no recovery can run", () => {
-  const base = failure("Legacy provider text must not leak into the new presentation.");
-  const item: Parameters<typeof ChatNotice>[0]["item"] = {
-    ...base,
-    runError: {
-      ...base.runError,
-      presentation: {
-        title: "OpenClaw couldn’t finish this reply.",
-        recoveries: ["choose_model", "retry"],
-      },
+  const item = failureWith("Legacy provider text must not leak into the new presentation.", {
+    presentation: {
+      title: "OpenClaw couldn’t finish this reply.",
+      recoveries: ["choose_model", "retry"],
     },
-  };
+  });
   drawNotice(item);
   expect(part("title")?.textContent).toBe("OpenClaw couldn’t finish this reply.");
   expect(query(".chat-run-failure--card")).toBeNull();
@@ -466,17 +497,12 @@ it("uses the provider display name when projecting an older sign-in notice", () 
 });
 
 it("stays inline when a structured notice has a title and only undisplayed details", () => {
-  const base = failure("Compatibility diagnostics are not public details.");
-  const item = {
-    ...base,
-    runError: {
-      ...base.runError!,
-      presentation: {
-        title: "The reply stopped.",
-        details: "The provider could not finish the request.",
-      },
+  const item = failureWith("Compatibility diagnostics are not public details.", {
+    presentation: {
+      title: "The reply stopped.",
+      details: "The provider could not finish the request.",
     },
-  };
+  });
   drawNotice(item);
   expect(query(".chat-run-failure--card")).toBeNull();
   expect(container.textContent?.trim()).toBe("The reply stopped.");

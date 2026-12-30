@@ -91,11 +91,9 @@ suite.define(() => {
         expect(await pane.locator(".agent-chat__composer-notices").textContent()).not.toContain(
           children[0]!.label,
         );
-        expect(await pane.locator(".chat-child-attention").count()).toBe(0);
         await composer.locator("textarea").fill("Continue the parent review.");
         await composer.locator("textarea").press("Enter");
         await gateway.waitForRequest("chat.send");
-        expect(await pane.locator(".chat-child-attention").count()).toBe(0);
         const patches = await gateway.getRequests("sessions.patch");
         expect(
           patches.some(

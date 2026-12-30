@@ -28,11 +28,17 @@ struct ExecApprovalScopeTests {
             #"{"kind":"external-post","target":"Example Forum","visibility":"public"}"#,
             "Posts externally to Example Forum",
             nil),
+        (
+            #"{"kind":"participant-session-grant","participant":"Carol","tool":"write"}"#,
+            nil,
+            nil),
     ]
 
     @Test(arguments: ["exec", "plugin"])
     @MainActor func `canonical approval scope reaches the card and survives caching`(_ kind: String) throws {
-        for scope in Self.scopes {
+        for scope in Self.scopes
+            where kind == "plugin" || scope.json?.contains("participant-session-grant") != true
+        {
             let fields = kind == "exec"
                 ? #""commandText":"echo digest""#
                 : #""title":"Review action","description":"Review this action.","severity":"warning""#

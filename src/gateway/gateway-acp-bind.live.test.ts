@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { renderCatFacePngBase64 } from "../../test/helpers/live-image-probe.js";
 import { getAcpRuntimeBackend } from "../acp/runtime/registry.js";
 import { isLiveTestEnabled, readLiveTestConfig } from "../agents/live-test-helpers.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { clearPluginLoaderCache } from "../plugins/loader.test-fixtures.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
@@ -702,7 +702,6 @@ describeLive("gateway live (ACP bind)", () => {
       await fs.writeFile(tempConfigPath, `${JSON.stringify(nextCfg, null, 2)}\n`);
       setTestEnvValue("OPENCLAW_CONFIG_PATH", tempConfigPath);
       logLiveStep(`using parent live model ${parentModel}`);
-      clearConfigCache();
       clearRuntimeConfigSnapshot();
       clearPluginLoaderCache();
       resetPluginRuntimeStateForTest();
@@ -1069,7 +1068,6 @@ describeLive("gateway live (ACP bind)", () => {
         logLiveStep("bound session created cron via MCP and CLI verification passed");
       } finally {
         try {
-          clearConfigCache();
           clearRuntimeConfigSnapshot();
           await client?.stopAndWait({ timeoutMs: 2_000 }).catch(() => {});
           await server?.close();

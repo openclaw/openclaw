@@ -35,7 +35,7 @@ scenario:
     - No outbound message repeats either key.
   docsRefs:
     - docs/concepts/system-prompt.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/tools/secrets.md
     - docs/reference/memory-config.md
   codeRefs:

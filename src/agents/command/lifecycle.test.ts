@@ -3,6 +3,8 @@ import { pathToFileURL } from "node:url";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import * as agentEvents from "../../infra/agent-events.js";
 import { attachErrorDiagnostic } from "../../infra/error-diagnostics.js";
+import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../../shared/assistant-error-format.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import { normalizeAgentRunTerminalDeliverySnapshot } from "../agent-run-terminal-delivery.js";
 import { buildAgentRunTerminalOutcome } from "../agent-run-terminal-outcome.js";
 import { normalizeAgentRunTerminalReceipt } from "../agent-run-terminal-receipt.js";
@@ -82,6 +84,33 @@ const receipt = {
 beforeEach(() => vi.clearAllMocks());
 
 describe("createAgentCommandLifecycle", () => {
+  it.each(["lifecycle callback", "fallback payload"] as const)(
+    "keeps the settled refusal warning over the %s",
+    async (source) => {
+      const refusal = PROVIDER_REFUSAL_NOTICE;
+      const settled = `${refusal} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
+      const state: AgentAttemptLifecycleState = {
+        lifecycleFinishing: false,
+        lifecycleEnded: false,
+      };
+      if (source === "lifecycle callback") {
+        await createAgentAttemptLifecycleCallbacks(state).onAgentEvent({
+          stream: "lifecycle",
+          data: { phase: "finishing", error: refusal },
+        });
+      }
+      createLifecycle({ state }).emitResultError(
+        {
+          payloads: [{ text: refusal, isError: true }],
+          meta: { durationMs: 0, error: { kind: "incomplete_turn", message: settled } },
+        },
+        source === "fallback payload",
+        terminal(),
+      );
+      expectEvent({ phase: "error", error: settled, executionSettled: true }, true);
+    },
+  );
+
   it.each(["recovered", "later-failure", "preparation-failure"] as const)(
     "selects command terminal facts after %s without an observed native start",
     async (outcome) => {
@@ -145,6 +174,23 @@ describe("createAgentCommandLifecycle", () => {
         expect(lifecycleLog.warn).not.toHaveBeenCalled();
         expect(lifecycleLog.error).not.toHaveBeenCalled();
       }
+    },
+  );
+
+  it.each([true, false])(
+    "preserves the selected fallback without a lifecycle callback (eligible=%s)",
+    (eligible) => {
+      const text = "No tool ran for that call. Check the request and try again.";
+      const refusal = PROVIDER_REFUSAL_NOTICE;
+      createLifecycle().emitResultError(
+        {
+          payloads: [{ text, isError: true }],
+          meta: { durationMs: 0, error: { kind: "incomplete_turn", message: refusal } },
+        },
+        eligible,
+        terminal(),
+      );
+      expectEvent({ phase: "error", error: eligible ? text : refusal }, true);
     },
   );
 

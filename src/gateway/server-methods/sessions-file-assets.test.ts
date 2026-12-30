@@ -42,7 +42,7 @@ it("reads sibling images, stylesheets, and scripts from the returned document pa
   const root = workspace({
     "preview/index.html": "<img src='a.png'>",
     "preview/theme.css": "body { color: red; }",
-    "preview/app.mjs": "globalThis.ready = true;",
+    "preview/app.mjs": "\ufeffglobalThis.label = '雨';",
   });
   fs.writeFileSync(path.join(root, "preview/a café.png"), png);
   expect(
@@ -53,7 +53,7 @@ it("reads sibling images, stylesheets, and scripts from the returned document pa
   ).toEqual([
     asset("a%20caf%C3%A9.png?cache=1#image", "image/png", png),
     asset("theme.css", "text/css", "body { color: red; }"),
-    asset("app.mjs", "text/javascript", "globalThis.ready = true;"),
+    asset("app.mjs", "text/javascript", "\ufeffglobalThis.label = '雨';"),
   ]);
 });
 
@@ -100,6 +100,7 @@ it("keeps repository assets with their reader and rejects paths outside the repo
 it("reports invalid URLs, unavailable files, fonts, and non-UTF-8 scripts per reference", async () => {
   const root = workspace({ "index.html": "", "font.woff2": "wOF2" });
   fs.writeFileSync(path.join(root, "broken.js"), Buffer.from([0xff]));
+  fs.writeFileSync(path.join(root, "nul.css"), Buffer.from("body {}\0"));
   fs.symlinkSync("index.html", path.join(root, "link.css"));
   fs.linkSync(path.join(root, "index.html"), path.join(root, "hardlink.css"));
   const unsupported = [
@@ -111,6 +112,7 @@ it("reports invalid URLs, unavailable files, fonts, and non-UTF-8 scripts per re
     "%zz",
     "font.woff2",
     "broken.js",
+    "nul.css",
   ];
   expect(
     await read(root, [...unsupported, "missing.png", "link.css", "hardlink.css", "."]),

@@ -2232,6 +2232,53 @@ describe("ClawHub detached postpublish verification", () => {
     },
   );
 
+  it.each(["published", "pending"])(
+    "retains a %s sibling after an incomplete first batch without claiming completion",
+    async (state) => {
+      const f = fixture();
+      f.transactions.packages.unshift(
+        ...Array.from({ length: 8 }, (_, index) => ({
+          ...f.entry,
+          name: `@openclaw/absent-${index}`,
+          artifactName: `package-absent-${index}`,
+        })),
+      );
+      replaceJsonArtifact(f, f.transactionsArtifact, "transactions.json", f.transactions);
+      sealParent(f);
+      replaceJsonArtifact(f, f.recoveryArtifact, "recovery-manifest.json", {
+        ...f.transactions,
+        kind: "openclaw-clawhub-recovery-manifest",
+        packages: f.transactions.packages.map((entry) => ({
+          ...entry,
+          publicationStatus: "unavailable",
+        })),
+      });
+      const publication = state === "published" ? { state } : { state, stage: "staging" };
+      const observe = vi.fn(() =>
+        Response.json({ name: f.entry.name, version: f.entry.version, ...publication }),
+      );
+      f.respond("/publication", observe);
+      await expect(verifyClawHubPostpublish(f.options)).rejects.toThrow(
+        "Expected one package artifact for @openclaw/absent-0",
+      );
+      const evidence = JSON.parse(readFileSync(join(f.options.outputDir, "evidence.json"), "utf8"));
+      expect(evidence).toMatchObject({
+        complete: false,
+        packages:
+          state === "published"
+            ? [{ artifactId: f.packageArtifact.id, inventoryDigest: f.entry.inventoryDigest }]
+            : [],
+      });
+      expect(evidence.publicationAttempts).toHaveLength(9);
+      expect(evidence.publicationAttempts[8]).toMatchObject({
+        name: f.entry.name,
+        publication,
+      });
+      expect(observe).toHaveBeenCalledTimes(1);
+      expect(sleep).not.toHaveBeenCalled();
+    },
+  );
+
   it("verifies historical successful publishers without recovery manifests", async () => {
     const f = fixture();
     f.setArtifacts(20, [f.metadata.get("actions/artifacts/2"), f.packageArtifact]);

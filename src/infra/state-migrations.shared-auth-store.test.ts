@@ -995,3 +995,23 @@ it.each(["dangling symlink", "unreadable file"] as const)(
     ).toBeUndefined();
   },
 );
+
+it("keeps shared auth detection strict unless Gateway start opts into skipping a corrupt store", async () => {
+  const fixture = await createEmptyFixture(true);
+  closeOpenClawAgentDatabasesForTest();
+  fs.writeFileSync(fixture.sourcePath, Buffer.alloc(4096, "X"));
+  const before = fs.readFileSync(fixture.sourcePath);
+  await expect(fixture.detect()).rejects.toThrowError(
+    expect.objectContaining({ name: "SharedAuthStoreSourceInspectionError" }),
+  );
+  const detected = await fixture.detect({ skipCorruptAgentStores: true });
+  expect(detected).toMatchObject({
+    hasLegacy: true,
+    refusal: { name: "AgentDatabaseAdmissionError" },
+  });
+  expect(await fixture.migrate(detected)).toMatchObject({
+    changes: [],
+    warnings: [expect.stringContaining("--session-sqlite-agent main")],
+  });
+  expect(fs.readFileSync(fixture.sourcePath)).toEqual(before);
+});

@@ -332,6 +332,7 @@ export async function runAgentsApiAttempt(
         params.contextTokenBudget ??
         params.model.contextWindow ??
         128_000,
+      admittedMessage,
     );
     assertCurrent();
     firstProgressDeadline = createAgentHarnessAttemptDeadlineController({
@@ -677,7 +678,7 @@ export async function runAgentsApiAttempt(
     },
   };
   assertHarnessCurrent();
-  await hooks.complete(result);
+  await hooks.complete(result, toolSurface?.callableToolNames ?? []);
   return result;
 }
 

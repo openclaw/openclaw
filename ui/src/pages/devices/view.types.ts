@@ -1,11 +1,13 @@
 import type { EnvironmentSummary, SystemInfoResult } from "@openclaw/gateway-protocol";
 import type { PresenceEntry } from "../../api/types.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context-types.ts";
+import type { RuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import type {
   DevicesPageDataState,
   InventoryRemovalRequest,
 } from "../../lib/nodes/page-operations.ts";
 import type { DevicePolicyRead } from "./devices-policy-reads.ts";
+import type { Machine } from "./ssh-machines.tsx";
 
 export type DevicesRouteData = {
   gateway: ApplicationContext["gateway"];
@@ -35,6 +37,8 @@ export type DevicesProps = Omit<
   canAdmin: boolean;
   roleAllowsAdmin?: boolean;
   configForm: Record<string, unknown> | null;
+  sshConfig?: RuntimeConfigCapability;
+  onEditSsh?: (machine: Machine) => void;
   savedConfig: Record<string, unknown> | null;
   configLoading: boolean;
   configSaving: boolean;
@@ -44,7 +48,7 @@ export type DevicesProps = Omit<
   onDevicePairSetupOpen: () => void;
   onDeviceApprove: (requestId: string) => void;
   onDeviceReject: (requestId: string) => void;
-  onDeviceRotate: (device: { id: string; name: string }, role: string, scopes?: string[]) => void;
+  onDeviceRotate: (device: { id: string; name: string }, role: string) => void;
   onDeviceRevoke: (device: { id: string; name: string }, role: string) => void;
   onDeviceRename: (device: { id: string; name: string; operatorLabel?: string }) => void;
   onNodeApprove: (requestId: string) => void;

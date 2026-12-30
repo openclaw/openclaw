@@ -10,6 +10,7 @@ import { prepareUserProfileCatalogForTest } from "../test-utils/user-profile-cat
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import type { LiveAdmissionKind, Mode, Row } from "./operator-admission.contracts.test-support.js";
 import { createFixture, runCase } from "./operator-admission.fixture.test-support.js";
+import { admitGatewayPortalOpen, decideTurnGrant } from "./operator-admission.js";
 import type { AdmissionFixture } from "./operator-admission.table.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import type {
@@ -114,6 +115,45 @@ const WRITER_GRANT: TurnGrant = {
   questionReplace: true,
   commands: "none",
 };
+
+describe("portal operation admission", () => {
+  it.each([
+    { source: "admin", effective: "admin", unrestricted: true },
+    { source: "admin", effective: "write", unrestricted: false },
+    { source: "write", effective: "admin", unrestricted: false },
+    { source: "write", effective: "write", unrestricted: false },
+  ] as const)(
+    "retains $source authority within effective $effective scope",
+    ({ source, effective, unrestricted }) => {
+      const authority = {
+        grant: decideTurnGrant([`operator.${source}`]),
+        scopes: [`operator.${effective}`],
+      };
+      const host = () =>
+        admitGatewayPortalOpen(authority, { kind: "gateway-host", isToolAllowed: () => true });
+      if (unrestricted) {
+        expect(host()).toBe("owner");
+      } else {
+        expect(host).toThrow("owner");
+      }
+      expect(
+        admitGatewayPortalOpen(authority, {
+          kind: "attached-environment",
+          hasSessionToolCaller: true,
+        }),
+      ).toBe(unrestricted ? "owner" : "session");
+      expect(() =>
+        admitGatewayPortalOpen(authority, {
+          kind: "attached-environment",
+          hasSessionToolCaller: false,
+        }),
+      ).toThrow("environment ID");
+      expect(admitGatewayPortalOpen(authority, { kind: "configured-permanent" })).toBe(
+        "configured-permanent",
+      );
+    },
+  );
+});
 const OWNER_GRANT: TurnGrant = {
   owner: true,
   automations: "manage",

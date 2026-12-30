@@ -106,6 +106,7 @@ export async function readSessionTranscriptAccountingAsync(
 ) {
   const captured: SessionTranscriptAccountingOptions = {
     includeByteSize: options.includeByteSize,
+    includeContextBoundary: options.includeContextBoundary,
     includeUsage: options.includeUsage,
     ...(Object.hasOwn(options, "includeTurnTaint")
       ? { includeTurnTaint: options.includeTurnTaint }
@@ -186,6 +187,7 @@ const readRecentSessionUsage = createHistoryPageReader(
           maxBytes,
           maxLines: 1000,
           maxMessages: 1000,
+          sinceUsageBoundary: true,
         })
       ).messages,
     ),

@@ -188,6 +188,10 @@ function retainSummary(artifactPath) {
   }
 }
 
+function warnRelease(message) {
+  console.log(`${process.env.GITHUB_ACTIONS === "true" ? "::warning::" : ""}${message}`);
+}
+
 function testflightNonUploadOutcome(root, plan, sourceSha) {
   const facts = plan.testflight;
   if (!facts?.groupId || !Array.isArray(facts.builds)) {
@@ -228,9 +232,7 @@ function testflightNonUploadOutcome(root, plan, sourceSha) {
       sourceSha,
     };
   }
-  const pendingUpload = plan.buildUploads?.find((upload) =>
-    ["AWAITING_UPLOAD", "PROCESSING"].includes(upload.state),
-  );
+  const pendingUpload = plan.buildUploads?.find((upload) => upload.state === "PROCESSING");
   if (pendingUpload) {
     return {
       outcome: "deferred-processing",
@@ -256,8 +258,8 @@ function testflightNonUploadOutcome(root, plan, sourceSha) {
   }
   for (const build of facts.builds) {
     if (!refs.has(`refs/openclaw/mobile-releases/ios/${build.shortVersion}-${build.buildNumber}`)) {
-      throw new Error(
-        `TestFlight build ${build.shortVersion} (${build.buildNumber}) has no recorded source. Reconcile that upload before creating another build.`,
+      warnRelease(
+        `TestFlight build ${build.shortVersion} (${build.buildNumber}) has no recorded source. Continuing with the next build number.`,
       );
     }
   }
@@ -388,7 +390,7 @@ async function prepareAndUpload(root, platform, recovery, releaseArgs, destinati
         { mode: 0o600 },
       );
       const summary = `TestFlight: ${outcome.outcome}. No new build uploaded.\n`;
-      console.log(summary.trim());
+      warnRelease(summary.trim());
       if (process.env.GITHUB_STEP_SUMMARY) {
         fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
       }

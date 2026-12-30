@@ -7,49 +7,23 @@ title: "Gateway architecture"
 
 ## Overview
 
-- A single long-lived **Gateway** owns all messaging surfaces (WhatsApp via
-  Baileys, Telegram via grammY, Slack, Discord, Signal, iMessage, WebChat).
-- Control-plane clients (macOS app, CLI, web UI, automations) connect to the
-  Gateway over **WebSocket** on the configured bind host (default
-  `127.0.0.1:18789`).
-- **Nodes** (macOS/iOS/Android/headless) also connect over **WebSocket**, but
-  declare `role: node` with explicit caps/commands.
-- One Gateway per host. It is the only place that opens a WhatsApp session.
-- The **hosted widget surface** is served by the Gateway HTTP server under:
-  - `/__openclaw__/canvas/` (hosted widget documents)
-
-  It uses the same port as the Gateway (default `18789`).
+One long-running **Gateway** per host connects to all your channels, such as
+Discord, iMessage, Signal, Slack, Telegram, WebChat, and WhatsApp. Everything else
+connects to it over **WebSocket**, by default at `127.0.0.1:18789`.
 
 ## Components and flows
 
-### Gateway (daemon)
+<a id="gateway-daemon" />
+<a id="clients-mac-app-cli-web-admin" />
+<a id="nodes-macos-ios-android-headless" />
+<a id="webchat" />
 
-- Maintains provider connections.
-- Exposes a typed WS API (requests, responses, server-push events).
-- Validates inbound frames against JSON Schema.
-- Emits events like `agent`, `chat`, `presence`, `health`, `heartbeat`, `cron`.
-
-### Clients (mac app / CLI / web admin)
-
-- One WS connection per client.
-- Send requests (`health`, `status`, `send`, `agent`, `system-presence`).
-- Subscribe to events (`tick`, `agent`, `presence`, `shutdown`).
-
-### Nodes (macOS / iOS / Android / headless)
-
-- Connect to the **same WS server** with `role: node`.
-- Provide a device identity in `connect`. Pairing is **device-based** (role `node`) and
-  approval lives in the device pairing store.
-- Expose commands like `camera.*`, `screen.record`, and `location.get`. The
-  macOS app also exposes widget-panel commands under `canvas.*`.
-
-Protocol details: [Gateway protocol](/gateway/protocol)
-
-### WebChat
-
-- Static UI that uses the Gateway WS API for chat history and sends.
-- In remote setups, connects through the same SSH/Tailscale tunnel as other
-  clients.
+| Component   | What it does                                                                                                                                                                                                              |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Gateway** | Keeps channel and provider connections open. Answers requests and sends events such as `agent`, `chat`, `presence`, `health`, `heartbeat`, and `cron`. Serves hosted widgets at `/__openclaw__/canvas/` on the same port. |
+| **Clients** | The macOS app, CLI, web UI, and automations. They send requests such as `health`, `status`, `send`, `agent`, and `system-presence`, and receive events such as `tick`, `agent`, `presence`, and `shutdown`.               |
+| **Nodes**   | macOS, iOS, Android, or headless devices that connect with `role: node`. They offer commands such as `camera.*`, `screen.record`, and `location.get`. The macOS app also offers `canvas.*`.                               |
+| **WebChat** | A web UI that reads history and sends messages through the Gateway.                                                                                                                                                       |
 
 ## Connection lifecycle (single client)
 
@@ -79,48 +53,35 @@ sequenceDiagram
 - After handshake:
   - Requests: `{type:"req", id, method, params}` → `{type:"res", id, ok, payload|error}`
   - Events: `{type:"event", event, payload, seq?, stateVersion?}`
-- `hello-ok.features.methods` / `events` are discovery metadata, not a
-  generated dump of every callable helper route.
-- Shared-secret auth accepts the configured secret in either
-  `connect.params.auth.token` or `connect.params.auth.password`.
-  `gateway.auth.mode` selects the configured value (`gateway.auth.token` or
-  `gateway.auth.password`), not the required wire field.
-- Identity-bearing modes such as Tailscale Serve
-  (`gateway.auth.allowTailscale: true`) or non-loopback
-  `gateway.auth.mode: "trusted-proxy"` satisfy auth from request headers
-  instead of `connect.params.auth.*`.
-- Private-ingress `gateway.auth.mode: "none"` disables shared-secret auth
-  entirely. Keep that mode off public or untrusted ingress.
-- Idempotency keys are required for side-effecting methods (`send`, `agent`) to
-  safely retry. The server keeps a short-lived dedupe cache.
+- `hello-ok.features.methods` and `events` do not list every method you can call.
+- `send` and `agent` require an idempotency key, so that a retry does not send or
+  run twice.
 - Nodes must include `role: "node"` plus caps/commands/permissions in `connect`.
+- Events are not replayed. After a gap, refresh the state you need.
+
+Authentication depends on `gateway.auth.mode`:
+
+- **Token or password**: send the secret in `connect.params.auth.token` or
+  `connect.params.auth.password`. Either field works.
+- **`trusted-proxy`**, or Tailscale Serve with
+  `gateway.auth.allowTailscale: true`: the request headers identify the user.
+- **`none`**: no shared secret. Do not use this on a public or untrusted network.
 
 ## Pairing and local trust
 
-- All WS clients (operators + nodes) include a **device identity** on `connect`.
-- New device IDs require pairing approval. The Gateway issues a **device token**
-  for subsequent connects.
-- Direct local loopback connects can be auto-approved to keep same-host UX
-  smooth.
-- OpenClaw also has a narrow backend/container-local self-connect path for
-  trusted shared-secret helper flows.
-- Tailnet and LAN connects, including same-host tailnet binds, still require
-  explicit pairing approval.
-- All connects must sign the `connect.challenge` nonce. Signature payload `v3`
-  also binds `platform` and `deviceFamily`. The gateway pins paired metadata on
-  reconnect and requires repair pairing for metadata changes.
-- **Non-local** connects still require explicit approval.
-- Gateway auth (`gateway.auth.*`) still applies to **all** connections, local or
-  remote.
+- Every client and node sends a **device identity** when it connects.
+- A new device needs pairing approval. The Gateway then gives it a **device token**
+  for later connections.
+- Direct loopback connections can be approved automatically. Tailnet and LAN
+  connections need explicit approval, even from the same host.
+- Every connection must sign the `connect.challenge` nonce. If a paired device's
+  `platform` or `deviceFamily` changes, it must be paired again.
+- Gateway auth (`gateway.auth.*`) applies to **all** connections, local or remote.
 
 Details: [Gateway protocol](/gateway/protocol), [Pairing](/channels/pairing),
 [Security](/gateway/security).
 
-## Protocol typing and codegen
-
-- TypeBox schemas define the protocol.
-- JSON Schema is generated from those schemas.
-- Swift models are generated from the JSON Schema.
+<a id="protocol-typing-and-codegen" />
 
 ## Remote access
 
@@ -142,36 +103,16 @@ Details: [Gateway protocol](/gateway/protocol), [Pairing](/channels/pairing),
 
 ### Timed work and shutdown
 
-The Gateway kernel owns one `GatewayScheduler` for registered maintenance and cron
-wakeups. Owners receive that instance and register jobs; one host timer drives the
-next wake. For durable work, stores retain deadlines and their owners reconstruct
-schedules at startup rather than persisting a second scheduler state.
+If the machine sleeps, work that came due runs once after it wakes. Missed repeats
+are not run again one by one.
 
-After sleep, a late wake dispatches each runnable, due registration once for that
-wake. A periodic registration waits for its callback and tracked work to finish
-before starting its next interval; missed ticks are coalesced. Wall time catches
-sleep, while elapsed time keeps relative delays and cadences moving through a
-backward clock correction. Rescheduling replaces a waiting job by default;
-`mode: "earliest"` preserves earlier wall and elapsed deadlines for the same job ID
-so a stale read cannot postpone an already promised wake.
-
-`beginClose()` closes scheduling admission, cancels pending wakes, and signals
-shutdown. `stop()` joins callbacks already running and work tracked by their async
-scope; the Gateway lifecycle owns the outer shutdown budget and resource teardown.
-Request deadlines, stream-local timers, and child-process cleanup stay with their
-operation owners. SQLite WAL checkpoint timers stay with the storage owner.
-
-Plugins receive the versioned `PluginServiceSchedulerV1` capability through their
-service or channel-account lifetime. Its `beginClose()` cancels pending work and
-closes admission; `stop()` joins running callbacks and child scopes before the host
-releases the lifetime. Plugins still own domain cleanup ordering, including socket
-closure and durable flushes. See [Service scheduling](/plugins/sdk-runtime/gateway-and-nodes#service-scheduling).
+Plugins schedule work through the Gateway. See
+[Service scheduling](/plugins/sdk-runtime/gateway-and-nodes#service-scheduling).
 
 ## Invariants
 
-- Exactly one Gateway controls a single Baileys session per host.
-- Handshake is mandatory. Any non-JSON or non-connect first frame is a hard close.
-- Events are not replayed. Clients must refresh on gaps.
+- Only one Gateway per host can use a WhatsApp session.
+- If the first frame is not a valid JSON `connect`, the Gateway closes the connection.
 
 ## Related
 

@@ -1,6 +1,5 @@
 import {
   AgentHarnessPreflightError,
-  applyEmbeddedAttemptToolsAllow,
   buildAgentHookContextChannelFields,
   buildEmbeddedAttemptToolRunContext,
   embeddedAgentLog,
@@ -15,9 +14,15 @@ import {
   type AgentMessage,
   type RuntimeToolSchemaDiagnostic,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { applyGatewayToolPolicy } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import {
+  applyEmbeddedToolGrant,
+  applyGatewayToolPolicy,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
-import { resolveCodexScheduledToolProjectionFactory } from "openclaw/plugin-sdk/codex-mcp-projection";
+import {
+  resolveCodexRecordingReader,
+  resolveCodexScheduledToolProjectionFactory,
+} from "openclaw/plugin-sdk/codex-mcp-projection";
 import { isToolAllowed } from "openclaw/plugin-sdk/sandbox";
 import {
   createStageTimingTracker,
@@ -69,11 +74,9 @@ import {
 import { filterCodexVisionTools } from "./vision-tools.js";
 import { resolveCodexWebSearchPlan, type CodexNativeWebSearchSupport } from "./web-search.js";
 
-type OpenClawCodingToolsOptions = NonNullable<
-  Parameters<
-    (typeof import("openclaw/plugin-sdk/agent-harness"))["createOpenClawCodingToolsAsync"]
-  >[0]
->;
+type OpenClawCodingToolsOptions = Parameters<
+  NonNullable<CodexRunAttemptParams["hostCapabilities"]["createToolSurfaceAsync"]>
+>[0];
 
 type OpenClawCodingToolsFactory =
   (typeof import("openclaw/plugin-sdk/agent-harness"))["createOpenClawCodingToolsAsync"];
@@ -83,16 +86,18 @@ type CodexDynamicToolBuildEvent = Parameters<NonNullable<CodexRunAttemptParams["
 const CODEX_MEMORY_FLUSH_DYNAMIC_TOOL_ALLOW = new Set(["read", "write"]);
 
 type DynamicToolBuildParams = {
-  getConsumedUserMessages?: () => readonly AgentMessage[] | undefined;
+  getConsumedUserMessages?: () => readonly AgentMessage[];
   getToolResultMaxBytes?: OpenClawCodingToolsOptions["getToolResultMaxBytes"];
   params: CodexRunAttemptParams;
   resolvedWorkspace: string;
   effectiveWorkspace: string;
   effectiveCwd?: string;
+  localRecordingWorkspace?: boolean;
   sandboxSessionKey: string;
   sandbox: OpenClawSandboxContext;
   sessionPermissionPolicy?: CodexEffectiveSessionPermissionPolicy;
   nativeToolSurfaceEnabled?: boolean;
+  hostedWebSearchSurfaceEnabled?: boolean;
   nativeExecutionPolicy?: PreparedCodexNativeExecutionPolicy;
   nativeProviderWebSearchSupport?: CodexNativeWebSearchSupport;
   runAbortController: AbortController;
@@ -179,10 +184,13 @@ export async function buildDynamicTools(
     }));
   try {
     const nativeExecutionPolicy = preparedExecution.policy;
+    const hostedWebSearchSurfaceEnabled =
+      input.hostedWebSearchSurfaceEnabled ??
+      (input.nativeToolSurfaceEnabled !== false || isCodexResponsesOAuthRun(params));
     const webSearchPlan = resolveCodexWebSearchPlan({
       config: params.config,
       disableTools: params.disableTools,
-      nativeToolSurfaceEnabled: isCodexResponsesOAuthRun(params) || input.nativeToolSurfaceEnabled,
+      nativeToolSurfaceEnabled: hostedWebSearchSurfaceEnabled,
       nativeProviderWebSearchSupport: input.nativeProviderWebSearchSupport,
     });
     const messageToolProvider = resolveCodexMessageToolProvider(params);
@@ -196,15 +204,12 @@ export async function buildDynamicTools(
       agentId: input.sessionAgentId,
       policyAgentId: input.policyAgentId,
       ...toolRunContext,
+      runtimeToolAllowlist: params.exactToolGrant?.allow ?? toolRunContext.runtimeToolAllowlist,
       getCurrentUserMessages: () => {
-        const consumed = input.getConsumedUserMessages?.();
-        if (consumed) {
-          return consumed;
-        }
         const opener =
           !params.skipPreparedUserTurnMessage &&
           params.userTurnTranscriptRecorder?.getPersistedMessage?.();
-        return opener ? [opener] : [];
+        return [...(opener ? [opener] : []), ...(input.getConsumedUserMessages?.() ?? [])];
       },
       exec: {
         ...params.execOverrides,
@@ -315,16 +320,29 @@ export async function buildDynamicTools(
     const readableAllToolProjection = filterProviderNormalizableTools(allTools);
     preNormalizationDiagnostics.push(...readableAllToolProjection.diagnostics);
     const readableAllTools = [...readableAllToolProjection.tools];
+    const memoryFlush = isCodexMemoryFlushRun(params);
+    const disabledNativeSurface = memoryFlush || input.nativeToolSurfaceEnabled === false;
+    const registerRecordingRead =
+      (input.ignoreRuntimePlan || disabledNativeSurface) &&
+      params.config?.gateway?.controlUi?.experimental?.audioRecordings === true;
+    if (
+      input.localRecordingWorkspace !== false &&
+      (registerRecordingRead || resolveCodexRecordingReader(params.hostCapabilities))
+    ) {
+      const read = readableAllTools.find((tool) => tool.name === "read");
+      if (read) {
+        read.catalogMode = "direct-only";
+      }
+    }
     const normallyProfiledTools = filterCodexDynamicTools(readableAllTools, input.pluginConfig, {
-      disabledNativeSurface:
-        input.nativeToolSurfaceEnabled === false
-          ? {
-              preserveShell:
-                !isCodexMemoryFlushRun(params) &&
-                input.sandbox?.enabled !== true &&
-                nativeExecutionPolicy.effectiveExecHost !== "node",
-            }
-          : undefined,
+      disabledNativeSurface: disabledNativeSurface
+        ? {
+            preserveShell:
+              !memoryFlush &&
+              input.sandbox?.enabled !== true &&
+              nativeExecutionPolicy.effectiveExecHost !== "node",
+          }
+        : undefined,
     });
     const hostSystemAgentActive =
       input.isHostScopedToolActive?.("openclaw") ?? isHostScopedAgentToolActive("openclaw");
@@ -338,8 +356,8 @@ export async function buildDynamicTools(
       ? [systemAgentTool, ...normallyProfiledTools.filter((tool) => tool.name !== "openclaw")]
       : normallyProfiledTools;
     const codexFilteredTools = await addShellDynamicTools(
-      isCodexMemoryFlushRun(params)
-        ? readableAllTools.filter((tool) =>
+      memoryFlush
+        ? normallyProfiledTools.filter((tool) =>
             CODEX_MEMORY_FLUSH_DYNAMIC_TOOL_ALLOW.has(normalizeCodexDynamicToolName(tool.name)),
           )
         : profileFilteredTools,
@@ -394,16 +412,16 @@ export async function buildDynamicTools(
       nativeWebSearchAllowed =
         webSearchPlan.kind === "native-hosted" &&
         webSearchPolicy.allowed &&
-        applyEmbeddedAttemptToolsAllow(
+        applyEmbeddedToolGrant(
           [{ name: "web_search" }],
-          toolRunContext.runtimeToolAllowlist,
+          params.exactToolGrant ?? toolRunContext.runtimeToolAllowlist,
         ).length > 0 &&
         !isCodexMemoryFlushRun(params);
     }
     input.onPersistentWebSearchPolicyResolved?.(persistentWebSearchAllowed);
-    const filteredTools = applyEmbeddedAttemptToolsAllow(
+    const filteredTools = applyEmbeddedToolGrant(
       visionFilteredTools,
-      toolRunContext.runtimeToolAllowlist,
+      params.exactToolGrant ?? toolRunContext.runtimeToolAllowlist,
       {
         toolMeta: getPluginToolMeta,
         toolAliases: (tool) => {
@@ -431,7 +449,8 @@ export async function buildDynamicTools(
       modelId: params.modelId,
       modelApi: params.model.api,
       model: params.model,
-      allowProviderRuntimePluginLoad: input.ignoreRuntimePlan ? false : undefined,
+      allowProviderRuntimePluginLoad:
+        input.ignoreRuntimePlan || params.provider === "codex" ? false : undefined,
       onPreNormalizationSchemaDiagnostics: (diagnostics) =>
         preNormalizationDiagnostics.push(...diagnostics),
     });
@@ -499,7 +518,12 @@ export async function buildDynamicTools(
     }
   }
 }
-export function shouldEnableCodexAppServerNativeToolSurface(
+function isCodexHostExecutionRequired(
+  params: Pick<CodexRunAttemptParams, "hostCapabilities">,
+): boolean {
+  return params.hostCapabilities.preparedEnvironment?.().hostExecutionRequired === true;
+}
+export function shouldEnableCodexAppServerHostedWebSearchSurface(
   params: CodexRunAttemptParams,
   sandbox: OpenClawSandboxContext | undefined,
   options: {
@@ -509,14 +533,17 @@ export function shouldEnableCodexAppServerNativeToolSurface(
     nativeExecutionPolicy: PreparedCodexNativeExecutionPolicy;
   },
 ): boolean {
+  if (params.disableTools) {
+    return false;
+  }
+  if (isCodexResponsesOAuthRun(params)) {
+    return true;
+  }
   if (
-    isCodexResponsesOAuthRun(params) ||
     params.requireWorkspaceOnly === true ||
     params.pluginHarnessToolPolicyRestricted === true ||
     isCodexMemoryFlushRun(params) ||
-    params.disableTools ||
-    params.oneShotCliRun === true ||
-    params.hostCapabilities.preparedEnvironment?.().hostExecutionRequired === true
+    params.oneShotCliRun === true
   ) {
     return false;
   }
@@ -529,6 +556,21 @@ export function shouldEnableCodexAppServerNativeToolSurface(
       toolsAllow.some((name) => normalizeCodexDynamicToolName(name) === "*")) &&
     canCodexAppServerNativeToolSurfaceHonorSandbox(sandbox, options)
   );
+}
+export function shouldEnableCodexAppServerNativeToolSurface(
+  params: CodexRunAttemptParams,
+  sandbox: OpenClawSandboxContext | undefined,
+  options: {
+    agentId?: string;
+    runtimeSessionKey?: string;
+    sandboxExecServerEnabled?: boolean;
+    nativeExecutionPolicy: PreparedCodexNativeExecutionPolicy;
+  },
+): boolean {
+  if (isCodexResponsesOAuthRun(params) || isCodexHostExecutionRequired(params)) {
+    return false;
+  }
+  return shouldEnableCodexAppServerHostedWebSearchSurface(params, sandbox, options);
 }
 function canCodexAppServerNativeToolSurfaceHonorSandbox(
   sandbox: OpenClawSandboxContext | undefined,
@@ -590,7 +632,10 @@ export function resolveCodexAppServerExecutionCwd(params: {
 }
 export function resolveCodexExternalSandboxPolicyForOpenClawSandbox(
   sandbox: OpenClawSandboxContext | undefined,
-): CodexSandboxPolicy {
+): CodexSandboxPolicy | undefined {
+  if (sandbox?.backendId === "node" && isCodexPairedNodeRemoteExecPlacementSandbox(sandbox)) {
+    return undefined;
+  }
   const backendId = sandbox?.backendId.trim().toLowerCase();
   const dockerNetwork = backendId === "docker" || backendId === "podman";
   const network = dockerNetwork ? sandbox?.docker?.network?.trim().toLowerCase() : undefined;
@@ -695,6 +740,7 @@ async function addShellDynamicTools(
       executionPolicy.node,
       input.runAbortController.signal,
       input.nodeExecAvailability,
+      { config: input.params.config, agentId: input.policyAgentId },
     );
     if (nodeExec) {
       additions.push(nodeExec);

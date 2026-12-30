@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { positiveSecondsToSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import {
   isStandaloneRuntimeExecutable,
   resolveOpenClawCliInvocation,
@@ -55,11 +54,13 @@ import { defaultRuntime } from "../../runtime.js";
 import { UPDATE_INSTALL_SKIP_GUIDANCE } from "../../shared/update-outcome.js";
 import type { Trial } from "../../update/store.js";
 import { pathExists } from "../../utils.js";
+import { formatRecoveryCommand } from "../command-format.js";
 import { COMPLETION_SKIP_PLUGIN_COMMANDS_ENV } from "../completion-runtime.js";
-import { CliArgumentError, throwExpectedCliError } from "../expected-cli-error.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import { resolveNodeRunner } from "./node-runner.js";
 
 export { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
+export { parseUpdateTimeoutMs } from "../parse-timeout.js";
 export { resolveNodeRunner } from "./node-runner.js";
 
 export type UpdateCommandOptions = Pick<UpdateRunResult, "sourceRuntimePrepared"> & {
@@ -128,20 +129,6 @@ export function parseUpdateChannel(value?: string) {
     );
   }
   return channel;
-}
-
-export function parseUpdateTimeoutMs(
-  timeout?: string,
-  option: "--timeout" | "--drain-timeout" = "--timeout",
-): number | undefined {
-  if (timeout === undefined) {
-    return undefined;
-  }
-  const milliseconds = positiveSecondsToSafeMilliseconds(timeout.trim());
-  if (milliseconds === undefined) {
-    throw new CliArgumentError(`${option} must be a positive integer (seconds)`);
-  }
-  return milliseconds;
 }
 
 const UPSTREAM_REPOSITORY_URL = "https://github.com/openclaw/openclaw.git";
@@ -556,8 +543,6 @@ export async function resolveGlobalManager(params: {
 }
 
 const COMPLETION_CACHE_WRITE_TIMEOUT_MS = 30_000;
-const COMPLETION_CACHE_MANUAL_REFRESH_HINT =
-  "Shell tab-completion may be stale; refresh manually with: openclaw completion --write-state";
 
 export async function tryWriteCompletionCache(
   root: string,
@@ -602,9 +587,10 @@ export async function tryWriteCompletionCache(
   }
   onFailure?.(`Completion cache update failed${failure ? `: ${failure}` : ""}`);
   if (!jsonMode) {
+    const refreshCommand = formatRecoveryCommand("openclaw completion --write-state");
     defaultRuntime.log(
       theme.warn(
-        `Completion cache update failed${failure ? `: ${failure}` : ""}. ${COMPLETION_CACHE_MANUAL_REFRESH_HINT}`,
+        `Completion cache update failed${failure ? `: ${failure}` : ""}. Shell tab-completion may be stale; refresh manually with: ${refreshCommand}`,
       ),
     );
   }

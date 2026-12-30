@@ -134,6 +134,12 @@ export function createGatewayConnectionState(params: {
   const canReceiveProjectedSessionEvent: NonNullable<
     Parameters<typeof createGatewayBroadcaster>[0]["canReceiveSessionEvent"]
   > = (client, sessionKeys, agentId, event, payload) => {
+    if (
+      event === "chat.send_timing" &&
+      !hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_SEND_TIMING)
+    ) {
+      return false;
+    }
     try {
       const projection = sessionRowProjection;
       if (!projection) {
@@ -181,38 +187,36 @@ export function createGatewayConnectionState(params: {
       if (!projection) {
         return undefined;
       }
-      return (eventScope.prepareSessionProjection ?? prepareSessionEventProjection(projection))(
-        event,
-        payload,
-        eventScope,
-        {
-          isCurrentProjection: (owner) => owner === sessionRowProjection,
-          resolveAgentScope: (key, agentId) =>
-            resolveSessionEventAgentScope(loadRuntimeConfig(), key, agentId),
-          forgetAncestors: (key) => {
-            if (key !== undefined) {
-              forgetAncestor(key);
-            } else {
-              clearAncestors();
-            }
-          },
-          references: (client) => {
-            let references = connectionRows.get(client);
-            if (!references) {
-              references = new ConnectionSessionRows();
-              connectionRows.set(client, references);
-            }
-            return references;
-          },
-          createRunProjector: () =>
-            createVisibleActiveSessionRunProjector(
-              projection.state.rowContext.projectedAgentRuns,
-              undefined,
-              params.resolveGatewayContext,
-              projection.physicalPaths,
-            ),
+      return (
+        eventScope.prepareSessionProjection ??
+        prepareSessionEventProjection(projection, undefined, { reuseEnvelope: true })
+      )(event, payload, eventScope, {
+        isCurrentProjection: (owner) => owner === sessionRowProjection,
+        resolveAgentScope: (key, agentId) =>
+          resolveSessionEventAgentScope(loadRuntimeConfig(), key, agentId),
+        forgetAncestors: (key) => {
+          if (key !== undefined) {
+            forgetAncestor(key);
+          } else {
+            clearAncestors();
+          }
         },
-      );
+        references: (client) => {
+          let references = connectionRows.get(client);
+          if (!references) {
+            references = new ConnectionSessionRows();
+            connectionRows.set(client, references);
+          }
+          return references;
+        },
+        createRunProjector: () =>
+          createVisibleActiveSessionRunProjector(
+            projection.state.rowContext.projectedAgentRuns,
+            undefined,
+            params.resolveGatewayContext,
+            projection.physicalPaths,
+          ),
+      });
     },
     onBroadcast: (event, payload, opts) =>
       notifications.handleEvent(
@@ -223,6 +227,8 @@ export function createGatewayConnectionState(params: {
               agentId: opts.agentId,
               sessionKeys: opts.sessionKeys,
               notificationRun: opts.notificationRun,
+              questionPending: opts.questionPending,
+              ordinaryQuestionNotice: opts.ordinaryQuestionNotice,
             }
           : undefined,
       ),
@@ -321,6 +327,7 @@ export function createGatewayConnectionState(params: {
       return undefined;
     },
     deliverNotification: notifications.deliver,
+    deliverConfirmedNotification: notifications.deliverConfirmed,
     isSessionViewedByProfile,
     forgetConnectionAncestors,
     connectionWork: new GatewayConnectionWork(),

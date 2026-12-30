@@ -140,7 +140,7 @@ describe("codex session control commands", () => {
     await seedSession(storePath, sessionKey, { sessionRoot: tempDir });
     const before = getSessionEntry({ sessionKey, storePath, readConsistency: "latest" });
     await expectCommand(
-      "I did not change Codex permissions. This channel cannot confirm who you are. Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
+      "OpenClaw did not change Codex permissions. This channel cannot confirm who you are. Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
       "permissions default",
       {},
       { config: { session: { store: storePath } }, sessionKey, senderIsOwner: true },

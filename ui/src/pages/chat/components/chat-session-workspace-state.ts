@@ -185,7 +185,11 @@ export function loadSessionWorkspaceArtifacts(
       artifacts.loading = false;
       artifactLoads.delete(artifacts);
       if (isCurrentSessionWorkspace(state, workspace)) {
-        if (artifactRefreshPending.delete(artifacts)) {
+        // Files can request a refresh directly. Only an open Details view needs assistant Outputs.
+        if (
+          artifactRefreshPending.delete(artifacts) &&
+          (!messageRole || (artifactDemands.get(state)?.get(messageRole) ?? 0) > 0)
+        ) {
           void loadSessionWorkspaceArtifacts(state, true, messageRole);
         } else {
           sessionWorkspaceForHost(state).publish();

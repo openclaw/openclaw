@@ -16,6 +16,9 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.js"
 import { expandProvider, openTencentTokenHubKeyForm } from "./model-providers.test-support.ts";
 import { respondAsReasoningModel } from "./reasoning-upstream.test-support.js";
 
+const SAVED_KEY_WARNING =
+  "OpenClaw couldn’t verify access with this key. Check the key and its permissions.";
+
 const STATUS_BY_KEY: Record<string, [number, string]> = {
   "sk-synthetic-revoked": [401, "Incorrect API key provided"],
   "sk-synthetic-noaccess": [403, "This key has no access to the requested model"],
@@ -161,7 +164,7 @@ async function open(route: string) {
 }
 
 const SETTLED =
-  /API key saved|Added|verified|didn’t accept|rejected|failed|no access|overloaded|error/i;
+  /API key saved|Added|verified|couldn’t verify access|rejected|failed|no access|overloaded|error/i;
 
 async function saveAndRead(scope: Locator, save: () => Promise<void>) {
   await save();
@@ -250,8 +253,8 @@ suite.define(() => {
         const save = () => row.getByRole("button", { name: "Save", exact: true }).click();
 
         for (const [key, role, reason] of [
-          ["sk-synthetic-revoked", "alert", /didn’t accept this key/u],
-          ["sk-synthetic-noaccess", "alert", /didn’t accept this key/u],
+          ["sk-synthetic-revoked", "alert", SAVED_KEY_WARNING],
+          ["sk-synthetic-noaccess", "alert", SAVED_KEY_WARNING],
           [
             "sk-synthetic-servererror",
             "status",
@@ -284,7 +287,7 @@ suite.define(() => {
         const added = await saveAndRead(form, () =>
           form.getByRole("button", { name: "Save provider", exact: true }).click(),
         );
-        expect(added).toContain("Enter a different one.");
+        expect(added).toContain(SAVED_KEY_WARNING);
         expect(await form.isVisible()).toBe(true);
         expect(await form.getByRole("textbox", { name: "API key" }).isEditable()).toBe(true);
       },

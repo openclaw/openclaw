@@ -10,7 +10,7 @@ import { buildOpenAIResponsesParams } from "../../packages/ai/src/transports/ope
 import { sanitizeResponsesImagePayload } from "../../packages/ai/src/transports/responses-image-payload-sanitizer.js";
 import type { Context, ImageContent, Model } from "../../packages/llm-core/src/types.js";
 import { createNoisyPngBuffer } from "../../test/helpers/image-fixtures.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2];
 assert(mode === "cpu" || mode === "allocation", "mode must be cpu or allocation");
@@ -103,11 +103,7 @@ for (const dialect of ["canonical", "whitespace"] as const) {
   });
   observer.observe({ entryTypes: ["gc"] });
   if (mode === "allocation") {
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(inspector, 4096);
   }
   const cpuStart = process.cpuUsage();
   const started = performance.now();

@@ -35,6 +35,7 @@ import {
   assertGatewayServiceAdmissionUnchanged,
   GatewayServiceUpdateOwnershipError,
   inspectManagedGatewayServiceBeforeUpdate,
+  inspectedUpdateUserUnit,
   readGatewayServiceStateForUpdate,
   resolveUpdatedGatewayRestartPort,
 } from "./update-command-service-plan.js";
@@ -249,6 +250,7 @@ export async function restoreRepairGateway(params: {
       };
       await beforeMutation();
       await service.start({
+        updateUserUnit: inspectedUpdateUserUnit(state),
         env: state.env,
         stdout: params.json ? process.stderr : process.stdout,
         preserveDefinition: true,

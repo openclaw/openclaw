@@ -20,6 +20,8 @@ export const NODE_MCP_ELICITATION_CAPABILITY = "node-mcp-elicitation-v1";
 export const NODE_AGENT_CLI_CLAUDE_RUN_COMMAND = "agent.cli.claude.run.v1";
 export const NODE_DEVICE_APPS_COMMAND = "device.apps";
 
+export const NODE_UPDATE_COMMAND = "node.update.v1";
+
 export const NODE_WORKER_BUNDLE_INSTALL_COMMAND = "worker.bundle.install.v1";
 export const NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND = "worker.launch.v1";
 export const NODE_WORKER_SUPERVISOR_STATUS_COMMAND = "worker.status.v1";
@@ -33,6 +35,7 @@ export const NODE_WORKER_DESKTOP_STREAM_COMMAND = "worker.desktop.stream.v1";
 export const NODE_WORKER_DESKTOP_LAUNCH_COMMAND = "worker.desktop.launch.v1";
 export const NODE_WORKER_DESKTOP_COMPUTER_COMMAND = "worker.desktop.computer.v1";
 export const NODE_WORKER_PORTAL_STREAM_COMMAND = "worker.portal.stream.v1";
+export const NODE_WORKER_SANDBOX_EXEC_COMMAND = "worker.sandbox.exec.v1";
 export const NODE_WORKER_CAPACITY_EXHAUSTED_ERROR_CODE = "WORKER_CAPACITY_EXHAUSTED";
 export const NODE_WORKER_PRIVATE_COMMANDS = [
   NODE_WORKER_BUNDLE_INSTALL_COMMAND,
@@ -48,9 +51,13 @@ export const NODE_WORKER_PRIVATE_COMMANDS = [
   NODE_WORKER_DESKTOP_LAUNCH_COMMAND,
   NODE_WORKER_DESKTOP_COMPUTER_COMMAND,
   NODE_WORKER_PORTAL_STREAM_COMMAND,
+  NODE_WORKER_SANDBOX_EXEC_COMMAND,
 ] as const;
 
-const PRIVATE_NODE_INVOKE_COMMAND_SET = new Set<string>(NODE_WORKER_PRIVATE_COMMANDS);
+const PRIVATE_NODE_INVOKE_COMMAND_SET = new Set<string>([
+  ...NODE_WORKER_PRIVATE_COMMANDS,
+  NODE_UPDATE_COMMAND,
+]);
 
 export function isPrivateNodeInvokeCommand(command: unknown): boolean {
   return typeof command === "string" && PRIVATE_NODE_INVOKE_COMMAND_SET.has(command.trim());

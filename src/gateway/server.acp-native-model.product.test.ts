@@ -405,7 +405,7 @@ module.exports = {
       text: expect.stringContaining("Couldn't answer that side question."),
       isError: true,
     });
-    expect(missingAuthReply?.text).toContain("openclaw logs --follow");
+    expect(missingAuthReply?.text).toContain("Try again, or ask it in the chat without /btw.");
   } finally {
     setLoggerOverride(null);
     await flushLogger();

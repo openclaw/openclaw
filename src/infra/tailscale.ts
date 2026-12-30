@@ -29,6 +29,7 @@ import {
   parsePossiblyNoisyJsonObject,
   waitForTailscaleBackendReady,
 } from "./tailscale-backend-ready.js";
+import { TAILSCALE_CLI_ENV } from "./tailscale-cli-env.js";
 import {
   TAILSCALE_ROUTE_OWNER_ARG,
   type TailscaleRouteOwnerMessage,
@@ -65,7 +66,7 @@ export async function findTailscaleBinary(platform = process.platform): Promise<
       return false;
     }
     try {
-      await runExec(filePath, ["version"], { timeoutMs: 3000 });
+      await runExec(filePath, ["version"], { env: TAILSCALE_CLI_ENV, timeoutMs: 3000 });
       return true;
     } catch {
       return false;
@@ -123,6 +124,7 @@ export async function getTailnetHostname(exec: typeof runExec = runExec, detecte
     }
     try {
       const { stdout } = await exec(candidate, ["status", "--json"], {
+        env: TAILSCALE_CLI_ENV,
         timeoutMs: 5000,
         maxBuffer: 16 * 1024 * 1024,
       });
@@ -210,7 +212,7 @@ async function startTailscaleRouteOwner(
     fileURLToPath(workerUrl),
     [TAILSCALE_ROUTE_OWNER_ARG, JSON.stringify({ argv })],
     {
-      env: resolveRuntimeWorkerEnv(workerUrl, process.env),
+      env: { ...resolveRuntimeWorkerEnv(workerUrl, process.env), ...TAILSCALE_CLI_ENV },
       execArgv,
       detached: process.platform !== "win32",
       stdio: ["ignore", "ignore", "pipe", "ipc"],
@@ -425,6 +427,7 @@ async function claimTailscaleRouteOwned(
     assertCurrent();
     const exec = (args: string[]) =>
       runExec(bin, [...prefix, ...args], {
+        env: TAILSCALE_CLI_ENV,
         timeoutMs: 5000,
         maxBuffer: 400_000,
         signal: params.signal,
@@ -467,7 +470,11 @@ async function claimTailscaleRouteOwned(
   try {
     claim = await start(tailscaleBin);
   } catch (error) {
-    if (authorityDenied || params.signal?.aborted || !isPermissionDeniedError(error)) {
+    if (authorityDenied || params.signal?.aborted) {
+      throw error;
+    }
+    const hint = tailscalePermissionHint(error);
+    if (!hint) {
       throw error;
     }
     try {
@@ -482,8 +489,7 @@ async function claimTailscaleRouteOwned(
         throw sudoError;
       }
       throw new Error(
-        `Tailscale ${mode} needs elevated access and non-interactive sudo failed: ${detail}. ` +
-          "Run `sudo tailscale set --operator=$USER` once so the unprivileged path succeeds.",
+        `Tailscale ${mode} needs elevated access and non-interactive sudo failed: ${detail}. ${hint}`,
         { cause: sudoError },
       );
     }
@@ -504,6 +510,7 @@ export async function getTailnetHostnameAfterServe(
   const parsed = await retryAsync(
     async () => {
       const { stdout } = await exec(candidate, ["status", "--json"], {
+        env: TAILSCALE_CLI_ENV,
         timeoutMs: 5000,
         maxBuffer: 16 * 1024 * 1024,
         logOutput: false,
@@ -549,13 +556,18 @@ function extractExecErrorText(err: unknown) {
   return { stdout, stderr, message, code };
 }
 
-function isPermissionDeniedError(err: unknown): boolean {
+function tailscalePermissionHint(err: unknown): string | undefined {
   const { stdout, stderr, message, code } = extractExecErrorText(err);
-  if (code.toUpperCase() === "EACCES") {
-    return true;
+  if (
+    (stderr.trim() || stdout.trim() || message.trim()).endsWith(
+      "must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket",
+    )
+  ) {
+    return "Check `tailscale serve status --json` for path or Unix socket handlers. Tailscale checks all handlers, even for an operator.";
   }
   const combined = normalizeLowercaseStringOrEmpty(`${stdout}\n${stderr}\n${message}`);
-  return (
+  if (
+    code.toUpperCase() === "EACCES" ||
     combined.includes("permission denied") ||
     combined.includes("access denied") ||
     combined.includes("not permitted") ||
@@ -564,12 +576,16 @@ function isPermissionDeniedError(err: unknown): boolean {
     combined.includes("must be run with sudo") ||
     combined.includes("requires sudo") ||
     combined.includes("need sudo")
-  );
+  ) {
+    return "Run `sudo tailscale set --operator=$USER` once so the unprivileged path succeeds.";
+  }
+  return undefined;
 }
 
 export async function hasTailscaleFunnelRouteForPort(port: number): Promise<boolean> {
   const tailscaleBin = await getTailscaleBinary();
   const { stdout } = await runExec(tailscaleBin, ["funnel", "status", "--json"], {
+    env: TAILSCALE_CLI_ENV,
     maxBuffer: 200_000,
     timeoutMs: 5_000,
   });
@@ -693,6 +709,7 @@ export async function readTailscaleWhoisIdentity(
   try {
     const tailscaleBin = await getTailscaleBinary();
     const result = await exec(tailscaleBin, ["whois", "--json", normalized], {
+      env: TAILSCALE_CLI_ENV,
       timeoutMs: opts?.timeoutMs ?? 5_000,
       maxBuffer: 200_000,
     });

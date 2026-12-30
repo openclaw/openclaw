@@ -29,7 +29,7 @@ extension ChatTranscriptRow {
                 guard first.workPhase != "commentary" || first.isForwardedTurnBoundary,
                       !last.stoppedForToolUse,
                       group.contains(where: { $0.hasRecommendation || ChatMessageVisibleText.hasVisibleText(in: $0) ||
-                              $0.content.contains { $0.isInlineAttachment || $0.preview?.inlineWidgetPath != nil }
+                              $0.content.contains { $0.isInlineAttachment || $0.preview?.isInlinePreview == true }
                       }),
                       !group.contains(where: { $0.workRunID.map(activeRunIDs.contains) == true }),
                       !(isTrailing && runWorking && (activeRunIDs.isEmpty || first.workRunID == nil))
@@ -71,7 +71,7 @@ extension ChatTranscriptRow {
         }
         func kind(_ message: OpenClawChatMessage) -> String {
             message.workPhase ?? (message.hasRecommendation || ChatMessageVisibleText.hasVisibleText(in: message) ||
-                message.content.contains { $0.isInlineAttachment || $0.preview?.inlineWidgetPath != nil }
+                message.content.contains { $0.isInlineAttachment || $0.preview?.isInlinePreview == true }
                 ? "reply" : "activity")
         }
         return first.workRunID == next.workRunID && kind(first) == kind(next)

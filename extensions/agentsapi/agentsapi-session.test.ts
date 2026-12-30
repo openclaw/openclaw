@@ -65,6 +65,80 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("Agents API native session receipts", () => {
+  it("preserves partial cache measurements across a reconnect and saved usage replay", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { projection } = createProjection();
+    const { session, result } = startSession(
+      createSession({}, async (event) => {
+        await projection.observe(event);
+        stream.observe(event);
+      }),
+    );
+    try {
+      await submitted.promise;
+      const first = createTurn({ id: "turn-a", usage: makeUsage(100, 20, 5, 1) });
+      savedTurns = [first, createTurn({ status: "in_progress", completed_at: null })];
+      const completed = { type: "agent.session.turn.completed", turn: first };
+      await stream.send(completed);
+      const reconnected = stream.nextSubscription();
+      stream.disconnect();
+      await vi.advanceTimersByTimeAsync(500);
+      await reconnected;
+      await stream.send(completed);
+      await stream.send({
+        type: "agent.session.turn.completed",
+        turn: createTurn(),
+        usage: { input_tokens: 50, output_tokens: 3, total_tokens: 53 },
+      });
+      // Wait for the terminal event's saved-state read before publishing the idle receipt.
+      await stream.send({ type: "fixture.recovery_barrier" });
+      expect(projection.tokenUsage).toMatchObject({
+        input: 130,
+        cacheRead: 20,
+        cacheUnmeasuredInput: 50,
+        output: 8,
+        total: 158,
+      });
+      completeSavedState();
+      const updated = createTurn({ id: first.id, usage: makeUsage(120, 30, 6, 2) });
+      savedTurns = [updated, createTurn()];
+      await stream.send({ type: "agent.session.idle" });
+      await expect(result).resolves.toMatchObject({ turn: { id: "turn-fixture" } });
+      read = (url) =>
+        new URL(url).pathname.endsWith("/turns")
+          ? Response.json({
+              data: [
+                first,
+                updated,
+                {
+                  ...createTurn(),
+                  usage: { input_tokens: 50, output_tokens: 3, total_tokens: 53 },
+                },
+              ],
+              has_more: false,
+            })
+          : savedStateResponse(url);
+      projection.recordUsage(usageModel, await session.readUsageTurns());
+      expect(projection.tokenUsage).toMatchObject({
+        input: 140,
+        cacheRead: 30,
+        cacheUnmeasuredInput: 50,
+        output: 9,
+        total: 179,
+        reasoningTokens: 2,
+      });
+      expect(projection.reply.assistantUsage).toMatchObject({
+        input: 140,
+        cacheRead: 30,
+        cacheUnmeasuredInput: 50,
+        output: 9,
+        totalTokens: 179,
+      });
+      expect(inputTypes).toEqual(["agent.session.input.message"]);
+    } finally {
+      await abortSession(session, result);
+    }
+  });
   it.each(["idle", "disconnect"] as const)(
     "reconciles late terminal records after %s without another native event or input",
     async (boundary) => {
@@ -369,7 +443,8 @@ function createSession(
     Parameters<typeof createAgentsApiSession>[0],
     "client" | "cleanupClient" | "sessionId" | "signal" | "assertCurrent" | "onEvent"
   > = {},
-  onEvent = (event: AgentsApiEvent) => stream.observe(event),
+  onEvent: Parameters<typeof createAgentsApiSession>[0]["onEvent"] = (event) =>
+    stream.observe(event),
 ) {
   return createAgentsApiSession({
     client: new AgentsApiClient("fixture-not-a-real-api-key", () => {}),
@@ -556,6 +631,98 @@ it("replaces matching canonical usage while retaining omitted turns without coun
       contextUsage: { state: "unavailable" },
     });
     expect(projection.reply.assistantUsage).toMatchObject({ ...totals, totalTokens: 179 });
+  }
+});
+
+it.each([undefined, 0] as const)(
+  "preserves cache coverage before and after reconciliation for streamed reads of %s",
+  async (cached) => {
+    const { projection } = createProjection();
+    const second =
+      cached === undefined
+        ? { input_tokens: 50, output_tokens: 3, total_tokens: 53 }
+        : makeUsage(50, cached, 3, 1);
+    for (const [id, usage] of [
+      ["turn-a", makeUsage(100, 20, 5, 1)],
+      ["turn-b", second],
+      ["turn-b", second],
+    ] as const) {
+      await projection.observe({
+        type: "agent.session.turn.completed",
+        turn: { id, subagent_id: null, usage },
+      });
+    }
+    const streamed = projection.tokenUsage;
+    const turn = createTurn({ id: "turn-a", usage: makeUsage(120, 30, 6, 2) });
+    projection.recordUsage(usageModel, [turn, turn]);
+    expect(streamed).toMatchObject({ input: 130, output: 8, cacheRead: 20, total: 158 });
+    const canonical = projection.tokenUsage;
+    expect(canonical).toMatchObject({ input: 140, output: 9, cacheRead: 30, total: 179 });
+    expect(projection.reply.assistantUsage).toMatchObject({
+      input: 140,
+      output: 9,
+      cacheRead: 30,
+      totalTokens: 179,
+    });
+    for (const usage of [streamed, canonical, projection.reply.assistantUsage]) {
+      expect(usage?.cacheUnmeasuredInput).toBe(cached === undefined ? 50 : undefined);
+      expect(usage?.cacheTelemetry?.state).toBe(cached === undefined ? "unavailable" : undefined);
+    }
+  },
+);
+
+it("distinguishes missing cache details on every turn from zero prompt calls", async () => {
+  const { projection } = createProjection();
+  for (const input of [100, 0]) {
+    await projection.observe({
+      type: "agent.session.turn.completed",
+      turn: {
+        id: "turn-" + input,
+        subagent_id: null,
+        usage: { input_tokens: input, output_tokens: 2 },
+      },
+    });
+  }
+  projection.recordUsage(usageModel, []);
+  expect(projection.tokenUsage).toMatchObject({
+    input: 100,
+    output: 4,
+    total: 104,
+    cacheTelemetry: { state: "unavailable" },
+  });
+  expect(projection.reply.assistantUsage.cacheTelemetry?.state).toBe("unavailable");
+  projection.recordUsage(usageModel, [
+    createTurn({ id: "turn-100", usage: makeUsage(100, 25, 2, 1) }),
+  ]);
+  expect(projection.tokenUsage).toMatchObject({ input: 75, cacheRead: 25, output: 4, total: 104 });
+  expect(projection.tokenUsage?.cacheTelemetry).toBeUndefined();
+});
+
+it("keeps a reported zero when a repeated saved turn has no counters", () => {
+  const { projection } = createProjection();
+  const zero = createTurn({ id: "a", usage: makeUsage(0, 0, 0, 0) });
+  projection.recordUsage(usageModel, [zero, createTurn({ id: "a" })]);
+  expect(projection.tokenUsage).toMatchObject({
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    total: 0,
+    usageReport: { state: "available" },
+  });
+  expect(projection.reply.assistantUsage).toMatchObject({
+    totalTokens: 0,
+    usageReport: { state: "available" },
+  });
+});
+it("leaves missing turn usage unavailable after restart", () => {
+  const { projection } = createProjection();
+  projection.recordUsage(usageModel, [createTurn({ id: "a" })]);
+  expect(projection.tokenUsage?.total).toBeUndefined();
+  for (const usage of [projection.tokenUsage, projection.reply.assistantUsage]) {
+    expect(usage).toMatchObject({
+      usageReport: { state: "unavailable" },
+      contextUsage: { state: "unavailable" },
+    });
   }
 });
 

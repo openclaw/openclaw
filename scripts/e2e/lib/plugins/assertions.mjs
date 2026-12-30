@@ -620,14 +620,19 @@ function assertNpmPluginUninstalled(keepFiles) {
 }
 
 function assertNpmPluginReinstalled() {
-  if (pluginUninstallMode === "legacy") {
+  if (process.env.OPENCLAW_FROZEN_TARGET_PLUGIN_REINSTALL_MODE === "explicit") {
     return;
   }
-  assertPluginUninstallConfigState(readOpenClawConfig(), "demo-plugin-npm");
-  const list = readJson(scratchFile("plugins-npm-reinstalled.json"));
-  const plugin = list.plugins?.find((entry) => entry.id === "demo-plugin-npm");
-  if (plugin?.enabled !== false || plugin.status !== "disabled") {
-    throw new Error("reinstalled npm plugin must remain disabled until explicitly enabled");
+  const pluginId = "demo-plugin-npm";
+  if (readOpenClawConfig().plugins?.entries?.[pluginId]?.enabled !== true) {
+    throw new Error(
+      "forced npm reinstall did not replace the uninstall marker with enabled config",
+    );
+  }
+  const list = readJson(scratchFile("plugins-npm.json"));
+  const plugin = list.plugins?.find((entry) => entry.id === pluginId);
+  if (plugin?.enabled !== true) {
+    throw new Error("forced npm reinstall did not enable the plugin");
   }
 }
 

@@ -69,6 +69,10 @@ vi.mock("./session-utils-store-worker.js", () => ({
 
 import { waitForFast } from "../../test/helpers/vitest-wait.js";
 import { getRuntimeConfig } from "../config/io.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { makeClient, registerNodeSession } from "./node-registry.test-helpers.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
@@ -1488,6 +1492,71 @@ describe("agent event handler", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps a failure terminal behind transcript publication after persistence settles (owned=%s)",
+    async (owned) => {
+      const runId = "run-held-transcript-failure";
+      const sessionKey = "session-held-transcript-failure";
+      const lifecycleGeneration = getAgentEventLifecycleGeneration();
+      const claimId = owned ? claimOwnedRun(runId, { sessionKey, lifecycleGeneration }) : undefined;
+      const persistence = createDeferred();
+      const publication = createDeferred<boolean>();
+      persistGatewaySessionLifecycleEventMock.mockReturnValueOnce(persistence.promise);
+      const h = createHarness({ resolveSessionKeyForRun: () => sessionKey });
+      h.clearAgentRunContext.mockImplementation(clearRegisteredAgentRunContext);
+      h.register(runId, sessionKey, runId, { chatSend: true, senderConnId: "sender" });
+      h.handler.retireTranscript(
+        {
+          sessionKey,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Saved partial reply" }],
+            __openclaw: { runId, idempotencyKey: "saved-partial" },
+            idempotencyKey: "saved-partial",
+          },
+        },
+        publication.promise,
+      );
+      const event = {
+        runId,
+        sessionKey,
+        lifecycleGeneration,
+        ...(claimId ? { contextClaimId: claimId } : {}),
+        seq: 1,
+        ts: Date.now(),
+        stream: "lifecycle" as const,
+        data: { phase: "error", error: "Synthetic settled failure", executionSettled: true },
+      };
+      try {
+        await h.handler(event);
+        persistence.resolve();
+        await waitForFast(() => expect(h.clearAgentRunContext).toHaveBeenCalled());
+        expect(h.chat()).toEqual([]);
+        expect(h.targetedChat()).toEqual([]);
+        expect(h.targetedAgent()).toHaveLength(owned ? 0 : 1);
+        if (!owned) {
+          expect(h.targetedAgent()[0]?.[1]).toMatchObject({
+            stream: "notice",
+            data: { phase: "chat_error", message: "Synthetic settled failure" },
+          });
+        }
+        publication.resolve(true);
+        await h.handler.dispose();
+        await waitForFast(() => expect(h.chat()).toHaveLength(1));
+        expect(h.chat()[0]?.[1]).toMatchObject({ runId, state: "error" });
+        expect(h.chat()[0]?.[2]).not.toHaveProperty("excludeConnIds");
+        expect(h.targetedChat()).toEqual([]);
+      } finally {
+        persistence.resolve();
+        publication.resolve(true);
+        await h.handler.dispose();
+        if (claimId) {
+          releaseAgentRunContext(runId, claimId);
+        }
+      }
+    },
+  );
+
   it("broadcasts a terminal fallback snapshot when persistence fails", async () => {
     vi.mocked(loadGatewaySessionRow).mockReturnValue({
       key: "session-failed-write",
@@ -1620,6 +1689,17 @@ describe("agent event handler", () => {
         toolErrorSummary: "browser failed\nsecret output",
       },
       expected: { state: "aborted" },
+      absent: "errorMessage",
+    },
+    {
+      name: "stalled agent",
+      sessionKey: "session-stalled-agent",
+      data: {
+        aborted: true,
+        stopReason: "aborted",
+        error: "the agent made no progress, so OpenClaw stopped it",
+      },
+      expected: { state: "aborted", stopReason: "aborted" },
       absent: "errorMessage",
     },
     {
@@ -1837,9 +1917,14 @@ describe("agent event handler", () => {
     expect(h.agentRunSeq.has("run-terminal-late-lifecycle")).toBe(false);
   });
 
-  it.each(["command", "reply"] as const)(
-    "projects subscribed provider errors through %s ownership",
-    async (owner) => {
+  it.each(
+    (["command", "reply"] as const).flatMap((owner) =>
+      [true, false].map((direct) => ({ owner, direct })),
+    ),
+  )(
+    "projects subscribed provider errors through $owner ownership with direct=$direct",
+    async ({ owner, direct }) => {
+      setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { direct } } });
       const runId = "run-provider-error";
       const h = createHarness();
       const chatTerminals = () =>
@@ -1918,7 +2003,7 @@ describe("agent event handler", () => {
           providerRuntimeFailureKind: "timeout",
           providerErrorType: "server_error",
           httpStatus: 502,
-          providerErrorMessagePreview: "Upstream unavailable x-api-key: ***",
+          ...(direct ? { providerErrorMessagePreview: "Upstream unavailable x-api-key: ***" } : {}),
         });
         const callbackTerminal = onAgentEvent.mock.calls.find(
           ([event]) => event.stream === "lifecycle" && event.data.error,
@@ -1927,14 +2012,16 @@ describe("agent event handler", () => {
           provider: "openai",
           model: "gpt-5.6-luna",
           httpStatus: 502,
-          providerErrorMessagePreview: wire.errorDetail.providerErrorMessagePreview,
+          providerErrorMessagePreview: "Upstream unavailable x-api-key: ***",
         });
-        expect(runtimeTerminal.data.errorObservation).toEqual(
-          callbackTerminal.data.errorObservation,
-        );
+        expect(runtimeTerminal.data.errorObservation).toEqual(wire.errorDetail);
+        if (!direct) {
+          expect(JSON.stringify([wire, runtimeTerminal])).not.toContain("Upstream unavailable");
+        }
         expect(serialized).not.toContain("synthetic-provider-credential");
         expect(JSON.stringify(callbackTerminal.data.errorObservation)).not.toContain("rawError");
       } finally {
+        clearRuntimeConfigSnapshot();
         subscription.unsubscribe();
         await unlisten();
         await h.handler.dispose();
@@ -1981,6 +2068,29 @@ describe("agent event handler", () => {
       await h.handler.dispose();
     }
   });
+
+  it.each([
+    { stopReason: "aborted", delegated: false },
+    { stopReason: "timeout", delegated: true },
+  ])(
+    "keeps one chat terminal owner for an unlinked $stopReason event",
+    async ({ stopReason, delegated }) => {
+      const runId = "unlinked-terminal";
+      const sessionKey = "agent:main:unlinked-terminal";
+      const delegateChatError = vi.fn(() => true);
+      const h = createHarness({ delegateChatError, resolveSessionKeyForRun: () => sessionKey });
+      onTestFinished(() => h.handler.dispose());
+      registerAgentRunContext(runId, { sessionKey });
+      await h.emit(runId, "lifecycle", {
+        phase: "error",
+        aborted: true,
+        stopReason,
+        executionSettled: true,
+      });
+      expect(h.chat().map(([, payload]) => payload.state)).toEqual(delegated ? [] : ["aborted"]);
+      expect(delegateChatError).toHaveBeenCalledTimes(delegated ? 1 : 0);
+    },
+  );
 
   it("publishes the settled rewrite without the original error preview", async () => {
     const runId = "plugin-rewrite";
@@ -2882,6 +2992,35 @@ describe("agent event handler", () => {
       observe(fallback);
       expect(changes()).toHaveLength(2);
       expect(changes()[1]).toMatchObject({ session: { activeModel: "fallback" } });
+    });
+
+    it("retries an unchanged incognito model when the first snapshot had no row", () => {
+      const { changes, observe, sessionEventSubscribers } = createModelHarness();
+      const sessionKey = "agent:main:dashboard:incognito-model";
+      sessionEventSubscribers.subscribe("conn-model");
+      loadGatewaySessionLifecycleSnapshotMock.mockReturnValueOnce({ row: null });
+      observe(PRIMARY_MODEL, sessionKey);
+      expect(changes()).toHaveLength(0);
+      observe(PRIMARY_MODEL, sessionKey);
+      observe(PRIMARY_MODEL, sessionKey);
+      expect(changes()).toHaveLength(1);
+      expect(changes()[0]).toMatchObject({ session: { key: sessionKey, activeModel: "primary" } });
+    });
+
+    it("withholds a rowless model change for an alias of a private session", () => {
+      setRuntimeConfigSnapshot({
+        agents: { entries: { main: {} } },
+        session: { mainKey: "dashboard:incognito-model" },
+      });
+      onTestFinished(() => clearRuntimeConfigSnapshot());
+      const { changes, observe, sessionEventSubscribers } = createModelHarness();
+      sessionEventSubscribers.subscribe("conn-model");
+      loadGatewaySessionLifecycleSnapshotMock.mockReturnValueOnce({ row: null });
+      observe(PRIMARY_MODEL, "agent:main:main");
+      expect(changes()).toHaveLength(0);
+      expect(logErrorMock).not.toHaveBeenCalled();
+      observe(PRIMARY_MODEL, "agent:main:main");
+      expect(changes()).toHaveLength(1);
     });
 
     it("retries an unchanged model snapshot after publication fails", async () => {

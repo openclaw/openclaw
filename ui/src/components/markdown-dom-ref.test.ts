@@ -4,7 +4,7 @@ import type { ChatRowDisplayFacts } from "../lib/chat/row-display-facts.ts";
 import { MarkdownDomReconciler } from "../lib/markdown-dom-reconciler.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { renderSolidRef } from "../test-helpers/render-solid-ref.ts";
-import { createMarkdownRef } from "./markdown-dom-ref.ts";
+import { createMarkdownRef, type MarkdownContentValue } from "./markdown-dom-ref.ts";
 import { updateLinkReaderDisplay } from "./markdown-link-display.ts";
 import { toStreamingMarkdownDomParts } from "./markdown-live.ts";
 import {
@@ -13,6 +13,12 @@ import {
   toSanitizedMarkdownContent,
   toSanitizedMarkdownHtml,
 } from "./markdown.ts";
+
+function mountMarkdown(content: MarkdownContentValue) {
+  return renderSolidRef(() => createMarkdownRef(() => ({ content })), {
+    targetElement: document.createElement("div"),
+  });
+}
 
 it("consumes prepared DOM once and can prewarm another visible mount", () => {
   const source = 'idle-cache-paragraph <img src="x" onerror="alert(1)">';
@@ -34,16 +40,12 @@ it("consumes prepared DOM once and can prewarm another visible mount", () => {
   expect(prewarmSanitizedMarkdown(source, {})).toBe(false);
   const cached = toSanitizedMarkdownContent(source);
   expect(typeof cached).not.toBe("string");
-  const view = renderSolidRef(() => createMarkdownRef(() => ({ content: cached })), {
-    targetElement: document.createElement("div"),
-  });
+  const view = mountMarkdown(cached);
   expect(view.container.querySelector("[onerror]")).toBeNull();
   expect(parses).toBe(0);
   const reused = toSanitizedMarkdownContent(source);
   expect(reused).toBe(toSanitizedMarkdownHtml(source));
-  const second = renderSolidRef(() => createMarkdownRef(() => ({ content: reused })), {
-    targetElement: document.createElement("div"),
-  });
+  const second = mountMarkdown(reused);
   expect(second.container.innerHTML).toBe(view.container.innerHTML);
   expect(parses).toBe(1);
   expect(prewarmSanitizedMarkdown(source, {})).toBe(false);
@@ -53,9 +55,7 @@ it("consumes prepared DOM once and can prewarm another visible mount", () => {
   const preparedParses = parses;
   const rewarmed = toSanitizedMarkdownContent(source);
   expect(typeof rewarmed).not.toBe("string");
-  const third = renderSolidRef(() => createMarkdownRef(() => ({ content: rewarmed })), {
-    targetElement: document.createElement("div"),
-  });
+  const third = mountMarkdown(rewarmed);
   expect(third.container.innerHTML).toBe(view.container.innerHTML);
   expect(third.container.querySelector("[onerror]")).toBeNull();
   expect(parses).toBe(preparedParses);
@@ -75,14 +75,7 @@ it("reuses sanitized HTML without retaining mounted DOM", () => {
     ).length;
   expect(prewarmSanitizedMarkdown(source, {}, "html")).toBe(true);
   expect(parses()).toBe(0);
-  const mount = () => {
-    const content = toSanitizedMarkdownContent(source);
-    return renderSolidRef(() => createMarkdownRef(() => ({ content })), {
-      targetElement: document.createElement("div"),
-    });
-  };
-
-  const first = mount();
+  const first = mountMarkdown(toSanitizedMarkdownContent(source));
   expect(first.container.querySelector("h3")?.textContent).toBe(marker);
   expect(first.container.querySelector("td")?.textContent).toBe("Ready");
   expect(first.container.querySelector("script, [onerror]")).toBeNull();
@@ -90,7 +83,7 @@ it("reuses sanitized HTML without retaining mounted DOM", () => {
   first.container.querySelector("h3")!.textContent = "Mounted decoration";
   first.unmount();
 
-  const second = mount();
+  const second = mountMarkdown(toSanitizedMarkdownContent(source));
   expect(second.container.querySelector("h3")?.textContent).toBe(marker);
   expect(second.container.querySelector("td")?.textContent).toBe("Ready");
   expect(second.container.querySelector("script, [onerror]")).toBeNull();
@@ -182,9 +175,7 @@ it("mounts settled Markdown from one parse and preserves encoded carriage return
   onTestFinished(() => {
     Object.defineProperty(Element.prototype, "innerHTML", html);
   });
-  const view = renderSolidRef(() => createMarkdownRef(() => ({ content })), {
-    targetElement: document.createElement("div"),
-  });
+  const view = mountMarkdown(content);
   expect(view.container.querySelector("p")?.textContent).toBe("settled-parse\rtext");
   expect(view.container.querySelector("p")?.getAttribute("title")).toBe("settled-parse\rtitle");
   expect(view.container.querySelector("li")?.textContent).toBe("settled-parse item");
@@ -285,13 +276,9 @@ it("keeps reusable prepared Markdown isolated from mounted decorations", () => {
   list.innerHTML = "<li>Prepared item</li>";
   fragment.append(paragraph, list);
   const content = { html: paragraph.outerHTML + list.outerHTML, fragment };
-  const first = renderSolidRef(() => createMarkdownRef(() => ({ content })), {
-    targetElement: document.createElement("div"),
-  });
+  const first = mountMarkdown(content);
   first.container.querySelector("p")!.textContent = "Mounted decoration";
-  const second = renderSolidRef(() => createMarkdownRef(() => ({ content })), {
-    targetElement: document.createElement("div"),
-  });
+  const second = mountMarkdown(content);
   expect(second.container.querySelector("p")?.textContent).toBe("Prepared paragraph");
   expect(second.container.querySelector("li")?.textContent).toBe("Prepared item");
   expect(fragment.firstChild).toBe(paragraph);

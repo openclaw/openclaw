@@ -24,6 +24,12 @@ export async function waitForSettledFormControls(
   await waitForStableValue(page, readControls, expected);
 }
 
+export async function waitForChatMenuWarmup(page: Page): Promise<void> {
+  await page
+    .locator('link[rel="modulepreload"][href*="/new-session-page-entry-"]')
+    .waitFor({ state: "attached" });
+}
+
 type CommittedStateArgs = Record<string, boolean | null | number | string>;
 
 export async function waitForCommittedState<Arg>(
@@ -44,12 +50,15 @@ type DraftProbe = {
   expected: CommittedStateArgs;
 };
 
-export async function isComposerDraftCommitted({ context, expected }: DraftProbe) {
+export async function readComposerDraftStatus({ context, expected }: DraftProbe) {
   const gateway = context.gateway;
   const recoveryScope = gateway?.snapshot.client?.recoveryScope;
   const dbName = "openclaw-control-ui";
-  if (!recoveryScope || !(await indexedDB.databases()).some((db) => db.name === dbName)) {
-    return false;
+  if (!recoveryScope) {
+    return "missing recovery scope";
+  }
+  if (!(await indexedDB.databases()).some((db) => db.name === dbName)) {
+    return "missing draft database";
   }
   const gatewayOwner = gateway.connection.gatewayUrl.trim() || "default";
   const database = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -76,22 +85,44 @@ export async function isComposerDraftCommitted({ context, expected }: DraftProbe
       transaction.addEventListener("abort", fail, { once: true });
       transaction.addEventListener("error", fail, { once: true });
     });
-    return Boolean(
-      draft &&
-      (expected.permissionMode === undefined || draft.permissionMode === expected.permissionMode) &&
-      (expected.replySourceMessageId === undefined ||
-        (draft.replyTarget?.sourceMessageId ?? null) === expected.replySourceMessageId) &&
-      (expected.text === null
-        ? typeof draft.revision === "number" && draft.text === "" && draft.attachments.length === 0
-        : draft.text === expected.text &&
-          draft.attachments.length === expected.attachmentCount &&
-          (expected.attachmentNames === null ||
-            JSON.stringify(draft.attachments.map((a) => a.fileName)) ===
-              expected.attachmentNames) &&
-          (expected.annotationComments === null ||
-            JSON.stringify(draft.attachments.map((a) => a.selectionAnnotation?.comment ?? null)) ===
-              expected.annotationComments)),
-    );
+    if (!draft) {
+      return "missing draft";
+    }
+    if (!Number.isSafeInteger(draft.revision) || draft.revision < 0) {
+      return "invalid draft revision";
+    }
+    if (expected.permissionMode !== undefined && draft.permissionMode !== expected.permissionMode) {
+      return "permission mode differs";
+    }
+    if (
+      expected.replySourceMessageId !== undefined &&
+      (draft.replyTarget?.sourceMessageId ?? null) !== expected.replySourceMessageId
+    ) {
+      return "reply target differs";
+    }
+    if (draft.text !== (expected.text ?? "")) {
+      return "draft text differs";
+    }
+    if (draft.attachments.length !== (expected.text === null ? 0 : expected.attachmentCount)) {
+      return "attachment count differs";
+    }
+    if (expected.text === null) {
+      return "committed";
+    }
+    if (
+      expected.attachmentNames !== null &&
+      JSON.stringify(draft.attachments.map((a) => a.fileName)) !== expected.attachmentNames
+    ) {
+      return "attachment names differ";
+    }
+    if (
+      expected.annotationComments !== null &&
+      JSON.stringify(draft.attachments.map((a) => a.selectionAnnotation?.comment ?? null)) !==
+        expected.annotationComments
+    ) {
+      return "annotation comments differ";
+    }
+    return "committed";
   } finally {
     database.close();
   }
@@ -108,7 +139,7 @@ export async function waitForCommittedComposerDraft(
 ): Promise<void> {
   const context = await getControlUiContextHandle(page);
   try {
-    await waitForCommittedState(page, isComposerDraftCommitted, {
+    const probe = {
       context,
       expected: {
         scopeKey,
@@ -119,7 +150,12 @@ export async function waitForCommittedComposerDraft(
         annotationComments: annotationComments ? JSON.stringify(annotationComments) : null,
         ...(replySourceMessageId !== undefined ? { replySourceMessageId } : {}),
       },
-    });
+    };
+    await waitForStableValue(
+      page,
+      () => page.evaluate(readComposerDraftStatus, probe),
+      "committed",
+    );
   } finally {
     await context.dispose();
   }

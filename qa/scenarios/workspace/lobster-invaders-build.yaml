@@ -15,7 +15,7 @@ scenario:
     - Agent builds a tiny playable Lobster Invaders artifact.
     - Agent explains how to run or view the artifact.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/web/dashboard.md
   codeRefs:
     - extensions/qa-lab/src/report.ts

@@ -318,6 +318,22 @@ it.each([
   },
 );
 
+it("keeps an explicit agents_wait awaitResults false after the cell becomes required", async () => {
+  const collector = fakeTool("agents_wait", "Wait for collectors");
+  const result = await harness([collector]).run(
+    `await agents_wait({ ids: ["a"], awaitResults: true });
+    await agents_wait({ ids: ["b", "c"], awaitResults: false });
+    await agents_wait({ ids: ["d"] });
+    return 1;`,
+  );
+  expectCompleted(result, 1);
+  expect(vi.mocked(collector.execute).mock.calls.map((call) => call[1])).toEqual([
+    { ids: ["a"], awaitResults: true },
+    { ids: ["b", "c"], awaitResults: false },
+    { ids: ["d"], awaitResults: true },
+  ]);
+});
+
 it.each(["failure", "cancel", "replace"] as const)(
   "settles required work on %s without late guest effects",
   async (outcome) => {
@@ -723,12 +739,12 @@ it("reports bounded output validation details after a mutation without exposing 
   expect(Buffer.byteLength(message, "utf8")).toBeLessThan(2048);
 });
 
-it("rejects stale exec timeout input before starting the command", async () => {
+it("rejects conflicting exec folders before starting the command", async () => {
   const exec = createExecTool({ host: "gateway", security: "full", ask: "off" });
   const execute = vi.spyOn(exec, "execute");
 
   const details = await harness([exec]).run(
-    'await exec({ command: "printf ok", timeout: 5 });',
+    'await exec({ command: "printf ok", cwd: "/a", workdir: "/b" });',
     "preflight",
   );
 
@@ -737,7 +753,7 @@ it("rejects stale exec timeout input before starting the command", async () => {
     status: "failed",
     failurePhase: "bridge",
     bridgeDispatchStarted: true,
-    error: expect.stringContaining("timeout"),
+    error: expect.stringContaining("cwd"),
   });
 });
 

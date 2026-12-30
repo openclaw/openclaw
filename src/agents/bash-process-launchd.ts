@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isSupported, readProcessIdentity } from "@openclaw/proc-safe/identity";
+import { resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
 import { resolveStateDir } from "../config/paths.js";
 import { DURABLE_PROCESS_LAUNCHD_LABEL_PREFIX } from "../daemon/constants.js";
 import { hasErrnoCode } from "../infra/errors.js";
@@ -134,7 +135,11 @@ function leftovers(pgid: number, startedAt: number, endedAt: number) {
       return false;
     }
     const identity = isSupported() ? readProcessIdentity(row.pid) : null;
-    return !identity || identity.startTimeMicros / 1000 <= endedAt;
+    return (
+      !identity ||
+      Math.floor((identity.startTimeMicros - 2 * identity.startTimeResolutionMicros) / 1000) <=
+        endedAt
+    );
   });
 }
 
@@ -211,10 +216,15 @@ async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ uni
     },
   );
   const specPath = file(label, ".spec.json");
+  const wrapperEnv = resolveRuntimeScriptEnv({});
+  const env = { ...params.env };
+  if (wrapperEnv.BUN_BE_BUN) {
+    delete env.BUN_BE_BUN;
+  }
   const spec = {
     argv: params.argv,
     cwd: params.cwd,
-    env: params.env,
+    env,
     logPath: params.logPath,
     statusPath: file(label, ".status.json"),
     timeoutMs: params.timeoutMs ?? 0,
@@ -223,6 +233,9 @@ async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ uni
   await writeFile(specPath, JSON.stringify(spec), { flag: "wx", mode: 0o600 });
   const strings = (values: string[]) =>
     values.map((value) => `<string>${escapeXml(value)}</string>`).join("");
+  const environment = wrapperEnv.BUN_BE_BUN
+    ? `<key>EnvironmentVariables</key><dict><key>BUN_BE_BUN</key>${strings([wrapperEnv.BUN_BE_BUN])}</dict>\n`
+    : "";
   const plistPath = file(label, ".plist");
   await writeFile(
     plistPath,
@@ -231,7 +244,7 @@ async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ uni
 <plist version="1.0"><dict>
 <key>Label</key><string>${label}</string>
 <key>ProgramArguments</key><array>${strings([process.execPath, wrapperPath, specPath])}</array>
-<key>WorkingDirectory</key>${strings([directory()])}
+${environment}<key>WorkingDirectory</key>${strings([directory()])}
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><false/>
 <key>ProcessType</key><string>Interactive</string>

@@ -67,12 +67,15 @@ it("refreshes expired claims after sleep and restart", async ({ stateDir }) => {
   expect(await readHealth()).toEqual(failedOnly);
   clock.mockReturnValue(100_000 + INGRESS_CLAIM_LEASE_MS + 60_000);
   reads.mockRejectedValueOnce(new Error("health reader unavailable"));
-  expect(await readHealth()).toEqual(failedOnly);
+  expect(await readHealth()).toEqual({ ...failedOnly, unavailable: ["ingressPressure"] });
   const expired = await readHealth();
   expect(reads).toHaveBeenCalledTimes(3);
-  expect(expired?.ingressPressure).toEqual([
-    { ...claimedLane, pendingCount: 0, blockedCount: 0, oldestReceivedAt: 100_000 },
-  ]);
+  expect(expired).toEqual({
+    ...failedOnly,
+    ingressPressure: [
+      { ...claimedLane, pendingCount: 0, blockedCount: 0, oldestReceivedAt: 100_000 },
+    ],
+  });
 
   await closeOpenClawStateDatabaseAsync();
   expect(await readHealth()).toEqual(expired);

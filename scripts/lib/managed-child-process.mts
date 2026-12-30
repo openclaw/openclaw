@@ -105,7 +105,7 @@ export type RunManagedCommandOptions = ManagedCommandOptions & {
   timeoutKillGraceMs?: number;
   signalKillGraceMs?: number;
   timeoutForceKillOnLeaderExit?: boolean;
-  requireProcessTreeExit?: boolean;
+  requireProcessTreeExit?: boolean | "terminate-descendants";
   runTaskkill?: TaskkillRunner;
   onReady?: (child: ChildProcess) => void;
   onTimeout?: (observation: ManagedCommandTimeoutObservation) => void;
@@ -891,6 +891,11 @@ async function runManagedCommandInner(
       }
     });
     child.once(ownsProcessTree ? "exit" : "close", (status, received) => {
+      // With explicit termination, the deadline covers the leader. Its helpers
+      // get their own settlement budget even if they inherited the output pipes.
+      if (requireProcessTreeExit === "terminate-descendants") {
+        clearTimeout(timeoutTimer);
+      }
       notifyOutcome({
         type: "completed",
         exit: received ?? status ?? 1,
@@ -940,7 +945,7 @@ async function runManagedCommandInner(
       (ownsProcessTree || cleanupHandoff?.delegated() || cleanupHandoff?.failure())
     ) {
       const exitSignal = typeof outcome.exit === "string" ? outcome.exit : undefined;
-      void finalize(exitSignal);
+      void finalize(requireProcessTreeExit === "terminate-descendants" ? "SIGTERM" : exitSignal);
     }
     const cleanup = finalization ? await finalization : undefined;
     outcome = cleanup ?? cancellation ?? outcome;

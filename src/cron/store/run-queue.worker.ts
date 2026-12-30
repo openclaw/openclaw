@@ -25,7 +25,10 @@ import {
 } from "../proactive-job-receipt.kernel.js";
 import { CRON_ADMISSION_DEFERRED_RECEIPT_ERROR } from "../service/admission-deferred.js";
 import { isJobEnabled, recomputeJobNextRunAtMs } from "../service/jobs-scheduling.js";
-import { retainManualOneShotOccurrence } from "../service/one-shot-schedule.js";
+import {
+  resolveForcePreservedOneShotAtMs,
+  retainManualOneShotOccurrence,
+} from "../service/one-shot-schedule.js";
 import type { CronJob, CronStoredJob } from "../types.js";
 import { hasCanonicalCronDeliveryMode } from "./delivery-codec.js";
 import { readCronEventClaimInDatabase, transferCronEventInDatabase } from "./event-ingress.js";
@@ -106,6 +109,7 @@ function skipRequest(
   });
   if (job) {
     delete job.state.admissionDeferred;
+    delete job.state.restartResume;
     if (job.state.queuedAtMs === handle.startedAtMs) {
       delete job.state.queuedAtMs;
     }
@@ -195,6 +199,7 @@ function requestCronRunsInDatabase(
     } else if (
       (request.mode === "scheduled" &&
         input.nowMs < (job.state.admissionDeferred?.retryAtMs ?? 0)) ||
+      job.openClawIdSuspension ||
       resolveCronJobConfigRevision(job) !== request.configRevision ||
       (!isJobEnabled(job) && (request.mode !== "force" || isPluginCommandCronJob(job))) ||
       (request.mode === "on-exit" && !matchingExit(job, request)) ||
@@ -287,6 +292,7 @@ function requestCronRunsInDatabase(
       continue;
     }
     const previousEnabled = job.enabled ?? true;
+    let releasedRetryAtMs: number | undefined;
     if (request.mode === "on-exit") {
       job.enabled = false;
       job.updatedAtMs = input.nowMs;
@@ -296,8 +302,37 @@ function requestCronRunsInDatabase(
       delete job.state.startupCatchupAtMs;
       delete job.state.pacedNextRunAtMs;
       delete job.state.forcePreservedNextRunAtMs;
+    } else if (
+      request.preserveSchedule &&
+      job.schedule.kind === "every" &&
+      job.state.nextRunAtMs !== undefined &&
+      job.state.nextRunAtMs === job.state.forcePreservedNextRunAtMs &&
+      job.state.nextRunAtMs > input.nowMs
+    ) {
+      const scheduled = executeSqliteQueryTakeFirstSync(
+        db,
+        query(db)
+          .selectFrom("cron_run_receipts")
+          .select(["started_at_ms", "status"])
+          .where("store_key", "=", input.storeKey)
+          .where("job_id", "=", job.id)
+          .where("request_run_id", "is", null)
+          .where("started_at_ms", ">=", job.state.scheduleActivatedAtMs ?? 0)
+          .orderBy("started_at_ms", "desc")
+          .limit(1),
+      );
+      if (
+        scheduled?.status === "error" &&
+        job.state.nextRunAtMs < scheduled.started_at_ms + job.schedule.everyMs
+      ) {
+        delete job.state.forcePreservedNextRunAtMs;
+      }
     } else if (request.preserveSchedule) {
+      const retained = isJobEnabled(job) ? undefined : resolveForcePreservedOneShotAtMs(job);
       retainManualOneShotOccurrence(job, request.scheduleOwnershipAtMs ?? input.nowMs);
+      if (job.state.forcePreservedNextRunAtMs === undefined) {
+        releasedRetryAtMs = retained;
+      }
     } else {
       delete job.state.forcePreservedNextRunAtMs;
     }
@@ -305,7 +340,11 @@ function requestCronRunsInDatabase(
     if (persistQueuedState) {
       updateCronRuntimeRow(db, input.storeKey, job, previousEnabled);
     }
-    result.accepted.push({ job, runReceipt });
+    result.accepted.push({
+      job,
+      runReceipt,
+      ...(releasedRetryAtMs === undefined ? {} : { releasedRetryAtMs }),
+    });
   }
   return result;
 }
@@ -426,21 +465,31 @@ function drainCronQueueInDatabase(
       continue;
     }
     const fresh = freshReceipts?.has(receipt.receiptId) === true;
-    const agentId = fresh
-      ? receipt.agentId
-      : tryResolveCronJobEffectiveAgentId(job, input.defaultAgentId);
+    if (job.state.restartResume && input.nowMs < (job.state.admissionDeferred?.retryAtMs ?? 0)) {
+      continue;
+    }
+    const agentId =
+      fresh || job.state.restartResume
+        ? receipt.agentId
+        : tryResolveCronJobEffectiveAgentId(job, input.defaultAgentId);
     const error = fresh
       ? undefined
-      : (!isJobEnabled(job) &&
-            ((context.mode !== "force" && context.mode !== "on-exit") ||
-              isPluginCommandCronJob(job))) ||
-          (context.mode === "on-exit" && !matchingExit(job, context))
-        ? "cron: queued job is no longer eligible"
-        : !agentId ||
-            !hasCanonicalCronDeliveryMode(job.delivery) ||
-            isAgentDeletionBlocked(agentId, {}, db)
-          ? "cron: queued job owner is unavailable"
-          : undefined;
+      : job.state.restartResume &&
+          (job.state.restartResume.receiptId !== receipt.receiptId ||
+            receipt.configRevision !== resolveCronJobConfigRevision(job) ||
+            job.state.restartResume.phase !== "pending")
+        ? "cron: interrupted job is no longer eligible to resume"
+        : job.openClawIdSuspension ||
+            (!isJobEnabled(job) &&
+              ((context.mode !== "force" && context.mode !== "on-exit") ||
+                isPluginCommandCronJob(job))) ||
+            (context.mode === "on-exit" && !matchingExit(job, context))
+          ? "cron: queued job is no longer eligible"
+          : !agentId ||
+              !hasCanonicalCronDeliveryMode(job.delivery) ||
+              isAgentDeletionBlocked(agentId, {}, db)
+            ? "cron: queued job owner is unavailable"
+            : undefined;
     if (error || !agentId) {
       result.skipped.push(
         skipRequest(
@@ -512,13 +561,16 @@ function drainCronQueueInDatabase(
       : activateCronRunReceiptInDatabase({
           database: db,
           handle: currentHandle,
-          startedAtMs: input.nowMs,
+          startedAtMs: job.state.restartResume ? receipt.startedAtMs : input.nowMs,
         });
+    if (job.state.restartResume) {
+      job.state.restartResume.phase = "running";
+    }
     if (context.event) {
       transferCronEventInDatabase(db, job, context.event, runReceipt, input.nowMs);
     }
     delete job.state.queuedAtMs;
-    job.state.runningAtMs = input.nowMs;
+    job.state.runningAtMs = runReceipt.startedAtMs;
     job.state.runningReceiptId = runReceipt.receiptId;
     delete job.state.runSlotWaitReceiptId;
     delete job.state.runSlotWaitProvider;

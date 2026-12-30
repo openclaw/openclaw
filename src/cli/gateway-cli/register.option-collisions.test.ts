@@ -26,7 +26,6 @@ const mocks = await vi.hoisted(async () => ({
     },
   ),
   emitReachableGatewayAuthDiagnostic: vi.fn(async (_params: unknown) => false),
-  formatHealthChannelLines: vi.fn(() => []),
   gatewayStatusCommand: vi.fn(async (_opts: unknown, _runtime: unknown) => {}),
   gatewayAuthTokenCommand: vi.fn(async (_runtime: unknown) => {}),
   consumeGatewayRestartHandoffSync: vi.fn(),
@@ -65,7 +64,6 @@ vi.mock("../gateway-rpc.js", async () => ({
 // mock-isolation: Control health presentation without probing live services.
 vi.mock("../../commands/health.js", () => ({
   emitReachableGatewayAuthDiagnostic: mocks.emitReachableGatewayAuthDiagnostic,
-  formatHealthChannelLines: mocks.formatHealthChannelLines,
   readNonObservingHealthConfig: async () => ({}),
 }));
 
@@ -225,6 +223,14 @@ describe("gateway register option collisions", () => {
     expectCliError("Use either --url or --port, not both.");
   });
 
+  it("keeps --url for text gateway health auth diagnostics", async () => {
+    const url = "ws://127.0.0.1:19084";
+    callGatewayCli.mockRejectedValueOnce(new Error("gateway auth required"));
+    emitReachableGatewayAuthDiagnostic.mockResolvedValueOnce(true);
+    await parse("health", "--url", url);
+    expect(emitReachableGatewayAuthDiagnostic.mock.calls[0]?.[0]).toMatchObject({ url });
+  });
+
   it("uses the effective local port and timeout for gateway health auth diagnostics", async () => {
     const authError = new Error("gateway auth required");
     callGatewayCli.mockRejectedValueOnce(authError);
@@ -280,13 +286,12 @@ describe("gateway register option collisions", () => {
   it("loads health presentation only for text output", async () => {
     const loadGatewayHealthModule = vi.fn(async () => ({
       emitReachableGatewayAuthDiagnostic: mocks.emitReachableGatewayAuthDiagnostic,
-      formatHealthChannelLines: mocks.formatHealthChannelLines,
       readNonObservingHealthConfig: async () => ({}),
     }));
     const loadHealthStyleModule = vi.fn(async () => ({
       styleHealthChannelLine: (line: string) => line,
     }));
-    const loadQueueHealthModule = vi.fn(
+    const loadHealthFormatModule = vi.fn(
       async () =>
         await vi.importActual<typeof import("../../commands/health-format.js")>(
           "../../commands/health-format.js",
@@ -295,7 +300,7 @@ describe("gateway register option collisions", () => {
     vi.resetModules();
     vi.doMock("../../commands/health.js", loadGatewayHealthModule);
     vi.doMock("../../../packages/terminal-core/src/health-style.js", loadHealthStyleModule);
-    vi.doMock("../../commands/health-format.js", loadQueueHealthModule);
+    vi.doMock("../../commands/health-format.js", loadHealthFormatModule);
     const { registerGatewayCli: registerFreshGatewayCli } = await import("./register.js");
     const program = createProgram(registerFreshGatewayCli);
 
@@ -307,13 +312,14 @@ describe("gateway register option collisions", () => {
       undefined,
       { defaultTimeoutMs: 10_000, sharedStateMode: "read-only" },
     );
-    expectCallCount(0, loadGatewayHealthModule, loadHealthStyleModule, loadQueueHealthModule);
+    expectCallCount(0, loadGatewayHealthModule, loadHealthStyleModule, loadHealthFormatModule);
     expect(defaultRuntime.writeJson).toHaveBeenCalledWith({ ok: true });
 
     const textProgram = createProgram(registerFreshGatewayCli);
     await textProgram.parseAsync(["node", "openclaw", "gateway", "health"]);
 
-    expectCallCount(1, loadGatewayHealthModule, loadHealthStyleModule, loadQueueHealthModule);
+    expectCallCount(1, loadHealthStyleModule, loadHealthFormatModule);
+    expect(loadGatewayHealthModule).not.toHaveBeenCalled();
     expect(defaultRuntime.log).toHaveBeenCalledWith(
       expect.toSatisfy(
         (line: unknown) => typeof line === "string" && stripAnsi(line) === "Gateway Health",

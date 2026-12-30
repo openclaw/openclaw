@@ -217,7 +217,7 @@ export const formatHealthChannelLines = (
       (account) =>
         account.enabled !== false &&
         account.configured !== false &&
-        account.linked !== false &&
+        (account.linked !== false || account.healthState === "logged-out") &&
         account.statusState !== "disabled" &&
         account.statusState !== "unconfigured",
     );

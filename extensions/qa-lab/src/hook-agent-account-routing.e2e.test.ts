@@ -85,7 +85,7 @@ describe("hook agent account routing product proof", () => {
         expect(outbound.at(-1)).toMatchObject({
           accountId,
           conversation: { id, kind: "direct" },
-          text: `[Hook]\n${marker}`,
+          text: marker,
         });
       },
       { interval: 50, timeout: 60_000 },

@@ -16,6 +16,11 @@ if [ "${OPENCLAW_QA_ALLOW_UPDATE_FIRST_HOP:-0}" != "1" ]; then
 fi
 
 SOURCE_PACKAGE=/tmp/openclaw-update-first-hop-source.tgz
+SOURCE_BUILD=""
+if [ -d /tmp/openclaw-first-hop-recorded ]; then
+  SOURCE_PACKAGE=/tmp/openclaw-first-hop-recorded/source.tgz
+  SOURCE_BUILD=/tmp/openclaw-first-hop-recorded/package/dist/build-info.json
+fi
 CANDIDATE_PACKAGE=/tmp/openclaw-update-first-hop-candidate.tgz
 ORIGINAL_CANDIDATE_PACKAGE=/tmp/openclaw-update-first-hop-original.tgz
 NEGATIVE_PACKAGE=/tmp/openclaw-update-first-hop-negative.tgz
@@ -50,8 +55,12 @@ for package_path in "${required_packages[@]}"; do
   fi
 done
 mkdir -p "$ARTIFACT_DIR"
-source_version="$(tar -xOf "$SOURCE_PACKAGE" package/package.json | node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).version')"
-candidate_source_version="$(tar -xOf "$ORIGINAL_CANDIDATE_PACKAGE" package/package.json | node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).version')"
+candidate_source_version="${OPENCLAW_UPDATE_FIRST_HOP_ORIGINAL_VERSION:?}"
+if [ "$SCENARIO" = "missing-load-path" ]; then
+  source_version="$(node -p 'require(process.argv[1]).sourceVersion' "$ARTIFACT_DIR/second-hop-fixture.json")"
+else
+  source_version="$(node -p 'require(process.argv[1]).version' "$ARTIFACT_DIR/source.json")"
+fi
 
 package_root() {
   local resident="$OPENCLAW_STATE_DIR/git-install/openclaw"
@@ -267,8 +276,12 @@ record_service_state() {
 
 assert_installed_build() {
   local expected_package="$1" output="$2"
-  tar -xOf "$expected_package" package/dist/build-info.json \
-    >"$output.expected" 2>"$output.tar.stderr"
+  if [ -n "${3:-}" ]; then
+    cp "$3" "$output.expected" 2>"$output.tar.stderr"
+  else
+    tar -xOf "$expected_package" package/dist/build-info.json \
+      >"$output.expected" 2>"$output.tar.stderr"
+  fi
   cp "$(package_root)/dist/build-info.json" "$output"
   if ! cmp -s "$output.expected" "$output"; then
     echo "installed package build did not match selected candidate" >&2
@@ -301,7 +314,11 @@ setup_lane() {
     }
   first_hop_timing "$lane install" "$install_started"
   openclaw --version >"$ARTIFACT_DIR/$lane-source-version.txt"
-  assert_installed_build "$source_package" "$ARTIFACT_DIR/$lane-source-build-info.json"
+  local source_build=""
+  if [ "$source_package" = "$SOURCE_PACKAGE" ]; then
+    source_build="$SOURCE_BUILD"
+  fi
+  assert_installed_build "$source_package" "$ARTIFACT_DIR/$lane-source-build-info.json" "$source_build"
 
 
   install_update_restart_systemctl_shim absent
@@ -399,13 +416,18 @@ run_positive_hops() {
   local completed_receipts=()
   local service_pids
   service_pids=("$(cat "$ARTIFACT_DIR/$lane-before.pid")")
+  local first_target="$CANDIDATE_PACKAGE" bridge_free
+  bridge_free="$(node -p 'require(process.argv[1]).bridgeFreeFirstHop === true' "$ARTIFACT_DIR/source.json")"
+  if [ "$bridge_free" = true ]; then
+    first_target="$NEGATIVE_PACKAGE"
+  fi
   local hops=(first second)
   if [ "$ADMISSION_PROTOCOL" = "1" ]; then
     hops+=(unsupported-admission)
   fi
   for hop in "${hops[@]}"; do
     case "$hop" in
-      first) target="$CANDIDATE_PACKAGE" ;;
+      first) target="$first_target" ;;
       second) target="$FUTURE_PACKAGE" ;;
       unsupported-admission) target="$UNSUPPORTED_ADMISSION_PACKAGE" ;;
     esac
@@ -415,7 +437,8 @@ run_positive_hops() {
       run_update "$lane-$hop" "$target" || refusal_status="$?"
       [ "$refusal_status" -eq 1 ] || return 1
       assert_admission "$lane-$hop" installed
-      assert_installed_build "$FUTURE_PACKAGE" "$ARTIFACT_DIR/$lane-$hop-build-info.json"
+      assert_installed_build "$FUTURE_PACKAGE" "$ARTIFACT_DIR/$lane-$hop-build-info.json" \
+        "$ARTIFACT_DIR/$lane-second-build-info.json.expected"
       wait_service_active
       [ "$(cat "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE")" = "$previous_pid" ] || return 1
       record_residue "$ARTIFACT_DIR/$lane-$hop-transaction-residue.txt"

@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
-import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
+import { loadSessionEntry, updateSessionEntry } from "../../../config/sessions/session-accessor.js";
 import * as toolUsage from "../../../config/sessions/tool-usage.js";
 import { seedAgentToolUsageRunForTest } from "../../../config/sessions/tool-usage.test-support.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -210,6 +210,11 @@ export function registerToolUsageRankingSpawnCase(options: RankingSpawnOptions) 
         orderedToolIds: [allowedId],
         newcomers: { [allowedId]: parentAt },
       });
+      expect(await readRanking(bound.parentSessionKey)).toEqual(parentRanking);
+      await updateSessionEntry(
+        { storePath: bound.storePath, sessionKey: bound.parentSessionKey },
+        () => ({ agentHarnessId: "codex" }),
+      );
       expect(await readRanking(bound.parentSessionKey)).toEqual(parentRanking);
     } catch (error) {
       failures.push(error);

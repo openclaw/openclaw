@@ -2,9 +2,9 @@ import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import { SnapshotSchema } from "./snapshot.js";
 
-function snapshotWithPresence(presence: Record<string, unknown>) {
+function snapshotWithPresence() {
   return {
-    presence: [presence],
+    presence: [{ ts: 1 }],
     health: {},
     stateVersion: { presence: 1, health: 1 },
     uptimeMs: 1,
@@ -32,7 +32,7 @@ describe("SnapshotSchema", () => {
     ).toBe(false);
   });
   it("keeps the running Gateway's exposure optional for older Gateways", () => {
-    const snapshot = snapshotWithPresence({ ts: 1 });
+    const snapshot = snapshotWithPresence();
     expect(Value.Check(SnapshotSchema, snapshot)).toBe(true);
     expect(
       Value.Check(SnapshotSchema, { ...snapshot, bindHost: "0.0.0.0", tailscaleMode: "off" }),
@@ -41,7 +41,7 @@ describe("SnapshotSchema", () => {
   });
 
   it.each(["accepting"])("accepts public suspension phase %s without lease tokens", (phase) => {
-    const snapshot = { ...snapshotWithPresence({ ts: 1 }), suspension: { phase } };
+    const snapshot = { ...snapshotWithPresence(), suspension: { phase } };
     expect(Value.Check(SnapshotSchema, snapshot)).toBe(true);
     expect(
       Value.Check(SnapshotSchema, {

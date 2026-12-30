@@ -180,7 +180,8 @@ export function flushSessionActivityAssistantNote(
     !visible ||
     visible === HEARTBEAT_TOKEN ||
     Object.values(INTERNAL_WAKE_TRANSCRIPT_PROMPTS).some((prompt) => visible === prompt) ||
-    state.terminalReply?.disposition === "silent"
+    state.terminalReply?.disposition === "silent" ||
+    state.terminalReply?.disposition === "visible"
   ) {
     return;
   }

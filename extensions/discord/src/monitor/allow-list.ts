@@ -291,8 +291,9 @@ export function resolveDiscordGuildEntry(params: {
     return null;
   }
   const slug = normalizeDiscordSlug(guild.name ?? "");
-  const byName = entries[slug] || entries["*"];
-  return byName ? { ...byName, id: guildId ?? guild.id, slug: slug || byName.slug } : null;
+  // Names are resolved to IDs at policy load, never by the incoming display name.
+  const wildcard = entries["*"];
+  return wildcard ? { ...wildcard, id: guildId ?? guild.id, slug: slug || wildcard.slug } : null;
 }
 
 type DiscordChannelEntry = NonNullable<DiscordGuildEntryResolved["channels"]>[string];

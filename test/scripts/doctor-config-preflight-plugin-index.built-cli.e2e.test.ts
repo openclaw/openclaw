@@ -114,6 +114,7 @@ it("starts with current metadata and refreshes the stale persisted index after r
     check();
   });
 
+  await instance.stopGateway();
   clearState();
   const persisted = readPersistedInstalledPluginIndexSync({ env: instance.env });
   const persistedPlugin = persisted?.plugins.find((plugin) => plugin.pluginId === pluginId);

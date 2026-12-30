@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 import type { WAMessage } from "baileys";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -73,4 +75,42 @@ describe("enrichWhatsAppInboundMessage document media kind", () => {
     );
     expect(JSON.stringify(warn.mock.calls)).not.toContain(marker);
   });
+
+  it("keeps the message when the media server cuts the body short", async () => {
+    const actual = await vi.importActual<typeof import("./runtime-api.js")>("./runtime-api.js");
+    downloadMediaMessage.mockImplementation(actual.downloadMediaMessage);
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "content-length": "1000000" });
+      response.write(Buffer.alloc(16), () => response.destroy());
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const { port } = server.address() as AddressInfo;
+    try {
+      const enriched = await enrichWhatsAppInboundMessage({
+        msg: {
+          key: { id: "img-1", remoteJid: "15550001111@s.whatsapp.net", fromMe: false },
+          message: {
+            imageMessage: {
+              mimetype: "image/jpeg",
+              caption: "look at this",
+              url: `http://127.0.0.1:${port}/media`,
+              mediaKey: Buffer.alloc(32, 1),
+            },
+          },
+        } as WAMessage,
+        sock: { updateMediaMessage: vi.fn(), logger: {} } as never,
+      });
+
+      expect(enriched?.body).toContain("look at this");
+      expect(enriched?.body).toContain("[whatsapp attachment unavailable]");
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        "WhatsApp inbound media materialization failed",
+        expect.objectContaining({ failureStage: "direct", mediaKind: "image" }),
+      );
+    } finally {
+      server.close();
+    }
+  }, 30_000);
 });
