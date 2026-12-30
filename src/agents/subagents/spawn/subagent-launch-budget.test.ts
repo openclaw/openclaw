@@ -1142,7 +1142,8 @@ it.each(["physical", "logical", "alias"] as const)(
       storePath = path.join(path.dirname(path.dirname(physical)), "sessions", "sessions.json");
     } else if (kind === "alias") {
       const alias = path.join(dirs.make("launch-alias-"), "main");
-      await fs.symlink(path.dirname(path.dirname(physical)), alias, "dir");
+      const target = path.resolve(path.dirname(physical), "..");
+      await fs.symlink(target, alias, process.platform === "win32" ? "junction" : "dir");
       storePath = path.join(alias, "agent", "openclaw-agent.sqlite");
     }
     using prepare = vi.spyOn(paths, "preparePhysicalSessionStorePath");
