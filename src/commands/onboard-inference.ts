@@ -34,13 +34,6 @@ export {
   type InferenceBackendKind,
 } from "./onboard-inference-ambient.js";
 
-/**
- * Onboarding treats inference as the one required step: reuse whatever the
- * machine already has without activating providers. CLI version and credential
- * presence are detection evidence; explicit setup verifies the selected login.
- */
-
-// ChatGPT.app is the current desktop owner; keep Codex stable/beta as fallbacks.
 const CODEX_MACOS_APP_NAMES = ["ChatGPT.app", "Codex.app", "Codex Beta.app"] as const;
 const CODEX_MACOS_APP_PROBE_TIMEOUT_MS = 3_000;
 
@@ -57,9 +50,6 @@ async function probeCodexCommand(): Promise<LocalCommandProbe> {
     ]),
   );
   for (const executable of appExecutables) {
-    // ChatGPT.app's signed Codex binary can spend most of the generic 1.5s
-    // probe budget in macOS cold-start validation. Keep the broader probe
-    // contract tight while giving known desktop-app binaries enough headroom.
     const appProbe = await probeLocalCommand(executable, ["--version"], {
       timeoutMs: CODEX_MACOS_APP_PROBE_TIMEOUT_MS,
     });
@@ -69,18 +59,12 @@ async function probeCodexCommand(): Promise<LocalCommandProbe> {
   }
   return pathProbe;
 }
-/**
- * Detect usable inference backends in ladder order. Returns candidates only
- * for backends that exist on this machine; explicit setup owns selection.
- * Native CLI discovery stays passive; environment credentials precede unverified CLIs.
- */
-export async function detectInferenceBackends(
+export function resolveConfiguredModelCandidate(
   options: {
     config?: OpenClawConfig;
     agentId?: string;
   } = {},
-): Promise<InferenceBackendCandidate[]> {
-  const candidates: InferenceBackendCandidate[] = [];
+): InferenceBackendCandidate | undefined {
   const defaultAgentId = options.config
     ? options.agentId?.trim() || tryResolveLegacyCompatibilityAgentId(options.config)
     : undefined;
@@ -91,27 +75,38 @@ export async function detectInferenceBackends(
   const existingModel =
     resolveAgentModelPrimaryValue(defaultAgentModel) ??
     resolveAgentModelPrimaryValue(options.config?.agents?.defaults?.model);
-  if (existingModel) {
-    const resolved = resolveDefaultModelForAgent({
-      cfg: options.config ?? {},
-      ...(defaultAgentId ? { agentId: defaultAgentId } : {}),
-    });
-    const profileId = splitTrailingAuthProfile(existingModel).profile;
-    const modelRef = resolveConfiguredRouteModelLabel({
-      configuredRef: existingModel,
-      resolved,
-      ...(profileId ? { profileId } : {}),
-    });
-    candidates.push({
-      kind: "existing-model",
-      // Approval and activation bind to the executable target, not a mutable
-      // alias spelling. The authored config itself remains untouched.
-      modelRef,
-      label: "Current model",
-      detail: `${modelRef} — already configured`,
-      credentials: true,
-    });
+  if (!existingModel) {
+    return undefined;
   }
+  const resolved = resolveDefaultModelForAgent({
+    cfg: options.config ?? {},
+    ...(defaultAgentId ? { agentId: defaultAgentId } : {}),
+  });
+  const profileId = splitTrailingAuthProfile(existingModel).profile;
+  const modelRef = resolved
+    ? resolveConfiguredRouteModelLabel({
+        configuredRef: existingModel,
+        resolved,
+        ...(profileId ? { profileId } : {}),
+      })
+    : existingModel;
+  return {
+    kind: "existing-model",
+    modelRef,
+    label: "Current model",
+    detail: `${modelRef} — already configured`,
+    credentials: true,
+  };
+}
+
+export async function detectInferenceBackends(
+  options: {
+    config?: OpenClawConfig;
+    agentId?: string;
+  } = {},
+): Promise<InferenceBackendCandidate[]> {
+  const configured = resolveConfiguredModelCandidate(options);
+  const candidates: InferenceBackendCandidate[] = configured ? [configured] : [];
   const envCandidates = detectAmbientInferenceBackends();
 
   const [claudeProbe, codexProbe, geminiProbe] = await Promise.all([
@@ -144,8 +139,6 @@ export async function detectInferenceBackends(
     );
   }
   if (codexProbe.found || storedCodexCredentials) {
-    // Native status starts provider initialization (including migrations and
-    // token refresh). A saved record proves neither the active store nor login.
     cliCandidates.push({
       kind: "codex-cli",
       modelRef: CODEX_APP_SERVER_DEFAULT_MODEL_REF,
@@ -159,10 +152,6 @@ export async function detectInferenceBackends(
     });
   }
   if (geminiProbe.found && !geminiProbe.timedOut) {
-    // Current Gemini CLI releases keep primary auth in a private secure store;
-    // oauth_creds.json is only a legacy migration source. Its absence cannot
-    // distinguish logout from a modern login, and probing the secure store can
-    // prompt the user, so only readable legacy credentials are conclusive.
     const credentials =
       readGeminiCliCredentialsCached({ ttlMs: 60_000 }) !== null ? true : undefined;
     cliCandidates.push({

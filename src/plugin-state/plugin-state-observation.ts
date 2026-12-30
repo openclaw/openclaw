@@ -41,7 +41,6 @@ export function createPluginStateObservation(
   row: PluginStateReadRow | undefined,
   operation: PluginStateStoreOperation,
 ): PluginStateObservation<unknown> {
-  // Preserve the stored JSON image; caller reserialization can change legacy whitespace/key order.
   const image = row ? digest([row.value_json, row.created_at, row.expires_at]) : "-";
   return {
     value: row ? parseStoredJson(row.value_json, operation, databasePath) : undefined,

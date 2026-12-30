@@ -4,7 +4,6 @@ import { createMatrixDraftStream } from "./draft-stream.js";
 import type { MatrixClient } from "./sdk.js";
 
 const sendModuleMocks = vi.hoisted(() => {
-  // send.test.ts owns wire encoding; this suite observes draft lifecycle dispatches.
   const dispatch = vi.fn<(...args: unknown[]) => Promise<string>>();
   const prepare = (trimmedText: string) => ({
     trimmedText,
@@ -103,7 +102,6 @@ describe("createMatrixDraftStream", () => {
     stream.update("AB");
     await update(stream, "ABC");
 
-    // The first send is immediate; the remaining updates coalesce into one edit.
     expect(sendMessageMock).toHaveBeenCalledTimes(2);
     expect(sendModuleMocks.sendSingleTextMessageMatrix).toHaveBeenCalledWith(
       "!room:test",

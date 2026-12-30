@@ -5,7 +5,6 @@ type StreamState = {
   disconnectTimer?: ReturnType<typeof setTimeout>;
 };
 
-/** Track the current carrier stream and expire disconnected calls after reconnect grace. */
 export class StreamDisconnectGrace {
   private readonly streams = new Map<string, StreamState>();
 

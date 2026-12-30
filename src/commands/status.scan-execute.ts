@@ -1,5 +1,3 @@
-// Memory and summary collection run in parallel after the common gateway/config scan has completed.
-
 import type { PluginCompatibilityNotice } from "../plugins/status.js";
 import { resolveMemoryPluginStatus } from "../status/memory-plugin.js";
 import type { StatusScanOverviewResult } from "./status.scan-overview.ts";
@@ -19,7 +17,6 @@ export async function executeStatusScanFromOverview(params: {
     ...overview
   } = params.overview;
   const memoryPlugin = resolveMemoryPluginStatus(overview.cfg);
-  // Memory probing can hit disk/plugin code, so run it alongside session/task summary collection.
   const [memory, prepared] = await Promise.all([
     params.includeMemory
       ? import("./status.scan-memory.js").then(

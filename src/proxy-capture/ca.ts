@@ -30,7 +30,6 @@ function buildLocalProxyCaOpenSslConfig(commonName: string): string {
 }
 const DEBUG_PROXY_CA_LOCK_OPTIONS: FileLockOptions = {
   retries: {
-    // About 36s of minimum backoff covers one full 30s OpenSSL deadline.
     retries: 80,
     factor: 1.3,
     minTimeout: 25,
@@ -60,9 +59,7 @@ function isValidDebugProxyCaPair(certPath: string, keyPath: string): boolean {
 function removeStagingDirBestEffort(stagingDir: string): void {
   try {
     fs.rmSync(stagingDir, { recursive: true, force: true });
-  } catch {
-    // Cleanup failure must not replace a successful publication result.
-  }
+  } catch {}
 }
 
 type LocalProxyCaOptions = {
@@ -129,8 +126,6 @@ async function ensureLocalProxyCa(
         }
         fs.chmodSync(stagedKeyPath, LOCAL_PROXY_PRIVATE_KEY_MODE);
         fs.chmodSync(stagedCertPath, 0o644);
-        // All OpenClaw writers hold this lock. Same-directory renames replace each
-        // file atomically; validation repairs a pair interrupted between renames.
         fs.renameSync(stagedKeyPath, keyPath);
         fs.renameSync(stagedCertPath, certPath);
         return { certPath, keyPath };
@@ -141,8 +136,6 @@ async function ensureLocalProxyCa(
   );
 }
 
-// Ensure a short-lived root CA for local MITM debug proxy runs. Existing certs
-// are reused within the cert dir so repeated starts do not prompt regeneration.
 export async function ensureDebugProxyCa(certDir: string): Promise<{
   certPath: string;
   keyPath: string;
@@ -154,13 +147,10 @@ export async function ensureDebugProxyCa(certDir: string): Promise<{
   });
 }
 
-/** Generates the root CA for one Gateway-lifetime secret egress proxy. */
 export async function ensureSecretEgressProxyCa(certDir: string): Promise<LocalProxyCaPair> {
   return await ensureLocalProxyCa(certDir, {
     commonName: "OpenClaw Secret Egress Proxy",
     purpose: "secret egress proxy",
-    // Trust is loaded once by subprocesses. Key retention is still limited to
-    // this Gateway process; certificate expiry must not impose daily restarts.
     validityDays: 3650,
   });
 }
@@ -215,7 +205,16 @@ async function generateLocalProxyLeafQueued(params: {
     );
     await runExec(
       openssl,
-      ["req", "-new", "-key", leafKeyPath, "-subj", `/CN=${params.hostname}`, "-out", csrPath],
+      [
+        "req",
+        "-new",
+        "-key",
+        leafKeyPath,
+        "-subj",
+        "/CN=OpenClaw Secret Egress Proxy Leaf",
+        "-out",
+        csrPath,
+      ],
       { logOutput: false, timeoutMs: LOCAL_PROXY_CERT_GENERATION_TIMEOUT_MS },
     );
     await runExec(
@@ -253,7 +252,6 @@ async function generateLocalProxyLeafQueued(params: {
   }
 }
 
-/** Mints one on-demand TLS leaf signed by a local proxy CA. */
 export async function generateLocalProxyLeaf(params: {
   certDir: string;
   ca: LocalProxyCaPair;

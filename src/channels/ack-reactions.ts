@@ -8,13 +8,6 @@ export type AckReactionHandle = {
   remove: () => Promise<void>;
 };
 
-/**
- * Inputs for the reusable direct/group/mention gate shared by channel plugins.
- *
- * `effectiveWasMentioned` should already include any channel-specific mention
- * normalization. `shouldBypassMention` is only for an earlier channel gate that
- * proved the active conversation, such as a group activation state.
- */
 export type AckReactionGateParams = {
   scope: AckReactionScope | undefined;
   inboundEventKind?: "user_request" | "room_event";
@@ -31,8 +24,6 @@ export function shouldAckReaction(params: AckReactionGateParams): boolean {
   if (scope === "off" || scope === "none") {
     return false;
   }
-  // Ambient room events stay silent unless the operator explicitly chose the
-  // unconditional scope. This keeps every channel on the same `all` contract.
   if (params.inboundEventKind === "room_event" && scope !== "all") {
     return false;
   }
@@ -49,10 +40,6 @@ export function shouldAckReaction(params: AckReactionGateParams): boolean {
     if (!params.isMentionableGroup || !params.canDetectMention) {
       return false;
     }
-    // Whether the group *requires* a mention is a separate policy: a group that
-    // answers everything still acks the messages that address the agent.
-    // Group activation can stand in for a literal mention when another gate already established
-    // that this inbound message belongs to the active conversation.
     return params.effectiveWasMentioned || params.shouldBypassMention === true;
   }
   return false;
@@ -71,10 +58,8 @@ export function createAckReactionHandle(params: {
 
   let sendPromise: Promise<void>;
   try {
-    // Send starts eagerly so callers can keep processing while the channel API resolves.
     sendPromise = params.send();
   } catch (err) {
-    // Convert sync throws into the same Promise<boolean> flow used for async send failures.
     sendPromise = Promise.reject(toErrorObject(err, "Non-Error rejection"));
   }
 
@@ -101,13 +86,10 @@ export function removeAckReactionAfterReply(params: {
   if (!params.removeAfterReply || !params.ackReactionPromise || !params.ackReactionValue) {
     return;
   }
-  // Only remove if the send actually succeeded; failed sends are already reported by the handle.
-  void params.ackReactionPromise.then((didAck) => {
-    if (!didAck) {
-      return;
-    }
-    params.remove().catch((err: unknown) => params.onError?.(err));
-  });
+  void params.ackReactionPromise
+    .then((didAck) => (didAck ? params.remove() : undefined))
+    .catch((err: unknown) => params.onError?.(err))
+    .catch((err: unknown) => console.warn(`[ack] removal error callback failed: ${String(err)}`));
 }
 
 export function removeAckReactionHandleAfterReply(params: {

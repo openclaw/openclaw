@@ -77,7 +77,6 @@ function createCodexPromptSnapshotDelta(scenario: string, base: string, target: 
   );
 }
 
-/** Strictly materialize one SHA-bound, zero-context prompt snapshot delta. */
 export function materializeCodexPromptSnapshotDelta(params: {
   scenario: string;
   base: string;
@@ -156,7 +155,7 @@ async function writeSnapshotFiles(root: string, files: PromptSnapshotFile[]) {
 
 async function formatSnapshotFiles(root: string, files: PromptSnapshotFile[]) {
   const filePaths = files
-    .filter((file) => file.path.endsWith(".md") || file.path.endsWith(".json"))
+    .filter((file) => file.path.endsWith(".md"))
     .map((file) => path.resolve(root, file.path));
   if (filePaths.length === 0) {
     return;
@@ -175,7 +174,6 @@ async function readSnapshotFiles(root: string, files: PromptSnapshotFile[]) {
   );
 }
 
-/** Keep complete Codex tool specs on the wire; deduplicate only their committed review fixtures. */
 function factorCodexDynamicToolSnapshotFiles(files: PromptSnapshotFile[]): PromptSnapshotFile[] {
   const base = files.find((file) => path.basename(file.path) === CODEX_DYNAMIC_TOOL_BASE_SNAPSHOT);
   if (!base) {
@@ -237,7 +235,6 @@ async function createFormattedPromptSnapshotFiles(): Promise<PromptSnapshotFile[
   return factorCodexPromptSnapshotFiles(formatted);
 }
 
-/** Materialize one complete, formatted Codex prompt snapshot for human review. */
 export async function materializeCodexPromptSnapshot(scenario: string): Promise<string> {
   const targetFileName = resolvePromptSnapshotFileName(scenario);
   const baseFileName = CODEX_PROMPT_SNAPSHOT_FILES[CODEX_PROMPT_SNAPSHOT_BASE_SCENARIO];
@@ -255,7 +252,6 @@ export async function materializeCodexPromptSnapshot(scenario: string): Promise<
   return materializeCodexPromptSnapshotDelta({ scenario, base, delta });
 }
 
-/** Materialize one complete, formatted Codex dynamic-tool catalog for human review. */
 export async function materializeCodexDynamicToolSnapshot(scenario: string): Promise<string> {
   if (!/^[a-z][a-z0-9-]*$/u.test(scenario)) {
     throw new Error(`Invalid Codex dynamic-tool snapshot scenario: ${scenario}`);

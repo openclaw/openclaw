@@ -79,7 +79,6 @@ function matchesCronRunReceiptOwner(
   );
 }
 
-/** Current receipt, definition and deletion facts share one native read snapshot. */
 export function readCronRunReceiptCurrentFactsInDatabase(
   database: EngineConnection,
   command: CronRunReceiptCurrentReadCommand,
@@ -116,7 +115,6 @@ export function readCronRunReceiptCurrentFactsInDatabase(
   });
 }
 
-/** Observe existing receipts without the writable owner's first-use initialization. */
 export function readActiveCronRunReceiptsInDatabase(
   database: EngineConnection,
   storeKey: string | undefined,

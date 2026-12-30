@@ -1,4 +1,3 @@
-/** Resolve both rename endpoints before checking either endpoint's write permission. */
 export function createWritableRenameTargetResolver<T extends { containerPath: string }>(
   resolveTarget: (params: { filePath: string; cwd?: string }) => T,
   ensureWritable: (target: T, action: string) => void,

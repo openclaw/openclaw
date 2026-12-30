@@ -11,7 +11,6 @@ import { bindSessionControllerSource } from "../../sessions/session-controller.m
 import { requestRpcSourceCancellation } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 
-/** Enqueues a follow-up through the real controller-owned source binding. */
 function bindQueuedFollowupRunForTest(
   lifecycle: GetReplyOptions["turnAdoptionLifecycle"],
   prompt: string,
@@ -46,7 +45,6 @@ function bindQueuedFollowupRunForTest(
   return run;
 }
 
-/** Binds and observes queued follow-ups in one isolated session-store fixture. */
 export function createQueuedFollowupFixtureForTest(storePath: string) {
   return {
     bind: (lifecycle: GetReplyOptions["turnAdoptionLifecycle"], prompt: string) =>
@@ -55,17 +53,15 @@ export function createQueuedFollowupFixtureForTest(storePath: string) {
   };
 }
 
-/** Requests cancellation while leaving settlement to the queued run owner. */
 export function requestQueuedFollowupCancellationForTest(runId: string) {
   const source = rpcSourceTesting.get(runId);
   if (!source) {
     throw new Error("Missing queued follow-up source");
   }
-  requestRpcSourceCancellation(source);
+  requestRpcSourceCancellation(source, undefined);
   return rpcSourceTesting.has(runId);
 }
 
-/** Completes the queued controller input and waits for its settlement. */
 export async function settleQueuedFollowupRunForTest(
   run: ReturnType<typeof createQueueTestRun> | undefined,
 ) {

@@ -1,8 +1,6 @@
 import { formatCliCommand } from "../cli/command-format.js";
 import type { PairingChannel } from "./pairing-store.types.js";
 
-// User-facing pairing reply formatter sent to unapproved channel users. The
-// owner command is formatted through CLI helpers so profiles/aliases stay valid.
 export function buildPairingReply(params: {
   channel: PairingChannel;
   idLine: string;
@@ -11,7 +9,8 @@ export function buildPairingReply(params: {
   const { channel, idLine, code } = params;
   const approveCommand = formatCliCommand(`openclaw pairing approve ${channel} ${code}`);
   return [
-    "OpenClaw: access not configured.",
+    "OpenClaw: You need approval to continue.",
+    "Share this pairing code privately with the bot owner.",
     "",
     idLine,
     "Pairing code:",
@@ -19,7 +18,7 @@ export function buildPairingReply(params: {
     code,
     "```",
     "",
-    "Ask the bot owner to approve with:",
+    "For the bot owner: Review the request in Settings → Channels → DM access requests, or approve DM access with:",
     "```",
     approveCommand,
     "```",

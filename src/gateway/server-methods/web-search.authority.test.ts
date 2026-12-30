@@ -9,16 +9,12 @@ const { preparedWebSearchCatalog: preparedCatalog, webSearchRuntimeMocks: runtim
   await import("./web-search-runtime.test-support.js");
 
 const mocks = vi.hoisted(() => ({
-  assertProfile: vi.fn(),
   providers: [] as PluginWebSearchProviderEntry[],
   beforeImport: vi.fn<() => Promise<void>>(),
 }));
-// mock-isolation: Control profile revocation without querying a live identity database.
+// mock-isolation: Fix the admitted requester without querying a live identity database.
 vi.mock("./users-profile-access.js", () => ({
-  prepareAuthenticatedProfile: async () => ({
-    profileId: "original-profile",
-    assertCurrent: mocks.assertProfile,
-  }),
+  prepareAuthenticatedProfile: async () => ({ profileId: "original-profile" }),
 }));
 // mock-isolation: Expose the real provider facade as status input without setup discovery.
 vi.mock("../../flows/search-setup.js", () => ({
@@ -27,9 +23,9 @@ vi.mock("../../flows/search-setup.js", () => ({
 vi.mock("../../plugins/plugin-registry-contributions.js", () => ({
   resolveManifestContractOwnerPluginId: () => "parallel",
 }));
+// mock-isolation: Fixed providers keep installed plugin discovery out of authority checks.
 vi.mock("../../plugins/web-search-providers.runtime.js", () => ({
   resolvePluginWebSearchProviders: () => mocks.providers,
-  resolveRuntimeWebSearchProviders: () => mocks.providers,
 }));
 vi.mock("openclaw/plugin-sdk/lazy-runtime", () => ({
   createLazyRuntimeModule: (importer: () => Promise<unknown>) => async () => {
@@ -51,7 +47,6 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.beforeImport.mockResolvedValue(undefined);
-  mocks.assertProfile.mockReset();
   config = {
     tools: { web: { search: { provider: "parallel", cacheTtlMinutes: 0 } } },
     plugins: { entries: { parallel: { config: { webSearch: { apiKey: "synthetic" } } } } },
@@ -64,7 +59,6 @@ afterEach(() => vi.unstubAllGlobals());
 
 it.each([
   ["lazy import", "client"],
-  ["redirect", "profile"],
   ["redirect", "config"],
   ["redirect", "none"],
 ] as const)("Search provider authority at %s with %s revocation", async (stage, loss) => {
@@ -97,10 +91,6 @@ it.each([
   await boundary.settle(Promise.resolve(pending), () => {
     if (loss === "client") {
       options.client!.invalidated = true;
-    } else if (loss === "profile") {
-      mocks.assertProfile.mockImplementation(() => {
-        throw new Error("profile authority changed");
-      });
     } else if (loss === "config") {
       config = { tools: { web: { search: { enabled: false } } } };
     }

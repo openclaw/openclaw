@@ -48,7 +48,6 @@ import {
 import type { CommandHandler } from "./commands-types.js";
 import { AutoReplyConfigMutationError, setPluginEnabledFromCommand } from "./config-mutations.js";
 
-/** Parsed `/plugins` command variants accepted by auto-reply command handling. */
 type PluginsCommand =
   | { action: "list" }
   | { action: "inspect"; name?: string }
@@ -57,7 +56,6 @@ type PluginsCommand =
   | { action: "disable"; name: string }
   | { action: "error"; message: string };
 
-/** Parses a `/plugin` or `/plugins` command into a closed command action. */
 function parsePluginsCommand(raw: string): PluginsCommand | null {
   const match = raw.match(/^\/plugins?(?:\s+(.*))?$/i);
   if (!match) {
@@ -246,9 +244,6 @@ export const handlePluginsCommand: CommandHandler = defineAuthorizedTextCommand(
         getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
       const context = resolveContext?.();
       const assertInvokerOwned = () => {
-        if (!hasGatewayAdminScope(params)) {
-          params.command.assertOwnerCurrent?.();
-        }
         params.commandInvocationSignal?.throwIfAborted();
         params.opts?.abortSignal?.throwIfAborted();
         if (resolveContext && (!context || resolveContext() !== context)) {
@@ -405,9 +400,6 @@ export const handlePluginsCommand: CommandHandler = defineAuthorizedTextCommand(
         await setPluginEnabledFromCommand({
           pluginId: plugin.id,
           action: pluginsCommand.action,
-          assertCurrent: hasGatewayAdminScope(params)
-            ? undefined
-            : params.command.assertOwnerCurrent,
           ...resolvePluginCapabilityConsentCliOptions({
             acceptCapabilities:
               pluginsCommand.action === "enable" && pluginsCommand.acceptCapabilities,

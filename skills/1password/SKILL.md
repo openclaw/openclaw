@@ -50,9 +50,9 @@ Follow the official CLI get-started steps. Don't guess install commands.
 Direct exec. No tmux, no signin step.
 
 ```bash
-export OP_SERVICE_ACCOUNT_TOKEN="ops_..."
+# OP_SERVICE_ACCOUNT_TOKEN is supplied by the operator’s secret environment.
+op whoami
 op vault list
-op read op://app-prod/db/password
 ```
 
 ### Desktop app integration

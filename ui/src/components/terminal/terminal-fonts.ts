@@ -6,7 +6,6 @@ import { forceTerminalRender } from "./terminal-panel-session-types.ts";
 
 let symbols: FontFace | undefined;
 
-/** Fonts never gate PTY startup. Refit the live controller when its faces arrive. */
 export function observeTerminalFonts(
   controller: GhosttyTerminalController,
   autoFit: boolean,
@@ -33,8 +32,6 @@ export function observeTerminalFonts(
     );
     document.fonts.add(symbols);
   }
-  // FontFaceSet events cover CSS faces; the promise also handles a cached face
-  // and a failed download. A late completion cannot touch a disposed renderer.
   void symbols.load().then(refresh, refresh);
   return () => {
     disposed = true;

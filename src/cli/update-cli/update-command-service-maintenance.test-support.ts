@@ -125,7 +125,6 @@ vi.mock("node:child_process", async (importOriginal) => ({
 beforeEach(() => {
   mockSystemAccountHome();
   mocks.processes = [];
-  // Simulated service platforms must not read the host's native ancestry.
   vi.spyOn(processAncestry, "inspectSelfAndAncestorPidsSync").mockReturnValue({
     pids: new Set([process.pid, process.ppid, 1]),
     complete: true,

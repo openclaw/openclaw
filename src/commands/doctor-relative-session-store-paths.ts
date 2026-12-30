@@ -10,7 +10,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { LegacyStateMigrationMode } from "../infra/state-migrations.types.js";
 import { isUpdateRehearsalReadOnlyPath } from "../infra/update-rehearsal-paths.js";
 
-/** Preflight inspects custom stores without binding their migration owners. */
 export function resolveDoctorAgentMigrationTargets(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -36,7 +35,6 @@ export function resolveDoctorAgentMigrationTargets(
   return targets;
 }
 
-/** Match recorded old working directories without searching unrelated filesystem roots. */
 function registeredRelativeStoreBase(
   databasePath: string,
   relativeDatabase: string,
@@ -67,11 +65,9 @@ function registeredRelativeStoreBase(
     return undefined;
   }
   const root = databasePath.slice(0, -tail.length);
-  // Only the canceled parent count matters; these placeholders are never accessed.
   return path.join(root, ...Array<string>(parents).fill(".old-session-cwd"));
 }
 
-/** Doctor retains these prior selectors through schema repair, backup, and the final merge. */
 export function resolveRelativeSessionStoreMigrationTargets(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,

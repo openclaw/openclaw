@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { gunzipSync, gzipSync } from "node:zlib";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { expect, it } from "vitest";
 import {
   DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,
@@ -24,7 +24,6 @@ async function retainArchive(initial?: Awaited<ReturnType<typeof fixture>>) {
   const current = initial ?? (await fixture());
   const built = await current.provider.prepare();
   const builtBytes = await fs.readFile(built.tarballPath);
-  // Distinct compressed bytes distinguish retained-archive reuse from a deterministic rebuild.
   const bytes = gzipSync(gunzipSync(builtBytes), { level: 1 });
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   expect(sha256).not.toBe(built.tarballSha256);
@@ -89,7 +88,6 @@ it.each([
   } else if (failure === "truncated") {
     await fs.writeFile(archive, bytes.subarray(0, bytes.length / 2));
   } else if (failure === "oversized") {
-    // Sparse file exercises the transfer admission bound without allocating 512 MiB.
     await fs.truncate(archive, MAX_WORKER_BUNDLE_ARCHIVE_BYTES + 1);
   } else if (failure === "symlink") {
     const target = path.join(root, "image-archive.tgz");

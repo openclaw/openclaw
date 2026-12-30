@@ -13,8 +13,8 @@ export const RELEASE_PHASES = [
   "publish",
   "flip-github",
   "sync-beta",
-  "macos",
   "closeout",
+  "macos",
 ] as const;
 export type ReleasePhase = (typeof RELEASE_PHASES)[number];
 const phaseSchema = z.enum(RELEASE_PHASES);
@@ -99,8 +99,6 @@ const releaseStateSchema = z.strictObject({
     z.strictObject({ at: timestamp, phase: phaseSchema, event: z.string(), detail: z.string() }),
   ),
 });
-// Older writers recorded retry and tooling-capability metadata even for waiver-free
-// releases. Discard only that bookkeeping; actual waiver fields still fail parsing.
 const releaseStateReadSchema = releaseStateSchema.extend({
   capabilities: releaseStateSchema.shape.capabilities
     .unwrap()
@@ -365,7 +363,8 @@ export function getReleasePhaseData(state: ReleaseState) {
 }
 export function resetReleasePhases(state: ReleaseState, from: ReleasePhase): void {
   const data = getReleasePhaseData(state);
-  for (const phase of RELEASE_PHASES.slice(RELEASE_PHASES.indexOf(from))) {
+  const phases = from === "closeout" ? [from] : RELEASE_PHASES.slice(RELEASE_PHASES.indexOf(from));
+  for (const phase of phases) {
     state.history.push({
       at: new Date().toISOString(),
       phase,

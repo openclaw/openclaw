@@ -15,7 +15,6 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
-  type OpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import {
   classifyWorkerBootstrapArtifactTransferPath,
@@ -26,6 +25,7 @@ import {
   handleArtifactTransferHttpRequest,
 } from "./artifact-transfer-http.js";
 import { useNodeBootstrapArtifactFixtures } from "./node-bootstrap-artifact.test-support.js";
+import * as installLocks from "./node-bootstrap-install-lock.js";
 import { createWorkerNodeEnrollmentManager } from "./node-enrollment.js";
 import { createWorkerEnvironmentStore, type WorkerEnvironmentStore } from "./store.js";
 import { createWorkerBootstrapArtifactTransferService } from "./worker-bootstrap-artifact-transfer-service.js";
@@ -72,7 +72,6 @@ function createConfig(
 
 describe("worker node enrollment", () => {
   let root: string;
-  let database: OpenClawStateDatabase;
   let store: WorkerEnvironmentStore;
   let transfer: ReturnType<typeof createWorkerBootstrapArtifactTransferService>;
   let managers: ReturnType<typeof createWorkerNodeEnrollmentManager>[];
@@ -105,6 +104,8 @@ describe("worker node enrollment", () => {
     managers.push(manager);
     return manager;
   };
+  const createArtifactManager = (provider: ReturnType<typeof bootstrapArtifacts.createProvider>) =>
+    createManager({ prepareArtifact: async (_record, signal) => await provider.prepare(signal) });
   const createRequested = async (profileId = "test-profile") =>
     await store.createIntent({
       environmentId: "worker-enrollment",
@@ -113,14 +114,25 @@ describe("worker node enrollment", () => {
       profileSnapshot: { settings: {} },
       provisionOperationId: "provision:worker-enrollment",
     });
-  const createProvisioning = async (nodeDeviceId?: string) => {
-    const record = await createRequested();
-    return await store.transition({
-      environmentId: record.environmentId,
+  const createProvisioning = async (nodeDeviceId?: string, profileId?: string) =>
+    store.transition({
+      environmentId: (await createRequested(profileId)).environmentId,
       from: "requested",
       to: "provisioning",
       ...(nodeDeviceId ? { patch: { nodeDeviceId } } : {}),
     });
+  const observePreflight = (environmentId: string) => {
+    const ensureEnrollment = vi.spyOn(store, "ensureNodeEnrollment");
+    const grant = vi.spyOn(transfer, "prepare");
+    return () => {
+      expect(ensureEnrollment).not.toHaveBeenCalled();
+      expect(grant).not.toHaveBeenCalled();
+      expect(store.get(environmentId)).toMatchObject({
+        state: "requested",
+        nodeSetupId: null,
+        nodeDeviceId: null,
+      });
+    };
   };
   const holdFirstArtifact = () => {
     const entered = createDeferredCore();
@@ -143,12 +155,10 @@ describe("worker node enrollment", () => {
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-node-enrollment-"));
     vi.stubEnv("OPENCLAW_STATE_DIR", root);
-    database = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: root } });
+    const database = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: root } });
     store = await createWorkerEnvironmentStore({ database, now: () => 1_000 });
     transfer = createWorkerBootstrapArtifactTransferService();
     managers = [];
-    await fs.writeFile(artifact().tarballPath, "x");
-    await fs.writeFile(bundle().tarballPath, "worker");
   });
 
   afterEach(async () => {
@@ -249,8 +259,11 @@ describe("worker node enrollment", () => {
       await fs.writeFile(
         helperPath,
         invalid === "oversized" ? "x".repeat(16 * 1024 + 1) : "// private helper\n",
-        { mode: invalid === "public file" ? 0o644 : 0o600 },
+        { mode: 0o600 },
       );
+      if (invalid === "public file") {
+        await fs.chmod(helperPath, 0o644);
+      }
     }
     if (invalid === "symlink") {
       await fs.rename(helperPath, path.join(root, "actual.mjs"));
@@ -269,22 +282,56 @@ describe("worker node enrollment", () => {
   it("prepares requested-state artifacts without enrollment or transfer grants", async () => {
     const record = await createRequested();
     const { provider } = await bootstrapArtifacts.fixture();
-    const manager = createManager({
-      prepareArtifact: async (_record, signal) => await provider.prepare(signal),
-    });
+    const manager = createArtifactManager(provider);
     const caller = new AbortController();
-    const ensureEnrollment = vi.spyOn(store, "ensureNodeEnrollment");
-    const grant = vi.spyOn(transfer, "prepare");
+    const expectNoGrants = observePreflight(record.environmentId);
     await manager.prepare(record, caller.signal);
     expect(caller.signal.aborted).toBe(false);
-    expect(ensureEnrollment).not.toHaveBeenCalled();
-    expect(grant).not.toHaveBeenCalled();
-    expect(store.get(record.environmentId)).toMatchObject({
-      state: "requested",
-      nodeSetupId: null,
-      nodeDeviceId: null,
-    });
+    expectNoGrants();
     await provider.close();
+  });
+
+  it("overlaps a slow runtime lock with allocation and boot before granting installation", async () => {
+    const record = await createProvisioning();
+    const { provider } = await bootstrapArtifacts.fixture();
+    const entered = createDeferredCore();
+    const produceLock = vi
+      .spyOn(installLocks, "prepareNodeBootstrapInstallLock")
+      .mockImplementation(async () => {
+        entered.resolve();
+        await new Promise((resolve) => {
+          setTimeout(resolve, 96_600);
+        });
+        return bundle();
+      });
+    const manager = createArtifactManager(provider);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    const startedAt = Date.now();
+    let allocationReadyMs: number | undefined;
+    let installReadyMs: number | undefined;
+    const pending = manager.prepare(record).then(async () => {
+      allocationReadyMs = Date.now() - startedAt;
+      await new Promise((resolve) => {
+        setTimeout(resolve, 88_000);
+      });
+      const runtime = await manager.prepareRuntime(record, bundle());
+      installReadyMs = Date.now() - startedAt;
+      return runtime;
+    });
+    try {
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(200_000);
+      const runtime = await pending;
+      expect(runtime.nodeBootstrap.installLock?.sha256).toBe(bundle().tarballSha256);
+      expect(produceLock).toHaveBeenCalledTimes(1);
+      expect({ allocationReadyMs, installReadyMs }).toEqual({
+        allocationReadyMs: 0,
+        installReadyMs: 96_600,
+      });
+    } finally {
+      vi.useRealTimers();
+      await provider.close();
+    }
   });
 
   it.each(["caller", "shutdown"] as const)(
@@ -300,12 +347,9 @@ describe("worker node enrollment", () => {
         entered.resolve();
         return await resume.promise;
       });
-      const manager = createManager({
-        prepareArtifact: async (_record, signal) => await provider.prepare(signal),
-      });
+      const manager = createArtifactManager(provider);
       const caller = new AbortController();
-      const ensureEnrollment = vi.spyOn(store, "ensureNodeEnrollment");
-      const grant = vi.spyOn(transfer, "prepare");
+      const expectNoGrants = observePreflight(record.environmentId);
       const completed = vi.fn();
       const pending = manager.prepare(record, caller.signal).then(
         () => completed({ ready: true }),
@@ -325,13 +369,7 @@ describe("worker node enrollment", () => {
           }),
         );
         expect(caller.signal.aborted).toBe(reason === "caller");
-        expect(ensureEnrollment).not.toHaveBeenCalled();
-        expect(grant).not.toHaveBeenCalled();
-        expect(store.get(record.environmentId)).toMatchObject({
-          state: "requested",
-          nodeSetupId: null,
-          nodeDeviceId: null,
-        });
+        expectNoGrants();
         const closed = vi.fn();
         closing = provider.close().then(closed);
         await fs.access(stagingRoot);
@@ -350,9 +388,10 @@ describe("worker node enrollment", () => {
   );
 
   it("transfers the prepared project lock under the runtime's revocable authority", async () => {
+    await fs.writeFile(bundle().tarballPath, "worker");
     const record = await createProvisioning();
     const manager = createManager({
-      prepareArtifact: async () => ({ ...artifact(), installLock: bundle() }),
+      prepareArtifact: async () => ({ ...artifact(), installLock: Promise.resolve(bundle()) }),
     });
     const runtime = await manager.prepareRuntime(record, bundle());
     const lock = runtime.nodeBootstrap.installLock!;
@@ -375,7 +414,6 @@ describe("worker node enrollment", () => {
     let transferNow = 0;
     let tarballBytes = 1;
     vi.spyOn(Date, "now").mockImplementation(() => transferNow);
-    transfer = createWorkerBootstrapArtifactTransferService();
     const manager = createManager({
       prepareArtifact: async () => ({ ...artifact(), tarballBytes }),
     });
@@ -399,6 +437,8 @@ describe("worker node enrollment", () => {
   it.each(["shutdown", "destroy", "operation-abort"] as const)(
     "revokes runtime preparation on %s",
     async (reason) => {
+      await fs.writeFile(artifact().tarballPath, "x");
+      await fs.writeFile(bundle().tarballPath, "worker");
       const record = await createProvisioning();
       const manager = createManager();
       const operation = new AbortController();
@@ -421,11 +461,11 @@ describe("worker node enrollment", () => {
   );
 
   it("serves both preparation archives through HTTP only while their exact owner is current", async () => {
+    await fs.writeFile(artifact().tarballPath, "x");
+    await fs.writeFile(bundle().tarballPath, "worker");
     const dispatcher = new Agent({ connections: 1 });
     const resumeEof = createDeferredCore();
     const openFile = transfer.openFile.bind(transfer);
-    // Delay the last archive's EOF, after all advertised bytes have reached the client.
-    // Replacing preparation must not abort a completed response's keep-alive socket.
     vi.spyOn(transfer, "openFile").mockImplementation(async (...args) => {
       const file = await openFile(...args);
       if (file?.bytes === bundle().tarballBytes) {
@@ -483,7 +523,6 @@ describe("worker node enrollment", () => {
         status: number,
       ) => {
         for (const descriptor of [runtime.nodeBootstrap, runtime.workerBundle]) {
-          // Route the advertised public URL to this test's local HTTP server.
           const downloadUrl = new URL(descriptor.url);
           expect(downloadUrl.origin).toBe(PUBLIC_ORIGIN);
           const response = await fetchWithDispatcher(new URL(downloadUrl.pathname, testOrigin), {
@@ -513,7 +552,6 @@ describe("worker node enrollment", () => {
         nodeSetupId: null,
         nodeDeviceId: null,
       });
-      // Client body completion precedes the server releasing its transfer authorization.
       await Promise.all(handledRequests);
       const authorization = transfer.authorize(downloadRequest(current.workerBundle))!;
       const enrollment = await manager.begin(record);
@@ -568,6 +606,7 @@ describe("worker node enrollment", () => {
       })),
     ),
   )("resolves $endpoint ($mode)", async ({ endpoint, mode }) => {
+    await fs.writeFile(artifact().tarballPath, "x");
     let config: OpenClawConfig;
     let expectedUrl: string;
     let expectedFingerprint: string | undefined;
@@ -632,11 +671,7 @@ describe("worker node enrollment", () => {
 
   it("does not split surrogate pairs when bounding the enrollment display name", async () => {
     const profileId = `${"x".repeat(50)}😀tail`;
-    const record = await store.transition({
-      environmentId: (await createRequested(profileId)).environmentId,
-      from: "requested",
-      to: "provisioning",
-    });
+    const record = await createProvisioning(undefined, profileId);
     const manager = createManager();
 
     await expect(manager.begin(record)).resolves.toMatchObject({
@@ -723,6 +758,7 @@ describe("worker node enrollment", () => {
   it.each(["retire", "shutdown", "destroy"] as const)(
     "revokes bootstrap download authority on %s",
     async (reason) => {
+      await fs.writeFile(artifact().tarballPath, "x");
       const record = await createProvisioning();
       const manager = createManager();
       const enrollment = await manager.begin(record);
@@ -765,6 +801,7 @@ describe("worker node enrollment", () => {
   });
 
   it("does not let an older pending enrollment replace a newer enrollment", async () => {
+    await fs.writeFile(artifact().tarballPath, "x");
     const record = await createProvisioning();
     const held = holdFirstArtifact();
     const manager = createManager({ prepareArtifact: held.prepareArtifact });

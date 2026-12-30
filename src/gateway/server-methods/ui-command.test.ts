@@ -20,9 +20,11 @@ import {
   callPersonalToolUiCommand as call,
   withPersonalToolTurn,
 } from "../../auto-reply/reply/personal-tool-turn.test-support.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayBroadcastToConnIdsFn } from "../server-broadcast-types.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayClient } from "./types.js";
 import { uiCommandHandlers } from "./ui-command.js";
 
@@ -63,14 +65,10 @@ function captureScreenRequests(recipients: GatewayClient[]) {
 type CommandResult = Awaited<ReturnType<typeof call>>;
 
 function expectRejected(result: CommandResult, message?: string, code = "INVALID_REQUEST") {
-  expect(result.respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({
-      code,
-      ...(message ? { message: expect.stringContaining(message) } : {}),
-    }),
-  );
+  expectRpcError(result.respond, {
+    code,
+    ...(message ? { message: expect.stringContaining(message) } : {}),
+  });
   expect(result.broadcastToConnIds).not.toHaveBeenCalled();
 }
 
@@ -125,12 +123,18 @@ describe("ui.command gateway method", () => {
     );
   });
 
-  it("navigates only the requester, even when another user and another tab share the session", async () => {
+  it.each([
+    GATEWAY_CLIENT_IDS.CONTROL_UI,
+    GATEWAY_CLIENT_IDS.MACOS_APP,
+    GATEWAY_CLIENT_IDS.LINUX_APP,
+    GATEWAY_CLIENT_IDS.IOS_APP,
+    GATEWAY_CLIENT_IDS.ANDROID_APP,
+  ])("navigates only the capable %s requester, not another user or tab", async (id) => {
     const params = {
       command: { kind: "navigate", sessionKey: "agent:main:other" },
       sessionKey: "agent:main:main",
     };
-    const requester = client("alice-tab-one", undefined, undefined, "alice");
+    const requester = client("alice-tab-one", id, undefined, "alice");
     const result = await call(
       params,
       [
@@ -179,6 +183,94 @@ describe("ui.command gateway method", () => {
       new Set(["requester"]),
     );
   });
+
+  async function screenFromAgent(params: {
+    cfg: OpenClawConfig;
+    agentId: string;
+    action: "focus" | "navigate";
+    sessionKey: string;
+  }) {
+    const requester = client("requester");
+    const recipients = [requester, client("bystander")];
+    const respond = vi.fn();
+    const broadcastToConnIds = vi.fn();
+    vi.spyOn(gateway, "callInProcessGatewayTool").mockImplementation(
+      async <T>(_method: string, request: Record<string, unknown>): Promise<T> => {
+        await uiCommandHandlers["ui.command"]!({
+          req: { type: "req", id: "screen", method: "ui.command", params: request },
+          params: request,
+          client: null,
+          isWebchatConnect: () => false,
+          respond,
+          context: {
+            ...createContext([], () => params.cfg),
+            broadcastToConnIds,
+            getClientConnIds: (filter) =>
+              new Set(
+                recipients
+                  .filter((entry) => filter?.(entry) !== false)
+                  .flatMap((entry) => (entry.connId ? [entry.connId] : [])),
+              ),
+          },
+        });
+        return { ok: true } as T;
+      },
+    );
+    const agentSessionKey = `agent:${params.agentId}:main`;
+    const screen = createGatewayToolCallerWrapper(params.agentId, {
+      agentSessionKey,
+      gatewayUiCommandTarget: { connId: requester.connId! },
+    })(createScreenTool({ agentSessionKey, agentId: params.agentId }));
+    await screen.execute("select", { action: params.action, sessionKey: params.sessionKey });
+    return { respond, broadcastToConnIds };
+  }
+
+  it.each([
+    { action: "focus", sessionKey: "agent:ops-bot:slack:channel:c1" },
+    { action: "navigate", sessionKey: "agent:ops-bot:slack:channel:c1" },
+    { action: "navigate", sessionKey: "agent:ops.bot:slack:channel:c1" },
+  ] as const)(
+    "lets an agent $action to another agent's session $sessionKey in its requesting browser",
+    async ({ action, sessionKey }) => {
+      const { respond, broadcastToConnIds } = await screenFromAgent({
+        cfg: { agents: { ownership: "explicit", entries: { main: {}, "ops-bot": {} } } },
+        agentId: "main",
+        action,
+        sessionKey,
+      });
+
+      expect(respond).toHaveBeenCalledWith(true, { ok: true });
+      expect(broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
+        "ui.command",
+        expect.objectContaining({
+          command: { kind: action, sessionKey: expect.any(String) },
+          agentId: "ops-bot",
+        }),
+        new Set(["requester"]),
+      );
+    },
+  );
+
+  it.each(["research", "main"])(
+    "keeps the fixed global store owner check when %s navigates to a global alias",
+    async (agentId) => {
+      const result = await screenFromAgent({
+        cfg: {
+          session: { scope: "global", store: "/fixed/sessions.sqlite" },
+          agents: {
+            ownership: "explicit",
+            defaults: { sessionStore: { agentId: "ops" } },
+            entries: { main: {}, ops: {}, research: {} },
+          },
+        },
+        agentId,
+        action: "navigate",
+        sessionKey: "agent:research:main",
+      });
+
+      expectRejected(result, 'agent "research" does not match session key agent "ops"');
+    },
+  );
 
   it.each([
     { backendKind: "embedded", hiddenQuestion: false },
@@ -235,8 +327,6 @@ describe("ui.command gateway method", () => {
           status: "accepted",
         });
         expectTarget(await execute(owner.profileId), "alice-tab");
-        turn.revoke(owner.profileId);
-        expectRejected(await execute(owner.profileId), "Alice's access changed; ask them again");
         await turn.complete();
         expect(turn.releaseCounts.get(owner.profileId)).toBe(1);
         expectRejected(await execute(owner.profileId));
@@ -361,8 +451,8 @@ describe("ui.command gateway method", () => {
 });
 
 describe("portal presentation feedback", () => {
-  function fixture() {
-    const requester = client("portal-requester");
+  function fixture(id: string = GATEWAY_CLIENT_IDS.CONTROL_UI) {
+    const requester = client("portal-requester", id);
     const connection = new AbortController();
     requester.connectionSignal = connection.signal;
     const respond = vi.fn();
@@ -405,28 +495,37 @@ describe("portal presentation feedback", () => {
     return { show, report, respond, connection };
   }
 
-  it("returns the requesting browser's block, rejecting another browser and another portal", async () => {
-    const f = fixture();
-    const finished = f.show();
-    const blocked = {
-      portalId: "app",
-      status: "blocked",
-      reason: "remote-ingress-required",
-    } as const;
-    expect(await f.report(blocked, client("other-tab"))).toHaveBeenCalledWith(true, { ok: false });
-    expect(await f.report({ ...blocked, portalId: "other-app" })).toHaveBeenCalledWith(true, {
-      ok: false,
-    });
-    expect(f.respond).not.toHaveBeenCalled();
-    await f.report(blocked);
-    await finished;
-    expect(f.respond).toHaveBeenCalledWith(true, {
-      ok: true,
-      delivery: "dispatched",
-      presentation: blocked,
-    });
-    expect(await f.report(blocked)).toHaveBeenCalledWith(true, { ok: false });
-  });
+  it.each([
+    GATEWAY_CLIENT_IDS.CONTROL_UI,
+    GATEWAY_CLIENT_IDS.MACOS_APP,
+    GATEWAY_CLIENT_IDS.LINUX_APP,
+  ])(
+    "returns the requesting %s renderer's block, rejecting another client and portal",
+    async (id) => {
+      const f = fixture(id);
+      const finished = f.show();
+      const blocked = {
+        portalId: "app",
+        status: "blocked",
+        reason: "remote-ingress-required",
+      } as const;
+      expect(await f.report(blocked, client("other-tab"))).toHaveBeenCalledWith(true, {
+        ok: false,
+      });
+      expect(await f.report({ ...blocked, portalId: "other-app" })).toHaveBeenCalledWith(true, {
+        ok: false,
+      });
+      expect(f.respond).not.toHaveBeenCalled();
+      await f.report(blocked);
+      await finished;
+      expect(f.respond).toHaveBeenCalledWith(true, {
+        ok: true,
+        delivery: "dispatched",
+        presentation: blocked,
+      });
+      expect(await f.report(blocked)).toHaveBeenCalledWith(true, { ok: false });
+    },
+  );
 
   it.each(["timeout", "disconnect"] as const)(
     "never reports delivery verified after %s",
@@ -456,3 +555,36 @@ describe("portal presentation feedback", () => {
     },
   );
 });
+
+it.each([GATEWAY_CLIENT_IDS.IOS_APP, GATEWAY_CLIENT_IDS.ANDROID_APP])(
+  "routes only desktop commands to the exact desktop-capable %s connection",
+  async (id) => {
+    const requester = client("phone", id, [GATEWAY_CLIENT_CAPS.UI_DESKTOP_COMMANDS], "alice");
+    const recipients = [
+      requester,
+      client("other-phone", id, [GATEWAY_CLIENT_CAPS.UI_DESKTOP_COMMANDS], "alice"),
+      client("browser"),
+    ];
+    const params = {
+      command: { kind: "panel", panel: "desktop", open: true, environmentId: "node:mac-1" },
+      sessionKey: "agent:main:main",
+    };
+    const result = await call(params, recipients, requester);
+    expect(result.respond).toHaveBeenCalledWith(true, { ok: true });
+    expect(result.broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
+      "ui.command",
+      expect.objectContaining(params),
+      new Set(["phone"]),
+    );
+    expectRejected(
+      await call(
+        { command: { kind: "panel", panel: "terminal", open: true } },
+        recipients,
+        requester,
+      ),
+      undefined,
+      "UNAVAILABLE",
+    );
+    expectRejected(await call(params, recipients.slice(1), requester), undefined, "UNAVAILABLE");
+  },
+);

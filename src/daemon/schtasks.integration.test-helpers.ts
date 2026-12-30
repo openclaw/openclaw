@@ -27,7 +27,7 @@ function nativeCommand(
   });
 }
 
-export type ProbeRunEvent = {
+type ProbeRunEvent = {
   phase: "listening" | "started";
   pid: number;
   ppid: number;
@@ -208,7 +208,6 @@ export async function proveNativeStartupFallbackLaunch(params: {
   updateNativeScriptAcl(scriptPath, ["/deny", `${userSid}:(RD)`]);
   let deniedReadError: string;
   try {
-    // Node's existence and privileged backup opens bypass the DACL; cmd must still reject it.
     await fs.access(scriptPath);
     deniedReadError = await expectNativeLaunchFailure(
       () => launchFallbackTaskScript(env, null),

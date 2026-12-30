@@ -7,9 +7,7 @@ read_when:
   - You want to inspect or cancel a standing intent
 ---
 
-A standing intent is an event-conditioned instruction such as "when the release candidate is mentioned, remind me to verify rollback ownership." OpenClaw stores it in the owning agent's SQLite database and checks it before eligible interactive replies.
-
-Standing intents are prospective memory. They remember what to do when a trigger appears; they do not schedule work for a clock time.
+A standing intent is an instruction tied to an event, such as "when the release candidate is mentioned, remind me to verify rollback ownership." OpenClaw saves it and checks it before each eligible reply. It does not schedule work for a clock time.
 
 ## Choose the right intention tier
 
@@ -23,14 +21,10 @@ Put aspirations in `MEMORY.md`, a project note, or another maintained Markdown f
 
 ## Create an event-based intent
 
-Standing intents are owner-directed memory. Channel owners recognized by
-`commands.ownerAllowFrom` can use the `intent` tool to create, list, or cancel
-them. The tool definition stays available across turns, but calls without owner
-authority are denied. Authenticated Gateway/Control UI
-administrators and the local CLI can inspect and cancel existing intents, but
-creation requires an authenticated channel and sender identity. If either is
-missing, OpenClaw refuses creation and asks the operator to retry from an
-authenticated channel conversation.
+Channel owners listed in `commands.ownerAllowFrom` can create, list, and cancel
+intents. Gateway and Control UI administrators, and the local CLI, can only inspect
+and cancel them. Creation needs an authenticated channel and sender, so create
+intents from a channel conversation.
 
 Ask the agent to create the intent and name the event clearly:
 
@@ -38,52 +32,39 @@ Ask the agent to create the intent and name the event clearly:
 When someone mentions the launch checklist, remind me to confirm the rollback owner.
 ```
 
-The agent uses the `intent` tool with a description and trigger keywords. It can also narrow the intent to one conversation channel identifier or sender identifier, set an expiry, reduce or increase the fire budget, or change the cooldown.
+By default the intent applies to the current channel and sender. You can ask the agent to widen it to `anywhere` or `anyone`, or to change these defaults:
 
-The default scope is the current channel and sender. An explicit `anywhere` or
-`anyone` scope still requires the creating sender identity: the matching hook
-cannot safely enforce a senderless owner principal on later channel turns.
-
-Defaults are intentionally conservative:
-
-- cooldown: 24 hours
-- maximum fires: 3
-- expiry: 90 days
-
-The `intent` tool accepts integers or numeric strings for `maxFires` and
-`cooldownSeconds`. `maxFires` must be positive; `cooldownSeconds` may be zero.
-Fractions, negative values, and nonnumeric strings are rejected with an integer
-type error.
+| Setting       | Tool parameter    | Default  | Allowed values             |
+| ------------- | ----------------- | -------- | -------------------------- |
+| Cooldown      | `cooldownSeconds` | 24 hours | Whole seconds, `0` or more |
+| Maximum fires | `maxFires`        | 3        | Whole number, `1` or more  |
+| Expiry        | `expiresAt`       | 90 days  | Future ISO 8601 timestamp  |
 
 For a clock time, the agent should use the existing scheduled-task path instead of creating a standing intent.
 
 ## How matching works
 
-On an eligible user turn, OpenClaw performs a rule-based FTS keyword prefilter over armed intents. A candidate fires only when every term in at least one configured trigger entry appears in the turn. OpenClaw also rechecks channel scope, sender scope, expiry, cooldown, and fire budget against the authoritative SQLite rows in one synchronous transaction. Matching scans at most 256 scoped FTS candidates per turn so a noisy trigger set cannot stall the reply path.
+An intent has one or more trigger entries. It fires when every word of at least one
+entry appears in the message as a whole word. Case does not matter. Chinese,
+Japanese, and Korean text matches anywhere in the message. The channel, sender,
+expiry, cooldown, and remaining fires must also allow it.
 
-No model call occurs in the matching path. On a hit, the main reply receives a bounded hidden context block:
+Matching uses keywords only, not a model. When an intent fires, the agent sees a
+hidden note with its reply:
 
 ```text
 Standing intent (created 2026-07-27): Confirm the rollback owner.
 ```
 
-The matcher increments `fire_count`, records `last_fired_at`, and moves the intent through its explicit lifecycle. A fired intent becomes armed again only after its cooldown. It becomes `done` when its fire budget is exhausted and `expired` when its expiry passes. The Gateway's plugin scheduler runs expiry and cooldown maintenance at the next known deadline. Creating or changing an intent refreshes that deadline; no periodic database checks run when no active intents remain. Startup processes overdue deadlines after a restart.
-
-If the prompt hook times out while matching awaits database admission, its late
-completion cannot consume a fire. Memory Core requires the host's per-handler
-`hookInvocation` capability and checks it before the standing-intent write. An
-unsupported host skips matching without consuming an intent and logs
-`prompt hook invocation support is required; intent matching skipped` through
-the existing hook error policy. The shared database open and other active
-callers continue normally.
-
-TriggerBench finds that prospective recall decays as context grows and can drift into an always-remind heuristic ([arXiv:2606.23459](https://arxiv.org/abs/2606.23459)). Structural matching and fire budgets keep recall independent of conversational context while bounding false alarms.
+If the log shows
+`prompt hook invocation support is required; intent matching skipped`, the runtime
+does not support standing intents and does not use up any fires.
 
 ## List and cancel
 
-Ask the agent to list standing intents when you want to inspect their status, scope, expiry, or fire count.
+Ask the agent to list standing intents to see their status, scope, expiry, and fire count.
 
-Cancellation is always explicit. Ask the agent to cancel a specific intent; the stored row moves to `cancelled` and can no longer fire. OpenClaw never infers cancellation from ordinary conversation. ProEvent reports that proactive systems frequently overact and struggle with event cancellation ([arXiv:2607.17701](https://arxiv.org/abs/2607.17701)), so cancellation is durable state rather than a model judgment.
+Ask the agent to cancel a specific intent to stop it. OpenClaw never cancels one because of something you said in conversation.
 
 ## Lifecycle states
 
@@ -96,7 +77,7 @@ Cancellation is always explicit. Ask the agent to cancel a specific intent; the 
 | `cancelled` | Explicitly cancelled             |
 | `expired`   | Expiry reached                   |
 
-Standing intents live in `agents/<agentId>/agent/openclaw-agent.sqlite`. They add no configuration keys and create no sidecar files.
+A fired intent is armed again after its cooldown. Intents are stored in `agents/<agentId>/agent/openclaw-agent.sqlite` and have no configuration keys.
 
 ## Related
 

@@ -24,7 +24,6 @@ afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
 });
 
-// Detector failures plus cleanup are covered by state-isolation's cleanup-detector case.
 it.each([true, false])(
   "keeps invalid-config errors and cleanup warnings (json=%s)",
   async (json) => {

@@ -11,6 +11,7 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { deferTrajectoryLogRemoval } from "../../trajectory/runtime-log.js";
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
 import { conversationPublication } from "./session-accessor.sqlite-conversation-publication.js";
 import { commitSqliteSessionDeletion } from "./session-accessor.sqlite-deletion.js";
@@ -60,9 +61,9 @@ export function deleteSessionEntryRows(
     deliveryCleanupKeys?: readonly string[];
     validatedEntry?: SessionEntry;
     postimages?: SessionEntryWritePostimages;
+    preparedReferenceOwners?: () => Map<string, string> | undefined;
   } = {},
 ): boolean {
-  // Lifecycle deletion reuses its transaction snapshot; Doctor also supplies validated legacy rows.
   const previousEntry =
     options.validatedEntry ?? readExactSessionEntryRow(database, sessionKey)?.entry;
   if (previousEntry) {
@@ -73,13 +74,13 @@ export function deleteSessionEntryRows(
     database.db,
     db.selectFrom("session_windows").select("session_id").where("session_key", "=", sessionKey),
   ).rows;
-  // Project references once for all retained windows; only winning successors need
-  // their full entry for publication. Unrelated payloads stay out of the writer.
-  const survivingOwners = readSessionReferenceOwners(
-    database,
-    new Set([sessionKey]),
-    windows.map((window) => window.session_id),
-  );
+  const survivingOwners =
+    options.preparedReferenceOwners?.() ??
+    readSessionReferenceOwners(
+      database,
+      new Set([sessionKey]),
+      windows.map((window) => window.session_id),
+    );
   const survivingNodes = new Map(
     [...new Set(survivingOwners.values())].map((key) => [
       key,
@@ -168,6 +169,9 @@ export function deleteSessionEntryRows(
           database.db,
           db.deleteFrom("session_nodes").where("session_key", "=", sessionKey),
         );
+        for (const id of ownedSessionIds) {
+          deferTrajectoryLogRemoval(database, id);
+        }
         conversationPublication.stageRows(database, {
           removedNodes: [sessionKey],
           removedWindows: ownedSessionIds,
@@ -188,12 +192,14 @@ export function deleteLifecycleTargetRows(
   database: OpenClawAgentDatabase,
   target: { canonicalKey: string; storeKeys: string[] },
   snapshot: SqliteLifecycleTargetSnapshot,
+  preparedReferenceOwners?: (sessionKey: string) => Map<string, string> | undefined,
 ): boolean {
   let transcriptInventoryUnchanged = true;
   for (const sessionKey of uniqueStrings([target.canonicalKey, ...target.storeKeys])) {
     const trimmed = sessionKey.trim();
     if (trimmed) {
       const unchanged = deleteSessionEntryRows(database, trimmed, {
+        preparedReferenceOwners: () => preparedReferenceOwners?.(trimmed),
         validatedEntry: snapshot.find((row) => row.sessionKey === trimmed)?.entry,
       });
       transcriptInventoryUnchanged &&= unchanged;
@@ -249,7 +255,6 @@ export function deleteLegacySessionEntryRows(
   publishSessionEntryCacheInvalidation(database, { sessionKey });
 }
 
-/** Move retained generations to the canonical node before removing key aliases. */
 export function rehomeSessionWindows(
   database: OpenClawAgentDatabase,
   canonicalKey: string,
@@ -263,7 +268,6 @@ export function rehomeSessionWindows(
     return;
   }
   const db = getSessionKysely(database.db);
-  // Offline repair can move shared windows whose other logical readers are not in this key set.
   withoutSqliteDatabaseWriteScope(database.db, () =>
     executeSqliteQuerySync(
       database.db,

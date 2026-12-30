@@ -1,19 +1,18 @@
-import { readAcpSessionEntryAsync } from "openclaw/plugin-sdk/acp-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { isPluginOwnedSessionBindingRecord } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import {
   resolveThreadBindingLifecycle,
   unregisterSessionBindingAdapter,
 } from "openclaw/plugin-sdk/conversation-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveNonNegativeIntegerOption } from "openclaw/plugin-sdk/number-runtime";
-import { isAcpSessionKey, normalizeAccountId } from "openclaw/plugin-sdk/routing";
+import { normalizeAccountId } from "openclaw/plugin-sdk/routing";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { runQueuedStoreWrite } from "openclaw/plugin-sdk/sqlite-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   createAccountScopedBindingAdapterV2,
   registerSessionBindingAdapterV2,
+  resolveThreadBindingTargetKind,
   warnPluginSdkDeprecation,
 } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
 import { getTelegramRuntime } from "./runtime.js";
@@ -44,6 +43,7 @@ import {
   type TelegramThreadBindingRecord,
 } from "./thread-bindings-store.js";
 import { resolveTelegramToken } from "./token.js";
+import { buildTelegramConversationId } from "./topic-conversation.js";
 
 const DEFAULT_THREAD_BINDING_IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_THREAD_BINDING_MAX_AGE_MS = 0;
@@ -86,8 +86,6 @@ async function initializeThreadBindingManager(
     return existing;
   }
 
-  // Adapter calls can run in another plugin's instance (for example `/codex detach`),
-  // so persistence keeps the runtime of the Telegram instance that owns this manager.
   const runtime = getTelegramRuntime();
   const persist = params.persist ?? true;
   const idleTimeoutMs = resolveNonNegativeIntegerOption(
@@ -274,7 +272,6 @@ async function initializeThreadBindingManager(
         const existingManager = state.managersByAccountId.get(accountId);
         if (existingManager === manager) {
           state.managersByAccountId.delete(accountId);
-          // Live bindings belong to this manager generation; persisted rows reload on restart.
           for (const binding of listBindingsForAccount(accountId)) {
             state.bindingsByAccountConversation.delete(
               resolveBindingKey({ accountId, conversationId: binding.conversationId }),
@@ -307,7 +304,6 @@ async function initializeThreadBindingManager(
           return null;
         }
         const targetSessionKey = prepared.targetSessionKey.trim();
-        let targetKind: TelegramThreadBindingRecord["targetKind"] = prepared.targetKind;
         if (!targetSessionKey) {
           return null;
         }
@@ -322,30 +318,18 @@ async function initializeThreadBindingManager(
           (existingBinding.targetKind === "subagent") === (prepared.targetKind === "subagent")
             ? existingBinding
             : undefined;
-        const classificationMetadata = { ...previous?.metadata, ...metadata };
-        if (targetKind === "session") {
-          if (isAcpSessionKey(targetSessionKey)) {
-            targetKind = "acp";
-          } else if (!isPluginOwnedSessionBindingRecord({ metadata: classificationMetadata })) {
-            const session = await readAcpSessionEntryAsync({
-              cfg: params.cfg,
-              sessionKey: targetSessionKey,
-              agentId: normalizeOptionalString(metadata.agentId) ?? previous?.agentId,
-              assertCurrent: () => {
-                assertManagerCurrent();
-                assertCurrent?.();
-              },
-            });
-            if (session?.storeReadFailed) {
-              throw new Error(
-                "Telegram binding target could not be classified; retry when session storage is available.",
-              );
-            }
-            if (session?.acp) {
-              targetKind = "acp";
-            }
-          }
-        }
+        const targetKind = await resolveThreadBindingTargetKind({
+          cfg: params.cfg,
+          targetSessionKey,
+          targetKind: prepared.targetKind,
+          metadata: { ...previous?.metadata, ...metadata },
+          agentId: normalizeOptionalString(metadata.agentId) ?? previous?.agentId,
+          channel: "Telegram",
+          assertCurrent: () => {
+            assertManagerCurrent();
+            assertCurrent?.();
+          },
+        });
         assertManagerCurrent();
         assertCurrent?.();
         let conversationId: string | undefined;
@@ -383,7 +367,10 @@ async function initializeThreadBindingManager(
               accountId,
               ...(assertCurrent ? { assertPlatformSendAuthorized: assertCurrent } : {}),
             });
-            conversationId = `${result.chatId}:topic:${result.topicId}`;
+            conversationId = buildTelegramConversationId({
+              chatId: result.chatId,
+              thread: { scope: "forum", id: result.topicId },
+            });
             nativeTopicCreated = true;
           } catch (err) {
             logVerbose(
@@ -413,7 +400,6 @@ async function initializeThreadBindingManager(
           assertCurrent?.();
         }
         mutation.prepare(record);
-        // Memory-only publication must not yield after checking command authority.
         const committed =
           manager.shouldPersistMutations() &&
           (await persistBindingMutation({
@@ -444,7 +430,6 @@ async function initializeThreadBindingManager(
       });
     },
     project: projectSessionBinding,
-    // Reads consume only facts published by this manager after worker commits.
     listBySessionKeyAsync: async (key) => manager.listBySessionKey(key),
     getByConversationAsync: async (ref) => manager.getByConversationId(ref.conversationId),
     inspectByConversationAsync: async (ref) => manager.getByConversationId(ref.conversationId),

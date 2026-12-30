@@ -1,6 +1,8 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isGatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
+import { t } from "../../i18n/index.ts";
 import {
+  cardsWithPendingDrops,
   changedDraftPayload,
   draftPayload,
   planWorkboardCardDrop,
@@ -11,9 +13,9 @@ import {
   selectedWorkboardBoardParams,
   setWorkboardCards,
 } from "./card-state.ts";
-import { loadWorkboard } from "./loading.ts";
+import { loadWorkboard, reloadDispatchedWorkboard } from "./loading.ts";
 import { formatError } from "./normalization-utils.ts";
-import { normalizeCardPayload, normalizeCardsPayload } from "./normalization.ts";
+import { normalizeCardPayload } from "./normalization.ts";
 import {
   getWorkboardRuntime,
   getWorkboardState,
@@ -33,7 +35,13 @@ import type {
 function normalizeDispatchSummary(value: unknown): WorkboardDispatchSummary {
   const countArray = (key: string) =>
     isRecord(value) && Array.isArray(value[key]) ? value[key].length : 0;
+  const failure =
+    isRecord(value) && Array.isArray(value.startFailures) ? value.startFailures[0] : undefined;
   return {
+    firstFailure:
+      isRecord(failure) && typeof failure.title === "string" && typeof failure.error === "string"
+        ? `${failure.title}: ${failure.error}`
+        : null,
     started: countArray("started"),
     failures: countArray("startFailures"),
     promoted: countArray("promoted"),
@@ -58,7 +66,7 @@ export async function saveWorkboardCardDraft(params: WorkboardClientContext) {
     return;
   }
   if (cardId && (!base || base.id !== cardId)) {
-    state.error = "This card changed before editing began. Cancel and reopen it to continue.";
+    state.error = t("workboard.cardChangedBeforeEdit");
     notifyWorkboard(params.host);
     return;
   }
@@ -91,8 +99,8 @@ export async function saveWorkboardCardDraft(params: WorkboardClientContext) {
   } catch (error) {
     const conflict = base && reconcileCardConflict(state, error);
     if (conflict) {
-      rebaseWorkboardDraft(state, conflict.card);
-      state.error = `${conflict.message} Your unsaved edits remain in the form.`;
+      rebaseWorkboardDraft(state, conflict);
+      state.error = t("workboard.editConflict");
     } else {
       state.error = formatError(error);
     }
@@ -129,8 +137,6 @@ export async function addWorkboardCardComment(
       if (state.editingCardId === cardId && state.editingCardBase?.id === cardId) {
         rebaseWorkboardDraft(state, current);
       }
-      // The operator may type another note or switch cards while this request settles.
-      // Clear only the draft that submitted it, preserving the raw text for comparison.
       const draftCardId =
         draftField === "draftCommentBody" ? state.editingCardId : state.detailCardId;
       if (
@@ -146,7 +152,11 @@ export async function addWorkboardCardComment(
   );
 }
 
-function reconcileCardConflict(state: ReturnType<typeof getWorkboardState>, error: unknown) {
+function reconcileCardConflict(
+  state: ReturnType<typeof getWorkboardState>,
+  error: unknown,
+  applyCard = replaceCard,
+) {
   if (
     isGatewayRequestError(error) &&
     error.code === "workboard_conflict" &&
@@ -154,8 +164,8 @@ function reconcileCardConflict(state: ReturnType<typeof getWorkboardState>, erro
     error.details.type === "workboard_card_conflict"
   ) {
     const card = normalizeCardPayload(error.details);
-    replaceCard(state, card);
-    return { card, message: error.message };
+    applyCard(state, card);
+    return card;
   }
   return null;
 }
@@ -174,8 +184,12 @@ export async function moveWorkboardCard(
   if (current.nextCursor && params.beforeCardId !== undefined) {
     return;
   }
-  const cards = current.cards;
+  const cards = cardsWithPendingDrops(current);
   const card = cards.find((candidate) => candidate.id === params.cardId);
+  const dropPlan =
+    card && params.beforeCardId !== undefined
+      ? planWorkboardCardDrop(cards, card, params.status, params.beforeCardId, params.boardFilter)
+      : [];
   const moves =
     params.beforeCardId === undefined
       ? [
@@ -185,9 +199,7 @@ export async function moveWorkboardCard(
             ...(current.nextCursor ? {} : { position: params.position }),
           },
         ]
-      : card
-        ? planWorkboardCardDrop(cards, card, params.status, params.beforeCardId, params.boardFilter)
-        : [];
+      : dropPlan;
   if (!moves.length) {
     return;
   }
@@ -195,8 +207,13 @@ export async function moveWorkboardCard(
   await runWorkboardCardMutation(
     { ...params, cardIds: moves.map((move) => move.id), reconcileConflict: false },
     async (state, client) => {
-      // A recovered older load must not clear an error owned by this move.
       delete getWorkboardRuntime(params.host).loadError;
+      if (dropPlan.length) {
+        for (const move of dropPlan) {
+          state.pendingDrops.set(move.id, { status: params.status, position: move.position });
+        }
+        notifyWorkboard(params.host);
+      }
       try {
         for (const move of moves) {
           const payload =
@@ -213,17 +230,20 @@ export async function moveWorkboardCard(
                     : {}),
                 });
           replaceCard(state, normalizeCardPayload(payload));
+          state.pendingDrops.delete(move.id);
         }
       } catch (error) {
         state.error = formatError(error);
         if (!reconcileCardConflict(state, error)) {
-          // Even a single move can commit before its acknowledgment is lost.
           state.mutationReadiness = "canonical_reload_required";
           state.loaded = false;
           state.loadAttempted = false;
           reloadAfterFailure = true;
         }
       } finally {
+        for (const move of dropPlan) {
+          state.pendingDrops.delete(move.id);
+        }
         if (state.draggedCardId === params.cardId) {
           state.draggedCardId = null;
         }
@@ -248,7 +268,7 @@ type WorkboardCardMutationParams = WorkboardClientContext & {
 export async function runWorkboardCardMutation<T>(
   params: WorkboardCardMutationParams & {
     cardIds?: readonly string[];
-    reconcileConflict?: boolean;
+    reconcileConflict?: false | typeof replaceCard;
   },
   mutate: (state: ReturnType<typeof getWorkboardState>, client: GatewayBrowserClient) => Promise<T>,
 ): Promise<T | false> {
@@ -272,7 +292,7 @@ export async function runWorkboardCardMutation<T>(
     return await mutate(state, params.client);
   } catch (error) {
     if (params.reconcileConflict !== false) {
-      reconcileCardConflict(state, error);
+      reconcileCardConflict(state, error, params.reconcileConflict);
     }
     state.error = formatError(error);
     return false;
@@ -288,17 +308,44 @@ export async function updateWorkboardCardProperties(
   params: WorkboardClientContext & {
     card: WorkboardCard;
     patch: Partial<Pick<WorkboardCard, "priority" | "labels" | "agentId" | "title" | "notes">>;
+    previewInline?: boolean;
   },
 ) {
-  return runWorkboardCardMutation({ ...params, cardId: params.card.id }, async (state, client) => {
-    const payload = await client.request("workboard.cards.update", {
-      id: params.card.id,
-      expectedUpdatedAt: params.card.updatedAt,
-      patch: params.patch,
-    });
-    replaceCard(state, normalizeCardPayload(payload));
-    return true;
-  });
+  const applyCard: typeof replaceCard = params.previewInline
+    ? (state, receipt) => {
+        const index = state.cards.findIndex((card) => card.id === receipt.id);
+        const current = state.cards[index];
+        if (!current || current.updatedAt > receipt.updatedAt) {
+          return;
+        }
+        if (current.position === receipt.position) {
+          setWorkboardCards(state, state.cards.with(index, receipt));
+        } else {
+          replaceCard(state, receipt);
+        }
+      }
+    : replaceCard;
+  return runWorkboardCardMutation(
+    { ...params, cardId: params.card.id, reconcileConflict: applyCard },
+    async (state, client) => {
+      const { card, patch } = params;
+      if (params.previewInline) {
+        state.inlinePreviews.set(card, { ...card, ...patch });
+        notifyWorkboard(params.host);
+      }
+      try {
+        const payload = await client.request("workboard.cards.update", {
+          id: card.id,
+          expectedUpdatedAt: card.updatedAt,
+          patch,
+        });
+        applyCard(state, normalizeCardPayload(payload));
+        return true;
+      } finally {
+        state.inlinePreviews.delete(card);
+      }
+    },
+  );
 }
 
 export async function deleteWorkboardCard(
@@ -327,18 +374,31 @@ export async function deleteWorkboardCard(
 }
 
 export async function archiveWorkboardCard(
-  params: WorkboardCardMutationParams & { archived?: boolean; expectedUpdatedAt?: number },
+  params: WorkboardCardMutationParams & {
+    archived?: boolean;
+    expectedUpdatedAt?: number;
+    previewFilter?: boolean;
+  },
 ) {
   return runWorkboardCardMutation(params, async (state, client) => {
-    const payload = await client.request("workboard.cards.archive", {
-      id: params.cardId,
-      archived: params.archived ?? true,
-      ...(params.expectedUpdatedAt !== undefined
-        ? { expectedUpdatedAt: params.expectedUpdatedAt }
-        : {}),
-    });
-    replaceCard(state, normalizeCardPayload(payload));
-    return true;
+    const archived = params.archived ?? true;
+    if (params.previewFilter) {
+      state.pendingArchives.set(params.cardId, archived);
+      notifyWorkboard(params.host);
+    }
+    try {
+      const payload = await client.request("workboard.cards.archive", {
+        id: params.cardId,
+        archived,
+        ...(params.expectedUpdatedAt !== undefined
+          ? { expectedUpdatedAt: params.expectedUpdatedAt }
+          : {}),
+      });
+      replaceCard(state, normalizeCardPayload(payload));
+      return true;
+    } finally {
+      state.pendingArchives.delete(params.cardId);
+    }
   });
 }
 
@@ -363,16 +423,9 @@ export async function dispatchWorkboard(params: WorkboardClientContext) {
       "workboard.cards.dispatch",
       selectedWorkboardBoardParams(state),
     );
-    const payload = await params.client.request("workboard.cards.list", {});
-    const normalized = normalizeCardsPayload(payload);
-    setWorkboardCards(state, normalized.cards);
-    state.statuses = normalized.statuses;
-    state.nextCursor = normalized.nextCursor;
-    state.boards = normalized.boards;
-    state.lastDispatchSummary = normalizeDispatchSummary(dispatchResult);
-    // A teardown may have invalidated this in-flight dispatch. Keep its cached
-    // result reload-required so reconnect cannot treat an old completion as canonical.
-    state.loaded = workboardMutationsReady(state);
+    if (await reloadDispatchedWorkboard(params)) {
+      state.lastDispatchSummary = normalizeDispatchSummary(dispatchResult);
+    }
   } catch (error) {
     state.error = formatError(error);
   } finally {

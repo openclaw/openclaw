@@ -65,8 +65,6 @@ it.each(["confirmed", "rejected"] as const)(
       await expect(first).resolves.toBe(false);
       await Promise.race([latestDispatched.promise, latest]);
       expect(patch).toHaveBeenCalledTimes(2);
-      // The latest choice is already visible and its RPC is still held. The older
-      // failure must not describe that choice as failed, even transiently.
       expect.soft(pane.state.chatError).toBeNull();
       expect.soft(pane.state.lastError).toBeNull();
       expect(selectedChatSessionRow(pane.state)).toMatchObject({ thinkingLevel: "low" });

@@ -10,7 +10,6 @@ export async function beginTuiShutdown(params: {
   requestFinish: () => void;
   onError: (error: unknown) => void;
 }): Promise<void> {
-  // Stop referenced animations before transport teardown can stall or redraw.
   params.disposeStatus();
   try {
     const errors: unknown[] = [];
@@ -22,7 +21,6 @@ export async function beginTuiShutdown(params: {
         errors.push(result.reason);
       }
     }
-    // Terminal ownership must be released even when transport teardown fails.
     try {
       await params.stopTui();
     } catch (error) {

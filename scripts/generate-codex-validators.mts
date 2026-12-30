@@ -19,7 +19,11 @@ export async function generateCodexValidators(options: { check?: boolean } = {})
     schema,
     context,
   }));
-  const runtime = await compileStandaloneValidators(entries, { resolveDir: repoRoot });
+  const runtime = await compileStandaloneValidators(entries, {
+    resolveDir: repoRoot,
+    shareSchemaFunctions: true,
+    hoistSchemaFunctions: true,
+  });
   const declarations = Object.keys(schemas)
     .map(
       (name) =>
@@ -27,11 +31,7 @@ export async function generateCodexValidators(options: { check?: boolean } = {})
     )
     .join("\n");
   const outputs: Array<[extension: string, source: string]> = [
-    [
-      "js",
-      standaloneValidatorHeader(command, { additionalLintRules: ["eslint/no-param-reassign"] }) +
-        runtime,
-    ],
+    ["js", standaloneValidatorHeader(command) + runtime],
     ["d.ts", standaloneValidatorHeader(command, { declaration: true }) + declarations],
     ["json", JSON.stringify({ context, schemas })],
   ];

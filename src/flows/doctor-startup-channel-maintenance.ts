@@ -18,7 +18,6 @@ function warningPath(warning: string): string | undefined {
   return warning.match(/^\s*-?\s*(channels\.[^\s:]+)/)?.[1];
 }
 
-/** Collect read-only channel doctor preview warnings as structured findings. */
 export async function collectChannelPreviewWarningHealthFindings(params: {
   cfg: OpenClawConfig;
   allowExec?: boolean;
@@ -53,7 +52,6 @@ export async function collectChannelPreviewWarningHealthFindings(params: {
   });
 }
 
-/** Runs channel plugin startup maintenance when doctor fix mode explicitly permits repairs. */
 export async function maybeRunDoctorStartupChannelMaintenance(params: {
   cfg: OpenClawConfig;
   runtime: DoctorStartupMaintenanceRuntime;
@@ -65,7 +63,6 @@ export async function maybeRunDoctorStartupChannelMaintenance(params: {
   await runChannelPluginStartupMaintenance({
     cfg: params.cfg,
     env: process.env,
-    // Doctor maps startup warnings to terminal errors so repair output is visible.
     log: {
       info: (message) => params.runtime.log(message),
       warn: (message) => params.runtime.error(message),

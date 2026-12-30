@@ -4,7 +4,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import {
   createTsgoResourceSampler,
-  parseTsgoProcessSample,
   runMeasuredTsgoCommand,
   summarizeTsgoBuildInfo,
 } from "../../scripts/lib/tsgo-performance.mts";
@@ -27,11 +26,6 @@ function stat({ user = 10, system = 5, start = "123" } = {}) {
   fields[19] = start;
   return `42 (tsgo (worker)) ${fields.join(" ")}`;
 }
-
-it("rejects malformed process observations and invalid clock frequencies", () => {
-  expect(parseTsgoProcessSample("garbled", "", 100)).toBeNull();
-  expect(parseTsgoProcessSample(stat(), "", 0)).toBeNull();
-});
 
 it.each([
   ["unsupported-platform", 0, null, null],

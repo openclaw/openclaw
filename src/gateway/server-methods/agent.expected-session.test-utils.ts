@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to share its existing Gateway fixture and module graph.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   dailySessionResetConfig,
@@ -148,10 +147,7 @@ describe("gateway expected-session admission", () => {
         },
       );
 
-      const call = await waitForAgentCommandCall<{
-        sessionId?: string;
-        sessionKey?: string;
-      }>();
+      const call = await waitForAgentCommandCall();
       expect(call.sessionKey).toBe("agent:main:main");
       expect(call.sessionId).toBe("expected-stale-session-id");
       expect(getCapturedEntry()?.sessionId).toBe("expected-stale-session-id");
