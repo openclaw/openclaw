@@ -312,6 +312,43 @@ it.each([
   expect(rows[0]?.shown).toContain("Full answer.");
 });
 
+const readThenCapped = (extra: object = {}) => [
+  message("user", "Read the notes.", 1),
+  message("assistant", [{ type: "toolCall", id: "read-notes", name: "read", arguments: {} }], 2, {
+    ...provider,
+    runId: "capped-run",
+    stopReason: "toolUse",
+  }),
+  tool("read-notes", 3, { runId: "capped-run" }),
+  cappedReply({
+    content: omitted,
+    __openclaw: { id: "capped-reply", truncated: true, reason: "oversized" },
+    ...extra,
+  }),
+];
+
+it.each([
+  ["has not been recovered", undefined],
+  ["is recovered as stopped", { stopReason: "aborted", openclawAbort: { aborted: true } }],
+  ["is recovered as failed", { stopReason: "error", errorMessage: "Provider failed." }],
+])("keeps work inline while an oversized reply %s", (_state, outcome) => {
+  const items = collapse(readThenCapped(), () =>
+    outcome ? { role: "assistant", content: [fullAnswer], ...outcome } : undefined,
+  );
+
+  expect(items.some((item) => item.kind === "work-group")).toBe(false);
+});
+
+it("folds the work once an oversized reply is recovered as completed", () => {
+  const items = collapse(readThenCapped(), () => ({
+    role: "assistant",
+    content: [fullAnswer],
+    stopReason: "stop",
+  }));
+
+  expect(JSON.stringify(items.find((item) => item.kind === "work-group"))).toContain("read-notes");
+});
+
 it("partitions a retained full reply after the live expansion is gone", () => {
   const items = collapse([message("user", "Recover it.", 1), cappedReply({ stopReason: "stop" })]);
   const rows = items.flatMap((item) =>

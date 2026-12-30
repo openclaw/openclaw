@@ -22,7 +22,7 @@ import {
   isProviderVoiceTranscript,
   resolveAssistantReplyPhase,
 } from "./chat-assistant-reply.ts";
-import { splitReasoningContent } from "./chat-message-recovery.ts";
+import { resolveCappedMessageId, splitReasoningContent } from "./chat-message-recovery.ts";
 import {
   isHandoffBoundaryItem,
   readHandoffDisplay,
@@ -275,6 +275,30 @@ function hasWorkAuthor(turn: TurnRenderItem[], start: number, end: number): bool
   return foundAuthor;
 }
 
+function turnHasUnsettledCappedReply(
+  turn: TurnRenderItem[],
+  recoveredMessage?: (message: unknown) => unknown,
+): boolean {
+  return turn.some(
+    (item) =>
+      item.kind === "group" &&
+      item.messages.some(({ message }) => {
+        if (
+          !resolveCappedMessageId(message, "assistant") ||
+          asRecord(asRecord(message)?.["__openclaw"])?.reason !== "oversized" ||
+          typeof asRecord(message)?.stopReason === "string" ||
+          assistantMessageIsInterrupted(message)
+        ) {
+          return false;
+        }
+        const recovered = asRecord(recoveredMessage?.(message));
+        return (
+          !recovered || recovered.stopReason === "error" || assistantMessageIsInterrupted(recovered)
+        );
+      }),
+  );
+}
+
 function splitMixedWorkGroup(
   group: MessageGroup,
   recoveredMessage?: (message: unknown) => unknown,
@@ -457,7 +481,7 @@ export function collapseCompletedTurnWork(
       turn.some(
         (item) => item.kind === "stream-run" || (item.kind === "group" && item.isStreaming),
       );
-    if (isLive) {
+    if (isLive || turnHasUnsettledCappedReply(turn, opts.recoveredMessage)) {
       result.push(...turn);
       continue;
     }
