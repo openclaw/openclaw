@@ -1,15 +1,14 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
-import { parseModelRef } from "openclaw/plugin-sdk/model-ref-parse";
 import type { ProviderAuthMethod, ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
 import { LiveModelCatalogHttpError } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
+import { resolveAgentDefaultModelParams } from "openclaw/plugin-sdk/provider-model-shared";
 import { applyAgentDefaultModelPrimary } from "openclaw/plugin-sdk/provider-onboard";
 import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { WizardCancelledError, type WizardPrompter } from "openclaw/plugin-sdk/setup";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
-import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   isHostedOllamaCloud,
   OLLAMA_CLOUD_DEFAULT_MODELS,
@@ -418,41 +417,13 @@ function resolveOllamaFallbackRejection(
     return `Ollama model ${model.name} does not report a usable chat limit`;
   }
   const native = (configured.api ?? "ollama") === "ollama";
-  const defaults = projected.agents?.defaults;
-  const primary = defaults?.model;
-  const modelRef = typeof primary === "string" ? primary : primary?.primary;
-  const defaultModelParams = native
-    ? (() => {
-        if (!modelRef) {
-          return undefined;
-        }
-        const direct = asOptionalRecord(defaults?.models?.[modelRef]?.params);
-        if (direct) {
-          return direct;
-        }
-        const selected = parseModelRef(modelRef, "ollama", { allowPluginNormalization: false });
-        for (const [key, entry] of Object.entries(defaults?.models ?? {})) {
-          if (key.indexOf("/") <= 0) {
-            continue;
-          }
-          const candidate = parseModelRef(key, "ollama", { allowPluginNormalization: false });
-          if (
-            candidate?.provider === "ollama" &&
-            candidate.model.toLowerCase() === selected?.model.toLowerCase()
-          ) {
-            return asOptionalRecord(entry.params);
-          }
-        }
-        return undefined;
-      })()
-    : undefined;
   const contextTokens = Math.min(
     configured.contextWindow,
     configured.contextTokens ?? configured.contextWindow,
     (native
       ? resolveOllamaConfiguredNumCtx({
           params: {
-            ...defaultModelParams,
+            ...resolveAgentDefaultModelParams(projected, "ollama", configured.id),
             ...configured.params,
           },
         })

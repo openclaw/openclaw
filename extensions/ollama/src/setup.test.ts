@@ -1141,11 +1141,12 @@ describe("Ollama non-interactive onboarding", () => {
     const { configure, runtime } = startNonInteractive(
       {
         fallbackCapabilities: true,
-        tags: [...embeddingNames, "tiny-chat", "qwen2.5-coder:7b"],
-        show: { "tiny-chat": 2_048, "qwen2.5-coder:7b": 32_768 },
+        tags: [...embeddingNames, "tiny-chat", "capped-chat", "qwen2.5-coder:7b"],
+        show: { "tiny-chat": 2_048, "capped-chat": 32_768, "qwen2.5-coder:7b": 32_768 },
         capabilities: {
           ...Object.fromEntries(embeddingNames.map((name) => [name, ["embedding", "tools"]])),
           "tiny-chat": ["tools"],
+          "capped-chat": ["tools"],
           "qwen2.5-coder:7b": ["tools"],
         },
         pullResponse: new Response('{"error":"disk full"}\n', { status: 200 }),
@@ -1157,6 +1158,7 @@ describe("Ollama non-interactive onboarding", () => {
               primary: "openai/gpt-5.6-luna",
               fallbacks: ["anthropic/claude-sonnet-4-6"],
             },
+            models: { "ollama/capped-chat": { params: { num_ctx: 2_048 } } },
           },
         },
       },

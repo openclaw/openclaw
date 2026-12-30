@@ -30,11 +30,10 @@ import {
   resolveProviderModelRoutes,
 } from "../../plugins/provider-model-routes.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
-import { configuredModelKey } from "../configured-provider-model.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { mergeConfiguredRequestThinking } from "../model-catalog-metadata.js";
 import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
-import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
+import { resolveAgentDefaultModelParams } from "../model-selection-normalize.js";
 import {
   resolveBuiltInModelSuppressionFromManifest,
   shouldUnconditionallySuppress,
@@ -308,44 +307,11 @@ export function applyConfiguredProviderOverrides(params: {
   const requestTimeoutMs = finiteSecondsToTimerSafeMilliseconds(providerConfig?.timeoutSeconds, {
     floorSeconds: true,
   });
-  const defaultModelParams = (() => {
-    const configuredModels = params.cfg?.agents?.defaults?.models;
-    if (!configuredModels) {
-      return undefined;
-    }
-    const directKeys = [
-      configuredModelKey(params.cfg, params.provider, params.modelId),
-      `${params.provider}/${params.modelId}`,
-    ];
-    for (const key of directKeys) {
-      const direct = readModelParams(configuredModels[key]?.params);
-      if (direct) {
-        return direct;
-      }
-    }
-
-    const normalizedProvider = normalizeProviderId(params.provider);
-    const normalizedModelId = normalizeStaticProviderModelId(normalizedProvider, params.modelId)
-      .trim()
-      .toLowerCase();
-    for (const [rawKey, entry] of Object.entries(configuredModels)) {
-      const slashIndex = rawKey.indexOf("/");
-      if (slashIndex <= 0) {
-        continue;
-      }
-      const candidateProvider = rawKey.slice(0, slashIndex);
-      const candidateModelId = rawKey.slice(slashIndex + 1);
-      if (
-        normalizeProviderId(candidateProvider) === normalizedProvider &&
-        normalizeStaticProviderModelId(normalizedProvider, candidateModelId)
-          .trim()
-          .toLowerCase() === normalizedModelId
-      ) {
-        return readModelParams(entry.params);
-      }
-    }
-    return undefined;
-  })();
+  const defaultModelParams = resolveAgentDefaultModelParams(
+    params.cfg,
+    params.provider,
+    params.modelId,
+  );
   const discoveredHeaders = sanitizeModelHeaders(discoveredModel?.headers);
   const requestParams = {
     provider: params.provider,

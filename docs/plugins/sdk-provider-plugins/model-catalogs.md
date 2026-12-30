@@ -20,6 +20,10 @@ must not contain "via". Pickers and errors show the provider separately.
 `normalizeOpenRouterModelFamilyId` (strips `openrouter/` and a leading `~` for family detection only), and
 `splitTrailingAuthProfile` (separates an auth profile but keeps version and quantization suffixes).
 
+`resolveAgentDefaultModelParams(config, provider, modelId)` from
+`openclaw/plugin-sdk/provider-model-shared` reads saved per-model defaults with the
+same exact-key and normalized-key lookup used by the native model runtime.
+
 ## Live model discovery
 
 Bundled providers with an OpenAI-compatible `/models` API must list models live, through this option or a
