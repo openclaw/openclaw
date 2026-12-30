@@ -483,6 +483,15 @@ describe("direct CLI command continuity", () => {
 
   it.each([
     { name: "ordinary turn", expected: "automatic" },
+    { name: "private WebChat wake", privateExecWake: "unmarked" as const, expected: "local" },
+    {
+      name: "marked exec report pending final route checks",
+      execCompletion: true as const,
+      finalAnswerOnly: true,
+      messageChannel: "discord",
+      currentChannelId: "channel:123",
+      expected: "conditional",
+    },
     {
       name: "withheld exec report",
       privateExecWake: "withheld" as const,
@@ -538,6 +547,17 @@ describe("direct CLI command continuity", () => {
       try {
         const prompt = context.params.prompt;
         expect(prompt).toContain("child follow-up finished");
+        if (expected === "local") {
+          expect(prompt).toContain("Final text stays private");
+          expect(prompt).toContain("without `target` posts to this session's chat");
+          expect(prompt).not.toContain("target required this turn");
+        }
+        if (expected === "conditional") {
+          expect(prompt).toContain(
+            "only if the original conversation and account are still eligible",
+          );
+          expect(prompt).toContain("Do not send it separately");
+        }
         if (expected === "withheld") {
           expect(prompt).toContain("Do not send this result");
           expect(prompt).not.toContain("message(action=send)");

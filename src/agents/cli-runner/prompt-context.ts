@@ -109,6 +109,8 @@ export function buildCliVisibleReplyGuidance(
     | "currentChannelId"
     | "sourceReplyDeliveryMode"
     | "privateExecWake"
+    | "execCompletion"
+    | "finalAnswerOnly"
   >,
   options: Pick<
     Parameters<typeof buildHarnessVisibleReplyGuidance>[0],
@@ -118,10 +120,13 @@ export function buildCliVisibleReplyGuidance(
   if (params.privateExecWake === "withheld") {
     return "The original report route could not be verified. Do not send this result. Final text stays private.";
   }
+  if (params.execCompletion && params.finalAnswerOnly) {
+    return "Give the result in your final answer. OpenClaw sends it only if the original conversation and account are still eligible. Otherwise it stays private. Do not send it separately.";
+  }
   return buildHarnessVisibleReplyGuidance({
     ...options,
-    sourceReplyDeliveryMode:
-      params.privateExecWake === "unmarked" ? "message_tool_only" : params.sourceReplyDeliveryMode,
+    sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+    privateFinal: params.privateExecWake === "unmarked",
     currentConversation: {
       agentSessionKey: params.sessionKey,
       currentChannelProvider: params.messageChannel ?? params.messageProvider,
