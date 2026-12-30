@@ -424,7 +424,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
       return undefined;
     }
     const recheck = requestedNative
-      ? await published.recheckNativeLogin?.({ force: true })
+      ? await published.recheckNativeLogin?.({ reason: "account-switch" })
       : await published.recheckNativeLogin?.();
     let nativeCatalog: ModelCatalogSnapshot | undefined;
     const nativeOwner = published.pluginRegistry?.agentHarnesses.find(({ harness }) =>

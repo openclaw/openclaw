@@ -28,7 +28,10 @@ import type {
   PreparedModelRuntimeAuth,
   PreparedModelRuntimeAuthScope,
 } from "./prepared-model-runtime-auth.js";
-import type { PreparedModelRuntimeCatalogAccessParams } from "./prepared-model-runtime.catalog-contract.js";
+import type {
+  PreparedModelRuntimeCatalogAccess,
+  PreparedModelRuntimeCatalogAccessParams,
+} from "./prepared-model-runtime.catalog-contract.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { runWithPreparedPluginGeneration } from "./prepared-model-runtime.plugin-lifetime.js";
 import { preparedSyntheticAuthProviderScope } from "./prepared-model-runtime.synthetic-auth.js";
@@ -532,7 +535,7 @@ export function createNativeLoginRecheck(
   owner: PreparedModelCatalogAuthOwner,
   eligibleProviders: readonly string[],
   publish: (auth: PreparedModelCatalogAuth) => void,
-): (options?: { force?: boolean }) => void | Promise<void | false> {
+): PreparedModelRuntimeCatalogAccess["recheckNativeLogin"] {
   const { owners, index } = owner.pluginGeneration.pluginMetadataSnapshot;
   const refs = new Set(listManifestSyntheticAuthProviderRefs(index).map(owner.normalizeProvider));
   const providerIds = eligibleProviders.filter(
@@ -540,8 +543,8 @@ export function createNativeLoginRecheck(
   );
   let checkedAt = Date.now();
   let pending: Promise<void | false> | undefined;
-  let pendingForced = false;
-  const recheck = async (force: boolean) => {
+  let pendingSwitch = false;
+  const recheck = async (accountSwitch: boolean) => {
     owner.assertCurrent();
     const { input, env } = owner.agentFacts;
     const signal = AbortSignal.any([owner.retirementSignal, AbortSignal.timeout(180_000)]);
@@ -552,8 +555,7 @@ export function createNativeLoginRecheck(
       },
       async () => {
         const credentials = await prepareAmbientAgentCredentialsForDiscovery({
-          // Native providers can also cache a probe by configuration identity.
-          config: force ? { ...input.config } : input.config,
+          config: accountSwitch ? { ...input.config } : input.config,
           env,
           workspaceDir: input.workspaceDir,
           authoritativeSyntheticAuthProviderRefs: providerIds,
@@ -584,22 +586,26 @@ export function createNativeLoginRecheck(
       },
     );
   };
-  const check = (options?: { force?: boolean }): void | Promise<void | false> => {
+  const check: PreparedModelRuntimeCatalogAccess["recheckNativeLogin"] = (options) => {
     const now = Date.now();
+    const accountSwitch = options?.reason === "account-switch";
     if (pending) {
-      if (options?.force && !pendingForced) {
+      if (accountSwitch && !pendingSwitch) {
         return pending.then(() => check(options));
       }
       return pending;
     }
-    if (!providerIds.length || (!options?.force && now - checkedAt < NATIVE_LOGIN_RECHECK_MS)) {
+    if (
+      !providerIds.length ||
+      (!accountSwitch && !options?.force && now - checkedAt < NATIVE_LOGIN_RECHECK_MS)
+    ) {
       return undefined;
     }
     checkedAt = now;
-    pendingForced = options?.force === true;
+    pendingSwitch = accountSwitch;
     pending = runInDetachedAsyncContext(async () => {
       owner.assertCurrent();
-      await runWithPreparedPluginGeneration(owner, () => recheck(pendingForced));
+      await runWithPreparedPluginGeneration(owner, () => recheck(accountSwitch));
     })
       .catch((error: unknown) => {
         if (
@@ -608,7 +614,7 @@ export function createNativeLoginRecheck(
         ) {
           log.warn(`native login recheck failed: ${formatErrorMessage(error)}`);
         }
-        return pendingForced ? (false as const) : undefined;
+        return accountSwitch ? (false as const) : undefined;
       })
       .finally(() => {
         pending = undefined;

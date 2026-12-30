@@ -93,7 +93,10 @@ export type PreparedModelRuntimeSnapshot = Omit<PublishedModelCatalogOwnerCandid
       published: ModelCatalogSnapshot;
     }>;
     refreshExpiredModelCatalog?: () => void;
-    recheckNativeLogin?: (options?: { force?: boolean }) => void | Promise<void | false>;
+    recheckNativeLogin?: (options?: {
+      force?: boolean;
+      reason?: "account-switch";
+    }) => void | Promise<void | false>;
     readPublishedModels?: () => ReadonlyMap<string, readonly Model[]> | undefined;
     loadFullModelCatalog?: (
       options?: PreparedModelCatalogRefreshOptions,

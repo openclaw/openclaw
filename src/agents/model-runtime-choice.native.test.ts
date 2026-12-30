@@ -523,13 +523,13 @@ it.each([
       }),
     });
     const profileId = login === "second" ? "anthropic:second" : "anthropic:claude-cli";
-    const recheckNativeLogin = vi.fn(async (options?: { force?: boolean }) => {
-      if (login === "failed" && options?.force) {
+    const recheckNativeLogin = vi.fn(async (options?: { reason?: "account-switch" }) => {
+      if (login === "failed" && options?.reason === "account-switch") {
         return false as const;
       }
       if (
         (login === "signed-out" || login === "implicit-missing" || login === "implicit-unlisted") &&
-        options?.force
+        options?.reason === "account-switch"
       ) {
         Object.assign(owner, { authModes: {} });
       }
@@ -578,7 +578,7 @@ it.each([
         kind: "unavailable",
         message: expect.stringMatching(/retired.*different profile ID/i),
       });
-      expect(recheckNativeLogin).not.toHaveBeenCalledWith({ force: true });
+      expect(recheckNativeLogin).not.toHaveBeenCalledWith({ reason: "account-switch" });
     }
     if (choice.kind === "ready" && allowed) {
       current = false;

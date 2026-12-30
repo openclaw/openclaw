@@ -167,6 +167,24 @@ it("publishes native login recovery on forced admission recheck without waiting 
   expect(readAuth().authStore.profiles).toEqual(sharedProfiles);
 });
 
+it("shares a signed-out provider capture across sequential subagent recovery attempts", async () => {
+  await using resources = new AsyncDisposableStack();
+  const { recheck, readAuth } = fixture(resources);
+  const captures = new WeakSet<object>();
+  const status = vi.fn();
+  native.probe.mockImplementation(async ({ config }) => {
+    if (config && !captures.has(config)) {
+      captures.add(config);
+      status();
+    }
+    return undefined;
+  });
+  await recheck({ force: true });
+  await recheck({ force: true });
+  expect(status).toHaveBeenCalledOnce();
+  expect(readAuth().authModes[native.id]).toBeUndefined();
+});
+
 it("refreshes a config-scoped native probe for an explicit switch inside the TTL", async () => {
   await using resources = new AsyncDisposableStack();
   const { recheck, readAuth } = fixture(resources);
@@ -186,10 +204,10 @@ it("refreshes a config-scoped native probe for an explicit switch inside the TTL
   signedIn = false;
   await recheck();
   expect(native.probe).toHaveBeenCalledOnce();
-  await recheck({ force: true });
+  await recheck({ reason: "account-switch" });
   expect(readAuth().authModes[native.id]).toBeUndefined();
   signedIn = true;
-  await recheck({ force: true });
+  await recheck({ reason: "account-switch" });
   expect(readAuth().authModes[native.id]).toMatchObject({ source: "native" });
 });
 
@@ -199,7 +217,7 @@ it("clears an earlier login when the native provider throws on forced refresh", 
   native.probe.mockResolvedValueOnce(nativeLogin);
   await tick(recheck);
   native.probe.mockRejectedValueOnce(new Error("native provider unavailable"));
-  await recheck({ force: true });
+  await recheck({ reason: "account-switch" });
   expect(readAuth().authModes[native.id]).toBeUndefined();
 });
 
@@ -211,7 +229,7 @@ it("reports a failed forced check even when the last successful login remains ca
   publish.mockImplementationOnce(() => {
     throw new Error("failed to publish refreshed credentials");
   });
-  expect(await recheck({ force: true })).toBe(false);
+  expect(await recheck({ reason: "account-switch" })).toBe(false);
   expect(readAuth().authModes[native.id]).toMatchObject({ source: "native" });
 });
 
@@ -221,7 +239,7 @@ it("coalesces explicit switches behind an older discovery probe", async () => {
   const discovery = createDeferredCore<typeof nativeLogin>();
   native.probe.mockImplementationOnce(() => discovery.promise);
   await tick(recheck);
-  const switches = [recheck({ force: true }), recheck({ force: true })];
+  const switches = [recheck({ reason: "account-switch" }), recheck({ reason: "account-switch" })];
   discovery.resolve(nativeLogin);
   await Promise.all(switches);
   expect(native.probe).toHaveBeenCalledTimes(2);
