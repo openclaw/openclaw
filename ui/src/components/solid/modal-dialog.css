@@ -132,7 +132,7 @@ openclaw-modal-dialog {
   flex: auto;
 }
 
-@media (min-width: 641px) {
+@media not all and (max-width: 640px) {
   .oc-modal-dialog openclaw-modal-actions {
     width: fit-content;
     margin-inline-start: auto;
@@ -252,7 +252,15 @@ openclaw-modal-dialog:has(.chat-provider-review-dialog .btn:nth-child(4)) {
   z-index: 1;
   inset-block-end: 0;
   padding-block: var(--space-3) var(--overlay-modal-padding);
-  border-image: linear-gradient(var(--overlay-modal-surface) 0 0) fill 0 / 0 / 0 100vw;
+
+  &::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset-block: 0;
+    inset-inline: -100vw 0;
+    background: var(--overlay-modal-surface);
+  }
 }
 
 openclaw-modal-dialog.fullscreen {
