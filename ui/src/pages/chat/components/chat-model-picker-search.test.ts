@@ -129,76 +129,38 @@ it("matches uppercase ASCII references under Turkish locale while keeping locali
     .mockImplementation(function (this: string) {
       return this.replaceAll("I", "ı").replaceAll("İ", "i").toLowerCase();
     });
+  const model = (
+    providerLabel: string,
+    modelId: string,
+    name: string,
+    preference?: "favorite",
+  ): ChatModelSearchCatalog["rows"][number] => ({
+    key: `${providerLabel}/${modelId}`,
+    list: "models",
+    name,
+    providerLabel,
+    reference: `${providerLabel}/${modelId}`,
+    modelId,
+    preference,
+    disabled: false,
+    selected: false,
+    hasShortcut: true,
+  });
   const catalog: ChatModelSearchCatalog = {
     providers: [],
     lists: ["models"],
     rows: [
-      {
-        key: "mistral/demo",
-        list: "models",
-        name: "demo",
-        providerLabel: "mistral",
-        reference: "mistral/demo",
-        modelId: "demo",
-        disabled: false,
-        selected: false,
-        hasShortcut: true,
-      },
-      {
-        key: "mistral/demo-plus",
-        list: "models",
-        name: "demo plus",
-        providerLabel: "mistral",
-        reference: "mistral/demo-plus",
-        modelId: "demo-plus",
-        disabled: false,
-        selected: false,
-        hasShortcut: true,
-      },
-      {
-        key: "openai/mistral-demo",
-        list: "models",
-        name: "mistral demo",
-        providerLabel: "openai",
-        reference: "openai/mistral-demo",
-        modelId: "mistral-demo",
-        disabled: false,
-        selected: false,
-        hasShortcut: true,
-      },
-      {
-        key: "example/item-id",
-        list: "models",
-        name: "widget",
-        providerLabel: "example",
-        reference: "example/item-id",
-        modelId: "item-id",
-        disabled: false,
-        selected: false,
-        hasShortcut: true,
-      },
-      {
-        key: "example/tr-city",
-        list: "models",
-        name: "İstanbul Özel".toLocaleLowerCase("tr-TR"),
-        providerLabel: "example",
-        reference: "example/tr-city",
-        modelId: "tr-city",
-        disabled: false,
-        selected: false,
-        hasShortcut: true,
-      },
-      {
-        key: "example/tr-light",
-        list: "models",
-        name: "Işık Model".toLocaleLowerCase("tr-TR"),
-        providerLabel: "example",
-        reference: "example/tr-light",
-        modelId: "tr-light",
-        disabled: false,
-        selected: false,
-        hasShortcut: true,
-      },
+      model("mistral", "demo", "demo"),
+      model("mistral", "demo-plus", "demo plus"),
+      model("openai", "mistral-demo", "mistral demo"),
+      model("example", "other", "ITEM-ID Plus"),
+      model("example", "item-id", "widget"),
+      model("example", "tr-city", "istanbul özel"),
+      model("example", "tr-light", "ışık model"),
+      model("custom", "ışık", "Demo"),
+      model("custom", "οσ", "Demo", "favorite"),
+      model("custom", "ος", "Demo"),
+      model("LIMITED", "IŞIK", "Demo"),
     ],
   };
   const fixture = createRoot((dispose) => {
@@ -211,49 +173,30 @@ it("matches uppercase ASCII references under Turkish locale while keeping locali
     return { dispose, view, query: search.updateQuery };
   });
   try {
-    flush();
-    for (const query of ["MISTRAL/DEMO", "mistral/demo"]) {
+    for (const [query, expected] of [
+      ["MISTRAL/DEMO", ["mistral/demo", "mistral/demo-plus"]],
+      ["mistral/demo", ["mistral/demo", "mistral/demo-plus"]],
+      ["ITEM-ID", ["example/item-id", "example/other"]],
+      ["MISTRAL DEMO", ["mistral/demo", "mistral/demo-plus", "openai/mistral-demo"]],
+      ["istanbul", ["example/tr-city"]],
+      ["İSTANBUL", ["example/tr-city"]],
+      ["ışık model", ["example/tr-light"]],
+      ["IŞIK MODEL", ["example/tr-light"]],
+      ["CUSTOM/IŞIK", ["custom/ışık"]],
+      ["custom/ος", ["custom/ος"]],
+      ["LIMITED", ["LIMITED/IŞIK"]],
+      ["LIMITED/IŞIK", ["LIMITED/IŞIK"]],
+      ["limited demo", ["LIMITED/IŞIK"]],
+      ["isik", []],
+    ] satisfies [string, string[]][]) {
       fixture.query(query);
       flush();
       expect(
         fixture.view.matches().map(({ row }) => row.key),
         query,
-      ).toEqual(["mistral/demo", "mistral/demo-plus"]);
-      expect(fixture.view.row("mistral/demo"), query).toMatchObject({ hidden: false, rank: 0 });
-      expect(fixture.view.highlighted(), query).toBe("mistral/demo");
+      ).toEqual(expected);
+      expect(fixture.view.highlighted(), query).toBe(expected[0]);
     }
-
-    fixture.query("ITEM-ID");
-    flush();
-    expect(fixture.view.matches().map(({ row }) => row.key)).toEqual(["example/item-id"]);
-
-    fixture.query("MISTRAL DEMO");
-    flush();
-    expect(fixture.view.matches().map(({ row }) => row.key)).toEqual([
-      "mistral/demo",
-      "mistral/demo-plus",
-      "openai/mistral-demo",
-    ]);
-
-    for (const query of ["istanbul", "İSTANBUL"]) {
-      fixture.query(query);
-      flush();
-      expect(
-        fixture.view.matches().map(({ row }) => row.key),
-        query,
-      ).toEqual(["example/tr-city"]);
-    }
-    for (const query of ["ışık", "IŞIK"]) {
-      fixture.query(query);
-      flush();
-      expect(
-        fixture.view.matches().map(({ row }) => row.key),
-        query,
-      ).toEqual(["example/tr-light"]);
-    }
-    fixture.query("isik");
-    flush();
-    expect(fixture.view.matches()).toEqual([]);
   } finally {
     fixture.dispose();
     toLocaleLowerCaseSpy.mockRestore();
