@@ -1657,16 +1657,13 @@ async function buildResponsesPayload(
     return assistantReply();
   }
   const forkCompletion = readForkedContextCompletion(input);
-  if (
-    /forked subagent context qa check/i.test(splitMockConversationContext(prompt).current) ||
-    forkCompletion
-  ) {
+  if (/forked subagent context qa check/i.test(currentPrompt) || forkCompletion) {
     if (forkCompletion) {
       if (completedToolName === "message") {
         return buildAssistantEvents("NO_REPLY");
       }
       // Internal child-settlement turns return final text through the requester route.
-      const internalDelivery = splitMockConversationContext(prompt).current.includes(
+      const internalDelivery = currentPrompt.includes(
         "[Subagent Context] Child completion delivery is internal;",
       );
       return canCallMessage && !internalDelivery
@@ -1696,8 +1693,8 @@ async function buildResponsesPayload(
     }
     return assistantReply();
   }
-  if (/tool continuity check/i.test(prompt) && !hasCompletedToolOutput) {
-    return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(prompt) });
+  if (/tool continuity check/i.test(currentPrompt) && !hasCompletedToolOutput) {
+    return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(currentPrompt) });
   }
   if (/repo contract followthrough check/i.test(allInputText)) {
     const repoEvidenceText = followthroughEvidence();
@@ -1784,8 +1781,11 @@ async function buildResponsesPayload(
       path: sourceDiscoveryReadPathForProvider(providerVariant),
     });
   }
-  if (!hasCompletedToolOutput && /\b(read|inspect|repo|docs|scenario|kickoff)\b/i.test(prompt)) {
-    return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(prompt) });
+  if (
+    !hasCompletedToolOutput &&
+    /\b(read|inspect|repo|docs|scenario|kickoff)\b/i.test(currentPrompt)
+  ) {
+    return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(currentPrompt) });
   }
   if (/visible skill marker/i.test(prompt) && !hasCompletedToolOutput) {
     return buildAssistantEvents("VISIBLE-SKILL-OK");
@@ -1916,7 +1916,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       (!attachedWrite || newWriteAfterResult) &&
       (activeTask.startsTask ||
         replacesUnanchoredCall ||
-        (requestKind === "agent-initial" && !prior.started));
+        // A bare resume can precede the first retained call and result.
+        // Leave recovery open until there is a task or an issued plan.
+        (requestKind === "agent-initial" && !prior.started && activeTask.prompt !== undefined));
     // Resolve ownership against the previous task before retiring its plans.
     const replacement =
       startsTask &&

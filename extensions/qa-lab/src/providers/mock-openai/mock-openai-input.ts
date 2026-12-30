@@ -36,7 +36,7 @@ const QA_STREAMING_TOOL_PROGRESS_FAMILY_PROMPT_RE =
 const QA_SCENARIO_CONTINUATION_RE =
   /^Continue with (?:the current Matrix QA scenario|the QA scenario plan and report worked, failed, and blocked items)\.$/i;
 
-function projectedTurns(history: string) {
+export function projectedTurns(history: string) {
   const parts = history.split(/(?:^|\n\n)\[([a-zA-Z]+)(?: sender=\{[^\n]*\})?\]\n/u);
   const turns = [];
   for (let i = 1; i < parts.length; i += 2) {

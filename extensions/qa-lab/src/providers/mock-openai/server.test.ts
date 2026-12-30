@@ -1336,6 +1336,28 @@ describe("qa mock openai server", () => {
     expect(await replyFor(otherTarget)).not.toBe("Protocol note: replay unsafe after write.");
   });
 
+  it("keeps recovery open after a bare resume until the first ordered write arrives", async () => {
+    const server = await startMockServer();
+    const options = { client_metadata: { session_id: "resume-before-replay" } };
+    const write = functionCall("write", compactionWriteArgs, "retained");
+    const receipt = toolResult(
+      "retained",
+      "Successfully wrote 35 bytes to compaction-retry-summary.txt",
+    );
+    const marker = "Protocol note: replay unsafe after write.";
+    const answer = async (input: string | unknown[]) => {
+      const response = await respondOpenAi(server, input, options);
+      expectNoTool(response);
+      return outputText(response);
+    };
+    expect(await answer("Continue after compaction.")).not.toBe(marker);
+    expect(await answer([receipt])).not.toBe(marker);
+    expect(await answer([write, receipt])).toBe(marker);
+    expect(await answer([receipt])).toBe(marker);
+    expect(await answer("A separate task.")).not.toBe(marker);
+    expect(await answer([write, receipt])).not.toBe(marker);
+  });
+
   it("restores only a complete current write replay on the first request", async () => {
     const server = await startMockServer();
     const write = functionCall("write", compactionWriteArgs, "initial-write");
@@ -3599,6 +3621,34 @@ describe("qa mock openai server", () => {
       expect(answer).toContain("cccccccc-3333");
       expect(answer).not.toContain("aaaaaaaa-1111");
     }
+  });
+
+  it("keeps projected read evidence separate from the current model-switch request", async () => {
+    const server = await startMockServer();
+    const options = { tools: [READ_TOOL], client_metadata: { session_id: "projected-reads" } };
+    const primary = "Read QA_MODEL_SWITCH.md first.";
+    const first = findToolCall(await respondOpenAi(server, primary, options), "read");
+    const previousText = "Read code: bbbbbbbb-2222";
+    const previous = toolResult(callIdOf(first, "read"), previousText);
+    const summary = await openAiReply(server, userInputs(primary, previous), options);
+    expect(summary).toContain("bbbbbbbb-2222");
+    const history = [
+      "[user]\nRead `QA_KICKOFF_TASK.md` first.",
+      `[user]\n${primary}`,
+      `[toolResult]\ntool result: ${previous.call_id} (read)\n${previousText}`,
+      `[assistant]\n${summary}`,
+      "[user]\nRead code: dddddddd-4444",
+    ].join("\n\n");
+    const followup = "Tool continuity check: reread `QA_MODEL_SWITCH.md` and give both codes.";
+    const prompt = `<conversation_context>\n${history}\n</conversation_context>\n\nCurrent user request:\n${followup}`;
+    const alternate = { ...options, model: "gpt-5.6-luna-alt" };
+    const call = findToolCall(await respondOpenAi(server, prompt, alternate), "read");
+    expect(callArgs(call)).toEqual({ path: "QA_MODEL_SWITCH.md" });
+    const current = toolResult(callIdOf(call, "read"), "Read code: cccccccc-3333");
+    const answer = await openAiReply(server, userInputs(prompt, call, current), alternate);
+    expect(answer).toContain("bbbbbbbb-2222");
+    expect(answer).toContain("cccccccc-3333");
+    expect(answer).not.toContain("dddddddd-4444");
   });
 
   it("rereads the current model-switch turn before reporting continuity", async () => {

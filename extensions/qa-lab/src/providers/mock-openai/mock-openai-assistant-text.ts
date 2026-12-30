@@ -28,6 +28,8 @@ import {
   extractMockSubagentContext,
   splitMockConversationContext,
   extractLastMatchingUserTurn,
+  extractAllToolOutputText,
+  projectedTurns,
   extractLatestToolOutput,
   buildSlackMpimHistoryReply,
   extractCurrentRuntimeContextTexts,
@@ -155,7 +157,7 @@ export function buildImageGenerationCompletionReply(input: ResponsesInputItem[])
 export function buildAssistantText(
   input: ResponsesInputItem[],
   body: Record<string, unknown>,
-  toolOutput: string,
+  toolOutput = "",
   priorInput?: ResponsesInputItem[],
 ) {
   const turn = extractLastMatchingUserTurn(input);
@@ -286,17 +288,25 @@ export function buildAssistantText(
       ? "QA-STRANDED-85714"
       : buildStrandedFinalRecoveryText();
   }
+  const { current, history } = splitMockConversationContext(prompt);
   if (
     toolOutput &&
-    (/tool continuity check/i.test(prompt) || prompt.includes("QA_MODEL_SWITCH.md"))
+    (/tool continuity check/i.test(current) || current.includes("QA_MODEL_SWITCH.md"))
   ) {
     const code = /Read code: ([a-f0-9-]+)/u.exec(toolOutput)?.[1];
     const beforeSwitch = priorInput ?? input.slice(0, turn?.index);
-    const history = extractAllRequestTexts(beforeSwitch, body);
-    const previousCode = [...history.matchAll(/Read code: ([a-f0-9-]+)/gu)].findLast(
+    // A projected read sits inside the current user envelope. Keep the
+    // request itself and any late results after it out of the prior reads.
+    const reads = [
+      extractAllToolOutputText(beforeSwitch),
+      ...projectedTurns(history)
+        .filter(({ role }) => role === "toolResult")
+        .map(({ text }) => text),
+    ].join("\n");
+    const previousCode = [...reads.matchAll(/Read code: ([a-f0-9-]+)/gu)].findLast(
       (match) => match[1] !== code,
     )?.[1];
-    const handoff = /tool continuity check/i.test(prompt)
+    const handoff = /tool continuity check/i.test(current)
       ? "Protocol note: model switch handoff confirmed. "
       : "";
     return `${handoff}QA mission: understand this OpenClaw repo from source + docs before acting. ${previousCode ? `${previousCode} ` : ""}${code ?? ""}`.trim();
@@ -378,7 +388,7 @@ export function buildAssistantText(
   if (forkCompletion) {
     return forkCompletion;
   }
-  if (/forked subagent context qa check/i.test(splitMockConversationContext(prompt).current)) {
+  if (/forked subagent context qa check/i.test(current)) {
     return "Waiting for the forked child to recover the visible code.";
   }
   if (toolOutput && /worked, failed, blocked|worked\/failed\/blocked|follow-up/i.test(prompt)) {
