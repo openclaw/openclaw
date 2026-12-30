@@ -241,15 +241,21 @@ enum ChatMarkdownPreprocessor {
     static func preprocess(
         markdown raw: String,
         extractImages: Bool = true,
-        preserveImagePositions: Bool = false) -> Result
+        preserveImagePositions: Bool = false,
+        stripsTransport: Bool = true) -> Result
     {
-        let withoutEnvelope = self.stripEnvelope(raw)
-        let withoutMessageIdHints = self.stripMessageIdHints(withoutEnvelope)
-        let withoutContextBlocks = self.stripInboundContextBlocks(withoutMessageIdHints)
-        let withoutTimestamps = self.stripPrefixedTimestamps(withoutContextBlocks)
+        let withoutTransport: String
+        if stripsTransport {
+            let withoutEnvelope = self.stripEnvelope(raw)
+            let withoutMessageIdHints = self.stripMessageIdHints(withoutEnvelope)
+            let withoutContextBlocks = self.stripInboundContextBlocks(withoutMessageIdHints)
+            withoutTransport = self.stripPrefixedTimestamps(withoutContextBlocks)
+        } else {
+            withoutTransport = raw
+        }
         // cmark replaces NUL with U+FFFD before computing UTF-8 source columns.
         // Use those same bytes for range mapping and the downstream renderer.
-        let markdown = withoutTimestamps.replacingOccurrences(of: "\0", with: "\u{FFFD}")
+        let markdown = withoutTransport.replacingOccurrences(of: "\0", with: "\u{FFFD}")
         guard markdown.contains("![") else {
             return Result(cleaned: self.normalize(markdown), images: [])
         }

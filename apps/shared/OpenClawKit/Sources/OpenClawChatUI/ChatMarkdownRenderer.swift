@@ -112,6 +112,7 @@ struct ChatMarkdownRenderer: View {
     let variant: ChatMarkdownVariant
     let typography: Typography
     let textColor: Color
+    let stripsTransport: Bool
 
     var reveal: ChatMarkdownProseReveal?
 
@@ -136,14 +137,16 @@ struct ChatMarkdownRenderer: View {
         variant: ChatMarkdownVariant,
         typography: Typography = .document,
         textColor: Color,
-        isComplete: Bool = true)
+        isComplete: Bool = true,
+        stripsTransport: Bool = true)
     {
         self.init(
             input: .text(text, isComplete: isComplete),
             context: context,
             variant: variant,
             typography: typography,
-            textColor: textColor)
+            textColor: textColor,
+            stripsTransport: stripsTransport)
     }
 
     init(
@@ -169,6 +172,7 @@ struct ChatMarkdownRenderer: View {
         variant: ChatMarkdownVariant,
         typography: Typography,
         textColor: Color,
+        stripsTransport: Bool = true,
         reveal: ChatMarkdownProseReveal? = nil)
     {
         self.input = input
@@ -176,6 +180,7 @@ struct ChatMarkdownRenderer: View {
         self.variant = variant
         self.typography = typography
         self.textColor = textColor
+        self.stripsTransport = stripsTransport
         self.reveal = reveal
         let inlineMath = typography.inlineMath
         self._inlineMathFontSize = ScaledMetric(
@@ -306,6 +311,7 @@ struct ChatMarkdownRenderer: View {
                 text: text,
                 isComplete: isComplete,
                 defaultDisclosureSummary: String(localized: "Details"),
+                stripsTransport: self.stripsTransport,
                 completed: self.environment.openClawCompletedMarkdownCache)
         case let .snapshot(snapshot):
             snapshot
@@ -646,12 +652,16 @@ struct ChatMarkdownRenderSnapshot {
         isComplete: Bool,
         preparesReveal: Bool = false,
         placesImages: Bool = Self.placesImages,
+        stripsTransport: Bool = true,
         defaultDisclosureSummary: String = String(localized: "Details"),
         streamingSegments: (@MainActor (String) -> (
             blocks: [ChatMarkdownBlock], renderedPrefix: [ChatMarkdownRenderedBlock]))? = nil)
     {
         self.isComplete = isComplete
-        let processed = ChatMarkdownPreprocessor.preprocess(markdown: text, preserveImagePositions: placesImages)
+        let processed = ChatMarkdownPreprocessor.preprocess(
+            markdown: text,
+            preserveImagePositions: placesImages,
+            stripsTransport: stripsTransport)
         self.placedImages = !processed.parts.isEmpty
         if self.placedImages {
             enum Piece {

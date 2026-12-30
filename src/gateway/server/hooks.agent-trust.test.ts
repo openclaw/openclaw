@@ -636,8 +636,13 @@ describe("dispatchAgentHook trust handling", () => {
 
     await waitForFast(() =>
       expect(enqueueSessionEventMock).toHaveBeenCalledWith(
-        "Hook First (error): Error: agent exploded",
-        expect.objectContaining({ agentId: "main", sessionKey: "agent:main:main", source: "hook" }),
+        "Hook First (error):\n\nError: agent exploded",
+        expect.objectContaining({
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          source: "hook",
+          sourceTool: "hook_completion",
+        }),
       ),
     );
     await waitForFast(() => expect(runCronIsolatedAgentTurnMock).toHaveBeenCalledTimes(2));
@@ -645,6 +650,37 @@ describe("dispatchAgentHook trust handling", () => {
       message: "second",
       sessionKey: "shared-session",
     });
+    await waitForFast(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+  });
+
+  it("keeps colons in hook names inside the literal completion prefix", async () => {
+    const dispatch = resolveDispatchAgentHook();
+    const summary = "### Result\n- **Commit:** abc123";
+    runCronIsolatedAgentTurnMock.mockResolvedValueOnce({
+      status: "ok",
+      summary,
+      delivered: false,
+    });
+
+    dispatch({
+      ...buildAgentPayload("Deploy: East"),
+      deliver: true,
+      channel: "telegram",
+      to: "123456",
+      delivery: { mode: "announce", channel: "telegram", to: "123456" },
+    });
+
+    await waitForFast(() =>
+      expect(enqueueSessionEventMock).toHaveBeenCalledWith(
+        `Hook Deploy: East:\n\n${summary}`,
+        expect.objectContaining({
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          source: "hook",
+          sourceTool: "hook_completion",
+        }),
+      ),
+    );
     await waitForFast(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
   });
 
@@ -665,8 +701,13 @@ describe("dispatchAgentHook trust handling", () => {
     });
     await waitForFast(() =>
       expect(enqueueSessionEventMock).toHaveBeenCalledWith(
-        'Hook Conflict (error): Session "agent:private:canonical" changed while starting work. Retry.',
-        expect.objectContaining({ agentId: "main", sessionKey: "agent:main:main", source: "hook" }),
+        'Hook Conflict (error):\n\nSession "agent:private:canonical" changed while starting work. Retry.',
+        expect.objectContaining({
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          source: "hook",
+          sourceTool: "hook_completion",
+        }),
       ),
     );
     await waitForFast(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
@@ -739,8 +780,13 @@ describe("dispatchAgentHook trust handling", () => {
 
     await waitForFast(() =>
       expect(enqueueSessionEventMock).toHaveBeenCalledWith(
-        `Hook Model hook (error): ${diagnosticSummary}`,
-        expect.objectContaining({ agentId: "main", sessionKey: "agent:main:main", source: "hook" }),
+        `Hook Model hook (error):\n\n${diagnosticSummary}`,
+        expect.objectContaining({
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          source: "hook",
+          sourceTool: "hook_completion",
+        }),
       ),
     );
     const meta = logWarnMetaFor(

@@ -383,11 +383,12 @@ describe("gateway hook early-failure recovery", () => {
 
     await vi.waitFor(() => expect(mocks.enqueueSessionEvent).toHaveBeenCalledTimes(1));
     expect(mocks.enqueueSessionEvent).toHaveBeenCalledWith(
-      "Hook Recovery (error): Error: required system config unavailable",
+      "Hook Recovery (error):\n\nError: required system config unavailable",
       expect.objectContaining({
         agentId: "hooks",
         sessionKey: testCase.eventSessionKey,
         source: "hook",
+        sourceTool: "hook_completion",
       }),
     );
 
@@ -552,11 +553,12 @@ describe("gateway hook early-failure recovery", () => {
 
     await vi.waitFor(() =>
       expect(mocks.enqueueSessionEvent).toHaveBeenCalledWith(
-        "Hook IMAP fastmail: New email summarized",
+        "Hook IMAP fastmail:\n\nNew email summarized",
         expect.objectContaining({
           agentId: "hooks",
           sessionKey: "agent:hooks:main",
           source: "hook",
+          sourceTool: "hook_completion",
         }),
       ),
     );
@@ -785,8 +787,8 @@ describe("hook background admission", () => {
 
     expect(mocks.runCronIsolatedAgentTurn).toHaveBeenCalledTimes(4);
     expect(mocks.enqueueSessionEvent.mock.calls.map(([text]) => text)).toEqual([
-      "Hook Gmail (skipped): model provider unavailable",
-      "Hook Gmail (skipped): model provider unavailable",
+      "Hook Gmail (skipped):\n\nmodel provider unavailable",
+      "Hook Gmail (skipped):\n\nmodel provider unavailable",
     ]);
 
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5 * 60_000 + 1);
@@ -794,9 +796,9 @@ describe("hook background admission", () => {
       expect((await post(handler, "/hooks/gmail", redelivered)).res.statusCode).toBe(502);
       expect(mocks.runCronIsolatedAgentTurn).toHaveBeenCalledTimes(5);
       expect(mocks.enqueueSessionEvent.mock.calls.map(([text]) => text)).toEqual([
-        "Hook Gmail (skipped): model provider unavailable",
-        "Hook Gmail (skipped): model provider unavailable",
-        "Hook Gmail (skipped): model provider unavailable",
+        "Hook Gmail (skipped):\n\nmodel provider unavailable",
+        "Hook Gmail (skipped):\n\nmodel provider unavailable",
+        "Hook Gmail (skipped):\n\nmodel provider unavailable",
       ]);
     } finally {
       clock.mockRestore();
@@ -823,8 +825,8 @@ describe("hook background admission", () => {
 
     await vi.waitFor(() =>
       expect(mocks.enqueueSessionEvent.mock.calls.map(([text]) => text)).toEqual([
-        "Hook Gmail (skipped): model provider unavailable",
-        "Hook Gmail (error): execution failed",
+        "Hook Gmail (skipped):\n\nmodel provider unavailable",
+        "Hook Gmail (error):\n\nexecution failed",
       ]),
     );
   });

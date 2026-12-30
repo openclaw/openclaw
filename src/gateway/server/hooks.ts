@@ -330,7 +330,8 @@ export function createGatewayHookDispatcher(params: {
     };
     const announceHookEvent = async (
       eventTarget: HookEventTarget,
-      text: string,
+      prefix: string,
+      summary: string,
       status: string,
     ) => {
       if (status !== "ok" && !claimFailureNotice(value.replayKey)) {
@@ -358,7 +359,7 @@ export function createGatewayHookDispatcher(params: {
         if (value.wakeMode === "next-heartbeat") {
           await deferHookEvent(params.deferHookWake, {
             hookAction: "agent",
-            text,
+            text: `${prefix}: ${summary}`.trim(),
             agentId: eventAgentId,
             expectedTarget,
             createIfMissing: true,
@@ -370,10 +371,11 @@ export function createGatewayHookDispatcher(params: {
           });
           return;
         }
-        const receipt = enqueueSessionEventForHost(text, {
+        const receipt = enqueueSessionEventForHost(`${prefix}:\n\n${summary}`, {
           agentId: eventAgentId,
           sessionKey: eventSessionKey,
           source: "hook",
+          sourceTool: "hook_completion",
           expectedTarget,
           createIfMissing: true,
         });
@@ -401,7 +403,8 @@ export function createGatewayHookDispatcher(params: {
               cfg: getRuntimeConfig(),
               resolvedAgentId: value.effectiveAgentId,
             }),
-          `Hook ${safeName} (error): ${String(err)}`,
+          `Hook ${safeName} (error)`,
+          String(err),
           "error",
         );
       } catch (reportError) {
@@ -580,7 +583,7 @@ export function createGatewayHookDispatcher(params: {
               (value.deliver && result.delivered !== true && result.deliveryAttempted !== true);
             completion.resolve(logHookRunTerminal(result));
             if (shouldAnnounce) {
-              await announceHookEvent(eventTarget, `${prefix}: ${summary}`.trim(), result.status);
+              await announceHookEvent(eventTarget, prefix, summary, result.status);
             }
           } catch (err) {
             await failAdmission(err);

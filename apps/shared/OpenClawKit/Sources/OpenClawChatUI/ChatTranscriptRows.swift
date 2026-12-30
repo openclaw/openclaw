@@ -4,6 +4,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
     enum SystemNoticeKind: Hashable {
         case restartRecovery
         case gatewayRestarted
+        case hook
         case disclosure(label: String)
         case generic
     }
@@ -20,6 +21,8 @@ enum ChatTranscriptRow: Hashable, Identifiable {
                 String(localized: "System · restart recovery")
             case .gatewayRestarted:
                 String(localized: "System · gateway restarted")
+            case .hook:
+                String(localized: "System · hook")
             case let .disclosure(label):
                 label
             case .generic:
@@ -34,6 +37,40 @@ enum ChatTranscriptRow: Hashable, Identifiable {
         var collapsesBody: Bool {
             if case .disclosure = self.kind { return true }
             return false
+        }
+
+        var rendersMarkdown: Bool {
+            if case .hook = self.kind { return true }
+            return false
+        }
+
+        var markdownPrefix: String? {
+            self.hookBoundary()?.prefix
+        }
+
+        var markdownBody: String {
+            self.hookBoundary()?.summary ?? self.body
+        }
+
+        var markdownStripsTransport: Bool {
+            if case .hook = self.kind { return false }
+            return true
+        }
+
+        private func hookBoundary() -> (prefix: String, summary: String)? {
+            guard self.rendersMarkdown, self.body.hasPrefix("Hook ") else { return nil }
+            if let separator = self.body.range(of: "\n\n") {
+                let prefix = String(self.body[..<separator.lowerBound])
+                if prefix.hasSuffix(":") {
+                    let summary = String(self.body[separator.upperBound...])
+                    guard !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                    return (prefix, summary)
+                }
+            }
+            guard let separator = self.body.range(of: ": ") else { return nil }
+            let summary = self.body[separator.upperBound...]
+            guard let first = summary.first, !first.isWhitespace else { return nil }
+            return (String(self.body[..<separator.lowerBound]) + ":", String(summary))
         }
     }
 
@@ -210,6 +247,12 @@ enum ChatTranscriptRow: Hashable, Identifiable {
                         """)
             case "restart-sentinel":
                 kind = .gatewayRestarted
+                body = Self.strippingSystemPrefix(from: ChatMessageVisibleText.visibleText(in: message))
+            case "hook_completion":
+                kind = .hook
+                body = Self.strippingSystemPrefix(from: ChatMessageVisibleText.visibleText(in: message))
+            case "hook":
+                kind = .generic
                 body = Self.strippingSystemPrefix(from: ChatMessageVisibleText.visibleText(in: message))
             case "cli_harness_context":
                 #if os(iOS)

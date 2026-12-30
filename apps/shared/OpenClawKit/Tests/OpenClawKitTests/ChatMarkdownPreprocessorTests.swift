@@ -189,6 +189,14 @@ struct ChatMarkdownPreprocessorTests {
         #expect(reparsed.images.isEmpty)
     }
 
+    @Test func preservesAuthoredLeadingLinkWhenTransportStrippingIsDisabled() {
+        let markdown = "[Slack incident](https://example.com/incident) opened"
+        let stripped = ChatMarkdownPreprocessor.preprocess(markdown: markdown)
+        #expect(stripped.cleaned == "(https://example.com/incident) opened")
+        let authored = ChatMarkdownPreprocessor.preprocess(markdown: markdown, stripsTransport: false)
+        #expect(authored.cleaned == markdown)
+    }
+
     @Test func stripsInboundUntrustedContextBlocks() {
         let markdown = """
         Conversation info: \(Self.ctx)
