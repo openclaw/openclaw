@@ -202,6 +202,7 @@ jobs:
       live_e2e_scheduled: ${{ steps.inputs.outputs.live_e2e_scheduled }}
       package_acceptance_scheduled: ${{ steps.inputs.outputs.package_acceptance_scheduled }}
       qa_parity_scheduled: ${{ steps.inputs.outputs.qa_parity_scheduled }}
+      qa_profile: ${{ steps.inputs.outputs.qa_profile }}
     steps:
       - name: Report release runner routing
         if: vars.OPENCLAW_CI_RUNNER_BACKEND == 'github'
@@ -390,6 +391,7 @@ jobs:
           RELEASE_MODE_INPUT: ${{ inputs.mode }}
           RELEASE_PHASE_INPUT: ${{ inputs.phase }}
           RELEASE_PROFILE_INPUT: ${{ inputs.release_profile }}
+          RELEASE_TARGET_CONTEXT_REF: ${{ inputs.target_context_ref || inputs.ref }}
           RELEASE_RUN_RELEASE_SOAK_INPUT: ${{ inputs.run_release_soak }}
           RELEASE_FAIL_FAST_INPUT: ${{ inputs.fail_fast }}
           RELEASE_RUN_MATURITY_SCORECARD_INPUT: ${{ inputs.run_maturity_scorecard }}
@@ -621,13 +623,15 @@ jobs:
           while IFS='=' read -r key value; do
             printf -v "$key" '%s' "$value"
           done < <(RUN_RELEASE_SOAK="$run_release_soak" QA_FILTER_SEEN="$qa_filter_seen" \
-            REPO_LIVE_SUITE_FILTER="$repo_live_suite_filter" node --input-type=module <<'NODE'
+            RELEASE_PROFILE="$release_profile" REPO_LIVE_SUITE_FILTER="$repo_live_suite_filter" node --input-type=module <<'NODE'
           import { createReleaseCheckSelection } from './workflow/scripts/plan-release-workflow-matrix.mjs';
           const selection = createReleaseCheckSelection({
             phase: process.env.RELEASE_PHASE_INPUT,
             rerunGroup: process.env.RELEASE_RERUN_GROUP_INPUT,
             runReleaseSoak: process.env.RUN_RELEASE_SOAK,
             qaFilterSeen: process.env.QA_FILTER_SEEN,
+            releaseProfile: process.env.RELEASE_PROFILE,
+            targetContextRef: process.env.RELEASE_TARGET_CONTEXT_REF,
             repoLiveSuiteFilter: process.env.REPO_LIVE_SUITE_FILTER,
           });
           for (const [key, value] of Object.entries(selection)) {
@@ -695,6 +699,7 @@ jobs:
             printf 'package_acceptance_scheduled=%s\n' "$package_acceptance_scheduled"
             printf 'package_acceptance_lanes=%s\n' "$package_acceptance_lanes"
             printf 'qa_parity_scheduled=%s\n' "$qa_parity_scheduled"
+            printf 'qa_profile=%s\n' "$qa_profile"
           } >> "$GITHUB_OUTPUT"
 
       - name: Resolve source checkout upgrade baseline
@@ -1966,6 +1971,22 @@ jobs:
       OPENCLAW_QA_CONVEX_SITE_URL: ${{ secrets.OPENCLAW_QA_CONVEX_SITE_URL }}
       OPENCLAW_QA_CONVEX_SECRET_CI: ${{ secrets.OPENCLAW_QA_CONVEX_SECRET_CI }}
 
+  qa_lab_profile_release_checks:
+    name: Run release QA Lab profile
+    needs: [resolve_target]
+    if: needs.resolve_target.outputs.qa_profile != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/qa-profile-evidence.yml
+    with:
+      runner_group: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP }}
+      ref: ${{ needs.resolve_target.outputs.revision }}
+      expected_sha: ${{ needs.resolve_target.outputs.revision }}
+      trusted_ref: ${{ inputs.target_context_ref || inputs.ref }}
+      qa_profile: ${{ needs.resolve_target.outputs.qa_profile }}
+    secrets:
+      OPENAI_API_KEY: ${{ needs.resolve_target.outputs.qa_profile == 'stable' && secrets.OPENAI_API_KEY || '' }}
+
   qa_lab_parity_lane_release_checks:
     name: Run QA Lab parity lane (${{ matrix.lane }})
     needs: [resolve_target]
@@ -3192,6 +3213,7 @@ jobs:
       - live_repo_e2e_release_checks
       - docker_e2e_release_checks
       - package_acceptance_release_checks
+      - qa_lab_profile_release_checks
       - qa_lab_parity_lane_release_checks
       - maturity_scorecard_release_checks
       - qa_lab_parity_report_release_checks
@@ -3326,6 +3348,13 @@ jobs:
           MATURITY_SCORECARD_RELEASE_CHECKS_RESULT: ${{ needs.maturity_scorecard_release_checks.result }}
           QA_LAB_PARITY_REPORT_RELEASE_CHECKS_RESULT: ${{ needs.qa_lab_parity_report_release_checks.result }}
           QA_LAB_RUNTIME_PARITY_RELEASE_CHECKS_RESULT: ${{ needs.qa_lab_runtime_parity_release_checks.result }}
+          QA_PROFILE_EXPECTED: ${{ needs.resolve_target.outputs.qa_profile }}
+          QA_PROFILE_RESULT: ${{ needs.qa_lab_profile_release_checks.result }}
+          QA_PROFILE_ATTESTED: ${{ needs.qa_lab_profile_release_checks.outputs.qa_profile }}
+          QA_PROFILE_TARGET_SHA: ${{ needs.qa_lab_profile_release_checks.outputs.target_sha }}
+          QA_PROFILE_PASSED: ${{ needs.qa_lab_profile_release_checks.outputs.qa_passed }}
+          QA_PROFILE_EXIT_CODE: ${{ needs.qa_lab_profile_release_checks.outputs.qa_exit_code }}
+          QA_PROFILE_ARTIFACT: ${{ needs.qa_lab_profile_release_checks.outputs.artifact_name }}
           RUNTIME_TOOL_COVERAGE_RELEASE_CHECKS_RESULT: ${{ needs.runtime_tool_coverage_release_checks.result }}
           QA_LIVE_RELEASE_CHECKS_RESULT: ${{ needs.qa_live_release_checks.result }}
           QA_LIVE_BUZZ_RELEASE_CHECKS_RESULT: ${{ needs.qa_live_buzz_release_checks.result }}
@@ -3343,6 +3372,15 @@ jobs:
           set -euo pipefail
           failed=0
           release_check_items=("resolve_target=${RESOLVE_TARGET_RESULT}")
+          if [[ -n "${QA_PROFILE_EXPECTED:-}" ]]; then
+            if [[ "$QA_PROFILE_RESULT" != success || "$QA_PROFILE_ATTESTED" != "$QA_PROFILE_EXPECTED" ||
+                  "$QA_PROFILE_TARGET_SHA" != "$RELEASE_CHECK_TARGET_SHA" || "$QA_PROFILE_PASSED" != true ||
+                  "$QA_PROFILE_EXIT_CODE" != 0 ||
+                  "$QA_PROFILE_ARTIFACT" != "qa-profile-evidence-${QA_PROFILE_EXPECTED}-${RELEASE_CHECK_TARGET_SHA}" ]]; then
+              echo "::error::Required QA Lab profile $QA_PROFILE_EXPECTED did not produce passing evidence for $RELEASE_CHECK_TARGET_SHA."
+              failed=1
+            fi
+          fi
           if [[ "$RELEASE_PHASE" != "candidate" ]]; then
             release_check_items+=(
               "install_smoke_release_checks=${INSTALL_SMOKE_RELEASE_CHECKS_RESULT}"
@@ -3513,6 +3551,7 @@ jobs:
       - docker_e2e_release_checks
       - package_acceptance_release_checks
       - maturity_scorecard_release_checks
+      - qa_lab_profile_release_checks
       - qa_lab_parity_lane_release_checks
       - qa_lab_parity_report_release_checks
       - qa_lab_runtime_pair_lane_release_checks

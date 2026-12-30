@@ -723,3 +723,118 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     );
   });
 });
+
+it.each([
+  ["beta", "main", "all", "independent", "beta"],
+  ["stable", "release/2026.12.21", "all", "independent", "stable"],
+  ["beta", "refs/heads/extended-stable/2026.12.33", "all", "independent", "stable"],
+  ["beta", "refs/tags/extended-stable/2026.12.33", "all", "independent", "beta"],
+  ["stable", "main", "qa", "all", "stable"],
+  ["stable", "main", "qa-parity", "independent", ""],
+  ["stable", "main", "all", "candidate", ""],
+  ["full", "main", "all", "independent", ""],
+])(
+  "routes %s at %s (%s, %s) to QA profile %s",
+  (releaseProfile, targetContextRef, rerunGroup, phase, expected) => {
+    expect(
+      createReleaseCheckSelection({ releaseProfile, targetContextRef, rerunGroup, phase })
+        .qa_profile,
+    ).toBe(expected);
+  },
+);
+
+it("requires exact passing evidence for a selected release QA profile", () => {
+  const release = readWorkflow(".github/workflows/openclaw-release-checks.yml");
+  const verify = requiredStep(release.jobs.summary.steps, "Verify release check results");
+  const script = expectDefined(verify.run, "release verifier shell");
+  const sha = "a".repeat(40);
+  const env = {
+    ...process.env,
+    ...Object.fromEntries(Object.keys(verify.env ?? {}).map((key) => [key, "skipped"])),
+    RESOLVE_ADVISORY_EVIDENCE_OUTCOME: "success",
+    VALIDATE_ADVISORY_STATUSES_OUTCOME: "success",
+    RESOLVE_TARGET_RESULT: "success",
+    RELEASE_PHASE: "independent",
+    RELEASE_CHECK_TARGET_SHA: sha,
+    QA_PROFILE_EXPECTED: "stable",
+    QA_PROFILE_RESULT: "success",
+    QA_PROFILE_ATTESTED: "stable",
+    QA_PROFILE_TARGET_SHA: sha,
+    QA_PROFILE_PASSED: "true",
+    QA_PROFILE_EXIT_CODE: "0",
+    QA_PROFILE_ARTIFACT: "qa-profile-evidence-stable-" + sha,
+  };
+  expect(bashRun(script, env).status).toBe(0);
+  for (const patch of [
+    { QA_PROFILE_RESULT: "skipped" },
+    { QA_PROFILE_ATTESTED: "beta" },
+    { QA_PROFILE_TARGET_SHA: "b".repeat(40) },
+    { QA_PROFILE_PASSED: "false" },
+    { QA_PROFILE_EXIT_CODE: "1" },
+    { QA_PROFILE_ARTIFACT: "" },
+  ]) {
+    const failed = bashRun(script, { ...env, ...patch });
+    expect(failed.status, failed.stderr).toBe(1);
+    expect(failed.stdout).toContain(
+      "Required QA Lab profile stable did not produce passing evidence",
+    );
+  }
+});
+
+it("admits only an exact and main-reachable frozen Release Checks bot workflow", async () => {
+  const qa = readWorkflow(".github/workflows/qa-profile-evidence.yml");
+  const script = expectDefined(
+    requiredStep(qa.jobs.authorize_actor.steps, "Require maintainer-level repository access").with
+      ?.script,
+    "authorization script",
+  );
+  const sha = "a".repeat(40);
+  const ref = "refs/heads/release-ci/" + sha.slice(0, 12) + "-123";
+  const root = "openclaw/openclaw/.github/workflows/";
+  async function authorize({
+    caller = "openclaw-release-checks.yml",
+    workflowSha = sha,
+    mergeBase = sha,
+  } = {}) {
+    const outputs: Record<string, string> = {};
+    await runInNewContext("(async () => {" + script + "})()", {
+      process: {
+        env: {
+          CALLER_WORKFLOW_REF: root + caller + "@" + ref,
+          CALLER_WORKFLOW_SHA: sha,
+          JOB_CONTEXT: JSON.stringify({
+            workflow_repository: "openclaw/openclaw",
+            workflow_ref: root + "qa-profile-evidence.yml@" + ref,
+            workflow_sha: workflowSha,
+          }),
+        },
+      },
+      context: {
+        eventName: "workflow_dispatch",
+        actor: "github-actions[bot]",
+        repo: { owner: "openclaw", repo: "openclaw" },
+      },
+      github: {
+        rest: {
+          repos: {
+            compareCommits: async () => ({
+              data: { status: "ahead", merge_base_commit: { sha: mergeBase } },
+            }),
+          },
+        },
+      },
+      core: {
+        setOutput: (name: string, value: string) => {
+          outputs[name] = value;
+        },
+      },
+    });
+    return outputs;
+  }
+  await expect(authorize()).resolves.toEqual({ authorized: "true" });
+  await expect(authorize({ caller: "other.yml" })).rejects.toThrow("trusted Release Checks caller");
+  await expect(authorize({ workflowSha: "b".repeat(40) })).rejects.toThrow(
+    "trusted Release Checks caller",
+  );
+  await expect(authorize({ mergeBase: "b".repeat(40) })).rejects.toThrow("trusted main history");
+});

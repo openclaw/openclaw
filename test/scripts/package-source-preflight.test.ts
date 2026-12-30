@@ -154,6 +154,7 @@ function createReleaseInputCapture() {
     "scripts/plan-release-workflow-matrix.mjs",
     "scripts/lib/direct-run.mjs",
     "scripts/lib/plugin-prerelease-test-plan.mts",
+    "scripts/lib/release-context.mjs",
     "scripts/plan-targeted-docker-lane-groups.mjs",
     "scripts/lib/update-compat-contract.mjs",
     "scripts/lib/numeric-options.mjs",
