@@ -61,10 +61,6 @@ const SENTENCES = {
     "OpenClaw did not start this request. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.",
   "automation-host-command-admin-only":
     "OpenClaw did not start this request. Running, enabling, or changing a host command requires administrator access. Ask an administrator with operator.admin to perform this action.",
-  "automation-shared-owner-required":
-    "OpenClaw did not start this request. Only the OpenClaw ID owner signed in as Shared owner with administrator access can take ownership this way. Select an available personal profile instead.",
-  "automation-shared-acceptance-required":
-    "OpenClaw did not start this request. Only the OpenClaw ID owner signed in as Shared owner with administrator access can accept this offer. Ask that administrator to open this automation and accept the transfer.",
   "automation-agent-admin-only":
     "OpenClaw did not start this request. Only a Control UI administrator or the configured channel owner can assign an automation to another agent. Ask one of them in chat, or use the Automations page.",
   "automation-create-agent-scope":
@@ -74,7 +70,7 @@ const SENTENCES = {
   "automation-account-missing":
     "OpenClaw did not start this request. Its pinned inference account no longer exists. Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
   "automation-owner-unrecorded":
-    "OpenClaw did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+    "OpenClaw did not start this request. The automation's human owner is not recorded. An administrator can take it over on the Automations page.",
   "automation-edit-chat-unrecorded":
     "OpenClaw did not start this request. This automation isn’t linked to a chat for editing. To change its instructions or tools, open it on the Automations page and choose Edit. You can still pause, resume, reschedule or remove it here, or create a new automation in this chat. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   "automation-owner-account-run":
@@ -82,7 +78,7 @@ const SENTENCES = {
   "automation-owner-catalog-unavailable":
     "OpenClaw did not start this request. The automation's human owner could not be checked because the profile catalog is not ready. Retry when the Gateway is ready.",
   "automation-owner-removed":
-    "OpenClaw did not start this request. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.",
+    "OpenClaw did not start this request. The automation's human owner no longer exists. An administrator can take it over on the Automations page.",
   "workspace-not-owned":
     "OpenClaw did not start this request. Only the person who started this conversation or an administrator can restore its workspace. Ask an administrator to restore this workspace, or start a new conversation.",
   "creator-read-shared-audience":
@@ -175,6 +171,28 @@ describe("reading persisted operator refusals", () => {
       expect(operatorRefusalHashInput(differentAction.message + suffix)).toBe(
         original.replace(action, "retry this action"),
       );
+    },
+  );
+
+  it.each([
+    [
+      "automation-owner-unrecorded",
+      "The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+    ],
+    [
+      "automation-owner-removed",
+      "The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.",
+    ],
+  ] as const)(
+    "reads a saved %s refusal with its earlier advice as the same failure",
+    (cause, advice) => {
+      const action = "run this automation";
+      const current = new OperatorRefusalError(cause, { action }).message;
+      const saved = `OpenClaw did not ${action}. ${advice}`;
+      expect(current).not.toBe(saved);
+      expect(readOperatorRefusalCause(saved)).toBe(cause);
+      expect(operatorRefusalHashInput(saved)).toBe(`I did not ${action}. ${advice}`);
+      expect(operatorRefusalHashInput(current)).toBe(operatorRefusalHashInput(saved));
     },
   );
 

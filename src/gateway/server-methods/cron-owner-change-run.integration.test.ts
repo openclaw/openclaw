@@ -14,6 +14,7 @@ import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
 import { loadCronJobsStore, saveCronJobsStore } from "../../cron/store.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
+import type { CronStoredJob } from "../../cron/types.js";
 import {
   bindLegacyPluginSdkResourceHost,
   LegacyPluginSdkResourceHost,
@@ -51,10 +52,7 @@ async function withOwners(
     update: (person: "first" | "next", id: string, patch: object) => Promise<unknown>;
     runNow: (person: "first" | "next", id: string) => Promise<string | undefined>;
     readJob: (id: string) => ReturnType<CronService["readJob"]>;
-    rewrite: (
-      id: string,
-      edit: (job: Awaited<ReturnType<typeof loadCronJobsStore>>["jobs"][number]) => void,
-    ) => Promise<void>;
+    rewrite: (id: string, edit: (job: CronStoredJob) => void) => Promise<void>;
   }) => Promise<void>,
 ) {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
@@ -213,9 +211,16 @@ async function withOwners(
 }
 
 const ownerAdvice =
-  "This automation is waiting for its new owner to accept it. The new owner can open it on the Automations page and turn it on.";
+  "This automation is waiting for its new owner to accept it. The new owner can open it on the Automations page and turn it on, or an administrator can take it over there.";
 const administratorAdvice =
-  "This automation is waiting for its new owner. It runs a command, so an administrator must turn it on in Automations, after choosing themselves as Owner under Edit > Advanced if needed.";
+  "This automation is waiting for its new owner. It runs a command, so an administrator must turn it on. They can take it over on the Automations page first.";
+
+const waitingFor = (owner: string) => (job: CronStoredJob) => {
+  job.enabled = false;
+  job.ownerProfileId = owner;
+  job.ownerTransferPending = true;
+  delete job.accessSource;
+};
 
 it.each([
   { name: "a script", definition: { payload: script }, advice: ownerAdvice },
@@ -225,10 +230,9 @@ it.each([
     advice: administratorAdvice,
   },
 ])("$name waits for the new owner before a manual run", async ({ definition, advice }) => {
-  await withOwners(async ({ add, update, runNow, readJob, nextOwner, probe }) => {
+  await withOwners(async ({ add, update, rewrite, runNow, readJob, nextOwner, probe }) => {
     const id = await add(definition);
-    await update("first", id, { enabled: false });
-    await update("first", id, { ownerProfileId: nextOwner });
+    await rewrite(id, waitingFor(nextOwner));
     expect(await readJob(id)).toMatchObject({ ownerProfileId: nextOwner, enabled: false });
 
     for (const person of ["first", "next"] as const) {
@@ -251,20 +255,18 @@ it.each([
   { name: "exit", schedule: { kind: "on-exit", command: "true" } },
   { name: "output", schedule: { kind: "stream", command: ["true"] } },
 ])("a script started by a command's $name asks for an administrator", async ({ schedule }) => {
-  await withOwners(async ({ add, update, runNow, nextOwner, probe }) => {
+  await withOwners(async ({ add, rewrite, runNow, nextOwner, probe }) => {
     const id = await add({ payload: script, schedule });
-    await update("first", id, { enabled: false });
-    await update("first", id, { ownerProfileId: nextOwner });
+    await rewrite(id, waitingFor(nextOwner));
     expect(await runNow("first", id)).toBe(administratorAdvice);
     expect(probe).not.toHaveBeenCalled();
   });
 });
 
 it("a removed new owner is named before asking anyone to accept", async () => {
-  await withOwners(async ({ add, update, runNow, nextOwner, probe }) => {
+  await withOwners(async ({ add, rewrite, runNow, nextOwner, probe }) => {
     const id = await add({ payload: script });
-    await update("first", id, { enabled: false });
-    await update("first", id, { ownerProfileId: nextOwner });
+    await rewrite(id, waitingFor(nextOwner));
     runOpenClawStateWriteTransaction(({ db }) => {
       db.prepare("DELETE FROM user_profiles WHERE id = ?").run(nextOwner);
       publishUserProfilesChange(db, nextOwner);
@@ -277,10 +279,9 @@ it("a removed new owner is named before asking anyone to accept", async () => {
 });
 
 it("a new owner whose sign-in ended is named before asking them to accept", async () => {
-  await withOwners(async ({ add, update, runNow, nextOwner, endNextSignIn, probe }) => {
+  await withOwners(async ({ add, rewrite, runNow, nextOwner, endNextSignIn, probe }) => {
     const id = await add({ payload: script });
-    await update("first", id, { enabled: false });
-    await update("first", id, { ownerProfileId: nextOwner });
+    await rewrite(id, waitingFor(nextOwner));
     endNextSignIn();
     expect(await runNow("first", id)).toBe(
       operatorRefusalText("requester-access-ended", "run this automation"),
@@ -290,11 +291,10 @@ it("a new owner whose sign-in ended is named before asking them to accept", asyn
 });
 
 it("an administrator can take a waiting command back and turn it on", async () => {
-  await withOwners(async ({ add, update, runNow, readJob, nextOwner, probe }) => {
+  await withOwners(async ({ add, update, rewrite, runNow, readJob, nextOwner, probe }) => {
     const id = await add({ payload: command, trigger: condition });
     const firstOwner = (await readJob(id))?.ownerProfileId;
-    await update("first", id, { enabled: false });
-    await update("first", id, { ownerProfileId: nextOwner });
+    await rewrite(id, waitingFor(nextOwner));
     await update("first", id, { ownerProfileId: firstOwner });
     await update("first", id, { enabled: true });
     await runNow("first", id);
@@ -316,10 +316,9 @@ it("a script that is on keeps running after an earlier owner change", async () =
 });
 
 it("a plain command keeps its manual run after an owner change", async () => {
-  await withOwners(async ({ add, update, runNow, nextOwner, runCommand }) => {
+  await withOwners(async ({ add, rewrite, runNow, nextOwner, runCommand }) => {
     const id = await add({ payload: command });
-    await update("first", id, { enabled: false });
-    await update("first", id, { ownerProfileId: nextOwner });
+    await rewrite(id, waitingFor(nextOwner));
     expect(await runNow("first", id)).toBe("ok");
     expect(runCommand).toHaveBeenCalledOnce();
   });
