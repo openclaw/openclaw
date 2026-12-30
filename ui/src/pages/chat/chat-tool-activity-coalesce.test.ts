@@ -126,6 +126,20 @@ it("keeps the same activity mounted when a live call acquires a saved message", 
   expect(coalesceToolActivityMessages([other])[0]!.key).not.toBe(key);
 });
 
+it("keeps tool row keys when an older page brings the message that started the turn", () => {
+  const { call: start, output } = invocation("check");
+  const loaded = [
+    item({ ...start, runId: "run" }, "start"),
+    item({ ...output, runId: "run" }, "end"),
+  ];
+  const [row] = coalesceToolActivityMessages(loaded);
+  const [, sameRow] = coalesceToolActivityMessages([
+    item({ role: "user", content: "Check it." }, "question"),
+    ...loaded,
+  ]);
+  expect(sameRow!.key).toBe(row!.key);
+});
+
 it("separates a call and its result when a user message starts another turn", () => {
   const { call: start, output } = invocation("check");
   const rows = coalesceToolActivityMessages([

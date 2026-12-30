@@ -19,12 +19,16 @@ struct ChatAssistantListCell: Identifiable {
         self.partIndex < self.group.parts.count ? self.group.parts[self.partIndex] : nil
     }
 
-    var joinsAbove: Bool {
-        self.group.runID != nil && self.partIndex > 0
+    private(set) var joinsAbove = false
+    private(set) var joinsBelow = false
+
+    var isTurnLine: Bool {
+        guard case .row(.delegatedActivity)? = self.part else { return false }
+        return true
     }
 
-    var joinsBelow: Bool {
-        self.group.runID != nil && self.partIndex + 1 < self.group.cellCount
+    private var carriesTurn: Bool {
+        self.isTurnLine ? self.joinsAbove : self.group.runID != nil
     }
 
     /// The messages and tool calls the cell shows. An older page can re-identify a surviving cell:
@@ -190,11 +194,24 @@ struct ChatAssistantListCell: Identifiable {
             case let .row(row): Self.rowID(row)
             case let .tool(tool): .tool(tool.runID, tool.id)
             }
-            cells.append(Self(id: id, group: group, position: cells.count, partIndex: index))
+            self.join(Self(id: id, group: group, position: cells.count, partIndex: index), to: &cells)
         }
         if group.includesLive {
-            cells.append(Self(id: .live, group: group, position: cells.count, partIndex: group.parts.count))
+            self.join(
+                Self(id: .live, group: group, position: cells.count, partIndex: group.parts.count),
+                to: &cells)
         }
+    }
+
+    private static func join(_ cell: Self, to cells: inout [Self]) {
+        var cell = cell
+        if let above = cells.indices.last {
+            cell.joinsAbove = cell.group.runID != nil && cell.partIndex > 0 ||
+                cells[above].carriesTurn && cell.part?.boundaryID == nil &&
+                (cell.isTurnLine || cells[above].isTurnLine && cell.group.runID != nil)
+            cells[above].joinsBelow = cell.joinsAbove
+        }
+        cells.append(cell)
     }
 }
 

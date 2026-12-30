@@ -433,6 +433,39 @@ struct ChatMarkdownRendererTests {
         #expect(self.render("Read `README.md` before README.md").chips.map(\.label) == ["README.md"])
     }
 
+    @Test(arguments: [
+        ("[Open](file:///Users/me/ws/hello.html)", "/Users/me/ws/hello.html", nil),
+        ("[Open](file://localhost/srv/ws/hello.html)", "/srv/ws/hello.html", nil),
+        ("[Open](file:///C:/ws/my%20doc.html)", "C:/ws/my doc.html", nil),
+        ("[Open](file:///ws/report.html#summary)", "/ws/report.html", nil),
+        ("[Open](file:/ws/report.html)", "/ws/report.html", nil),
+        ("[Open](sandbox:/workspace/README#intro)", "/workspace/README", nil),
+        ("[Open](file:///ws/why%3F.html)", "/ws/why?.html", nil),
+        ("[Open](file:///ws/100%2525.txt)", "/ws/100%25.txt", nil),
+        ("[Open](file:///ws/report%3A12)", "/ws/report:12", nil),
+        ("[Open](file:///ws/app.ts:12)", "/ws/app.ts", 12),
+    ] as [(String, String, Int?)]) @MainActor
+    func `a file URL acts like any other file path`(source: String, path: String, line: Int?) throws {
+        let rendered = self.render(source)
+        let chip = try #require(rendered.chips.first)
+        #expect(rendered.text == "Open" && chip.kind == .file)
+        #expect(chip.link.flatMap(URL.init(string:)).flatMap { ChatMarkdownInlineChips.fileTarget(from: $0) } ==
+            .init(path: path, line: line))
+    }
+
+    @Test(arguments: [
+        "[Open](file://server/share/hello.html)",
+        "[Open](sandbox://server/hello.html)",
+        "[Open](file:///)",
+        "[Open](file:///ws/a%2F..%2Fsecret.txt)",
+        "[Open](file:///ws/reports%5Ctoday.html)",
+        "[Open](file:///ws/a%0Ab.txt)",
+    ]) @MainActor
+    func `an unsafe or remote file URL is no file path`(source: String) {
+        let rendered = self.render(source)
+        #expect(rendered.text == "Open" && rendered.chips.isEmpty)
+    }
+
     @Test @MainActor func `file labels are unique across the whole message, not per block`() {
         let snapshot = ChatMarkdownRenderSnapshot(
             text: "Changed:\n\n- ui/src/a/index.ts\n- ui/src/b/index.ts\n\nSee `docs/guide.md`.",
