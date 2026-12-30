@@ -697,6 +697,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var hasActiveRun: Bool?
     public var activeRunIds: [String]?
     var lastRunId: String?
+    var backgroundProcessCount: Int?
     var yieldWaitReasons: [String]?
     var awaitsPromisedResult: Bool {
         self.yieldWaitReasons?.contains { $0 != "message" } == true

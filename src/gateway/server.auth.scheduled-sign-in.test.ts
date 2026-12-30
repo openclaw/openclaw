@@ -310,7 +310,15 @@ test("keeps each automation at the access of the sign-in that saved it", async (
     const requester = await savedRequester(await saveAutomation(laptop.ws));
     const admit = (scopeLimit?: string[]) =>
       admitScheduledRequesterGrant(getRuntimeConfig(), "main", { ...requester, scopeLimit });
-    expect((await admit(requester.scopeLimit?.slice()))?.grant.owner).toBe(true);
+    const unlimited = await admit(requester.scopeLimit?.slice());
+    expect(unlimited?.grant.owner).toBe(true);
+    expect(unlimited?.ceiling).toBeUndefined();
+    const scheduler = await admit(["operator.cron"]);
+    expect(scheduler?.grant).toMatchObject({ owner: false, automations: "self", commands: "none" });
+    expect(scheduler?.ceiling).toMatchObject({
+      profileId: requester.profileId,
+      scopes: ["operator.cron"],
+    });
     for (const limited of [capped, phone]) {
       expect(limited.scopes).toEqual(READ);
       expect(await rpcReq(limited.ws, "cron.add", AUTOMATION)).toMatchObject({
