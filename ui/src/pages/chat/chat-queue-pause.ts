@@ -63,9 +63,14 @@ export function setChatQueuePaused(
   try {
     beforePersist?.();
   } finally {
-    chatOutboxOwner(host).setPaused(host, scope, changed, rows, () => {
-      if (rows.size) {
-        parkedRows.set(key, rows);
+    chatOutboxOwner(host).setPaused(host, scope, changed, rows, (applied) => {
+      for (const id of applied) {
+        if (!rows.has(id)) {
+          pending.delete(id);
+        }
+      }
+      if (pending.size) {
+        parkedRows.set(key, pending);
       } else {
         parkedRows.delete(key);
       }
@@ -119,9 +124,14 @@ export function resumeParkedChatQueueItem(
     return;
   }
   parkedRows.set(key, pending);
-  chatOutboxOwner(host).setPaused(host, scope, new Set([id]), rows, () => {
-    if (rows.size) {
-      parkedRows.set(key, rows);
+  chatOutboxOwner(host).setPaused(host, scope, new Set([id]), rows, (applied) => {
+    for (const appliedId of applied) {
+      if (!rows.has(appliedId)) {
+        pending.delete(appliedId);
+      }
+    }
+    if (pending.size) {
+      parkedRows.set(key, pending);
     } else {
       parkedRows.delete(key);
     }

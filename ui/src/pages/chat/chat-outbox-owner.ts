@@ -670,10 +670,10 @@ class ChatOutboxGatewayOwner {
     scope: Scope,
     changed: ReadonlySet<string>,
     parked: ReadonlySet<string>,
-    onVerified: () => void,
+    onApplied: (ids: ReadonlySet<string>) => void,
   ): void {
     if (!changed.size) {
-      onVerified();
+      onApplied(changed);
       this.publish();
       return;
     }
@@ -682,18 +682,20 @@ class ChatOutboxGatewayOwner {
     const durable = stored.status === "ready" ? (stored.outbox?.queue ?? []) : [];
     const durableIds = new Set(durable.map((item) => item.id));
     const rebase = (committed: boolean) => {
-      if (committed) {
-        onVerified();
-      }
+      const applied = new Set<string>(committed ? changed : []);
       const apply = (item: ChatQueueItem, local = false) => {
         const paused = parked.has(item.id);
         if (changed.has(item.id) && (paused || local || (committed && durableIds.has(item.id)))) {
           item.sendPaused = paused ? true : undefined;
+          if (this.volatile.has(item.id) && !durableIds.has(item.id)) {
+            applied.add(item.id);
+          }
         }
       };
       for (const item of host.chatQueue ?? []) {
-        if (durableIds.has(item.id)) {
-          apply(item);
+        const local = this.volatile.has(item.id) && !durableIds.has(item.id);
+        if (durableIds.has(item.id) || local) {
+          apply(item, local);
         }
       }
       for (const state of this.hosts.values()) {
@@ -709,6 +711,7 @@ class ChatOutboxGatewayOwner {
           apply(entry.item, true);
         }
       }
+      onApplied(applied);
     };
     const updates = durable
       .filter((item) => changed.has(item.id) && Boolean(item.sendPaused) !== parked.has(item.id))
