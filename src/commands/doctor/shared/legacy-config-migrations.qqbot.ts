@@ -68,8 +68,8 @@ export function normalizeLegacyAllowFrom(value: unknown): string[] {
 }
 
 function isUnusableAllowFrom(value: unknown): boolean {
-  const isEmptyList = Array.isArray(value) && value.length === 0;
-  return value != null && !isEmptyList && normalizeIds(value).length === 0;
+  const isEmpty = Array.isArray(value) && value.length === 0;
+  return value != null && !isEmpty && normalizeIds(value).length === 0;
 }
 
 export function resolveLegacyQQBotCommandsAllowFrom(
