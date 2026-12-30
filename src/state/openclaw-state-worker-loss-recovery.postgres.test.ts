@@ -186,14 +186,13 @@ describe.skipIf(!connection)("PostgreSQL shared-state v42 migration", () => {
       fixture.invalidate();
       expect(versions(fixture.open(mainSchema))).toEqual(at(43, 0));
       fixture.invalidate();
+      const inspected = fixture.open(stateEngineSchema, true);
+      expect(getPostgresPhysicalFacts(inspected)).toMatchObject({ version: 43, minReader: 42 });
+      expect(versions(inspected)).toEqual(at(43, 0));
       refuseCommit = true;
       expect(() => fixture.open(stateEngineSchema)).toThrow(refusal);
       refuseCommit = false;
       expect(versions(fixture.open(mainSchema))).toEqual(at(43, 0));
-      fixture.invalidate();
-      const inspected = fixture.open(stateEngineSchema, true);
-      expect(getPostgresPhysicalFacts(inspected)).toMatchObject({ version: 43, minReader: 42 });
-      expect(versions(inspected)).toEqual(at(43, 0));
       for (let pass = 0; pass < 2; pass++) {
         expect(versions(fixture.open(stateEngineSchema))).toEqual(at(42, 1));
         fixture.invalidate();

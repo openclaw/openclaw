@@ -37,7 +37,12 @@ const patch = (file, before, after) => {
   assert.equal(source.split(before).length, 2, `fixture setup: moved anchor in ${file}`);
   fs.writeFileSync(filename, source.replace(before, after));
 };
-const schema = previous.schema + 1;
+const withdrawnSchema = Number(
+  /^export const WITHDRAWN_STATE_SCHEMA_VERSION = (\d+);$/mu.exec(
+    fs.readFileSync(path.join(tree, "src/state/openclaw-schema-versions.ts"), "utf8"),
+  )?.[1],
+);
+const schema = previous.schema + (withdrawnSchema === previous.schema + 1 ? 2 : 1);
 const agentSchema = previous.agentSchema + 1;
 const version = /^(\d+)\.(\d+)\.(\d+)(?:-[\w.-]+)?$/u.exec(manifest.version);
 assert(version, "T must have a release version");
