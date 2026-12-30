@@ -34,6 +34,14 @@ export function assertGithubSignIn(auth: GatewayConfig["auth"]) {
       'GitHub invitations require "cf-access-jwt-assertion" in gateway.auth.trustedProxy.requiredHeaders.',
     );
   }
+  if (
+    proxy.cloudflareAccessJwt &&
+    proxy.cloudflareAccessJwt.issuer !== proxy.cloudflareAccessOidc?.issuer
+  ) {
+    throw new VisitorAccessError(
+      "GitHub invitations require the same issuer for gateway.auth.trustedProxy.cloudflareAccessJwt and cloudflareAccessOidc.",
+    );
+  }
 }
 
 export async function checkVisitorSetup({

@@ -1,5 +1,6 @@
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
+import { Check } from "typebox/value";
 import type { AnyAgentTool, OpenClawPluginToolContext } from "../api.js";
 import { VisitorAccessError } from "./errors.js";
 import { VISITOR_NOTE_MAX_CHARS } from "./grant-record.js";
@@ -132,7 +133,14 @@ export function createVisitorTools(context: OpenClawPluginToolContext<2>): AnyAg
         "Check setup for new email and GitHub invitations without creating a grant or changing Cloudflare. Reports the restricted guest role, policy, visitor cap, default duration, shared account seats, sign-in URL and unverified sandbox runtime. Requires administrator or designated-owner authority. Does not test a specific login or write permission.",
       parameters: VisitorCheckParameters,
       outputSchema: VisitorCheckOutputSchema,
-      run: (active: VisitorRuntime) => active.service.check(assertCurrent, active),
+      run: (active: VisitorRuntime, raw: unknown) => {
+        if (!Check(VisitorCheckParameters, raw)) {
+          throw new VisitorAccessError(
+            "Call visitor_check with {}. It checks setup, not an individual visitor.",
+          );
+        }
+        return active.service.check(assertCurrent, active);
+      },
     },
   ];
   return definitions.map(({ name, label, description, parameters, outputSchema, run }) => ({

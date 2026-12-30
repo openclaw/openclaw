@@ -48,9 +48,20 @@ describe("visitor_check", () => {
     return { ...fixture, tool, check: () => tool.execute("check", {}) };
   }
 
+  it("rejects target-specific arguments before reading setup", async () => {
+    const fixture = setup();
+    const result = await fixture.tool.execute("check", { email: "guest@example.test" });
+    expect(result).toMatchObject({
+      isError: true,
+      details: { error: true },
+      content: [{ text: expect.stringContaining("{}") }],
+    });
+    expect(fixture.fetcher).not.toHaveBeenCalled();
+    expect(fixture.gatewayRequest).not.toHaveBeenCalled();
+  });
+
   it("inspects email setup without a GitHub mapping or a first policy write", async () => {
     const fixture = setup();
-    expect(Value.Check(fixture.tool.parameters, { email: "other@example.test" })).toBe(false);
     const result = await fixture.check();
     expect(Value.Check(fixture.tool.outputSchema!, result.details)).toBe(true);
     expect(result.details).toMatchObject({
@@ -98,6 +109,32 @@ describe("visitor_check", () => {
     expect(result.content[0]).toMatchObject({ text: expect.stringContaining(prerequisite) });
     expect(fixture.mutations()).toEqual([]);
     expect(fixture.grants.size).toBe(0);
+  });
+
+  it.each([
+    ["https://other.cloudflareaccess.com", "blocked"],
+    ["https://example.cloudflareaccess.com", "configured"],
+  ])("reports GitHub setup for the configured Access JWT issuer %s", async (issuer, github) => {
+    const fixture = setup({
+      gatewayConfig: {
+        gateway: {
+          ...gateway,
+          auth: {
+            mode: "trusted-proxy",
+            trustedProxy: { ...trustedProxy, cloudflareAccessJwt: { issuer, audience: "test" } },
+          },
+        },
+      },
+    });
+    const result = await fixture.check();
+    expect(result.details).toMatchObject({ email: "configured", github });
+    if (github === "blocked") {
+      expect(result.details).toMatchObject({
+        githubMappingError: expect.stringContaining("issuer"),
+      });
+      expect(result.content[0]).toMatchObject({ text: expect.stringContaining("issuer") });
+    }
+    expect(fixture.mutations()).toEqual([]);
   });
 
   it("counts distinct recorded and policy targets without exposing or changing them", async () => {

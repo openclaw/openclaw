@@ -56,8 +56,9 @@ use the existing `gateway.auth.trustedProxy.cloudflareAccessOidc` provider and
 `githubAccountIdClaim` mapping. The Gateway uses it only with `gateway.auth.mode`
 set to `"trusted-proxy"`, `trustedProxy.userHeader` set to
 `"cf-access-authenticated-user-email"`, and `"cf-access-jwt-assertion"` included
-in `trustedProxy.requiredHeaders`. Configure that verified sign-in mapping first;
-the plugin does not create an identity provider or add a separate login flow.
+in `trustedProxy.requiredHeaders`. If you enable `trustedProxy.cloudflareAccessJwt`,
+its issuer must match the `cloudflareAccessOidc` issuer. The plugin does not create
+an identity provider or add a separate login flow.
 Tools require the running Gateway service; discovery alone never opens a separate
 grant manager. Tool calls and expiry sweeps share that service's mutation queue.
 
