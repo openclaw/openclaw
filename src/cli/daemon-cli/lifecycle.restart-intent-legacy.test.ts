@@ -261,6 +261,7 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
             true,
           );
           readOwnerAsync.mockRejectedValueOnce(locked).mockRejectedValueOnce(locked);
+          writeLegacyLock(native);
         }
         const waiting = Promise.withResolvers<void>();
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });

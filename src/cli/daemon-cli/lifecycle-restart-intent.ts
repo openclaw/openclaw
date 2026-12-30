@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { resolveLaunchAgentLabel } from "../../daemon/launchd-label.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { assertGatewayServiceUpdateCurrent } from "../../daemon/service-update-authority.js";
@@ -13,9 +14,11 @@ import {
   writeGatewayRestartIntentSync,
   writeGatewayServiceRestartIntentSync,
 } from "../../infra/restart-intent.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { releaseOpenClawStateDatabaseCustody } from "../../state/openclaw-state-db-cache.js";
 
-const MAX_REPLACED_PROCESSES = 3;
+const MAX_RETRIES = 3;
+const SERVICE_TRANSITION_WAIT_MS = 30_000;
 
 export function createServiceRestartIntent(params: {
   serviceNoun: string;
@@ -24,7 +27,19 @@ export function createServiceRestartIntent(params: {
 }) {
   let recorded = false;
   let env = process.env;
-  const readRuntime = () => params.service.readRuntime(process.env).catch(() => null);
+  const readRuntime = async () => {
+    const deadline = performance.now() + SERVICE_TRANSITION_WAIT_MS;
+    for (;;) {
+      const runtime = await params.service.readRuntime(process.env).catch(() => null);
+      const inTransition =
+        (runtime?.state === "activating" && runtime.pid === undefined) ||
+        runtime?.state === "deactivating";
+      if (!inTransition || performance.now() >= deadline) {
+        return runtime;
+      }
+      await delay(500, undefined, { signal: getAsyncWorkSignal() });
+    }
+  };
   const record = async (runtime: Awaited<ReturnType<typeof readRuntime>>) => {
     assertGatewayServiceUpdateCurrent();
     const nativeService = process.platform === "linux" || process.platform === "darwin";
@@ -80,15 +95,15 @@ export function createServiceRestartIntent(params: {
         return;
       }
       let runtime = await readRuntime();
-      for (let replaced = 0; ; replaced += 1) {
+      for (let retries = 0; ; retries += 1) {
         try {
           return await record(runtime);
         } catch (error) {
-          const current =
-            error instanceof GatewayRestartPreparationError && replaced < MAX_REPLACED_PROCESSES
-              ? await readRuntime()
-              : runtime;
-          if (current?.pid === runtime?.pid) {
+          if (!(error instanceof GatewayRestartPreparationError) || retries >= MAX_RETRIES) {
+            throw error;
+          }
+          const current = await readRuntime();
+          if (current?.pid === runtime?.pid && error.reason !== "intent-recording") {
             throw error;
           }
           runtime = current;

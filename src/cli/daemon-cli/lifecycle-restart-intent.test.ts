@@ -3,6 +3,7 @@ import type { GatewayService } from "../../daemon/service.js";
 import { GatewayRestartPreparationError } from "../../infra/restart-intent-error.js";
 
 const write = vi.hoisted(() => vi.fn());
+vi.mock("node:timers/promises", () => ({ setTimeout: async () => undefined }));
 vi.mock("../../infra/restart-intent.js", () => ({
   clearGatewayRestartIntentSync: vi.fn(),
   prepareGatewayRestartIntentLegacyProcess: async () => undefined,
@@ -49,4 +50,21 @@ it("stops after repeated replacements", async () => {
   readRuntime.mockImplementation(async () => ({ status: "running", pid: pid++ }));
   await expect(prepare()).rejects.toMatchObject({ reason: "serving-owner" });
   expect(write).toHaveBeenCalledTimes(4);
+});
+
+it("waits for the next process while the service manager restarts the Gateway", async () => {
+  readRuntime
+    .mockResolvedValueOnce({ status: "unknown", state: "deactivating", pid: 41 })
+    .mockResolvedValueOnce({ status: "unknown", state: "activating", subState: "auto-restart" });
+  await prepare();
+  expect(readRuntime).toHaveBeenCalledTimes(3);
+  expect(write).toHaveBeenCalledOnce();
+});
+
+it("tries again when the database was locked while recording the intent", async () => {
+  write.mockImplementationOnce(() => {
+    throw new GatewayRestartPreparationError("intent-recording");
+  });
+  await prepare();
+  expect(write).toHaveBeenCalledTimes(2);
 });

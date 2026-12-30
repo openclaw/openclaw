@@ -102,7 +102,7 @@ export async function prepareGatewayRestartIntentLegacyProcess(opts: {
   const readOwner = (readSignal?: AbortSignal) =>
     readGatewayOwnerLeaseAsync({ env: opts.env, signal: readSignal }).catch((error: unknown) => {
       if (error instanceof StateDatabaseOfflineMaintenanceError) {
-        return undefined;
+        return null;
       }
       throw error;
     });
@@ -150,7 +150,7 @@ export async function prepareGatewayRestartIntentLegacyProcess(opts: {
       if (published && published.state !== "dead") {
         break;
       }
-      const legacy = readLegacyGatewayRestartLockSync(opts.env);
+      const legacy = published === null ? null : readLegacyGatewayRestartLockSync(opts.env);
       if (
         legacy &&
         !isPidDefinitelyDead(legacy.pid) &&
