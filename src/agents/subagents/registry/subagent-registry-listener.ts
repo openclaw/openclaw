@@ -10,6 +10,8 @@ import {
   resolveProjectedAgentRunProgressState,
   type ProjectedAgentRunIndex,
 } from "../../../infra/agent-run-registry.js";
+import { getCompletedSubagentRunTrace } from "../../../infra/diagnostic-events.js";
+import { runWithDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import {
   isGatewayRestartDraining,
   runWithGatewayDetachedWorkContinuation,
@@ -137,9 +139,14 @@ export function createSubagentRegistryListener(config: {
       }
       const entry = runs.get(evt.runId);
       if (entry) {
-        void handleLifecycleEvent(evt, entry).catch((err: unknown) => {
-          subagentRegistryLog.warn("lifecycle event handler failed", { err, runId: evt.runId });
-        });
+        const trace =
+          evt.data.phase === "end" ? getCompletedSubagentRunTrace(evt.runId) : undefined;
+        const handle = () => handleLifecycleEvent(evt, entry);
+        void (trace ? runWithDiagnosticTraceContext(trace, handle) : handle()).catch(
+          (err: unknown) => {
+            subagentRegistryLog.warn("lifecycle event handler failed", { err, runId: evt.runId });
+          },
+        );
       }
     });
 

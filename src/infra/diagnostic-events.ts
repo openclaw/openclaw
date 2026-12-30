@@ -69,7 +69,10 @@ import {
   TOOL_EXECUTION_LIVENESS_METADATA_KEY,
   type DiagnosticToolExecutionLiveness,
 } from "./diagnostic-tool-execution-liveness.js";
-import { getActiveDiagnosticTraceContext } from "./diagnostic-trace-context.js";
+import {
+  getActiveDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "./diagnostic-trace-context.js";
 import {
   hasDiagnosticTracePropagationConsumer,
   prepareDiagnosticTracePropagation,
@@ -1162,15 +1165,21 @@ type EmitDiagnosticEventOptions = {
   otelListenersOnly?: true;
 };
 
-const subagentDiagnosticRun = new AsyncContext<(runId: string) => boolean>(
-  Symbol.for("openclaw.diagnostics.subagentRun"),
-);
+const subagentDiagnosticRun = new AsyncContext<{
+  ownsRun: (runId: string) => boolean;
+  completed?: { runId: string; trace: DiagnosticTraceContext };
+}>(Symbol.for("openclaw.diagnostics.subagentRun.v2"));
 
 export function runWithSubagentDiagnostics<T>(
   ownsRun: (runId: string) => boolean,
   run: () => T,
 ): T {
-  return subagentDiagnosticRun.run(ownsRun, run);
+  return subagentDiagnosticRun.run({ ownsRun }, run);
+}
+
+export function getCompletedSubagentRunTrace(runId: string): DiagnosticTraceContext | undefined {
+  const completed = subagentDiagnosticRun.getStore()?.completed;
+  return completed?.runId === runId ? completed.trace : undefined;
 }
 
 function emitDiagnosticEventWithTrust(
@@ -1209,11 +1218,19 @@ function emitDiagnosticEventWithTrust(
       enriched.type === "harness.run.started" ||
       enriched.type === "harness.run.completed" ||
       enriched.type === "harness.run.error") &&
-    (!enriched.trigger || enriched.trigger === "user") &&
-    enriched.runId &&
-    subagentDiagnosticRun.getStore()?.(enriched.runId)
+    enriched.runId
   ) {
-    enriched.trigger = "subagent";
+    const scope = subagentDiagnosticRun.getStore();
+    if (scope?.ownsRun(enriched.runId)) {
+      if (!enriched.trigger || enriched.trigger === "user") {
+        enriched.trigger = "subagent";
+      }
+      if (enriched.type === "run.started") {
+        scope.completed = undefined;
+      } else if (enriched.type === "run.completed" && enriched.trace) {
+        scope.completed = { runId: enriched.runId, trace: enriched.trace };
+      }
+    }
   }
   if (trusted && enriched.type === "diagnostic.gc") {
     switch (enriched.kind) {
