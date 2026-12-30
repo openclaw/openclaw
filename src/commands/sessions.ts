@@ -251,6 +251,8 @@ export async function sessionsCommand(
 
   const { resolveCurrentSessionAgentRuntimeMetadata } =
     await import("../agents/agent-runtime-metadata.js");
+  const { createConfiguredModelWindowFilter } =
+    await import("../agents/configured-model-windows.js");
   const { resolveModelContextTokenProjection } = await import("../agents/context.js");
   const { prepareCliProviderClassifier } = await import("../agents/model-selection.js");
   const { loadPreparedModelCatalogSnapshot } = await import("../agents/prepared-model-catalog.js");
@@ -286,6 +288,7 @@ export async function sessionsCommand(
   };
   const catalogs = new Map<string, Promise<ReturnType<typeof prepareCatalog>>>();
   const limitSavedCatalog = pLimit(1);
+  const filterConfiguredModelWindows = createConfiguredModelWindowFilter(cfg);
   let catalogWarningShown = false;
   const warnCatalogUnavailable = () => {
     if (!catalogWarningShown) {
@@ -343,7 +346,13 @@ export async function sessionsCommand(
             workspaceDir: entry.spawnedWorkspaceDir,
             readOnly: true,
             providerDiscoveryProviderIds: [modelRef.provider],
-          }).catch(() => undefined);
+          })
+            .then((saved) => ({
+              ...saved,
+              entries: saved.entries.map(filterConfiguredModelWindows),
+              routeVariants: saved.routeVariants.map(filterConfiguredModelWindows),
+            }))
+            .catch(() => undefined);
         });
       const useGatewayCatalog =
         gatewayOwner &&

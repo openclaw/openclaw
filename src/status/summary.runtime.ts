@@ -7,6 +7,7 @@ import { readAcpSessionMetaForEntries } from "../acp/runtime/session-meta-readon
 import { resolveSessionStorePathForAcp } from "../acp/runtime/session-meta.js";
 import { resolveCurrentSessionAgentRuntimeMetadata } from "../agents/agent-runtime-metadata.js";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
+import { createConfiguredModelWindowFilter } from "../agents/configured-model-windows.js";
 import {
   resolveAuthoredModelContextTokens,
   resolveContextTokensForModelFromCache as resolveContextTokensForModel,
@@ -54,13 +55,21 @@ async function createStatusModelContextResolver(cfg: OpenClawConfig) {
     await staticModelCatalogResolverLoader.load();
   const resolveProviderContext = createProviderContextResolver({ cfg });
   const staticModels = new Map<string, Promise<ModelContextEntry | undefined>>();
+  const filterConfiguredModelWindows = createConfiguredModelWindowFilter(cfg);
+  const resolveStaticModel = async (
+    provider: string,
+    modelId: string,
+  ): Promise<ModelContextEntry | undefined> => {
+    const manifestModel = resolveManifestModel({ provider, modelId });
+    return manifestModel
+      ? filterConfiguredModelWindows(manifestModel)
+      : await resolveProviderContext({ provider, modelId });
+  };
   const readStaticModel = (provider: string, modelId: string) => {
     const key = `${provider}\0${modelId}`;
     let model = staticModels.get(key);
     if (!model) {
-      model = (async () =>
-        resolveManifestModel({ provider, modelId }) ??
-        (await resolveProviderContext({ provider, modelId })))().catch(() => undefined);
+      model = resolveStaticModel(provider, modelId).catch(() => undefined);
       staticModels.set(key, model);
     }
     return model;

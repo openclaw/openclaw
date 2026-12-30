@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { modelConfig } from "../agents/context-config.test-support.js";
 import { resolveContextTokensForModelFromCache } from "../agents/context-resolution.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
@@ -696,6 +697,40 @@ describe("getStatusSummary", () => {
       setSession({ modelProvider: model.provider, model: model.model, contextWindow });
 
       const summary = await getStatusSummary();
+
+      expect(summary.sessions.recent[0]).toMatchObject({ contextTokens });
+    },
+  );
+
+  it.each([
+    { name: "lists the model", listed: "claude-opus-5-6", mode: "merge", contextTokens: 500_000 },
+    {
+      name: "replaces built-in models",
+      listed: "other",
+      mode: "replace",
+      contextTokens: 1_000_000,
+    },
+  ] as const)(
+    "ignores the manifest window when the config $name",
+    async ({ listed, mode, contextTokens }) => {
+      vi.mocked(statusSummaryRuntime.resolveContextTokensForModel).mockImplementation(
+        resolveContextTokensForModelFromCache,
+      );
+      const model = { provider: "anthropic", model: "claude-opus-5-6" };
+      vi.mocked(statusSummaryRuntime.resolveSessionModelRef).mockReturnValue(model);
+      statusSummaryMocks.resolveManifestStaticModel.mockReturnValue({
+        provider: model.provider,
+        id: model.model,
+        name: "Claude Opus 5.6",
+        contextWindow: 1_000_000,
+        contextWindows: [{ id: "200k", label: "200K", contextWindow: 200_000 }],
+        contextWindowDefault: "200k",
+      });
+      setSession({ modelProvider: model.provider, model: model.model, contextWindow: "200k" });
+
+      const config = modelConfig(model.provider, listed, { contextTokens: 500_000 });
+      config.models!.mode = mode;
+      const summary = await getStatusSummary({ config });
 
       expect(summary.sessions.recent[0]).toMatchObject({ contextTokens });
     },
