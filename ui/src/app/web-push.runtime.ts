@@ -1,6 +1,7 @@
 import { raceWithTimeout } from "@openclaw/retry";
 import type {
   WebPushDevicePreferences,
+  WebPushDevicePreferencesInput,
   WebPushNotificationPreferences,
 } from "../../../packages/gateway-protocol/src/schema/push.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
@@ -40,7 +41,7 @@ export type WebPushCapabilityAction =
       kind: "set";
       scope: PreferenceScope;
       field?: "agentIds";
-      preferences: WebPushNotificationPreferences | WebPushDevicePreferences;
+      preferences: WebPushNotificationPreferences | WebPushDevicePreferencesInput;
     };
 
 export type WebPushCapabilityPatch = Partial<WebPushAccess> & {

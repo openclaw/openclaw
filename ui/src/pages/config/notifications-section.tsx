@@ -13,6 +13,7 @@ import {
 } from "solid-js";
 import type {
   WebPushDevicePreferences,
+  WebPushDevicePreferencesInput,
   WebPushNotificationPreferences,
 } from "../../../../packages/gateway-protocol/src/schema/push.js";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -198,6 +199,17 @@ function NativeNotificationSection(props: {
       </Show>
     </NotificationSection>
   );
+}
+
+function toOptimisticDevicePreferences(
+  value: WebPushDevicePreferencesInput,
+): WebPushDevicePreferences {
+  if (value.categories?.scheduledTaskFinished !== null) {
+    return value as WebPushDevicePreferences;
+  }
+  const { categories, ...rest } = value;
+  const { scheduledTaskFinished: _cleared, ...restCategories } = categories;
+  return Object.keys(restCategories).length > 0 ? { ...rest, categories: restCategories } : rest;
 }
 
 function WebPushSection(props: {
@@ -413,7 +425,7 @@ function WebPushSection(props: {
                   onChange={(value) =>
                     submit(props.actions.onWebPushSetDevicePreferences?.(value), {
                       scope: "device",
-                      value,
+                      value: toOptimisticDevicePreferences(value),
                     })
                   }
                 />

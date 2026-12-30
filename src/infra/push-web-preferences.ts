@@ -137,10 +137,27 @@ export function normalizeWebPushNotificationPreferences(
   };
 }
 
-export function normalizeWebPushDevicePreferences(value: unknown): WebPushDevicePreferences {
+export function normalizeWebPushDevicePreferences(
+  value: unknown,
+  existing?: unknown,
+): WebPushDevicePreferences {
   const source = isRecord(value) ? value : {};
   const categorySource = isRecord(source.categories) ? source.categories : undefined;
+  const existingSource = isRecord(existing) ? existing : undefined;
+  const existingCategories = isRecord(existingSource?.categories)
+    ? normalizeCategories(existingSource.categories)
+    : undefined;
   const categories = normalizeCategories(categorySource);
+  const hasExplicitScheduledTaskFinished =
+    categorySource !== undefined &&
+    Object.hasOwn(categorySource, "scheduledTaskFinished") &&
+    categorySource.scheduledTaskFinished !== undefined;
+  if (
+    !hasExplicitScheduledTaskFinished &&
+    existingCategories?.scheduledTaskFinished !== undefined
+  ) {
+    categories.scheduledTaskFinished = existingCategories.scheduledTaskFinished;
+  }
   const normalizedDetailLevel = detailLevel(source.detailLevel);
   const normalizedSessionScope = sessionScope(source.sessionScope);
   const normalizedQuietHours = normalizeQuietHours(source.quietHours);
@@ -148,7 +165,7 @@ export function normalizeWebPushDevicePreferences(value: unknown): WebPushDevice
   return {
     enabled: typeof source.enabled === "boolean" ? source.enabled : true,
     label: normalizeWebPushDisplayLabel(source.label) ?? "",
-    ...(categories && Object.keys(categories).length > 0 ? { categories } : {}),
+    ...(Object.keys(categories).length > 0 ? { categories } : {}),
     ...(normalizedDetailLevel ? { detailLevel: normalizedDetailLevel } : {}),
     ...(normalizedSessionScope ? { sessionScope: normalizedSessionScope } : {}),
     ...(normalizedQuietHours ? { quietHours: normalizedQuietHours } : {}),

@@ -305,6 +305,22 @@ it("saves account mentions with pending gating and a per-browser override", asyn
     label: "phone",
     categories: { scheduledTaskFinished: true },
   });
+  change(finishedOverride, "off");
+  expect(onDevicePreferences).toHaveBeenLastCalledWith({
+    enabled: true,
+    label: "phone",
+    categories: { scheduledTaskFinished: false },
+  });
+  const inheritCompletion = createDeferred();
+  onDevicePreferences.mockReturnValueOnce(inheritCompletion.promise);
+  change(finishedOverride, "inherit");
+  expect(onDevicePreferences).toHaveBeenLastCalledWith({
+    enabled: true,
+    label: "phone",
+    categories: { scheduledTaskFinished: null },
+  });
+  await waitForSolid(() => expect(finishedOverride.value).toBe("inherit"));
+  inheritCompletion.resolve();
 });
 
 it("shows a confirmed agent selection before an overlapping refresh finishes", () => {

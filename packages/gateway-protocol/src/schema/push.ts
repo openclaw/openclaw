@@ -74,20 +74,42 @@ export const WebPushNotificationPreferencesSchema = closedObject({
   agentIds: Type.Array(Type.String({ minLength: 1, maxLength: 128 }), { maxItems: 128 }),
 });
 
+const WebPushDeviceCategoryPreferencesSchema = closedObject({
+  approvalRequested: Type.Optional(Type.Boolean()),
+  agentFinished: Type.Optional(Type.Boolean()),
+  agentQuestion: Type.Optional(Type.Boolean()),
+  humanMentioned: Type.Optional(Type.Boolean()),
+  scheduledTaskFinished: Type.Optional(Type.Boolean()),
+  scheduledTaskFailed: Type.Optional(Type.Boolean()),
+  accountSecurity: Type.Optional(Type.Boolean()),
+});
+
+const WebPushDeviceCategoryPreferencesInputSchema = closedObject({
+  approvalRequested: Type.Optional(Type.Boolean()),
+  agentFinished: Type.Optional(Type.Boolean()),
+  agentQuestion: Type.Optional(Type.Boolean()),
+  humanMentioned: Type.Optional(Type.Boolean()),
+  scheduledTaskFinished: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
+  scheduledTaskFailed: Type.Optional(Type.Boolean()),
+  accountSecurity: Type.Optional(Type.Boolean()),
+});
+
 export const WebPushDevicePreferencesSchema = closedObject({
   enabled: Type.Boolean(),
   label: Type.String({ maxLength: 80 }),
-  categories: Type.Optional(
-    closedObject({
-      approvalRequested: Type.Optional(Type.Boolean()),
-      agentFinished: Type.Optional(Type.Boolean()),
-      agentQuestion: Type.Optional(Type.Boolean()),
-      humanMentioned: Type.Optional(Type.Boolean()),
-      scheduledTaskFinished: Type.Optional(Type.Boolean()),
-      scheduledTaskFailed: Type.Optional(Type.Boolean()),
-      accountSecurity: Type.Optional(Type.Boolean()),
-    }),
+  categories: Type.Optional(WebPushDeviceCategoryPreferencesSchema),
+  detailLevel: Type.Optional(WebPushDetailLevelSchema),
+  sessionScope: Type.Optional(NotificationSessionScopeSchema),
+  quietHours: Type.Optional(WebPushQuietHoursSchema),
+  agentIds: Type.Optional(
+    Type.Array(Type.String({ minLength: 1, maxLength: 128 }), { maxItems: 128 }),
   ),
+});
+
+export const WebPushDevicePreferencesInputSchema = closedObject({
+  enabled: Type.Boolean(),
+  label: Type.String({ maxLength: 80 }),
+  categories: Type.Optional(WebPushDeviceCategoryPreferencesInputSchema),
   detailLevel: Type.Optional(WebPushDetailLevelSchema),
   sessionScope: Type.Optional(NotificationSessionScopeSchema),
   quietHours: Type.Optional(WebPushQuietHoursSchema),
@@ -131,7 +153,7 @@ export const WebPushPreferencesSetParamsSchema = Type.Union([
   closedObject({
     endpoint: WebPushPreferencesEndpointSchema,
     scope: Type.Literal("device"),
-    preferences: WebPushDevicePreferencesSchema,
+    preferences: WebPushDevicePreferencesInputSchema,
   }),
 ]);
 
@@ -144,6 +166,7 @@ export type WebPushDetailLevel = Static<typeof WebPushDetailLevelSchema>;
 export type WebPushNotificationPreferences = Static<typeof WebPushNotificationPreferencesSchema>;
 export type NotificationSessionScope = Static<typeof NotificationSessionScopeSchema>;
 export type WebPushDevicePreferences = Static<typeof WebPushDevicePreferencesSchema>;
+export type WebPushDevicePreferencesInput = Static<typeof WebPushDevicePreferencesInputSchema>;
 export type WebPushPreferencesGetParams = Static<typeof WebPushPreferencesGetParamsSchema>;
 export type WebPushPreferencesSetParams = Static<typeof WebPushPreferencesSetParamsSchema>;
 

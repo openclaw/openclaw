@@ -1,6 +1,7 @@
 import { For, Show } from "solid-js";
 import type {
   WebPushDevicePreferences,
+  WebPushDevicePreferencesInput,
   WebPushNotificationPreferences,
 } from "../../../../packages/gateway-protocol/src/schema/push.js";
 import { SettingsRow, SettingsToggleRow } from "../../components/solid/settings-ui.tsx";
@@ -222,10 +223,10 @@ export function DeviceNotificationPreferences(
     inheritedAgentIds?: string[];
     preferences: WebPushDevicePreferences;
     disabled?: boolean;
-    onChange: (value: WebPushDevicePreferences) => Promise<void> | void;
+    onChange: (value: WebPushDevicePreferencesInput) => Promise<void> | void;
   },
 ) {
-  const patch = (next: Partial<WebPushDevicePreferences>) =>
+  const patch = (next: Partial<WebPushDevicePreferencesInput>) =>
     props.onChange({ ...props.preferences, ...next });
   return (
     <section class="settings-section">
@@ -345,9 +346,15 @@ export function DeviceNotificationPreferences(
               }
               options={inheritChoiceOptions(t("configView.notifications.inherit"))}
               onChange={(value) => {
-                const categories = { ...props.preferences.categories };
+                const categories: NonNullable<WebPushDevicePreferencesInput["categories"]> = {
+                  ...props.preferences.categories,
+                };
                 if (value === "inherit") {
-                  delete categories[entry];
+                  if (entry === "scheduledTaskFinished") {
+                    categories.scheduledTaskFinished = null;
+                  } else {
+                    delete categories[entry];
+                  }
                 } else {
                   categories[entry] = value === "on";
                 }

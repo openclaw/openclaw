@@ -219,14 +219,47 @@ describe("notification intents", () => {
         cronNotification: { jobDeleted: true },
       },
     )!;
-    const structured = resolveEventNotificationIntent("cron", {
-      action: "finished",
-      status: "ok",
-      deliveryStatus: "not-requested",
-      jobId: "digest",
-      job: { name: "Daily Digest" },
-      result: { outcome: "done", summary: "Published 3 items." },
-    })!;
+    const structured = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "digest",
+        job: { name: "Daily Digest" },
+        result: { outcome: "done", summary: "Published 3 items." },
+      },
+      {
+        cronNotification: { hasOutput: true },
+      },
+    )!;
+    expect(
+      resolveEventNotificationIntent("cron", {
+        action: "finished",
+        status: "ok",
+        delivered: true,
+        deliveryStatus: "delivered",
+        jobId: "missing-facts-delivered",
+        summary: "Delivered notice without producer facts",
+        result: { outcome: "done", summary: "Published 3 items." },
+        job: { name: "Missing Facts" },
+      }),
+    ).toBeNull();
+    expect(
+      resolveEventNotificationIntent(
+        "cron",
+        {
+          action: "finished",
+          status: "ok",
+          delivered: true,
+          deliveryStatus: "delivered",
+          jobId: "empty-facts-delivered",
+          summary: "Delivered notice without positive decision",
+          job: { name: "Empty Facts" },
+        },
+        { cronNotification: {} },
+      ),
+    ).toBeNull();
     const commandOutput = resolveEventNotificationIntent(
       "cron",
       {

@@ -1,4 +1,7 @@
-import type { WebPushDevicePreferences } from "../../packages/gateway-protocol/src/schema/push.js";
+import type {
+  WebPushDevicePreferences,
+  WebPushDevicePreferencesInput,
+} from "../../packages/gateway-protocol/src/schema/push.js";
 import { updateConfigMachineState } from "../state/config-machine-state-write.js";
 import { ensureStatePostgresFragment } from "../state/openclaw-state-db-engine.js";
 import {
@@ -199,21 +202,54 @@ export function findBoundWebPushSubscriptionByEndpointInDatabase(params: {
   return row ? (boundRowsWithOpenClawIdGrants(database.db, [row])[0] ?? null) : null;
 }
 
+function parseStoredDevicePreferences(raw: string | null): unknown {
+  if (!raw) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
 export function setWebPushSubscriptionPreferencesInDatabase(
   params: WebPushSubscriptionMutation & {
     endpoint: string;
-    preferences: WebPushDevicePreferences;
+    preferences: WebPushDevicePreferencesInput;
     expectedDeviceId: string;
     expectedUserProfileId: string | null;
   },
-): boolean {
+): WebPushDevicePreferences | null {
   return runWebPushSubscriptionMutation(params, params.expectedUserProfileId, (db) => {
+    const stateDb = getNodeSqliteKysely<WebPushDatabase>(db);
+    const existing = executeSqliteQueryTakeFirstSync(
+      db,
+      stateDb
+        .selectFrom("web_push_subscriptions")
+        .select("preferences_json")
+        .where("endpoint_hash", "=", hashWebPushEndpoint(params.endpoint))
+        .where("endpoint", "=", params.endpoint)
+        .where("device_id", "=", params.expectedDeviceId)
+        .where(
+          "user_profile_id",
+          params.expectedUserProfileId === null ? "is" : "=",
+          params.expectedUserProfileId,
+        ),
+    );
+    if (!existing) {
+      return null;
+    }
+    const normalized = normalizeWebPushDevicePreferences(
+      params.preferences,
+      parseStoredDevicePreferences(existing.preferences_json),
+    );
     const result = executeSqliteQuerySync(
       db,
-      getNodeSqliteKysely<WebPushDatabase>(db)
+      stateDb
         .updateTable("web_push_subscriptions")
         .set({
-          preferences_json: JSON.stringify(normalizeWebPushDevicePreferences(params.preferences)),
+          preferences_json: JSON.stringify(normalized),
           updated_at_ms: Date.now(),
         })
         .where("endpoint_hash", "=", hashWebPushEndpoint(params.endpoint))
@@ -225,7 +261,7 @@ export function setWebPushSubscriptionPreferencesInDatabase(
           params.expectedUserProfileId,
         ),
     );
-    return Number(result.numAffectedRows ?? 0) === 1;
+    return Number(result.numAffectedRows ?? 0) === 1 ? normalized : null;
   });
 }
 

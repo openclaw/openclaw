@@ -517,8 +517,8 @@ describe("subscription CRUD", () => {
         { enabled: false, label: "Wrong" },
         { ...browserBinding, deviceId: "different-device" },
       ),
-    ).toBe(false);
-    expect(await setPreferences(endpoint, preferences)).toBe(true);
+    ).toBeNull();
+    expect(await setPreferences(endpoint, preferences)).toEqual(preferences);
     expect(await findBound(endpoint)).toMatchObject({
       ...browserBinding,
       devicePreferences: preferences,
@@ -539,7 +539,7 @@ describe("subscription CRUD", () => {
   it("keeps device preferences when the same browser re-registers under an OpenClaw ID v2 grant", async () => {
     await registerBound(endpoint);
     const preferences = { enabled: false, label: "Laptop" };
-    expect(await setPreferences(endpoint, preferences)).toBe(true);
+    expect(await setPreferences(endpoint, preferences)).toEqual(preferences);
     const openclawIdPrincipal = {
       kind: "owner" as const,
       peerKey: `iroh:${"ab".repeat(32)}`,
@@ -553,6 +553,76 @@ describe("subscription CRUD", () => {
     });
     await registerSubscription(endpoint, { binding: browserBinding });
     expect(await findBound(endpoint)).not.toHaveProperty("openclawIdPrincipal");
+  });
+
+  it("preserves omitted browser scheduledTaskFinished overrides and clears them on null", async () => {
+    await registerBound(endpoint);
+    expect(
+      await setPreferences(endpoint, {
+        enabled: true,
+        label: "Laptop",
+        categories: { scheduledTaskFinished: false },
+      }),
+    ).toEqual({
+      enabled: true,
+      label: "Laptop",
+      categories: { scheduledTaskFinished: false },
+    });
+    expect(await setPreferences(endpoint, { enabled: true, label: "Renamed Laptop" })).toEqual({
+      enabled: true,
+      label: "Renamed Laptop",
+      categories: { scheduledTaskFinished: false },
+    });
+    expect(await findBound(endpoint)).toMatchObject({
+      devicePreferences: {
+        enabled: true,
+        label: "Renamed Laptop",
+        categories: { scheduledTaskFinished: false },
+      },
+    });
+    expect(
+      await setPreferences(endpoint, {
+        enabled: true,
+        label: "Renamed Laptop",
+        categories: { scheduledTaskFinished: true },
+      }),
+    ).toEqual({
+      enabled: true,
+      label: "Renamed Laptop",
+      categories: { scheduledTaskFinished: true },
+    });
+    expect(
+      await setPreferences(endpoint, {
+        enabled: true,
+        label: "Work Laptop",
+        categories: { agentFinished: true },
+      }),
+    ).toEqual({
+      enabled: true,
+      label: "Work Laptop",
+      categories: { agentFinished: true, scheduledTaskFinished: true },
+    });
+    expect(
+      await setPreferences(endpoint, {
+        enabled: true,
+        label: "Work Laptop",
+        categories: { agentFinished: true, scheduledTaskFinished: null },
+      }),
+    ).toEqual({
+      enabled: true,
+      label: "Work Laptop",
+      categories: { agentFinished: true },
+    });
+    expect(await findBound(endpoint)).toMatchObject({
+      devicePreferences: {
+        enabled: true,
+        label: "Work Laptop",
+        categories: { agentFinished: true },
+      },
+    });
+    expect((await findBound(endpoint))?.devicePreferences.categories).not.toHaveProperty(
+      "scheduledTaskFinished",
+    );
   });
 
   it("deletes only the subscriptions of the OpenClaw ID devices that ended", async () => {
@@ -788,7 +858,7 @@ describe("sending", () => {
           },
           binding,
         ),
-      ).toBe(true);
+      ).toMatchObject({ enabled: true, label: "Browser" });
     }
     const subscriptions = await listWebPushSubscriptions(tmpDir);
     const { db } = stateDatabase();

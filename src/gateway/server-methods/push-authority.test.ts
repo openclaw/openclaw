@@ -159,7 +159,10 @@ beforeEach(() => {
   }));
   vi.mocked(findBoundWebPushSubscriptionByEndpoint).mockResolvedValue(subscription());
   vi.mocked(registerWebPushSubscription).mockResolvedValue(subscription());
-  vi.mocked(setWebPushSubscriptionPreferences).mockResolvedValue(true);
+  vi.mocked(setWebPushSubscriptionPreferences).mockResolvedValue({
+    enabled: true,
+    label: "Browser",
+  });
   vi.mocked(clearBoundWebPushSubscription).mockResolvedValue(true);
   vi.mocked(setCanonicalUserPreferences).mockImplementation(async () => {
     expect(snapshotScope.active).toBe(true);
@@ -394,7 +397,10 @@ describe("Web Push request authority across asynchronous storage", () => {
         persisted();
         return true;
       };
-      vi.mocked(setWebPushSubscriptionPreferences).mockImplementation(beforeWrite);
+      vi.mocked(setWebPushSubscriptionPreferences).mockImplementation(async (params) => {
+        await beforeWrite(params);
+        return { enabled: true, label: "Browser" };
+      });
       vi.mocked(clearBoundWebPushSubscription).mockImplementation(beforeWrite);
       const invocation = createInvocation(method);
       const error = await storage.settle(

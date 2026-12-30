@@ -481,6 +481,7 @@ export function resolveEventNotificationIntent(
       value.deliveryStatus === "not-delivered" &&
       value.deliverySuppressionReason !== undefined;
     if (
+      opts?.cronNotification?.hasOutput !== true ||
       opts?.cronNotification?.runNotStarted === true ||
       opts?.cronNotification?.suppressed === true ||
       value.triggerFired === false ||
@@ -494,16 +495,6 @@ export function resolveEventNotificationIntent(
     }
     const result = isRecord(value.result) ? value.result : null;
     if (result?.outcome === "no_change") {
-      return null;
-    }
-    const hasDeliveredOutput =
-      opts?.cronNotification?.hasOutput !== undefined
-        ? opts.cronNotification.hasOutput
-        : value.delivered === true ||
-          value.deliveryStatus === "delivered" ||
-          normalizeCronCompletionText(result?.summary) !== undefined ||
-          normalizeCronCompletionText(value.summary) !== undefined;
-    if (!hasDeliveredOutput) {
       return null;
     }
     const jobDeleted = opts?.cronNotification?.jobDeleted === true;

@@ -70,6 +70,7 @@ import {
   sendApnsAlert,
   shouldClearStoredApnsRegistration,
 } from "../../infra/push-apns.js";
+import { normalizeWebPushDevicePreferences } from "../../infra/push-web-preferences.js";
 import {
   clearBoundWebPushSubscription,
   registerWebPushSubscription,
@@ -403,7 +404,11 @@ describe("bound Web Push handlers", () => {
     vi.mocked(findBoundWebPushSubscriptionByEndpoint)
       .mockReset()
       .mockResolvedValue(boundSubscription());
-    vi.mocked(setWebPushSubscriptionPreferences).mockReset().mockResolvedValue(true);
+    vi.mocked(setWebPushSubscriptionPreferences)
+      .mockReset()
+      .mockImplementation(async ({ preferences }) =>
+        normalizeWebPushDevicePreferences(preferences),
+      );
   });
 
   it.each([
@@ -711,8 +716,59 @@ describe("bound Web Push handlers", () => {
     });
   });
 
+  it("passes omitted and explicit-inherit scheduledTaskFinished browser preferences to storage", async () => {
+    vi.mocked(setWebPushSubscriptionPreferences).mockResolvedValueOnce({
+      enabled: true,
+      label: "Renamed",
+      categories: { scheduledTaskFinished: false },
+    });
+    const legacyRespond = await boundRequest("push.web.preferences.set", {
+      scope: "device",
+      preferences: { enabled: true, label: "Renamed" },
+    });
+    expect(setWebPushSubscriptionPreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        preferences: { enabled: true, label: "Renamed" },
+      }),
+    );
+    expectSuccess(legacyRespond, {
+      scope: "device",
+      preferences: {
+        enabled: true,
+        label: "Renamed",
+        categories: { scheduledTaskFinished: false },
+      },
+    });
+
+    vi.mocked(setWebPushSubscriptionPreferences).mockResolvedValueOnce({
+      enabled: true,
+      label: "Renamed",
+    });
+    const inheritRespond = await boundRequest("push.web.preferences.set", {
+      scope: "device",
+      preferences: {
+        enabled: true,
+        label: "Renamed",
+        categories: { scheduledTaskFinished: null },
+      },
+    });
+    expect(setWebPushSubscriptionPreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        preferences: {
+          enabled: true,
+          label: "Renamed",
+          categories: { scheduledTaskFinished: null },
+        },
+      }),
+    );
+    expectSuccess(inheritRespond, {
+      scope: "device",
+      preferences: { enabled: true, label: "Renamed" },
+    });
+  });
+
   it("fails closed when the subscription binding changes during the update", async () => {
-    vi.mocked(setWebPushSubscriptionPreferences).mockResolvedValue(false);
+    vi.mocked(setWebPushSubscriptionPreferences).mockResolvedValue(null);
     const respond = await boundRequest("push.web.preferences.set", {
       scope: "device",
       preferences: { enabled: true, label: "" },

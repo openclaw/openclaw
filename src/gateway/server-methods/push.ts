@@ -18,7 +18,6 @@ import {
 } from "../../infra/push-apns.js";
 import {
   WEB_PUSH_USER_PREFERENCES_KEY,
-  normalizeWebPushDevicePreferences,
   normalizeWebPushNotificationPreferences,
   resolveEffectiveWebPushPreferences,
 } from "../../infra/push-web-preferences.js";
@@ -117,9 +116,9 @@ function createWebPushRequestGuard(options: PushRequestOptions) {
 type AuthorizedWebPushSubscription = {
   subscription: BoundWebPushSubscription;
   assertCurrent: () => string | undefined;
-  deferMutation: (
-    write: (target: Parameters<typeof clearBoundWebPushSubscription>[0]) => Promise<boolean>,
-    response: (changed: boolean) => unknown,
+  deferMutation: <Result>(
+    write: (target: Parameters<typeof clearBoundWebPushSubscription>[0]) => Promise<Result>,
+    response: (result: Exclude<Result, false | null | undefined>) => unknown,
   ) => { start: () => Promise<void> };
 };
 
@@ -182,12 +181,16 @@ function withAuthorizedWebPushSubscription<T>(
             expectedDeviceId: subscription.deviceId,
             expectedUserProfileId: subscription.userProfileId,
             guard,
-          }).then((changed) => {
-            if (!changed) {
+          }).then((result) => {
+            if (!result) {
               respondWebPushForbidden(respond, "subscription binding changed");
               return;
             }
-            respond(true, response(changed), undefined);
+            respond(
+              true,
+              response(result as Exclude<typeof result, false | null | undefined>),
+              undefined,
+            );
           });
         },
       }),
@@ -481,10 +484,10 @@ export const pushHandlers = {
             recipients.release();
           }
         }
-        const preferences = normalizeWebPushDevicePreferences(params.preferences);
         return authorized.deferMutation(
-          (target) => setWebPushSubscriptionPreferences({ ...target, preferences }),
-          () => ({ scope: "device", preferences }),
+          (target) =>
+            setWebPushSubscriptionPreferences({ ...target, preferences: params.preferences }),
+          (preferences) => ({ scope: "device", preferences }),
         );
       });
     },
