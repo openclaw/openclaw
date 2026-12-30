@@ -36,13 +36,14 @@ async function collectSkillDirs(
   }
   const entries = await fs.readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
-    if (!entry.isDirectory()) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) {
       continue;
     }
-    const source = path.join(dir, entry.name);
-    if (!(await exists(path.join(source, "SKILL.md")))) {
+    const skillDir = path.join(dir, entry.name);
+    if (!(await exists(path.join(skillDir, "SKILL.md")))) {
       continue;
     }
+    const source = entry.isSymbolicLink() ? await fs.realpath(skillDir) : skillDir;
     const name = sanitizeName(entry.name);
     if (!name) {
       continue;

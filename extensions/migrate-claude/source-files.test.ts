@@ -98,3 +98,25 @@ posixIt("imports ordinary source files through symlinks", async () => {
   expect(await fs.readFile(at("target", "AGENTS.md"), "utf8")).toContain("# Linked instructions\n");
   expect(await fs.readFile(instructions, "utf8")).toBe("# Linked instructions\n");
 });
+
+posixIt("imports skill folders through symlinks and skips broken links", async () => {
+  const content = "# Linked skill\n";
+  const linked = at("shared/review-v2/SKILL.md");
+  await writeFile(linked, content);
+  const notes = await workspace.write("notes.md", "# Not a skill\n");
+  const skills = at("project", ".claude/skills");
+  await fs.mkdir(skills, { recursive: true });
+  await fs.symlink(path.dirname(linked), path.join(skills, "review"));
+  await fs.symlink(notes, path.join(skills, "notes"));
+  await fs.symlink(at("missing"), path.join(skills, "broken"));
+
+  const result = await provider.apply(ctx);
+
+  expect(result.items.map((item) => [item.id, item.status])).toEqual([
+    ["skill:review", "migrated"],
+  ]);
+  const target = at("target", "skills/review");
+  expect((await fs.lstat(target)).isDirectory()).toBe(true);
+  expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toBe(content);
+  expect(await fs.readFile(linked, "utf8")).toBe(content);
+});
