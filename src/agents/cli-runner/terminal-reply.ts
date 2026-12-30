@@ -1,4 +1,5 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
 import {
   endsWithSilentReplyLine,
   prepareAgentRunTerminalReply,
@@ -11,7 +12,11 @@ import {
 } from "../embedded-agent-runner/delivery-evidence.js";
 import { buildEmbeddedRunPayloads } from "../embedded-agent-runner/run/payloads.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
-import { isOptionalTopLevelSettleWake, resolveReplyExpectation } from "../reply-completion.js";
+import {
+  isOptionalTopLevelSettleWake,
+  resolveCommandReplyExpectation,
+  resolveReplyExpectation,
+} from "../reply-completion.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 export function resolveCliSourceReplyMirror(params: {
@@ -80,9 +85,18 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
   });
   const explicitFinalSource = resolveExplicitFinalSourceReplyDeliveryEvidence(output);
   const completedFinalSource =
-    sourceReplyMirror.payloads.length > 0 &&
     explicitFinalSource === true &&
-    hasCompletedSourceReplyDeliveryEvidence(output);
+    hasCompletedSourceReplyDeliveryEvidence(output) &&
+    (sourceReplyMirror.payloads.length > 0 ||
+      (terminalReply.disposition === "silent" &&
+        context.params.sourceReplyDeliveryMode === "message_tool_only" &&
+        context.params.execCompletion === true &&
+        isExecCompletionInputProvenance(context.params.inputProvenance) &&
+        resolveCommandReplyExpectation({
+          cfg: context.params.config ?? {},
+          sessionKey: context.params.sessionKey,
+          opts: context.params,
+        }) === "optional"));
   const replyExpectation = resolveReplyExpectation(context.params);
   if (
     (replyExpectation === "result-required" && !completedFinalSource) ||
