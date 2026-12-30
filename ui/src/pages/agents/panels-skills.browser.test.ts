@@ -71,6 +71,46 @@ function mountSkills(skills: SkillStatusEntry[], overrides: Partial<Params> = {}
 }
 
 describe("agents skills panel (browser)", () => {
+  it("combines skill status with search without changing the agent allowlist", async () => {
+    const missing = createSkill({ name: "mail", eligible: false });
+    missing.missing.bins = ["mailer"];
+    const view = mountSkills(
+      [
+        createSkill({ name: "calendar" }),
+        missing,
+        createSkill({ name: "maps", blockedByAgentFilter: true }),
+        createSkill({ name: "learned", source: "openclaw-workshop" }),
+      ],
+      { onToggle: vi.fn(), configForm: { agents: { defaults: { skills: ["calendar", "mail"] } } } },
+    );
+    await view.text(["4 shown"]);
+    const select = view.container.querySelector<HTMLSelectElement>(
+      "select[name=agent-skills-status]",
+    )!;
+    const show = async (value: string, names: string[]) => {
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await waitForSolid(() =>
+        expect(
+          view
+            .rows()
+            .map((row) => row.id)
+            .sort(),
+        ).toEqual(names.map((name) => "agent.skills." + name)),
+      );
+    };
+    await show("enabled", ["calendar", "learned", "mail"]);
+    await show("disabled", ["maps"]);
+    await show("missing", ["mail"]);
+    await show("available", ["calendar", "learned"]);
+    view.update({ ...view.params, filter: "calendar" });
+    await view.text(["1 shown", "calendar"], ["learned"]);
+    await show("disabled", []);
+    await view.text(["No skills found."]);
+    await show("all", ["calendar"]);
+    expect(view.params.onToggle).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     "names missing skills without counting filtered ones (inherited=%s)",
     async (inherited) => {
