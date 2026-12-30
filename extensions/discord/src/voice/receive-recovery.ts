@@ -56,12 +56,7 @@ function isAbortLikeReceiveError(err: unknown): boolean {
   }
   const name = "name" in err && typeof err.name === "string" ? err.name : "";
   const message = "message" in err && typeof err.message === "string" ? err.message : "";
-  return (
-    name === "AbortError" ||
-    message === "Premature close" ||
-    message.includes("The operation was aborted") ||
-    message.includes("aborted")
-  );
+  return name === "AbortError" || message === "Premature close" || message.includes("aborted");
 }
 
 function isOpusDecodeInvalidPacketError(err: unknown): boolean {
@@ -148,14 +143,12 @@ export function recoverDaveZeroTransition(params: {
   }
 
   try {
-    // The upstream DAVE recovery guard treats transition zero as falsy.
     daveSession.recoverFromInvalidTransition(0);
     return "recovered";
   } catch {
     onWarn(
       `discord voice: failed to recover DAVE transition 0 guild=${target.guildId} channel=${target.channelId}`,
     );
-    // Upstream marks the session reinitializing before gateway/native work can fail.
     return isDaveReinitializing(daveSession) ? "failed" : "not-attempted";
   }
 }

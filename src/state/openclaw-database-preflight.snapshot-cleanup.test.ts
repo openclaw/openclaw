@@ -21,7 +21,6 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
 });
 
-// Gateway startup passes a signal; `gateway status --deep` does not.
 it.each([
   { capable: false, code: "EBUSY", read: "success", caller: "signal", settles: "deferred" },
   { capable: false, code: "EBUSY", read: "success", caller: "none", settles: "deferred" },
@@ -35,7 +34,6 @@ it.each([
   "settles state preflight with $code cleanup after read $read (native close capable: $capable, caller signal: $caller)",
   async ({ capable, code, read, caller, settles }) => {
     const remove = fs.promises.rm;
-    // Fail final directory removal, after payload and token retirement have succeeded.
     vi.spyOn(fs.promises, "rm").mockImplementation(async (target, options) => {
       if (busyRoots.has(String(target))) {
         throw Object.assign(new Error(`${code}: resource busy or locked, rm '${String(target)}'`), {
@@ -90,7 +88,6 @@ it.each([
       expect(warn).not.toHaveBeenCalled();
     }
     expect(cleanupRoot).not.toBe("");
-    // The registry keeps custody and removes the private copy once native resources release.
     expect(fs.existsSync(cleanupRoot)).toBe(true);
     busyRoots.clear();
     await cleanupSnapshotOperations();

@@ -50,7 +50,7 @@ vi.mock("./logs-cli.runtime.js", () => ({
 
 vi.mock("./gateway-rpc.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./gateway-rpc.js")>()),
-  callGatewayFromCli: mocks.callGateway,
+  callGatewayFromCliWithTransport: mocks.callGateway,
 }));
 
 let delayStarted = createDeferred<{ ms: number; signal?: AbortSignal }>();
@@ -85,7 +85,6 @@ beforeEach(() => {
     });
   }
   vi.spyOn(defaultRuntime, "exit");
-  // The fake clock controls the node:timers/promises seam, including cancellation.
   mocks.delay.mockImplementation(
     (ms, _value, { signal }) =>
       new Promise<void>((resolve, reject) => {
@@ -139,7 +138,6 @@ function startLogs(args: string[] = [], dispose = vi.fn(async () => {})) {
       await resources.release();
     }
   })();
-  // Same command-completion gate and resource owner used by executable CLI cleanup.
   const finished = command.then(
     () => {},
     () => {},
@@ -287,7 +285,6 @@ it("joins cancelled journal recovery before releasing command resources", async 
   await admitted(journalStarted.promise, "No next journal page");
   const stopping = waitForSignalExitBarriers("SIGTERM");
   expect(probeSignal?.aborted).toBe(true);
-  // Cancellation may race successful I/O; never print it or admit another probe.
   finishJournal.resolve(journalPage("late journal line"));
   await vi.advanceTimersByTimeAsync(0);
   expect(dispose).not.toHaveBeenCalled();

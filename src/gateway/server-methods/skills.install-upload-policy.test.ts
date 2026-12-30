@@ -170,7 +170,6 @@ it.each(["scan", "publish", "replace", "workspace-host"] as const)(
       } else {
         await expect(fs.stat(targetDir)).rejects.toMatchObject({ code: "ENOENT" });
       }
-      // Retry the same archive to prove refusal released its lease without consuming it.
       hooks.beforeMove = undefined;
       setUploads();
       expect(await dispatch(uploadId, slug, force)).toContainEqual(installed);

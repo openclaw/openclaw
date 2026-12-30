@@ -11,12 +11,13 @@ import {
   isClawHubPublishAttemptId,
 } from "./lib/clawhub-publication-state.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
+import { compareReleaseVersions } from "./lib/release-version.mjs";
 
 const PACKAGE_PATTERN = /^@openclaw\/[a-z0-9][a-z0-9._-]*$/u;
 const VERSION_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
 const RECOVERY_CONFLICT = Symbol("recoveryConflict");
 
-export function formatClawHubRecoveryCommand({ attemptId, clawhubSource, reason, registry }) {
+function formatClawHubRecoveryCommand({ attemptId, clawhubSource, reason, registry }) {
   if (!isClawHubPublishAttemptId(attemptId)) {
     throw new Error("Invalid ClawHub publish attempt.");
   }
@@ -72,7 +73,6 @@ export function createClawHubRecoveryManifest(transactionsInput, recordsInput) {
         artifactName: transaction.artifactName,
         artifactSha256: transaction.artifactSha256,
         artifactSize: transaction.artifactSize,
-        // Missing receipt is unknown delivery, not evidence that staging never happened.
         publicationStatus: "unavailable",
       };
     }
@@ -225,8 +225,30 @@ async function readPublicationState(expected, context) {
   return publication;
 }
 
-// Receipts identify the original operation; only the registry selects what can
-// happen now. Pending work belongs to ClawHub's existing finalizer, not recovery.
+async function checkRecoveryTag(entry, { registry, fetchImpl }) {
+  if (!entry.version.includes("-beta.")) {
+    return;
+  }
+  const detail = await requestRecovery(`/api/v1/packages/${encodeURIComponent(entry.name)}`, {
+    registry,
+    fetchImpl,
+  });
+  const tags = detail?.package?.tags;
+  if (!tags || typeof tags !== "object" || Array.isArray(tags)) {
+    throw new Error(`Cannot verify the ClawHub beta tag for ${entry.name}.`);
+  }
+  if (!Object.hasOwn(tags, "beta")) {
+    return;
+  }
+  const order =
+    typeof tags.beta === "string" ? compareReleaseVersions(tags.beta, entry.version) : null;
+  if (order === null || order > 0) {
+    throw new Error(
+      `Refusing recovery of ${entry.name}@${entry.version}: ClawHub beta tag is newer or cannot be compared. Reconcile the current tag before recovery.`,
+    );
+  }
+}
+
 function selectRecoveryOperation(entry, publication) {
   if (publication.state === "published") {
     return "verify";
@@ -273,15 +295,10 @@ async function waitForPublicationState(
     }
     const state = await readPublicationState(expected, context);
     if (expected.publicationStatus === "unavailable") {
-      // Public state identifies a version, not its original workflow/inventory.
-      // The registry has no lookup by that sealed identity; never adopt its
-      // current attempt as the missing receipt or submit replacement bytes.
       if (state.state === "published") {
         context.report(describeRecoveryOperation(expected, "verify"));
         return state;
       }
-      // Do not spend the whole recovery job waiting on an unbound attempt:
-      // independent receipted siblings must still get their recovery turn.
       throw new Error(
         `ClawHub publication outcome is unknown: ${expected.name}@${expected.version}; receipt missing, registry state ${state.state}, observed attempt ${state.attemptId ?? "unavailable"}. Cannot bind the original attempt; ask the ClawHub operator to reconcile the sealed child run and inventory. No recovery or replacement publication performed.`,
       );
@@ -418,8 +435,7 @@ export async function executeClawHubRecoveryManifest({
           publication.attemptId,
         ),
       );
-      // Registry observations and conflict waits may outlive the current
-      // parent admission. Retained attempts identify bytes, not live authority.
+      await checkRecoveryTag(entry, context);
       await revalidateAuthority?.();
       started = await requestRecovery(
         `/api/v1/publish/attempts/${encodeURIComponent(entry.attemptId)}/recover`,
@@ -479,7 +495,6 @@ export async function executeClawHubRecoveryManifest({
       publicationStatus: started.publicationStatus,
     };
     recovered.push(record);
-    // Retain accepted custody before polling: a timeout is not a failed submission.
     await onProgress?.(result);
     if (["blocked", "failed", "expired"].includes(started.publicationStatus)) {
       throw new Error(`ClawHub recovery ${started.publicationStatus}: ${entry.name}.`);
@@ -634,6 +649,7 @@ async function main() {
       `# ${describeRecoveryOperation(record, recoveryOperation, publication.attemptId)}`,
     );
     if (recoveryOperation === "recover") {
+      await checkRecoveryTag(record, { registry: values.registry, fetchImpl: fetch });
       commands.push(
         formatClawHubRecoveryCommand({
           attemptId: record.attemptId,
@@ -656,9 +672,7 @@ let invokedAsMain = false;
 if (process.argv[1]) {
   try {
     invokedAsMain = isDirectRunUrl(realpathSync(process.argv[1]), import.meta.url);
-  } catch {
-    // Inline and stdin importers need not have a filesystem entrypoint.
-  }
+  } catch {}
 }
 if (invokedAsMain) {
   try {

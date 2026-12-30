@@ -1,4 +1,3 @@
-// Auth-choice grouping tests consume prepared flow results; real metadata selection is tested separately.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildAuthChoiceGroups,
@@ -50,6 +49,25 @@ function requireChoiceGroup(
 describe("buildAuthChoiceOptions", () => {
   beforeEach(() => {
     resolveProviderSetupFlowContributions.mockReset();
+  });
+
+  it("offers a free start only in setup, which keeps it apart from saved accounts", () => {
+    resolveProviderSetupFlowContributions.mockReturnValue([
+      groupedFlow("router", "router-api-key", "Router API key", "Router"),
+      groupedFlow("router", "router-free", "Router free models", "Router", {
+        onboardingFree: true,
+      }),
+      groupedFlow("router", "router-free-too", "Router free too", "Router", {
+        onboardingFree: true,
+      }),
+    ]);
+    const values = (freeStart?: string) =>
+      requireChoiceGroup(
+        buildAuthChoiceGroups({ includeSkip: false, freeStart }).groups,
+        "router",
+      ).options.map((option) => option.value);
+    expect(values()).toEqual(["router-api-key"]);
+    expect(values("router-free")).toEqual(["router-api-key", "router-free"]);
   });
 
   it("offers a detected-only provider after detection", () => {

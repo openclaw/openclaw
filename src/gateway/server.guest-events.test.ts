@@ -17,7 +17,9 @@ it("filters ancestors and presence, then drops revoked retained text over TLS", 
       .mockImplementation((params) => (captured = createConnection(params))),
   );
 
-  await withInvitedGuestGateway(signal, async ({ gateway, sender, invited, carol, events }) => {
+  let onSessionChange: ((payload: unknown) => void) | undefined;
+  const checkEvents: Parameters<typeof withInvitedGuestGateway>[1] = async (fixture) => {
+    const { gateway, sender, invited, carol, events } = fixture;
     const connection = captured;
     if (!connection) {
       throw new Error("Gateway connection owner was not captured");
@@ -48,27 +50,19 @@ it("filters ancestors and presence, then drops revoked retained text over TLS", 
     );
 
     const patchChild = async (label: string) => {
-      const offset = events.invited.length;
-      const find = () =>
-        events.invited
-          .slice(offset)
-          .flatMap(({ event, payload }) =>
-            event === "sessions.changed" &&
-            isRecord(payload) &&
-            payload.sessionKey === child &&
-            isRecord(payload.session) &&
-            payload.session.label === label
-              ? [payload]
-              : [],
-          )
-          .at(-1);
+      const changed = createDeferred<Record<string, unknown>>();
+      onSessionChange = (payload) => {
+        if (
+          isRecord(payload) &&
+          payload.sessionKey === child &&
+          isRecord(payload.session) &&
+          payload.session.label === label
+        ) {
+          changed.resolve(payload);
+        }
+      };
       await sender.request("sessions.patch", { key: child, label }, { signal });
-      await expect.poll(find).toBeDefined();
-      const payload = find();
-      if (!payload) {
-        throw new Error("Child publication was not received");
-      }
-      return payload;
+      return withinTest(changed.promise, signal);
     };
     const ancestorKeys = (payload: Record<string, unknown>) =>
       [payload.ancestorSessions, payload.ancestorSessionRefs].flatMap((rows) =>
@@ -116,7 +110,6 @@ it("filters ancestors and presence, then drops revoked retained text over TLS", 
     expect(watches).not.toContain(parent);
     expect(watches).not.toContain(unrelated);
 
-    // A same-socket response fences preceding event writes before negative assertions.
     await gateway.client.request("sessions.list", { agentId: "main" }, { signal });
     for (const { event, payload } of events.guest) {
       if (event !== "presence") {
@@ -151,7 +144,6 @@ it("filters ancestors and presence, then drops revoked retained text over TLS", 
     const originalSend = peer.socket.send.bind(peer.socket);
     let armed = true;
     let finishHeldWrite: (() => void) | undefined;
-    // The first frame uses real TLS; only broadcaster completion is held to retain the next.
     const send: GatewayConnectionTransport["send"] = (
       frame,
       options?: { binary: false } | ((error?: Error) => void),
@@ -185,7 +177,6 @@ it("filters ancestors and presence, then drops revoked retained text over TLS", 
     };
     using _ = vi.spyOn(peer.socket, "send").mockImplementation(send);
     let seq = 0;
-    // Synthetic deltas isolate the real broadcaster's queue and authorization owner.
     const publish = (text: string) =>
       connection.broadcast(
         "chat",
@@ -232,5 +223,12 @@ it("filters ancestors and presence, then drops revoked retained text over TLS", 
       group.abort();
       finishHeldWrite?.();
     }
+  };
+  await withInvitedGuestGateway(signal, checkEvents, {
+    onInvitedEvent: ({ event, payload }) => {
+      if (event === "sessions.changed") {
+        onSessionChange?.(payload);
+      }
+    },
   });
 });

@@ -21,7 +21,6 @@ it("installs with the tooling cwd while retaining the release source root", () =
   writeFileSync(join(bin, "pnpm"), '#!/bin/sh\npwd > "$INSTALL_CWD"\nmkdir -p node_modules\n', {
     mode: 0o755,
   });
-  // Match Actions shell startup: host rc files must not replace fixture commands.
   const result = spawnSync("bash", ["--noprofile", "--norc", "-c", `${install.run}\npwd`], {
     cwd: source,
     encoding: "utf8",

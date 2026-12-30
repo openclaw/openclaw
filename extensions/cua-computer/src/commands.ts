@@ -43,9 +43,6 @@ import { closeRecordingExecution } from "./recording-actions.js";
 import { handleWindowAct } from "./window-actions.js";
 
 const AVAILABILITY_POLL_MS = 5_000;
-// Rastermill enforces inputPixels before resizing, so this must clear the native
-// capture, not the delivered frame. 8K (7680x4320 = ~33.2M) is a valid primary
-// display; budget above it so full-resolution snapshots reach the downscaler.
 const MAX_IMAGE_PIXELS = 40_000_000;
 const CUA_DRIVER_ENDPOINT_ENV = "OPENCLAW_CUA_DRIVER_ENDPOINT";
 
@@ -173,9 +170,7 @@ function resolveImageCommand(command: string, env: NodeJS.ProcessEnv): string | 
       try {
         fs.accessSync(candidate, fs.constants.X_OK);
         return candidate;
-      } catch {
-        // Continue through PATH.
-      }
+      } catch {}
     }
   }
   return null;
@@ -234,7 +229,6 @@ async function handleDesktopAct(
   params: ComputerActParams,
   signal?: AbortSignal,
 ): Promise<string> {
-  // `wait` is local pacing in core and never reaches the native wire.
   if (!(CUA_WIRE_ACTION_NAMES as readonly string[]).includes(params.action)) {
     throw new Error(`COMPUTER_UNSUPPORTED_ACTION: ${params.action}`);
   }
@@ -252,10 +246,6 @@ async function handleDesktopAct(
     );
   }
 
-  // Every action targets the primary desktop, a global SendInput/XTest/wayland_desktop
-  // injection that is inherently foreground and ignores delivery_mode (that
-  // background-vs-foreground contract is window-targeted only). We deliberately
-  // never send delivery_mode.
   let result: CuaToolResult;
   switch (desktopParams.action) {
     case "type": {
@@ -266,9 +256,6 @@ async function handleDesktopAct(
       break;
     }
     case "key": {
-      // press_key applies the modifier array on every backend: X11 via XTest,
-      // and native Wayland by internally promoting a modifier chord to
-      // hotkey_focused. No separate hotkey call is needed for chords.
       const chord = parseKeyChord(desktopParams.keys, platform);
       result = assertToolSuccess(await driver.pressKey(chord, signal), "press_key");
       break;
@@ -282,10 +269,6 @@ async function handleDesktopAct(
           "COMPUTER_UNSUPPORTED_ACTION: modifier-held scroll is unsupported by cua-driver",
         );
       }
-      // Desktop-scope scroll requires explicit coordinates, and they must be
-      // frame-authorized like clicks. We deliberately do not synthesize a point
-      // from get_cursor_position: that mixes cursor and capture coordinate
-      // spaces across X11/Wayland/Windows and would scroll an unverified target.
       const frame = await currentFrame(driver, frameState, desktopParams, signal);
       const point = scalePoint(frame, desktopParams.x, desktopParams.y, desktopParams.action);
       const direction = {
@@ -298,7 +281,6 @@ async function handleDesktopAct(
         await driver.scroll(
           {
             direction,
-            // Schema guarantees a positive amount; cap at the driver's max of 50.
             amount: BigInt(Math.min(50, desktopParams.scrollAmount ?? 3)),
             ...point,
           },
@@ -338,8 +320,6 @@ async function handleDesktopAct(
                 fromY: from.y,
                 toX: to.x,
                 toY: to.y,
-                // CUA caps desktop drag duration at 10 seconds; clamp rather than
-                // rejecting a valid computer.act request at the SDK boundary.
                 ...(desktopParams.durationMs === undefined
                   ? {}
                   : { durationMs: BigInt(Math.min(10_000, desktopParams.durationMs)) }),
@@ -382,7 +362,6 @@ export function createCuaComputerProvider(): ComputerUseProvider {
   };
   const disposeAvailabilityDriver = () => {
     stopped = true;
-    // Driver disposal is terminal; every stop must observe its actual result.
     return (availabilityDisposal ??= Promise.resolve().then(async () => {
       const current = ownedAvailabilityDriver;
       ownedAvailabilityDriver = undefined;
@@ -392,10 +371,6 @@ export function createCuaComputerProvider(): ComputerUseProvider {
   const imageProcessor = createImageProcessor(env);
   const isSupportedPlatform =
     platform === "linux" || platform === "win32" || macOsEndpoint !== undefined;
-  // The app injects the endpoint only after the host-owned daemon socket is
-  // accepting connections. Node-host manifests are one-shot, so the validated
-  // endpoint is the synchronous macOS readiness lease; invocation still
-  // awaits the MCP initialize handshake and fails visibly if it cannot attach.
   const isAvailable = () =>
     macOsEndpoint !== undefined || (isSupportedPlatform && availabilityDriver().isAvailable());
 
@@ -455,14 +430,11 @@ export function createCuaComputerProvider(): ComputerUseProvider {
         try {
           await executionDriver.prepareExecution?.(signal, assertAuthority);
         } finally {
-          // Released recording ownership must not survive an interrupted renewal.
           if (frameState.generation !== executionDriver.generation) {
             executionState.recording.active = undefined;
           }
         }
-        // Close/cancellation can arrive while the native health call is pending.
         assertAuthority();
-        // Renewal revokes refs before action validation, not after dispatch.
         adoptGeneration(frameState, executionDriver.generation);
       };
       let closing = false;
@@ -491,10 +463,6 @@ export function createCuaComputerProvider(): ComputerUseProvider {
             const quality = Math.min(1, Math.max(0.05, params.quality ?? 0.72));
             const desktop = await executionDriver.getDesktopState(signal);
             const geometry = desktopGeometry(desktop);
-            // Windows and Linux report capture and input geometry in the same
-            // physical-pixel space. macOS intentionally reports logical screen
-            // points plus native Retina pixels; its desktop tools consume the
-            // native screenshot coordinates and undo that scale internally.
             if (
               platform !== "darwin" &&
               (geometry.screenWidth !== geometry.screenshotWidth ||

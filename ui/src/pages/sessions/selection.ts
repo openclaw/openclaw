@@ -1,3 +1,4 @@
+import { isSubagentSessionRow } from "../../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 
 export type SessionDeleteRow = Pick<
@@ -27,10 +28,10 @@ export function reconcileSelectedSessions(
   let selected = selection;
   for (const [key, captured] of selection) {
     const current = currentRows.get(key);
-    // Pending lifecycle overlays hide rows before the Gateway confirms them.
-    // Keep that selection for rollback, but never transfer it to a successor.
     const retained = current
-      ? Boolean(captured.sessionId?.trim()) && current.sessionId === captured.sessionId
+      ? Boolean(captured.sessionId?.trim()) &&
+        current.sessionId === captured.sessionId &&
+        !isSubagentSessionRow(key, current)
       : isPending(captured);
     if (!retained) {
       if (selected === selection) {
@@ -54,7 +55,7 @@ export function updateSelectedSessions(
       selected.delete(key);
     } else {
       const row = rows.find((entry) => entry.key === key);
-      if (row) {
+      if (row && !isSubagentSessionRow(key, row)) {
         selected.set(key, { ...row });
       }
     }

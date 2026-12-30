@@ -21,7 +21,6 @@ export function messageText(message: { content?: unknown }): string {
     .trim();
 }
 
-// Only retry the structured chat.history projection-unavailable response.
 function resolveRetryableHistoryDelayMs(error: unknown): number | null {
   let current = error;
   for (let depth = 0; depth < 4; depth += 1) {

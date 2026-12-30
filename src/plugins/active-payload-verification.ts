@@ -1,4 +1,3 @@
-// Boot-local plugin payload verification without repair or install operations.
 import {
   createPluginInstallRecordMap,
   setPluginInstallRecordMapEntry,
@@ -18,7 +17,6 @@ import {
   type PluginPayloadSmokeResult,
 } from "./payload-verification.js";
 
-/** Runs the static payload check without repair, installs, or network access. */
 export async function runActivePluginPayloadSmokeCheck(params: {
   cfg: OpenClawConfig;
   records: Record<string, PluginInstallRecord>;
@@ -30,7 +28,6 @@ export async function runActivePluginPayloadSmokeCheck(params: {
   });
 }
 
-/** Selects the installed records covered by update/startup payload verification. */
 export function filterRecordsToActive(params: {
   cfg: OpenClawConfig;
   records: Record<string, PluginInstallRecord>;
@@ -59,7 +56,6 @@ export function filterRecordsToActive(params: {
       sourceBundledIds.has(pluginId) ||
       (update?.ok && update.value.kind === "operator-managed")
     ) {
-      // A dormant registry generation must not quarantine the selected plugin source.
       continue;
     }
     const enableState = resolveEffectiveEnableState({
@@ -72,8 +68,6 @@ export function filterRecordsToActive(params: {
       setPluginInstallRecordMapEntry(filtered, pluginId, record);
       continue;
     }
-    // Trusted-source-linked official installs remain authoritative sync targets
-    // even when their plugin entry is disabled.
     const officialNpm = resolveTrustedSourceLinkedOfficialNpmInstall({ pluginId, record })?.npmSpec;
     const officialClawHub = resolveTrustedSourceLinkedOfficialClawHubInstall({
       pluginId,

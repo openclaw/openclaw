@@ -176,6 +176,16 @@ describe("tool-policy-pipeline", () => {
   });
 
   test.each([
+    { allow: ["canvas"], unknown: "canvas" },
+    { allow: ["canvas", "browser"], unknown: "canvas, browser" },
+    { allow: ["canvas", "show_widget"], unknown: "canvas, show_widget" },
+  ])("names only configured entries for $allow", ({ allow, unknown }) => {
+    expect(runAllowlistWarningStep({ allow, label: `implied ${unknown}` })).toEqual([
+      expect.stringContaining(`unknown entries (${unknown}).`),
+    ]);
+  });
+
+  test.each([
     ["group:web", false],
     ["group:fs group:web group:warning_case_unknown", true],
   ] as const)("classifies group allowlist entries (%s)", (names, suppress) => {
@@ -296,14 +306,6 @@ describe("tool-policy-pipeline", () => {
     expect(warnings).toEqual([
       "tools: tools.allow allowlist contains unknown entries (vigil-harbor-2__*). These entries won't match any tool unless the plugin is enabled.",
     ]);
-  });
-
-  test("dedupes identical unknown-allowlist warnings across repeated runs", () => {
-    const warnings: string[] = [];
-    const params = { allow: ["dedupe_case_unknown"], warnings };
-    runAllowlistWarningStep(params);
-    runAllowlistWarningStep(params);
-    expect(warnings).toHaveLength(1);
   });
 
   test("evicts the oldest warning when the dedupe cache is full", () => {

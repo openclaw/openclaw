@@ -5,17 +5,15 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { expect } from "vitest";
-import { vitestWorkerRuntimeAssets } from "../../../scripts/lib/package-root-modules.mts";
-import { resolveSqliteSchemaAssetInputs } from "../../../scripts/lib/sqlite-schema-assets.mts";
 import { withPluginCohortConfigCapture } from "../../config/plugin-cohort-recovery.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { recordDeferredPluginMigrations } from "../../infra/deferred-plugin-migrations.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
+import { createUpdatePackageRuntime } from "../../infra/update-package-runtime.test-support.js";
 import { pluginCohortPublicationContext } from "../../infra/update-plugin-cohort-context.js";
 import { loadPluginCohortRecovery } from "../../infra/update-run-recovery-store.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
-import { prepareCompiledSdkHost } from "../../plugins/compiled-sdk-host.test-support.js";
 import {
   readPersistedInstalledPluginIndexRowSync,
   seedInstalledPluginIndex,
@@ -28,7 +26,6 @@ import {
 import type { UpdateCommandOptions } from "./shared.js";
 import { updateExecutorNativeEntrypoints } from "./update-command-executor-native-runtime.test-support.js";
 
-/** Resolve after the execution fixture has loaded its native worker owners. */
 function resolveRollbackWorkerInputs() {
   const gatewayLockUrl = resolveRuntimeWorkerUrl(updateExecutorNativeEntrypoints.gatewayLock);
   const databaseGenerationsUrl = resolveRuntimeWorkerUrl(
@@ -41,10 +38,6 @@ function resolveRollbackWorkerInputs() {
   return { gatewayLockUrl, databaseGenerationsUrl, sourceLoader };
 }
 
-/**
- * Package IPC for both releases: `--check` and `--doctor` model the candidate
- * worker, and the default mode serves the fixture Gateway on retained state.
- */
 export function buildRollbackPackageSource(p: {
   files: string[];
   firstDoctorSkipsMigration: boolean;
@@ -135,7 +128,6 @@ export function buildRollbackPackageSource(p: {
   `;
 }
 
-/** The activated release writes boot bookkeeping to the migrated databases, then fails readiness. */
 export function failActivatedBootAfterWrite(
   result: UpdateRunResult,
   files: readonly string[],
@@ -162,43 +154,9 @@ export function failActivatedBootAfterWrite(
   };
 }
 
-let preparedHost: ReturnType<typeof prepareCompiledSdkHost> | undefined;
-
-/** Keep settlement on the real candidate's delegated native owner. */
 export async function prepareRollbackRuntime(root: string): Promise<string> {
-  preparedHost ??= prepareCompiledSdkHost([
-    runtimeProcessEntrypoints.updateMigratedFinalize,
-    runtimeProcessEntrypoints.workerNativeLifecycle,
-    runtimeProcessEntrypoints.spawnBroker,
-    runtimeProcessEntrypoints.sqliteWriterAdmission,
-    runtimeProcessEntrypoints.sqliteStore,
-    runtimeProcessEntrypoints.sqliteIntegrity,
-    runtimeProcessEntrypoints.sqliteReadOnly,
-    runtimeProcessEntrypoints.sqliteReadOnlyNativeResource,
-    runtimeProcessEntrypoints.sqliteSnapshotStaging,
-    runtimeProcessEntrypoints.sqliteSourceRevision,
-    runtimeProcessEntrypoints.sharedStateStore,
-    runtimeProcessEntrypoints.stateOwnership,
-    runtimeProcessEntrypoints.stateLeaseHeartbeat,
-    runtimeProcessEntrypoints.stateRead,
-  ]);
-  assert(
-    preparedHost(() => root),
-    "Rollback fixture requires a compiled worker generation",
-  );
-  // The fixture supplies dependencies from its common stage/live ancestor;
-  // no checkout symlink belongs in either retained package identity.
+  createUpdatePackageRuntime(() => root);
   await fs.unlink(path.join(root, "node_modules"));
-  const worker = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.updateMigratedFinalize);
-  const generationRoot = path.resolve(path.dirname(fileURLToPath(worker)), "../..");
-  for (const asset of vitestWorkerRuntimeAssets) {
-    await fs.copyFile(path.join(generationRoot, asset), path.join(root, asset));
-  }
-  for (const asset of resolveSqliteSchemaAssetInputs()) {
-    const relative = path.join("dist", "assets", "sqlite-schema", path.basename(asset));
-    await fs.mkdir(path.dirname(path.join(root, relative)), { recursive: true });
-    await fs.copyFile(path.join(generationRoot, relative), path.join(root, relative));
-  }
   const actual = path.join(root, "dist/infra/update-migrated-finalize.actual.js");
   await fs.copyFile(
     path.join(root, "dist", runtimeProcessEntrypoints.updateMigratedFinalize.distWorkerPath),
@@ -224,7 +182,6 @@ export async function createRollbackDatabases(params: {
       `PRAGMA user_version=${version}; CREATE TABLE payload(value TEXT); INSERT INTO payload(rowid,value) VALUES(7,'first'),(42,'retained');`,
     );
     if (file === params.shared) {
-      // Test-only publication floors on canonical layout, not an old published database fixture.
       db.prepare("UPDATE schema_meta SET schema_version=? WHERE meta_key='primary'").run(version);
     }
   }
@@ -237,10 +194,6 @@ export async function createRollbackDatabases(params: {
   await closeOpenClawStateDatabaseAsync();
 }
 
-/**
- * Leaves `database` as a writer that exited just before capture would: a WAL family
- * with both sidecars and no holder. Copying it while open keeps the visible rows.
- */
 export async function leaveExitedWriterWalFamily(database: string, scratch: string) {
   await fs.mkdir(scratch);
   {
@@ -276,7 +229,6 @@ export const candidateRows = [
   { rowid: 42, value: "candidate" },
 ];
 
-/** Observe a real outside install without attributing it to the update's publication context. */
 export function createIndependentPluginRollbackWitness({
   stateDir,
   env,

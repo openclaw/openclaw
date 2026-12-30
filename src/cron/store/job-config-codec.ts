@@ -1,9 +1,9 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hashCronJobDefinition } from "../definition-hash.js";
+import { GUEST_PAYLOAD_KINDS } from "../persisted-shape.js";
 import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../plugin-command-schedule.types.js";
 import { stripCronPinnedExecGrant } from "../scheduled-tool-policy.js";
-import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
 import { parseCronStreamSandboxTarget } from "../stream-sandbox-target.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import {
@@ -11,11 +11,11 @@ import {
   deliveryToJson,
   hasCanonicalCronDeliveryMode,
 } from "./delivery-codec.js";
+import { retireSavedCronLogin } from "./saved-login-retirement.js";
 
 export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Record<string, unknown> {
   const {
     streamSandbox: rawStreamSandbox,
-    streamOperatorSource: rawStreamOperatorSource,
     runtimeAuthority: _runtimeAuthority,
     runtimeAuthorityRecoveryRequired: _runtimeAuthorityRecoveryRequired,
     state: _state,
@@ -42,20 +42,14 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
       `Cannot persist plugin command cron job ${job.id} without its reserved payload`,
     );
   }
-  // Runtime state and authority have separate owners; JSON is canonical for config.
   return {
     ...rest,
-    ...(rawStreamOperatorSource !== undefined
-      ? { streamOperatorSource: decodeCronStreamOperatorSource(rawStreamOperatorSource) }
-      : {}),
     ...(streamSandbox
       ? { streamSandbox, schedule: { ...job.schedule, kind: "sandbox-stream" } }
       : {}),
     ...(payload && storedToolsAllow
       ? { payload: { ...payload, toolsAllow: storedToolsAllow } }
       : {}),
-    // Follow the command-schedule envelope: older readers quarantine an unknown kind
-    // instead of silently running an Access-constrained job with inherited Access.
     ...(rest.cyberAccessProgram !== undefined &&
     payload?.kind === "agentTurn" &&
     rest.pluginCommand === undefined
@@ -67,8 +61,15 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
           },
         }
       : {}),
-    // Hosts without command schedules quarantine this unknown kind as invalid-payload. A
-    // persisted agentTurn would instead run there as an unbounded ordinary model prompt.
+    ...(rest.guestLimit && payload
+      ? {
+          payload: {
+            ...payload,
+            ...(storedToolsAllow ? { toolsAllow: storedToolsAllow } : {}),
+            kind: payload.kind === "script" ? "guestScript" : "guestAgentTurn",
+          },
+        }
+      : {}),
     ...(rest.pluginCommand !== undefined
       ? { payload: { kind: "pluginCommand", toolsAllow: storedToolsAllow ?? toolsAllow } }
       : {}),
@@ -79,10 +80,11 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
   };
 }
 
-export function resolveCronJobGrantDefinitionRevision(job: CronStoredJob): string {
-  // Match job_json: drop ordinary undefined fields after deliveryToJson has
-  // encoded meaningful explicit destination clears as null.
-  const storedDefinition = safeParseJsonRecord(JSON.stringify(stripJobRuntimeFields(job)));
+export function resolveCronJobGrantDefinitionRevision(
+  job: CronStoredJob,
+  saved?: string | null,
+): string {
+  const storedDefinition = safeParseJsonRecord(saved ?? JSON.stringify(stripJobRuntimeFields(job)));
   if (!storedDefinition) {
     throw new Error(`Cannot canonicalize cron job ${job.id} for grant revision`);
   }
@@ -90,39 +92,35 @@ export function resolveCronJobGrantDefinitionRevision(job: CronStoredJob): strin
     enabled: _enabled,
     state: _state,
     ownerProfileId: _ownerProfileId,
+    pendingOwnerProfileId: _offer,
     ownerTransferPending: _ownerTransferPending,
+    accessSource: _accessSource,
+    guestLimit: _guestLimit,
     ...definition
   } = storedDefinition;
   return hashCronJobDefinition(definition);
 }
 
-/** Restore supported runtime config without changing the marker retained for recovery. */
 export function decodeStoredCronJobConfig(
   jobJson: Record<string, unknown>,
 ): Record<string, unknown> {
   const schedule = isRecord(jobJson.schedule) ? jobJson.schedule : undefined;
   const payload = isRecord(jobJson.payload) ? jobJson.payload : undefined;
+  const guestKind = GUEST_PAYLOAD_KINDS.get(payload?.kind);
   const streamSandbox = parseCronStreamSandboxTarget(jobJson.streamSandbox);
-  // Older stores retained the trusted human creator before management ownership was explicit.
-  const actor = isRecord(jobJson.createdActor) ? jobJson.createdActor : undefined;
-  const ownerProfileId =
-    jobJson.ownerProfileId ??
-    (actor?.type === "human" && actor.source === "profile" && typeof actor.id === "string"
-      ? actor.id
-      : undefined);
+  const config = decodeDeliveryConfig(jobJson);
   return {
-    ...decodeDeliveryConfig(jobJson),
-    ...(jobJson.streamOperatorSource !== undefined
-      ? { streamOperatorSource: decodeCronStreamOperatorSource(jobJson.streamOperatorSource) }
-      : {}),
-    ...(ownerProfileId ? { ownerProfileId } : {}),
+    ...config,
+    ...(payload?.kind === "operatorScript" ? { payload: { ...payload, kind: "script" } } : {}),
     ...(schedule?.kind === "sandbox-stream" && streamSandbox
       ? { schedule: { ...schedule, kind: "stream" }, streamSandbox }
+      : {}),
+    ...(guestKind && jobJson.guestLimit !== undefined
+      ? { payload: { ...payload, kind: guestKind } }
       : {}),
     ...(payload?.kind === "accessAgentTurn" && jobJson.cyberAccessProgram !== undefined
       ? { payload: { ...payload, kind: "agentTurn" } }
       : {}),
-    // Only the private envelope selects the reserved runner; without it the row stays invalid.
     ...(payload?.kind === "pluginCommand" && isRecord(jobJson.pluginCommand)
       ? {
           payload: {
@@ -133,4 +131,26 @@ export function decodeStoredCronJobConfig(
         }
       : {}),
   };
+}
+
+export function decodeRuntimeCronJobConfig(
+  jobJson: Record<string, unknown>,
+  retire: typeof retireSavedCronLogin = retireSavedCronLogin,
+): {
+  config: Record<string, unknown>;
+  disabledError?: string;
+} {
+  const { config: retired, disabledError } = retire(jobJson);
+  const config = decodeStoredCronJobConfig(retired);
+  const actor = isRecord(config.createdActor) ? config.createdActor : undefined;
+  if (
+    config.ownerProfileId == null &&
+    actor?.type === "human" &&
+    actor.source === "profile" &&
+    typeof actor.id === "string" &&
+    actor.id.trim()
+  ) {
+    config.ownerProfileId = actor.id;
+  }
+  return { config, ...(disabledError ? { disabledError } : {}) };
 }

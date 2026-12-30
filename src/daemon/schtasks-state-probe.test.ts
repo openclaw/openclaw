@@ -77,6 +77,14 @@ it.each([false, true])(
       inventory ? [snapshot] : { status: "found", ...snapshot },
     );
     expect(spawnSync).toHaveBeenCalledTimes(1);
+    const args = native.mock.calls[0]![1];
+    const script = Buffer.from(String(args?.at(-1)), "base64").toString("utf16le");
+    expect(script).toContain("$task.LastRunTime");
+    if (inventory) {
+      expect(script).toContain("function Read-Folder($folder)");
+      expect(script).toContain("$folder.GetTasks(1)");
+      expect(script).toContain("$folder.GetFolders(0)");
+    }
   },
 );
 
@@ -99,7 +107,9 @@ it.each([
   ["inventory", 2_400_000, 60_000],
   ["process", 699.5, 699],
   ["process", 0.75, 0],
-  ["process", 10_000, 5_000],
+  ["process", undefined, 60_000],
+  ["process", 10_000, 10_000],
+  ["process", 2_400_000, 2_400_000],
 ] as const)("bounds %s inspection (budget=%s, timeout=%s)", (scope, budget, expected) =>
   withMockedPlatform("win32", () => {
     if (scope === "process") {
@@ -133,4 +143,13 @@ it.each([
       ]);
     }
   }),
+);
+
+it.each([nativeResult("", null, timeout), nativeResult('[{"ProcessId":1234}]', 1)])(
+  "keeps failed process snapshots unknown",
+  (failure) =>
+    withMockedPlatform("win32", () => {
+      native.mockReturnValue(failure);
+      expect(readWindowsProcessSnapshot()).toBeNull();
+    }),
 );

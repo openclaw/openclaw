@@ -5,7 +5,6 @@ export type CodexAsyncQuestion = {
   options?: string[];
 };
 
-/** Keep unsupported question payloads on Codex's complete plain-text fallback. */
 export function readCodexAsyncQuestions(value: unknown): CodexAsyncQuestion[] | undefined {
   if (!Array.isArray(value) || value.length === 0 || value.length > 12) {
     return undefined;

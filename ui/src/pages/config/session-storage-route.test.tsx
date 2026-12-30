@@ -21,17 +21,18 @@ it("leaves Storage while a submitted run is held and ignores its late completion
     (method: string, _params?: unknown, options?: { signal?: AbortSignal }): Promise<unknown> => {
       if (method === "sessions.storage.run") {
         runSignal = options?.signal;
-        // A retired transport may still deliver its already admitted response.
         return heldRun.promise;
       }
       return Promise.resolve(
         method === "sessions.storage.status"
           ? inventory()
-          : {
-              ...configSnapshot(config, "raw-one"),
-              configRevisionHash: "revision-one",
-              appliedConfigHash: "revision-one",
-            },
+          : method === "backup.status"
+            ? { targets: [], schedules: [], locations: [] }
+            : {
+                ...configSnapshot(config, "raw-one"),
+                configRevisionHash: "revision-one",
+                appliedConfigHash: "revision-one",
+              },
       );
     },
   );
@@ -70,7 +71,6 @@ it("leaves Storage while a submitted run is held and ignores its late completion
     await waitForSolid(() => expect(runSignal).toBeDefined());
 
     await router.navigate("next", context);
-    // Observe the destination itself: a global settle would wait for the deliberately held run.
     await waitForSolid(() => expect(outlet.textContent).toContain("Next settings page"));
     expect(outlet.querySelector("openclaw-session-storage-settings")).toBeNull();
     expect(runSignal?.aborted).toBe(true);

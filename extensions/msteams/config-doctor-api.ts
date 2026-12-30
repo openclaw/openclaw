@@ -21,8 +21,6 @@ export const { historicalWebhookListener } = webhookMigration;
 
 const streamingAliasMigration = defineChannelAliasMigration({
   channelId: "msteams",
-  // Teams previews default to partial streaming, matching the runtime default
-  // in reply-dispatcher when no mode is configured.
   streaming: { defaultMode: "partial" },
 });
 

@@ -229,6 +229,7 @@ export default definePluginEntry({
         const requestOptions = {
           url: `${baseUrl.replace(/\/+$/u, "")}/images/${mode}`,
           headers: new Headers(headers),
+          signal: req.signal,
           timeoutMs,
           fetchFn: fetch,
           allowPrivateNetwork,

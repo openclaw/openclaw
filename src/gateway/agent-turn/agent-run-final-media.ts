@@ -33,10 +33,13 @@ import {
   prepareSessionPlacementRead,
 } from "../worker-environments/placement-turn-authority.js";
 
-/** Materialize one visible agent final before its Gateway run releases custody. */
 export async function finalizeAgentRunMedia(
-  params: Parameters<typeof createAssistantCommentaryMediaCustody>[0] & {
-    options: AgentCommandGatewayIngressOpts;
+  params: Omit<
+    Parameters<typeof createAssistantCommentaryMediaCustody>[0],
+    "logGateway" | "prepareAssistantTranscriptMessage"
+  > & {
+    logGateway: Parameters<typeof prepareWebchatReplyMediaForDisplay>[0]["logGateway"];
+    options: Parameters<typeof selectSourceDeliverablePayloads>[1];
   },
   reply: NonNullable<
     Parameters<NonNullable<AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]>>[0]
@@ -107,9 +110,13 @@ export async function finalizeAgentRunMedia(
           throw new SessionTranscriptWriterClaimReboundError();
         }
         const databaseIdentity = `file:${source.databaseIdentity}`;
+        const { workerPermissions } = params;
         const scope = {
           ...session,
-          sessionEntry: selected.entry,
+          workerPermissions,
+          sessionEntry: workerPermissions
+            ? { ...selected.entry, ...workerPermissions }
+            : selected.entry,
           requesterContext: params.requesterContext,
           accountId: params.accountId,
         };
@@ -180,6 +187,7 @@ export async function finalizeAgentRunMedia(
           storePath: scope.storePath,
           inputs: uncommitted.map((entry) => ({ kind: "prepared", plan: entry })),
           abortSignal: params.abortSignal,
+          logGateway: params.logGateway,
           includeSensitiveMedia: false,
           includeSensitiveDisplay: false,
         });
@@ -205,7 +213,6 @@ export async function finalizeAgentRunMedia(
         if (!rewritten) {
           throw new Error("WebChat final media has no owning assistant transcript message");
         }
-        // Committed transcript references own their artifacts even if this run is then revoked.
         retained = true;
         if (
           content.some(

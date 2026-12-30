@@ -1,4 +1,3 @@
-// Run from the repository root with node --import ./scripts/tsx.mjs.
 import { fork, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cp, lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -79,7 +78,6 @@ async function compress(body: Buffer, mode: Mode): Promise<Buffer> {
   return compressBrotli(body, { params: { [constants.BROTLI_PARAM_QUALITY]: quality } });
 }
 
-// Separate process: reported delivery CPU excludes the load-generating HTTP client.
 async function serveChild() {
   const { startControlUiBenchGatewayServer } =
     await import("../../scripts/lib/control-ui-bench-gateway-server.ts");
@@ -196,7 +194,6 @@ async function measureHttp(files: string[], rounds: number, count: number) {
         },
       ]),
     );
-    // Warm file-reader/cache and socket startup separately from measured serving.
     for (const encoding of Object.keys(results)) {
       for (const file of files) {
         await requestAsset(baseUrl, file, encoding, agent);
@@ -318,7 +315,6 @@ isolates serving CPU, but excludes full Gateway admission/auth and browser work.
     Mode,
     Sample[]
   >;
-  // Exclude first-use WASM/native setup from compression throughput.
   for (const mode of modes) {
     await compress(Buffer.from("compression benchmark warmup"), mode);
   }

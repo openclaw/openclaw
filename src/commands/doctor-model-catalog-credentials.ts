@@ -1,4 +1,3 @@
-/** Doctor-owned migration of plaintext model-catalog credentials into agent SQLite. */
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -25,6 +24,7 @@ import {
   isGeneratedPluginModelCatalog,
   loadPersistedPluginModelCatalogsReadOnly,
 } from "../agents/plugin-model-catalog.js";
+import { isLeftoverFolder } from "../agents/session-dirs.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -73,7 +73,6 @@ function findProviderSecretRefProfiles(store: AuthProfileStore, cfg: OpenClawCon
     }
     const ref = resolveProviderConfigSecretInput(cfg, credential.provider).ref;
     const id = ref?.id.trim();
-    // Only this provider's declared env markers are non-secret; uppercase keys can be real.
     return ref?.source === "env" && [id, `$${id}`, `\${${id}}`].includes(credential.key.trim());
   });
 }
@@ -96,7 +95,6 @@ function collectCredentials(
     const credential = { provider, key, catalog };
     if (
       !key.trim() ||
-      // An authored SecretRef owns this provider; generated catalog copies are never fallbacks.
       (cfg && resolveProviderConfigSecretInput(cfg, provider).ref) ||
       (catalog && hasProviderSecretRef(store, provider)) ||
       isNonSecretApiKeyMarker(key) ||
@@ -183,8 +181,6 @@ async function persistCredentials(params: {
     stateDir: resolveStateDir(params.env),
     saveOptions: { filterExternalAuthProfiles: false, syncExternalCli: false },
     updater: (localStore, _owner, sharedStore) => {
-      // Confirmation can pause while another writer replaces a marker. Only remove
-      // the exact credential observed before prompting, including its references.
       removedProfiles = invalidProfiles.filter(([profileId, credential]) =>
         isDeepStrictEqual(localStore.profiles[profileId], credential),
       );
@@ -305,7 +301,6 @@ function collectAgentCatalogs(agentDir: string, warnings: string[], findings: He
   return { agentDir, localStore, providers };
 }
 
-/** Copies and verifies catalog credentials before the runtime retires plaintext catalog auth. */
 export async function maybeMigrateModelCatalogCredentials(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -329,20 +324,22 @@ export async function maybeMigrateModelCatalogCredentials(params: {
   const env = params.env ?? process.env;
   const stateDir = resolveStateDir(env);
   const mainAgentDir = resolveSharedMainAuthAgentDir(env);
-  const isRetained = createRetainedAgentDatabaseMatcher(
-    env,
-    () =>
-      listAgentIds(params.cfg).map((agentId) => ({
-        agentId,
-        path: resolveAgentDir(params.cfg, agentId, env),
-      })),
-    {
-      kind: "agent-directory",
-      readDatabasePaths: () => resolveConfiguredAgentDatabaseCandidatePaths(params.cfg, { env }),
-    },
-  );
+  const active = listAgentIds(params.cfg).map((agentId) => ({
+    agentId,
+    path: resolveAgentDir(params.cfg, agentId, env),
+  }));
+  const isRetained = createRetainedAgentDatabaseMatcher(env, () => active, {
+    kind: "agent-directory",
+    readDatabasePaths: () => resolveConfiguredAgentDatabaseCandidatePaths(params.cfg, { env }),
+  });
   const agentDirs = listAgentModelsJsonPaths(params.cfg, stateDir, env)
     .map((modelsPath) => path.dirname(modelsPath))
+    .filter(
+      (dir) =>
+        active.some((agent) => agent.path === dir) ||
+        fs.existsSync(path.join(dir, "models.json")) ||
+        !isLeftoverFolder(path.dirname(dir), listAgentIds(params.cfg)),
+    )
     .filter((agentDir) => !isRetained(agentDir));
   const mainStore = loadPersistedSharedAuthProfileStore(env) ?? emptyStore();
   const catalogs = agentDirs.map((agentDir) => collectAgentCatalogs(agentDir, warnings, findings));

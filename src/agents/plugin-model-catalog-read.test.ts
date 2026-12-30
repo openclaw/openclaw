@@ -99,7 +99,6 @@ it.each(["read", "write"] as const)(
     using _ = vi.spyOn(configEnv, "cloneEnvWithPlatformSemantics").mockImplementation((env) => {
       const source: NodeJS.ProcessEnv = { ...env, openclaw_state_dir: env.OPENCLAW_STATE_DIR };
       delete source.OPENCLAW_STATE_DIR;
-      // Use Windows environment semantics without changing native paths or worker execution.
       return withMockedWindowsPlatform(() => clone(source));
     });
     expect(() => structuredClone(configEnv.cloneEnvWithPlatformSemantics(fixture.env))).toThrow(

@@ -75,7 +75,7 @@ export async function runInstalledLifecycle(
 ) {
   const { resolveGatewayWindowsTaskName } = await import("./constants.js");
   const { execSchtasks } = await import("./schtasks-exec.js");
-  const { setScheduledTaskXmlEnabled } = await import("./schtasks-control.js");
+  const { setScheduledTaskXmlEnabled } = await import("./schtasks-xml-enabled.js");
   const { resolveTaskScriptPath } = await import("./schtasks-layout.js");
   const { probeScheduledTaskExists, probeScheduledTaskState, ScheduledTaskInspectionError } =
     await import("./schtasks-state-probe.js");
@@ -265,7 +265,6 @@ export async function runInstalledLifecycle(
       scriptPath: task.scriptPath,
     });
     await fs.writeFile(admissionPath, JSON.stringify(admissions, null, 2));
-    // Both published CLIs support these options; 9.3 has no --runtime-path.
     await cli(task, [
       "gateway",
       "install",
@@ -275,7 +274,6 @@ export async function runInstalledLifecycle(
       String(gatewayPort),
       "--json",
     ]);
-    // Installation acknowledges activation; the service owner has not checked readiness yet.
     await awaitReadiness(task, `${role}-startup`);
     return task;
   };
@@ -438,7 +436,6 @@ export async function runInstalledLifecycle(
       await owners.waitForLoopbackPortRelease(peer.gatewayPort);
       await cli(peer, ["gateway", "uninstall", "--json"]);
     }
-    // The packaged candidate must reach its real strict inspection preview, not exit-zero skip.
     const preview = async (task: Task = selected) =>
       parseInstalledPreview(
         await cli(task, ["update", "--dry-run", "--tag", input.tarball, "--json"]),
@@ -637,12 +634,9 @@ export async function runInstalledLifecycle(
         if (registration.status === "unknown") {
           throw new ScheduledTaskInspectionError(registration);
         }
-        // Successful uninstall or failed registration leaves no definition to stop.
         if (registration.status === "missing") {
           return;
         }
-        // The installed CLI owns the admitted profile, unlike Vitest's synthetic ambient state.
-        // Cleanup has its own bounded command lifetime even when the test body was aborted.
         await run(
           [task.entry, "--profile", task.profile, "gateway", "stop", "--force", "--json"],
           task.env,

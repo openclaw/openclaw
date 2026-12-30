@@ -23,15 +23,15 @@ extension OnboardingView {
     }
 
     func updateDiscoveryMonitoring(for pageIndex: Int) {
-        let shouldMonitor = pageIndex == connectionPageIndex || pageIndex == findPageIndex
+        if pageIndex == welcomePageIndex {
+            // Checking this Mac's Gateway port stays on this Mac; it needs no Local Network access.
+            Task { @MainActor in await self.refreshLocalGatewayProbe() }
+        }
+        // Browsing for gateways makes macOS ask for Local Network access, so only Nearby starts it.
+        let shouldMonitor = pageIndex == findPageIndex && showRemoteChoices
         if shouldMonitor, !monitoringDiscovery {
             monitoringDiscovery = true
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 150_000_000)
-                guard self.monitoringDiscovery else { return }
-                self.gatewayDiscovery.start()
-                await self.refreshLocalGatewayProbe()
-            }
+            gatewayDiscovery.start()
         } else if !shouldMonitor {
             self.stopDiscovery()
         }
@@ -218,7 +218,6 @@ extension OnboardingView {
         }
         guard installed else { return }
         cliExecutableReady = true
-        cliInstallLocation = CLIInstaller.managedExecutableLocation()
         guard self.requiresLocalCLI else { return }
         cliStatus = "Starting OpenClaw Gateway…"
         // The step checklist shows one spinner at a time: install first,
@@ -243,10 +242,9 @@ extension OnboardingView {
         OnboardingController.shared.setWindowCloseEnabled(false)
         OnboardingController.shared.busyReason = "OpenClaw is preparing the Gateway."
         do {
-            let location = try await CLIInstaller.prepareBundledGateway { self.cliStatus = $0 }
+            _ = try await CLIInstaller.prepareBundledGateway { self.cliStatus = $0 }
             guard self.requiresLocalCLI, GatewayProcessManager.shared.installation == .managed else { return }
             self.cliExecutableReady = true
-            self.cliInstallLocation = location
             self.cliInstallPhase = .startingService
             self.cliStatus = "Starting OpenClaw Gateway…"
             let activation = await CLIInstaller.activateLocalGateway()
@@ -271,7 +269,6 @@ extension OnboardingView {
         // A startup probe may still be running when the user reaches the install page.
         // Never let that stale result replace live installation progress.
         guard self.onboardingVisible, self.requiresLocalCLI, !Task.isCancelled, !installingCLI else { return }
-        cliInstallLocation = status.location
         cliExecutableReady = status.isReady
         cliInstalled = status.isReady
         cliStatusKnown = true

@@ -50,7 +50,7 @@ struct ExecAllowlistTests {
             .joined()
         let subject = "\(normalizedCwd.data(using: .utf8)?.count ?? 0)\0\(normalizedCwd)\0\(argvSubject)"
         let digest = SHA256.hash(data: Data(subject.utf8))
-        return "sha256:cwd-argv:v1:" + digest.map { String(format: "%02x", $0) }.joined()
+        return "sha256:cwd-argv:v2:" + digest.map { String(format: "%02x", $0) }.joined()
     }
 
     private static func fixtureURL(filename: String) -> URL {
@@ -97,6 +97,32 @@ struct ExecAllowlistTests {
         let resolution = Self.homebrewRGResolution()
         let match = ExecAllowlistMatcher.match(entries: [entry], resolution: resolution)
         #expect(match?.pattern == entry.pattern)
+    }
+
+    @Test func `match keeps POSIX backslash filename distinct from slash path`() {
+        let trusted = "/home/user/bin/tool"
+        let backslashFile = #"/home/user/bin\\tool"#
+        let slashResolution = ExecCommandResolution(
+            rawExecutable: trusted,
+            resolvedPath: trusted,
+            resolvedRealPath: trusted,
+            executableName: "tool",
+            cwd: nil)
+        let backslashResolution = ExecCommandResolution(
+            rawExecutable: backslashFile,
+            resolvedPath: backslashFile,
+            resolvedRealPath: backslashFile,
+            executableName: #"bin\\tool"#,
+            cwd: nil)
+        let slashEntry = ExecAllowlistEntry(pattern: trusted)
+        let backslashEntry = ExecAllowlistEntry(pattern: backslashFile)
+        let wildcardEntry = ExecAllowlistEntry(pattern: "/home/user/bin/**")
+
+        #expect(ExecAllowlistMatcher.match(entries: [slashEntry], resolution: slashResolution) != nil)
+        #expect(ExecAllowlistMatcher.match(entries: [slashEntry], resolution: backslashResolution) == nil)
+        #expect(ExecAllowlistMatcher.match(entries: [backslashEntry], resolution: backslashResolution) != nil)
+        #expect(ExecAllowlistMatcher.match(entries: [backslashEntry], resolution: slashResolution) == nil)
+        #expect(ExecAllowlistMatcher.match(entries: [wildcardEntry], resolution: backslashResolution) == nil)
     }
 
     @Test func `match accepts basename pattern for PATH resolved executable`() {
@@ -317,7 +343,7 @@ struct ExecAllowlistTests {
 
     @Test func `cwd bound hash matches the shared cross platform vector`() {
         let argv = ["/usr/bin/printf", "hello world", ""]
-        let vector = "sha256:cwd-argv:v1:2b4f4aed226aa1fd771c852b8f74e4c162d440aafaf60bfef19746f3b2ee5890"
+        let vector = "sha256:cwd-argv:v2:2b4f4aed226aa1fd771c852b8f74e4c162d440aafaf60bfef19746f3b2ee5890"
         #expect(Self.cwdBoundArgPattern(argv, cwd: "/workspace") == vector)
         // src/infra/exec-approvals-allow-always.test.ts pins the same literal through its own
         // builder; the app must reach it through production, not only through this fixture.
@@ -326,6 +352,20 @@ struct ExecAllowlistTests {
             cwd: "/workspace",
             env: ["PATH": "/usr/bin:/bin"])
         #expect(patterns.first?.argPattern == vector)
+        let resolution = ExecCommandResolution(
+            rawExecutable: argv[0],
+            resolvedPath: argv[0],
+            resolvedRealPath: argv[0],
+            executableName: "printf",
+            cwd: "/workspace",
+            argv: argv)
+        let v1 = vector.replacingOccurrences(of: ":v2:", with: ":v1:")
+        let stored = ExecAllowlistEntry(pattern: argv[0], source: "allow-always", argPattern: v1)
+        let manual = ExecAllowlistEntry(pattern: argv[0], argPattern: v1)
+        let renewed = ExecAllowlistEntry(pattern: argv[0], source: "allow-always", argPattern: vector)
+        #expect(ExecAllowlistMatcher.match(entries: [stored], resolution: resolution) == nil)
+        #expect(ExecAllowlistMatcher.match(entries: [manual], resolution: resolution)?.argPattern == v1)
+        #expect(ExecAllowlistMatcher.match(entries: [stored, renewed], resolution: resolution)?.argPattern == vector)
     }
 
     @Test func `cwd bound patterns give a symlinked working directory one identity`() throws {
@@ -591,6 +631,32 @@ struct ExecAllowlistTests {
             resolutions: [tabResolution]) == ["/usr/bin/printf", "left", "right"])
     }
 
+    @Test func `combining marks cannot hide shell syntax from reusable binding`() {
+        func bind(_ payload: String) -> [String]? {
+            let command = ["/bin/sh", "-c", payload]
+            let resolutions = ExecCommandResolution.resolveForAllowlist(
+                command: command,
+                rawCommand: payload,
+                cwd: nil,
+                env: ["PATH": "/usr/bin:/bin"])
+            return ExecCommandResolution.bindForAllowlistExecution(
+                command: command,
+                rawCommand: payload,
+                resolutions: resolutions)
+        }
+
+        // sh reads a quote, a blank, or an operator even when a combining mark
+        // or the LF of a CRLF makes it part of a longer grapheme cluster.
+        #expect(bind("/usr/bin/printf '\u{FE0F}a b'\u{FE0F} c") == ["/usr/bin/printf", "\u{FE0F}a b\u{FE0F}", "c"])
+        #expect(bind("/usr/bin/printf \"\u{FE0F}a b\"\u{FE0F} c") == ["/usr/bin/printf", "\u{FE0F}a b\u{FE0F}", "c"])
+        #expect(bind("/usr/bin/printf a \u{FE0F}b") == ["/usr/bin/printf", "a", "\u{FE0F}b"])
+        #expect(bind("/usr/bin/printf a\\\u{301}b") == ["/usr/bin/printf", "a\u{301}b"])
+        #expect(bind("/usr/bin/printf \u{37E}\u{1FEF}") == ["/usr/bin/printf", "\u{37E}\u{1FEF}"])
+        #expect(bind("/usr/bin/printf $\u{301}HOME") == nil)
+        #expect(bind("/usr/bin/printf a ;\u{301} /usr/bin/true") == nil)
+        #expect(bind("/usr/bin/printf a\r\n/usr/bin/true") == nil)
+    }
+
     @Test func `dynamic shell payloads cannot receive reusable binding`() {
         for payload in [
             "/usr/bin/printf $HOME",
@@ -733,6 +799,9 @@ struct ExecAllowlistTests {
         for command in [
             ["/bin/bash", "-xc", "/usr/bin/printf safe_marker"],
             ["/bin/bash", "-ec", "/usr/bin/printf safe_marker"],
+            ["/bin/bash", "-norc", "-ec", "/usr/bin/printf safe_marker"],
+            ["/bin/bash", "-init-file", "/tmp/rc", "-c", "/usr/bin/printf safe_marker"],
+            ["/bin/bash", "-rcfile", "/tmp/rc", "-c", "/usr/bin/printf safe_marker"],
             ["/bin/bash", "-euxc", "/usr/bin/printf safe_marker"],
             ["/bin/bash", "-cx", "/usr/bin/printf safe_marker"],
             ["/bin/bash", "-O", "extglob", "-xc", "/usr/bin/printf safe_marker"],
@@ -760,6 +829,10 @@ struct ExecAllowlistTests {
         for command in [
             ["/bin/bash", "./script.sh", "-c", "/usr/bin/printf safe_marker"],
             ["/bin/bash", "-x", "-C", "echo ok", "-c", "/usr/bin/printf safe_marker"],
+            ["/bin/bash", "-norc", "./script.sh", "/usr/bin/printf safe_marker"],
+            ["/bin/bash", "-verbose", "./script.sh", "-c", "/usr/bin/printf safe_marker"],
+            ["/bin/bash", "-init-file", "-c", "/usr/bin/printf safe_marker"],
+            ["/bin/bash", "-rcfile", "-c", "/usr/bin/printf safe_marker"],
         ] {
             let resolutions = ExecCommandResolution.resolveForAllowlist(
                 command: command,
@@ -776,6 +849,7 @@ struct ExecAllowlistTests {
         for command in [
             ["/bin/bash", "-i", "-c", "/usr/bin/printf safe_marker"],
             ["/bin/bash", "-ic", "/usr/bin/printf safe_marker"],
+            ["/bin/bash", "-e", "-rcfile", "/usr/bin/printf unreviewed", "-c", "true"],
             ["/bin/bash", "--rcfile", "/tmp/payload.sh", "-i", "-c", "/usr/bin/printf safe_marker"],
             ["/usr/bin/fish", "--interactive", "-c", "/usr/bin/printf safe_marker"],
         ] {
@@ -1091,7 +1165,7 @@ struct ExecAllowlistTests {
             env: ["PATH": "/usr/bin:/bin"])
 
         #expect(patterns.map(\.pattern) == ["/usr/bin/printf"])
-        #expect(patterns.first?.argPattern?.hasPrefix("sha256:cwd-argv:v1:") == true)
+        #expect(patterns.first?.argPattern?.hasPrefix("sha256:cwd-argv:v2:") == true)
     }
 
     @Test func `allow always patterns fail closed for env modified shell wrappers`() {
@@ -1120,6 +1194,20 @@ struct ExecAllowlistTests {
         #expect(patterns.map(\.pattern) == ["/usr/bin/printf"])
         #expect(patterns.first?.argPattern == Self.cwdBoundArgPattern(
             ["/usr/bin/printf", "safe_marker"],
+            cwd: FileManager.default.currentDirectoryPath))
+    }
+
+    @Test func `allow always patterns hash the argv sh reads past combining marks`() {
+        let payload = "/usr/bin/printf '\u{FE0F}a b'\u{FE0F} c"
+        let patterns = ExecCommandResolution.resolveAllowAlwaysPatterns(
+            command: ["/bin/sh", "-c", payload],
+            cwd: nil,
+            env: ["PATH": "/usr/bin:/bin"],
+            rawCommand: payload)
+
+        #expect(patterns.map(\.pattern) == ["/usr/bin/printf"])
+        #expect(patterns.first?.argPattern == Self.cwdBoundArgPattern(
+            ["/usr/bin/printf", "\u{FE0F}a b\u{FE0F}", "c"],
             cwd: FileManager.default.currentDirectoryPath))
     }
 

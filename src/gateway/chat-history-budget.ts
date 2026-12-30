@@ -5,18 +5,30 @@ import {
   readToolErrorFlag,
 } from "../chat/tool-content.js";
 import { readTranscriptDisplayPosition } from "../chat/transcript-display-position.js";
+import {
+  findTranscriptToolPreamble,
+  type TranscriptPreambleSource,
+} from "../config/sessions/transcript-tool-preamble.js";
 import type { AgentHistoryActivity } from "../infra/agent-activity-events.js";
-import { jsonUtf8Bytes, jsonUtf8BytesOrInfinity } from "../infra/json-utf8-bytes.js";
+import {
+  jsonUtf8Bytes,
+  jsonUtf8BytesOrInfinity,
+  stringifyJsonWithUtf8Bytes,
+} from "../infra/json-utf8-bytes.js";
 import { logLargePayload } from "../logging/diagnostic-payload.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import type { InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
+import { nativeReplyPrefix } from "./chat-native-reply.js";
+import { isWakeStartEvent } from "./chat-wake-start.js";
+import { SerializedJsonArray, SerializedJsonField } from "./serialized-json.js";
 import { readChatHistoryMessageId } from "./session-history-tail.js";
 
-const DEFAULT_MAX_CHAT_HISTORY_MESSAGES_BYTES = 6 * 1024 * 1024; // keep history responses comfortably under client WS limits
+const DEFAULT_MAX_CHAT_HISTORY_MESSAGES_BYTES = 6 * 1024 * 1024;
 
 export const getMaxChatHistoryMessagesBytes = () => DEFAULT_MAX_CHAT_HISTORY_MESSAGES_BYTES;
 
 export const CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES = 128 * 1024;
+export const CHAT_HISTORY_ACTIVITY_FRAMING_BYTES = 13;
 const CHAT_HISTORY_OVERSIZED_PLACEHOLDER = "[chat.history omitted: message too large]";
 const CHAT_HISTORY_UNAVAILABLE_SENTINEL =
   "[chat.history unavailable: chat history too large to display; the full history is preserved on disk]";
@@ -68,11 +80,7 @@ export function createChatHistoryByteCounter(
   return {
     messageBytes,
     framingBytes: (messages: unknown[]) =>
-      messages.some((message) => activity?.has(message)) ? 13 : 0,
-    messagesBytes: (messages: unknown[]) =>
-      (messages.some((message) => activity?.has(message)) ? 15 : 2) +
-      messages.reduce<number>((bytes, message) => bytes + messageBytes(message), 0) +
-      Math.max(0, messages.length - 1),
+      messages.some((message) => activity?.has(message)) ? CHAT_HISTORY_ACTIVITY_FRAMING_BYTES : 0,
   };
 }
 
@@ -80,7 +88,6 @@ export function chatHistoryActivityBytes(activity: readonly AgentHistoryActivity
   return activity.length > 0 ? jsonUtf8Bytes({ activity }) - 1 : 0;
 }
 
-/** Delta envelopes share one prepared plain-data snapshot throughout their synchronous projection. */
 export function createChatHistoryDeltaByteCounter(sessionSnapshot: Record<string, unknown>) {
   let snapshot: { bytes: number; keys: Set<string> } | undefined;
   return (envelope: Record<string, unknown>): number => {
@@ -90,13 +97,11 @@ export function createChatHistoryDeltaByteCounter(sessionSnapshot: Record<string
     };
     const fields: Record<string, unknown> = {};
     for (const key in envelope) {
-      // The snapshot is the final writer, including keys whose undefined value omits a field.
       if (!snapshot.keys.has(key) && Object.hasOwn(envelope, key)) {
         fields[key] = envelope[key];
       }
     }
     const fieldsBytes = jsonUtf8BytesOrInfinity(fields);
-    // Merge the object bodies with one brace pair and, when both have fields, one comma.
     return snapshot.bytes + fieldsBytes - 2 + (snapshot.bytes > 2 && fieldsBytes > 2 ? 1 : 0);
   };
 }
@@ -114,8 +119,6 @@ export function buildOversizedHistoryPlaceholder(message?: unknown): Record<stri
   const role = typeof entry.role === "string" ? entry.role : "assistant";
   const timestamp = typeof entry.timestamp === "number" ? entry.timestamp : Date.now();
   const metadata = asOptionalRecord(entry["__openclaw"]) ?? {};
-  // A bounded placeholder still identifies the tool so callers can reopen its
-  // durable row. The caller checks this envelope against the byte cap as well.
   const toolIdentity = Object.fromEntries(
     ["toolCallId", "tool_call_id", "toolUseId", "tool_use_id", "toolName", "tool_name", "name"]
       .filter((key) => typeof entry[key] === "string")
@@ -128,6 +131,7 @@ export function buildOversizedHistoryPlaceholder(message?: unknown): Record<stri
     typeof metadata.idempotencyKey === "string" ? metadata.idempotencyKey : undefined;
   const turnBoundary = metadata.turnBoundary === true;
   const transcriptPosition = readTranscriptDisplayPosition(metadata.transcriptPosition);
+  const transport = asOptionalRecord(metadata.transport);
   return {
     role,
     timestamp,
@@ -142,6 +146,7 @@ export function buildOversizedHistoryPlaceholder(message?: unknown): Record<stri
       ...(metadataIdempotencyKey ? { idempotencyKey: metadataIdempotencyKey } : {}),
       ...(turnBoundary ? { turnBoundary: true } : {}),
       ...(transcriptPosition ? { transcriptPosition } : {}),
+      ...(transport ? { transport } : {}),
       truncated: true,
       reason: "oversized",
     },
@@ -171,11 +176,10 @@ export function replaceOversizedChatHistoryMessages(params: {
 
 export function reportOmittedChatHistory(params: {
   omittedCount: number;
-  normalizedBytes: number;
   maxHistoryBytes: number;
   logDebug: (message: string) => void;
 }): number {
-  const { omittedCount, normalizedBytes, maxHistoryBytes, logDebug } = params;
+  const { omittedCount, maxHistoryBytes, logDebug } = params;
   if (omittedCount === 0) {
     return 0;
   }
@@ -183,7 +187,6 @@ export function reportOmittedChatHistory(params: {
   logLargePayload({
     surface: "gateway.chat.history",
     action: "truncated",
-    bytes: normalizedBytes,
     limitBytes: maxHistoryBytes,
     count: omittedCount,
     reason: "chat_history_budget",
@@ -194,51 +197,109 @@ export function reportOmittedChatHistory(params: {
   return omittedCount;
 }
 
-export function boundInFlightRunSnapshotForChatHistory(params: {
+function evictedPreamble(
+  snapshot: InFlightRunSnapshot,
+  retained: number,
+  page: unknown[] | SerializedJsonArray,
+  source?: TranscriptPreambleSource,
+) {
+  const match = findTranscriptToolPreamble(
+    snapshot,
+    (snapshot.events?.length ?? 0) - retained,
+    () => (page instanceof SerializedJsonArray ? page.materialize() : page),
+    source,
+  );
+  return (
+    match && {
+      wire: { textFromMessage: match.messageIndex, text: snapshot.text.slice(match.end) },
+      source: match.source,
+    }
+  );
+}
+
+type InFlightRunBudget = {
   snapshot: InFlightRunSnapshot | undefined;
-  messages: unknown[];
-  getMessagesBytes?: () => number;
+  messages: unknown[] | SerializedJsonArray;
+  messagesBytes?: number;
   maxBytes: number;
-}): InFlightRunSnapshot | undefined {
+  preambleSource?: TranscriptPreambleSource;
+  onBudgetMiss?: (minimumSnapshotBytes: number, miss: "wake" | TranscriptPreambleSource) => void;
+};
+
+export function boundInFlightRunSnapshotForChatHistory(
+  params: InFlightRunBudget & { encodeSnapshot?: false },
+): InFlightRunSnapshot | undefined;
+export function boundInFlightRunSnapshotForChatHistory(
+  params: InFlightRunBudget & { encodeSnapshot: boolean },
+): InFlightRunSnapshot | SerializedJsonField | undefined;
+export function boundInFlightRunSnapshotForChatHistory(
+  params: InFlightRunBudget & { encodeSnapshot?: boolean },
+): InFlightRunSnapshot | SerializedJsonField | undefined {
   if (!params.snapshot) {
     return undefined;
   }
-  const messagesBytes = params.getMessagesBytes?.() ?? jsonUtf8Bytes(params.messages);
-  const snapshotBytes = jsonUtf8Bytes(params.snapshot);
-  if (messagesBytes + snapshotBytes <= params.maxBytes) {
-    return params.snapshot;
-  }
-  // Recovery priority is run adoption, authoritative timing, active progress,
-  // plan replay, and opportunistic text. Explicit empty projections
-  // authoritatively clear stale client state when a richer snapshot cannot fit.
-  let bounded: InFlightRunSnapshot = {
-    runId: params.snapshot.runId,
-    text: "",
-    ...(params.snapshot.sessionAbortable ? { sessionAbortable: true } : {}),
-    ...(params.snapshot.events ? { events: [] } : {}),
-    ...(params.snapshot.plan ? { plan: { steps: [] } } : {}),
-  };
-  const retainIfWithinBudget = (candidate: InFlightRunSnapshot): boolean => {
-    if (!(messagesBytes + jsonUtf8Bytes(candidate) <= params.maxBytes)) {
+  const messagesBytes = params.messagesBytes ?? jsonUtf8Bytes(params.messages);
+  let bounded = params.snapshot;
+  let boundedJson: string | undefined;
+  const reply = () =>
+    params.encodeSnapshot && boundedJson !== undefined
+      ? new SerializedJsonField(boundedJson, bounded)
+      : bounded;
+  const retainIfWithinBudget = (
+    candidate: InFlightRunSnapshot,
+    miss?: "wake" | TranscriptPreambleSource,
+  ): boolean => {
+    const { bytes, json } = stringifyJsonWithUtf8Bytes(candidate);
+    if (!(messagesBytes + bytes <= params.maxBytes)) {
+      if (miss) {
+        params.onBudgetMiss?.(bytes, miss);
+      }
       return false;
     }
     bounded = candidate;
+    boundedJson = json;
     return true;
   };
+  const native = nativeReplyPrefix(params.snapshot, params.messages);
+  const retried =
+    native ??
+    (params.preambleSource
+      ? evictedPreamble(params.snapshot, 0, params.messages, params.preambleSource)
+      : undefined);
+  const full = retried ? { ...params.snapshot, ...retried.wire } : params.snapshot;
+  // A short native reply can cost fewer bytes than its row reference.
+  if (retainIfWithinBudget(full) || (native && retainIfWithinBudget(params.snapshot))) {
+    return reply();
+  }
+  let minimum: InFlightRunSnapshot = {
+    runId: params.snapshot.runId,
+    text: "",
+    ...(params.snapshot.events ? { events: [] } : {}),
+    ...(params.snapshot.plan ? { plan: { steps: [] } } : {}),
+  };
+  bounded = minimum;
+  const wakeStart = params.snapshot.events?.find(isWakeStartEvent);
+  if (wakeStart && retainIfWithinBudget({ ...minimum, events: [wakeStart] }, "wake")) {
+    minimum = bounded;
+  }
 
   if (params.snapshot.startedAt !== undefined) {
     retainIfWithinBudget({ ...bounded, startedAt: params.snapshot.startedAt });
   }
 
+  let retainedEvents = 0;
   if (params.snapshot.events) {
     const events = params.snapshot.events;
     let start = 0;
     let end = events.length;
-    // Try all progress first, then search suffixes instead of serializing each eviction.
     let middle = 0;
     while (start < end) {
-      if (retainIfWithinBudget({ ...bounded, events: events.slice(middle) })) {
+      const retained = events.filter(
+        (event, index) => index >= middle || minimum.events?.includes(event),
+      );
+      if (retainIfWithinBudget({ ...bounded, events: retained })) {
         end = middle;
+        retainedEvents = events.length - middle;
       } else {
         start = middle + 1;
       }
@@ -250,8 +311,26 @@ export function boundInFlightRunSnapshotForChatHistory(params: {
     retainIfWithinBudget({ ...bounded, plan: params.snapshot.plan });
   }
 
+  let completeTail = !params.snapshot.text;
   if (params.snapshot.text) {
-    retainIfWithinBudget({ ...bounded, text: params.snapshot.text });
+    const preamble = retried ?? evictedPreamble(params.snapshot, retainedEvents, params.messages);
+    if (!preamble) {
+      completeTail = retainIfWithinBudget({ ...bounded, text: params.snapshot.text });
+    } else if (retainIfWithinBudget({ ...bounded, ...preamble.wire })) {
+      completeTail = true;
+    } else {
+      const { text, textFromMessage } = preamble.wire;
+      const receipt = { ...minimum, textFromMessage };
+      completeTail =
+        retainIfWithinBudget({ ...receipt, text }) ||
+        (native !== undefined && retainIfWithinBudget({ ...minimum, text: params.snapshot.text }));
+      if (!completeTail && !retainIfWithinBudget({ ...bounded, textFromMessage })) {
+        retainIfWithinBudget(receipt, preamble.source);
+      }
+    }
   }
-  return bounded;
+  if (completeTail && params.snapshot.textThroughEventSeq !== undefined) {
+    retainIfWithinBudget({ ...bounded, textThroughEventSeq: params.snapshot.textThroughEventSeq });
+  }
+  return reply();
 }

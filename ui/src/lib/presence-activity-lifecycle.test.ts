@@ -1,11 +1,9 @@
 /* @vitest-environment jsdom */
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { createPresenceActivityLifecycle } from "./presence-activity-lifecycle.ts";
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 
 it("schedules only the next person expiry and clears hidden or disconnected work", () => {
   vi.useFakeTimers();

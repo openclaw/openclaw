@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.chat.ComposerMicPermission
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.voice.SpeechRecognitionListenerAdapter
@@ -101,12 +102,13 @@ internal interface ChatDictationRecognizer {
   fun destroy()
 }
 
+internal fun isOnDeviceDictationAvailable(context: Context): Boolean = runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context.applicationContext) }.getOrDefault(false)
+
 internal class AndroidChatDictationRecognizer(
   context: Context,
 ) : ChatDictationRecognizer {
   private val appContext = context.applicationContext
-  override val isAvailable: Boolean =
-    runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext) }.getOrDefault(false)
+  override val isAvailable: Boolean = isOnDeviceDictationAvailable(appContext)
   private var generation = 0L
   private var recognizer: SpeechRecognizer? = null
 
@@ -208,14 +210,17 @@ internal class ChatDictationController(
   private val _partialTranscript = MutableStateFlow("")
   val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
 
+  private var pendingPermission: ComposerMicPermission? = null
   private var completion: CompletableDeferred<String?>? = null
   private var ownsMic = false
   private var generation = 0L
 
   suspend fun start(): String? {
+    val permission = ComposerMicPermission()
     val operation =
       synchronized(lock) {
         if (_state.value.isActive) return null
+        pendingPermission = permission
         generation += 1
         _partialTranscript.value = ""
         _state.value = ChatDictationState.Starting
@@ -227,7 +232,7 @@ internal class ChatDictationController(
     }
     val permitted =
       try {
-        requestPermission()
+        permission.await(requestPermission)
       } catch (error: CancellationException) {
         cancel(operation)
         throw error
@@ -240,6 +245,7 @@ internal class ChatDictationController(
     val pending =
       synchronized(lock) {
         if (operation != generation || _state.value !is ChatDictationState.Starting) return null
+        pendingPermission = null
         if (!acquireMic()) {
           _state.value = ChatDictationState.Failure(ChatDictationFailure.Busy)
           return null
@@ -346,11 +352,14 @@ internal class ChatDictationController(
     transcript: String? = null,
     requireCompletion: Boolean = false,
   ) {
+    val permission: ComposerMicPermission?
     val pending =
       synchronized(lock) {
         if (operation != null && operation != generation) return
         generation += 1
         if (requireCompletion && completion == null) return
+        permission = pendingPermission
+        pendingPermission = null
         completion.also {
           completion = null
           _partialTranscript.value = ""
@@ -367,6 +376,7 @@ internal class ChatDictationController(
         true
       }
     if (shouldRelease) releaseMic()
+    permission?.cancel()
     pending?.complete(transcript?.trim()?.takeIf(String::isNotEmpty))
   }
 }

@@ -1,7 +1,3 @@
-/**
- * Auth-profile source probes for runtime and persisted stores.
- * Source presence selects the canonical loader; it does not resolve credentials.
- */
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
@@ -13,10 +9,8 @@ import {
   hasLegacyAuthProfileCredentialSource,
   hasLegacyAuthProfileCredentialSourceAsync,
 } from "./legacy-source-diagnostic.js";
-import {
-  resolveSharedAuthStoreOwnershipAsync,
-  resolveSharedAuthStorePath,
-} from "./path-resolve.js";
+import { resolveSharedAuthStoreOwnershipAsync } from "./path-resolve.async.js";
+import { resolveSharedAuthStorePath } from "./path-resolve.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
 import { coercePersistedAuthProfileStore } from "./persisted.js";
 import { withAuthProfileReaderCleanup } from "./reader-cleanup.js";
@@ -65,12 +59,9 @@ function canonicalStoreOwnsProviderRoute(
   }
   const store =
     inspection.status === "readable" ? coercePersistedAuthProfileStore(inspection.raw) : null;
-  // A present but unreadable canonical row must route through the loader so
-  // AUTH_PROFILE_STORE_UNREADABLE fails closed before env/config fallback.
   return !store || storeHasProviderProfile(store, provider, profileIds);
 }
 
-/** Synchronous Doctor/CLI and released coding-tool construction compatibility. */
 export function hasAnyAuthProfileStoreSource(agentDir?: string): boolean {
   prepareSharedAuthStoreOwnershipForNative();
   if (hasLocalAuthProfileStoreSource(agentDir) || hasAnyRuntimeAuthProfileStoreSource(agentDir)) {
@@ -90,7 +81,6 @@ export function hasAnyAuthProfileStoreSource(agentDir?: string): boolean {
   );
 }
 
-/** Runtime source detection retains the existing readers through classification and cleanup. */
 export async function hasAnyAuthProfileStoreSourceAsync(
   agentDir?: string,
   cohort?: { agentId: string; reader: SessionEntryCohortReader },
@@ -125,7 +115,6 @@ export async function hasAnyAuthProfileStoreSourceAsync(
   if (cohortPath && cohort?.agentId !== reader?.database.agentId) {
     cohortPath = undefined;
   }
-  // Each possible shared owner captures revocation before filesystem preparation yields.
   const readers = new Map(
     await Promise.all(
       paths
@@ -210,7 +199,6 @@ export async function hasAnyAuthProfileStoreSourceAsync(
   return result;
 }
 
-/** Local-only presence keeps Doctor from inspecting inherited profiles as another store. */
 export async function hasLocalAuthProfileStoreSourceAsync(agentDir: string): Promise<boolean> {
   const env = cloneEnvWithPlatformSemantics(process.env);
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);
@@ -239,7 +227,6 @@ export async function hasLocalAuthProfileStoreSourceAsync(agentDir: string): Pro
   );
 }
 
-/** Returns true when the requested agent dir has a local auth profile source. */
 export function hasLocalAuthProfileStoreSource(agentDir?: string): boolean {
   prepareSharedAuthStoreOwnershipForNative();
   return (
@@ -251,11 +238,9 @@ export function hasLocalAuthProfileStoreSource(agentDir?: string): boolean {
 }
 
 type AuthProfileSourceForProviderOptions = {
-  /** Optional hard order/profile constraint from config auth.order. */
   profileIds?: readonly string[];
 };
 
-/** Returns true when a read-only auth-profile source contains a profile for a provider. */
 export function hasAuthProfileStoreSourceForProvider(
   provider: string,
   agentDir?: string,
@@ -269,9 +254,6 @@ export function hasAuthProfileStoreSourceForProvider(
     return false;
   }
   prepareSharedAuthStoreOwnershipForNative();
-  // A retired credential source is intentionally opaque to runtime. Treat it
-  // as potentially owning the provider so the canonical loader can fail closed
-  // with AUTH_PROFILE_MIGRATION_REQUIRED instead of falling through to env auth.
   const ownsProvider = (ownerAgentDir: string | undefined) =>
     storeHasProviderProfile(
       coercePersistedAuthProfileStore(getRuntimeAuthProfileStoreSnapshotCore(ownerAgentDir)),

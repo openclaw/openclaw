@@ -63,6 +63,7 @@ export async function resolveSlackConversationInfo(params: {
   channelId: string;
   teamId?: string;
   operation?: "read" | "write";
+  token?: string;
   requireFreshName?: boolean;
   assertDirectAdapterHandoff?: () => void;
 }): Promise<SlackConversationInfo> {
@@ -73,7 +74,7 @@ export async function resolveSlackConversationInfo(params: {
   const account = resolveSlackAccount({ cfg: params.cfg, accountId: params.accountId });
   assertSlackDetachedTargetAllowed(account.accountId, params.teamId);
   const operation = params.operation ?? "read";
-  const token = resolveSlackOperationToken(account, operation);
+  const token = params.token ?? resolveSlackOperationToken(account, operation);
   const userToken = normalizeOptionalString(account.userToken);
   const credentialRole = token ? (token === userToken ? "user" : "bot") : "none";
   const credentialFingerprint = token ? createSlackTokenCacheKey(token) : "none";
@@ -89,8 +90,6 @@ export async function resolveSlackConversationInfo(params: {
   const configuredInfo = resolveConfiguredSlackConversationInfo({ account, channelId });
   if (token) {
     try {
-      // Read-only classification stays on conversations.info. conversations.open is
-      // write-scoped and must only run when the caller explicitly requests a write.
       if (isNativeImChannel && operation === "write") {
         const client = createSlackWebClient(
           token,
@@ -133,7 +132,6 @@ export async function resolveSlackConversationInfo(params: {
       });
       return result;
     } catch {
-      // Keep metadata fallback only while the action that requested it remains current.
       params.assertDirectAdapterHandoff?.();
       return { type: isNativeImChannel ? "dm" : "unknown" };
     }

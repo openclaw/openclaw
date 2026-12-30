@@ -101,7 +101,6 @@ it("preserves another writer's snapshot across queued publication and rollback",
   const written = await write("written", 18790);
   expect(written).not.toBeNull();
   const pending = write("queued", 18792, { configPath, expectedSnapshot: written });
-  // A separate native writer can advance the slot while this actor is queued.
   createSqliteAuditRecordStore<Snapshot>({
     scope: CONFIG_SNAPSHOT_SCOPE,
     maxEntries: 1,

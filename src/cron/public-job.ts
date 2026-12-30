@@ -1,15 +1,18 @@
+import { clearNoticeRefusal } from "./notice-refusal.js";
 import type { CronJob, CronStoredJob } from "./types.js";
 
-/** Remove scheduler-only state before a cron job crosses a public API boundary. */
 export function toPublicCronJob(job: CronStoredJob): CronJob {
   const {
+    openClawIdSuspension: _openClawIdSuspension,
     pluginCommand: _pluginCommand,
-    operatorSource: _operatorSource,
     inferenceBinding: _inferenceBinding,
+    systemEventAccount: _systemEventAccount,
     ownerTransferPending: _ownerTransferPending,
+    scopeLimit: _scopeLimit,
+    accessSource: _accessSource,
+    guestLimit: _guestLimit,
     sourceConversation: _sourceConversation,
     streamSandbox: _streamSandbox,
-    streamOperatorSource: _streamOperatorSource,
     skillLibrarySelections: _skillLibrarySelections,
     createdActor: _createdActor,
     toolsAllowProvenance: _toolsAllowProvenance,
@@ -20,17 +23,31 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     ...publicJob
   } = job;
   const state = { ...job.state };
+  if (state.admissionDeferred?.attempts === 0) {
+    delete state.admissionDeferred;
+  } else if (state.admissionDeferred) {
+    state.admissionDeferred = { ...state.admissionDeferred };
+    delete state.admissionDeferred.activeHoursEligibleAtMs;
+  }
   delete state.pluginCommandRuns;
   delete state.pluginCommandBinding;
   delete state.queuedAtMs;
   delete state.runningReceiptId;
   delete state.conditionCheckReceiptId;
   delete state.runSlotWaitReceiptId;
+  delete state.runSlotWaitProvider;
+  delete state.extraRunSlotReceiptId;
   delete state.startupCatchupAtMs;
+  delete state.restartRetryConsumed;
+  delete state.restartResume;
+  clearNoticeRefusal(state);
   delete state.pacedNextRunAtMs;
   delete state.forcePreservedNextRunAtMs;
+  delete state.unreadNoticeThroughMs;
+  delete state.exposedNoticeThroughMs;
   delete state.runningScheduleChangeId;
   delete state.failureAlertIncident;
+  delete state.checkFailures;
   delete state.lastFailureNotificationId;
   return {
     ...publicJob,
@@ -38,7 +55,6 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     ...(job.schedule.kind === "stream"
       ? { streamExecutionHost: job.streamSandbox ? ("sandbox" as const) : ("gateway" as const) }
       : {}),
-    // Names the stored kind without exposing the private envelope or the requester's arguments.
     ...(job.pluginCommand
       ? {
           payloadSource: {

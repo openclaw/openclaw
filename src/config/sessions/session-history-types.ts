@@ -1,4 +1,7 @@
+import type { SerializedJsonArrayIndex } from "../../gateway/serialized-json.js";
 import type {
+  ArtifactSummaryExternalSeed,
+  ArtifactSummarySyncPayload,
   SessionArtifactReadQuery,
   SessionArtifactReadResult,
 } from "../../gateway/session-artifact-read.js";
@@ -32,6 +35,7 @@ import type {
 import type { StoredMessageReactionSummary } from "./session-reaction-store.types.js";
 import type {
   SessionTranscriptAccountingOptions,
+  SessionTranscriptAccountingSeed,
   SessionTranscriptAccountingSnapshot,
 } from "./session-transcript-accounting.types.js";
 import type { SessionTranscriptWorkerReadError } from "./session-transcript-worker-error.types.js";
@@ -46,7 +50,7 @@ export type ChatHistoryResponsePage = {
   activity?: AgentHistoryActivity[];
   messagesBytes: number;
   responseHistoryBytes: number;
-  omission?: { omittedCount: number; normalizedBytes: number; byteLimited?: true };
+  omission?: { omittedCount: number; byteLimited?: true };
   nextOffset?: number;
   olderCursor?: string;
   newerCursor?: string;
@@ -71,6 +75,7 @@ export type ChatHistoryPageAnchor = Pick<ChatHistoryPageCursor, "sessionId" | "s
 };
 
 export type ChatHistoryPage = {
+  messageModelIndex?: SerializedJsonArrayIndex;
   encodedResponse?: Omit<ChatHistoryResponsePage, "messages" | "activity"> & {
     messages: Uint8Array<ArrayBuffer>;
     activity?: Uint8Array<ArrayBuffer>;
@@ -78,13 +83,12 @@ export type ChatHistoryPage = {
   encodedMessagesDeflate?: Uint8Array<ArrayBuffer>;
   windowReset?: boolean;
   activeLeafEntryId?: string | null;
+  silentReply?: { runId: string; messageId: string };
   deltaCursor?: string;
   messages: unknown[];
   activity?: AgentHistoryActivity[];
   responseOffset?: number;
   anchor?: ChatHistoryPageAnchor;
-  // Numeric offsets cannot address a retained transcript; anchored pages carry
-  // source-bound message cursors instead.
   pagination?: {
     offset: number;
     totalMessages: number;
@@ -94,11 +98,12 @@ export type ChatHistoryPage = {
 };
 
 export type ChatHistoryPageParams = {
-  /** Keep scoped channel user rows plain until the Gateway's viewer display pass. */
   deferChannelUserDisplay?: boolean;
   encodeResponse?: boolean;
   deflateResponse?: boolean;
   includePluginSteering?: boolean;
+  includeCommentaryLineRanges?: boolean;
+  includeSilentReply?: boolean;
   compactionMetrics?: LegacyCompactionMetrics;
   entry: InternalSessionEntry | undefined;
   provider: string | undefined;
@@ -118,10 +123,8 @@ export type ChatHistoryPageParams = {
   cliHistoryProjectsDir?: string;
 };
 
-/** A hidden wake that resumes work this session started: a background command, a restart, or a child. */
 type ProjectedContinuationSource = "exec" | "restart" | "subagent";
 
-/** Hidden input's meaning for the next visible row: `true` starts a turn, a source continues one. */
 export type PendingTurnBoundary = boolean | ProjectedContinuationSource;
 
 type SessionHistoryTranscriptMeta = {
@@ -245,7 +248,12 @@ export type SessionHistoryWorkerRequest =
     }
   | {
       kind: "artifacts";
-      params: { target: SessionTranscriptReadScope; query: SessionArtifactReadQuery };
+      params: {
+        target: SessionTranscriptReadScope;
+        query: SessionArtifactReadQuery;
+        summarySeed?: ArtifactSummaryExternalSeed;
+        assistantFallback?: boolean;
+      };
     }
   | {
       kind: "message-page";
@@ -280,7 +288,7 @@ export type SessionHistoryWorkerRequest =
     }
   | {
       kind: "transcript-binding";
-      params: { target: SessionTranscriptReadScope };
+      params: { target: SessionTranscriptReadScope; ancestorOfSessionId?: string };
     }
   | { kind: "rpc"; params: ChatHistoryPageParams & { sessionId: string; storePath: string } }
   | { kind: "rpc-message"; params: ChatHistoryMessageParams & { storePath: string } }
@@ -313,13 +321,21 @@ export type SessionHistoryWorkerResult =
   | { kind: "recent-usage"; result: SessionTranscriptUsageSnapshot | null }
   | { kind: "history-event-page"; result: SessionTranscriptMessageEventPage }
   | { kind: "recent-text"; result: SessionRecentConversationTurn[] }
-  | { kind: "active-accounting"; result: SessionTranscriptAccountingSnapshot }
+  | {
+      kind: "active-accounting";
+      result: SessionTranscriptAccountingSnapshot;
+      seed?: SessionTranscriptAccountingSeed;
+    }
   | { kind: "bounded-tail"; result: SessionTranscriptBoundedMessageTailPage }
   | { kind: "inline-visibility"; subagentCoordination: SessionHistorySubagentFacts }
   | { kind: "summary"; result: SessionTranscriptSummaryResult }
   | { kind: "reactions"; result: Record<string, StoredMessageReactionSummary[]> }
   | { kind: "conversation-binding"; result: SessionConversationBinding | null }
-  | { kind: "artifacts"; result: SessionArtifactReadResult }
+  | {
+      kind: "artifacts";
+      result: SessionArtifactReadResult;
+      summarySync?: ArtifactSummarySyncPayload;
+    }
   | { kind: "message-page" | "recent-page"; result: ReadRecentSessionMessagesResult }
   | { kind: "around-id"; result: ReadSessionMessagesAroundIdResult }
   | { kind: "source-messages"; result: ReadSessionMessagesResult }

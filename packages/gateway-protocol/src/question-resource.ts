@@ -1,4 +1,3 @@
-/** Resource operations remain owned by the request-bound MCP view and pending question. */
 export type QuestionResourceAction =
   | { action: "preview"; optionIndex: number }
   | {

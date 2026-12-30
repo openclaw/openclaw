@@ -19,6 +19,8 @@ function actions(container: HTMLElement, providerId: string) {
 const providerCards = [
   card({
     displayName: "openai",
+    configKey: "openai",
+    configKeys: ["openai"],
     apiKey: { source: "config" },
     configApiKeys: [{ key: "openai", reference: false }],
   }),
@@ -38,9 +40,9 @@ it("names connected and unconnected provider actions with their displayed provid
     .querySelector<HTMLButtonElement>('[data-provider-id="openai"] .provider-row__summary')!
     .click();
   flush();
-  // The saved key's own row owns replacing it, so the footer doesn't offer it again.
   expect(actions(container, "openai")).toEqual([
     { name: "Remove provider: OpenAI", text: "Remove provider", disabled: false },
+    { name: "Remove saved access: OpenAI", text: "Remove saved access", disabled: false },
     { name: "Test access: OpenAI", text: "Test access", disabled: false },
     { name: "Add account: OpenAI", text: "Add account", disabled: false },
   ]);
@@ -64,7 +66,7 @@ it("keeps provider identification through probe and access changes", () => {
     busy: { "probe:openai": true },
   });
   const container = mount(viewProps);
-  expect(actions(container, "openai")[1]).toEqual({
+  expect(actions(container, "openai")[2]).toEqual({
     name: "Testing…: OpenAI",
     text: "Testing…",
     disabled: true,
@@ -76,6 +78,7 @@ it("keeps provider identification through probe and access changes", () => {
   flush();
   expect(actions(container, "openai")).toEqual([
     { name: "Remove provider: OpenAI", text: "Remove provider", disabled: true },
+    { name: "Remove saved access: OpenAI", text: "Remove saved access", disabled: true },
     { name: "Test access: OpenAI", text: "Test access", disabled: true },
     { name: "Add account: OpenAI", text: "Add account", disabled: true },
   ]);
@@ -106,7 +109,6 @@ it("puts Replace on a key's row only when it is the provider's only key", () => 
   expect(rowReplace(single)).toEqual(["Replace API key: OpenAI"]);
   expect(actions(single, "openai")).not.toContainEqual(setKey);
 
-  // The Gateway replaces the first eligible key, which may not be the row a button sits on.
   for (const cards of [
     [card({ apiKey: undefined, profiles: [savedKey("openai:a"), savedKey("openai:b")] })],
     [card({ apiKey: { source: "config" }, profiles: [savedKey("openai:a")] })],

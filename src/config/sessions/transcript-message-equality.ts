@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { withReplyRecipient } from "../../sessions/reply-recipient.js";
 import {
   isOpenClawDeliveryMirrorAssistantMessage,
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
@@ -7,8 +8,6 @@ import {
 
 export function messagesMatchForIdempotentReplay(stored: unknown, candidate: unknown): boolean {
   const storedDelivery = isRecord(stored) ? stored.openclawDelivery : undefined;
-  // Shipped core and SDK mirrors did not retain URLs. Compare their original representation
-  // without rewriting accepted bytes; an explicit mediaUrls field stays strict.
   const legacyMediaMirror =
     isRecord(stored) &&
     isOpenClawDeliveryMirrorAssistantMessage(stored) &&
@@ -19,7 +18,8 @@ export function messagesMatchForIdempotentReplay(stored: unknown, candidate: unk
     if (!isRecord(message)) {
       return message;
     }
-    const { timestamp: _timestamp, ...stable } = message;
+    const { timestamp: _timestamp, ...stable } =
+      message.role === "assistant" ? withReplyRecipient(message) : message;
     if (
       projectLegacyMedia &&
       isRecord(stable.openclawDelivery) &&

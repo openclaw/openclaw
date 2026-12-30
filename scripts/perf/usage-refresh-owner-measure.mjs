@@ -1,19 +1,12 @@
-// Node 26: --expose-gc --import ./scripts/tsx.mjs scripts/perf/usage-refresh-owner-measure.mjs
-// --root <new-synthetic-directory> --source <cache-owner.ts> --writer-source <admission-owner.ts>
-// --iterations 1000 (overrides load both compared owners; keep all other dependencies identical).
-// JSON-line commands select {"kind":"existing"|"missing", "count":true|false}.
-// Use independent A1/B/A2 processes, five rounds each; {"stop":true} releases the fixture.
-// Counts are separate from uninstrumented CPU/allocation samples. This is owner proof,
-// not a Gateway throughput claim; all processes seed the same 5,000 synthetic sessions.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { registerHooks, stripTypeScriptTypes, syncBuiltinESMExports } from "node:module";
-import { loadavg } from "node:os";
+import { registerHooks, stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { getHeapStatistics } from "node:v8";
+import { createSessionSampler } from "./session-cycle-sampler.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -85,8 +78,7 @@ runOpenClawAgentWriteTransaction((owner) => {
   }
 }, options);
 await closeOpenClawAgentDatabasesAsync();
-const stat = fs.statSync;
-const realpath = fs.realpathSync.native;
+const sample = createSessionSampler({ cycle, iterations, sourceSha256, warmup: 20 });
 async function cycle(kind) {
   const owner = await prepareLock(
     options.agentId,
@@ -102,55 +94,9 @@ async function cycle(kind) {
     await owner.release();
   }
 }
-async function measure({ kind, count = false }) {
+function measure({ kind, count = false }) {
   assert(["existing", "missing"].includes(kind));
-  for (let i = 0; i < 20; i++) {
-    await cycle(kind);
-  }
-  let stats = 0;
-  let realpaths = 0;
-  if (count) {
-    fs.statSync = function (...args) {
-      stats++;
-      return Reflect.apply(stat, this, args);
-    };
-    fs.realpathSync.native = function (...args) {
-      realpaths++;
-      return Reflect.apply(realpath, this, args);
-    };
-    syncBuiltinESMExports();
-  }
-  global.gc();
-  const allocated = getHeapStatistics().total_allocated_bytes;
-  const cpu = process.cpuUsage();
-  const thread = process.threadCpuUsage();
-  const started = performance.now();
-  try {
-    for (let i = 0; i < iterations; i++) {
-      await cycle(kind);
-    }
-    const elapsedMs = performance.now() - started;
-    const threadCpu = process.threadCpuUsage(thread);
-    const processCpu = process.cpuUsage(cpu);
-    return {
-      kind,
-      count,
-      iterations,
-      sessions: 5000,
-      sourceSha256,
-      stats: count ? stats : undefined,
-      realpaths: count ? realpaths : undefined,
-      elapsedMs: elapsedMs / iterations,
-      threadUs: (threadCpu.user + threadCpu.system) / iterations,
-      processUs: (processCpu.user + processCpu.system) / iterations,
-      bytes: (getHeapStatistics().total_allocated_bytes - allocated) / iterations,
-      load: loadavg(),
-    };
-  } finally {
-    fs.statSync = stat;
-    fs.realpathSync.native = realpath;
-    syncBuiltinESMExports();
-  }
+  return sample(kind, count);
 }
 try {
   await cycle("existing");

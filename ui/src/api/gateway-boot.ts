@@ -2,7 +2,7 @@ import type {
   GatewaySessionMessageSubscription,
   GatewaySessionMessageSubscriptionOptions,
 } from "@openclaw/gateway-client/browser";
-import { hasOperatorApprovalsAccess } from "../app/operator-access.ts";
+import { canSubscribeSessionApprovals } from "../app/session-approval-access.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import {
   GatewayBrowserClient,
@@ -15,10 +15,10 @@ const MAX_BOOT_BYTES = 2 * 1024 * 1024;
 const MAX_BOOT_WAIT_MS = 10_000;
 const boots = new WeakMap<GatewayBrowserClient, EarlyGateway>();
 
-/** One transport retains delivery until its application and foreground consumer exist. */
 export class EarlyGateway {
   readonly client: GatewayBrowserClient;
   private owner: GatewayBrowserClientOptions | undefined;
+  private earlyCatalog: GatewayBrowserClientOptions["modelCatalog"];
   private closed: Parameters<NonNullable<GatewayBrowserClientOptions["onClose"]>>[0] | undefined;
   private events: GatewayEventFrame[] = [];
   private bytes = 0;
@@ -36,11 +36,20 @@ export class EarlyGateway {
     private history: GatewaySessionMessageSubscriptionOptions["initialHistory"],
     private readonly location: string,
   ) {
+    const readCatalog = () =>
+      this.owner ? this.owner.modelCatalog : (this.earlyCatalog = options.modelCatalog);
     const currentOptions = () => this.owner ?? options;
     this.client = new GatewayBrowserClient({
       ...options,
+      clientName: options.clientName ?? "openclaw-control-ui",
+      get knownModelCatalogRevision() {
+        return currentOptions().knownModelCatalogRevision;
+      },
+      get foregroundReconnect() {
+        return currentOptions().foregroundReconnect;
+      },
       get modelCatalog() {
-        return currentOptions().modelCatalog;
+        return readCatalog();
       },
       get includeSessionMessageBodies() {
         return currentOptions().includeSessionMessageBodies;
@@ -50,36 +59,23 @@ export class EarlyGateway {
         if (this.active && !this.retain(hello)) {
           return;
         }
-        // Admit history from the live hello, including its approval scope.
         this.startHistory();
-        if (this.owner) {
-          void this.owner.modelCatalog;
-          this.owner.onHello?.(hello);
-        }
+        this.owner?.onHello?.(hello, this.earlyCatalog);
       },
       onEvent: (event) => {
         if (!this.active) {
           this.owner?.onEvent?.(event);
-          return;
-        }
-        if (this.events.length >= MAX_BOOT_EVENTS) {
+        } else if (this.events.length >= MAX_BOOT_EVENTS) {
           this.fallback();
-          return;
+        } else if (this.retain(event)) {
+          this.events.push(event);
         }
-        if (!this.retain(event)) {
-          return;
-        }
-        this.events.push(event);
       },
       onClose: (info) => {
+        this.earlyCatalog = undefined;
         if (this.active && !this.owner && info.error && info.willRetry) {
-          // Keep the protocol's retry and its error receipt. Replacing this
-          // client would hide admission errors and restart its retry budget.
-          this.events = [];
-          this.bytes = 0;
-          this.subscription = undefined;
           this.history = undefined;
-          this.subscriptionRuntime?.resetGatewaySessionMessageSubscriptionCoordinator(this.client);
+          this.clearBuffer();
           if (this.retain(info)) {
             this.closed = info;
           }
@@ -88,8 +84,6 @@ export class EarlyGateway {
         if (this.active) {
           this.retire();
           if (!this.owner) {
-            // Terminal admission failures belong to the login UI; transient
-            // failures leave startup free to establish its normal connection.
             if (!info.willRetry) {
               this.closed = info;
             }
@@ -104,13 +98,15 @@ export class EarlyGateway {
       onGap: (info) => this.owner?.onGap?.(info),
       onRequestTiming: (timing) => this.owner?.onRequestTiming?.(timing),
     });
-    this.timeout = setTimeout(() => this.fallback(), MAX_BOOT_WAIT_MS);
+    this.timeout = setTimeout(
+      () => (this.owner && !this.client.hello ? this.drain() : this.fallback()),
+      MAX_BOOT_WAIT_MS,
+    );
     boots.set(this.client, this);
     this.client.start();
   }
 
   startHistory(history = this.history): void {
-    // A late cache read must not hold or reclaim the foreground handoff.
     if (!history || !this.active || this.draining || this.subscription) {
       return;
     }
@@ -125,7 +121,6 @@ export class EarlyGateway {
     }
     this.subscription = import("../lib/sessions/session-message-subscriptions.runtime.ts")
       .then((runtime) => {
-        // Loading code must not admit history for a retired hello or recovery scope.
         if (
           !this.active ||
           this.client.hello !== hello ||
@@ -141,7 +136,7 @@ export class EarlyGateway {
           })
           .acquire(this.sessionKey, {
             initialHistory: history,
-            includeApprovals: hasOperatorApprovalsAccess(hello.auth ?? null),
+            includeApprovals: canSubscribeSessionApprovals(hello, this.client.instanceId),
           });
       })
       .then((subscription) => {
@@ -150,7 +145,6 @@ export class EarlyGateway {
         }
         return subscription;
       });
-    // The foreground owner applies its existing read-retry policy on attach.
     void this.subscription.catch(() => undefined);
   }
 
@@ -167,17 +161,11 @@ export class EarlyGateway {
     if (
       (!this.active && !this.closed) ||
       this.owner ||
+      !this.client.matchesTransport(options) ||
       globalThis.location?.href !== this.location ||
-      (
-        [
-          "url",
-          "token",
-          "password",
-          "bootstrapToken",
-          "bootstrapProfile",
-          "nativeConnectAuth",
-        ] as const
-      ).some((key) => options[key] !== this.options[key])
+      (["token", "password", "bootstrapToken", "bootstrapProfile"] as const).some(
+        (key) => options[key] !== this.options[key],
+      )
     ) {
       this.closed = undefined;
       this.fallback();
@@ -185,7 +173,6 @@ export class EarlyGateway {
     }
     this.owner = options;
     const hello = this.client.hello;
-    // The store must install the returned client before any hello callback runs.
     queueMicrotask(() => {
       if (this.closed) {
         const closed = this.closed;
@@ -193,8 +180,7 @@ export class EarlyGateway {
         this.owner?.onClose?.(closed);
       } else if (this.active && hello && this.client.hello === hello) {
         try {
-          void this.owner?.modelCatalog;
-          this.owner?.onHello?.(hello);
+          this.owner?.onHello?.(hello, this.earlyCatalog);
         } catch (error) {
           console.error("[gateway] hello handler error:", error);
         }
@@ -211,7 +197,6 @@ export class EarlyGateway {
       this.fallback();
       throw new Error("Early Gateway route changed");
     }
-    // Sidebar and subagent observers are independent of the foreground handoff.
     if (key !== this.sessionKey || options.agentId?.trim() || options.mode) {
       return null;
     }
@@ -229,8 +214,6 @@ export class EarlyGateway {
         throw new Error("Early Gateway retired");
       }
       if (options.includeLiveToolOutput) {
-        // The early handle already owns approvals from this connection's hello.
-        // Stdout admission needs a current snapshot, never the early history.
         const upgraded = await runtime
           .getGatewaySessionMessageSubscriptionCoordinator(this.client)
           .acquire(this.sessionKey, {
@@ -247,8 +230,6 @@ export class EarlyGateway {
         return upgraded;
       }
       if (!historyMatches) {
-        // The pane may learn a recovery cursor or pending input during boot.
-        // Keep live delivery; its history owner will request the correct snapshot.
         delete subscription.initialHistory;
       }
       return subscription;
@@ -262,8 +243,6 @@ export class EarlyGateway {
       return;
     }
     this.draining = true;
-    // A microtask checkpoint between events preserves promise continuations, just
-    // as separate WebSocket tasks do. Arrivals join this FIFO until it is empty.
     const next = () => {
       if (!this.active) {
         return;
@@ -301,11 +280,15 @@ export class EarlyGateway {
   private retire() {
     this.active = false;
     this.closed = undefined;
+    clearTimeout(this.timeout);
+    boots.delete(this.client);
+    this.clearBuffer();
+  }
+
+  private clearBuffer() {
     this.events = [];
     this.bytes = 0;
     this.subscription = undefined;
-    clearTimeout(this.timeout);
-    boots.delete(this.client);
     this.subscriptionRuntime?.resetGatewaySessionMessageSubscriptionCoordinator(this.client);
   }
 }

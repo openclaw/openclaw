@@ -1,4 +1,3 @@
-// Synthetic built-Gateway retention proof; forced snapshots do not measure GC throughput.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";

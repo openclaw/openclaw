@@ -1,4 +1,3 @@
-// Verifies TUI waiting indicators and elapsed-time rendering.
 import { describe, expect, it } from "vitest";
 import { buildWaitingStatusMessage } from "./tui-waiting.js";
 

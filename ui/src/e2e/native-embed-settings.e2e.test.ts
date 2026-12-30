@@ -1,3 +1,4 @@
+import type { SkillsWorkshopListResult } from "@openclaw/gateway-protocol";
 import type { Page } from "playwright";
 import { assert, expect, it } from "vitest";
 import { pathForRoute, type RouteId } from "../app-route-paths.ts";
@@ -10,6 +11,7 @@ import {
   installMockGateway,
   waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
+import { selectAgentFileWorkspace } from "./agent-file-lifecycle.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
   createNativeEmbedLayoutMethodResponses,
@@ -103,7 +105,6 @@ async function getLayoutPage(viewport: (typeof viewports)[number], colorScheme: 
     sessionStorage.clear();
     Object.assign(window, { __OPENCLAW_NATIVE_EMBED__: { platform: "ios", formFactor } });
   }, viewport.formFactor);
-  // Retire the preceding route and reset the only mutable preference in this matrix.
   await evaluateControlUiContext(page, (context) => {
     context.theme.setMode("system");
     context.navigate("about");
@@ -143,7 +144,9 @@ suite.define(() => {
           await waitForControlUiRoute(page, { routeId: destination.from });
           if (destination.from === "memory") {
             await page.getByRole("tab", { name: destination.tab, exact: true }).click();
-            await page.locator('a[href="/memory-import"]').click();
+            const importLink = page.getByRole("link", { name: /^Import memory/u });
+            expect(await importLink.getAttribute("href")).toBe("/memory-import?agent=main");
+            await importLink.click();
           } else {
             await page.getByRole("tab", { name: destination.tab, exact: true }).click();
           }
@@ -152,11 +155,18 @@ suite.define(() => {
           await header.getByRole("heading", { name: destination.title, exact: true }).waitFor();
           expect(await page.locator(".shell-nav, openclaw-app-topbar").count()).toBe(0);
           await header.getByRole("button", { name: "Back", exact: true }).click();
-          // Memory's document link uses the parent fallback; hub tabs use app history.
           await waitForControlUiRoute(page, {
             routeId: destination.from,
-            pathname: pathForRoute(destination.from),
+            pathname:
+              destination.from === "memory"
+                ? "/settings/memory/settings"
+                : pathForRoute(destination.from),
           });
+          if (destination.from === "memory") {
+            await page
+              .getByRole("tab", { name: destination.tab, exact: true, selected: true })
+              .waitFor();
+          }
 
           await page.goto(
             new URL(pathForRoute(destination.route), suite.server.baseUrl).toString(),
@@ -174,6 +184,69 @@ suite.define(() => {
       );
     });
   }
+
+  it("lists the chosen agent's learned skills in embedded Skill workshop", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, hasTouch: true, serviceWorkers: "block" },
+      async ({ page }) => {
+        await installNativeEmbed(page, { platform: "ios", formFactor: "phone" });
+        const learned = (agentId: string): SkillsWorkshopListResult => ({
+          agentId,
+          mode: "auto",
+          root: `/tmp/synthetic-workshop/${agentId}`,
+          skills: [
+            {
+              name: `${agentId}-checklist`,
+              description: "Synthetic learned skill",
+              files: ["SKILL.md"],
+              sizeBytes: 30,
+              updatedAtMs: Date.now(),
+              useCount: 1,
+            },
+          ],
+          archived: [],
+          drafts: [],
+        });
+        await installMockGateway(page, {
+          operatorScopes: ["operator.admin", "operator.read"],
+          featureMethods: [
+            ...defaultControlUiFeatureMethods,
+            "skills.workshop.list",
+            "skills.workshop.changes",
+          ],
+          methodResponses: {
+            "agents.list": {
+              agents: [
+                { id: "main", name: "Main" },
+                { id: "research", name: "Research" },
+              ],
+              defaultId: "main",
+              mainKey: "main",
+              scope: "agent",
+            },
+            "skills.workshop.list": {
+              cases: ["main", "research"].map((agentId) => ({
+                match: { agentId },
+                response: learned(agentId),
+              })),
+            },
+            "skills.workshop.changes": { changes: [] },
+          },
+        });
+        await page.goto(new URL(pathForRoute("skill-workshop"), suite.server.baseUrl).toString());
+        const skills = page.locator(".sw-row__name");
+        await expect.poll(() => skills.allTextContents()).toEqual(["main-checklist"]);
+        await selectAgentFileWorkspace(page, "Research");
+        await expect.poll(() => skills.allTextContents()).toEqual(["research-checklist"]);
+
+        await evaluateControlUiContext(page, (context) => context.navigate("agents"));
+        await waitForControlUiRoute(page, { routeId: "agents" });
+        await expect
+          .poll(() => page.locator(".settings-sidebar__agent .agent-select__label").textContent())
+          .toBe("Main");
+      },
+    );
+  });
 
   it("keeps embedded Back and settings navigation usable while offline", async () => {
     await suite.withPage(

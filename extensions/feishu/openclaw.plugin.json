@@ -6,6 +6,9 @@
   },
   "name": "Feishu/Lark",
   "description": "OpenClaw Feishu/Lark channel plugin for chats and workplace tools (community maintained by @m1heng).",
+  "homepage": "https://open.feishu.cn/",
+  "privacyPolicyUrl": "https://www.feishu.cn/en/privacy",
+  "termsOfServiceUrl": "https://www.feishu.cn/en/customer-terms-of-service",
   "activation": {
     "onStartup": false
   },

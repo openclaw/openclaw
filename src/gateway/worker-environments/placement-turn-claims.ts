@@ -22,6 +22,7 @@ import {
   publishPlacementWorkspaceJournalState,
 } from "./placement-turn-authority.js";
 import { deferWorkerTurnClaimClosed } from "./placement-turn-claim-events.js";
+import type { WorkspaceResultCancellationReason } from "./placement-turn-claims.types.js";
 import {
   assertSessionWorkspaceUnreserved,
   selectActiveSessionWorkspaceReservation,
@@ -172,7 +173,6 @@ export function createPlacementTurnClaimOps(runtime: PlacementStoreRuntime) {
       .where((eb) => eb.not(eb.exists(reservation)));
     const row = executeSqliteQuerySync(db, statement.returningAll()).rows[0];
     if (!row) {
-      // Failed admissions alone need a diagnostic read; the successful path is one write.
       assertSessionWorkspaceUnreserved(db, identity.sessionId);
       const current = find(db, identity.sessionId);
       if (
@@ -219,8 +219,6 @@ export function createPlacementTurnClaimOps(runtime: PlacementStoreRuntime) {
       const { claim } = claimTurnInDatabase(db, input, updatedAtMs, {
         allowDraining: purpose === "reclaim",
       });
-      // Mutation admission and its recovery custody must commit together: an
-      // interrupted remote operation cannot leave unowned workspace changes.
       insertWorkerWorkspacePendingResult(db, claim, updatedAtMs, instanceId);
       return claim;
     });
@@ -275,7 +273,6 @@ export function createPlacementTurnClaimOps(runtime: PlacementStoreRuntime) {
       }
       return undefined;
     }
-    // Local claims cannot authorize worker tools, so only worker claims own this cleanup.
     if (claim.owner.kind === "worker") {
       clearWorkerTurnToolState(db, { sessionId, claimId });
     }
@@ -346,16 +343,15 @@ export function createPlacementTurnClaimOps(runtime: PlacementStoreRuntime) {
 
     cancelWorkspaceResultAndReleaseTurn(
       claim: WorkerSessionTurnClaim,
-      options?: { reason: "node-disconnect" },
+      options?: { reason: WorkspaceResultCancellationReason },
     ): WorkerSessionPlacementRecord {
       const sessionId = required(claim.sessionId, "session id");
       const claimId = required(claim.claimId, "turn claim id");
       const runId = required(claim.runId, "turn claim run id");
       const nodeDisconnect = options?.reason === "node-disconnect";
-      if (!nodeDisconnect && (claimId !== runId || !claimId.startsWith("reclaim-"))) {
+      if (!options && (claimId !== runId || !claimId.startsWith("reclaim-"))) {
         throw new Error(`Session ${sessionId} workspace result is not owned by reclaim`);
       }
-      // Claim and recovery fence disappear together; either surviving half blocks the next attempt.
       return write((db) => {
         const current = getRequired(db, sessionId);
         const environment = resolvePlacementTurnEnvironment(current, claim);
@@ -375,6 +371,7 @@ export function createPlacementTurnClaimOps(runtime: PlacementStoreRuntime) {
           pending.claim_id !== claimId ||
           pending.run_id !== runId ||
           pending.workspace_accepted_at_ms !== null ||
+          (options?.reason === "save-failed" && pending.repository_disk_authority_json !== null) ||
           (nodeDisconnect &&
             (current.state !== "active" ||
               current.executionMode !== "remote-exec" ||

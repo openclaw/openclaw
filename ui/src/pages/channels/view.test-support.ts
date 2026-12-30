@@ -78,6 +78,8 @@ export function createChannelsViewProps(
       toggleSecretVisibility: () => {},
       answer: () => {},
       close: () => {},
+      allowWhatsApp: async () => true,
+      openWhatsAppChat: () => {},
       ...wizardHost,
     },
     pairingChannelFilter: null,
@@ -86,6 +88,7 @@ export function createChannelsViewProps(
     pairingNotice: null,
     canManagePairing: true,
     canAdmin: true,
+    pairingLinkTargets: null,
     showAdvancedSettings: false,
     selectedChannel: null,
     onShowDetail: () => {},
@@ -122,7 +125,6 @@ const mountedViews = new Map<
   }
 >();
 
-/** Keep the same component mounted while replacing its caller-owned props. */
 export function renderChannelView<T extends object>(
   component: (props: T) => JSX.Element,
   props: T,

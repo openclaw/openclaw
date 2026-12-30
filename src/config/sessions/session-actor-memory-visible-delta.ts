@@ -21,11 +21,6 @@ type VisibleDeltaResetReason = Extract<
   { kind: "reset" }
 >["reason"];
 
-/**
- * Reads one forward page of visible messages from an incognito window, with the same
- * cursor and reset-window contract as the SQLite delta core. The window is already
- * cut at the current-turn admission, so its latest reset honors the read fence.
- */
 export function readSessionActorMemoryVisibleDelta(
   window: SessionActorMemoryWindow,
   scope: SessionActorMemoryHistoryScope,
@@ -46,7 +41,6 @@ export function readSessionActorMemoryVisibleDelta(
           ...(navigation.latestResetId !== undefined ? { event_id: navigation.latestResetId } : {}),
         };
   const parsed = limits.cursor === undefined ? undefined : parseVisibleMessageCursor(limits.cursor);
-  // Fresh cursors keep the caller's start mode; a reset-window cursor implies it.
   const freshCursor = (): VisibleMessageCursor => {
     const initial = createVisibleMessageCursor({ agentId: scope.agentId, sessionId, generation });
     return start !== "reset-window" && parsed?.resetBoundarySeq === undefined
@@ -65,7 +59,6 @@ export function readSessionActorMemoryVisibleDelta(
   if (cursor.agentId !== scope.agentId || cursor.sessionId !== sessionId) {
     return reset("scope_mismatch");
   }
-  // A newer same-session reset outranks generation and anchor discontinuities.
   const sameGeneration = cursor.generation === generation;
   const resetChanged =
     cursor.resetBoundarySeq !== undefined &&
@@ -73,8 +66,6 @@ export function readSessionActorMemoryVisibleDelta(
   if (!sameGeneration) {
     return reset(resetChanged ? "session_reset" : "generation_mismatch");
   }
-  // A cursor that returned the admitted entry, or saw a reset after it, was read
-  // outside this turn's fence.
   if (
     scope.readFence &&
     (cursor.lastMessagePosition >= scope.readFence.beforeActiveMessagePosition ||
@@ -99,8 +90,6 @@ export function readSessionActorMemoryVisibleDelta(
     }
     anchorActivePosition = anchor.activePosition;
   }
-  // A reset-window cursor not yet past the reset row drains the retained tail, then
-  // everything after the reset row; other cursors read every later message.
   const boundary = navigation.boundaryActivePosition;
   const unread =
     cursor.resetBoundarySeq !== undefined &&

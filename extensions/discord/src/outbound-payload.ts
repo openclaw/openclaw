@@ -1,3 +1,4 @@
+import { ChannelType, MessageType } from "discord-api-types/v10";
 import { createReplyToFanout, resolveOutboundSendDep } from "openclaw/plugin-sdk/channel-outbound";
 import {
   attachChannelToResult,
@@ -23,6 +24,7 @@ import {
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { createDiscordActionGate } from "./accounts.js";
 import { formatDiscordApprovalDisplayValue } from "./approval-message-safety.js";
+import { isDiscordThreadChannelType } from "./channel-type.js";
 import { resolveDiscordAttachedOutboundTarget } from "./channel.conversation.js";
 import { chunkDiscordTextWithMode } from "./chunk.js";
 import {
@@ -67,8 +69,42 @@ function resolveDiscordDeliveryOptions(ctx: DiscordOutboundContext) {
   };
 }
 
-async function createDiscordOutboundSendContext(ctx: DiscordOutboundContext) {
-  const nextReplyToId = createReplyToFanout(ctx);
+async function createDiscordOutboundSendContext(
+  ctx: DiscordOutboundContext,
+  replyTarget?: Pick<DiscordOutboundContext, "replyToId">,
+) {
+  const target = resolveDiscordAttachedOutboundTarget(ctx);
+  let replyToId = ctx.replyToId && (replyTarget ? replyTarget.replyToId : ctx.replyToId);
+  if (!replyTarget && replyToId && target === `channel:${replyToId}`) {
+    const { fetchChannelInfoDiscord, fetchMessageDiscord } = await loadDiscordSendRuntime();
+    const lookupOptions = {
+      cfg: ctx.cfg,
+      accountId: ctx.accountId ?? undefined,
+      signal: ctx.signal,
+    };
+    const starter = await fetchMessageDiscord(replyToId, replyToId, lookupOptions).catch(
+      () => undefined,
+    );
+    if (starter?.type === MessageType.ThreadStarterMessage) {
+      replyToId = undefined;
+    } else if (!starter) {
+      const thread = await fetchChannelInfoDiscord(replyToId, lookupOptions).catch(() => undefined);
+      const parentId =
+        thread && isDiscordThreadChannelType(thread.type) && "parent_id" in thread
+          ? thread.parent_id
+          : undefined;
+      const parent = parentId
+        ? await fetchChannelInfoDiscord(parentId, lookupOptions).catch(() => undefined)
+        : undefined;
+      if (
+        parent?.type === ChannelType.GuildText ||
+        parent?.type === ChannelType.GuildAnnouncement
+      ) {
+        replyToId = undefined;
+      }
+    }
+  }
+  const nextReplyToId = createReplyToFanout({ ...ctx, replyToId });
   const resolveReply = () =>
     resolveDiscordReplyReference({
       replyToId: nextReplyToId(),
@@ -100,7 +136,8 @@ async function createDiscordOutboundSendContext(ctx: DiscordOutboundContext) {
     onDeliveryResult: delivery.onDeliveryResult,
   });
   return {
-    target: resolveDiscordAttachedOutboundTarget(ctx),
+    target,
+    replyToId,
     resolveReply,
     options,
     mediaOptions: (mediaUrl: string | undefined, reply = resolveReply()) => ({
@@ -155,7 +192,6 @@ function createDiscordUnknownPayloadResult(target: string) {
 }
 
 export const DISCORD_TEXT_CHUNK_LIMIT = 2000;
-// Shared planning owns explicit per-send limits; Discord's sender resolves account config/defaults.
 const DISCORD_PRECHUNK_MAX_LINES = Number.MAX_SAFE_INTEGER;
 const DISCORD_VIDEO_MEDIA_EXTENSIONS = [".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"];
 const log = createSubsystemLogger("discord/outbound");
@@ -166,7 +202,9 @@ const loadDiscordComponentSendRuntime = createLazyRuntimeModule(
   () => import("./send.components.js"),
 );
 
-export const discordOutbound: ChannelOutboundAdapter = {
+const createDiscordOutbound = (
+  replyTarget?: Pick<DiscordOutboundContext, "replyToId">,
+): ChannelOutboundAdapter => ({
   deliveryMode: "direct",
   chunker: (text, limit, ctx) =>
     chunkDiscordTextWithMode(text, {
@@ -204,7 +242,6 @@ export const discordOutbound: ChannelOutboundAdapter = {
       await ctx.onDeliveryResult?.(result);
       const threadId = result.receipt?.threadId;
       if (threadId && payloadContext.threadId == null) {
-        // A forum starter owns the thread used by every later payload delivery.
         payloadContext.threadId = threadId;
         sendContext.target = `channel:${threadId}`;
         createdThreadId = threadId;
@@ -217,7 +254,7 @@ export const discordOutbound: ChannelOutboundAdapter = {
         });
       }
     };
-    const sendContext = await createDiscordOutboundSendContext(payloadContext);
+    const sendContext = await createDiscordOutboundSendContext(payloadContext, replyTarget);
     const completeResult = <T extends { receipt?: DiscordSendResult["receipt"] }>(result: T): T =>
       createdThreadId
         ? {
@@ -232,7 +269,6 @@ export const discordOutbound: ChannelOutboundAdapter = {
       attachChannelToResult("discord", toDiscordOutboundDeliveryResult(completeResult(result)));
 
     if (payload.audioAsVoice && mediaUrls.length > 0) {
-      // Defer voice failure until independent remainder sends finish while preserving progress.
       const voiceReply = sendContext.resolveReply();
       let voiceFailure: { error: unknown } | undefined;
       let lastResult = createDiscordUnknownPayloadResult(sendContext.target);
@@ -244,7 +280,6 @@ export const discordOutbound: ChannelOutboundAdapter = {
           sendContext.voiceOptions(voiceReply),
         );
       } catch (err) {
-        // A lost create response can hide a committed voice; a text retry has a different nonce.
         if (hasDiscordMessageCreateAmbiguity(err)) {
           throw err;
         }
@@ -284,8 +319,6 @@ export const discordOutbound: ChannelOutboundAdapter = {
           if (!voiceFailure) {
             throw err;
           }
-          // Keep the requested voice failure as the durable outcome while allowing the
-          // remaining media loop to finish; later errors must not hide the primary failure.
           payloadLog.warn("discord remaining media send failed after voice failure", {
             error: err,
           });
@@ -316,7 +349,7 @@ export const discordOutbound: ChannelOutboundAdapter = {
       const result = await sendTextMediaPayload({
         channel: "discord",
         ctx: payloadContext,
-        adapter: discordOutbound,
+        adapter: createDiscordOutbound(sendContext),
       });
       return completeResult(result);
     }
@@ -363,7 +396,6 @@ export const discordOutbound: ChannelOutboundAdapter = {
   ...createAttachedChannelResultAdapter({
     channel: "discord",
     sendText: async (ctx) => {
-      // Execute Webhook cannot create native replies; use the bot message endpoint.
       if (!ctx.silent && !resolveDiscordReplyReference(ctx)) {
         try {
           const threadId = normalizeOptionalStringifiedId(ctx.threadId) ?? "";
@@ -404,19 +436,16 @@ export const discordOutbound: ChannelOutboundAdapter = {
           if (!canFallbackDiscordWebhookSend(error)) {
             throw error;
           }
-          // Falling back to the plain bot send is intended (persona delivery is
-          // best-effort), but the failure must stay operator-visible: a broken
-          // webhook binding otherwise degrades every reply silently.
           log.warn("discord webhook persona send failed; falling back to bot send", { error });
         }
       }
-      const prepared = await createDiscordOutboundSendContext(ctx);
+      const prepared = await createDiscordOutboundSendContext(ctx, replyTarget);
       return toDiscordOutboundDeliveryResult(
         await prepared.send(prepared.target, ctx.text, prepared.options()),
       );
     },
     sendMedia: async (ctx) => {
-      const prepared = await createDiscordOutboundSendContext(ctx);
+      const prepared = await createDiscordOutboundSendContext(ctx, replyTarget);
       const { send, target } = prepared;
       const reply = prepared.resolveReply();
       if (ctx.audioAsVoice && ctx.mediaUrl) {
@@ -432,19 +461,15 @@ export const discordOutbound: ChannelOutboundAdapter = {
         try {
           const { pathname } = new URL(trimmed);
           path = pathname.slice(pathname.lastIndexOf("/") + 1);
-          // Decode only the filename; malformed escapes in earlier path segments are irrelevant.
           try {
             path = decodeURIComponent(path);
-          } catch {
-            // A malformed escape leaves the original filename available for extension detection.
-          }
+          } catch {}
         } catch {
           path = trimmed.split(/[?#]/, 1)[0] ?? trimmed;
         }
         const normalized = normalizeLowercaseStringOrEmpty(path);
         if (DISCORD_VIDEO_MEDIA_EXTENSIONS.some((ext) => normalized.endsWith(ext))) {
           const captionResult = await send(target, ctx.text, options);
-          // Forum sends create their thread on the first message; the video belongs in that thread.
           const mediaTarget = captionResult.receipt?.threadId
             ? `channel:${captionResult.receipt.threadId}`
             : target;
@@ -533,8 +558,6 @@ export const discordOutbound: ChannelOutboundAdapter = {
               ...componentSpec,
               blocks: [
                 ...(componentSpec.blocks ?? []).filter((block) => block.type !== "actions"),
-                // Same markdown-inert display escaping approvals use; raw
-                // option labels must not become live Discord markup/mentions.
                 { type: "text", text: `-# ${formatDiscordApprovalDisplayValue(statusLine)}` },
               ],
               modal: undefined,
@@ -555,4 +578,6 @@ export const discordOutbound: ChannelOutboundAdapter = {
     }
     await manager.touchThread({ threadId });
   },
-};
+});
+
+export const discordOutbound = createDiscordOutbound();

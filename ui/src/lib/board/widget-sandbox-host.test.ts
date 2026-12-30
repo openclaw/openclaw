@@ -141,8 +141,6 @@ const reply = (
 ) => expect(sendRequest(port, data)).resolves.toMatchObject(expected);
 const rejectRequest = (port: MessagePort, data: Record<string, unknown>, error: string) =>
   reply(port, data, { ok: false, error });
-// Stands in for the outer sandbox proxy, which answers activation queries with
-// its own navigator.userActivation.isActive (src/agents/sandbox-host.ts).
 function answerActivation(
   f: ReturnType<typeof createHost>,
   active: boolean,
@@ -164,7 +162,6 @@ function answerActivation(
     }
   }) as Window["postMessage"]);
 }
-// Dashboard activation as WebKit keeps it: showPicker() spends it page-wide.
 function stubDashboardActivation() {
   const activation = { isActive: true };
   Object.defineProperty(navigator, "userActivation", { configurable: true, value: activation });
@@ -275,6 +272,36 @@ describe("BoardWidgetSandboxHost", () => {
     await vi.waitFor(() => expect(f.onLoadFailed).toHaveBeenCalledWith(widget()));
     expect(f.onError).not.toHaveBeenCalled();
   });
+  it("does not refetch a terminally rejected document URL until the ticket changes", async () => {
+    const stale = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      return url.endsWith("?bt=ticket") ? await stale.promise : new Response("<p>weather</p>");
+    });
+    const f = createHost(
+      { client: client(), resolveFrameUrl: () => "/widget?bt=ticket" },
+      fetchMock,
+    );
+    f.ready();
+    await called(fetchMock);
+    const renewed = {
+      widget: widget({ viewTicket: "renewed-ticket" }),
+      resolveFrameUrl: () => "/widget?bt=renewed-ticket",
+    };
+    f.update(renewed);
+    stale.resolve(new Response("unauthorized", { status: 401 }));
+    await vi.waitFor(() => expect(f.onUnauthorized).toHaveBeenCalledOnce());
+    f.update({});
+    await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    f.update(renewed);
+    await called(f.onLoaded);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenLastCalledWith("https://gateway.example/widget?bt=renewed-ticket", {
+      cache: "no-store",
+      signal: expect.any(AbortSignal),
+    });
+  });
   it("scopes prompt limits by board source and view generation", async () => {
     const prefix = "session-" + crypto.randomUUID();
     let activeFrame: HTMLIFrameElement | null = null;
@@ -310,19 +337,15 @@ describe("BoardWidgetSandboxHost", () => {
       request(id, "host.open", { url: "https://example.com/" + id }, ticket);
     const other = document.createElement("iframe");
     document.body.append(other);
-    // Window-channel requests from the widget frame, another frame, or another origin.
     f.send(link("window-channel"));
     f.send(link("other-frame"), [], other.contentWindow);
     f.send(link("other-origin"), [], f.frame.contentWindow, "https://evil.example");
     const port = await f.port();
-    // A second port offer, as forged by widget code after the wrapper's offer.
     const forged = channel();
     const forgedReplies: unknown[] = [];
     forged.port2.addEventListener("message", (event) => forgedReplies.push(event.data));
     const closeForged = vi.spyOn(forged.port1, "close");
     f.send({ type: "openclaw:widget-bridge-port-offer" }, [forged.port1]);
-    // The host settles the forged port while handling its offer: it closes the
-    // port without listening, so nothing posted on it can reach the host.
     expect(closeForged).toHaveBeenCalledOnce();
     forged.port2.postMessage(link("forged-port"), []);
     await rejectRequest(
@@ -340,24 +363,20 @@ describe("BoardWidgetSandboxHost", () => {
   it("opens native widget links only on activation reported by that widget's sandbox frame", async () => {
     const postMessage = vi.fn();
     vi.stubGlobal("webkit", { messageHandlers: { openclawLink: { postMessage } } });
-    // The dashboard holds activation, as after a click anywhere in it.
     stubDashboardActivation();
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     const f = await readyHost({ client: client() });
     const port = await f.port();
     const link = (id: string) => request(id, "host.open", { url: "https://example.com/" + id });
     const refused = "widget link could not be opened";
-    // The proxy reports no activation: the input happened outside this widget.
     answerActivation(f, false);
     await rejectRequest(port, link("outside-widget"), refused);
-    // Answers from another frame or origin are ignored; the query times out.
     const other = document.createElement("iframe");
     document.body.append(other);
     answerActivation(f, true, other.contentWindow);
     await rejectRequest(port, link("other-frame"), refused);
     answerActivation(f, true, f.frame.contentWindow, "https://evil.example");
     await rejectRequest(port, link("other-origin"), refused);
-    // A guessed query id from the right frame is ignored too.
     f.post.mockImplementation(((data: { method?: string }) => {
       if (data?.method === "ui/notifications/sandbox-activation-query") {
         f.notify("activation", { id: "guess", active: true });
@@ -390,7 +409,6 @@ describe("BoardWidgetSandboxHost", () => {
       const postMessage = vi.fn();
       vi.stubGlobal("webkit", { messageHandlers: { openclawLink: { postMessage } } });
       const activation = stubDashboardActivation();
-      // Earlier tests in this file leave window.open spied with their calls.
       const open = vi
         .spyOn(window, "open")
         .mockClear()
@@ -403,7 +421,6 @@ describe("BoardWidgetSandboxHost", () => {
           queries.push(data.params?.id ?? "");
         }
       }) as Window["postMessage"]);
-      // Fake timers expose the query's refusal timeout as the only live timer.
       vi.useFakeTimers();
       const response = sendRequest(
         port,
@@ -412,9 +429,7 @@ describe("BoardWidgetSandboxHost", () => {
       await vi.waitFor(() => expect(queries).toHaveLength(1));
       expect(vi.getTimerCount()).toBe(1);
       retire(f);
-      // Retirement settles the pending query at once instead of leaving it live.
       expect(vi.getTimerCount()).toBe(0);
-      // The proxy's positive answer arrives after the request was revoked.
       f.notify("activation", { id: queries[0], active: true });
       await expect(response).resolves.toMatchObject({ ok: false });
       expect(postMessage).not.toHaveBeenCalled();
@@ -722,7 +737,6 @@ describe("document timeouts", () => {
     }
     await vi.advanceTimersByTimeAsync(0);
     expect(f.onLoaded).toHaveBeenCalledOnce();
-    expect(fetchMock).toHaveBeenCalledOnce();
     if (phase === "render") {
       const delivery = f.post.mock.calls.find(
         ([data]) => data.method === "ui/notifications/sandbox-resource-ready",

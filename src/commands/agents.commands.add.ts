@@ -28,7 +28,7 @@ import {
 import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
 import { formatCliCommand } from "../cli/command-format.js";
-import { throwExpectedCliError } from "../cli/expected-cli-error.js";
+import { ExpectedCliError, throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
 import { logConfigUpdated } from "../config/logging.js";
@@ -51,6 +51,7 @@ import { applyAgentConfig, listAgentEntries } from "./agents.config.js";
 import { promptAuthChoiceGrouped } from "./auth-choice-prompt.js";
 import { prepareAuthChoice } from "./auth-choice.apply.js";
 import { warnIfModelConfigLooksOff } from "./auth-choice.model-check.js";
+import { storeChannelSetupCredentials } from "./channels/plugin-config-persistence.js";
 import { requireValidConfigForWrite } from "./config-validation.js";
 import {
   ensureOnboardingAgentWorkspace,
@@ -86,6 +87,14 @@ async function loadReadablePersistedAuthProfileStore(
   } finally {
     await reader.dispose();
   }
+}
+
+function throwInvalidWorkspace(message: string): never {
+  throw new ExpectedCliError({
+    message,
+    humanOutput: terminalText`${message}`,
+    machineOutput: message,
+  });
 }
 
 function formatSkippedOAuthProfilesMessage(
@@ -158,7 +167,6 @@ export async function agentsAddCommand(
       },
       target: agentId,
       recoveryCommand: "openclaw agents list",
-      // Guided role, auth-directory, and binding setup has no matching creation RPC.
       ...(opts.role || opts.agentDir || opts.bind?.length
         ? { onForeignOwner: "refuse" as const }
         : {}),
@@ -175,6 +183,9 @@ export async function agentsAddCommand(
             beforePersistentApply: assertCurrent,
           });
           if (result.status === "error") {
+            if (result.reason === "invalid-workspace") {
+              throwInvalidWorkspace(result.message);
+            }
             throwExpectedCliError(
               result.reason === "reserved-id"
                 ? `"${result.agentId}" is reserved. Choose another name, or run ${formatCliCommand("openclaw agents list")} to inspect configured agents.`
@@ -471,6 +482,7 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
     const channelSetup = createChannelSetupHooks({ runtime: wizardRuntime });
     let selection: ChannelChoice[] = [];
     const channelAccountIds: Partial<Record<ChannelChoice, string>> = {};
+    const configBeforeChannels = nextConfig;
     nextConfig = await setupChannels(nextConfig, wizardRuntime, prompter, {
       workspaceDir,
       deferStatusUntilSelection: true,
@@ -522,6 +534,10 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
       }
     }
 
+    nextConfig = await storeChannelSetupCredentials({
+      cfg: nextConfig,
+      previousConfig: configBeforeChannels,
+    });
     const stagedEntry = existingAgent
       ? undefined
       : listAgentEntries(nextConfig).find(
@@ -584,6 +600,9 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
         });
       });
       if (created.status === "error") {
+        if (created.reason === "invalid-workspace") {
+          throwInvalidWorkspace(created.message);
+        }
         await prompter.outro(terminalText`${created.message}`);
         return;
       }

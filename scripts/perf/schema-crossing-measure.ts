@@ -1,30 +1,3 @@
-/**
- * Offline native-update crossing on synthetic state; never point this at operator state.
- * node --import ./scripts/tsx.mjs scripts/perf/schema-crossing-measure.ts seed .local/crossing-fixture [agents=16] [archiveMiBPerAgent=128] [sessionsPerAgent=625]
- * Append `team` to seed arguments for seven-agent scale (35 GiB largest agent,
- * 11.5 GiB shared state, 256 MiB other agents, 62,000 workspace files):
- * ... seed .local/crossing-team 7 1 1429 team
- * SCHEMA_CROSSING_TEAM_SCALE scales only database padding when disk is limited;
- * workspace files and session counts retain the same production shape.
- * Team mode recreates the additive 41→42 crossing on synthetic current schemas.
- * SCHEMA_CROSSING_SHARED_MIB overrides shared-state padding independently.
- * SCHEMA_CROSSING_WAL_MIB leaves that many committed padding pages in the largest
- * agent's WAL, including a committed session-row change. Preparation is unmeasured.
- * Set SCHEMA_CROSSING_TEMP_ROOT to a task-owned secure staging volume when the
- * fixture volume has shared ancestors; recovery backups use that volume too.
- * Build each pinned checkout before measurement so bundled Doctor owners exist.
- * Copy that fixture before each run, then:
- * node --import ./scripts/tsx.mjs scripts/perf/schema-crossing-measure.ts run .local/crossing-base [allocation|timing|memory]
- * For post-cleanup memory diagnostics, add --expose-gc to Node and select memory mode.
- * Memory mode disables allocation sampling; forced GC runs outside the measured crossing.
- * Compare summary.json and stderr startup-trace phase timings on base/candidate.
- * Summaries include caller CPU/allocations, host fsync/PRAGMA observations and
- * integrity-worker request scope. Host observations exclude subprocess I/O/SQL.
- * Summaries include native migrate/cleanup time and nested phase spans; do not add
- * parent and child durations when accounting for the whole crossing.
- * Seed uses the frozen schema-35 fixture and current agent schemas. Each archive is
- * synthetic JSONL; current session rows have one synthetic transcript event each.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -34,6 +7,7 @@ import path from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { getHeapSpaceStatistics } from "node:v8";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const [mode, directory, agentArg = "16", archiveArg = "128", sessionsArg = "625", shape] =
   process.argv.slice(2);
@@ -49,7 +23,7 @@ assert.ok(
   "Fixture parent must remain inside this checkout",
 );
 if (mode === "seed") {
-  fs.mkdirSync(root); // Refuse every existing destination before touching its state.
+  fs.mkdirSync(root);
 } else {
   assert.ok(fs.existsSync(path.join(root, "fixture.json")), "Missing synthetic fixture marker");
 }
@@ -247,7 +221,6 @@ if (mode === "seed") {
     console.log(JSON.stringify(fixture));
     process.exit(0);
   }
-  // Construct the exact released state shape; agent database contents remain untouched.
   const sharedPath = path.join(stateDir, "state", "openclaw.sqlite");
   fs.mkdirSync(path.dirname(sharedPath), { recursive: true });
   for (const suffix of ["", "-wal", "-shm"]) {
@@ -280,7 +253,6 @@ if (mode === "seed") {
   const attribution = observeSchemaCrossing();
   const forceGc = agentArg === "memory" ? globalThis.gc : undefined;
   assert.ok(agentArg !== "memory" || forceGc, "Memory mode requires node --expose-gc");
-  // A copied fixture needs its own pristine binding; it contains no operator credentials.
   const { bindFreshClientCredentialStore } =
     await import("../../src/infra/client-credential-migration.js");
   const { runSqliteImmediateTransactionSync } =
@@ -307,12 +279,7 @@ if (mode === "seed") {
   const sampling = agentArg !== "timing" && !forceGc;
   const inspector = new Session();
   if (sampling) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   let gcMs = 0;
   let gcCount = 0;
@@ -359,8 +326,7 @@ if (mode === "seed") {
   const immediateMemory = forceGc ? sampleMemory() : undefined;
   let allocatedBytes: number | undefined;
   if (sampling) {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    allocatedBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    allocatedBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
     inspector.disconnect();
   }
   await new Promise<void>((resolve) => {

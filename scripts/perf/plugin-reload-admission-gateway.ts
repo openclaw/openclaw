@@ -1,11 +1,3 @@
-/** Real Gateway config saves during unrelated and plugin-using turns. Synthetic data only.
- * Run each pinned checkout with --root <new-dir> --arm baseline|candidate.
- * --serve keeps the same fixture alive for a Control UI edit; release via its local control URL.
- * Acceptance: unused-plugin work=0, deferred save <5s, no readyz failures or >5s unrelated
- * admission; after the holder ends, revision 2 applies. Compare five interleaved fresh-process
- * arms and unchanged-write A/A controls. CPU includes all process threads; allocation samples
- * cover the main isolate, including collected objects. No btrfs/35GiB storage claim.
- */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { constants, cpSync, mkdirSync, writeFileSync } from "node:fs";
@@ -213,7 +205,7 @@ await refreshPersistedInstalledPluginIndex({
 });
 const { resolvePluginArtifactDeclaredSurface } =
   await import("../../src/plugins/capability-artifact.js");
-const { computeDeclaredSurfaceHash } = await import("../../src/plugins/capability-summary.js");
+const { computeDeclaredSurfaceHash } = await import("../../src/plugins/declared-surface-hash.js");
 const { resolvePluginCapabilityConsent } = await import("../../src/plugins/capability-consent.js");
 for (const id of pluginIds) {
   await resolvePluginCapabilityConsent({

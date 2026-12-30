@@ -29,7 +29,6 @@ export type PlacementSessionIdentityProbe = {
   sessionKey: string;
 };
 
-/** Memory evidence is read once after durable discovery, without opening or acquiring an owner. */
 export async function readPlacementSessionIdentityEvidence(
   cfg: OpenClawConfig,
   probes: readonly PlacementSessionIdentityProbe[],

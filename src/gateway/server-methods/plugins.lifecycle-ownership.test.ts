@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ErrorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { installManagedPlugin } from "../../plugins/management-mutations.js";
+import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
 
 const managementMocks = vi.hoisted(() => ({
@@ -44,10 +45,7 @@ type ManagedMutationOptions = Pick<
 async function callHandler(
   method: string,
   params: Record<string, unknown>,
-  invocation: Pick<
-    GatewayRequestHandlerOptions,
-    "signal" | "sessionMutationCommitGuard" | "hasCurrentClientAuthority"
-  >,
+  invocation: Pick<GatewayRequestHandlerOptions, "signal" | "sessionMutationCommitGuard">,
 ) {
   let ok: boolean | null = null;
   let error: ErrorShape | undefined;
@@ -60,7 +58,6 @@ async function callHandler(
     params,
     client: null,
     isWebchatConnect: () => false,
-    // This fixture supplies the sole Gateway capability consumed by these lifecycle handlers.
     context: context as GatewayRequestContext,
     respond: (success, _result, requestError) => {
       ok = success;
@@ -139,22 +136,40 @@ describe("plugin lifecycle invoker ownership", () => {
       await pending;
     }
   });
-  describe.each(["signal", "guard", "client"] as const)("closed %s", (fence) => {
+  it("refuses to finish an uninstall once the Gateway starts closing", async () => {
+    const work = new AsyncWorkScope();
+    const stopped = new Error("gateway closing");
+    const removeRecord = vi.fn();
+    managementMocks.uninstall.mockImplementation(async (options: ManagedMutationOptions) => {
+      work.beginClose(stopped);
+      await Promise.resolve();
+      options.beforePersistentApply?.();
+      removeRecord();
+      return { application };
+    });
+
+    const result = await work.track(() =>
+      callHandler("plugins.uninstall", { pluginId: "workboard" }, {}),
+    );
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "UNAVAILABLE", message: stopped.message },
+    });
+    expect(removeRecord).not.toHaveBeenCalled();
+  });
+
+  describe.each(["signal", "guard"] as const)("closed %s", (fence) => {
     const createInvocation = () => {
       const controller = new AbortController();
       const failure = new Error(
-        fence === "signal"
-          ? "plugin request aborted"
-          : fence === "client"
-            ? "Plugin mutation authority is no longer active."
-            : "plugin mutation owner closed",
+        fence === "signal" ? "plugin request aborted" : "plugin mutation owner closed",
       );
       let open = true;
       return {
         failure,
         invocation: {
           signal: controller.signal,
-          hasCurrentClientAuthority: () => fence !== "client" || open,
           sessionMutationCommitGuard: () => {
             if (fence === "guard" && !open) {
               throw failure;

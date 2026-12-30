@@ -99,7 +99,6 @@ it.each(["release", "close"] as const)("retries owner cleanup on %s failure", as
         }
       });
       if (failure === "release" && opened === 1) {
-        // Cleanup opens after the install operation settles; its next operation releases the lease.
         vi.spyOn(sqliteWorker, "runSqliteWorkerStoreOperation").mockRejectedValueOnce(error);
       }
       return cleanup;

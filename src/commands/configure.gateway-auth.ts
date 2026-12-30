@@ -79,7 +79,6 @@ function resolveCanonicalOpenAISelectionForLegacyCodexPrimary(
   return selectedModels.find((model) => model.trim() === canonical);
 }
 
-/** Prompt for model provider credentials and explicit default model policy settings. */
 export async function promptAuthConfig(
   cfg: OpenClawConfig,
   runtime: RuntimeEnv,
@@ -155,8 +154,6 @@ export async function promptAuthConfig(
     if (applied.utilityModelOverride) {
       return applyOnboardingUtilityModel(next, target, applied.utilityModelOverride);
     }
-    // Auth recommendations initialize an unset primary; reauth must not replace
-    // the target's explicit or inherited model.
     if (
       applied.agentModelOverride &&
       !resolveAgentEffectiveModelPrimary(beforeAuthConfig, target.agentId)
@@ -183,8 +180,6 @@ export async function promptAuthConfig(
     break;
   }
 
-  // Configure never creates a model allowlist. Judge from the saved config: wizard steps
-  // add model metadata that an unmarked in-memory config would read as a legacy allowlist.
   const hasAllowlist =
     resolveConfiguredModelPolicyAllow({ cfg, agentId: target.agentId }).refs.length > 0;
 
@@ -261,8 +256,6 @@ export async function promptAuthConfig(
       }
       const { scopeKeys } = allowlistSelection;
       next = applyAgentModelDefaults(next, target, (projected) => {
-        // An unscoped selection edits the saved policy as a whole; its entries can be
-        // wildcards, which are not fallback models.
         const withFallbacks =
           hasAllowlist && !scopeKeys
             ? projected

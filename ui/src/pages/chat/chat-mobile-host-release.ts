@@ -1,36 +1,23 @@
 import { projectDistance } from "../../lib/motion/gesture.ts";
 
-/** Release speed (px/s) that turns a drag into a flick toward the next detent. */
 const FLICK_VELOCITY = 400;
-/** A hard throw skips intermediate detents. */
 const THROW_VELOCITY = 2000;
-/** A slow release this close to the dock detent settles onto it. */
 const DOCK_MAGNET = 24;
 
 export type MobileSheetDrag = {
-  /** Finger-following height, below `minimum` while the sheet is pulled down. */
   height: number;
-  /** Height when the drag started; the natural detent of an independent sheet. */
   start: number;
   minimum: number;
   maximum: number;
   dock: number;
-  /** The large detent the expand control uses; flicks stop here before full height. */
   expanded: number;
-  /** Independent sheets float above the conversation and have no dock detent. */
   independent: boolean;
 };
 
-export type MobileSheetRelease =
+type MobileSheetRelease =
   | { kind: "close" }
   | { kind: "rest"; height: number; mode: "dock" | "expanded" };
 
-/**
- * Chooses where a released sheet comes to rest. Flicks step to the next detent in their
- * direction (close, dock or natural height, expanded, full height), as iOS sheets do; slow releases
- * keep the exact height people chose, and a sheet pulled below its minimum closes once
- * its projected momentum carries it past half of that minimum.
- */
 export function resolveMobileSheetRelease(
   drag: MobileSheetDrag,
   velocity: number,

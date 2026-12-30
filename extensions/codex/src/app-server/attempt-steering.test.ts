@@ -51,11 +51,13 @@ function tracked(queue: Queue, text: string, debounceMs = 0) {
   return { accepted, pending: queue.queue(text, { debounceMs, onQueueAccepted: accepted }) };
 }
 const prepareMessage: QueueParams["prepareMessage"] = async (text, options) => ({
-  input: buildCodexUserInput(text, options.images),
+  buildInput: () =>
+    buildCodexUserInput(options.currentInboundContext?.text || text, options.images),
   message: {
     role: "user",
     content: [{ type: "text", text }, ...(options.images ?? [])],
     timestamp: 1,
+    ...(await options.userTurnTranscriptRecorder?.resolveMessage?.()),
   },
 });
 
@@ -113,19 +115,41 @@ describe("Codex app-server steering queue", () => {
       };
       const rejectedAcceptance = vi.fn();
       const survivorAcceptance = vi.fn();
+      const recorder = (idempotencyKey: string) =>
+        ({ message: {}, resolveMessage: async () => ({ idempotencyKey }) }) as NonNullable<
+          Parameters<Queue["queue"]>[1]
+        >["userTurnTranscriptRecorder"];
       const revoked = queue
-        .queue("revoked", { debounceMs: 5, onQueueAccepted: rejectedAcceptance }, noop, {
-          assertCurrent: kind === "owner" ? assertCurrent : noop,
-          prepareCurrent: gate.wait,
-          compatAssertCurrent: kind === "compat" ? assertCurrent : noop,
-        })
+        .queue(
+          "revoked",
+          {
+            debounceMs: 5,
+            onQueueAccepted: rejectedAcceptance,
+            userTurnTranscriptRecorder: recorder("revoked-key"),
+          },
+          noop,
+          {
+            assertCurrent: kind === "owner" ? assertCurrent : noop,
+            prepareCurrent: gate.wait,
+            compatAssertCurrent: kind === "compat" ? assertCurrent : noop,
+          },
+        )
         .catch(captureError);
       const survivor = queue
-        .queue("survivor", { debounceMs: 5, onQueueAccepted: survivorAcceptance }, noop, {
-          assertCurrent: noop,
-          prepareCurrent: resolved,
-          compatAssertCurrent: noop,
-        })
+        .queue(
+          "survivor",
+          {
+            debounceMs: 5,
+            onQueueAccepted: survivorAcceptance,
+            userTurnTranscriptRecorder: recorder("survivor-key"),
+          },
+          noop,
+          {
+            assertCurrent: noop,
+            prepareCurrent: resolved,
+            compatAssertCurrent: noop,
+          },
+        )
         .catch(captureError);
       try {
         await vi.advanceTimersByTimeAsync(5);
@@ -145,7 +169,10 @@ describe("Codex app-server steering queue", () => {
         }
         expect(harness.writes).toHaveLength(1);
         const request = JSON.parse(harness.writes[0]!);
-        expect(request.params).toMatchObject({ expectedTurnId: "turn-1" });
+        expect(request.params).toMatchObject({
+          expectedTurnId: "turn-1",
+          clientUserMessageId: 'openclaw:turn-1:steer:1\n"survivor-key"',
+        });
         confirm(queue, harness.writes[0]!, "survivor");
         await survivor;
         expect(survivorAcceptance).toHaveBeenCalledExactlyOnceWith(true);
@@ -305,11 +332,13 @@ describe("Codex app-server steering queue", () => {
     "rechecks authority before physical overload retry: mixed=%s",
     async (mixed) => {
       let sourceCurrent = true;
+      const context = { text: "independent" };
       let count = 0;
       const harness = createClientHarness({
         onWrite: (line, send) => {
           const request = JSON.parse(line);
           if (++count === 1) {
+            context.text = "edited after the first write";
             sourceCurrent = false;
             send({ id: request.id, error: { code: -32001, message: "overloaded" } });
           } else {
@@ -325,7 +354,9 @@ describe("Codex app-server steering queue", () => {
           }
         }),
       );
-      const sibling = mixed ? queue.queue("independent", { debounceMs: 5 }, () => {}) : undefined;
+      const sibling = mixed
+        ? queue.queue("follow-up", { debounceMs: 5, currentInboundContext: context })
+        : undefined;
       let later: ReturnType<typeof queue.queue> | undefined;
       try {
         await vi.advanceTimersByTimeAsync(1_000);
@@ -420,12 +451,22 @@ describe("Codex app-server steering queue", () => {
   registerCodexSteeringConfirmationCases({ createQueue, createReplyHarness });
 
   it("batches ordered text and images under one correlated user-message id", async () => {
-    const request = vi.fn(async () => turn);
+    const request = vi.fn(
+      async (_method: string, _params: unknown, options: { assertCurrent(): void }) => {
+        options.assertCurrent();
+        return turn;
+      },
+    );
     const queue = createQueue({ request });
 
     const options = { debounceMs: 5, images: [image] };
+    let caption = "second";
     const first = queue.queue("first", options);
-    const second = queue.queue("second", options);
+    const second = queue.queue(caption, {
+      ...options,
+      currentInboundContext: { text: "", refreshQueuedMessage: async () => ({ prompt: caption }) },
+    });
+    caption = "updated second";
     const settled = vi.fn();
     const delivery = Promise.all([first, second]).then(settled);
     await vi.advanceTimersByTimeAsync(5);
@@ -442,7 +483,7 @@ describe("Codex app-server steering queue", () => {
         input: [
           { type: "text", text: "first", text_elements: [] },
           { type: "image", url: `data:image/png;base64,${image.data}` },
-          { type: "text", text: "second", text_elements: [] },
+          { type: "text", text: "updated second", text_elements: [] },
           { type: "image", url: `data:image/png;base64,${image.data}` },
         ],
         clientUserMessageId: "openclaw:turn-1:steer:1",
@@ -511,8 +552,6 @@ describe("Codex app-server steering queue", () => {
       expect(onQueueAccepted).toHaveBeenCalledExactlyOnceWith(false);
 
       finished.resolve(prepared);
-      // The queue subscribed before this await, so its resumed dispatch path
-      // runs before the assertion. Early cancellation alone is not this proof.
       await finished.promise;
       expect(request).not.toHaveBeenCalled();
       expect(onQueueAccepted).toHaveBeenCalledExactlyOnceWith(false);

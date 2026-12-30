@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { requireValidExecTarget } from "../infra/exec-approvals.js";
-import { assertSupportedExecParams } from "./bash-tools.exec-request-preparation.js";
+import { withEnv } from "../test-utils/env.js";
 import { resolveExecHost, resolveExecTarget } from "./bash-tools.exec-target.js";
 import { createExecTool } from "./bash-tools.js";
 import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
@@ -172,42 +172,6 @@ describe("removed exec timeout field", () => {
   });
 });
 
-describe("durable exec admission", () => {
-  it.each([
-    [{ durable: "true", background: true }, "durable must be a boolean"],
-    [{ durable: true }, "requires background=true or yieldMs"],
-    [{ durable: true, yieldMs: Number.NaN }, "requires background=true or yieldMs"],
-    [{ durable: true, yieldMs: 100, awaitResults: true }, "cannot use awaitResults"],
-    [{ durable: true, background: true, pty: true }, "does not support interactive input or PTY"],
-  ] as const)("refuses unsupported request %j before launch", (args, message) => {
-    expect(() => assertSupportedExecParams({ command: ":", ...args })).toThrow(message);
-  });
-
-  it.each([
-    { host: "node" as const },
-    { host: "gateway" as const, allowBackground: false },
-    {
-      sandbox: {
-        containerName: "test-durable-sandbox",
-        workspaceDir: "/workspace",
-        containerWorkdir: "/workspace",
-      },
-    },
-  ])("refuses unavailable durable execution on %j", async (defaults) => {
-    const tool = createExecTool({ ...defaults, mode: "full" });
-    await expect(
-      tool.execute("durable-host", { command: ":", durable: true, background: true }),
-    ).rejects.toThrow("Durable exec requires Gateway-host background execution");
-  });
-
-  it("refuses durable execution before a node-pinned surface can discard it", async () => {
-    const tool = pinExecToolTarget(createExecTool({ mode: "full" }), { host: "node" });
-    await expect(async () =>
-      tool.execute("durable-node", { command: ":", durable: true, background: true }),
-    ).rejects.toThrow("Durable exec requires Gateway-host background execution");
-  });
-});
-
 describe("named node host policy", () => {
   const sandbox = {
     containerName: "test-sandbox",
@@ -227,9 +191,20 @@ describe("named node host policy", () => {
 });
 
 describe("foreground node exec wait budgets", () => {
+  it("reserves preparation and the final companion check before the command runs", () => {
+    const tool = pinExecToolTarget(createLazyExecTool({ timeoutSec: 60 }), { host: "node" });
+    const wait = (prepareMs: number) =>
+      withEnv({ OPENCLAW_TIMEOUTS: JSON.stringify({ "exec.node-prepare": prepareMs }) }, () =>
+        tool.getExecutionTimeoutMs?.({ command: "echo ready", timeoutSeconds: 0 }),
+      );
+    expect(wait(65_000)).toBe(200_000);
+    expect(wait(1_200_000_000)).toBe(2_147_483_647);
+  });
+
   it.each([
-    { timeoutSec: undefined, timeoutSeconds: undefined, expectedMs: 1_810_000 },
-    { timeoutSec: 120, timeoutSeconds: 0, expectedMs: 130_000 },
+    { timeoutSec: undefined, timeoutSeconds: undefined, expectedMs: 1_860_000 },
+    { timeoutSec: 120, timeoutSeconds: 5, expectedMs: 65_000 },
+    { timeoutSec: 120, timeoutSeconds: 0, expectedMs: 160_000 },
   ])(
     "keeps prepared and pinned budgets for $timeoutSec/$timeoutSeconds seconds",
     ({ timeoutSec, timeoutSeconds, expectedMs }) => {
@@ -257,14 +232,35 @@ it("offers interruption only for locally owned foreground execution", () => {
       throw new Error("Expected exec interruption policy");
     }
     expect(tool.interruptible({ command: ":" })).toBe(true);
-    for (const args of [
-      { host: "node" as const },
-      { node: "remote" },
-      { durable: true, background: true },
-      { background: true },
-    ]) {
+    for (const args of [{ host: "node" as const }, { node: "remote" }, { background: true }]) {
       expect(tool.interruptible({ command: ":", ...args })).toBe(false);
     }
     expect(pinExecToolTarget(tool, { host: "node" }).interruptible).toBeUndefined();
   }
+});
+
+it("lets a remote placement reach another node but not the Gateway host", () => {
+  const sandbox = { containerName: "c", workspaceDir: "/w", containerWorkdir: "/w" };
+  const placed = { sandbox: { ...sandbox, placement: true as const } };
+  expect(resolveExecHost({ node: "device-b" }, placed)).toBe("node");
+  expect(resolveExecHost({ host: "node", node: "device-b" }, placed)).toBe("node");
+  expect(resolveExecHost({}, placed)).toBe("sandbox");
+  expect(() => resolveExecHost({ host: "gateway" }, placed)).toThrow("exec host not allowed");
+  const gatewayHosted = { ...placed, host: "gateway" as const };
+  expect(resolveExecHost({}, gatewayHosted)).toBe("sandbox");
+  expect(resolveExecHost({ host: "gateway" }, gatewayHosted)).toBe("sandbox");
+  expect(() => resolveExecHost({ node: "device-b" }, gatewayHosted)).toThrow(
+    "exec host not allowed",
+  );
+  const elevated = { enabled: true, allowed: true, defaultLevel: "on" as const };
+  expect(resolveExecHost({ elevated: true }, { ...placed, elevated })).toBe("sandbox");
+  expect(resolveExecHost({ elevated: true }, { sandbox, elevated })).toBe("gateway");
+  expect(() => resolveExecHost({ node: "device-b" }, { sandbox })).toThrow("exec host not allowed");
+  expect(() => resolveExecHost({ node: "device-b" }, { ...placed, sandboxRequired: true })).toThrow(
+    "this session requires a sandbox",
+  );
+  const hostSchema = (tool: ReturnType<typeof createExecTool>) =>
+    (tool.parameters as { properties: { host: { enum?: string[] } } }).properties.host;
+  expect(hostSchema(createExecTool(placed)).enum).toEqual(["auto", "sandbox", "node"]);
+  expect(hostSchema(createExecTool({ sandbox })).enum).toEqual(["auto", "sandbox"]);
 });

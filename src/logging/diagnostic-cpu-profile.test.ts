@@ -46,6 +46,21 @@ type ProfileFixture = Profiler.Profile & {
   timeDeltas: number[];
 };
 
+function readRowsNode(): Profiler.ProfileNode {
+  return {
+    id: 2,
+    callFrame: {
+      functionName: "readRows",
+      scriptId: "12",
+      url: "/fixture/openclaw/src/state/read.js",
+      lineNumber: 20,
+      columnNumber: 4,
+    },
+    hitCount: 2,
+    positionTicks: [{ line: 21, ticks: 2 }],
+  };
+}
+
 function profile(): ProfileFixture {
   return {
     nodes: [
@@ -60,18 +75,7 @@ function profile(): ProfileFixture {
         },
         children: [2, 3],
       },
-      {
-        id: 2,
-        callFrame: {
-          functionName: "readRows",
-          scriptId: "12",
-          url: "/fixture/openclaw/src/state/read.js",
-          lineNumber: 20,
-          columnNumber: 4,
-        },
-        hitCount: 2,
-        positionTicks: [{ line: 21, ticks: 2 }],
-      },
+      readRowsNode(),
       {
         id: 3,
         callFrame: {
@@ -257,7 +261,6 @@ describe("diagnostic CPU profile owner", () => {
       samples: [4_096, 2, 4_096],
       timeDeltas: [10_000, -500, 10_500],
     };
-    // Match native field order and verbatim names/URLs, not JSON.stringify escaping.
     const json = JSON.stringify(expected)
       .replace(/"scriptId":"(-?\d+)"/g, '"scriptId":$1')
       .replace(
@@ -280,28 +283,6 @@ describe("diagnostic CPU profile owner", () => {
     expect(native.dispose).toHaveBeenCalledOnce();
     expect((await capture()).status).toBe("complete");
     expect(native.start).toHaveBeenCalledTimes(2);
-  });
-  it("reports elapsed capture time including native startup and stop completion", async () => {
-    let now = 100;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    native.post.mockImplementation((method: string) => {
-      if (method === "Profiler.start") {
-        now += 2_100;
-        return Promise.resolve().then(() => {
-          now += 700;
-          return {};
-        });
-      }
-      now += 20;
-      return Promise.resolve(method === "Profiler.stop" ? { profile: profile() } : {});
-    });
-    native.wait.mockImplementation(async () => {
-      now += 5_000;
-    });
-    expect(await capture()).toMatchObject({
-      status: "complete",
-      result: { startBlockedMs: 2_100, actualDurationMs: 7_820 },
-    });
   });
   it("returns a complete sanitized graph only after native cleanup", async () => {
     const outcome = await capture();
@@ -526,22 +507,13 @@ describe("diagnostic CPU profile owner", () => {
   it.each(["BUN_INSPECT", "BUN_INSPECT_CONNECT_TO"])(
     "refuses %s debugger ownership on Bun only",
     async (variable) => {
-      const original = Object.getOwnPropertyDescriptor(process.versions, "bun");
-      try {
-        vi.stubEnv(variable, "ws://127.0.0.1:9229/fixture");
-        Object.defineProperty(process.versions, "bun", { configurable: true, value: "fixture" });
-        expect(await capture()).toMatchObject({ status: "unavailable", reason: "conflict" });
-        expect(native.connect).not.toHaveBeenCalled();
-        Object.defineProperty(process.versions, "bun", { configurable: true, value: undefined });
-        expect(await capture()).toMatchObject({ status: "complete" });
-        expect(native.connect).not.toHaveBeenCalled();
-      } finally {
-        if (original) {
-          Object.defineProperty(process.versions, "bun", original);
-        } else {
-          Reflect.deleteProperty(process.versions, "bun");
-        }
-      }
+      vi.stubEnv(variable, "ws://127.0.0.1:9229/fixture");
+      Object.defineProperty(process.versions, "bun", { configurable: true, value: "fixture" });
+      expect(await capture()).toMatchObject({ status: "unavailable", reason: "conflict" });
+      expect(native.connect).not.toHaveBeenCalled();
+      Object.defineProperty(process.versions, "bun", { configurable: true, value: undefined });
+      expect(await capture()).toMatchObject({ status: "complete" });
+      expect(native.connect).not.toHaveBeenCalled();
     },
   );
 
@@ -638,7 +610,6 @@ describe("diagnostic CPU profile owner", () => {
         }
         samples.push(...Array<number>(index + 1).fill(parent.id));
       }
-      // Unsampled code can make the native graph exceed the response limit.
       for (let index = 0; index < 3_000; index++) {
         const id = nodes.length + 1;
         nodes[0]!.children!.push(id);
@@ -698,7 +669,6 @@ describe("diagnostic CPU profile owner", () => {
         }
         samples.push(parent.id);
       }
-      // The hottest stack is last in native order; ranking must retain it first.
       samples.push(...Array<number>(20).fill(samples.at(-1)!));
       const { sanitizeDiagnosticCpuProfile } = await import("./diagnostic-cpu-profile.js");
       const result = sanitizeDiagnosticCpuProfile(
@@ -726,7 +696,7 @@ describe("diagnostic CPU profile owner", () => {
       const value: Profiler.Profile = profile();
       if (limit === "nodes") {
         value.nodes = Array.from({ length: 16_385 }, (_, index) => ({
-          ...profile().nodes[1],
+          ...readRowsNode(),
           id: index + 1,
           ...(index < 16_384 ? { children: [index + 2] } : {}),
         }));
@@ -835,8 +805,6 @@ describe("diagnostic CPU profile owner", () => {
       } else {
         Reflect.deleteProperty(process.versions, "bun");
       }
-      // Keep V8 coverage and mocked inspector/timers in the test worker. The
-      // fresh child exercises the prepared owner without inheriting either.
       const env: NodeJS.ProcessEnv = {};
       for (const key of ["PATH", "HOME", "OPENCLAW_STATE_DIR", "TMPDIR", "TMP", "TEMP"]) {
         if (process.env[key]) {

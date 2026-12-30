@@ -63,8 +63,6 @@ async function prepare(version = "2026.9.4") {
     "--import",
     file,
   ]);
-  // This process qualifies the observer, not an installed Doctor. The real
-  // published updater cell must exercise Doctor's admission and full ordering.
   const program = `
     import { execFileSync } from 'node:child_process';
     import { DatabaseSync } from 'node:sqlite';

@@ -33,9 +33,10 @@ let package = Package(
         .default(enabledTraits: ["Talk"]),
     ],
     dependencies: nativePackages + [
+        .package(path: "Tests/OpenClawWebKitTestSupport"),
         .package(url: "https://github.com/steipete/ElevenLabsKit", exact: "0.1.3"),
-        .package(url: "https://github.com/groue/GRDB.swift.git", exact: "7.12.0"),
-        .package(url: "https://github.com/mgriebling/SwiftMath", exact: "1.7.3"),
+        .package(url: "https://github.com/groue/GRDB.swift.git", exact: "7.12.1"),
+        .package(url: "https://github.com/mgriebling/SwiftMath", exact: "1.8.1"),
         .package(url: "https://github.com/swiftlang/swift-markdown", exact: "0.9.0"),
     ],
     targets: [
@@ -84,6 +85,7 @@ let package = Package(
             path: "Sources/OpenClawChatUI",
             resources: [
                 .copy("Resources/Mermaid"),
+                .process("Resources/ChatIcons.xcassets"),
             ],
             swiftSettings: [
                 .enableUpcomingFeature("StrictConcurrency"),
@@ -91,6 +93,10 @@ let package = Package(
         .testTarget(
             name: "OpenClawKitTests",
             dependencies: nativeDependencies + [
+                .product(
+                    name: "OpenClawWebKitTestSupport",
+                    package: "OpenClawWebKitTestSupport",
+                    condition: .when(platforms: [.macOS])),
                 "OpenClawKit",
                 "OpenClawChatUI",
                 "OpenClawProtocol",

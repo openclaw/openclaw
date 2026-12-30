@@ -1,32 +1,3 @@
-/**
- * Owner-only Responses history conversion + image sanitation measurement.
- * Run against each revision (no Gateway or provider calls):
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/responses-history-conversion.ts
- * Use --allocation for a separate sampled allocation pass; --iterations N defaults to 2000.
- * --retained measures post-GC growth with 20 live 500-KiB images and discarded requests.
- * Add --normalize-mime to test MIME-only normalization. The snapshot counts large
- * image strings separately from small cache metadata and unrelated heap noise.
- * For frozen transcript reuse: --messages 40 (or 150) --frozen [--hook]
- * adds 8-KiB tool arguments/results and the production transport transform. --hook
- * includes mutable input preparation required by the agent's payload callback.
- * --provider-arguments builds tool blocks from noncanonical provider JSON; compare
- * exact-byte replay costs separately (wire hashes intentionally change after the fix).
- * --conversion-only omits post-conversion image sanitation; default measures both.
- * --context-usage --messages 600 measures admission followed by the managed OpenAI
- * request builder, including the saved compaction/usage prefix. Verify identical
- * wire/pressure hashes and 2 -> 1 conversions; compare CPU/allocation against A/A.
- * Run at least five alternating base/candidate arms per workload and mode. Accept
- * identical wireSha256 and consistent CPU/allocation reductions without material
- * controlled GC regression. Timing/GC gates use untraced runs, allocation is separate.
- * Compare wireSha256 across revisions before interpreting CPU/allocated bytes per request.
- * --histories 128 rotates independent frozen histories through the bounded shared
- * immutability proof set. Strings are shared; message/container identities are not.
- * --builder-module <path> selects an adjacent baseline params owner whose converter
- * import points at the matching baseline converter (all other dependencies unchanged).
- * Assistant fixtures carry response IDs so signed text exercises the real fallback-ID
- * decision. Compare --messages 200/1000/2000 with and without --frozen to separate
- * warm projection reuse from per-message conversion of mutable histories.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";
@@ -37,11 +8,6 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { getHeapSnapshot } from "node:v8";
 import { configureAiTransportHost } from "../../packages/ai/src/host.js";
-import {
-  buildOpenAIResponsesReasoningReplayMetadata,
-  captureOpenAIResponsesCompaction,
-} from "../../packages/ai/src/transports/openai-responses-compaction-replay.js";
-import { recordResponsesContextUsage } from "../../packages/ai/src/transports/openai-responses-context-usage.js";
 import { cloneResponsesInputForPayloadHook } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { resolveCompletedResponsesToolCall } from "../../packages/ai/src/transports/openai-responses-stream-terminal-internal.js";
 import { sanitizeResponsesImagePayload } from "../../packages/ai/src/transports/responses-image-payload-sanitizer.js";
@@ -51,6 +17,7 @@ import { resolveProjectedRequestPressure } from "../../src/agents/embedded-agent
 import { transformTransportMessages } from "../../src/agents/transport-message-transform.js";
 import { createOpenAIResponsesContextManagementWrapper } from "../../src/llm/providers/stream-wrappers/openai.js";
 import { freezeJsonSnapshot, isDeeplyFrozenPlainData } from "../../src/shared/immutable-data.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { recordGcCollections } from "../lib/perf-gc-collections.ts";
 
 const iterations = Number(process.argv[process.argv.indexOf("--iterations") + 1]) || 2000;
@@ -116,7 +83,6 @@ if (process.argv.includes("--retained")) {
       messages: Array.from({ length: 20 }, (_, index) => {
         const image = Buffer.alloc(bytes, index);
         Buffer.from("89504e470d0a1a0a", "hex").copy(image);
-        // Model history is decoded from JSON; keep distinct flat source strings live.
         const data: string = JSON.parse(`"${image.toString("base64")}"`);
         return {
           role: "user",
@@ -158,7 +124,6 @@ if (process.argv.includes("--retained")) {
     gc();
     gc();
     const after = process.memoryUsage();
-    // Read the source after GC so the history cannot become dead before measurement.
     assert.equal(history.messages.length, 20);
     samples.push({
       sample,
@@ -299,32 +264,22 @@ if (frozen) {
 const context: Context = { systemPrompt: "Synthetic measurement", messages };
 const identity = { sessionId: "conversion-measure", authProfileId: "synthetic-profile" };
 if (contextUsage) {
-  // Capture the real managed wrapper's options once; the loop measures its owners.
   await createOpenAIResponsesContextManagementWrapper((_model, _context, preparedOptions) => {
     options = preparedOptions;
     return createAssistantMessageEventStream();
-  }, undefined)(model, context, { ...initialOptions, ...identity });
+  })(model, context, { ...initialOptions, ...identity });
   const assistant = messages.find((message) => message.role === "assistant");
   assert(assistant?.role === "assistant");
-  const checkpoint = { ...assistant, content: [] };
-  captureOpenAIResponsesCompaction(
-    checkpoint,
-    { type: "compaction", encrypted_content: "synthetic-checkpoint" },
-    0,
-    model,
-    buildOpenAIResponsesReasoningReplayMetadata(model, identity),
-  );
-  messages.unshift(checkpoint);
-  const request = buildOpenAIResponsesParams(model, context, options);
+  assert(assistant.usage.cost, "Synthetic live fixture has recorded cost");
   const measured = {
     ...assistant,
     content: [{ type: "text" as const, text: "Completed inspection" }],
     usage: {
       ...assistant.usage,
+      cost: assistant.usage.cost,
       contextUsage: { state: "available" as const, promptTokens: 100_000, totalTokens: 100_100 },
     },
   };
-  recordResponsesContextUsage(measured, model, identity, request, [], "transport");
   messages.push(measured, { role: "user", content: "Continue inspection", timestamp: 999 });
   if (frozen) {
     messages.forEach(freezeJsonSnapshot);
@@ -346,7 +301,7 @@ const request = () => {
       context: requestContext,
       contextTokenBudget: 1_000_000,
       reserveTokens: 0,
-      replay: { model, ...identity },
+      model,
     });
   }
   const params = buildOpenAIResponsesParams(model, requestContext, options);
@@ -380,12 +335,7 @@ const observer = new PerformanceObserver((list) =>
 observer.observe({ entryTypes: ["gc"] });
 const inspector = new Session();
 if (allocation) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 8192,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 8192);
 }
 const hostLoadBefore = loadavg();
 const cpu = process.cpuUsage();

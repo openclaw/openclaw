@@ -1,13 +1,19 @@
+import { existsSync } from "node:fs";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { resolveLegacyCronDefaultStoreKey } from "../state/openclaw-state-db-cron-identity-migration.js";
-import { prepareOpenClawStateDatabaseSchema } from "../state/openclaw-state-db.js";
+import {
+  openOpenClawStateDatabaseForDoctor,
+  prepareOpenClawStateDatabaseSchema,
+} from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { SCHEMA_RECOVERY } from "./schema-migration-diagnostics.js";
 import type {
   LegacyStateMigrationEndpoint,
   LegacyStateMigrationMode,
   LegacyStateMigrationStep,
 } from "./state-migrations.types.js";
+import { hasUpdateDoctorMigrationCapture } from "./update-doctor-migration-context.js";
 
 export function createStateSchemaMigrationStep(params: {
   stateDir: string;
@@ -17,7 +23,6 @@ export function createStateSchemaMigrationStep(params: {
   integrityCheck?: "quick" | "full";
 }): LegacyStateMigrationStep {
   const stateEnv = { ...params.env, OPENCLAW_STATE_DIR: params.stateDir };
-  // Capture selection before pinning physical paths for quarantine and permissions.
   const legacyCronDefaultStoreKey = resolveLegacyCronDefaultStoreKey(
     params.env.OPENCLAW_STATE_DIR?.trim() || params.env.OPENCLAW_CONFIG_PATH?.trim()
       ? params.env
@@ -40,10 +45,21 @@ export function createStateSchemaMigrationStep(params: {
         params.mode,
       );
       if (result.changes.length > 0) {
-        // Schema repair can expose install records hidden from pre-upgrade discovery.
         clearPluginMetadataLifecycleCaches();
       }
-      return result.warnings.length > 0 ? { ...result, notices: [SCHEMA_RECOVERY] } : result;
+      if (result.warnings.length > 0) {
+        return { ...result, notices: [SCHEMA_RECOVERY] };
+      }
+      const maintenance = getOpenClawDatabaseMaintenanceScope();
+      if (
+        maintenance?.ownsSchemaMaintenance &&
+        hasUpdateDoctorMigrationCapture() &&
+        existsSync(database.path)
+      ) {
+        await openOpenClawStateDatabaseForDoctor({ env: stateEnv });
+        maintenance.assertAdmission();
+      }
+      return result;
     },
   };
 }

@@ -271,7 +271,6 @@ export { isTrustedProxyAddress, resolveClientIp } from "../gateway/net.js";
 export { formatZonedTimestamp } from "../infra/format-time/format-datetime.js";
 export { resolveConfiguredAcpBindingRecord } from "../acp/persistent-bindings.resolve.js";
 
-/** Ensure a configured ACP binding has live runtime state before channel delivery uses it. */
 export async function ensureConfiguredAcpBindingReady(params: {
   cfg: OpenClawConfig;
   configuredBinding: ResolvedConfiguredAcpBinding | null;
@@ -306,7 +305,6 @@ export {
   stripTargetKindPrefix,
 } from "../channels/plugins/chat-target-prefixes.js";
 
-/** Options for a channel plugin entry that should register a channel capability. */
 type ChannelEntryConfigSchema<TPlugin> =
   TPlugin extends ChannelPlugin<unknown>
     ? NonNullable<TPlugin["configSchema"]>
@@ -365,12 +363,6 @@ type CreatedChannelPluginBase<TResolvedAccount> = Pick<
     >
   >;
 
-/**
- * Canonical entry helper for channel plugins.
- *
- * Registers the channel capability and optionally exposes full-runtime hooks
- * such as tools or gateway handlers outside setup-only registration modes.
- */
 export function defineChannelPluginEntry<TPlugin>({
   id,
   name,
@@ -419,12 +411,6 @@ export function defineChannelPluginEntry<TPlugin>({
   };
 }
 
-/**
- * Minimal setup-entry helper for channels that ship a separate `setup-entry.ts`.
- *
- * The setup entry only needs to export `{ plugin }`, but using this helper
- * keeps the shape explicit in examples and generated typings.
- */
 export function defineSetupPluginEntry<TPlugin>(plugin: TPlugin) {
   return { plugin };
 }
@@ -560,10 +546,6 @@ function resolveChatChannelOutbound(
   };
 }
 
-/**
- * Build a chat-style channel plugin by composing common security, pairing,
- * threading, and outbound adapters around a channel-specific base.
- */
 export function createChatChannelPlugin<
   TResolvedAccount extends { accountId?: string | null },
   Probe = unknown,
@@ -592,7 +574,6 @@ export function createChatChannelPlugin<
   };
 }
 
-/** Create the shared base object for channel plugins that override only selected surfaces. */
 export function createChannelPluginBase<TResolvedAccount>(
   params: CreateChannelPluginBaseOptions<TResolvedAccount>,
 ): CreatedChannelPluginBase<TResolvedAccount> {

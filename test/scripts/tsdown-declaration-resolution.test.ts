@@ -58,7 +58,6 @@ function createFixture(
 ) {
   const fixture = createDeclarationFixture(command, groups, root, extraEntrypoints);
   if (extraEntrypoints?.includes("tsdown.ai.config.ts")) {
-    // The real AI build copies its bundled dependencies' licenses alongside every output.
     for (const name of ["@mistralai/mistralai", "openai", "ws"]) {
       const license = `node_modules/${name}/LICENSE`;
       fixture.write(license, fs.readFileSync(license, "utf8"));
@@ -161,7 +160,6 @@ it.concurrent("bounds standalone package builds while preserving public declarat
       "node_modules/standalone-dependency/value.js":
         'export const externalValue = "package-owned";',
       "packages/sdk/src/index.ts": 'export const sdkMarker = "sdk";\n',
-      // TS4094 in an unselected helper must not poison package compilation.
       "src/unrelated.test-support.ts":
         "export const hidden = new (class { private value = 1; })();\n",
       "packages/gateway-client/dist/obsolete.d.mts": "export declare const retired: 1;",
@@ -242,7 +240,6 @@ for (const kind of [
             ["/d", "/c", 'for %I in ("%DECLARATION_ALIAS_ROOT%") do @echo %~sI'],
             {
               encoding: "utf8",
-              // cmd.exe owns this command's quotes; libuv must not backslash-escape them.
               windowsVerbatimArguments: true,
               env: { ...process.env, DECLARATION_ALIAS_ROOT: root },
             },
@@ -266,23 +263,17 @@ for (const kind of [
           fs.symlinkSync(target, alias, "junction");
         }
         if (kind.startsWith("directory alias targeting")) {
-          // Keep all three inputs distinct even when the runtime canonicalizes the
-          // case-only target before realpath returns it.
           expect(alias).not.toBe(target);
           expect(target).not.toBe(root);
         }
         const dist = path.join(root, "dist");
         fs.mkdirSync(dist, { recursive: true });
-        // An installed alias exposes live output to topology scanning. Its physical
-        // owner must still be excluded when the writer starts through a short cwd.
         fs.symlinkSync(dist, path.join(root, "node_modules/fixture-published"), "junction");
         const cold = await runWriter(command, alias);
         expect(cold.status, cold.stdout + cold.stderr).toBe(0);
         const inputs = declarationCacheRecords(root).flatMap((record) => record.inputs ?? []);
         expect(inputs).toEqual(expect.arrayContaining([localInput, "src/shared.ts"]));
         expect(inputs.some((file) => file.endsWith("/lib.es2023.d.ts"))).toBe(true);
-        // Receipts list the sources the compiler read. Manifests it only consulted key
-        // the cache through the writer's package.json and tsconfig inputs.
         expect(inputs.some((file) => file.endsWith("synthetic-core/package.json"))).toBe(false);
         for (const input of inputs) {
           const relative = path.relative(root, fs.realpathSync(path.resolve(root, input)));
@@ -612,8 +603,6 @@ for (const failure of [false, true]) {
 `);
   }));
 
-// Accepted: the compiler reports the real path it read. A parent-directory package link
-// that points back into the checkout therefore resolves to checkout content and builds.
 it.concurrent("builds through a parent package link that resolves back inside the checkout", ({
   command,
 }) =>
@@ -710,9 +699,19 @@ it.concurrent.for([
     const before = treeHashes(path.join(root, "dist"));
     const failed = await runWriter(command, root);
     expect(failed.status, failed.stdout + failed.stderr).toBeGreaterThan(0);
-    // The compiler reads its real filesystem; the checkout boundary rejects its inputs.
-    expect(failed.stdout + failed.stderr).toContain("Declaration input escapes checkout");
-    expect(failed.stdout + failed.stderr).toContain(rejectedPath);
+    const output = failed.stdout + failed.stderr;
+    if (kind === "ancestor module") {
+      expect(output).toContain("TS2307: Cannot find module 'synthetic-core'");
+      expect(output).not.toContain("Declaration input escapes checkout");
+    } else {
+      const ancestorOrReference = kind === "ancestor ambient types" || kind === "source reference";
+      expect(output).toContain(
+        ancestorOrReference ? "TS6053" : "Declaration input escapes checkout",
+      );
+      expect(output).toContain(
+        ancestorOrReference ? rejectedPath.replaceAll(path.sep, "/") : rejectedPath,
+      );
+    }
     expect(treeHashes(path.join(root, "dist"))).toEqual(before);
     expectStagingClean(root);
   }),

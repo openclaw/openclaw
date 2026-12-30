@@ -44,6 +44,11 @@ metadata: |
 """.replace("\n---\n", "\n--- \t\n")
         with patch.object(quick_validate, "yaml", None):
             cases = [
+                ('"First line\n  second line" # comment', True),
+                ("'First line\n  it''s done' # comment", True),
+                ('|\n  "Literal opening quote', True),
+                ('"First line\n  # second line"', True),
+                ('"Done"\n  # plain comment', True),
                 ("Works without pyyaml\n  Use for notes.", True),
                 *[
                     (f"{header}\n  ---\n  Summarize meetings.\n  Use for notes.", True)
@@ -61,6 +66,17 @@ metadata: |
                 with self.subTest(description=description):
                     rendered = content.replace("DESCRIPTION", description)
                     self.assertEqual(self.validate_content(rendered)[0], expected, description)
+
+    def test_fallback_accepts_quoted_field_names(self):
+        with patch.object(quick_validate, "yaml", None):
+            for quote in ("'", '"'):
+                with self.subTest(quote=quote):
+                    self.assertTrue(
+                        *self.validate_content(
+                            f"---\n{quote}name{quote}: quoted-skill\n"
+                            f"{quote}description{quote}: Summarize reports.\n---\n"
+                        )
+                    )
 
     def test_rejects_blank_name_or_description(self):
         cases = [
@@ -112,6 +128,7 @@ metadata: |
         content = """---
 name: invocable-skill
 description: A manually invoked skill
+version: 1.0.0
 user-invocable: true
 disable-model-invocation: true
 command-dispatch: tool

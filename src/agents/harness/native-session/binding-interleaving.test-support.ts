@@ -25,7 +25,6 @@ export function bindingGate() {
       return awaitGateBeforeSettlement(entered.promise, work, message);
     },
     async [Symbol.asyncDispose]() {
-      // Failed assertions must release the pause before joining worker cleanup.
       resumed.resolve();
       await outcome;
     },

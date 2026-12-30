@@ -30,7 +30,6 @@ export async function loadDiscordMediaForUpload(
   contentTypes: readonly string[],
   invalidType: (contentType: string | undefined) => string,
 ) {
-  // All guild uploads retain the sender-scoped boundary on host-local reads.
   const media = await loadWebMediaRaw(
     mediaUrl,
     buildOutboundMediaLoadOptions({

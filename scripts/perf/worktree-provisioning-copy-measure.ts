@@ -1,25 +1,3 @@
-/**
- * Native copy owner proof; no Gateway, Git selection, database or template timing.
- * Seed a NEW scratch filesystem, then alternate bundled baseline/candidate owners:
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-provisioning-copy-measure.ts
- *   --root /scratch/btrfs-proof --seed
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-provisioning-copy-measure.ts
- *   --root /scratch/btrfs-proof --owner /scratch/owner.mjs --label baseline-1
- * Bundle each revision's provisioned-copy.ts with esbuild --packages=external.
- * --dependencies selects the 65,880-file directory-include dependency fixture.
- * Install that revision's fs-safe dependency beside the bundle. --profile saves CPU
- * and sampled allocation stacks (including collected objects) outside the repo.
- * --resident-gib 8 retains touched memory in the parent and runs the owner in a
- * worker with live host authority handshakes, exposing large-Gateway fork costs.
- * Node versions without exact allocation counters report sampled allocation.
- * Guarded-to-batched acceptance: >=5x lower wall time and V8 allocation for
- * 50,000 files or the 65,880-file dependency fixture. Resident-parent follow-up:
- * >=5x lower wall and parent spawn count, no >20% CPU/allocation regression.
- * Both require identical bytes/mode/mtime/path set, independent writes and CoW
- * extents. Gateway provisionCopy must be <10 seconds.
- * Run A/A controls and >=5 interleaved pairs in fresh processes/destinations.
- * Natural GC; verification and cleanup excluded. No production data is read.
- */
 import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -49,6 +27,7 @@ const { values } = parseArgs({
     seed: { type: "boolean", default: false },
     profile: { type: "string" },
     dependencies: { type: "boolean", default: false },
+    "symlink-target": { type: "string" },
     "resident-gib": { type: "string" },
   },
 });
@@ -60,6 +39,9 @@ const paths = values.dependencies
   ? dependencyFixturePaths()
   : Array.from({ length: 50_000 }, (_, i) => `prepared/${Math.floor(i / 100)}/${i % 100}.bin`);
 const payload = Buffer.alloc(values.dependencies ? dependencyFileBytes : 20_000, 120);
+const symlinkPaths = values["symlink-target"]
+  ? ["file-link", `directory-link/${path.basename(values["symlink-target"])}`]
+  : [];
 const ticksPerSecond = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }));
 const childCpuMs = () => {
   const fields = readFileSync("/proc/self/stat", "utf8").split(") ")[1]!.split(" ");
@@ -104,6 +86,13 @@ if (isMainThread && values["resident-gib"] !== undefined && !values.seed) {
     }
     await fs.writeFile(path.join(source, ".gitignore"), "prepared/\n");
     await fs.writeFile(path.join(source, ".worktreeinclude"), "prepared/**\n");
+  }
+  if (values["symlink-target"]) {
+    await fs.symlink(path.resolve(values["symlink-target"]), path.join(source, "file-link"));
+    await fs.symlink(
+      path.dirname(path.resolve(values["symlink-target"])),
+      path.join(source, "directory-link"),
+    );
   }
   console.log(
     JSON.stringify({
@@ -165,23 +154,28 @@ if (isMainThread && values["resident-gib"] !== undefined && !values.seed) {
     const allocationBefore = getHeapStatistics().total_allocated_bytes;
     const cpuBefore = process.cpuUsage();
     const start = performance.now();
-    const copied = await owner.copyProvisionedPaths(source, destination, paths, {
-      copyDetails,
-      assertCurrent() {
-        const started = performance.now();
-        authorityCalls++;
-        if (decision) {
-          Atomics.store(decision, 0, 0);
-          // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node MessagePort has no Window target origin.
-          parentPort?.postMessage("authority");
-          while (Atomics.load(decision, 0) === 0) {
-            Atomics.wait(decision, 0, 0);
+    const copied = await owner.copyProvisionedPaths(
+      source,
+      destination,
+      [...paths, ...symlinkPaths],
+      {
+        copyDetails,
+        assertCurrent() {
+          const started = performance.now();
+          authorityCalls++;
+          if (decision) {
+            Atomics.store(decision, 0, 0);
+            // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node MessagePort has no Window target origin.
+            parentPort?.postMessage("authority");
+            while (Atomics.load(decision, 0) === 0) {
+              Atomics.wait(decision, 0, 0);
+            }
           }
-        }
-        copyDetails.authorityChecks++;
-        copyDetails.authorityMs += performance.now() - started;
+          copyDetails.authorityChecks++;
+          copyDetails.authorityMs += performance.now() - started;
+        },
       },
-    });
+    );
     const wallMs = performance.now() - start;
     const cpu = process.cpuUsage(cpuBefore);
     let allocatedBytes = getHeapStatistics().total_allocated_bytes - allocationBefore;
@@ -240,11 +234,9 @@ if (isMainThread && values["resident-gib"] !== undefined && !values.seed) {
     }
     const entries = await listDirectoryTreeStrict(destination);
     assert.equal(entries.filter((entry) => !entry.dirent.isDirectory()).length, paths.length);
-    const extents = execFileSync(
-      "btrfs",
-      ["filesystem", "du", "-s", "--raw", source, destination],
-      { encoding: "utf8" },
-    );
+    const extents = execFileSync("btrfs", ["filesystem", "du", "-s", "--raw", destination], {
+      encoding: "utf8",
+    });
     await fs.writeFile(path.join(destination, paths[0]!), "independent destination");
     payload.writeUInt32LE(0, 0);
     assert.deepEqual(await fs.readFile(path.join(source, paths[0]!)), payload);

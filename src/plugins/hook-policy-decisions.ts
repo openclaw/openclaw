@@ -10,13 +10,15 @@ export function resolvePromptInjectionAllowed(policy?: PluginHookPolicy): boolea
 export function resolveConversationAccessAllowed(
   origin: PluginOrigin | "official",
   policy?: PluginHookPolicy,
+  accepted?: boolean,
 ): boolean {
-  return origin === "bundled"
-    ? policy?.allowConversationAccess !== false
-    : policy?.allowConversationAccess === true;
+  const configured = policy?.allowConversationAccess;
+  if (configured !== undefined) {
+    return configured;
+  }
+  return origin === "bundled" || accepted === true;
 }
 
-/** Final provider request rewriting is never implied, even for bundled plugins. */
 export function resolveModelRequestAllowed(policy?: PluginHookPolicy): boolean {
   return policy?.allowModelRequest === true;
 }

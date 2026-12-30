@@ -50,7 +50,6 @@ function formatMinutesAgo(atMs: number): string {
 }
 
 function logRequest(request: DevicePairCodeResult): void {
-  // The early profile parser already routed a `work:` code here; this names the target it chose.
   const rows: [string, string | undefined][] = [
     ["Gateway profile", normalizeProfileName(process.env.OPENCLAW_PROFILE) ?? "default"],
     ["Code", formatBrowserPairCode(request.code)],

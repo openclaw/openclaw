@@ -1,4 +1,3 @@
-// Keep gap-only test behavior out of the shared, size-bounded PTY fixture.
 export const TUI_PTY_GAP_HISTORY_FIXTURE_SCRIPT = `
       let gapHistorySessionKey: string | null = null;
 

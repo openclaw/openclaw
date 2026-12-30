@@ -283,8 +283,6 @@ export async function proveHotReloadChannels({
             },
             40_000,
           );
-          // Reply normalization removes plain HEARTBEAT_OK before the heartbeat owner,
-          // which receives an empty successful result and still applies showOk.
           assert.equal(event.status, "ok-empty", JSON.stringify(event));
           assert.equal(event.channel, CHANNEL);
           assert.equal(event.silent, !showOk);

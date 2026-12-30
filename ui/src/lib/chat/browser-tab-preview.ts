@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
 import {
   browserTabKey,
   type BrowserTabSelection,
@@ -10,14 +11,47 @@ function browserTabCardRevision(card: ToolCard): string | undefined {
   return card.callId ?? card.messageId ?? card.previewRevision;
 }
 
-// History and live tool arrays are replaced, never mutated; scan each pair once
-// instead of on every scroll-driven render.
 const latestTabsByHistory = new WeakMap<
   readonly unknown[],
   { toolMessages: readonly unknown[]; latest: ReadonlyMap<string, BrowserTabSelection> }
 >();
-// Reuse the empty selection when a session has no browser results.
 const emptyBrowserTabs: ReadonlyMap<string, BrowserTabSelection> = new Map();
+
+const browserHistoryByHistory = new WeakMap<
+  readonly unknown[],
+  { toolMessages: readonly unknown[]; result: boolean }
+>();
+
+// Saved Claude Code chats keep the browser call but not the tab details of its
+// result, so tab previews alone cannot tell that the browser was used.
+export function hasBrowserToolHistory(
+  messages: readonly unknown[],
+  toolMessages: readonly unknown[],
+): boolean {
+  const cached = browserHistoryByHistory.get(messages);
+  if (cached?.toolMessages === toolMessages) {
+    return cached.result;
+  }
+  let result = false;
+  outer: for (const source of [messages, toolMessages]) {
+    for (const message of source) {
+      if (!isRecord(message)) {
+        continue;
+      }
+      for (const card of extractToolCardsCached(message)) {
+        if (
+          (card.args !== undefined || card.browserTab) &&
+          unwrapToolCallForDisplay(card).name === "browser"
+        ) {
+          result = true;
+          break outer;
+        }
+      }
+    }
+  }
+  browserHistoryByHistory.set(messages, { toolMessages, result });
+  return result;
+}
 
 export function latestBrowserTabCards(
   messages: readonly unknown[],
@@ -28,8 +62,6 @@ export function latestBrowserTabCards(
     return cached.latest;
   }
   let latest: Map<string, BrowserTabSelection> | undefined;
-  // History precedes the current live stream. Select before search/virtualization
-  // so filtering or expanding old work cannot change the current panel target.
   for (const source of [messages, toolMessages]) {
     for (const message of source) {
       if (!isRecord(message)) {

@@ -77,7 +77,6 @@ function fixture(version = 1, frozenProxy = false) {
   };
   api.registerTool(frozenProxy ? new Proxy(Object.freeze(source), {}) : source);
   const entry = builder.registry.tools[0]!;
-  // Resolve the admitted factory result, not the original plugin-owned object.
   const { resolved } = createPluginToolFactoryResolver((error) => assert.fail(error)).resolve(
     entry,
     {},

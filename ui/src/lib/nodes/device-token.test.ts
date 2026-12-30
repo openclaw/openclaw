@@ -39,7 +39,6 @@ function deferIdentityFingerprint() {
 
 const tokenParams = { deviceId: "00", gatewayUrl: "wss://gateway.test", role: "operator" };
 
-// Keep all required fields so malformed cases fail at the intended validation boundary.
 const grant = {
   deviceId: tokenParams.deviceId,
   role: tokenParams.role,
@@ -98,7 +97,6 @@ describe("current browser device token", () => {
 });
 
 it("reads the stored device id without minting or fingerprint-verifying an identity", () => {
-  // A hanging digest catches accidental verification on the synchronous render path.
   const { digestMock } = deferIdentityFingerprint();
   storeIdentity();
   expect(peekStoredDeviceIdentityId()).toBe("00");
@@ -109,7 +107,10 @@ it("reads the stored device id without minting or fingerprint-verifying an ident
 it.each([
   { name: "no stored identity", raw: null },
   { name: "malformed JSON", raw: "{not-json" },
-  { name: "unsupported version", raw: JSON.stringify({ version: 2, deviceId: "00" }) },
+  {
+    name: "unsupported version",
+    raw: JSON.stringify({ version: 2, deviceId: "00", publicKey: "AA", privateKey: "AA" }),
+  },
   { name: "missing device id", raw: JSON.stringify({ version: 1 }) },
 ])("returns no stored identity for $name without creating one", ({ raw }) => {
   if (raw !== null) {
@@ -120,7 +121,6 @@ it.each([
   expect(localStorage.length).toBe(before);
 });
 describe("device token request lifecycle", () => {
-  // Rotation kills the previous token, so reconnects must not discard its replacement.
   it.each(["before RPC success", "during fingerprinting"])(
     "persists rotation retired %s",
     async (stage) => {
@@ -162,7 +162,6 @@ describe("device token request lifecycle", () => {
     },
   );
 
-  // Reject contradictory delivery and malformed/mismatched grants before reporting success.
   it.each([
     ["in-band without a token", { ...grant, tokenDelivery: "in-band" }],
     [
@@ -176,7 +175,7 @@ describe("device token request lifecycle", () => {
     ["a scalar payload", "rotated"],
     ["an empty object", {}],
     ["an array payload", []],
-    ["a payload naming no role", { deviceId: "00" }],
+    ["a payload naming no role", { ...grant, role: undefined }],
     ["a payload omitting scopes", { deviceId: "00", role: "operator", rotatedAtMs: 1 }],
     ["a payload omitting rotatedAtMs", { deviceId: "00", role: "operator", scopes: [] }],
     ["a fractional timestamp", { ...grant, rotatedAtMs: 1.5 }],

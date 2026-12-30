@@ -1,27 +1,30 @@
+import { worktreeRegistryPublication } from "../agents/worktrees/registry-publication.js";
+import { rowToRecord } from "../agents/worktrees/registry-read.kernel.js";
 import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import { readPreparedSessionEntryChange } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
 import { projectSessionEntryPredicateChange } from "../config/sessions/session-accessor.sqlite-sharing-acquisition.js";
+import { projectSessionRowEntry } from "../config/sessions/session-entry-snapshot-values.js";
 import {
   pluginStatePublication,
   pluginStateReadDependenciesAffected,
 } from "../plugin-state/plugin-state-publication.js";
+import { isIncognitoSessionKey } from "../routing/session-key.js";
 import {
+  emitSessionLifecycleEvent,
   onSessionIdentityMutation,
   onSessionLifecycleEvent,
 } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges, type SessionRowChange } from "../sessions/session-row-changes.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import * as records from "./session-row-projection-record.js";
-import { observeSessionRowProjectionRetention } from "./session-row-projection-retention.js";
 import type { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
+import { needsSessionRowFallbackTitle } from "./session-row-transcript-preview.js";
 
-/** Apply committed metadata before observers without reacquiring it from SQLite. */
 export function createSessionRowPublication(owner: {
   store: (path: string) => records.SessionRowStore | undefined;
   runAsOwner: <T>(run: () => T) => T;
   registryFactsReady: () => boolean;
   acquireEntry: (row: records.Row, entry: records.Row["storedEntry"]) => records.Row | undefined;
-  markRelated: (row: records.Row, includeChildren: boolean) => void;
   placement: {
     publish: (sessionId: string, change: SessionRowChange) => boolean;
     invalidate: (sessionId: string) => void;
@@ -38,11 +41,9 @@ export function createSessionRowPublication(owner: {
     entry: NonNullable<records.Row["storedEntry"]>,
     databaseFacts?: records.RetainedSessionRowDatabaseFacts,
   ) {
-    owner.markRelated(row, records.changesSessionRowDependents(row.storedEntry, entry));
     owner.runAsOwner(() => {
       if (entry.archivedAt !== undefined && !owner.registryFactsReady()) {
         owner.invalidateSelection();
-        // Retain committed metadata while the independent lineage owner recovers.
         const previous = row.storedEntry ?? row.entry;
         const changedIdentity =
           previous &&
@@ -57,7 +58,6 @@ export function createSessionRowPublication(owner: {
         });
         return;
       }
-      // Board facts install after entry comparison and still require broad invalidation.
       if (databaseFacts && row.hasBoard !== databaseFacts.hasBoard) {
         owner.invalidateSelection();
       }
@@ -103,7 +103,6 @@ export function createSessionRowPublication(owner: {
       !change.factsInvalidated &&
       owner.placement.publish(row.entry.sessionId, change)
     ) {
-      // This receipt changes only placement; the agent's prepared facets remain current.
       owner.defer(row);
       return;
     }
@@ -141,7 +140,7 @@ export function createSessionRowPublication(owner: {
     }
     const previousFacts = row.retainedDatabaseFacts ?? row.pendingDatabaseFacts;
     const committed = prepared?.projection;
-    const entry = prepared?.entry;
+    const entry = prepared?.entry && projectSessionRowEntry(prepared.entry);
     const sameSession =
       entry &&
       previousFacts?.entry.sessionId === entry.sessionId &&
@@ -166,8 +165,6 @@ export function createSessionRowPublication(owner: {
       sameSession &&
       previousFacts.activitySummaryWatermark?.generation === activitySummaryWatermark?.generation &&
       previousFacts.activitySummaryWatermark?.maxSeq === activitySummaryWatermark?.maxSeq;
-    // Entry-only writes preserve Board/transcript facts. Shared facets retain their
-    // independent lifetime; a changed binding requires preparation by that owner.
     const databaseFacts: records.RetainedSessionRowDatabaseFacts | undefined =
       entry && projection && !change.factsInvalidated
         ? {
@@ -176,12 +173,18 @@ export function createSessionRowPublication(owner: {
             hasBoard: projection.hasBoard,
             activitySummaryWatermark,
             transcriptPreview: sameTranscript ? previousFacts.transcriptPreview : undefined,
+            transcriptHasMessages: sameTranscript ? previousFacts.transcriptHasMessages : undefined,
             transcriptAssistantMessage: sameTranscript
               ? previousFacts.transcriptAssistantMessage
               : "unknown",
             transcriptTerminalModel: sameTranscript
               ? previousFacts.transcriptTerminalModel
               : undefined,
+            fallbackTitle:
+              sameTranscript &&
+              (previousFacts.fallbackTitle !== undefined || !needsSessionRowFallbackTitle(entry))
+                ? previousFacts.fallbackTitle
+                : undefined,
             runtimeOwnership: sameRuntimeOwner ? previousFacts.runtimeOwnership : undefined,
             runtimeOwnershipDependencies: sameRuntimeOwner
               ? previousFacts.runtimeOwnershipDependencies
@@ -189,6 +192,11 @@ export function createSessionRowPublication(owner: {
             acpMeta:
               sameSession && previousFacts.entry.sessionStartedAt === entry.sessionStartedAt
                 ? previousFacts.acpMeta
+                : undefined,
+            worktree: !entry.worktree
+              ? null
+              : sameSession && previousFacts.entry.worktree?.id === entry.worktree.id
+                ? previousFacts.worktree
                 : undefined,
             repositoryWorkspace: !entry.repositoryWorkspaceId
               ? null
@@ -265,21 +273,20 @@ export function createSessionRowPublication(owner: {
       change.factsInvalidated &&
       owner.invalidateFacts(row, change.factsInvalidated)
     ) {
-      // Category uncertainty cannot retire an otherwise current row identity.
       owner.defer(row);
       return;
     }
     if (row.entry && change.scope !== "session-entry") {
       owner.placement.invalidate(row.entry.sessionId);
     }
-    if (prepared?.entry) {
+    if (prepared && entry) {
       acquirePublishedEntry(
         {
           ...row,
           publishedSource: prepared.source,
           unresolvedDatabaseFacts: undefined,
         },
-        prepared.entry,
+        entry,
         databaseFacts,
       );
       return;
@@ -319,6 +326,7 @@ export function createSessionRowPublication(owner: {
 
 export function subscribeSessionRowPublications({
   rows,
+  byKey,
   dirty,
   revisions,
   advanceRevision,
@@ -329,6 +337,7 @@ export function subscribeSessionRowPublications({
   mutateGeneration,
 }: {
   rows: ReadonlyMap<string, records.Row>;
+  byKey: ReadonlyMap<string, ReadonlySet<string>>;
   dirty: Set<string>;
   revisions: Pick<
     ReturnType<typeof createSessionRowProjectionRevisions>,
@@ -342,13 +351,107 @@ export function subscribeSessionRowPublications({
   mutateGeneration: Parameters<typeof onSessionIdentityMutation>[0];
 }): Array<() => void> {
   return [
-    observeSessionRowProjectionRetention(rows),
+    worktreeRegistryPublication.subscribeFacts((change) => {
+      if (change.kind !== "committed" && change.kind !== "unknown") {
+        return;
+      }
+      const changed = new Set<records.Row>();
+      const deleted = new Set<string>();
+      if (change.kind === "committed") {
+        for (const [key, fact] of change.receipt.facts) {
+          if (fact.kind === "absent") {
+            if (key.startsWith('["worktrees",')) {
+              deleted.add(key);
+            }
+            continue;
+          }
+          if (
+            fact.kind !== "postimage" ||
+            !("id" in fact.value) ||
+            fact.value.owner_kind !== "session" ||
+            !fact.value.owner_id
+          ) {
+            continue;
+          }
+          const record = fact.value;
+          if (isIncognitoSessionKey(record.owner_id)) {
+            const sessionKey = fact.value.owner_id;
+            queueMicrotask(() =>
+              emitSessionLifecycleEvent({ sessionKey, reason: "workspace", scope: "runtime" }),
+            );
+          }
+          let worktree: ReturnType<typeof rowToRecord> | undefined;
+          for (const id of byKey.get(`key:${record.owner_id}`) ?? []) {
+            const row = rows.get(id);
+            if (!row || row.storedEntry?.worktree?.id !== record.id) {
+              continue;
+            }
+            const previous = row.retainedDatabaseFacts?.worktree?.record;
+            if (
+              previous &&
+              !row.missingWorktree &&
+              (previous.removedAt ?? null) === record.removed_at &&
+              (record.removed_at === null || (previous.snapshotRef ?? null) === record.snapshot_ref)
+            ) {
+              continue;
+            }
+            row.missingWorktree = undefined;
+            worktree ??= rowToRecord(record);
+            records.invalidateDatabaseFacts(
+              row,
+              row.retainedDatabaseFacts && {
+                ...row.retainedDatabaseFacts,
+                worktree: { record: worktree },
+              },
+            );
+            changed.add(row);
+          }
+        }
+      }
+      if (change.kind === "unknown" || deleted.size) {
+        for (const row of rows.values()) {
+          if (!row.storedEntry?.worktree) {
+            continue;
+          }
+          if (
+            change.kind !== "unknown" &&
+            !deleted.has(JSON.stringify(["worktrees", row.storedEntry.worktree.id]))
+          ) {
+            continue;
+          }
+          row.missingWorktree = undefined;
+          records.invalidateDatabaseFacts(
+            row,
+            row.retainedDatabaseFacts && { ...row.retainedDatabaseFacts, worktree: undefined },
+          );
+          changed.add(row);
+        }
+      }
+      if (!changed.size) {
+        return;
+      }
+      advanceRevision();
+      for (const row of changed) {
+        dirty.add(records.identity(row));
+        revisions.publishFacts(row);
+      }
+      queueMicrotask(() => {
+        for (const row of changed) {
+          emitSessionLifecycleEvent({
+            sessionKey: row.key,
+            agentId: row.agentId,
+            reason: "workspace",
+            scope: "runtime",
+          });
+        }
+        void ensureMaterialized().catch(() => {});
+      });
+    }),
     pluginStatePublication.subscribeFacts((change) => {
       if (change.kind === "pending" || change.kind === "settled") {
         return;
       }
       const changed: records.Row[] = [];
-      // Plugin writes are frequent; avoid an iterator result for every resident row.
       rows.forEach((row) => {
         if (
           !row.runtimeOwnershipDependencies?.length ||
@@ -373,14 +476,12 @@ export function subscribeSessionRowPublications({
         for (const row of changed) {
           revisions.publishFacts(row);
         }
-        // Facts install synchronously; preparation starts after the publication frame.
         queueMicrotask(() => void ensureMaterialized().catch(() => {}));
       }
     }),
     sessionChanges.subscribeFacts(publishTranscript),
     sessionChanges.subscribeFacts(invalidateMembership),
     sessionChanges.subscribeProjection(mark),
-    // Participant writers publish facts before their display-only lifecycle notice.
     onSessionLifecycleEvent((change) => {
       if (change.reason !== "participants") {
         mark(change);

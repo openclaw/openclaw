@@ -1,4 +1,3 @@
-// Canonical join between ClawHub discovery identity and Gateway-owned runtime state.
 import type {
   PluginCatalogEntry,
   PluginDiscoveryCategory,
@@ -8,7 +7,11 @@ import type {
   PluginsInspectResult,
   PluginsListResult,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
-import { comparePluginCatalogEntries } from "../../packages/plugin-package-contract/src/catalog-order.js";
+import { declaredPluginCapabilities } from "../../packages/plugin-package-contract/src/capabilities.js";
+import {
+  comparePluginCatalogEntries,
+  usesPluginCatalogOrder,
+} from "../../packages/plugin-package-contract/src/catalog-order.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
   ClawHubPluginCatalogEntry,
@@ -17,6 +20,7 @@ import type {
 import { buildPluginCapabilitySummary } from "./capability-summary.js";
 import { emptyInstalledPluginComponents } from "./installed-plugin-components.js";
 import { projectPluginOverviewCapabilities } from "./installed-plugin-overview.js";
+import type { PluginManifestRecord } from "./manifest-registry.types.js";
 
 const DISCOVERY_ID_PREFIX = "ch_";
 const LOCAL_DISCOVERY_ID_PREFIX = "local_";
@@ -70,7 +74,6 @@ function projectLocalFacts(
   };
 }
 
-/** URL-safe route identity. Package aliases remain private to the Gateway join. */
 function encodeDiscoveryId(prefix: string, identity: string): string {
   const normalized = identity.trim();
   if (!normalized) {
@@ -79,7 +82,7 @@ function encodeDiscoveryId(prefix: string, identity: string): string {
   return `${prefix}${Buffer.from(normalized, "utf8").toString("base64url")}`;
 }
 
-function encodePluginDiscoveryId(packageName: string): string {
+export function encodePluginDiscoveryId(packageName: string): string {
   const normalized = packageName.trim();
   if (!normalized) {
     throw new Error("Cannot encode an empty ClawHub package identity.");
@@ -91,7 +94,6 @@ function encodeLocalPluginDiscoveryId(identity: string): string {
   return encodeDiscoveryId(LOCAL_DISCOVERY_ID_PREFIX, identity);
 }
 
-/** Discovery identity that joins an installed inventory row to its catalog entry. */
 export function pluginCatalogId(plugin: Pick<PluginCatalogEntry, "id" | "clawhubPackage">): string {
   return plugin.clawhubPackage
     ? encodePluginDiscoveryId(plugin.clawhubPackage)
@@ -131,16 +133,31 @@ export function joinClawHubPluginCatalog(params: {
   includeBundledOnly?: boolean;
   intent?: "all" | "bundled" | "trending" | "official" | "updated" | "featured";
   category?: string;
+  capabilityFilter?: {
+    slugs: readonly string[];
+    manifests: ReadonlyMap<string, Pick<PluginManifestRecord, "artifactContracts">>;
+  };
   query?: string;
   cursor?: string;
 }): PluginDiscoveryEntry[] {
   const localIndex = indexClawHubPlugins(params.local.plugins);
+  const filter = params.capabilityFilter;
+  const matches = (id: string) => {
+    if (!filter) {
+      return true;
+    }
+    const declared = declaredPluginCapabilities(filter.manifests.get(id)?.artifactContracts);
+    return filter.slugs.every((slug) => declared.includes(slug));
+  };
   const remote = params.remote.map((plugin) => {
     const localPlugin = localIndex.get(normalizedAlias(plugin.packageName) ?? "");
-    // Keep the registry purpose first; later pages must retain known local capabilities.
     const categories = [
       ...new Set([...plugin.categories, ...(localPlugin?.capabilityCategories ?? [])]),
     ];
+    const local = projectLocalFacts(localPlugin, params.local.mutationAllowed);
+    if (localPlugin?.installed && !matches(localPlugin.id)) {
+      local.publishedOnlyCapabilityMatch = true;
+    }
     return {
       id: encodePluginDiscoveryId(plugin.packageName),
       catalog: {
@@ -163,7 +180,7 @@ export function joinClawHubPluginCatalog(params: {
         ...(plugin.trendingRank !== undefined ? { trendingRank: plugin.trendingRank } : {}),
         publishedToClawHub: true,
       },
-      local: projectLocalFacts(localPlugin, params.local.mutationAllowed),
+      local,
     };
   });
   if ((!params.includeBundledOnly && params.intent !== "all") || params.cursor) {
@@ -172,11 +189,11 @@ export function joinClawHubPluginCatalog(params: {
   const publishedPackages = new Set(
     params.remote.map((plugin) => normalizedAlias(plugin.packageName)),
   );
-  // Normalize search comparisons only; catalog identities and display text retain their bytes.
   const query = normalizedAlias(params.query)?.normalize("NFC");
   const localOnly = params.local.plugins
     .filter(
       (plugin) =>
+        matches(plugin.id) &&
         !publishedPackages.has(normalizedAlias(localClawHubIdentity(plugin))) &&
         ((params.intent === "all" &&
           plugin.installed &&
@@ -187,7 +204,7 @@ export function joinClawHubPluginCatalog(params: {
             ))) ||
           (params.includeBundledOnly &&
             plugin.origin === "bundled" &&
-            (params.intent !== "bundled" || !localClawHubIdentity(plugin)))),
+            (params.intent !== "bundled" || Boolean(filter) || !localClawHubIdentity(plugin)))),
     )
     .filter((plugin) => {
       const categories = localDiscoveryCategories(plugin);
@@ -211,7 +228,7 @@ export function joinClawHubPluginCatalog(params: {
       ),
     );
   const joined = [...localOnly, ...remote];
-  return params.intent === "all" && !query
+  return !query && usesPluginCatalogOrder(params.intent, params.category)
     ? joined.toSorted((left, right) => comparePluginCatalogEntries(left, right, params.category))
     : joined;
 }
@@ -241,7 +258,6 @@ function projectLocalDiscoveryEntry(
   const clawhubIdentity = localClawHubIdentity(plugin);
   const publishedToClawHub = clawhubIdentity ? true : publicationVerified ? false : undefined;
   const packageName = plugin.clawhubPackage ?? plugin.packageName;
-  // Distribution provenance is host-owned; an npm scope alone proves no publisher.
   const official = plugin.origin === "bundled";
   return {
     id: clawhubIdentity
@@ -269,7 +285,6 @@ function categoryPriorityFacts(
   memberships: readonly string[],
   categories: readonly PluginDiscoveryCategory[] = [],
 ): { categoryRanks?: Record<string, number> } {
-  // Only registry projections and host-owned bundled identities enter this policy join.
   const ranks = categories.flatMap((category) => {
     const rank =
       packageName && memberships.includes(category.slug)
@@ -299,7 +314,6 @@ export function joinLocalPluginDetail(params: {
   const inspection = params.inspection;
   const capabilities = inspection?.overview?.capabilities;
   const contracts = { ...capabilities?.contracts };
-  // The declared tool union also includes names supplied only by tool metadata.
   if (inspection?.declared.tools.length) {
     contracts.tools = inspection.declared.tools;
   }
@@ -387,7 +401,6 @@ export function joinClawHubPluginDetail(params: {
   return { plugin, detail };
 }
 
-/** Project advisory registry metadata without issuing package capability consent. */
 export function projectClawHubPluginInspection(params: {
   remote: ClawHubPluginDetail;
   local: PluginsListResult;
@@ -412,6 +425,7 @@ export function projectClawHubPluginInspection(params: {
     },
     origin: "global",
     entryConfig: runtimePlugin?.installed ? config.plugins?.entries?.[runtimePlugin.id] : undefined,
+    conversationAccessAccepted: "if-declared",
   });
   const catalog = joinClawHubPluginDetail({ remote, local });
   return {
@@ -430,8 +444,6 @@ export function projectClawHubPluginInspection(params: {
       packageName: remote.packageName,
     },
     ...summary,
-    // Registry summaries omit package siblings and some declared capability groups.
-    // Only staged or installed package inspection can issue capability consent.
     declaredSurfaceStatus: remote.metadata.manifest === "available" ? "partial" : "unavailable",
     components: emptyInstalledPluginComponents(),
     overview: {

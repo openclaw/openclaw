@@ -45,11 +45,9 @@ it("authors every bundled family as a canonical token that a developer's own cat
       }
     }
   }
-  // Authored values are already canonical; normalization is not relied on to repair them.
   for (const [ref, family] of [...providerFamilies, ...rowFamilies]) {
     expect(normalizeModelFamily(family), ref).toBe(family);
   }
-  // A routing catalog's row must use the token its developer's catalog declares.
   const vocabulary = new Set(providerFamilies.values());
   for (const [ref, family] of rowFamilies) {
     expect(vocabulary.has(family), `${ref}: ${String(family)}`).toBe(true);
@@ -61,7 +59,6 @@ it("authors every bundled family as a canonical token that a developer's own cat
     kimi: "moonshot",
     moonshot: "moonshot",
   });
-  // Hosts serving several developers' models declare no provider-wide family.
   for (const host of ["qwen", "openrouter", "github-copilot", "clawrouter", "venice"]) {
     expect(providerFamilies.has(host), host).toBe(false);
   }
@@ -77,10 +74,11 @@ it("gives the same model one family across native and routing catalogs, and none
   expect([
     familyOf("anthropic", "claude-opus-5-5"),
     familyOf("github-copilot", "claude-opus-5.5"),
-  ]).toEqual(["anthropic", "anthropic"]);
-  expect(familyOf("github-copilot", "gpt-5.5")).toBe(familyOf("openai", "gpt-5.5"));
-  expect(familyOf("github-copilot", "gemini-2.5-pro")).toBe(familyOf("google", "gemini-2.5-pro"));
-  // Qwen's host also serves GLM and Kimi rows; without a row declaration, no family is guessed.
+    familyOf("openai", "gpt-5.5"),
+    familyOf("github-copilot", "gpt-5.5"),
+    familyOf("google", "gemini-2.5-pro"),
+    familyOf("github-copilot", "gemini-2.5-pro"),
+  ]).toEqual(["anthropic", "anthropic", "openai", "openai", "google", "google"]);
   expect(familyOf("qwen", "glm-5")).toBeUndefined();
   expect(familyOf("qwen", "qwen3.5-plus")).toBeUndefined();
 });
@@ -128,7 +126,6 @@ it("publishes the native family when completing a configured model absent from t
     templateModelRegistry: modelRegistry,
     configuredRuntimeModels: completed,
   });
-  // Completion must use the native plugin, not a name-based fallback for other hosts.
   expect(completed.map(({ provider, modelId }) => provider + "/" + modelId)).toEqual([
     "anthropic/claude-fable-5-2",
   ]);

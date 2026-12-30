@@ -50,7 +50,22 @@ describe("outbound", () => {
   );
   it.each([
     ["text", { ...params, text: "Hello Twitch!" }, "Hello Twitch!"],
+    [
+      "media",
+      { ...params, text: "", mediaUrl: "https:/example.org/bird" },
+      "https:/example.org/bird",
+    ],
     ["media", { ...params, text: "image", mediaUrl: image }, `image ${image}`],
+    [
+      "media",
+      { ...params, text: "Bird", mediaUrl: "/work/bird.png" },
+      "Bird (file not sent because this chat only supports links)",
+    ],
+    [
+      "media",
+      { ...params, text: "", mediaUrl: "https://" },
+      "(file not sent because this chat only supports links)",
+    ],
     ["media", { ...params, text: "", mediaUrl: image }, image],
   ] as const)("preserves %s receipts and payloads", async (kind, input, text) => {
     vi.spyOn(Date, "now").mockReturnValue(1700000000123);
@@ -80,19 +95,47 @@ describe("outbound", () => {
       twitchOutbound.resolveTarget!({ to, mode: "implicit", allowFrom: ["#primary"] }),
     ).toMatchObject({ ok: false, error: expect.any(Error) });
   });
-  it.each([
-    "TestChannel",
-    "#TestChannel",
-    "twitch:TestChannel",
-    "twitch:channel:TestChannel",
-    "twitch-chat:channel:TestChannel",
-  ])("normalizes %s for resolution and delivery", async (to) => {
-    expect(twitchOutbound.resolveTarget!({ to })).toEqual({ ok: true, to: "testchannel" });
-    expect((await twitchOutbound.sendText!({ ...params, to })).messageId).toBe("msg-123");
-    expect(sendMessageTwitchInternal).toHaveBeenCalledWith(
-      expect.objectContaining({ channel: "testchannel" }),
+  it.each(
+    ["", "TwItCh:", "TwItCh-ChAt:"].flatMap((provider) =>
+      ["", "ChAnNeL:", "GrOuP:", "CoNvErSaTiOn:", "RoOm:"].flatMap((kind) =>
+        ["", "#"].map((hash) => ` ${provider}${kind}${hash}RoOm_42 `),
+      ),
+    ),
+  )("normalizes %s for restricted resolution and delivery", async (to) => {
+    expect(twitchOutbound.resolveTarget!({ to })).toEqual({ ok: true, to: "room_42" });
+    expect(
+      twitchOutbound.resolveTarget!({ to, mode: "implicit", allowFrom: ["#ROOM_42"] }),
+    ).toEqual({ ok: true, to: "room_42" });
+    expect(
+      twitchOutbound.resolveTarget!({ to: "#RoOm_42", mode: "heartbeat", allowFrom: [to] }),
+    ).toEqual({ ok: true, to: "room_42" });
+    expect(
+      twitchOutbound.resolveTarget!({ to: "#another_room", mode: "implicit", allowFrom: [to] }),
+    ).toMatchObject({ ok: false, error: expect.any(Error) });
+    const normalizedReceipt = createMessageReceiptFromOutboundResults({
+      results: [{ channel: "twitch", conversationId: "room_42", messageId: "msg-123" }],
+      kind: "text",
+    });
+    vi.mocked(sendMessageTwitchInternal).mockResolvedValue({
+      messageId: "msg-123",
+      receipt: normalizedReceipt,
+    });
+
+    const result = await twitchOutbound.sendText!({ ...params, to });
+
+    expect(result.messageId).toBe("msg-123");
+    expect(result.receipt).toBe(normalizedReceipt);
+    expect(sendMessageTwitchInternal).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        channel: "room_42",
+        text: params.text,
+        cfg,
+        account,
+        accountId: "default",
+      }),
     );
   });
+
   it.each(["user:alice", "dm:alice", "twitch:user:alice", "twitch:dm:alice"])(
     "rejects direct target %s without account fallback",
     async (to) => {

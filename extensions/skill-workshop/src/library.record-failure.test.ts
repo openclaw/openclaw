@@ -56,6 +56,5 @@ it("refreshes discovery for a committed write even when the change log fails", a
     fs.readFile(path.join(resolveWorkshopSkillsDir({}, "main"), "deploy", "SKILL.md"), "utf8"),
   ).resolves.toContain("name: deploy");
   expect(reasons).toContain("workshop");
-  // As before: an unrecorded change is not announced.
   expect(hook).not.toHaveBeenCalled();
 });

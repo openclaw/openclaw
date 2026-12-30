@@ -8,30 +8,30 @@ import {
   withDeferredPluginConfigCompletion,
 } from "../../../infra/deferred-plugin-migrations.js";
 import { withPluginMetadataSnapshotScope } from "../../../plugins/current-plugin-metadata-snapshot.js";
-import { preparePluginDoctorContractModules } from "../../../plugins/doctor-contract-preparation.js";
+import { isConfiguredPluginPathDiagnosticCode } from "../../../plugins/discovery-availability.js";
+import { resolvePluginDoctorContractArtifact } from "../../../plugins/doctor-contract-artifact.js";
 import {
-  applyPluginDoctorCompatibilityMigrations,
   collectDoctorConfigRepairPluginIds,
-  listPluginDoctorLegacyConfigRules,
-  listPluginDoctorStateMigrationEntries,
+  readPluginDoctorContracts,
   withDeferredPluginDoctorMigrations,
 } from "../../../plugins/doctor-contract-registry.js";
 import { resolvePluginManifestInstallOwner } from "../../../plugins/manifest-install-owner.js";
 import { createPluginCache, withPluginCache } from "../../../plugins/plugin-cache.js";
 import {
   prepareDoctorConfigReferenceSource,
-  restoreDoctorConfigEnvRefs,
+  restoreDoctorConfigReferences,
 } from "./config-flow-steps.js";
 import { HISTORICAL_WEBHOOK_CHANNELS } from "./legacy-webhook-pins.js";
 import { inspectPluginMigrationAvailability } from "./plugin-migration-availability.js";
 
-/** Complete selected config repairs within the package owner's publication and compensation. */
 export async function preparePluginUpdateConfigMigration(params: {
   config: OpenClawConfig;
   snapshot: ConfigFileSnapshot;
   installRecords: Record<string, PluginInstallRecord>;
   installOwners: readonly string[];
   assertCurrent: () => void;
+  /** Keep the plugins that migrated and return the others' warnings instead of throwing. */
+  keepMigratedOnWarning?: boolean;
 }) {
   params.assertCurrent();
   const pending = await readDeferredPluginMigrationsAsync();
@@ -60,23 +60,48 @@ export async function preparePluginUpdateConfigMigration(params: {
         }
       }
       const selectedPending = pending.filter((entry) => selectedIds.has(entry.pluginId));
-      await preparePluginDoctorContractModules({
-        config: params.config,
-        pluginIds: [...selectedIds],
-        manifestRegistry: metadata.manifestRegistry,
-        surfaces: ["configRepair"],
-        assertCurrent: params.assertCurrent,
-      });
+      const unselected = collectDoctorConfigRepairPluginIds(params.config).filter(
+        (id) => !selectedIds.has(id),
+      );
+      const contracts = await withDeferredPluginDoctorMigrations(unselected, () =>
+        readPluginDoctorContracts({
+          config: params.config,
+          pluginIds: [...selectedIds],
+          manifestRegistry: metadata.manifestRegistry,
+          surface: "configRepair",
+          historicalWebhookListeners: HISTORICAL_WEBHOOK_CHANNELS.some((id) => selectedIds.has(id)),
+          assertCurrent: params.assertCurrent,
+        }),
+      );
       params.assertCurrent();
-      const inspected = new Map<string, boolean>();
-      const migrated = applyPluginDoctorCompatibilityMigrations(params.config, {
-        historicalWebhookListeners: HISTORICAL_WEBHOOK_CHANNELS.some((id) => selectedIds.has(id)),
-        config: params.config,
-        pluginIds: [...selectedIds],
-        manifestRegistry: metadata.manifestRegistry,
+      const inspected = new Map(
+        metadata.plugins
+          .filter(
+            (plugin) =>
+              selectedIds.has(plugin.id) &&
+              !plugin.doctorContract &&
+              !resolvePluginDoctorContractArtifact(plugin),
+          )
+          .map((plugin) => [plugin.id, false]),
+      );
+      if (
+        params.keepMigratedOnWarning &&
+        contracts.skippedForDiscovery &&
+        isConfiguredPluginPathDiagnosticCode(contracts.skippedForDiscovery.code)
+      ) {
+        return {
+          config: params.config,
+          selectedIds,
+          selectedPending,
+          inspected,
+          warnings: [],
+          skippedForDiscovery: contracts.skippedForDiscovery,
+        };
+      }
+      const migrated = contracts.applyCompatibilityMigrations(params.config, {
         onInspectedPlugin: (pluginId, hasConfigRepair) => inspected.set(pluginId, hasConfigRepair),
       });
-      if (migrated.warnings?.length) {
+      if (migrated.warnings?.length && !params.keepMigratedOnWarning) {
         throw new Error(migrated.warnings.join("\n"));
       }
       const unavailable = metadata.plugins.filter(
@@ -85,38 +110,35 @@ export async function preparePluginUpdateConfigMigration(params: {
           plugin.doctorContract?.configRepair === true &&
           inspected.get(plugin.id) !== true,
       );
-      if (unavailable.length > 0) {
+      if (unavailable.length > 0 && !params.keepMigratedOnWarning) {
         throw new Error(
           `Plugin config repair could not be inspected: ${unavailable.map((plugin) => plugin.id).join(", ")}. Repair the plugin's Doctor artifact, then retry the update.`,
         );
       }
-      if (migrated.changes.length === 0 && selectedPending.length === 0) {
-        return { config: params.config, selectedIds, selectedPending, inspected };
-      }
-      const unselected = collectDoctorConfigRepairPluginIds(params.config).filter(
-        (id) => !selectedIds.has(id),
-      );
-      const config = withDeferredPluginDoctorMigrations(unselected, () =>
-        restoreDoctorConfigEnvRefs(
-          migrated.config,
-          prepareDoctorConfigReferenceSource(params.snapshot),
-          undefined,
-          {
-            // Policy migration must not send reference replay to the prior package generation.
-            pluginCompatibility: {
-              pluginIds: [...selectedIds],
-              manifestRegistry: metadata.manifestRegistry,
-            },
-          },
+      const warnings = [
+        ...(migrated.warnings ?? []),
+        ...unavailable.map(
+          (plugin) =>
+            `Plugin "${plugin.id}" config repair could not be loaded. Its config was preserved; run \`openclaw doctor --fix\` after repairing the plugin.`,
         ),
+      ];
+      if (migrated.changes.length === 0 && selectedPending.length === 0) {
+        return { config: params.config, selectedIds, selectedPending, inspected, warnings };
+      }
+      const config = restoreDoctorConfigReferences(
+        contracts,
+        migrated.config,
+        prepareDoctorConfigReferenceSource(params.snapshot),
       );
-      return { config, selectedIds, selectedPending, inspected };
+      return { config, selectedIds, selectedPending, inspected, warnings };
     });
     params.assertCurrent();
-    const { config, selectedIds, selectedPending, inspected } = prepared;
+    const { config, selectedIds, selectedPending, inspected, warnings } = prepared;
     let activationWarning: string | undefined;
     return {
       config,
+      warnings,
+      skippedForDiscovery: prepared.skippedForDiscovery,
       deferredPluginMigrations: pending,
       changed: selectedPending.length > 0 || !isDeepStrictEqual(config, params.config),
       get activationWarning() {
@@ -138,24 +160,21 @@ export async function preparePluginUpdateConfigMigration(params: {
               })
             : undefined;
         params.assertCurrent();
-        // Install owns enablement after normalization. Inspect state obligations against
-        // that final policy; inactive owners retain their inputs without running state work.
         const resolvedPluginIds = await inspect(activationConfig, async (metadata) => {
-          await preparePluginDoctorContractModules({
+          const contracts = await readPluginDoctorContracts({
             config: activationConfig,
             pluginIds: [...selectedIds],
             manifestRegistry: metadata.manifestRegistry,
-            surfaces: ["configRepair", "stateMigrations"],
+            surface: "configRepair",
+            activeOnly: true,
+            deferredPluginMigrations: [],
             assertCurrent: params.assertCurrent,
           });
           params.assertCurrent();
-          const rules = listPluginDoctorLegacyConfigRules({
-            config: activationConfig,
-            pluginIds: [...selectedIds],
-            manifestRegistry: metadata.manifestRegistry,
-            activeOnly: true,
-          });
-          const legacyIssues = findLegacyConfigRuleIssues(activationConfig, rules);
+          const rules = contracts.legacyConfigRules();
+          const legacyIssues = findLegacyConfigRuleIssues(activationConfig, rules).filter(
+            (issue) => !issue.reviewOnly,
+          );
           if (legacyIssues.length > 0) {
             throw new Error(
               `Plugin config repair is incomplete: ${legacyIssues.map((issue) => `${issue.path}: ${issue.message}`).join("\n")}`,
@@ -168,7 +187,10 @@ export async function preparePluginUpdateConfigMigration(params: {
           const stateless = new Set(
             availability?.statelessPlugins.map(({ id }) => id).filter((id) => selectedIds.has(id)),
           );
-          listPluginDoctorStateMigrationEntries({
+          await readPluginDoctorContracts({
+            surface: "stateMigrations",
+            deferredPluginMigrations: [],
+            assertCurrent: params.assertCurrent,
             config: activationConfig,
             pluginIds: [...selectedIds],
             manifestRegistry: metadata.manifestRegistry,
@@ -196,7 +218,6 @@ export async function preparePluginUpdateConfigMigration(params: {
                 (entry.requiresStateMigration || !stateless.has(entry.pluginId))),
           );
           if (unresolved.length > 0) {
-            // Doctor needs the repaired package before it can finish its retained state work.
             activationWarning = `Plugin packages are saved; activation is deferred for ${unresolved.map((entry) => entry.pluginId).join(", ")}. Existing data and settings are kept. Run openclaw doctor --fix to complete their data migrations, then reload the plugins.`;
           }
           const unresolvedIds = new Set(unresolved.map((entry) => entry.pluginId));

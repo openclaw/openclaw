@@ -76,7 +76,6 @@ it("serves authorized incognito descriptions, events, and active-branch history"
         key,
       });
       expect.soft(described.session).toMatchObject(identity);
-      // Write through the memory owner, then query authenticated history.
       const append = (messages: Parameters<typeof persistSessionTranscriptTurn>[1]["messages"]) =>
         persistSessionTranscriptTurn(
           { agentId: "main", sessionKey: key, sessionId },
@@ -91,7 +90,6 @@ it("serves authorized incognito descriptions, events, and active-branch history"
         transcriptMessage("abandoned", "root"),
         transcriptMessage("active", "root"),
       ]);
-      // Seed writes may coalesce into a reset; observe it before publishing one message.
       await expect
         .poll(() => events)
         .toContainEqual(

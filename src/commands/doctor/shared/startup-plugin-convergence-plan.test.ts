@@ -64,6 +64,21 @@ describe("startup plugin convergence planning", () => {
     ).toBe(false);
   });
 
+  it.each([
+    ["codex", false],
+    ["duckduckgo", true],
+  ] as const)(
+    "only plans search installs for installable catalog entries (%s)",
+    (provider, required) => {
+      expect(
+        configMayRequireStartupPluginConvergence({
+          config: { tools: { web: { search: { provider } } } },
+          env: {},
+        }),
+      ).toBe(required);
+    },
+  );
+
   it("retains convergence for official external provider configuration", () => {
     expect(
       configMayRequireStartupPluginConvergence({

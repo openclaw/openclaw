@@ -2,12 +2,8 @@ import assert from "node:assert/strict";
 import fs, { linkSync, symlinkSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  nextEventLoopTurn,
-  withinTest,
-} from "../../test/helpers/promise.js";
-import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { initializeSqliteRuntimeCapabilities } from "./bun-sqlite-library.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
@@ -173,14 +169,13 @@ it.for(["ELOOP", "EACCES"])(
   "releases cold open custody after discovery fails with %s",
   async (code, { signal, skip }) => {
     if (code === "ELOOP" && process.platform === "win32") {
-      skip(); // File symlinks require privileges on Windows.
+      skip();
     }
     const admission = inputAdmission();
     const file = databasePath();
     if (code === "ELOOP") {
       symlinkSync(file, file);
     } else {
-      // A permission error must be deterministic even when tests run as root.
       vi.spyOn(workerIdentity, "inspectDatabasePathIdentity").mockRejectedValueOnce(
         Object.assign(new Error("permission denied"), { code }),
       );
@@ -369,7 +364,7 @@ it.for(["before submission", "after descriptor accounting"] as const)(
         return open(...args);
       }
       const [file, flags, mode, callback] = args;
-      if (String(file) === pathname && flags === "wx") {
+      if (String(file) === pathname && flags === "wx+") {
         submitted = true;
       }
       return open(file, flags, mode, callback);
@@ -405,12 +400,10 @@ it.for(["before submission", "after descriptor accounting"] as const)(
     );
     const outcome = Promise.allSettled([opening]);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          inspecting.entered,
-          opening,
-          "Cold opening settled before physical qualification",
-        ),
+      await waitForGate(
+        inspecting.entered,
+        opening,
+        "Cold opening settled before physical qualification",
         signal,
       );
       expect(fs.existsSync(pathname)).toBe(phase === "after descriptor accounting");
@@ -482,12 +475,10 @@ it.for([false, true])(
     });
     let drainage: Promise<void> | undefined;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          creation.entered,
-          opening,
-          "Cold opening bypassed asynchronous host creation",
-        ),
+      await waitForGate(
+        creation.entered,
+        opening,
+        "Cold opening bypassed asynchronous host creation",
         signal,
       );
       expect(fs.existsSync(pathname)).toBe(true);
@@ -529,7 +520,6 @@ it.for([false, true])(
       requests.mockRestore();
       await outcome;
       await (drainage ?? broker.close());
-      // The failed-fstat fixture alone knows this fd; all native owners have now stopped.
       if (failAccounting && creation.descriptor !== undefined) {
         fs.closeSync(creation.descriptor);
       }
@@ -555,12 +545,10 @@ it("keeps created admission published when a queued turn carries earlier absence
   let later: Promise<void> | undefined;
   let laterOutcome: Promise<PromiseSettledResult<void>[]> | undefined;
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        creation.entered,
-        opening,
-        "Expected actual cold creation before queued turn",
-      ),
+    await waitForGate(
+      creation.entered,
+      opening,
+      "Expected actual cold creation before queued turn",
       signal,
     );
     later = runWithSqliteDatabaseAdmissionTurn(

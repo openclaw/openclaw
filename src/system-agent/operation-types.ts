@@ -2,13 +2,8 @@ import type {
   TemplatesAddReviewedApplyParams,
   TemplatesAddPlanParams,
 } from "../../packages/gateway-protocol/src/schema/templates.js";
-// Leaf contract for the parsed OpenClaw operation shape. Uses only type imports so
-// gateway server types can reference it without pulling the system-agent
-// runtime graph (operations-parse -> overview -> config -> gateway) into a
-// type-only import cycle.
 import type { AgentRoleId } from "../agents/agent-roles.js";
 
-/** Host-recorded declared-capability review; never accepted from model arguments. */
 export type SystemAgentPluginCapabilityReview = {
   pluginId: string;
   reviewToken: string;
@@ -16,14 +11,17 @@ export type SystemAgentPluginCapabilityReview = {
 };
 
 export type SystemAgentTemplateOperation =
-  | ({ kind: "template-review" } & TemplatesAddPlanParams)
+  | ({
+      kind: "template-review";
+      source: { packageName: string; version: string };
+    } & TemplatesAddPlanParams)
   | ({
       kind: "template-install";
+      source: { packageName: string; version: string };
       agentId: string;
       planIntegrity: string;
     } & TemplatesAddReviewedApplyParams);
 
-/** Parsed OpenClaw operation before approval/execution. */
 export type SystemAgentOperation =
   | SystemAgentTemplateOperation
   | { kind: "none"; message: string }
@@ -43,19 +41,27 @@ export type SystemAgentOperation =
       source: "env" | "file" | "exec" | "store";
       id: string;
       provider?: string;
-      /** Value the owner supplied; stored as secret-store entry `id` before the ref is written. */
       secret?: string;
     }
   | { kind: "setup"; workspace?: string; model?: string; agentName?: string }
   | SystemAgentNavigationOperation
   | { kind: "channel-list" }
   | { kind: "channel-info"; channel: string }
+  | {
+      kind: "channel-bot-setting";
+      channel: string;
+      accountId?: string;
+      setting: string;
+      enabled: boolean;
+      reviewed?: { botId: string; description: string };
+    }
   | { kind: "gateway-status" }
   | { kind: "gateway-start" }
   | { kind: "gateway-stop" }
   | { kind: "gateway-restart" }
   | { kind: "agents" }
   | { kind: "models" }
+  | { kind: "model-setup"; provider?: string; workspace?: string }
   | { kind: "plugin-list" }
   | { kind: "plugin-search"; query: string }
   | {
@@ -82,13 +88,10 @@ export type SystemAgentOperation =
 export type SystemAgentOperatorProposal = {
   operation: SystemAgentOperation;
   hash: string;
-  /** Host-authored exact review; presentation only, never authority. */
   description?: string;
 };
 
-/** Interactive actions owned by the host chat, never by delegated model turns. */
 export type SystemAgentNavigationOperation =
-  | { kind: "model-setup"; workspace?: string }
   | { kind: "model-accounts" }
   | { kind: "channel-setup"; channel: string }
   | { kind: "skills-setup" }
@@ -111,7 +114,6 @@ export function isSystemAgentNavigationOperation(
     case "search-setup":
     case "gateway-config-setup":
     case "memory-import":
-    case "model-setup":
     case "model-accounts":
     case "open-setup":
     case "open-tui":

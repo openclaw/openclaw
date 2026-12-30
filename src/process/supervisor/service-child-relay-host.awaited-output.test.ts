@@ -131,7 +131,6 @@ it.for([false, true])(
   },
 );
 
-// Real supervisor -> child -> relay; only the OS child and group-absence probe are synthetic.
 async function startSupervisedRelay(
   options: { timeoutMs?: number; noOutputTimeoutMs?: number } = {},
 ) {
@@ -145,7 +144,6 @@ async function startSupervisedRelay(
     scopeKey,
     ...options,
   });
-  // Scope admission is asynchronous; this is not a readiness delay in the product.
   await nextTurn();
   const { emit } = relayPeer(stub);
   cleanups.push(() => closeStub(stub));
@@ -260,7 +258,6 @@ it("reports native cleanup failure without waiting for output during shutdown", 
   f.emit({ type: "root-result", code: 23, signal: null });
   const [cleanup, settled] = observeSettlement(f.supervisor.shutdown());
   await nextTurn();
-  // No closing receipt, and stdout/stderr intentionally never reach EOF until finally.
   f.control.destroy();
   f.lineage.end();
   f.disconnectMock();

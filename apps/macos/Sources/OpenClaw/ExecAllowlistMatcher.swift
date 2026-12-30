@@ -2,7 +2,7 @@ import Foundation
 import JavaScriptCore
 
 enum ExecAllowlistMatcher {
-    private static let cwdBoundArgPatternPrefix = "sha256:cwd-argv:v1:"
+    private static let v1ArgPatternPrefix = "sha256:cwd-argv:v1:"
     private static let legacyArgPatternPrefix = "sha256:argv:"
 
     static func match(entries: [ExecAllowlistEntry], resolution: ExecCommandResolution?) -> ExecAllowlistEntry? {
@@ -40,7 +40,7 @@ enum ExecAllowlistMatcher {
                 }
                 continue
             }
-            if entry.source == "allow-always", !argPattern.hasPrefix(self.cwdBoundArgPatternPrefix) {
+            if entry.source == "allow-always", !argPattern.hasPrefix(ExecCommandResolution.cwdBoundArgPatternPrefix) {
                 continue
             }
             if let argv = resolution.argv,
@@ -100,9 +100,11 @@ enum ExecAllowlistMatcher {
     /// one space between parsed arguments. Redirect-shaped tokens stay literal
     /// because resolution does not retain enough shell syntax provenance.
     private static func matchesArgPattern(_ argPattern: String, argv: [String], cwd: String?) -> Bool {
-        if argPattern.hasPrefix(self.cwdBoundArgPatternPrefix) {
+        let current = ExecCommandResolution.cwdBoundArgPatternPrefix
+        if argPattern.hasPrefix(current) || argPattern.hasPrefix(self.v1ArgPatternPrefix) {
             guard let cwd else { return false }
-            return argPattern == ExecCommandResolution.cwdBoundArgPattern(argv: argv, cwd: cwd)
+            let expected = ExecCommandResolution.cwdBoundArgPattern(argv: argv, cwd: cwd)
+            return argPattern == expected || argPattern == self.v1ArgPatternPrefix + expected.dropFirst(current.count)
         }
         if argPattern.hasPrefix(self.legacyArgPatternPrefix) {
             return false
@@ -141,14 +143,15 @@ enum ExecAllowlistMatcher {
     }
 
     private static func normalizeMatchTarget(_ value: String) -> String {
-        let normalized = value.replacingOccurrences(of: "\\\\", with: "/")
-        if normalized == "/private/var" {
+        // POSIX filenames can contain literal backslashes. Folding "\\" into "/"
+        // would approve that file as a different allowlisted path.
+        if value == "/private/var" {
             return "/var"
         }
-        if normalized.hasPrefix("/private/var/") {
-            return String(normalized.dropFirst("/private".count))
+        if value.hasPrefix("/private/var/") {
+            return String(value.dropFirst("/private".count))
         }
-        return normalized
+        return value
     }
 
     private static func regex(for pattern: String) -> NSRegularExpression? {

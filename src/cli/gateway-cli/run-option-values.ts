@@ -1,4 +1,5 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core";
+import { reportLauncherUsageError } from "../../update/launcher-usage-error.js";
 import type { GatewayRunOpts } from "./run-options.js";
 
 export const toOptionString = (value: unknown): string | undefined => {
@@ -17,6 +18,7 @@ export async function resolveGatewayPasswordOption(
   const direct = toOptionString(opts.password);
   const file = toOptionString(opts.passwordFile);
   if (direct && file) {
+    reportLauncherUsageError(1);
     throw new Error("Use either --password or --password-file.");
   }
   if (file) {
@@ -30,7 +32,6 @@ export function extractGatewayMiskeys(parsed: unknown): {
   hasGatewayToken: boolean;
   hasRemoteToken: boolean;
 } {
-  // Detect common token misplacements before startup falls back to unauthenticated mode.
   const gateway = asOptionalObjectRecord(asOptionalObjectRecord(parsed)?.gateway);
   const remote = asOptionalObjectRecord(gateway?.remote);
   return {

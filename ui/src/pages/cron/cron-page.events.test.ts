@@ -1,6 +1,7 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDeferredCore } from "../../../../src/shared/deferred.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import {
   createContext,
   createGateway,
@@ -11,10 +12,7 @@ import {
 import { cronRpc } from "./cron-rpc.test-support.ts";
 import { chooseSchedule, getElement } from "./view.test-support.ts";
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 it("blocks saves until discovery and schema validation finish, then submits the event schedule", async () => {
   const catalog = createDeferredCore<unknown>();

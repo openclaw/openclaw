@@ -43,7 +43,6 @@ function scan(
   writeFileSync(path.join(root, "calls"), "0");
   const output = path.join(root, "output");
   writeFileSync(output, "");
-  // Execute the workflow's own jq filters, replacing only the GitHub API boundary.
   writeFileSync(
     path.join(bin, "gh"),
     `#!/usr/bin/env bash

@@ -80,7 +80,6 @@ describe("iMessage send SQLite receipt recovery", () => {
     const settled = vi.fn((result: Awaited<ReturnType<typeof send>>) => result);
     const sending = send("chat_id:42", client).then(settled);
     try {
-      // Send persistence uses real workers; synchronize on reads without freezing their timers.
       await Promise.race([firstRead.promise, sending]);
       expect(execute).toHaveBeenCalledOnce();
       expect(close).not.toHaveBeenCalled();

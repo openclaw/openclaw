@@ -206,7 +206,6 @@ process.exitCode = Number(value("--exit"));
           omitFirstRow: true,
           allowBlockedEvidence: true,
         });
-        // Terminal pointers without effective rows cannot finish the schedule.
         expect(terminal.results[0]).toMatchObject(unresolved);
         expect(
           projectQaEvidenceScenarioOutcomes(terminal.results[0]!.producerEvidence!)[0]?.status,

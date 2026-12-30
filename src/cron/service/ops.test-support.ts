@@ -105,6 +105,7 @@ export async function createBlockedCronRun(
     nowMs: overrides.nowMs ?? (() => job.createdAtMs),
     runIsolatedAgentJob,
   });
+  state.readAvailableMemoryBytes = () => 0;
   const activeRun = Promise.all(blockers.map((blocker) => run(state, blocker.id, "force")));
   await held.started;
   const queued = createDeferred();

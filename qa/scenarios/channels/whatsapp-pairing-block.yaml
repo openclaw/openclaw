@@ -29,7 +29,7 @@ scenario:
     summary: Verify pairing gate output through the canonical WhatsApp adapter.
     config:
       conversationId: 15550000001@s.whatsapp.net
-      senderId: 15550000002@s.whatsapp.net
+      senderId: 15550000001@s.whatsapp.net
 
 flow:
   steps:

@@ -16,7 +16,6 @@ vi.mock("../utils/sleep.js", () => ({
   sleep: (ms: number) => sleepMock(ms),
 }));
 
-// The fixture helper imports backup commands; install the tar mock before loading it.
 const { isolatedBackupCase } = await import("../infra/backup-create.test-support.js");
 const { backupCreateCommand } = await import("./backup.js");
 

@@ -4,21 +4,25 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { groupSubagentCompletions, subagentCompletionNames } from "../chat-spawned-subagent.ts";
+import { ChatContinuationDelay } from "./chat-handoff-sessions.tsx";
+import { SubagentName } from "./chat-subagent-badge.tsx";
 
 registerEnglishCatalog(registerChatToolLabelsEnglish);
 
 export function ChatSubagentCompletion(props: {
   completions: readonly SubagentCompletion[];
+  elapsed?: number;
   onOpenSession?: (key: string) => void;
 }) {
-  // A batch can settle with mixed outcomes; each outcome reads as its own sentence.
   return (
     <For each={groupSubagentCompletions(props.completions)} keyed={(group) => group.key}>
-      {(group) => (
+      {(group, index) => (
         <CompletionSentence
           completions={group().entries}
-          sentenceKey={group().key}
+          sentenceKey={group().sentence}
+          times={group().times}
           failed={group().failed}
+          elapsed={index() === 0 ? props.elapsed : undefined}
           onOpenSession={props.onOpenSession}
         />
       )}
@@ -29,12 +33,18 @@ export function ChatSubagentCompletion(props: {
 function CompletionSentence(props: {
   completions: readonly SubagentCompletion[];
   sentenceKey: string;
+  times: string;
   failed: boolean;
+  elapsed?: number;
   onOpenSession?: (key: string) => void;
 }) {
   const names = createMemo(() => subagentCompletionNames(props.completions));
+  const unnamed = () =>
+    props.completions.length > 1 && props.completions.some((entry) => !entry.label);
+  const helper = (index: string) => props.completions[Number(index)];
+  const label = (index: string) => helper(index)?.label ?? t("chat.toolCards.completionAgent");
   const parts = createMemo(() => {
-    if (props.completions.some((entry) => !entry.label)) {
+    if (unnamed()) {
       return [{ type: "literal", value: names() }];
     }
     return new Intl.ListFormat(getLocale(), { type: "conjunction" }).formatToParts([
@@ -47,19 +57,21 @@ function CompletionSentence(props: {
     return t(`chat.toolCards.${props.sentenceKey}`, { names: marker }).split(marker);
   });
   return (
-    <div class="chat-tool-msg-collapse">
+    <div class="chat-tool-msg-collapse chat-tool-msg-collapse--completion">
       <div
         class="chat-tool-msg-summary chat-tool-row chat-tool-row--subagent"
-        aria-label={t(`chat.toolCards.${props.sentenceKey}`, { names: names() })}
+        aria-label={t(`chat.toolCards.${props.sentenceKey}`, { names: names() }) + props.times}
       >
-        <span class="chat-tool-msg-summary__icon" aria-hidden="true">
-          <Icon name="bot" />
-        </span>
+        <Show when={unnamed()}>
+          <span class="chat-tool-msg-summary__icon" aria-hidden="true">
+            <Icon name="bot" />
+          </span>
+        </Show>
         <span class="chat-tool-disclosure__content" style={{ gap: "0" }}>
           <span class="chat-tool-row__verb" style={{ "white-space": "pre" }}>
             {sentence()[0]}
           </span>
-          <span class="chat-tool-row__title chat-tool-row__subagent-name" title={names()}>
+          <span class="chat-tool-row__title chat-tool-row__subagent-name">
             <For each={parts()} keyed={(part) => part.type + part.value}>
               {(part) => (
                 <Show when={part().type === "element"} fallback={part().value}>
@@ -71,19 +83,30 @@ function CompletionSentence(props: {
                   >
                     <Show
                       when={props.onOpenSession}
-                      fallback={props.completions[Number(part().value)]?.label}
+                      fallback={
+                        <span class="chat-tool-msg-summary__label" title={label(part().value)}>
+                          <SubagentName
+                            name={label(part().value)}
+                            sessionKey={helper(part().value)?.sessionKey}
+                          />
+                        </span>
+                      }
                     >
                       <button
                         type="button"
                         class="chat-tool-row__subagent-link"
+                        title={label(part().value)}
                         onClick={() => {
-                          const entry = props.completions[Number(part().value)];
+                          const entry = helper(part().value);
                           if (entry) {
                             props.onOpenSession?.(entry.sessionKey);
                           }
                         }}
                       >
-                        {props.completions[Number(part().value)]?.label}
+                        <SubagentName
+                          name={label(part().value)}
+                          sessionKey={helper(part().value)?.sessionKey}
+                        />
                       </button>
                     </Show>
                   </Show>
@@ -96,8 +119,10 @@ function CompletionSentence(props: {
             style={{ "white-space": "pre" }}
           >
             {sentence()[1]}
+            {props.times}
           </span>
         </span>
+        <ChatContinuationDelay elapsed={props.elapsed} />
       </div>
     </div>
   );

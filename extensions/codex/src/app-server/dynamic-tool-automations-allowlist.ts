@@ -15,7 +15,6 @@ export function createCodexAutomationsToolsAllowResolver(specs: readonly CodexDy
     }
     for (const tool of spec.tools) {
       names.add(tool.name);
-      // Match Codex's code_mode_name_for_tool_name, including leading underscores.
       const separator = spec.name.endsWith("_") || tool.name.startsWith("_") ? "" : "__";
       qualifiedNames.set(`${spec.name}${separator}${tool.name}`, tool.name);
     }
@@ -36,8 +35,6 @@ export function createCodexAutomationsToolsAllowResolver(specs: readonly CodexDy
     return toolsAllow === value.toolsAllow ? value : { ...value, toolsAllow };
   }
 
-  // Keep the existing flat/nested recovery shapes intact. The automation tool
-  // still owns key repair, payload normalization, validation and creator caps.
   function resolveJobFields(value: JsonObject, paddedKeys: boolean): JsonObject {
     let resolved = value;
     for (const [key, entry] of Object.entries(value)) {

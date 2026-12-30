@@ -1,4 +1,3 @@
-import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { Cron } from "croner";
 import { describe, expect, it, vi } from "vitest";
 import { computeNextRunAtMs, computePreviousRunAtMs } from "./schedule.js";
@@ -12,6 +11,19 @@ function expectOccurrences(schedule: CronSchedule, now: string, next?: string, p
 
 describe("cron schedule", () => {
   describe("daylight-saving transitions", () => {
+    it.each([
+      ["15,30,45 2 * * *", "2026-10-02T15:20:00Z", "2026-10-02T15:45:00Z"],
+      ["15,30,45 2 * * *", "2026-10-03T15:29:59.999Z", "2026-10-03T15:30:00Z"],
+      ["15,35,45 2 * * *", "2026-10-03T15:20:00Z", "2026-10-03T15:35:00Z"],
+      ["30 15,30,45 2 * * *", "2026-10-03T15:20:00Z", "2026-10-03T15:30:30Z"],
+      ["15,30,45 2 * * *", "2026-10-03T15:30:00Z", "2026-10-03T15:45:00Z"],
+      ["15,30,45 2 * * *", "2026-10-03T15:30:00.001Z", "2026-10-03T15:45:00Z"],
+      ["15,30,45 1 * * *", "2026-04-04T15:05:00Z", "2026-04-05T14:45:00Z"],
+    ])("selects the first Lord Howe occurrence of %s strictly after %s", (expr, now, next) => {
+      const schedule = { kind: "cron", expr, tz: "Australia/Lord_Howe" } as const;
+      expect(computeNextRunAtMs(schedule, Date.parse(now))).toBe(Date.parse(next));
+    });
+
     it.each([
       [
         "Lord Howe repeated half-hour skips duplicate per-second occurrences",
@@ -87,16 +99,35 @@ describe("cron schedule", () => {
     );
   });
 
-  it("rejects every schedule numbers outside the ECMAScript Date range", () => {
-    for (const fields of [
-      { everyMs: MAX_DATE_TIMESTAMP_MS + 1 },
-      { everyMs: 1, anchorMs: MAX_DATE_TIMESTAMP_MS + 1 },
+  const maxDateMs = 8_640_000_000_000_000n;
+  it.each([
+    ...[
+      { everyMs: Number(maxDateMs) + 1 },
+      { everyMs: 1, anchorMs: Number(maxDateMs) + 1 },
       { everyMs: 0.5, anchorMs: 0 },
       { everyMs: 1, anchorMs: -1 },
-    ]) {
-      expect(computeNextRunAtMs({ kind: "every", ...fields }, 0)).toBeUndefined();
-    }
-  });
+    ].map((fields) => ({ fields, nowMs: 0, expected: undefined })),
+    ...[1n, maxDateMs - 8n, maxDateMs - 4n, maxDateMs - 2n, maxDateMs].flatMap((anchor) =>
+      [1n, 2n, 3n, 5n].flatMap((interval) =>
+        [-1n, 0n, 1n].map((offset) => {
+          const cursor = anchor + offset;
+          const next = [anchor, anchor + interval, anchor + 2n * interval].find(
+            (candidate) => candidate > cursor && candidate <= maxDateMs,
+          );
+          return {
+            fields: { everyMs: Number(interval), anchorMs: Number(anchor) },
+            nowMs: Number(cursor),
+            expected: next === undefined ? undefined : Number(next),
+          };
+        }),
+      ),
+    ),
+  ])(
+    "keeps interval occurrences Date-valid: $fields after $nowMs",
+    ({ fields, nowMs, expected }) => {
+      expect(computeNextRunAtMs({ kind: "every", ...fields }, nowMs)).toBe(expected);
+    },
+  );
 
   it("returns undefined instead of throwing for an invalid NaN cursor", () => {
     expect(computeNextRunAtMs({ kind: "every", everyMs: 60_000 }, Number.NaN)).toBeUndefined();
@@ -105,7 +136,6 @@ describe("cron schedule", () => {
 
   it("advances to next day when job completes within same second it fired (#17821)", () => {
     const noonMs = Date.parse("2026-02-08T12:00:00.000Z");
-    // Returning the firing second here caused a scheduler spin loop.
     expect(computeNextRunAtMs({ kind: "cron", expr: "0 0 12 * * *", tz: "UTC" }, noonMs + 21)).toBe(
       noonMs + 86_400_000,
     );

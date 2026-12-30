@@ -13,32 +13,26 @@ public struct AnyCodable: Codable, @unchecked Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self.value = NSNull()
+            return
+        }
         if let boolVal = try? container.decode(Bool.self) {
             self.value = boolVal
             return
         }
-        if let intVal = try? container.decode(Int.self) {
-            self.value = intVal
+        if let signed = try? container.decode(Int64.self) {
+            self.value = Int(exactly: signed) ?? signed
             return
         }
-        if let int64Val = try? container.decode(Int64.self) {
-            self.value = int64Val
-            return
-        }
-        if let uint64Val = try? container.decode(UInt64.self) {
-            self.value = uint64Val
-            return
-        }
-        if let doubleVal = try? container.decode(Double.self) {
-            self.value = doubleVal
+        if let double = try? container.decode(Double.self) {
+            // Only probe for a wide unsigned integer on a number. Keep its exact wire
+            // value instead of converting the rounded Double back to an integer.
+            self.value = (try? container.decode(UInt64.self)) ?? double
             return
         }
         if let stringVal = try? container.decode(String.self) {
             self.value = stringVal
-            return
-        }
-        if container.decodeNil() {
-            self.value = NSNull()
             return
         }
         if let dict = try? container.decode([String: AnyCodable].self) {

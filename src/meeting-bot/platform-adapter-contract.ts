@@ -127,8 +127,6 @@ type MeetingBrowserAdapter<
   }): string[];
 };
 
-// The platform owns DOM knowledge and platform wire values. Core owns browser
-// lifecycle, polling, and transport mechanics so another meeting plugin can reuse them.
 export interface MeetingPlatformAdapter<
   Session,
   Mode extends string,

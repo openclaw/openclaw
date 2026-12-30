@@ -26,6 +26,7 @@ import { createPlacementTurnClaimOps } from "./placement-turn-claims.js";
 import type {
   PlacementAckCursorInput,
   PlacementTurnClaimReceipt,
+  WorkspaceResultCancellationReason,
 } from "./placement-turn-claims.types.js";
 import {
   createPlacementWorkspaceResultOps,
@@ -146,10 +147,28 @@ export const placementTurnClaimOperations = {
     "placementTurns.claimReclaimResult",
     (
       runtime,
-      input: { claim: WorkerTurnClaimInput; gatewayInstanceId: string; nowMs?: number },
+      input: {
+        claim: WorkerTurnClaimInput;
+        resumeFailedGeneration?: number;
+        gatewayInstanceId: string;
+        nowMs?: number;
+      },
     ) => {
+      const resumed =
+        input.resumeFailedGeneration === undefined
+          ? undefined
+          : createPlacementTransitionOps(runtime).transition({
+              sessionId: input.claim.sessionId,
+              from: "failed",
+              to: "active",
+              expectedGeneration: input.resumeFailedGeneration,
+              patch: { recoveryError: null },
+            });
       const claim = createPlacementTurnClaimOps(runtime).claimReclaimWorkspaceResult(input.claim);
-      return { claim, placement: getRequired(runtime.read(), claim.sessionId) };
+      if (resumed) {
+        createPlacementWorkspaceResultOps(runtime).handoffWorkspaceResultRecovery(claim);
+      }
+      return { ...resumed, claim, placement: getRequired(runtime.read(), claim.sessionId) };
     },
   ),
   "placementTurns.claimMutationResult": operation(
@@ -244,7 +263,10 @@ export const placementTurnClaimOperations = {
   ),
   "placementTurns.cancelResult": operation(
     "placementTurns.cancelResult",
-    (runtime, input: ClaimInput & { gatewayInstanceId: string; reason?: "node-disconnect" }) => ({
+    (
+      runtime,
+      input: ClaimInput & { gatewayInstanceId: string; reason?: WorkspaceResultCancellationReason },
+    ) => ({
       placement: createPlacementTurnClaimOps(runtime).cancelWorkspaceResultAndReleaseTurn(
         input.claim,
         input.reason ? { reason: input.reason } : undefined,
@@ -285,8 +307,6 @@ export const placementTurnClaimOperations = {
       ) {
         throw new Error(`Cannot ACK stale worker turn for session ${sessionId}`);
       }
-      // Successful RPC replays can carry an older sequence. Preserve the
-      // durable high-water mark while acknowledging the idempotent replay.
       const transcript = advanceCursor(
         current.lastTranscriptAckCursor,
         input.transcript,
@@ -322,8 +342,6 @@ export const placementTurnClaimOperations = {
         throw new Error(`Worker session placement ${sessionId} changed during ACK`);
       }
       if (input.liveEvent !== undefined) {
-        // The terminal event is not ACKed until crash recovery has a durable
-        // fence protecting remote workspace results from stale-claim teardown.
         insertWorkerWorkspacePendingResult(db, input.claim, runtime.now(), runtime.instanceId);
       }
       return { placement: fromRow(updated) };

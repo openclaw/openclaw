@@ -9,7 +9,7 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import {
   captureSqliteDatabaseAdmissions,
-  retainSqliteDatabaseAdmissionLocation,
+  prepareSqliteDatabaseAdmissionAsync,
 } from "../infra/sqlite-database-admission.js";
 import { capturePluginSourceSnapshot } from "./plugin-generation-capture.js";
 import { capturePluginSnapshotGeneration } from "./plugin-generation-frozen-source.js";
@@ -108,7 +108,6 @@ it("reuses independent source bytes after original package and dependency remova
 it("keeps absolute dependency links valid across atomic publication", async () => {
   const { stateDir, capture, binding } = await fixture(false, false, true);
   const symlink = fs.symlinkSync.bind(fs);
-  // Model Windows junctions on every host: their stored targets are absolute.
   vi.spyOn(fs, "symlinkSync").mockImplementation((target, link, type) =>
     symlink(path.resolve(path.dirname(String(link)), String(target)), link, type),
   );
@@ -133,7 +132,6 @@ it("releases staging token descriptor custody before atomic rename", async () =>
   let tokenIdentity: fs.BigIntStats | undefined;
   vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
     if (path.basename(String(from)).startsWith("snapshot-v1-staging-")) {
-      // Model Windows sharing: a retained token descriptor prevents its parent rename.
       let opened: fs.BigIntStats | undefined;
       try {
         opened = fs.fstatSync(tokenDescriptor!, { bigint: true });
@@ -155,15 +153,14 @@ it("releases staging token descriptor custody before atomic rename", async () =>
     stateDir,
     capture,
     binding,
-    assertCurrent() {
+    async assertCurrent() {
       if (++checks !== 2) {
         return;
       }
       const parent = resolvePluginSourceCapturesDirectory(stateDir);
       const stage = fs.readdirSync(parent).find((name) => name.startsWith("snapshot-v1-staging-"))!;
-      // Exercise the physical-descriptor cache that Windows publication must release.
       const location = path.join(parent, stage, "owner.sqlite");
-      retainSqliteDatabaseAdmissionLocation(location);
+      await prepareSqliteDatabaseAdmissionAsync({ location, assertCurrent() {} });
       tokenDescriptor = captureSqliteDatabaseAdmissions(undefined, { location })[0]?.descriptor;
       expect(tokenDescriptor).toBeDefined();
       tokenIdentity = fs.fstatSync(tokenDescriptor!, { bigint: true });
@@ -399,7 +396,6 @@ it.each(["inline", "worker"] as const)(
           ).artifact
         : capture();
     releases.push(runtime.disposeAsync);
-    // Frozen custody remains a synchronous contract, including over worker RPC.
     const custody = runtime.retainSourceCustody();
     releases.push(custody.source.disposeAsync);
     expect(

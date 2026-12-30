@@ -6,7 +6,6 @@ import { ChatSendSessionKeyString, NonEmptyString } from "./primitives.js";
 
 export { SESSION_VIEWER_PRESENCE_MAX_KEYS } from "../session-limits.js";
 
-/** Replaces the sessions this connection is currently rendering. */
 export const SessionsViewerPresenceSetParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   sessionKeys: Type.Array(ChatSendSessionKeyString, {
@@ -14,7 +13,6 @@ export const SessionsViewerPresenceSetParamsSchema = closedObject({
   }),
 });
 
-/** Canonical session keys retained for this connection's viewer presence. */
 export const SessionsViewerPresenceSetResultSchema = closedObject({
   sessionKeys: Type.Array(ChatSendSessionKeyString, {
     maxItems: SESSION_VIEWER_PRESENCE_MAX_KEYS,

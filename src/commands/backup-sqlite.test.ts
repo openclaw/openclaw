@@ -36,7 +36,6 @@ vi.mock("../config/config.js", async (importOriginal) => {
 let state: OpenClawTestState;
 
 beforeEach(async () => {
-  // Rejected requests can record outcomes too; every case must own its state.
   state = await createOpenClawTestState({
     prefix: "openclaw-backup-sqlite-",
     layout: "state-only",
@@ -140,6 +139,8 @@ describe("SQLite backup commands", () => {
       });
       expect(verified.manifest).toEqual(created.manifest);
       await expect(fs.readdir(scratchPath)).resolves.toEqual([]);
+      const defaultVerified = await backupSqliteVerifyCommand(runtime, created.snapshotPath, {});
+      expect(defaultVerified.manifest).toEqual(created.manifest);
 
       const restored = await backupSqliteRestoreCommand(runtime, created.snapshotPath, {
         target: restorePath,
@@ -164,6 +165,15 @@ describe("SQLite backup commands", () => {
       } finally {
         restoredDatabase.close();
       }
+    },
+  );
+
+  it.each(["", "   "])(
+    "rejects blank --scratch %j before reading the snapshot",
+    async (scratch) => {
+      await expect(
+        backupSqliteVerifyCommand(createRuntime(), state.path("missing-snapshot"), { scratch }),
+      ).rejects.toThrow("Missing required --scratch value.");
     },
   );
 
@@ -240,7 +250,12 @@ describe("SQLite backup commands", () => {
 
     await expect(
       backupSqliteCreateCommand(runtime, { global: true, repository: repositoryPath }),
-    ).rejects.toThrow(/cannot be snapshotted safely/u);
+    ).rejects.toMatchObject({
+      message: expect.stringContaining(
+        `SQLite database cannot be snapshotted safely: ${databasePath}.`,
+      ),
+      cause: expect.objectContaining({ message: "file is not a database" }),
+    });
 
     expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
       `Warning: the backup outcome could not be recorded: Cannot admit backup.recordOutcome for backup outcome ledger in state root ${path.dirname(path.dirname(databasePath))}: failed to acquire gateway state ownership | file is not a database | ERR_SQLITE_ERROR. No local mutation was attempted. Inspect openclaw gateway status. Update the Gateway or fix authentication and retry. To run offline, stop the Gateway through its service owner, wait for ownership to release, then rerun this exact command. | ERR_SQLITE_ERROR`,

@@ -16,7 +16,6 @@ export const listXRuntimeAccountIds = (cfg: OpenClawConfig) => [
   ...new Set(listXAccountIds(cfg).map(normalizeAccountId)),
 ];
 export const resolveDefaultXAccountId = accounts.resolveDefaultAccountId;
-/** Config keys keep their authored case; this finds the key `resolveXAccount` reads. */
 export function resolveXAccountKey(cfg: OpenClawConfig, accountId: string) {
   const id = normalizeAccountId(accountId);
   return resolveAccountKey(cfg.channels?.x?.accounts, id, undefined, undefined, { channelId: "x" });
@@ -24,6 +23,10 @@ export function resolveXAccountKey(cfg: OpenClawConfig, accountId: string) {
 export function resolveXAccount(cfg: OpenClawConfig, requested?: string | null) {
   const accountId = normalizeAccountId(requested ?? resolveDefaultXAccountId(cfg));
   const config = accounts.resolveAccountConfig(cfg, accountId);
+  const inheritedPollSeconds = cfg.channels?.x?.events?.pollSeconds;
+  if (config.events?.pollSeconds === undefined && inheritedPollSeconds !== undefined) {
+    config.events = { ...config.events, pollSeconds: inheritedPollSeconds };
+  }
   if (config.guests) {
     config.guests = mergeAccountConfig({
       channelConfig: cfg.channels?.x?.guests,

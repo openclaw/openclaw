@@ -1,12 +1,3 @@
-/**
- * Publication owner: 50/200 retained 200-row lists, 5,000 sessions, 40 hot keys.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-publication-invalidation-measure.mjs
- * --baseline-dir holds intact session-row-publication.ts, session-list-view-cache.ts, and session-row-identity.ts.
- * Run five serial A1/B/A2 rounds. Acceptance: B beats both A arms in warm CPU and
- * allocation, preserving current rows and comparison witnesses. Report cold admission
- * and total replay separately so index maintenance is not hidden in invalidation wins.
- * Synthetic in-memory owner only: no SQLite, workspaces, model, or transport claims.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -22,27 +13,31 @@ const { values } = parseArgs({
     "baseline-dir": { type: "string" },
     lists: { type: "string", default: "200" },
     iterations: { type: "string", default: "10000" },
+    sessions: { type: "string", default: "5000" },
+    sharing: { type: "boolean", default: false },
     "cpu-profile": { type: "string" },
   },
 });
 const count = Number(values.lists),
   iterations = Number(values.iterations);
+const sessionCount = Number(values.sessions);
+assert(Number.isSafeInteger(sessionCount) && sessionCount >= 5000);
 assert([50, 200].includes(count));
 assert(Number.isSafeInteger(iterations) && iterations > 0 && iterations % 200 === 0);
 assert(globalThis.gc && Number.isFinite(getHeapStatistics().total_allocated_bytes));
 const sources = new Map(
-  ["session-row-publication.ts", "session-list-view-cache.ts", "session-row-identity.ts"].map(
-    (name) => {
-      const url = new URL(`../../src/gateway/${name}`, import.meta.url);
-      return [
-        url.href,
-        readFileSync(
-          values["baseline-dir"] ? path.join(values["baseline-dir"], name) : url,
-          "utf8",
-        ),
-      ];
-    },
-  ),
+  [
+    "session-row-publication.ts",
+    "session-list-view-cache.ts",
+    "session-row-identity.ts",
+    "session-row-serialization.ts",
+  ].map((name) => {
+    const url = new URL(`../../src/gateway/${name}`, import.meta.url);
+    return [
+      url.href,
+      readFileSync(values["baseline-dir"] ? path.join(values["baseline-dir"], name) : url, "utf8"),
+    ];
+  }),
 );
 const hook = registerHooks({
   load(url, context, next) {
@@ -54,18 +49,26 @@ const hook = registerHooks({
 });
 const { prepareSessionRowPublicationView } =
   await import("../../src/gateway/session-row-publication.js");
-const { registerSerializedSessionRowArray } =
+const { registerSerializedSessionRowArray, sessionRowEncodingBytes } =
   await import("../../src/gateway/session-row-serialization.js");
+const shareSidebarSessionRows = values.sharing
+  ? (await import("../../src/gateway/session-row-presentation.js")).shareSidebarSessionRows
+  : undefined;
+const { sessionRowFactEncodingBytes } =
+  await import("../../src/gateway/session-list-view-cache.js");
+const { serializedJsonArrayBytes } = await import("../../src/gateway/serialized-json.js");
 hook.deregister();
 const factsListeners = [],
+  membershipListeners = [],
   selectionListeners = [];
 const projection = {
   state: { cfg: {}, revision: {}, rowContext: {} },
+  onMembershipChange: (listener) => membershipListeners.push(listener),
   onSelectionChange: (listener) => selectionListeners.push(listener),
   onFactsChange: (listener) => factsListeners.push(listener),
 };
 const { lists } = prepareSessionRowPublicationView(projection)();
-const rows = Array.from({ length: 5000 }, (_, i) =>
+const rows = Array.from({ length: sessionCount }, (_, i) =>
   Object.freeze({
     key: `agent:main:synthetic-${i}`,
     kind: "direct",
@@ -79,17 +82,16 @@ const rows = Array.from({ length: 5000 }, (_, i) =>
   }),
 );
 const hot = rows.slice(0, 40).map((row) => ({ kind: "row", key: row.key, factsChanged: true }));
-// Half the audience pages are cold; others overlap across four hot-key groups.
 const pages = Array.from({ length: count }, (_, page) =>
   Array.from({ length: 200 }, (_row, offset) =>
     page % 2 === 0 && offset < 10
       ? rows[(page % 8) * 5 + offset]
-      : rows[40 + ((page * 137 + offset) % 4960)],
+      : rows[40 + ((page * 137 + offset) % (sessionCount - 40))],
   ),
 );
 const selection = {
   entries: [],
-  totalCount: 5000,
+  totalCount: sessionCount,
   ownerFacet: [],
   ownerCount: 0,
   offset: 0,
@@ -110,15 +112,25 @@ function publish() {
   );
   for (let i = 0; i < count; i++) {
     const view = lists.get(String(i));
-    // A client reads the current page between surges, reusing unchanged row objects.
     if (!view.rows) {
       pages[i] = Object.freeze(pages[i].map((row) => currentHot.get(row.key) ?? row));
-      registerSerializedSessionRowArray(pages[i]);
-      lists.setRows(view, pages[i], true);
+      if (shareSidebarSessionRows) {
+        const shared = shareSidebarSessionRows(pages[i]);
+        const bytes =
+          shared.sessions.reduce((sum, row) => sum + sessionRowEncodingBytes(row), 0) +
+          serializedJsonArrayBytes(shared.sessions);
+        lists.setRows(view, pages[i], true, bytes, sessionRowFactEncodingBytes);
+      } else {
+        registerSerializedSessionRowArray(pages[i]);
+        lists.setRows(view, pages[i], true);
+      }
     }
     if (!view.selection) {
       view.selection = selections[i];
       lists.update(view);
+    }
+    if (shareSidebarSessionRows) {
+      shareSidebarSessionRows(view.rows);
     }
   }
 }
@@ -184,11 +196,24 @@ for (let i = 0; i < count; i++) {
 }
 globalThis.gc();
 const retainedHeapDelta = process.memoryUsage().heapUsed - heapBefore;
+const registrationPages = values.sharing
+  ? undefined
+  : Array.from({ length: 1_000 }, (_, index) => Object.freeze(pages[index % count].slice()));
+const registration =
+  registrationPages &&
+  measure(() => {
+    for (const page of registrationPages) {
+      registerSerializedSessionRowArray(page);
+    }
+  });
 console.log(
   JSON.stringify({
     node: process.version,
     count,
     iterations,
+    sessionCount,
+    sharing: values.sharing,
+    listReads: (iterations / 200) * count,
     hostLoad,
     sourceHashes: Object.fromEntries(
       [...sources].map(([url, source]) => [
@@ -201,6 +226,8 @@ console.log(
     cold,
     invalidation,
     replay,
+    registrationPages: registrationPages?.length,
+    registration,
     retainedHeapDelta,
   }),
 );

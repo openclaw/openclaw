@@ -1,5 +1,6 @@
 import { isHttpsUrl, isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { z } from "zod";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { sensitive } from "./zod-schema.sensitive.js";
 
 const HttpUrlSchema = z.string().url().refine(isHttpUrl, "Expected http:// or https:// URL");
@@ -71,8 +72,6 @@ export const McpServerSchema = z
       .optional(),
   })
   .superRefine((data, ctx) => {
-    // This schema is .catchall(z.unknown()) (open-world server options), so
-    // unknown keys survive into this refine; retired aliases are rejected here.
     for (const key of [
       "connectTimeout",
       "connect_timeout",
@@ -84,10 +83,7 @@ export const McpServerSchema = z
       "client_key",
     ] as const) {
       if (Object.hasOwn(data, key)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: `Unrecognized key: "${key}"`,
-        });
+        ctx.addIssue({ code: "unrecognized_keys", keys: [key] });
       }
     }
     const codex = data.codex;
@@ -102,7 +98,7 @@ export const McpServerSchema = z
       const disabled = Reflect.get(data, "disabled") as unknown;
       const replacement =
         typeof disabled === "boolean"
-          ? `"enabled: ${!disabled}" instead, then run "openclaw doctor --fix" to migrate existing config`
+          ? `"enabled: ${!disabled}" instead, then run "${formatRecoveryCommand("openclaw doctor --fix")}" to migrate existing config`
           : 'the "enabled" boolean instead';
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -132,8 +128,6 @@ export const McpServerSchema = z
           path: ["oauth", "identity"],
         });
       }
-      // Command precedence would resolve stdio and strand the server: partitioned
-      // out of the static runtime with no requester sign-in path.
       if (data.command !== undefined || data.transport === "stdio") {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,

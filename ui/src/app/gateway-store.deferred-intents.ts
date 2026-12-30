@@ -102,8 +102,6 @@ export function createGatewayDeferredIntents(host: {
           break;
         }
         const intent = intents.values().next().value!;
-        // Retire before dispatch: a lost response belongs to the feature's existing
-        // uncertain-outcome handling, never to this unsent-intent queue.
         intents.delete(intent.key);
         try {
           const result = intent.run(client);

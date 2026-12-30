@@ -35,7 +35,6 @@ export function applyProviderLoginDefaultModel(
   return next;
 }
 
-/** Provider setup defaults cannot change model restrictions; only saved credentials widen them. */
 export function withoutProviderModelPolicy<T extends Pick<Partial<OpenClawConfig>, "agents">>(
   patch: T,
   config: OpenClawConfig,
@@ -56,9 +55,7 @@ export function withoutProviderModelPolicy<T extends Pick<Partial<OpenClawConfig
   return connection;
 }
 
-/** True when the allowlist names any model of the provider: the operator already chose those. */
 function policyNamesProvider(config: OpenClawConfig, agentId: string, provider: string): boolean {
-  // The policy owner resolves exact refs, aliases and bare legacy refs (from configured provider rows).
   const { allowedKeys } = createModelVisibilityPolicy({
     cfg: config,
     catalog: [],
@@ -68,12 +65,6 @@ function policyNamesProvider(config: OpenClawConfig, agentId: string, provider: 
   return [...allowedKeys].some((key) => normalizeProviderId(key.split("/")[0] ?? "") === provider);
 }
 
-/**
- * Saving credentials for a provider is the request to use its models: when an
- * allowlist hides every model of that provider, add `<provider>/*` to the
- * allowlist that governs the agent. Without an allowlist, or when the allowlist
- * already names some of the provider's models, nothing changes.
- */
 export function allowProviderModelsInConfig(
   config: OpenClawConfig,
   agentId: string,
@@ -100,7 +91,6 @@ export function allowProviderModelsInConfig(
       policy.configPath === LEGACY_MODEL_POLICY_ALLOW_CONFIG_PATH &&
       materializeModelPolicyAllowlist(config).kind === "deferred"
     ) {
-      // An unmigrated legacy map stays the allowlist; a partial explicit policy would hide its models.
       defaults.models = { ...defaults.models, [wildcard]: {} };
     } else {
       defaults.modelPolicy = { ...defaults.modelPolicy, allow };
@@ -111,48 +101,7 @@ export function allowProviderModelsInConfig(
 
 export type ProviderModelAccess = { message: string; applied: boolean };
 
-/** Applies {@link allowProviderModelsInConfig} after a sign-in saved provider credentials. */
-async function allowProviderModels(params: {
-  config: OpenClawConfig;
-  agentId: string;
-  provider: string;
-  runtime: RuntimeEnv;
-  assertCurrent?: (config?: OpenClawConfig) => void;
-}): Promise<ProviderModelAccess | undefined> {
-  if (
-    !allowProviderModelsInConfig(structuredClone(params.config), params.agentId, params.provider)
-  ) {
-    return undefined;
-  }
-  const application = createRuntimeConfigWriteApplication(
-    captureGatewayRootWorkAdmissionContinuationScope()?.run,
-  );
-  let notice: string | undefined;
-  await updateConfig(
-    (config) => {
-      params.assertCurrent?.(config);
-      resolveModelsTargetAgent(config, params.agentId, { kind: "mutation" });
-      notice = allowProviderModelsInConfig(config, params.agentId, params.provider);
-      return config;
-    },
-    undefined,
-    undefined,
-    attachRuntimeConfigWriteApplication({ assertCurrent: params.assertCurrent }, application),
-  );
-  if (!notice) {
-    return undefined;
-  }
-  const applied = application.claimed && (await application.result) === "applied";
-  const message = applied
-    ? notice
-    : `${notice} OpenClaw has not confirmed it is active. Open Settings and select Apply changes, then send /models.`;
-  logConfigUpdated(params.runtime);
-  params.runtime.log(message);
-  return { message, applied };
-}
-
-/** Sign-in variant: a failed policy write is reported as saved credentials with unapplied settings. */
-export function allowLoginProviderModels(
+export async function allowLoginProviderModels(
   params: {
     config: OpenClawConfig;
     runtime: RuntimeEnv;
@@ -162,16 +111,40 @@ export function allowLoginProviderModels(
   agentId: string,
   provider: string,
 ): Promise<ProviderModelAccess | undefined> {
-  return allowProviderModels({
-    config: params.config,
-    agentId,
-    provider,
-    runtime: params.runtime,
-    assertCurrent: () => {
-      params.signal?.throwIfAborted();
-      params.assertCurrent?.();
-    },
-  }).catch((error: unknown) => {
+  if (!allowProviderModelsInConfig(structuredClone(params.config), agentId, provider)) {
+    return undefined;
+  }
+  const assertCurrent = () => {
+    params.signal?.throwIfAborted();
+    params.assertCurrent?.();
+  };
+  const application = createRuntimeConfigWriteApplication(
+    captureGatewayRootWorkAdmissionContinuationScope()?.run,
+  );
+  let notice: string | undefined;
+  try {
+    await updateConfig(
+      (config) => {
+        assertCurrent();
+        resolveModelsTargetAgent(config, agentId, { kind: "mutation" });
+        notice = allowProviderModelsInConfig(config, agentId, provider);
+        return config;
+      },
+      undefined,
+      undefined,
+      attachRuntimeConfigWriteApplication({ assertCurrent }, application),
+    );
+    if (!notice) {
+      return undefined;
+    }
+    const applied = application.claimed && (await application.result) === "applied";
+    const message = applied
+      ? notice
+      : `${notice} OpenClaw has not confirmed it is active. Open Settings and select Apply changes.`;
+    logConfigUpdated(params.runtime);
+    params.runtime.log(message);
+    return { message, applied };
+  } catch (error) {
     throw new ProviderAuthConfigApplyError(error);
-  });
+  }
 }

@@ -7,7 +7,6 @@ type MessageAckStage = "receive_record" | "agent_dispatch" | "durable_send" | "m
 
 type MessageAckState = "pending" | "acked" | "nacked";
 
-/** Mutable receive context passed through durable inbound message processing. */
 export type MessageReceiveContext<TMessage = unknown> = {
   id: string;
   channel: string;
@@ -33,7 +32,6 @@ const ackStages: Record<MessageAckPolicy, MessageAckStage | undefined> = {
   manual: undefined,
 };
 
-/** Creates a receive context with idempotent ack and explicit nack state transitions. */
 export function createMessageReceiveContext<TMessage>(params: {
   id: string;
   channel: string;
@@ -57,7 +55,6 @@ export function createMessageReceiveContext<TMessage>(params: {
     signal: params.signal ?? neverAbortedSignal,
     shouldAckAfter: (stage) => ackStages[ctx.ackPolicy] === stage,
     ack: async () => {
-      // Ack callbacks must be idempotent because receive pipelines may revisit completed stages.
       if (ctx.ackState === "acked") {
         return;
       }
@@ -67,7 +64,6 @@ export function createMessageReceiveContext<TMessage>(params: {
       delete ctx.nackErrorMessage;
     },
     nack: async (error) => {
-      // Share overlapping callbacks; clear rejected work so a later call can retry.
       if (ctx.ackState === "nacked") {
         return;
       }

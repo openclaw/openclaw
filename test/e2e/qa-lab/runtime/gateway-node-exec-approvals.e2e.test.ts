@@ -1,4 +1,3 @@
-// Proves node-local exec approval relay through real Gateway WebSockets.
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { GatewayClient } from "openclaw/plugin-sdk/gateway-runtime";

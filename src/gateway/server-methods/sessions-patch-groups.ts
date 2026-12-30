@@ -8,19 +8,24 @@ export function resolveSessionPatchLifecycleTargets(targets: readonly PreparedPa
     kind: targets.every((target) => isReadMarkerOnly(target.fullPatch))
       ? ("read-marker" as const)
       : undefined,
-    targets: targets.map((target) =>
-      captureSessionTarget({
-        storeScope: target.storePath,
-        sessionKey: target.canonicalKey,
-        aliases: target.lifecycleIdentities,
-        incarnation: target.initialEntry?.sessionId,
-        agentId: target.targetAgentId,
-      }),
+    byPatch: new Map(
+      targets.map(
+        (target) =>
+          [
+            target,
+            captureSessionTarget({
+              storeScope: target.storePath,
+              sessionKey: target.canonicalKey,
+              aliases: target.lifecycleIdentities,
+              incarnation: target.initialEntry?.sessionId,
+              agentId: target.targetAgentId,
+            }),
+          ] as const,
+      ),
     ),
   };
 }
 
-/** Tree archival commits descendants before ancestors, including across physical stores. */
 export async function runSessionPatchGroups(
   targets: readonly PreparedPatchTarget[],
   apply: (group: PreparedPatchTarget[]) => Promise<void>,
@@ -35,8 +40,6 @@ export async function runSessionPatchGroups(
         target.fullPatch.expectedSidebarAncestors !== undefined,
     )
   ) {
-    // Store grouping can reorder a mixed-agent tree even when the caller sends deepest-first.
-    // Settle each descendant's commit before an ancestor changes the retained guard facts.
     for (const target of ready.toSorted(
       (a, b) =>
         (b.fullPatch.expectedSidebarAncestors?.length ?? 0) -

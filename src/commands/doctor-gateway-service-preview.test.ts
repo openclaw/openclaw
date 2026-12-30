@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import {
   makeDoctorIo,
   makeDoctorPrompts,
@@ -98,21 +99,17 @@ it.each([false, true])(
     expect(prompter.confirmRuntimeRepair).toHaveBeenCalledOnce();
     expect(mocks.install).toHaveBeenCalledTimes(Number(approved));
     if (approved) {
-      expect(onFinding).toHaveBeenCalledWith(
-        expect.objectContaining({
-          severity: "error",
-          category: "fix-now",
-          message: expect.stringContaining("No supported system Node"),
-          fixHint: expect.stringContaining("Install system Node"),
-        }),
-      );
-      expect(onFinding).toHaveBeenCalledWith(
-        expect.objectContaining({
-          category: "recommended",
-          message: "This repair retains a source-checkout entrypoint.",
-          fixHint: expect.stringContaining("gateway install --force"),
-        }),
-      );
+      expectPartialCall(onFinding, {
+        severity: "error",
+        category: "fix-now",
+        message: expect.stringContaining("No supported system Node"),
+        fixHint: expect.stringContaining("Install system Node"),
+      });
+      expectPartialCall(onFinding, {
+        category: "recommended",
+        message: "This repair retains a source-checkout entrypoint.",
+        fixHint: expect.stringContaining("gateway install --force"),
+      });
       expect(mocks.install).toHaveBeenCalledWith(
         expect.objectContaining({ programArguments: command.programArguments }),
       );

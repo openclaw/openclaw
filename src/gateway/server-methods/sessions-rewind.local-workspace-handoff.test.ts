@@ -67,8 +67,6 @@ async function expectAdoption(
     "authorized successor owner",
   );
   expect(resumed.sessionId).toBe(saved.entry.sessionId);
-  // Custody transfers on the incarnation pair, so the saved row adopts both the
-  // successor's session id and its rotated lifecycle revision.
   expect(await readLocalWorkspaceProjection(fixture.worktree.id)).toEqual({
     ...saved.row,
     session_id: saved.entry.sessionId,
@@ -97,13 +95,11 @@ it("refuses persisted foreign handoffs before transferring the row", async () =>
       "worktreeId",
       "successor incarnation",
     ] as const) {
-      // Corrupt only through the entry owner: the receipt starts with an actual handler commit.
       await patchSessionEntryCore(fixture.scope, () =>
         foreign === "successor incarnation"
           ? { sessionId: randomUUID() }
           : { localWorkspaceHandoff: { ...saved.receipt, [foreign]: randomUUID() } },
       );
-      // Discard in-process facts so the attempted adoption consumes the persisted receipt.
       await closeOpenClawAgentDatabasesAsync();
       await closeOpenClawStateDatabaseAsync();
       let transfers = 0;
@@ -137,8 +133,6 @@ it.each(["caller revoked at commit", "successor reassigned at commit"] as const)
     await withMessageCutLocalWorkspace(async (fixture) => {
       const saved = await persistCut(fixture);
       let current = true;
-      // Admit the native session owner before the independent workspace transaction.
-      // Opening it inside a grant would need shared-state registration under that lock.
       if (revocation === "successor reassigned at commit") {
         openOpenClawAgentDatabase({ agentId: fixture.scope.agentId });
       }
@@ -161,8 +155,6 @@ it.each(["caller revoked at commit", "successor reassigned at commit"] as const)
           if (revocation === "caller revoked at commit") {
             current = false;
           } else {
-            // The native entry owner publishes real successor reassignment before
-            // granting the independent workspace database's adoption COMMIT.
             replaceSessionEntrySync(fixture.scope, { ...saved.entry, sessionId: randomUUID() });
           }
         }
@@ -186,7 +178,7 @@ it.each(["caller revoked at commit", "successor reassigned at commit"] as const)
         ).rejects.toThrow(
           revocation === "caller revoked at commit"
             ? "successor caller revoked"
-            : "authority changed",
+            : "Local sandbox workspace changed",
         );
       } finally {
         command.mockRestore();

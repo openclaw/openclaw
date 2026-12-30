@@ -1,8 +1,6 @@
-// Shared mocks and fixtures for agent-runner execution tests.
 import path from "node:path";
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import { createRequireRecord } from "../../../test/helpers/record.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import type { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
@@ -10,12 +8,14 @@ import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/
 import { FailoverError, type FallbackAttemptRecord } from "../../agents/failover-error.js";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
 import { model as createModelFixture } from "../../agents/model-catalog-fixtures.test-support.js";
+import type { SessionSuspensionParams } from "../../agents/session-suspension.js";
 import {
   initialModelFallbackAttemptOptions,
   type TestModelFallbackRunnerParams,
 } from "../../agents/test-helpers/model-fallback-runner.test-support.js";
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import type { TemplateContext } from "../templating.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { getRawExecuteAgentTurnForTest } from "./agent-runner-execution-admission.test-support.js";
@@ -82,8 +82,7 @@ const productionBuilder = vi.hoisted(() => ({
   current: undefined as typeof buildEmbeddedRunExecutionParams | undefined,
 }));
 
-export const GENERIC_RUN_FAILURE_TEXT =
-  "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
+export const GENERIC_RUN_FAILURE_TEXT = "OpenClaw couldn’t finish this reply.";
 export function makeTestModel(id: string, contextTokens: number) {
   return createModelFixture(id, id, {
     contextWindow: contextTokens,
@@ -247,8 +246,6 @@ vi.mock("./agent-runner-utils.js", async (importOriginal) => ({
   buildEmbeddedRunExecutionParams: (
     params: Parameters<typeof buildEmbeddedRunExecutionParams>[0],
   ) =>
-    // Most execution tests isolate fallback policy from config/channel discovery. Ownership
-    // regressions opt into the production builder so queue metadata must cross the real boundary.
     productionBuilder.current
       ? productionBuilder.current(params)
       : {
@@ -346,6 +343,7 @@ export async function loadActualRunCliAgentForTest(): Promise<RunCliAgent> {
 
 export type FallbackRunnerParams = TestModelFallbackRunnerParams & {
   sessionId?: string;
+  onCliSlotSuspension?: (suspension: SessionSuspensionParams) => void;
   abortSignal?: AbortSignal;
   classifyResult?: (params: {
     result: { payloads?: Array<{ text?: string; isError?: boolean; isReasoning?: boolean }> };
@@ -408,7 +406,6 @@ export function createMockTypingSignaler(): TypingSignaler {
 
 export function createFollowupRun(overrides: Partial<FollowupRun["run"]> = {}): FollowupRun {
   const followup = createTestFollowupRun({
-    // Missing fixture modalities trigger real provider catalog discovery during execution.
     thinkingCatalog: [
       { provider: "anthropic", id: "claude", input: ["text"] },
       { provider: "anthropic", id: "claude-opus-4-7", input: ["text", "image"] },
@@ -422,7 +419,6 @@ export function createFollowupRun(overrides: Partial<FollowupRun["run"]> = {}): 
       { provider: "codex-cli", id: "gpt-5.5", input: ["text", "image"] },
     ],
   });
-  // Execution fixtures exercise runtime hints and select thinking themselves.
   delete followup.run.thinkLevel;
   delete followup.run.skipProviderRuntimeHints;
   Object.assign(followup.run, overrides);
@@ -500,10 +496,9 @@ export function expectBlockReplyCall(
   expectMockCallArgFields(onBlockReply, index, "block reply payload", fields);
 }
 
-// Production derives an agent SQLite file from this directory; never share /tmp across suites.
 export function makeTestSessionStorePath(): string {
   return path.join(
-    useAutoCleanupTempDirTracker(onTestFinished).make("openclaw-agent-execution-store-"),
+    useSessionStoreTempDirs(onTestFinished, "openclaw-agent-execution-store-").make(),
     "sessions.json",
   );
 }
@@ -570,8 +565,6 @@ export function createNonDirectFailureSessionCtx(
 }
 
 export async function setupAgentRunnerExecutionTestState() {
-  // Each suite awaits collection readiness after its imported mock harnesses register.
-  // Hook timeouts cannot cancel imports; cleanup must not overtake module readiness.
   await getExecuteAgentTurnForTest();
 
   beforeEach(() => {
@@ -602,7 +595,6 @@ export async function setupAgentRunnerExecutionTestState() {
   });
 
   afterEach(() => {
-    // Fake-timer tests must not leak into --isolate=false peers.
     vi.useRealTimers();
     cliBackendsTesting.resetDepsForTest();
     clearRuntimeConfigSnapshot();

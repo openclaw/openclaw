@@ -11,6 +11,7 @@ import {
   resolveNativeSharedAuthStorePath as resolveSharedAuthStorePath,
 } from "../agents/auth-profiles/path-resolve.native.js";
 import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
+import { isLeftoverFolder } from "../agents/session-dirs.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { safeStatSync } from "../infra/path-guards.js";
@@ -67,10 +68,10 @@ export function listOrphanAgentDirs(
         const dirName = entry.name;
         const agentId = normalizeAgentId(dirName);
         const nestedAgentDir = path.join(agentsRoot, dirName, "agent");
-        // Reserved system ids own state but cannot appear in the configured roster.
         if (
           !safeStatSync(nestedAgentDir)?.isDirectory() ||
           isReservedSystemAgentId(agentId) ||
+          isLeftoverFolder(path.join(agentsRoot, dirName), [...configuredIds]) ||
           isSharedAuthStoreOwner({
             ownership: sharedAuthOwnership,
             agentAuthDbPath: resolveAuthProfileDatabasePath(nestedAgentDir),

@@ -7,6 +7,7 @@ type Task = {
   calls: number;
   inclusiveMs: number;
   cpuMs: number;
+  maxCpuMs: number;
   durations: number[];
   exclusiveMs: number;
   maxSegmentMs: number;
@@ -25,34 +26,43 @@ let frame: Frame | undefined;
 let window = "startup";
 let detailed = false;
 let materializationStart = getSessionRowSelectionMetrics().materialization;
-let search = {
-  executions: 0,
-  matches: 0,
-  initialBuilds: 0,
-  repeatBuilds: 0,
-  staticFactChanges: 0,
-  cpuMs: 0,
-  elapsedMs: 0,
-  filters: [] as Record<string, unknown>[],
-};
-let presentation = {
-  calls: 0,
-  misses: 0,
-  ids: new Set<number>(),
-  reads: new Map<number, Set<number>>(),
-  acrossReads: new Map<number, Set<number>>(),
-};
-let materialization = {
-  first: 0,
-  repeated: 0,
-  identicalRow: 0,
-  identicalSource: 0,
-  materializedReplacements: 0,
-  factsReplacements: 0,
-  changedFields: {} as Record<string, number>,
-  sourceChangedFields: {} as Record<string, number>,
-  rowChangedFields: {} as Record<string, number>,
-};
+function createSearchMetrics() {
+  return {
+    executions: 0,
+    matches: 0,
+    initialBuilds: 0,
+    repeatBuilds: 0,
+    staticFactChanges: 0,
+    cpuMs: 0,
+    elapsedMs: 0,
+    filters: [] as Record<string, unknown>[],
+  };
+}
+function createPresentationMetrics() {
+  return {
+    calls: 0,
+    misses: 0,
+    ids: new Set<number>(),
+    reads: new Map<number, Set<number>>(),
+    acrossReads: new Map<number, Set<number>>(),
+  };
+}
+function createMaterializationMetrics() {
+  return {
+    first: 0,
+    repeated: 0,
+    identicalRow: 0,
+    identicalSource: 0,
+    materializedReplacements: 0,
+    factsReplacements: 0,
+    changedFields: {} as Record<string, number>,
+    sourceChangedFields: {} as Record<string, number>,
+    rowChangedFields: {} as Record<string, number>,
+  };
+}
+let search = createSearchMetrics();
+let presentation = createPresentationMetrics();
+let materialization = createMaterializationMetrics();
 const bucket = (label: string) => {
   let value = tasks.get(label);
   if (!value) {
@@ -60,6 +70,7 @@ const bucket = (label: string) => {
       calls: 0,
       inclusiveMs: 0,
       cpuMs: 0,
+      maxCpuMs: 0,
       durations: [],
       exclusiveMs: 0,
       maxSegmentMs: 0,
@@ -103,7 +114,9 @@ export function r2Task<T>(name: string, run: () => T, phase?: string): T {
     const task = bucket(current.label);
     task.calls++;
     task.inclusiveMs += end - at;
-    task.cpuMs += (cpu.user + cpu.system) / 1000;
+    const cpuMs = (cpu.user + cpu.system) / 1000;
+    task.cpuMs += cpuMs;
+    task.maxCpuMs = Math.max(task.maxCpuMs, cpuMs);
     task.durations.push(end - at);
     frame = parent;
     if (parent) {
@@ -310,41 +323,19 @@ function snapshot() {
     },
   };
 }
-Reflect.set(globalThis, "sessionRowChurnProbe", {
+export const sessionRowChurnProbe = {
+  count(name: string) {
+    bucket(name).calls++;
+  },
   begin(label: string, detail = false) {
     materializationStart = getSessionRowSelectionMetrics().materialization;
     detailed = detail;
     window = label;
     tasks.clear();
     firstSearch.clear();
-    search = {
-      executions: 0,
-      matches: 0,
-      initialBuilds: 0,
-      repeatBuilds: 0,
-      staticFactChanges: 0,
-      cpuMs: 0,
-      elapsedMs: 0,
-      filters: [],
-    };
-    presentation = {
-      calls: 0,
-      misses: 0,
-      ids: new Set(),
-      reads: new Map(),
-      acrossReads: new Map(),
-    };
-    materialization = {
-      first: 0,
-      repeated: 0,
-      identicalRow: 0,
-      identicalSource: 0,
-      materializedReplacements: 0,
-      factsReplacements: 0,
-      changedFields: {},
-      sourceChangedFields: {},
-      rowChangedFields: {},
-    };
+    search = createSearchMetrics();
+    presentation = createPresentationMetrics();
+    materialization = createMaterializationMetrics();
   },
   snapshot,
   live() {
@@ -358,4 +349,5 @@ Reflect.set(globalThis, "sessionRowChurnProbe", {
     }
     return { aliveReturnedObjects: alive, weakReferences: returnedRefs.size };
   },
-});
+};
+Reflect.set(globalThis, "sessionRowChurnProbe", sessionRowChurnProbe);

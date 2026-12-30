@@ -24,8 +24,6 @@ const providers = [
   },
 ];
 
-// Fixed synthetic evidence exercises the real registered adapter, credentialed HTTP,
-// native response decoding, and all three result primitives without customer data.
 const batch: DecisionBatchV2 = {
   state: { type: "text", text: "A square is entirely red. It contains no blue." },
   questions: {
@@ -43,8 +41,18 @@ const batch: DecisionBatchV2 = {
   },
 };
 
+const enabledProviders = providers.filter(
+  (row) => process.env.OPENCLAW_LIVE_TEST === "1" && Boolean(process.env[row.key]),
+);
+
+if (enabledProviders.length === 0) {
+  it("Decision provider live coverage disabled (opt-in)", () => {
+    expect(enabledProviders).toHaveLength(0);
+  });
+}
+
 for (const row of providers) {
-  it.runIf(process.env.OPENCLAW_LIVE_TEST === "1" && Boolean(process.env[row.key]))(
+  it.runIf(enabledProviders.includes(row))(
     `evaluates a synthetic batch through native ${row.provider}`,
     async () => {
       const apiKey = process.env[row.key];
@@ -60,8 +68,6 @@ for (const row of providers) {
         }),
       );
       assert(provider, "The native Decision V2 provider must register");
-      // Use the supported prepared model transport for protected-store HTTPS egress.
-      // Never load or change the operator Gateway config/auth store.
       const model = attachModelProviderRequestTransport(
         { provider: row.provider, id: row.model, name: row.model },
         process.env.HTTPS_PROXY || process.env.https_proxy
@@ -80,7 +86,6 @@ for (const row of providers) {
         throw new Error(`${row.provider} live contract unavailable: ${outcome.reason}`);
       }
       const { answers, model: servedModel, usage } = outcome.result;
-      // Retain the paid synthetic result even if a semantic assertion fails.
       console.log(JSON.stringify({ provider: row.provider, model: servedModel, answers, usage }));
       expect(validateDecisionResultV2(batch, outcome.result)).toBe(true);
       expect(answers.color).toMatchObject({ type: "choice", choice: "red" });

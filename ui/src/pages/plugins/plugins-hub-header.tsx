@@ -20,6 +20,8 @@ export function PluginsHubHeader(props: {
   subtitle?: JSX.Element;
   wide?: boolean;
   class?: string;
+  actions?: JSX.Element;
+  filter?: () => JSX.Element;
   secondaryAction?: {
     label: string;
     icon?: JSX.Element;
@@ -27,12 +29,25 @@ export function PluginsHubHeader(props: {
   };
 }) {
   const runtimeConfig = projectRuntimeConfig(useApplication().runtimeConfig);
-  // Templates is experimental; its tab follows the same flag as its route.
   const templates = () => isTemplatesAvailable(runtimeConfig.read().state) === true;
+  const secondaryAction = () =>
+    props.secondaryAction && (
+      <button
+        type="button"
+        class={[
+          "btn btn--sm plugins-hub-header__secondary oc-action oc-action-secondary",
+          { "btn--icon": Boolean(props.secondaryAction.icon) },
+        ]}
+        aria-label={props.secondaryAction.label}
+        title={props.secondaryAction.icon ? props.secondaryAction.label : undefined}
+        onClick={() => props.secondaryAction?.onClick()}
+      >
+        {props.secondaryAction.icon ?? props.secondaryAction.label}
+      </button>
+    );
   return (
     <HubPageHeader<PluginsHubTab>
       active={props.active}
-      // The section is named Customize; its Plugins tab keeps the Plugins heading.
       title={props.active === "plugins" ? t("tabs.plugins") : undefined}
       subtitle={props.subtitle}
       wide={props.wide}
@@ -58,20 +73,15 @@ export function PluginsHubHeader(props: {
       docsUrl={PLUGINS_HUB_DOCS_URLS[props.active]}
       class={props.class ? `plugins-hub-header ${props.class}` : "plugins-hub-header"}
       actions={
-        props.secondaryAction && (
-          <button
-            type="button"
-            class={[
-              "btn btn--sm plugins-hub-header__secondary oc-action oc-action-secondary",
-              { "btn--icon": Boolean(props.secondaryAction.icon) },
-            ]}
-            aria-label={props.secondaryAction.label}
-            title={props.secondaryAction.icon ? props.secondaryAction.label : undefined}
-            onClick={() => props.secondaryAction?.onClick()}
-          >
-            {props.secondaryAction.icon ?? props.secondaryAction.label}
-          </button>
-        )
+        props.actions ??
+        (props.filter ? (
+          <div class="plugins-hub-header__actions row">
+            {props.filter()}
+            {secondaryAction()}
+          </div>
+        ) : (
+          secondaryAction()
+        ))
       }
     />
   );

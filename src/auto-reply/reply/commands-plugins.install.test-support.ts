@@ -26,7 +26,6 @@ export function clawHubInstallResult(pluginId: string, clawhubPackage: string, o
   };
 }
 
-/** These command fixtures stub persistence; project only its recorded install arguments. */
 export function committedPluginMetadata(
   params: Parameters<typeof persistPluginInstall>[0] | undefined,
 ) {

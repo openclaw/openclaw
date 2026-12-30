@@ -6,16 +6,15 @@ type SessionActorObservation = {
   settled(outcome: SessionActorSettlement | "stale-version" | "read" | "rejected"): void;
 };
 
-const commands = channel("openclaw.session.actor.command");
 const sequence = resolveGlobalSingleton(Symbol.for("openclaw.sessionActorCommandSequence"), () => ({
   value: 0,
 }));
 const unobserved: SessionActorObservation = { settled() {} };
 
-/** Census only: no session identifiers, payloads, or inferred database/transaction counts. */
 export function observeSessionActorCommand(
   phase: SessionActorPhase | "read",
 ): SessionActorObservation {
+  const commands = channel("openclaw.session.actor.command");
   if (!commands.hasSubscribers) {
     return unobserved;
   }

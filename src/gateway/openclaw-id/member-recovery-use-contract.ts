@@ -1,4 +1,3 @@
-/** Owner-visible evidence; no signing material and no authority to approve another browser. */
 export type MemberRecoveryUse = {
   seq: number;
   accountId: string;

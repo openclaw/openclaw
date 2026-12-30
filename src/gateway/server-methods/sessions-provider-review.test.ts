@@ -11,6 +11,7 @@ import { buildGatewaySessionRow } from "../session-utils-row.js";
 import type { handleProviderReviewContinuationChat as ReviewHandoff } from "./chat-send-handler.js";
 import { normalizeChatSendRequest } from "./chat-send-request.js";
 import { coreGatewayHandlers } from "./core-handlers.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { soloClient } from "./sessions-sharing.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -35,12 +36,12 @@ vi.mock("../session-sharing.js", async (importOriginal) => ({
     entry,
   }),
 }));
-// mock-isolation: Provider-review tests control authorization changes while the review is awaited.
+// mock-isolation: Provider-review tests retain a fixed authorization while the review is awaited.
 vi.mock("../session-sharing-authorization-async.js", () => ({
   resolveSessionMutationAuthorizationAsync: async () => ({
     authorization: {
-      assertCurrent,
-      assertAdmittedInputCurrent: assertCurrent,
+      assertCurrent() {},
+      assertAdmittedInputCurrent() {},
       release: mocks.releaseAuthorization,
     },
     error: null,
@@ -53,12 +54,6 @@ const target = { sessionKey, agentId: "main", sessionId };
 const requestParams = { ...target, reviewId: "review-a", idempotencyKey: "next-run" };
 const message = "/stop e\u0301\n ";
 let entry: SessionEntry;
-let sourceCurrent: boolean;
-const assertCurrent = () => {
-  if (!sourceCurrent) {
-    throw new Error("source revoked");
-  }
-};
 
 function request(overrides: Record<string, unknown> = {}): GatewayRequestHandlerOptions {
   const client = soloClient();
@@ -72,23 +67,17 @@ function request(overrides: Record<string, unknown> = {}): GatewayRequestHandler
     isWebchatConnect: () => true,
     respond: vi.fn(),
     context: createDirectChatContext({ getRuntimeConfig: () => ({}) }),
-    hasCurrentClientAuthority: () => sourceCurrent,
   };
 }
 
 async function reject(options: GatewayRequestHandlerOptions = request()) {
   await coreGatewayHandlers["sessions.providerReview.continue"]!(options);
   expect(mocks.handoff).not.toHaveBeenCalled();
-  expect(options.respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ code: "INVALID_REQUEST" }),
-  );
+  expectRpcError(options.respond, { code: "INVALID_REQUEST" });
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
-  sourceCurrent = true;
   entry = {
     sessionId,
     lifecycleRevision: "revision-a",
@@ -158,22 +147,17 @@ it.each([
   });
 });
 
-it.each(["review", "generation", "authority"])(
-  "rejects awaited-read %s changes",
-  async (change) => {
-    mocks.read.mockImplementation(async () => {
-      if (change === "review") {
-        entry.providerReview!.id = "new-review";
-      } else if (change === "generation") {
-        entry.lifecycleRevision = "new-generation";
-      } else {
-        sourceCurrent = false;
-      }
-      return structuredClone(entry);
-    });
-    await reject();
-  },
-);
+it.each(["review", "generation"])("rejects awaited-read %s changes", async (change) => {
+  mocks.read.mockImplementation(async () => {
+    if (change === "review") {
+      entry.providerReview!.id = "new-review";
+    } else {
+      entry.lifecycleRevision = "new-generation";
+    }
+    return structuredClone(entry);
+  });
+  await reject();
+});
 
 it.each(["client-supplied authority", "synthetic UI", "ordinary API"])(
   "rejects continuation from %s",

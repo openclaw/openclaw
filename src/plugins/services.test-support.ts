@@ -30,6 +30,7 @@ export const createServiceCronHost = (): PluginServiceCronHost => ({
   readEventSources: vi.fn<PluginServiceCronHost["readEventSources"]>(async () => []),
   runEvent: vi.fn<PluginServiceCronHost["runEvent"]>(async () => ({ kind: "invalidated" })),
   getJob: vi.fn<PluginServiceCronHost["getJob"]>(),
+  readJob: vi.fn<PluginServiceCronHost["readJob"]>(async () => undefined),
   enqueueRun: vi.fn<PluginServiceCronHost["enqueueRun"]>(),
   status: vi.fn<PluginServiceCronHost["status"]>(async () => ({
     enabled: true,
@@ -38,6 +39,7 @@ export const createServiceCronHost = (): PluginServiceCronHost => ({
     storage: "sqlite",
     sqlitePath: "/synthetic/openclaw.sqlite",
     jobs: 0,
+    reauthorizationRequired: 0,
     nextWakeAtMs: null,
   })),
   list: vi.fn<PluginServiceCronHost["list"]>(),

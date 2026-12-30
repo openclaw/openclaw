@@ -29,7 +29,6 @@ fixture.describe("sidebar session row tint", () => {
         <style>.sidebar{width:280px}.sidebar-recent-session,.sidebar-zone-entry .sidebar-recent-session{transition:none}</style></head>
         <body><aside class="sidebar"><div class="sidebar-shell">${rows}</div></aside></body></html>`,
       );
-      // Force real :hover selectors without timed mouse motion or transitions.
       const cdp = await page.context().newCDPSession(page);
       await cdp.send("DOM.enable");
       await cdp.send("CSS.enable");
@@ -93,13 +92,10 @@ fixture.describe("sidebar session row tint", () => {
                 : active && !colored
                   ? "--text"
                   : "--session-color";
-              // Neutral active paint differs by mode and strengthens on hover;
-              // multiselection keeps its independent accent wash over either state.
               const tints =
                 mode === "light"
                   ? { idle: 0.09, hover: 0.14, active: 0.06, activeHover: 0.09 }
                   : { idle: 0.12, hover: 0.18, active: 0.08, activeHover: 0.11 };
-              // An open colored row keeps its tag color one step stronger.
               const alpha = selected
                 ? 0.14
                 : active && colored
@@ -111,7 +107,6 @@ fixture.describe("sidebar session row tint", () => {
               const metadata = [".sidebar-recent-session__subtitle", ".session-row-trail"].map(
                 (selector) => {
                   const textStyle = getComputedStyle(row.querySelector(selector)!);
-                  // Composite the text over the row and its actual opaque sidebar.
                   paint(fill.backgroundColor);
                   ctx.fillStyle = textStyle.color;
                   ctx.globalAlpha = Number(textStyle.opacity);

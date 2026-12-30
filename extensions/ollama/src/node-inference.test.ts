@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { text } from "node:stream/consumers";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { withServer } from "openclaw/plugin-sdk/test-env";
@@ -57,21 +58,22 @@ async function withOllamaServer(
     baseUrl: string,
     chatRequests: Record<string, unknown>[],
     requests: string[],
-    canceled: string[],
   ) => Promise<void>,
   options?: {
     models: Array<Record<string, unknown>>;
     loadedModels?: Array<Record<string, unknown>> | false;
     stallPath?: string;
+    onStall?: (path: string) => void;
+    onCanceled?: (path: string) => void;
     stallCount?: number;
     delays?: Partial<Record<string, number>>;
+    onRequest?: (path: string) => void;
     showContextWindow?: number;
     chatContent?: string;
   },
 ): Promise<void> {
   const chatRequests: Record<string, unknown>[] = [];
   const requests: string[] = [];
-  const canceled: string[] = [];
   let stalls = 0;
   const handleRequest = async (request: IncomingMessage, response: ServerResponse) => {
     const path = request.url ?? "/";
@@ -82,9 +84,10 @@ async function withOllamaServer(
       stalls++;
       response.once("close", () => {
         if (!response.writableFinished) {
-          canceled.push(path);
+          options.onCanceled?.(path);
         }
       });
+      options.onStall?.(path);
       return;
     }
     const bodyText = options?.delays && path !== "/api/tags" ? await text(request) : undefined;
@@ -92,10 +95,15 @@ async function withOllamaServer(
       throw new Error("Ollama deadline test received an empty POST body");
     }
     const delay = options?.delays?.[path];
-    if (delay !== undefined) {
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, delay);
-      });
+    const delayed =
+      delay === undefined
+        ? undefined
+        : new Promise<void>((resolve) => {
+            setTimeout(resolve, delay);
+          });
+    options?.onRequest?.(path);
+    if (delayed) {
+      await delayed;
       if (response.destroyed) {
         return;
       }
@@ -142,7 +150,7 @@ async function withOllamaServer(
     (request, response) => {
       void handleRequest(request, response);
     },
-    (baseUrl) => run(baseUrl, chatRequests, requests, canceled),
+    (baseUrl) => run(baseUrl, chatRequests, requests),
   );
 }
 
@@ -308,8 +316,10 @@ async function withAbortTestServer(
   }) => Promise<void>,
   options?: { stallCount?: number },
 ): Promise<void> {
+  const stalled = createDeferred<string>();
+  const canceled = createDeferred<string>();
   await withOllamaServer(
-    (baseUrl, _chats, requests, canceled) => {
+    (baseUrl, _chats, requests) => {
       const controller = new AbortController();
       const context = { sendNodeEvent: async () => undefined, signal: controller.signal };
       const command = commandByName(baseUrl, MODELS);
@@ -326,10 +336,18 @@ async function withAbortTestServer(
           ),
         }),
         cancel: async (inference, reason) => {
-          await vi.waitFor(() => expect(requests).toContain(stallPath));
+          // Keep the server alive through preflight, but surface an early inference failure.
+          const arrived = await Promise.race([
+            stalled.promise,
+            inference.then(() => {
+              throw new Error(`Inference completed before reaching ${stallPath}`);
+            }),
+          ]);
+          expect(arrived).toBe(stallPath);
+          expect(requests).toContain(stallPath);
           controller.abort(new Error(reason));
           await expect(inference).rejects.toThrow(reason);
-          await vi.waitFor(() => expect(canceled).toContain(stallPath));
+          expect(await canceled.promise).toBe(stallPath);
         },
       });
     },
@@ -339,6 +357,8 @@ async function withAbortTestServer(
       showContextWindow: 8192,
       chatContent: "node-only inference",
       stallPath,
+      onStall: stalled.resolve,
+      onCanceled: canceled.resolve,
       ...options,
     },
   );
@@ -381,9 +401,6 @@ describe("node-local Ollama inference cancellation", () => {
     expect(list).not.toHaveBeenCalled();
   });
 
-  // Go through ollama.models without a timeout, because a timeout bypasses the
-  // cache on its own. Keep the cache key stable and prove both cancellation
-  // isolation and later successful reuse.
   it("does not poison shared model metadata after a canceled show request", async () => {
     await withAbortTestServer(
       "/api/show",
@@ -421,24 +438,42 @@ describe("Ollama node inference deadline", () => {
   ] as const)(
     "bounds %s by one inference deadline",
     async (_name, delayMs, timeout, phases, exact) => {
-      await withOllamaServer(
-        async (baseUrl, _chats, requestedPaths) => {
-          const startedAtMs = performance.now();
-          await expect(
-            chat(baseUrl, { model: CHAT_MODEL, prompt: "deadline", timeoutMs: timeout }),
-          ).rejects.toThrow(/timed out|unavailable/);
-          expect(performance.now() - startedAtMs).toBeLessThan(2_000);
-          expect(exact ? requestedPaths : requestedPaths.slice(0, phases)).toEqual(
-            PHASES.slice(0, phases),
-          );
-        },
-        {
-          models: [{ name: CHAT_MODEL }],
-          loadedModels: false,
-          chatContent: "within the requested deadline",
-          delays: Object.fromEntries(delayMs.map((delay, index) => [PHASES[index], delay])),
-        },
-      );
+      const arrivals = PHASES.map(() => createDeferred<void>());
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      try {
+        await withOllamaServer(
+          async (baseUrl, _chats, requestedPaths) => {
+            const startedAtMs = performance.now();
+            const rejected = expect(
+              chat(baseUrl, { model: CHAT_MODEL, prompt: "deadline", timeoutMs: timeout }),
+            ).rejects.toThrow(/timed out|unavailable/);
+            let elapsed = 0;
+            for (let index = 0; index < phases; index++) {
+              await arrivals[index]!.promise;
+              if (index < phases - 1) {
+                const delay = delayMs[index] ?? 0;
+                await vi.advanceTimersByTimeAsync(delay);
+                elapsed += delay;
+              }
+            }
+            await vi.advanceTimersByTimeAsync(timeout - elapsed);
+            await rejected;
+            expect(performance.now() - startedAtMs).toBeLessThan(2_000);
+            expect(exact ? requestedPaths : requestedPaths.slice(0, phases)).toEqual(
+              PHASES.slice(0, phases),
+            );
+          },
+          {
+            models: [{ name: CHAT_MODEL }],
+            loadedModels: false,
+            chatContent: "within the requested deadline",
+            delays: Object.fromEntries(delayMs.map((delay, index) => [PHASES[index], delay])),
+            onRequest: (path) => arrivals[PHASES.indexOf(path)]?.resolve(),
+          },
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
 });
