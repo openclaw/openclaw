@@ -152,16 +152,12 @@ export async function acquireGitSource(params: {
     };
   };
 
-  const probeRun = (argv: string[], cwd?: string) => {
+  const probeOptions = () => {
     const command = params.commandEnv?.();
     // GIT_CONFIG selects a file for `git config` only. Clone ignores it.
-    return runCommandWithTimeout(argv, {
-      ...command,
-      env: { ...command?.env, GIT_CONFIG: undefined },
-      cwd,
-      timeoutMs: workTimeout,
-    });
+    return { ...command, env: { ...command?.env, GIT_CONFIG: undefined }, timeoutMs: workTimeout };
   };
+  const probeRun = (argv: string[]) => runCommandWithTimeout(argv, probeOptions());
   const isGitDir = async (candidate: string) =>
     (await probeRun(["git", "rev-parse", "--resolve-git-dir", candidate])).code === 0;
   // Keep native clone untouched. Check all transport URLs plausible across Git
@@ -178,19 +174,27 @@ export async function acquireGitSource(params: {
       if (local.originGitDir) {
         inputs.clear();
       }
-      inputs.add(absoluteGitStoragePath(params.url, "utf8"));
-      // Git can use a logical PWD pointing to the caller directory. Preserve
-      // literal dot segments in both spellings, even through directory aliases.
+      // Git prefers a matching logical PWD over the physical working directory.
+      // Keep exactly that spelling, including any literal dot segments.
+      let absolute = absoluteGitStoragePath(params.url, "utf8");
       const command = params.commandEnv?.();
       const pwd = command?.env?.PWD ?? (command?.baseEnv ?? process.env).PWD;
       if (pwd && path.isAbsolute(pwd) && pwd !== process.cwd()) {
-        const logical = fs.statSync(pwd, { throwIfNoEntry: false });
+        const logical = safeStatSync(pwd);
         const physical = fs.statSync(process.cwd());
         if (logical?.dev === physical.dev && logical.ino === physical.ino) {
-          inputs.add(`${pwd}${path.sep}${params.url}`);
+          absolute = `${pwd}${path.sep}${params.url}`;
         }
       }
+      inputs.add(absolute);
     }
+    // Keep the same cwd as clone for relative configuration and template paths.
+    // Explicitly scope repository operations to the private probe instead of -C.
+    const staged = [
+      "git",
+      `--git-dir=${path.join(params.repoDir, ".git")}`,
+      `--work-tree=${params.repoDir}`,
+    ];
     const urls = new Map<string, Buffer>();
     await fs.promises.mkdir(params.repoDir, { recursive: true });
     for (const branchless of [false, true]) {
@@ -198,40 +202,49 @@ export async function acquireGitSource(params: {
       // includes and a branch switch can change the configured remote name.
       await fs.promises.mkdir(path.join(params.repoDir, ".git"));
       try {
-        const init = await probeRun(["git", "init", "--quiet"], params.repoDir);
+        const init = await probeRun([...staged, "init", "--quiet"]);
         if (init.code !== 0) {
           return init;
         }
         if (branchless) {
-          const head = await probeRun(
-            ["git", "symbolic-ref", "HEAD", "refs/openclaw/clone-probe"],
-            params.repoDir,
-          );
+          const head = await probeRun([
+            ...staged,
+            "symbolic-ref",
+            "HEAD",
+            "refs/openclaw/clone-probe",
+          ]);
           if (head.code !== 0) {
             return head;
           }
         }
-        const configured = await probeRun(
-          ["git", "config", "--default", "origin", "--get", "clone.defaultRemoteName"],
-          params.repoDir,
-        );
+        const configured = await probeRun([
+          ...staged,
+          "config",
+          "--default",
+          "origin",
+          "--get",
+          "clone.defaultRemoteName",
+        ]);
         if (configured.code !== 0) {
           return configured;
         }
         const remote = configured.stdout.trim() || "origin";
         for (const input of inputs) {
-          const set = await probeRun(
-            ["git", "config", "--local", "--replace-all", `remote.${remote}.url`, input],
-            params.repoDir,
-          );
+          const set = await probeRun([
+            ...staged,
+            "config",
+            "--local",
+            "--replace-all",
+            `remote.${remote}.url`,
+            input,
+          ]);
           if (set.code !== 0) {
             return set;
           }
-          const result = await runCommandBuffered(["git", "remote", "get-url", "--", remote], {
-            ...params.commandEnv?.(),
-            cwd: params.repoDir,
-            timeoutMs: workTimeout,
-          });
+          const result = await runCommandBuffered(
+            [...staged, "remote", "get-url", "--", remote],
+            probeOptions(),
+          );
           if (result.code !== 0) {
             return result;
           }
@@ -261,19 +274,36 @@ export async function acquireGitSource(params: {
     for (const output of probe.urls.values()) {
       const terminator = process.platform === "win32" && output.at(-2) === 13 ? 2 : 1;
       let url: Buffer = output.at(-1) === 10 ? output.subarray(0, -terminator) : output;
-      if (url.subarray(0, 2).toString() === "~/") {
-        const home = await probeRun([
-          "git",
-          "-c",
-          "openclaw.home=~/",
-          "config",
-          "--path",
-          "openclaw.home",
-        ]);
-        if (home.code !== 0) {
-          return await failure({ action: "resolve source for", ...home });
+      // Ask Git to resolve ~/ and ~user/ without a shell. Keep the remainder
+      // byte-for-byte, including paths that are not valid UTF-8 on POSIX.
+      const slash = url.indexOf("/");
+      const prefix = url.subarray(0, slash + 1);
+      if (prefix[0] === 0x7e && !prefix.includes(":")) {
+        const home = await runCommandBuffered(
+          [
+            "git",
+            "-c",
+            `openclaw.home=${prefix.toString()}`,
+            "config",
+            "--path",
+            "--null",
+            "openclaw.home",
+          ],
+          probeOptions(),
+        );
+        if (
+          home.code !== 0 ||
+          !Buffer.from(prefix.toString()).equals(prefix) ||
+          home.stdout.at(-1) !== 0 ||
+          !path.isAbsolute(home.stdout.subarray(0, -1).toString())
+        ) {
+          return await failure({
+            action: "resolve source for",
+            stdout: "",
+            stderr: "Cannot resolve the Git source home directory.",
+          });
         }
-        url = Buffer.concat([Buffer.from(home.stdout.replace(/\r?\n$/, "")), url.subarray(2)]);
+        url = Buffer.concat([home.stdout.subarray(0, -1), url.subarray(prefix.length)]);
       }
       const originPath = url.length ? params.resolveOriginPath(url) : undefined;
       if (!url.length || (!originPath && /^file:\/\//i.test(url.toString()))) {

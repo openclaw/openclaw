@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
@@ -91,7 +92,12 @@ it("preserves each caller's ref selection against a local repository", async () 
   });
 });
 
-it.each(["remote URL", "template", "home"])(
+it.each([
+  "remote URL",
+  "template",
+  "home",
+  ...(process.platform === "linux" ? ["named home"] : []),
+])(
   "clones the selected source through a %s rewrite and retains the requested origin",
   async (kind) => {
     await withTestDir({ prefix: "openclaw-git-remote-" }, async (root) => {
@@ -121,12 +127,19 @@ it.each(["remote URL", "template", "home"])(
           path.join(root, "rules"),
         );
       }
+      let rewrite = pathToFileURL(source).href;
+      if (kind === "home") {
+        rewrite = "~/source";
+      } else if (kind === "named home") {
+        const { username, homedir } = os.userInfo();
+        rewrite = `~${username}/${path.relative(homedir, source)}`;
+      }
       await git(
         root,
         "config",
         "--file",
         kind === "remote URL" ? path.join(root, "rules") : kind === "template" ? rules : config,
-        `url.${kind === "home" ? "~/source" : pathToFileURL(source).href}.insteadOf`,
+        `url.${rewrite}.insteadOf`,
         url,
       );
       const repoDir = path.join(root, "checkout");
@@ -139,12 +152,15 @@ it.each(["remote URL", "template", "home"])(
           env: {
             HOME: root,
             GIT_CONFIG: path.join(root, "operator-config"),
-            GIT_CONFIG_GLOBAL: config,
+            GIT_CONFIG_GLOBAL:
+              kind === "remote URL" ? path.relative(process.cwd(), config) : config,
             GIT_TEMPLATE_DIR: template,
           },
         }),
         resolveOriginPath: (value) =>
-          kind === "home" ? path.normalize(value.toString()) : fileURLToPath(value.toString()),
+          kind.endsWith("home")
+            ? path.normalize(value.toString())
+            : fileURLToPath(value.toString()),
       });
       expect(result).toEqual({
         ok: true,
@@ -267,16 +283,28 @@ it.skipIf(process.platform === "win32")(
       const aliased = await acquire(path.join(root, "aliased"), logical);
       expect(aliased).toMatchObject({
         ok: true,
-        origins: [{ originPath: mirror }, { originPath: source }],
+        commit: await git(source, "rev-parse", "HEAD"),
+        origins: [{ originPath: source }],
       });
       await git(root, "config", "--file", config, "init.defaultBranch", "staging");
       const branchConfig = path.join(root, "branch-config");
       await git(root, "config", "--file", config, "includeIf.onbranch:staging.path", branchConfig);
       await git(root, "config", "--file", branchConfig, "clone.defaultRemoteName", "upstream");
       await git(root, "config", "--file", branchConfig, "remote.upstream.url", source);
+      // Native branch setup differs by Git version. Compare with this host's clone.
+      const reference = path.join(root, "reference");
+      const cloned = await runCommandWithTimeout(
+        ["git", "clone", "--depth", "1", "--", url, reference],
+        {
+          env: { GIT_CONFIG_GLOBAL: config, PWD: process.cwd() },
+          timeoutMs: 30_000,
+        },
+      );
+      expect(cloned.code).toBe(0);
       const configured = await acquire(path.join(root, "configured"));
       expect(configured).toMatchObject({
         ok: true,
+        commit: await git(reference, "rev-parse", "HEAD"),
         origins: [{ originPath: source }, { originPath: mirror }],
       });
     });
