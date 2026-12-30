@@ -126,7 +126,7 @@ final class ChatHistoryProjectionTests: XCTestCase {
         let placements = ChatForwardedRuns.placements(in: messages.map(ChatTranscriptRow.message))
         XCTAssertEqual(
             messages.map { placements[$0.presentationID]?.showsSource },
-            [true, false, false, nil, nil, nil, nil])
+            [true, false, false, true, true, nil, nil])
     }
 
     func testForwardedMessageFoldsOnlyWhenItHidesSeveralLines() {

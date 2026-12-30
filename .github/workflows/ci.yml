@@ -2888,30 +2888,38 @@ jobs:
         env:
           DIAGNOSTIC_DIR: *ui_e2e_diagnostic_dir
           EVIDENCE_DIR: &ui_e2e_evidence_dir .artifacts/control-ui-e2e-failures/shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
-        shell: python
+        shell: bash
         run: |
-          import os
-          from pathlib import Path
-          import shutil
+          node --input-type=module <<'NODE'
+          import { copyFileSync, globSync, mkdirSync, statSync } from "node:fs";
+          import { join, resolve } from "node:path";
 
-          source = Path(os.environ["DIAGNOSTIC_DIR"])
-          destination = Path(os.environ["EVIDENCE_DIR"])
-          remaining = 64 * 1024 * 1024
-          # Only this mocked-Gateway job exports raw browser state and screenshots.
-          # The JSON includes the final URL and bounded timestamped browser event ring.
-          for name in ("failure.private.json", "failure.private.png", "sidebar-pinning.trace.zip"):
-              for capture in sorted(source.glob("failure-*")):
-                  artifact = capture / name
-                  if not artifact.is_file():
-                      continue
-                  size = artifact.stat().st_size
-                  if size > remaining:
-                      print(f"::warning::Failure evidence budget exceeded; omitted {capture.name}/{name}")
-                      continue
-                  target = destination / capture.name / name
-                  target.parent.mkdir(parents=True, exist_ok=True)
-                  shutil.copyfile(artifact, target)
-                  remaining -= size
+          const source = resolve(process.env.DIAGNOSTIC_DIR);
+          const destination = resolve(process.env.EVIDENCE_DIR);
+          const captures = globSync("failure-*", { cwd: source })
+            .filter((capture) => statSync(join(source, capture), { throwIfNoEntry: false })?.isDirectory())
+            .sort();
+          let remaining = 64 * 1024 * 1024;
+          // Only this mocked-Gateway job exports raw browser state and screenshots.
+          // The JSON includes the final URL and bounded timestamped browser event ring.
+          for (const name of ["failure.private.json", "failure.private.png", "sidebar-pinning.trace.zip"]) {
+            for (const capture of captures) {
+              const artifact = join(source, capture, name);
+              const info = statSync(artifact, { throwIfNoEntry: false });
+              if (!info?.isFile()) {
+                continue;
+              }
+              if (info.size > remaining) {
+                console.log(`::warning::Failure evidence budget exceeded; omitted ${capture}/${name}`);
+                continue;
+              }
+              const captureDestination = join(destination, capture);
+              mkdirSync(captureDestination, { recursive: true });
+              copyFileSync(artifact, join(captureDestination, name));
+              remaining -= info.size;
+            }
+          }
+          NODE
 
       - name: Upload synthetic Control UI failure evidence
         if: failure() && steps.ui_e2e_tests.outcome == 'failure'
@@ -4121,6 +4129,7 @@ jobs:
             scripts/lib/managed-child-process.mts
             scripts/lib/managed-cleanup-handoff.mts
             scripts/lib/numeric-options.mjs
+            scripts/lib/vitest-child-env.mts
             scripts/lib/vitest-cli-mode.mts
             scripts/lib/vitest-outcome.mts
             scripts/lib/vitest-plan-scheduling.mts

@@ -12,7 +12,13 @@ export type SubagentCompletion = {
   outcome?: SubagentCompletionOutcome;
 };
 
-export const SUBAGENT_COMPLETION_OUTCOMES = ["failed", "interrupted", "killed", "timeout"] as const;
+export const SUBAGENT_COMPLETION_OUTCOMES = [
+  "failed",
+  "interrupted",
+  "killed",
+  "timeout",
+  "update",
+] as const;
 type SubagentCompletionOutcome = (typeof SUBAGENT_COMPLETION_OUTCOMES)[number];
 
 function readOutcome(value: unknown): SubagentCompletionOutcome | undefined {

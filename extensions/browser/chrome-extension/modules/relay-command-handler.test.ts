@@ -22,6 +22,7 @@ function createHarness() {
     captureAccess: vi.fn(() => epoch),
     navigateTab: vi.fn(async () => navigationResult),
     requireAccessibleTab: vi.fn(async () => ({ id: 7, windowId: 3 })),
+    requireInputReceipt: vi.fn(async () => ({ id: 7, windowId: 3 })),
     requireNavigatedTab: vi.fn(async () => ({ id: 7, windowId: 3 })),
   };
   const handler = createRelayCommandHandler(dependencies);
@@ -36,6 +37,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("relay authority rechecks", () => {
   it.each([
     ["Runtime.evaluate", undefined, undefined],
+    ["Input.dispatchMouseEvent", { type: "mouseReleased" }, undefined],
     ["Page.navigate", { url: "about:blank#other" }, undefined],
     ["Page.navigate", { url: "about:blank" }, "child"],
   ] as const)("checks access around native %s (%j, %s)", async (method, params, sessionId) => {
@@ -53,6 +55,7 @@ describe("relay authority rechecks", () => {
     expect(command).toBeLessThan(after);
     expect(ctx.navigateTab).not.toHaveBeenCalled();
     expect(ctx.requireNavigatedTab).not.toHaveBeenCalled();
+    expect(ctx.requireInputReceipt).not.toHaveBeenCalled();
     expect(ctx.send).toHaveBeenCalledWith({ type: "result", seq: 1, result: { value: 1 } });
   });
   it("routes root sessionless literal blank navigation through provenance and its post-check", async () => {

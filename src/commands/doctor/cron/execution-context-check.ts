@@ -23,7 +23,6 @@ import {
   resolveScheduledRequester,
   type ScheduledRequesterRef,
 } from "../../../cron/execution-context.js";
-import { isJobOwnerSource } from "../../../cron/job-owner-source.js";
 import { resolveCronSessionTargetSessionKey } from "../../../cron/session-target.js";
 import { rowToCronJob } from "../../../cron/store/row-codec.js";
 import { resolveCronRunToolsAllow } from "../../../cron/tools-allow.js";
@@ -97,8 +96,10 @@ function checkRequesterOwnerReadOnly(
   cfg: OpenClawConfig,
   requester: ScheduledRequesterRef,
   profile: CreatorProfile | undefined,
-  ownerProfileId: string | undefined,
 ): OwnerResult {
+  if (requester.kind !== "unknown" && requester.scopeLimit) {
+    return { owner: false, check: "checked" };
+  }
   switch (requester.kind) {
     case "unknown":
       return { owner: false, check: "checked" };
@@ -119,7 +120,7 @@ function checkRequesterOwnerReadOnly(
         profile.githubLogin,
       );
       const admin = operatorScopeSatisfied("operator.admin", role?.scopes ?? []);
-      return { owner: false, check: admin ? "unverified" : "checked" };
+      return { owner: admin, check: "checked" };
     }
     case "channel": {
       const { channel, accountId, senderId } = requester.requester;
@@ -131,35 +132,8 @@ function checkRequesterOwnerReadOnly(
       );
       return { owner: false, check: linkable ? "unverified" : "checked" };
     }
-    case "operator-source": {
-      const { snapshot } = requester.source;
-      const { profileId, scopes, openclawIdPrincipal } = snapshot;
-      if (!operatorScopeSatisfied("operator.admin", scopes)) {
-        return { owner: false, check: "checked" };
-      }
-      if (openclawIdPrincipal || !isJobOwnerSource(snapshot, ownerProfileId, cfg)) {
-        return { owner: false, check: "unverified" };
-      }
-      const current = checkRequesterOwnerReadOnly(
-        cfg,
-        { kind: "profile", profileId },
-        profile,
-        ownerProfileId,
-      );
-      return typeof profile === "object" && current.check === "unverified"
-        ? { owner: true, check: "checked" }
-        : current;
-    }
   }
   return { owner: false, check: "unverified" };
-}
-
-function readRequester(job: CronStoredJob): ScheduledRequesterRef | undefined {
-  try {
-    return resolveScheduledRequester(job);
-  } catch {
-    return undefined;
-  }
 }
 
 function resolveCliBackend(cfg: OpenClawConfig, agentId: string, job: CronStoredJob) {
@@ -224,23 +198,14 @@ async function reviewJob(
     entry = await readParentEntry(cfg, parent.agentId, parent.sessionKey);
     parentRow = parentRowFactsFromEntry(entry);
   }
-  const requester = parent
-    ? resolveScheduledRequester(job)
-    : job.operatorSource
-      ? readRequester(job)
-      : undefined;
+  const requester = parent || job.ownerProfileId ? resolveScheduledRequester(job) : undefined;
   if (requester) {
-    const requesterProfileId =
-      requester.kind === "operator-source"
-        ? requester.source.snapshot.profileId
-        : requester.kind === "profile"
-          ? requester.profileId
-          : undefined;
+    const requesterProfileId = requester.kind === "profile" ? requester.profileId : undefined;
     const requesterProfile =
       requesterProfileId && requesterProfileId !== (actor?.type === "human" ? actor.id : undefined)
         ? await readCreatorProfile(env, requesterProfileId)
         : profile;
-    owner = checkRequesterOwnerReadOnly(cfg, requester, requesterProfile, job.ownerProfileId);
+    owner = checkRequesterOwnerReadOnly(cfg, requester, requesterProfile);
   }
   const runSessionKey =
     job.sessionTarget === "main"

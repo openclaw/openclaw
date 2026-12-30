@@ -1,4 +1,5 @@
 import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
+import { formatConversationRef } from "../shared/conversation-ref.js";
 
 export function normalizeConversationPeerId(channel: string, value: string): string {
   let normalized = value.trim();
@@ -9,24 +10,6 @@ export function normalizeConversationPeerId(channel: string, value: string): str
   return normalized.replace(/^(user|channel|group|conversation|room|dm|thread):/i, "").trim();
 }
 
-export function buildConversationRef(params: {
-  channel: string;
-  accountId: string;
-  kind: "channel" | "direct" | "group";
-  peerId: string;
-  parentConversationRef?: string;
-  threadId?: string;
-}): string {
-  const hash = sha256HexPrefixCore(
-    JSON.stringify([
-      params.channel,
-      params.accountId,
-      params.kind,
-      params.peerId,
-      params.parentConversationRef ?? "",
-      params.threadId ?? "",
-    ]),
-    32,
-  );
-  return `conv_${hash}`;
+export function buildConversationRef(params: Parameters<typeof formatConversationRef>[0]): string {
+  return formatConversationRef(params, sha256HexPrefixCore);
 }
