@@ -34,7 +34,7 @@ Pick a provider, authenticate, then set the default model as `provider/model`.
 - [DeepInfra](/providers/deepinfra)
 - [fal](/providers/fal)
 - [Fireworks](/providers/fireworks)
-- [HIPS (open-weight models)](/providers/hips)
+- [HIPS (chat, image and speech models)](/providers/hips)
 - [Kie AI](/providers/kie)
 - [MiniMax](/providers/minimax)
 - [Mistral](/providers/mistral)

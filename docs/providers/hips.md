@@ -1,9 +1,9 @@
 ---
-summary: "HIPS setup for open-weight models"
+summary: "HIPS setup for chat, image, speech and embedding models"
 title: "HIPS"
 read_when:
   - You want to run HIPS models in OpenClaw
-  - You want open-weight models behind one OpenAI-compatible API
+  - You want open-weight and proprietary models behind one API key
 ---
 
 [HIPS](https://hips.com) is an AI inference marketplace on a distributed GPU network. The vendor-maintained external [`@hips-ai/openclaw-provider-hips`](https://github.com/hips-ai/openclaw-provider-hips) plugin supplies the runtime; OpenClaw carries its catalog and onboarding metadata.
@@ -15,7 +15,7 @@ read_when:
 | Auth env var    | `HIPS_API_KEY`                                                         |
 | Onboarding flag | `--auth-choice hips-api-key`                                           |
 | Direct CLI flag | `--hips-api-key <key>`                                                 |
-| API             | OpenAI-compatible (`openai-completions`)                               |
+| API             | OpenAI-compatible; Claude models use `anthropic-messages`              |
 | Base URL        | `https://ai.hips.com/v1`                                               |
 | Default model   | `hips/deepseek-v4.1-flash`                                             |
 
@@ -70,11 +70,11 @@ export HIPS_API_KEY=...
 
 ## Where requests run
 
-Requests go to the Certified pool with fallback off. The plugin sends the headers `x-hips-pool: certified` and `x-hips-fallback: false`; a header you set yourself wins. See [Security at HIPS](https://hips.com/docs/security).
+Models with a Certified pool run in it, with fallback off. The plugin sends the headers `x-hips-pool: certified` and `x-hips-fallback: false` for them; a header you set yourself wins. Proprietary models run on their maker's terms. See [Security at HIPS](https://hips.com/docs/security).
 
 ## Models
 
-All of these are open-weight models with tool use. The plugin ships more; the command above lists them.
+Chat models with tool use, open-weight and proprietary. The plugin ships more; the command above lists them.
 
 | Model ref                  | Input       | Context | Max output |
 | -------------------------- | ----------- | ------: | ---------: |
@@ -84,6 +84,23 @@ All of these are open-weight models with tool use. The plugin ships more; the co
 | `hips/glm-5.4`             | text, image |      1M |        32k |
 | `hips/qwen3.8-27b`         | text, image |    262k |        32k |
 | `hips/gpt-oss-120b`        | text        |    131k |        32k |
+| `hips/claude-opus-5-5`     | text, image |      1M |        32k |
+| `hips/gemini-helium`       | text, image |      1M |        32k |
+
+## Images, speech and embeddings
+
+The same key covers these. Each row names the default model; the plugin ships more.
+
+| Capability             | Default model                 |
+| ---------------------- | ----------------------------- |
+| Image generation, edit | `hips/ming-image-0.2-design`  |
+| Text to speech         | `hips/kokoro-82m`             |
+| Transcription          | `hips/whisper-large-v3-turbo` |
+| Embeddings             | `hips/qwen3-embedding-8b`     |
+
+```bash
+openclaw infer image generate --model hips/ming-image-0.2-design --prompt "a red square"
+```
 
 ## Related
 

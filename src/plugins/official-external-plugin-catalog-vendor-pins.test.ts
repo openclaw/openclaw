@@ -79,10 +79,10 @@ describe("official external plugin catalog vendor pins", () => {
                 method: "api-key",
                 choiceId: "hips-api-key",
                 choiceLabel: "HIPS API key",
-                choiceHint: "Open-weight models on a distributed GPU network",
+                choiceHint: "Models on a distributed GPU network",
                 groupId: "hips",
                 groupLabel: "HIPS",
-                groupHint: "Open-weight models on a distributed GPU network",
+                groupHint: "Models on a distributed GPU network",
                 optionKey: "hipsApiKey",
                 cliFlag: "--hips-api-key",
                 cliOption: "--hips-api-key <key>",
@@ -92,6 +92,12 @@ describe("official external plugin catalog vendor pins", () => {
             ],
           },
         ],
+        contracts: {
+          embeddingProviders: ["hips"],
+          imageGenerationProviders: ["hips"],
+          mediaUnderstandingProviders: ["hips"],
+          speechProviders: ["hips"],
+        },
       },
     });
     expect(resolveOfficialExternalPluginInstall(entry)).toEqual({
@@ -99,7 +105,7 @@ describe("official external plugin catalog vendor pins", () => {
       npmSpec: "@hips-ai/openclaw-provider-hips@0.1.0",
       defaultChoice: "npm",
       expectedIntegrity:
-        "sha512-yRRnxQzZAa+IxW8KydBCcVN2usj62z/8qf5SAuA0zDnu4vJ30eQmg0QIF42i7Oti0boP6wbyUm2vsY1Ol6smmg==",
+        "sha512-EYHfyjtQuakfbPzL6dPqZEfj5Tqbl/t66Nv+shJXZ9HFosr1oyPbJ1LLNBSLwu3U6DqdDnTYleJ8HmFLEU1LtQ==",
       minHostVersion: ">=2026.12.22",
     });
   });
