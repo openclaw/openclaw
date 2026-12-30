@@ -12,7 +12,7 @@ import { admitCronHostRun } from "./cron-owner-admission.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
 export const CRON_STREAM_SOURCE_CHANGED =
-  "This automation stopped because its owner can no longer run it. Restore the owner's access or choose another owner on the Automations page, then turn it off and on again.";
+  "This automation stopped because its owner can no longer run it. Restore the owner's access, then turn it off and on again. If they’ve left, an administrator can create it again.";
 
 export async function prepareCronStreamSourceAuthority(params: {
   job: CronStoredJob;
