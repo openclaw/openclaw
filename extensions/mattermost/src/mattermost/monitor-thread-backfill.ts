@@ -139,7 +139,7 @@ export function createMattermostThreadBackfill(params: {
             signal.throwIfAborted();
             const access = await resolveMattermostMonitorInboundAccess({
               account,
-              cfg: turn.cfg,
+              cfg: monitor.cfg,
               senderId,
               senderName: names.get(senderId) ?? senderId,
               channelId: turn.channelId,
@@ -155,7 +155,7 @@ export function createMattermostThreadBackfill(params: {
               senderId,
               !storeFailed &&
                 shouldRetainMattermostSenderHistory({
-                  cfg: turn.cfg,
+                  cfg: monitor.cfg,
                   accountId: account.accountId,
                   kind: turn.kind,
                   ingress: access.ingress,

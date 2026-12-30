@@ -187,14 +187,14 @@ export function createMattermostPostHandler(
       });
     };
     const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
-      cfg,
+      cfg: monitor.cfg,
       surface: "mattermost",
     });
     const isControlCommand =
-      allowTextCommands && core.channel.commands.isControlCommandMessage(commandBody, cfg);
+      allowTextCommands && core.channel.commands.isControlCommandMessage(commandBody, monitor.cfg);
     const accessDecision = await resolveMattermostMonitorInboundAccess({
       account,
-      cfg,
+      cfg: monitor.cfg,
       senderId,
       senderName,
       channelId,
@@ -270,7 +270,7 @@ export function createMattermostPostHandler(
       if (accessDecision.ingress.reasonCode === "group_policy_not_allowlisted") {
         if (
           shouldRetainMattermostSenderHistory({
-            cfg,
+            cfg: monitor.cfg,
             accountId: account.accountId,
             kind,
             ingress: accessDecision.ingress,
@@ -299,7 +299,7 @@ export function createMattermostPostHandler(
       return;
     }
 
-    const mentionRegexes = core.channel.mentions.buildMentionRegexes(cfg, route.agentId);
+    const mentionRegexes = core.channel.mentions.buildMentionRegexes(monitor.cfg, route.agentId);
     const wasMentioned =
       kind !== "direct" &&
       (matchesMattermostBotMention(rawText, botUsername) ||
@@ -325,7 +325,7 @@ export function createMattermostPostHandler(
     const shouldRequireMention =
       kind !== "direct" &&
       core.channel.groups.resolveRequireMention({
-        cfg,
+        cfg: monitor.cfg,
         channel: "mattermost",
         accountId: account.accountId,
         groupId: channelId,
@@ -363,7 +363,7 @@ export function createMattermostPostHandler(
     });
     const botThreadMentionRequired = isBotOwnedThread && requireMentionInBotThreads === true;
     const implicitMentions = resolveChannelImplicitMentions({
-      cfg,
+      cfg: monitor.cfg,
       channel: "mattermost",
       accountId: account.accountId,
     });
@@ -584,7 +584,7 @@ export function createMattermostPostHandler(
             wildcardBotConfig?.botLoopProtection,
             channelBotConfig?.botLoopProtection,
           ),
-          defaultsConfig: cfg.channels?.defaults?.botLoopProtection,
+          defaultsConfig: monitor.cfg.channels?.defaults?.botLoopProtection,
           defaultEnabled: true,
           nowMs: post.create_at ?? undefined,
         }

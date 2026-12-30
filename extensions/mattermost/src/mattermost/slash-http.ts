@@ -411,10 +411,10 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       }
 
       const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
-        cfg,
+        cfg: params.cfg,
         surface: "mattermost",
       });
-      const hasControlCommand = core.channel.text.hasControlCommand(commandText, cfg);
+      const hasControlCommand = core.channel.text.hasControlCommand(commandText, params.cfg);
       const storeAllowFrom = normalizeMattermostAllowList(
         await core.channel.pairing
           .readAllowFromStore({
@@ -435,7 +435,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       );
       const decision = await authorizeMattermostCommandInvocation({
         account,
-        cfg,
+        cfg: params.cfg,
         senderId,
         senderName,
         channelId,

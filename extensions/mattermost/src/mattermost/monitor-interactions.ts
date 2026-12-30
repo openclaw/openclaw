@@ -30,7 +30,6 @@ export function registerMattermostInteractions(params: {
   const { account, client, core, pairing, resources, runtime } = monitor;
   const { resolveChannelInfo } = resources;
   const authorizeClick = async (
-    eventMonitor: MattermostMonitorContext,
     channelId: string,
     senderId: string,
     senderName: string,
@@ -38,14 +37,14 @@ export function registerMattermostInteractions(params: {
   ) =>
     await authorizeMattermostCommandInvocation({
       account,
-      cfg: eventMonitor.cfg,
+      cfg: monitor.cfg,
       senderId,
       senderName,
       channelId,
       channelInfo: await resolveChannelInfo(channelId),
       readStoreAllowFrom: pairing.readAllowFromStore,
       allowTextCommands: core.channel.commands.shouldHandleTextCommands({
-        cfg: eventMonitor.cfg,
+        cfg: monitor.cfg,
         surface: "mattermost",
       }),
       hasControlCommand: false,
@@ -65,7 +64,6 @@ export function registerMattermostInteractions(params: {
         }
         const decide = () =>
           authorizeClick(
-            { ...monitor, cfg },
             interaction.payload.channel_id,
             interaction.payload.user_id,
             interaction.userName,
@@ -125,7 +123,6 @@ export function registerMattermostInteractions(params: {
           actionId,
         });
         const decision = await authorizeClick(
-          eventMonitor,
           payload.channel_id,
           payload.user_id,
           payload.user_name ?? "",

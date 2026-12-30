@@ -287,7 +287,7 @@ describe("slash-http cfg threading", () => {
       botToken: "bot-token",
     });
     expect(mockState.authorizeMattermostCommandInvocation).toHaveBeenCalledWith(
-      expect.objectContaining({ cfg: eventCfg }),
+      expect.objectContaining({ cfg: config }),
     );
     expect(mockState.dispatchInbound).toHaveBeenCalledWith(
       expect.objectContaining({
