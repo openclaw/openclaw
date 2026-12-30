@@ -542,6 +542,28 @@ fn installed_handler(id: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
+fn literal_default(file: &Path, mime: &str, id: &str) -> bool {
+    // Generic xdg-mime looks for a literal key at column zero. GIO also
+    // accepts whitespace around '='. Both can report the same router when
+    // only the system cache makes it visible to xdg-mime.
+    let Ok(contents) = std::fs::read_to_string(file) else {
+        return false;
+    };
+    let key = format!("{mime}=");
+    let mut defaults = false;
+    for line in contents.lines() {
+        if line.starts_with('[') {
+            defaults = line == "[Default Applications]";
+        } else if defaults {
+            if let Some(ids) = line.strip_prefix(&key) {
+                return ids.split(';').next() == Some(id);
+            }
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
 fn saved_registration(
     mime: &str,
     generated: &str,
@@ -646,19 +668,17 @@ fn saved_registration(
                     // beside it. Implicit system handlers, missing first
                     // choices and conflicting lookups can lose to a user
                     // cache entry. Keep scanning for an explicit removal.
-                    selected = Some(
-                        if !higher_default
-                            && first.as_str() == gio
-                            && gio != package
-                            && gio == xdg
-                            && (name == "mimeapps.list"
-                                || user_cache.first().is_some_and(|id| id == gio))
-                        {
-                            Registration::Offer
-                        } else {
-                            Registration::Keep
-                        },
-                    );
+                    let offer = !higher_default
+                        && first.as_str() == gio
+                        && gio != package
+                        && gio == xdg
+                        && (!user_cache.is_empty()
+                            || (name == "mimeapps.list" && literal_default(&file, mime, gio)));
+                    selected = Some(if offer {
+                        Registration::Offer
+                    } else {
+                        Registration::Keep
+                    });
                     others.clear();
                     continue;
                 }
@@ -868,7 +888,20 @@ pub(crate) fn register_linux(
     };
     let appimage = app.env().appimage;
     let keep = matches!(action, Registration::Keep | Registration::Offer);
-    let offer = matches!(action, Registration::Offer) && appimage.is_some() && !cached;
+    // A quoted command can also force generic XDG down to the system
+    // cache. Only start a new user list for a directly resolvable command.
+    let offer = matches!(action, Registration::Offer)
+        && appimage.is_some()
+        && (!prior_order.is_empty()
+            || current
+                .as_ref()
+                .and_then(|info| info.commandline())
+                .is_some_and(|line| {
+                    line.to_str()
+                        .and_then(|s| s.split_ascii_whitespace().next())
+                        .and_then(glib::find_program_in_path)
+                        .is_some()
+                }));
     let removed = matches!(action, Registration::Removed);
     let recover_xdg = matches!(action, Registration::RecoverXdg);
     if !installed && ((keep && !offer) || removed) {
@@ -1024,7 +1057,9 @@ pub(crate) fn register_linux(
     }
     if offer {
         // A full rebuild can sort us ahead of the user's existing router.
-        set_position(Some(prior_order.len()))?;
+        if !cached {
+            set_position(Some(prior_order.len()))?;
+        }
         return Ok(());
     }
     if let Registration::Selected { promote_quoted } = action {

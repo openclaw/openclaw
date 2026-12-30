@@ -803,6 +803,21 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("The returning wrapper did not receive its URL")
             wrapper.unlink()
             generated.unlink()
+            # GIO reads this preference. Generic xdg-mime needs the
+            # system index, which a new user cache would outrank.
+            cache.unlink()
+            system_router = router.rename(alternate / router.name)
+            system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
+            spaced = f"[Default Applications]\n{mime} ={system_router.name};\n".encode()
+            preferences.write_bytes(spaced)
+            app = restart_for_registration(inner)
+            for opener in (("xdg-open",), ("gio", "open")):
+                if self.chrome.command(*opener, "openclaw://dashboard") != "router openclaw://dashboard":
+                    raise RuntimeError("A new user index displaced the saved system router")
+            if preferences.read_bytes() != spaced or cache.exists():
+                raise RuntimeError("Startup changed the saved system route")
+            system_router.rename(router)
+            system_cache.unlink()
             saved_router = f"[Default Applications]\n{mime}={router.name};\n".encode()
             preferences.write_bytes(saved_router)
             cache.write_text(f"[MIME Cache]\n{mime}={router.name};\n")
@@ -813,6 +828,12 @@ class GatewaySwitchFixture(GatewayFixture):
             for opener in (("xdg-open",), ("gio", "open")):
                 if self.chrome.command(*opener, "openclaw://dashboard") != "router openclaw://dashboard":
                     raise RuntimeError("The portable image displaced the saved router")
+            listed = cache.read_bytes()
+            generated.unlink()
+            app = restart_for_registration(inner)
+            expect_handler(router.name)
+            if not generated.exists() or cache.read_bytes() != listed or preferences.read_bytes() != saved_router:
+                raise RuntimeError("The surviving cache slot did not restore the portable candidate in place")
             self.chrome.command("xdg-mime", "default", generated.name, mime)
             expect_current_handler(outer)
             if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
