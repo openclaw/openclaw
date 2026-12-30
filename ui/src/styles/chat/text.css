@@ -1492,6 +1492,15 @@
   max-width: var(--chat-prose-measure, calc(var(--chat-text-size) * 38));
 }
 
+.chat-thread .chat-text :where(p, li):has(> code) {
+  /* A chip split at the line end can hang its end padding past the measure. */
+  padding-inline-end: 0.2em;
+}
+
+.chat-thread .chat-activity-group__summary {
+  max-width: var(--chat-prose-measure, calc(var(--chat-text-size) * 38));
+}
+
 .chat-text > * {
   margin-block: 0;
 }
