@@ -12,6 +12,7 @@ import {
   areUiSessionKeysEquivalent,
   areStoredUiSessionKeysEquivalent,
 } from "../lib/sessions/session-key.ts";
+import { isOldSessionPlacementStart } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import {
   clearSessionPlacementRecovery,
   listSessionPlacementRecoveries,
@@ -83,6 +84,7 @@ type PlacementStartupEntry = {
 export default function createApplicationPlacementStartupRuntime(
   params: ApplicationPlacementStartupDependencies,
   publish: () => void,
+  leaveForItsChat: (owner: PlacementStartupOwner) => boolean = () => false,
 ): ApplicationPlacementStartupRuntime {
   const entries = new Map<string, PlacementStartupEntry>();
   const connection = createGatewayConnectionLifecycle(params.gateway.snapshot);
@@ -134,6 +136,15 @@ export default function createApplicationPlacementStartupRuntime(
     }
   };
 
+  const showPaused = (entry: PlacementStartupEntry, recovery: SessionPlacementPausedRecovery) => {
+    entry.work = { kind: "paused", recovery };
+    if (entry.persistRecovery && leaveForItsChat(entry.owner)) {
+      retireEntry(entry);
+    } else {
+      publish();
+    }
+  };
+
   const pauseEntry = (
     entry: PlacementStartupEntry,
     recovery: SessionPlacementRecovery,
@@ -144,8 +155,7 @@ export default function createApplicationPlacementStartupRuntime(
       error,
       entry.persistRecovery,
     );
-    entry.work = { kind: "paused", recovery: paused };
-    publish();
+    showPaused(entry, paused);
   };
 
   const run = (
@@ -186,8 +196,7 @@ export default function createApplicationPlacementStartupRuntime(
           return;
         }
         if (result.status === "paused") {
-          entry.work = { kind: "paused", recovery: result.recovery };
-          publish();
+          showPaused(entry, result.recovery);
           handleGatewaySnapshot(params.gateway.snapshot);
           return;
         }
@@ -349,7 +358,18 @@ export default function createApplicationPlacementStartupRuntime(
       params.gateway.connection.gatewayUrl,
       snapshot.client.recoveryScope,
     )) {
-      start({ recovery, persistRecovery: true, mode: "recover", createdAt: Date.now() });
+      const old =
+        (recovery.phase === "dispatching" || recovery.phase === "sending") &&
+        !findEntry(recovery.sessionKey) &&
+        isOldSessionPlacementStart(recovery.savedAt);
+      const paused =
+        old && pauseSessionPlacementRecovery(recovery, t("newSession.placementStartOld"), true);
+      start({
+        recovery: paused ? paused.recovery : recovery,
+        persistRecovery: true,
+        mode: "recover",
+        createdAt: Date.now(),
+      });
     }
   };
 
@@ -463,7 +483,7 @@ export default function createApplicationPlacementStartupRuntime(
       if (!entry || entry.work.kind !== "paused" || !isCurrent(entry)) {
         return;
       }
-      const { reason, error: _error, ...submission } = entry.work.recovery;
+      const { reason, error: _error, savedAt: _savedAt, ...submission } = entry.work.recovery;
       const recovery: SessionPlacementPendingRecovery = {
         ...submission,
         phase: "dispatching",

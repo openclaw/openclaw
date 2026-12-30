@@ -10,31 +10,37 @@ sidebarTitle: "Session hosting"
 
 ## Host OpenClaw sessions
 
-The macOS menu bar app and the headless node host can host full OpenClaw sessions. Set this on the node, then restart the app or node host:
+The macOS menu bar app and the headless node host can host full OpenClaw sessions. This is on by default, except on Windows and on nodes that offer only [some commands](/cli/connect#offer-only-some-commands).
+
+To use a node only for commands, turn hosting off on the node, then restart the app or node host:
 
 ```json5
 {
   nodeHost: {
-    workerRuns: { enabled: true },
+    workerRuns: { enabled: false },
   },
 }
 ```
 
 <Warning>
-Only enable session hosting on a machine you trust as shared Gateway infrastructure. Hosting consent applies to the device, not to an individual person's ownership of it. Existing session authorization still controls who may dispatch work.
+Pair only machines you trust as shared Gateway infrastructure, or turn session hosting off on them. Hosting applies to the device, not to an individual person's ownership of it. Existing session authorization still controls who may dispatch work.
 </Warning>
+
+<Note>
+In older versions, hosting was off until you turned it on. After an update, a node without a saved `nodeHost.workerRuns.enabled` setting starts hosting sessions. This includes nodes that were added with **Command access only**, because that choice was not saved. Set it to `false` to keep a node for commands only.
+</Note>
 
 Do not start a second CLI node on a Mac that runs the app.
 
-- **New service node:** run the command printed by `openclaw devices join-code`, `openclaw connect <join-url> --service --session-host`. Omit `--session-host` for a command-only node.
-- **Already-paired headless node:**
+- **New service node:** run the command printed by `openclaw devices join-code`, `openclaw connect <join-url> --service --session-host`. Omit `--session-host` for a command-only node; this saves `nodeHost.workerRuns.enabled: false`, unless the setting is already `true` on that machine. Nodes added with an [OpenClaw ID invitation](/cli/connect#openclaw-id-invitations) use the default.
+- **Paired headless node where hosting was turned off:**
 
   ```bash
   openclaw config set nodeHost.workerRuns.enabled true
   openclaw node install --force
   ```
 
-- **Foreground process:** run `openclaw connect <join-url> --session-host`. The join URL is single-use; later, use `openclaw node run --session-host`. See [Reconnect a paired node](/cli/connect#reconnect-a-paired-node).
+- **Foreground process:** run `openclaw connect <join-url>`. The join URL is single-use; later, use `openclaw node run`. Add `--session-host` to host sessions for one run on a node where hosting is turned off. See [Reconnect a paired node](/cli/connect#reconnect-a-paired-node).
 
 A paired node can host a chat as soon as it connects. It runs its own installed OpenClaw, and the Gateway never sends it a build. Workers use the node's HTTP or HTTPS forward proxy, if any. Plugin `before_agent_run` policies run on the Gateway before a node turn starts; see [hook boundaries](/plugins/hooks#choose-a-hook).
 
