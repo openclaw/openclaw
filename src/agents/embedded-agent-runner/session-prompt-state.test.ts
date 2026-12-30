@@ -5,6 +5,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { prepareResolvedToolCall } from "../../../packages/agent-core/src/agent-loop-tool-execution.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { bindAgentToolListingScope, bindAgentToolNodeInvocation } from "../agent-tool-metadata.js";
 import type { CodeModeConfig } from "../code-mode-config.types.js";
 import { runUntilCompleted } from "../code-mode.test-support.js";
@@ -44,6 +45,7 @@ import {
   retireSessionSystemPrompt,
 } from "./session-prompt-state.js";
 import {
+  describeToolPolicyDifference,
   readToolSurfaceCheckpoint,
   resolveSessionToolPolicyDigest,
 } from "./session-tool-checkpoint.js";
@@ -906,39 +908,51 @@ describe("session tool surface", () => {
     expect(definitions(surface([listed]))).toEqual(definitions([listed]));
   });
 
-  it("settles Android UI removal and re-pairing without changing other pinned tools", async () => {
-    const entries: SessionEntry[] = [];
-    const nodes = tool("nodes", "Discover nodes.");
-    const mobileUi = tool("mobile_ui", "Control a paired Android device.");
-    expect(surface([nodes], entries).map(({ name }) => name)).toEqual(["nodes"]);
-    await persist(entries);
-    fixture.reload();
+  it.each(["mobile_ui", "fixture_transfer"])(
+    "settles %s route loss and return without changing other pinned tools",
+    async (nodeToolName) => {
+      const entries: SessionEntry[] = [];
+      const nodes = tool("nodes", "Discover nodes.");
+      const nodeTool = tool(nodeToolName, "Use a compatible paired device.");
+      if (nodeToolName !== "mobile_ui") {
+        setPluginToolMeta(nodeTool, {
+          pluginId: "fixture",
+          optional: false,
+          nodeToolOffer: { commands: ["fixture.fetch"] },
+        });
+      }
+      expect(surface([nodes], entries).map(({ name }) => name)).toEqual(["nodes"]);
+      await persist(entries);
+      fixture.reload();
 
-    const next = surface([tool("nodes", "Changed discovery."), mobileUi], entries);
-    expect(next.map(({ name, description }) => ({ name, description }))).toEqual([
-      { name: nodes.name, description: nodes.description },
-      { name: mobileUi.name, description: mobileUi.description },
-    ]);
-    await persist(entries);
-    fixture.reload();
+      const next = surface([tool("nodes", "Changed discovery."), nodeTool], entries);
+      expect(next.map(({ name, description }) => ({ name, description }))).toEqual([
+        { name: nodes.name, description: nodes.description },
+        { name: nodeTool.name, description: nodeTool.description },
+      ]);
+      await persist(entries);
+      fixture.reload();
 
-    const afterRemoval = prepareSessionToolSurface({
-      state: fixture.state,
-      routeKey,
-      toolPolicy: "policy-a",
-      entries,
-      tools: [nodes],
-      mobileUiUnavailable: true,
-    });
-    expect(afterRemoval.map(({ name }) => name)).toEqual(["nodes"]);
-    await persist(entries);
-    fixture.reload();
-    expect(readSessionSentTools(entries)?.map(({ name }) => name)).toEqual(["nodes"]);
-    expect(surface([nodes, mobileUi], entries).map(({ name }) => name)).toEqual([
-      "nodes",
-      "mobile_ui",
-    ]);
-  });
+      const afterRemoval = prepareSessionToolSurface({
+        state: fixture.state,
+        routeKey,
+        toolPolicy: "policy-a",
+        entries,
+        tools: [nodes],
+        ...(nodeToolName === "mobile_ui"
+          ? { mobileUiUnavailable: true }
+          : { absentPluginNodeOffers: new Map([[nodeToolName, true]]) }),
+      });
+      expect(afterRemoval.map(({ name }) => name)).toEqual(["nodes"]);
+      await persist(entries);
+      fixture.reload();
+      expect(readSessionSentTools(entries)?.map(({ name }) => name)).toEqual(["nodes"]);
+      expect(surface([nodes, nodeTool], entries).map(({ name }) => name)).toEqual([
+        "nodes",
+        nodeToolName,
+      ]);
+    },
+  );
 
   it("checks a guest's message call against the full schema behind a saved short one", async () => {
     const entries: SessionEntry[] = [];
@@ -1618,8 +1632,13 @@ describe("session tool surface", () => {
       expect(flush(lean)?.memoryFlushPin.prefix).toBe("Base.");
       fixture.reload();
       expect(flush(lean)?.memoryFlushPin.prefix).toBe("Base.");
+      using info = vi.spyOn(log, "info").mockImplementation(() => {});
+      const refusals = () =>
+        info.mock.calls.flatMap(([line]) => /reason=(\S+)/u.exec(line)?.[1] ?? []);
       expect(flush(!lean)).toBeUndefined();
+      expect(refusals()).toEqual(["tool-rules"]);
       expect(flush(lean, false)).toBeUndefined();
+      expect(refusals()).toEqual(["tool-rules", "model-without-tools"]);
     },
   );
 
@@ -2131,6 +2150,38 @@ describe("session tool surface", () => {
       ),
     ).toEqual(built);
   });
+
+  it.each([
+    [
+      "a plugin key",
+      { plugins: { entries: { search: { config: { webSearch: { apiKey: "private-value" } } } } } },
+      "plugins.entries.search.config.webSearch",
+    ],
+    [
+      "an empty plugin entry",
+      { plugins: { entries: { search: { config: { webSearch: {} } }, other: {} } } },
+      "plugins.entries.other",
+    ],
+    [
+      "a rule for one sender",
+      { tools: { toolsBySender: { "e164:+15550100": { deny: ["exec"] } } } },
+      "tools.toolsBySender",
+    ],
+  ] as const)(
+    "names the setting behind different tool rules after %s changes",
+    (_, config, path) => {
+      const base = {
+        tools: { toolsBySender: {} },
+        plugins: { entries: { search: { config: { webSearch: {} } } } },
+      };
+      const saved = resolveSessionToolPolicyDigest(base, "main");
+      const current = resolveSessionToolPolicyDigest(
+        { ...base, ...config } as OpenClawConfig,
+        "main",
+      );
+      expect(describeToolPolicyDifference(saved, current)).toBe(path);
+    },
+  );
 
   it.each([false, true])(
     "retains pinned definitions across an allowlist reorder (restored=%s)",
