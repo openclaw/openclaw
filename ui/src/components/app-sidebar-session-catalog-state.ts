@@ -1,3 +1,4 @@
+import { lazyModule } from "solid-js";
 import type {
   SessionCatalog,
   SessionCatalogHost,
@@ -5,9 +6,14 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.ts";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { buildCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
+
+const loadCatalogPages = lazyModule(() =>
+  retryControlUiImport(() => import("./app-sidebar-session-catalog-pages.ts")),
+);
 
 export function excludeSessionCatalogRows(
   catalogs: SessionCatalog[],
@@ -128,7 +134,7 @@ export async function refetchExpandedSessionCatalogPages(params: {
           }
           let pages;
           try {
-            pages = await import("./app-sidebar-session-catalog-pages.ts");
+            pages = await loadCatalogPages();
           } catch (error) {
             return preserveExpandedCatalogHost(
               { ...host, error: sessionCatalogRequestError(error) },
