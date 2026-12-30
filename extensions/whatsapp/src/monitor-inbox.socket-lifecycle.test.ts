@@ -213,6 +213,47 @@ describe("web monitor inbox socket lifecycle", () => {
     }
   });
 
+  it("does not hold a second tool send behind a stalled pause or repeat its readiness query", async () => {
+    const { sendMessageWhatsApp } = await import("./send.js");
+    const { listener, sock } = await startInboxMonitor(vi.fn(async () => {}));
+    controllerContexts.set(DEFAULT_ACCOUNT_ID, {
+      getActiveListener: () => listener,
+      getCurrentSock: () => sock,
+    });
+    const pause = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    sock.sendPresenceUpdate.mockImplementation(async (kind: string) => {
+      if (kind === "paused") {
+        entered.resolve();
+        await pause.promise;
+      }
+    });
+    sock.fetchAccountReachoutTimelock.mockClear();
+    const send = () =>
+      sendMessageWhatsApp("+1555", "reply", {
+        cfg: { channels: { whatsapp: {} } },
+        verbose: false,
+      });
+    try {
+      await send();
+      await entered.promise;
+      expect.soft(sock.fetchAccountReachoutTimelock).toHaveBeenCalledTimes(1);
+      const second = send();
+      try {
+        await vi.waitFor(() => expect(sock.sendMessage).toHaveBeenCalledTimes(2));
+      } finally {
+        pause.resolve();
+        await second;
+      }
+      expect(sock.fetchAccountReachoutTimelock).toHaveBeenCalledTimes(2);
+      expect(sock.sendMessage).toHaveBeenCalledTimes(2);
+    } finally {
+      pause.resolve();
+      controllerContexts.delete(DEFAULT_ACCOUNT_ID);
+      await listener.close();
+    }
+  });
+
   it("clears typing after tool sends and inbound text/media replies", async () => {
     const { listener, sock, inbound } = await primeInboundReplyHandle({
       onMessage: vi.fn(async () => undefined),
@@ -323,7 +364,7 @@ describe("web monitor inbox socket lifecycle", () => {
     await inbound.platform.reply("pong");
     await inbound.platform.sendMedia({ text: "after-reconnect" });
     await inbound.platform.sendComposing();
-    await inbound.platform.sendComposing("paused");
+    await inbound.platform.sendPaused?.();
     expect(replacementSock.sendPresenceUpdate).toHaveBeenCalledWith("paused", "999@s.whatsapp.net");
 
     expect(replacementSock.sendMessage).toHaveBeenNthCalledWith(

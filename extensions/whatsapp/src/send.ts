@@ -224,14 +224,13 @@ export async function sendMessageWhatsApp(
       }
       if (!isWhatsAppNewsletterJid(jid)) {
         await active.assertSendReady?.(to);
-        try {
-          await active.sendComposingTo(to);
-        } catch (err) {
+        const compose = async () => active.sendComposingTo(to);
+        void compose().catch((err: unknown) => {
           logger.warn(
             { err: String(err), jid },
             "failed to send composing presence; continuing message delivery",
           );
-        }
+        });
       }
       const hasExplicitAccountId = Boolean(options.accountId?.trim());
       const accountId = hasExplicitAccountId ? resolvedAccountId : undefined;

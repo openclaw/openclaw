@@ -104,7 +104,8 @@ export type WebInboundCallbackMessage = {
     selfLid?: string | null;
     selfE164?: string | null;
     fromMe?: boolean;
-    sendComposing: (presence?: "composing" | "paused") => Promise<void>;
+    sendComposing: () => Promise<void>;
+    sendPaused?: () => Promise<void>;
     reply: (text: string, options?: MiscMessageGenerationOptions) => Promise<WhatsAppSendResult>;
     sendMedia: (
       payload: AnyMessageContent,

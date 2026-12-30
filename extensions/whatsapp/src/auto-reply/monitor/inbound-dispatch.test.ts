@@ -716,29 +716,36 @@ describe("WhatsApp main route", () => {
   });
 });
 
-it("clears typing when a silent run completes and its dispatcher becomes idle", async () => {
-  const sendComposing = vi.fn(async () => {});
-  const { plan, deliverReply } = await fixture({ msg: message({ platform: { sendComposing } }) });
-  const flow = createReplyDispatcherWithTyping({
-    ...plan.dispatcherOptions,
-    deliver: plan.delivery.deliver,
-  });
-  const typing = createTypingController({
-    onReplyStart: flow.replyOptions.onReplyStart,
-    onCleanup: flow.replyOptions.onTypingCleanup,
-  });
-  flow.replyOptions.onTypingController?.(typing);
-  try {
-    await typing.startTypingLoop();
-    expect(sendComposing.mock.calls).toEqual([[]]);
-    flow.markRunComplete();
-    expect(typing.isActive()).toBe(true);
-    flow.dispatcher.markComplete();
-    await flow.dispatcher.waitForIdle();
-    expect(typing.isActive()).toBe(false);
-    expect(sendComposing.mock.calls).toEqual([[], ["paused"]]);
-    expect(deliverReply).not.toHaveBeenCalled();
-  } finally {
-    typing.cleanup();
-  }
-});
+it.each([false, true])(
+  "honors silent cleanup when the listener can pause: %s",
+  async (supportsPause) => {
+    const sendPaused = vi.fn(async () => {});
+    const sendComposing = vi.fn(async () => {});
+    const { plan, deliverReply } = await fixture({
+      msg: message({ platform: { sendComposing, ...(supportsPause ? { sendPaused } : {}) } }),
+    });
+    const flow = createReplyDispatcherWithTyping({
+      ...plan.dispatcherOptions,
+      deliver: plan.delivery.deliver,
+    });
+    const typing = createTypingController({
+      onReplyStart: flow.replyOptions.onReplyStart,
+      onCleanup: flow.replyOptions.onTypingCleanup,
+    });
+    flow.replyOptions.onTypingController?.(typing);
+    try {
+      await typing.startTypingLoop();
+      expect(sendComposing.mock.calls).toEqual([[]]);
+      flow.markRunComplete();
+      expect(typing.isActive()).toBe(true);
+      flow.dispatcher.markComplete();
+      await flow.dispatcher.waitForIdle();
+      expect(typing.isActive()).toBe(false);
+      expect(sendComposing.mock.calls).toEqual([[]]);
+      expect(sendPaused).toHaveBeenCalledTimes(supportsPause ? 1 : 0);
+      expect(deliverReply).not.toHaveBeenCalled();
+    } finally {
+      typing.cleanup();
+    }
+  },
+);

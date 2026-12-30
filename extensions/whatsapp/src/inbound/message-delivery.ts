@@ -311,7 +311,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
 
     recordAcceptedInboundActivity(options.accountId);
     const chatJid = inbound.remoteJid;
-    const sendComposing = async (presence: "composing" | "paused" = "composing") => {
+    const sendTypingPresence = async (presence: "composing" | "paused") => {
       const currentSock = getCurrentSock();
       if (!currentSock) {
         return;
@@ -419,7 +419,8 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         selfLid: self.lid ?? undefined,
         selfE164: self.e164 ?? undefined,
         fromMe: Boolean(msg.key?.fromMe),
-        sendComposing,
+        sendComposing: () => sendTypingPresence("composing"),
+        sendPaused: () => sendTypingPresence("paused"),
         reply,
         sendMedia,
       },

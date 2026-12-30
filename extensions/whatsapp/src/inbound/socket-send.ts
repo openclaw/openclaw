@@ -274,8 +274,9 @@ export function createWhatsAppSocketSender(
       if (!currentSock) {
         throw new Error(RECONNECT_IN_PROGRESS_ERROR);
       }
+      const ready = verifiedSendReady?.jid === jid && verifiedSendReady?.sock === currentSock;
       const task = async () => {
-        if (jid && presenceLocal === "composing") {
+        if (jid && presenceLocal === "composing" && !ready) {
           await assertCanSendToJid(jid, currentSock);
         }
         return currentSocketOperations(currentSock).sendPresenceUpdate(presenceLocal, jid);
