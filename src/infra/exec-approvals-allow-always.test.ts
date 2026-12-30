@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
+import { applyAllowAlwaysDecision } from "./exec-approvals-allow-always.js";
 import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
 import {
   makeExecutable,
@@ -386,6 +387,54 @@ it("keeps argument grant precedence and rechecks mutable argv on each call", () 
   expect(matchAllowlist(entries, resolution, argv, "linux", cwd)).toBe(previous[0]);
   expect(matchAllowlist(entries, resolution, argv, "linux", "/other")).toBe(fallback);
   expect(matchAllowlist(entries, resolution, argv, "linux")).toBe(fallback);
+});
+
+it("saves a wrapped PowerShell grant for the same direct absolute payload only", async () => {
+  const f = fixture();
+  const launcher = f.exe("nice");
+  const shell = f.exe("pwsh");
+  const child = f.exe("report");
+  const payload = `& "${child}" ok`;
+  const context = { cwd: f.dir, env: f.env, platform: "win32", safeBins: new Set<string>() };
+  const evaluate = (command: string, allowlist: Allowlist = [], priority = "3") => {
+    const shellArgv = [shell, "-NoProfile", "-NonInteractive", "-Command", command];
+    const transportArgv = [launcher, "-n", priority, ...shellArgv];
+    return evaluateShellAllowlistWithAuthorization({
+      ...context,
+      command,
+      allowlist,
+      shellArgv,
+      transportArgv,
+    });
+  };
+  const save = async (command: string) => {
+    const { segments, authorizationPlan } = await evaluate(command);
+    return resolveAllowAlwaysPersistenceDecision({ ...context, segments, authorizationPlan });
+  };
+  const decision = await save(payload);
+  expect(resolveExecApprovalAllowedDecisions({ allowAlwaysPersistence: decision })).toContain(
+    "allow-always",
+  );
+  if (decision.kind !== "patterns") {
+    throw new Error("expected a reusable grant");
+  }
+  const saved = applyAllowAlwaysDecision({ file: { version: 1 }, agentId: "main", decision });
+  const rules = saved?.agents?.main?.allowlist ?? [];
+  expect((await evaluate(payload, rules)).allowlistSatisfied).toBe(true);
+  for (const pattern of [launcher, shell, child]) {
+    const remaining = rules.filter((entry) => entry.pattern !== pattern);
+    expect((await evaluate(payload, remaining)).allowlistSatisfied).toBe(false);
+  }
+  expect((await evaluate(payload, rules, "4")).allowlistSatisfied).toBe(false);
+  expect((await evaluate(payload + " changed", rules)).allowlistSatisfied).toBe(false);
+  for (const command of [
+    "report ok",
+    `& pwsh -Command "${child}" ok`,
+    `& "${f.exe("report-wrapper")}" ok`,
+    `& "${f.exe("python3")}" -c pass`,
+  ]) {
+    expect((await save(command)).kind).toBe("one-shot");
+  }
 });
 
 it("binds the private receiver and empty PowerShell file argument after dispatch", async () => {

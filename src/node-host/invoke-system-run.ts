@@ -722,9 +722,23 @@ async function executeSystemRunPhase(
       : phase.approvalGrantSource === "explicit-approval" && phase.approvalDecision === null
         ? "allow-once"
         : phase.approvalDecision;
+    const dispatch = phase.plannedAllowlistArgv && phase.segments[0]?.resolution?.dispatch;
+    const reviewedEnv = dispatch?.every((launcher) => launcher.executableName === "env")
+      ? dispatch.find((launcher) =>
+          phase.allowlistMatches.some(
+            (rule) => rule.argPattern && rule.pattern === launcher.resolvedRealPath,
+          ),
+        )
+      : undefined;
+    const command = reviewedEnv
+      ? [
+          ...execArgv.slice(0, execArgv.length - reviewedEnv.argv.length + 1),
+          ...reviewedEnv.argv.slice(1),
+        ]
+      : execArgv;
     const execRequest: ExecHostRequest = {
-      command: execArgv,
-      rawCommand: execArgv === phase.argv ? phase.commandText || null : formatExecCommand(execArgv),
+      command,
+      rawCommand: command === phase.argv ? phase.commandText || null : formatExecCommand(command),
       cwd: phase.cwd ?? null,
       env: phase.envOverrides ?? null,
       timeoutMs: phase.timeoutMs ?? null,

@@ -315,10 +315,14 @@ Replace path-only `python3` rules (all arguments) to allow only `python3 safe.py
 **Always allow here** binds arguments and working directory. Reapprove inactive pre-2026.8.1 entries;
 `openclaw update` or `openclaw doctor --fix` removes them.
 
-**POSIX directories containing backslashes:** Older approvals may still match the slash spelling.
-Pause affected jobs. In Devices, remove the old generated entry for the enforcing host and agent, then save.
-With prompts off, retries can fail. Use a session permitting `ask: "on-miss"` and `allowAlways: true`.
-Rerun in the original directory, select **Always allow here**, and verify before resuming.
+**POSIX directories with backslashes** may have older grants matching the slash spelling.
+Pause affected jobs. In Devices, remove the host and agent's old generated entry and save.
+
+**Wrapped commands using symlinks** can fail unattended if the only grant identifies just the target.
+Keep the grant. Verify the symlink and target.
+
+In either case, repeat the command with the same host, agent and directory using
+`ask: "on-miss"` and `allowAlways: true`. Select **Always allow here** and verify an unattended repeat.
 
 | Field              | Meaning                                                              |
 | ------------------ | -------------------------------------------------------------------- |
@@ -338,8 +342,8 @@ In allowlist mode:
 - Every part of a chain (`&&`, `||`, `;`) must be allowed.
 - Redirection and command substitution (`$()` and backticks) are unsupported. Single-quote literal text.
 - Assignments (`NAME=value cmd` or `NAME=value; cmd`) need more than the allowlist, even for single-quoted literals.
-- Arithmetic loops (`for ((…))`) also fail allowlist analysis. If OpenClaw cannot bind an approval to the command, it denies the request before prompting.
-- The macOS app treats any command with shell syntax as not allowed, unless the shell itself is allowlisted.
+- Arithmetic loops (`for ((…))`) fail analysis. Without a valid approval binding, OpenClaw denies before prompting.
+- The macOS app requires an allowlisted shell for shell syntax.
 - Shell wrappers such as `bash -c` keep only these environment overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
   `NO_COLOR`, and `FORCE_COLOR`.
 
@@ -347,12 +351,12 @@ Approve each wrapper (`flock`, `nice`, `sandbox-exec`) separately, even around s
 Verified system `env` without modifiers needs only child approval.
 For wrapped Windows shells, approve shell arguments and use absolute paths.
 
-For unattended jobs, approve private wrappers and interpreters by exact path,
-arguments, and working directory. If an older node can't identify `env` or `nice`,
-specify its installed path or update the node. Required permissions still apply.
+For unattended jobs, approve private wrappers and interpreters by exact path, arguments and directory.
+If an older node can't identify `env` or `nice`, specify its installed path or update the node.
+Required permissions still apply.
 
-After `-` or `--`, only the selected script counts. Commands like `sh - -x report`
-or commands with blank arguments may offer only **Allow once** or **Deny**.
+After `-` or `--`, only the selected script counts. `sh - -x report` and commands with
+blank arguments may offer only **Allow once** or **Deny**.
 
 Linux node login startup can change directories, affecting relative launchers,
 `PATH` lookups, scripts after `-` or `--` and `./-x`. Even absolute paths can fail

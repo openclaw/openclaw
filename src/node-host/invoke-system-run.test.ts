@@ -1530,6 +1530,80 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "lets the Mac app match saved private env arguments before binding the child",
+    async () => {
+      const cwd = fixtureDir("saved-private-env-");
+      const launcher = executable(cwd, "env");
+      const command = [launcher, "printf", "ok"];
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [] } }),
+      );
+      const repeat = { security: "allowlist", ask: "off", cwd, command } as const;
+      await withEnvAsync({ PATH: "/usr/bin:/bin" }, async () => {
+        const saved = await runLocal({
+          ...repeat,
+          ask: "on-miss",
+          approvalDecision: "allow-always",
+        });
+        expectOk(saved.sendInvokeResult);
+        const local = await runLocal(repeat);
+        expect(runArgv(local.runCommand)).toEqual([launcher, "/usr/bin/printf", "ok"]);
+        const mac = await runMac({ ...repeat, runViaResponse: macSuccess() });
+        expectOk(mac.sendInvokeResult, "app-ok");
+        expect(readMacCall(mac.requestExecHost).request).toMatchObject({
+          command,
+          rawCommand: formatExecCommand(command),
+          approvalDecision: null,
+        });
+        const changed = await runMac({ ...repeat, command: [launcher, "printf", "other"] });
+        expect(changed.requestExecHost).not.toHaveBeenCalled();
+        expectError(changed.sendInvokeResult, "allowlist miss");
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "renews only the selected wrapped symlink while keeping an older target grant",
+    async () => {
+      const cwd = fixtureDir("renew-symlink-");
+      const target = executable(cwd, "report");
+      const alias = path.join(cwd, "selected");
+      const other = path.join(cwd, "other");
+      fs.symlinkSync(target, alias);
+      fs.symlinkSync(target, other);
+      const original = {
+        pattern: target,
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern([alias, "item"], cwd),
+        source: "allow-always" as const,
+      };
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [original] } }),
+      );
+      const via = (child: string) => ["/usr/bin/env", child, "item"];
+      const repeat = async (child: string) =>
+        runLocal({ security: "allowlist", ask: "off", cwd, command: via(child) });
+      expectError((await repeat(alias)).sendInvokeResult, "allowlist miss");
+      const renewed = await runLocal({
+        security: "allowlist",
+        ask: "on-miss",
+        cwd,
+        command: via(alias),
+        approvalDecision: "allow-always",
+      });
+      expectOk(renewed.sendInvokeResult);
+      expect(loadExecApprovals().agents?.main?.allowlist).toContainEqual(
+        expect.objectContaining(original),
+      );
+      expect(runArgv((await repeat(alias)).runCommand)).toEqual(via(alias));
+      expect(runArgv((await repeat(target)).runCommand)).toEqual(via(target));
+      expectError((await repeat(other)).sendInvokeResult, "allowlist miss");
+      fs.unlinkSync(alias);
+      fs.symlinkSync(executable(cwd, "replacement"), alias);
+      expectError((await repeat(alias)).sendInvokeResult, "allowlist miss");
+    },
+  );
+
   it.skipIf(process.platform === "win32").each(["outer", "inner"])(
     "reuses the exact %s shell launcher grant only for the saved invocation",
     async (position) => {

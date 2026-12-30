@@ -1300,6 +1300,25 @@ function addAllowAlwaysPattern(
   }
 }
 
+function isResolvedWindowsDispatchPayload(
+  command: string,
+  payload: ExecCommandSegment | undefined,
+) {
+  const resolution = payload?.resolution;
+  if (!resolution) {
+    return false;
+  }
+  return (
+    isDirectWindowsShellPayload(command) &&
+    [...(resolution.dispatch ?? []), resolution.execution].every(
+      (exe) =>
+        exe.resolvedRealPath &&
+        path.isAbsolute(exe.rawExecutable) &&
+        exe.rawExecutable === exe.resolvedPath,
+    )
+  );
+}
+
 async function collectAllowAlwaysPatterns(
   inputSegment: ExecCommandSegment,
   params: Omit<Parameters<typeof resolveAllowAlwaysPatternEntries>[0], "segments">,
@@ -1344,23 +1363,7 @@ async function collectAllowAlwaysPatterns(
       return;
     }
   }
-  if (!trustPlan.shellWrapperExecutable) {
-    const argPattern = buildCwdBoundHashedArgPattern(
-      segment.argv,
-      params.cwd ?? process.cwd(),
-      params.platform,
-      segment.resolution?.dispatch || segment.resolution?.transport
-        ? segment.resolution.execution
-        : undefined,
-    );
-    addAllowAlwaysPattern(out, candidatePath, argPattern);
-    return;
-  }
-  const powerShellFileScriptArgv = resolvePowerShellFileScriptArgv({
-    segment,
-    cwd: params.cwd,
-  });
-  if (powerShellFileScriptArgv && (await requiresDispatchReceiverRule(segment))) {
+  const addExecution = () =>
     addAllowAlwaysPattern(
       out,
       candidatePath,
@@ -1368,9 +1371,21 @@ async function collectAllowAlwaysPatterns(
         segment.argv,
         params.cwd ?? process.cwd(),
         params.platform,
-        segment.resolution?.execution,
+        segment.resolution?.dispatch || segment.resolution?.transport
+          ? segment.resolution.execution
+          : undefined,
       ),
     );
+  if (!trustPlan.shellWrapperExecutable) {
+    addExecution();
+    return;
+  }
+  const powerShellFileScriptArgv = resolvePowerShellFileScriptArgv({
+    segment,
+    cwd: params.cwd,
+  });
+  if (powerShellFileScriptArgv && (await requiresDispatchReceiverRule(segment))) {
+    addExecution();
     return;
   }
   const inlineCommand = powerShellFileScriptArgv ? null : trustPlan.shellInlineCommand;
@@ -1419,6 +1434,24 @@ async function collectAllowAlwaysPatterns(
     !isWindowsPlatform(params.platform) ||
     POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(segment.argv[0] ?? ""))
   ) {
+    return;
+  }
+  if (segment.resolution?.dispatch) {
+    const payload = inputSegment.inspection?.[0];
+    if (
+      !payload ||
+      payload.raw !== inlineCommand ||
+      !isResolvedWindowsDispatchPayload(inlineCommand, payload) ||
+      !canUseReusableWrapperPayloadCandidates([payload], { allowAbsolutePaths: true }) ||
+      isShellWrapperExecutable(payload.resolution?.execution.rawExecutable ?? "")
+    ) {
+      return;
+    }
+    const child = await resolveAllowAlwaysPatternEntries({ ...params, segments: [payload] });
+    if (child.length) {
+      addExecution();
+      out.push(...child);
+    }
     return;
   }
   const nested = await analyzeWindowsShellCommand({
@@ -1569,18 +1602,10 @@ export async function evaluateShellAllowlistWithAuthorization(
       params.cwd,
       true,
     );
-    const resolution = payload?.resolution;
     if (
       !shell ||
       !transport.execution.resolvedRealPath ||
-      !resolution ||
-      !isDirectWindowsShellPayload(params.command) ||
-      ![...(resolution.dispatch ?? []), resolution.execution].every(
-        (exe) =>
-          exe.resolvedRealPath &&
-          path.isAbsolute(exe.rawExecutable) &&
-          exe.rawExecutable === exe.resolvedPath,
-      )
+      !isResolvedWindowsDispatchPayload(params.command, payload)
     ) {
       return { ...result, ...emptyExecAllowlistEvaluation() };
     }
