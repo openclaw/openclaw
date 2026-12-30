@@ -52,6 +52,7 @@ export function retryBusyWorkerBegin<Database extends { db: EngineConnection }, 
   write: (database: Database) => Result,
   run: (operation: (database: Database) => Result, busyTimeoutMs?: number) => Result,
   retryWindow: keyof typeof BEGIN_RETRY_TIMEOUT_MS = "standard",
+  acceptFailure?: (error: unknown) => boolean,
 ): Result {
   let entered = false;
   try {
@@ -66,7 +67,8 @@ export function retryBusyWorkerBegin<Database extends { db: EngineConnection }, 
       sqliteExtendedResultCode(error) !== SQLITE_BUSY ||
       isPostgresSqlConnection(db) ||
       !db.isOpen ||
-      db.isTransaction
+      db.isTransaction ||
+      (acceptFailure && !acceptFailure(error))
     ) {
       throw error;
     }
