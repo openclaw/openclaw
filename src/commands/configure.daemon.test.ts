@@ -3,7 +3,6 @@ import { select as clackSelect } from "@clack/prompts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runtimeFixture } from "../cli/update-cli/update-command-fixtures.test-support.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
-import { ServiceDefinitionInspectionError } from "../daemon/service-inspection-error.js";
 import type { GatewayService } from "../daemon/service-types.js";
 import { defaultRuntime as runtime } from "../runtime.js";
 import { createRuntimeProbeResult } from "../wizard/setup.finalize.test-support.js";
@@ -271,105 +270,4 @@ it("carries installed pin intent through setup", async () => {
     pin,
   });
   expect(select).toHaveBeenCalledTimes(1);
-});
-
-const gatewayCommand = ["openclaw", "gateway", "run"];
-const newPortCommand = [...gatewayCommand, "--port", "29890"];
-function installNewPort() {
-  buildGatewayInstallPlan.mockResolvedValue({
-    programArguments: newPortCommand,
-    workingDirectory: "/tmp",
-    environment: {},
-  });
-}
-
-function loadedCommand(programArguments: string[], executable = programArguments[0]) {
-  return async (
-    _env: NodeJS.ProcessEnv,
-    options?: Parameters<GatewayService["readCommand"]>[1],
-  ) => {
-    if (executable) {
-      options?.onEffectiveExecutable?.(executable);
-    }
-    return { programArguments };
-  };
-}
-
-it.each([
-  { service: "runs the installed command", args: newPortCommand, saved: 1 },
-  { service: "runs another executable", args: newPortCommand, executable: "/opt/other", saved: 0 },
-  { service: "keeps an overridden port", args: [...gatewayCommand, "--port", "18790"], saved: 0 },
-  { service: "takes its port from the environment", args: gatewayCommand, saved: 0 },
-  {
-    service: "runs a wrapper that ends with the new port",
-    args: ["/bin/sh", "-c", "exec openclaw gateway run --port 18790", ...newPortCommand],
-    saved: 0,
-  },
-  { service: "cannot be read", args: undefined, saved: 0 },
-])(
-  "saves a new port $saved times when the service $service",
-  async ({ args, executable, saved }) => {
-    const savePort = vi.fn(async () => {});
-    installNewPort();
-    service.install.mockImplementationOnce(async () => {
-      expect(savePort).not.toHaveBeenCalled();
-      if (args) {
-        service.readCommand.mockImplementation(loadedCommand(args, executable));
-      } else {
-        service.readCommand.mockRejectedValue(
-          new ServiceDefinitionInspectionError("/service/unit"),
-        );
-      }
-    });
-
-    expect(await maybeInstallDaemon({ port: 29890, savePort })).toBe("succeeded");
-    expect(service.readCommand).toHaveBeenLastCalledWith(process.env, {
-      requireEffective: true,
-      requireLoaded: process.platform === "win32",
-      onEffectiveExecutable: expect.any(Function),
-    });
-    expect(savePort).toHaveBeenCalledTimes(saved);
-    const notes = note.mock.calls.map(([text]) => text).join("\n");
-    expect(notes.includes("gateway.port was not changed")).toBe(saved === 0);
-    expect(notes.includes('"/service/unit" is unreadable')).toBe(!args);
-  },
-);
-
-it("reads the registered Windows task before saving a new port", async () => {
-  const savePort = vi.fn(async () => {});
-  installNewPort();
-  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-  service.readCommand.mockImplementation(
-    async (env: NodeJS.ProcessEnv, options?: Parameters<GatewayService["readCommand"]>[1]) =>
-      await loadedCommand(
-        options?.requireLoaded ? [...gatewayCommand, "--port", "18790"] : newPortCommand,
-      )(env, options),
-  );
-
-  expect(await maybeInstallDaemon({ port: 29890, savePort })).toBe("succeeded");
-  expect(service.readCommand).toHaveBeenLastCalledWith(process.env, {
-    requireEffective: true,
-    requireLoaded: true,
-    onEffectiveExecutable: expect.any(Function),
-  });
-  expectUncalled(savePort);
-});
-
-it("saves a new port on Reinstall, but not on Restart, Skip or a failed install", async () => {
-  const savePort = vi.fn(async () => {});
-  installNewPort();
-  service.isLoaded.mockResolvedValue(true);
-  service.readCommand.mockImplementation(loadedCommand(newPortCommand));
-  for (const action of ["restart", "skip"]) {
-    select.mockResolvedValueOnce(action);
-    await maybeInstallDaemon({ port: 29890, savePort });
-  }
-  reinstall();
-  service.install.mockRejectedValueOnce(new Error("start failed"));
-  expect(await maybeInstallDaemon({ port: 29890, savePort })).toBe("failed");
-  expectUncalled(savePort);
-
-  reinstall();
-  expect(await maybeInstallDaemon({ port: 29890, savePort })).toBe("succeeded");
-  expect(savePort).toHaveBeenCalledOnce();
 });

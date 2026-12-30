@@ -1,9 +1,6 @@
-import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
-import { formatCliCommand } from "../cli/command-format.js";
 import { withProgress } from "../cli/progress.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
-import { sanitizeServiceInspectionError } from "../daemon/service-inspection-error.js";
 import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import { describeGatewayServiceRestart, resolveGatewayService } from "../daemon/service.js";
 import { isNonFatalSystemdInstallProbeError } from "../daemon/systemd.js";
@@ -19,11 +16,7 @@ import { ensureSystemdUserLingerInteractive } from "./systemd-linger.js";
 
 export type DaemonSetupOutcome = "succeeded" | "failed" | "skipped";
 
-export async function maybeInstallDaemon(params: {
-  port: number;
-  /** Called after an install if the service command reads back exactly as installed. */
-  savePort?: () => Promise<void>;
-}): Promise<DaemonSetupOutcome> {
+export async function maybeInstallDaemon(params: { port: number }): Promise<DaemonSetupOutcome> {
   const service = resolveGatewayService();
   let installed;
   try {
@@ -61,7 +54,6 @@ export async function maybeInstallDaemon(params: {
     );
   } else {
     let installError: string | null = null;
-    let installedArguments: string[] | undefined;
     const existingCommand = await service.readCommand(process.env);
     const selection = await resolveGatewaySetupRuntime({
       env: process.env,
@@ -110,7 +102,6 @@ export async function maybeInstallDaemon(params: {
         progress.setLabel("Installing Gateway service…");
         try {
           await installation.install();
-          installedArguments = installation.programArguments;
           progress.setLabel("Gateway service installed.");
         } catch (err) {
           installError = formatErrorMessage(err);
@@ -122,35 +113,6 @@ export async function maybeInstallDaemon(params: {
       note("Gateway service install failed: ".concat(installError), "Gateway");
       note(gatewayInstallErrorHint(), "Gateway");
       return "failed";
-    }
-    if (params.savePort) {
-      // A systemd drop-in or a preserved Windows task can run another command or executable.
-      let executable: string | undefined;
-      let inspectionError = "";
-      const command = await service
-        .readCommand(process.env, {
-          requireEffective: true,
-          onEffectiveExecutable: (value) => {
-            executable = value;
-          },
-          requireLoaded: process.platform === "win32",
-        })
-        .catch((error: unknown) => {
-          inspectionError = ` ${sanitizeServiceInspectionError(error).message}`;
-          return null;
-        });
-      if (
-        installedArguments &&
-        executable === installedArguments[0] &&
-        isDeepStrictEqual(command?.programArguments, installedArguments)
-      ) {
-        await params.savePort();
-      } else {
-        note(
-          `gateway.port was not changed because the service could not be confirmed to use port ${params.port}.${inspectionError} Check the service with ${formatCliCommand("openclaw gateway status --deep")}.`,
-          "Gateway",
-        );
-      }
     }
   }
 

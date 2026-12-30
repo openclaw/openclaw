@@ -8,7 +8,6 @@ import type {
   SessionMetadataOperations,
   SessionMetadataWorkerOperations,
 } from "../../config/sessions/session-manager-write-contract.js";
-import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import {
   captureSessionTranscriptQuestionAnswers,
   resolveSessionTranscriptReadFence,
@@ -90,7 +89,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
     > & { prepared: PreparedTranscriptMessageAppend<AgentMessage> },
     beforeFreshMessageCommit?: () => void,
     expectedMutationAt?: number | null,
-    retryMutationConflicts = true,
+    acceptsNewerRows = true,
     assertNavigation?: () => void,
     initialModel?: ModelChangeEntry,
     modelPromptProjection?: SessionActorAppend["modelPromptProjection"],
@@ -258,6 +257,10 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           (reload?.ok === false ? committedTranscriptViewError(reload.error) : undefined),
       };
     };
+    const mutationAt =
+      expectedMutationAt === undefined && !acceptsNewerRows
+        ? this.transcriptMutationAt
+        : expectedMutationAt;
     if ("actor" in writeAdmission) {
       const actor = writeAdmission.actor;
       const header = this.persistenceHeaderPending ? this.fileEntries[0] : undefined;
@@ -265,111 +268,87 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
         throw new Error("Session transcript header was not persisted");
       }
       let loadedVersion = this.transcriptVersion;
-      const append = (mutationAt: number | null | undefined) =>
-        appendSessionManagerActor({
-          actor,
-          toolUsageRecorder: writeAdmission.toolUsageRecorder,
-          assertCurrent,
-          beforeFreshMessageCommit,
-          toolResult: entry.type === "message" && entry.message.role === "toolResult",
-          message: entry.type === "message" ? entry.message : null,
-          preparedMessage: message?.prepared.persistedMessage,
-          append: {
-            kind: "metadata",
-            ...(modelPromptProjection ? { modelPromptProjection } : {}),
-            input: {
-              scope: captured,
-              event: wireEvent,
-              ...(initialModel ? { initialModel } : {}),
-              ...(wireMessage ? { message: wireMessage } : {}),
-              options: {
-                ...(appendIntent ? { appendIntent } : {}),
-                ...(!this.persistenceHeaderPending && mutationAt !== undefined
-                  ? { expectedMutationAt: mutationAt }
-                  : {}),
-              },
-              ...(view === "reload"
-                ? {
-                    view: {
-                      loadedVersion,
-                      limits: this.boundedContextLimits,
-                      admission,
-                      questionAnswers: questionAnswers?.answers,
-                    },
-                  }
+      const outcome = await appendSessionManagerActor({
+        actor,
+        toolUsageRecorder: writeAdmission.toolUsageRecorder,
+        assertCurrent,
+        beforeFreshMessageCommit,
+        toolResult: entry.type === "message" && entry.message.role === "toolResult",
+        message: entry.type === "message" ? entry.message : null,
+        preparedMessage: message?.prepared.persistedMessage,
+        append: {
+          kind: "metadata",
+          ...(modelPromptProjection ? { modelPromptProjection } : {}),
+          input: {
+            scope: captured,
+            event: wireEvent,
+            ...(initialModel ? { initialModel } : {}),
+            ...(wireMessage ? { message: wireMessage } : {}),
+            options: {
+              ...(appendIntent ? { appendIntent } : {}),
+              ...(!this.persistenceHeaderPending && mutationAt !== undefined
+                ? { expectedMutationAt: mutationAt }
                 : {}),
             },
-            ...(this.persistenceHeaderPending || (initialWriter && !initialWriter.committedFence)
+            ...(view === "reload"
               ? {
-                  initialization: {
-                    scope: captured,
-                    entry: { sessionId: captured.sessionId, updatedAt: Date.now() },
-                    ...(initialWriter && !initialWriter.committedFence
-                      ? { initialWriterRunId: initialWriter.writerRunId }
-                      : {}),
-                  },
-                }
-              : {}),
-            ...(this.persistenceHeaderPending
-              ? {
-                  header: {
-                    scope: captured,
-                    event: JSON.stringify(header),
-                    options: mutationAt !== undefined ? { expectedMutationAt: mutationAt } : {},
+                  view: {
+                    loadedVersion,
+                    limits: this.boundedContextLimits,
+                    admission,
+                    questionAnswers: questionAnswers?.answers,
                   },
                 }
               : {}),
           },
-          onCommitted: (committed) => {
-            if (committed.initialEntry?.fence) {
-              initialWriter?.recordCommitted(committed.initialEntry.fence);
-              Object.assign(target, committed.initialEntry.fence);
-              Object.assign(captured, committed.initialEntry.fence);
-            }
-            const committedHeader = committed.header?.snapshot;
-            if (committedHeader?.ok && committedHeader.value.result?.appended) {
-              assertBinding();
-              this.persistenceHeaderPending = false;
-              loadedVersion = committedHeader.value.after;
-            }
-            const committedIdentity = committed.initialEntry?.identity;
-            if (committedIdentity) {
-              const databaseIdentity = actor.target.database;
-              publishCommittedSessionIdentity(
-                captured.agentId,
-                databaseIdentity.kind === "file"
-                  ? databaseIdentity.physicalIdentity
-                  : databaseIdentity.incarnation,
-                committedIdentity.previous,
-                committedIdentity.current,
-              );
-              assertCurrent();
-            }
-          },
-        });
-      const authority = { assertCurrent, authorize: assertCurrent };
-      let mutationAt =
-        expectedMutationAt !== undefined ? expectedMutationAt : this.transcriptMutationAt;
-      if (retryMutationConflicts && expectedMutationAt === undefined) {
-        const current = actor.snapshot(authority);
-        if (current) {
-          mutationAt = current.transcript.version.updatedAt;
-        }
-      }
-      let outcome;
-      try {
-        outcome = await append(mutationAt);
-      } catch (error) {
-        if (
-          !retryMutationConflicts ||
-          expectedMutationAt !== undefined ||
-          !(error instanceof SqliteTranscriptMutationConflictError)
-        ) {
-          throw error;
-        }
-        const current = actor.snapshot(authority) ?? (await actor.read(authority));
-        outcome = await append(current.transcript.version.updatedAt);
-      }
+          ...(this.persistenceHeaderPending || (initialWriter && !initialWriter.committedFence)
+            ? {
+                initialization: {
+                  scope: captured,
+                  entry: { sessionId: captured.sessionId, updatedAt: Date.now() },
+                  ...(initialWriter && !initialWriter.committedFence
+                    ? { initialWriterRunId: initialWriter.writerRunId }
+                    : {}),
+                },
+              }
+            : {}),
+          ...(this.persistenceHeaderPending
+            ? {
+                header: {
+                  scope: captured,
+                  event: JSON.stringify(header),
+                  options: mutationAt !== undefined ? { expectedMutationAt: mutationAt } : {},
+                },
+              }
+            : {}),
+        },
+        onCommitted: (committed) => {
+          if (committed.initialEntry?.fence) {
+            initialWriter?.recordCommitted(committed.initialEntry.fence);
+            Object.assign(target, committed.initialEntry.fence);
+            Object.assign(captured, committed.initialEntry.fence);
+          }
+          const committedHeader = committed.header?.snapshot;
+          if (committedHeader?.ok && committedHeader.value.result?.appended) {
+            assertBinding();
+            this.persistenceHeaderPending = false;
+            loadedVersion = committedHeader.value.after;
+          }
+          const committedIdentity = committed.initialEntry?.identity;
+          if (committedIdentity) {
+            const databaseIdentity = actor.target.database;
+            publishCommittedSessionIdentity(
+              captured.agentId,
+              databaseIdentity.kind === "file"
+                ? databaseIdentity.physicalIdentity
+                : databaseIdentity.incarnation,
+              committedIdentity.previous,
+              committedIdentity.current,
+            );
+            assertCurrent();
+          }
+        },
+      });
       try {
         if (outcome.committed.kind !== "metadata") {
           throw new Error("Session actor returned another append kind");
@@ -467,7 +446,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
         const appendEvent = async (
           event: SessionHeader | SessionEntry | SessionLeafControl,
           bytes: SessionMetadataWorkerOperations["session.metadata.append"]["input"]["event"],
-          mutationAt: number | null | undefined,
+          eventMutationAt: number | null | undefined,
           intent?: "active-branch",
         ) => {
           const receipt = await receiveSessionManagerCommit("session.metadata.append", () =>
@@ -480,7 +459,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
                 ...(event.type === "message" ? { message: wireMessage } : {}),
                 options: {
                   ...(intent ? { appendIntent: intent } : {}),
-                  ...(mutationAt !== undefined ? { expectedMutationAt: mutationAt } : {}),
+                  ...(eventMutationAt !== undefined ? { expectedMutationAt: eventMutationAt } : {}),
                 },
                 ...(view === "reload" && event.type !== "session"
                   ? {
@@ -505,8 +484,8 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           return { ...result, failure: receipt.failure };
         };
         let loadedVersion = this.transcriptVersion;
-        const append = async (initialMutationAt: number | null | undefined) => {
-          let mutationAt = initialMutationAt;
+        const append = async () => {
+          let entryMutationAt = mutationAt;
           if (this.persistenceHeaderPending) {
             const header = this.fileEntries[0];
             if (!header || header.type !== "session") {
@@ -530,10 +509,12 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
               this.invalidateTranscriptView(headerReceipt.failure);
               throw headerReceipt.failure;
             }
-            mutationAt = this.transcriptMutationAt;
+            if (mutationAt !== undefined) {
+              entryMutationAt = this.transcriptMutationAt;
+            }
           }
           loadedVersion = this.transcriptVersion;
-          const outcome = await appendEvent(entry, wireEvent, mutationAt, appendIntent);
+          const outcome = await appendEvent(entry, wireEvent, entryMutationAt, appendIntent);
           const snapshot = outcome.snapshot;
           return {
             committed: requireCommittedMetadataAppend(snapshot, entry),
@@ -542,25 +523,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
             failure: outcome.failure,
           };
         };
-        let outcome;
-        try {
-          outcome = await append(
-            expectedMutationAt !== undefined ? expectedMutationAt : this.transcriptMutationAt,
-          );
-        } catch (error) {
-          if (
-            !retryMutationConflicts ||
-            expectedMutationAt !== undefined ||
-            !(error instanceof SqliteTranscriptMutationConflictError)
-          ) {
-            throw error;
-          }
-          const fresh = await worker.execute({
-            type: "session.metadata.mutation",
-            input: { scope: captured },
-          });
-          outcome = await append(fresh);
-        }
+        const outcome = await append();
         return projectAppend(
           outcome.committed,
           outcome.reload,

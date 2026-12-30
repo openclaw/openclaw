@@ -5,6 +5,7 @@ import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-
 import { filterToolsByMessageProvider } from "../../agents/agent-tools.message-provider-policy.js";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
+import type { ServedAccount } from "../../agents/prompt-cache-keep-warm-candidates.js";
 import type { SandboxToolPolicy } from "../../agents/sandbox/types.js";
 import { createSessionMaintenanceFollowup } from "../../agents/session-maintenance/run.js";
 import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/session-manager-view-types.js";
@@ -45,7 +46,7 @@ export async function prepareMemoryFlushAttempt(params: {
   storePath?: string;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   recoveryContextTokenBudget?: number;
-  onlyRoute?: boolean;
+  onlyAccount?: ServedAccount;
   reuseChatPrompt?: boolean;
   sandboxToolPolicy?: SandboxToolPolicy;
   flushRunId: string;
@@ -79,7 +80,7 @@ export async function prepareMemoryFlushAttempt(params: {
   if (params.recoveryContextTokenBudget !== undefined && !params.reuseChatPrompt) {
     maintenanceRun.sessionUserProfileId = undefined;
   }
-  if (params.onlyRoute) {
+  if (params.onlyAccount) {
     maintenanceRun.modelSelectionLocked = true;
   }
   const context = buildEmbeddedRunContext({
@@ -245,6 +246,7 @@ export async function prepareMemoryFlushAttempt(params: {
           ? {
               disableCompactionRecovery: true as const,
               reuseChatPrompt: params.reuseChatPrompt,
+              onlyAccount: params.onlyAccount,
             }
           : {}),
       },
