@@ -7,6 +7,7 @@ import {
   LineCounter,
   parseDocument,
   stringify,
+  type Pair,
   type Scalar,
 } from "yaml";
 import type { AstBlock, AstItem, FrontmatterEntry, MdAst } from "./ast.js";
@@ -77,44 +78,27 @@ function detectFrontmatter(lines: readonly string[]): FrontmatterRange | null {
   const doc = parseDocument(frontmatterSource, {
     prettyErrors: false,
     lineCounter,
+    keepSourceTokens: true,
   });
   const entries: FrontmatterEntry[] = [];
   if (doc.errors.length === 0 && isMap(doc.contents)) {
-    for (const { key, value } of doc.contents.items) {
+    for (const pair of doc.contents.items) {
+      const { key } = pair;
       if (!isScalar(key) || !key.range) {
         continue;
       }
       const { line: keyLine, col } = lineCounter.linePos(key.range[0]);
       const source = expectDefined(frontmatter.at(keyLine - 1), "frontmatter key source line");
       if (col === 1 && key.source !== undefined && /^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(key.source)) {
-        let text: string;
-        if (isScalar(value)) {
-          text = scalarText(value);
-        } else if (isCollection(value) && value.flow && value.range) {
-          const prefix = frontmatterSource
-            .slice(key.range[1], value.range[0])
-            .replace(/^\s*:\s*/, "");
-          const body = frontmatterSource.slice(value.range[0], value.range[1]);
-          if (value.commentBefore) {
-            const props = prefix.replace(/(^|\s)#[^\n]*/g, "$1").trim();
-            text = props ? props + " " + body : body;
-          } else {
-            text = prefix + body;
-          }
-        } else if (isCollection(value)) {
-          value.commentBefore = null;
-          text = stringify(value, { verifyAliasOrder: false }).trimEnd();
-        } else {
-          const capture = source
-            .slice(key.range[1] - key.range[0])
-            .replace(/^\s*:/, "")
-            .trim();
-          text =
-            capture === ""
-              ? stringify(value, { verifyAliasOrder: false }).trimEnd()
-              : unquote(capture);
-        }
-        entries.push({ key: key.source, value: text, line: keyLine + 1 });
+        const capture = source
+          .slice(key.range[1] - key.range[0])
+          .replace(/^\s*:/, "")
+          .trim();
+        entries.push({
+          key: key.source,
+          value: frontmatterText(pair, frontmatterSource, capture),
+          line: keyLine + 1,
+        });
       }
     }
     return { entries, endLine: closeIndex };
@@ -125,7 +109,7 @@ function detectFrontmatter(lines: readonly string[]): FrontmatterRange | null {
       const key = expectDefined(m[1], "frontmatter key capture");
       const capture = expectDefined(m[2], "frontmatter value capture").trim();
       const value =
-        capture === "" || BLOCK_SCALAR_HEADER_RE.test(capture)
+        capture === "" || capture.startsWith("#") || BLOCK_SCALAR_HEADER_RE.test(capture)
           ? (readIndentedValue(frontmatter, offset) ?? unquote(capture))
           : unquote(capture);
       entries.push({ key, value, line: offset + 2 });
@@ -140,15 +124,40 @@ function readIndentedValue(lines: readonly string[], keyIndex: number): string |
   const rest = lines.slice(keyIndex + 1);
   const stop = rest.findIndex((next) => next !== "" && !/^\s/.test(next));
   const tail = stop === -1 ? rest : rest.slice(0, stop);
-  const doc = parseDocument(`${lines[keyIndex]}\n${tail.join("\n")}\n`, { prettyErrors: false });
-  const value =
-    doc.errors.length === 0 && isMap(doc.contents) ? doc.contents.items[0]?.value : null;
+  const source = `${lines[keyIndex]}\n${tail.join("\n")}\n`;
+  const doc = parseDocument(source, { prettyErrors: false, keepSourceTokens: true });
+  const pair = doc.errors.length === 0 && isMap(doc.contents) ? doc.contents.items[0] : undefined;
+  return pair?.value == null ? undefined : frontmatterText(pair, source, "");
+}
+
+function frontmatterText({ key, value, srcToken }: Pair, source: string, capture: string): string {
   if (isScalar(value)) {
     return scalarText(value);
   }
-  return value === null || value === undefined
-    ? undefined
-    : stringify(value, { verifyAliasOrder: false }).trimEnd();
+  if (isCollection(value) && value.flow && value.range && isScalar(key) && key.range) {
+    if (!value.commentBefore) {
+      return source
+        .slice(key.range[1], value.range[1])
+        .replace(/^\s*:\s*/, "")
+        .trimEnd();
+    }
+    const props =
+      srcToken?.sep?.filter((t) => t.type === "anchor" || t.type === "tag").map((t) => t.source) ??
+      [];
+    return [...props, source.slice(value.range[0], value.range[1])].join(" ");
+  }
+  if (isCollection(value)) {
+    value.commentBefore = null;
+  } else if (capture) {
+    return unquote(capture);
+  }
+  try {
+    return stringify(value, { verifyAliasOrder: false }).trimEnd();
+  } catch {
+    return isCollection(value) && value.range && (!capture || capture.startsWith("#"))
+      ? source.slice(value.range[0], value.range[1]).trimEnd()
+      : unquote(capture);
+  }
 }
 
 function scalarText(value: Scalar): string {
