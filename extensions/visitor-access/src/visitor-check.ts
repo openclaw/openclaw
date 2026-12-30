@@ -5,13 +5,14 @@ import type { VisitorAccessConfig } from "./config.js";
 import { VisitorAccessError } from "./errors.js";
 import { knownVisitorKeys, type VisitorGrant } from "./grant-record.js";
 import { accountSeatsText } from "./invite-result.js";
-import type { VisitorRuntime } from "./runtime.js";
 import type { VisitorCheckDetails } from "./tool-results.js";
 
-export type VisitorSetupReader = Pick<
-  VisitorRuntime,
-  "readVisitorRole" | "readSignInUrl" | "assertGithubSignIn" | "errorText"
->;
+export type VisitorSetupReader = {
+  readVisitorRole: () => string;
+  assertGithubSignIn: () => void;
+  readSignInUrl: () => string | undefined;
+  errorText: (error: unknown) => string;
+};
 
 type GatewayConfig = NonNullable<ReturnType<PluginRuntime["config"]["current"]>["gateway"]>;
 

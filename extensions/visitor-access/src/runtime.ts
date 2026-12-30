@@ -1,14 +1,11 @@
 import { createPluginRuntimeStore } from "../api.js";
 import type { VisitorInviter } from "./grant-record.js";
+import type { VisitorSetupReader } from "./visitor-check.js";
 import type { VisitorAccessService } from "./visitors.js";
 
-export type VisitorRuntime = {
+export type VisitorRuntime = VisitorSetupReader & {
   service: VisitorAccessService;
   readInviter: () => Promise<VisitorInviter | undefined>;
-  readVisitorRole: () => string;
-  assertGithubSignIn: () => void;
-  readSignInUrl: () => string | undefined;
-  errorText: (error: unknown) => string;
 };
 
 export const visitorRuntimeStore = createPluginRuntimeStore<VisitorRuntime>({
