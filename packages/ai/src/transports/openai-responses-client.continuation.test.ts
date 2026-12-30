@@ -1823,7 +1823,7 @@ describe("native OpenAI Responses SSE continuation", () => {
   });
 
   it.each(
-    [false, true].flatMap((changed) =>
+    ["original", "replace", "prepend", "append", "remove"].flatMap((change) =>
       [
         { pathway: "direct", asyncLookup: false },
         { pathway: "agent", asyncLookup: false },
@@ -1832,15 +1832,15 @@ describe("native OpenAI Responses SSE continuation", () => {
         { pathway: "adapter", asyncLookup: true },
         { pathway: "adapter", asyncLookup: true, keepEndTurn: true },
       ].map(({ pathway, asyncLookup, keepEndTurn = false }) => ({
-        changed,
+        change,
         pathway,
         asyncLookup,
         keepEndTurn,
       })),
     ),
   )(
-    "continues a compacted split tool round only with the original draft ($pathway, async=$asyncLookup, keepEndTurn=$keepEndTurn, changed=$changed)",
-    async ({ changed, pathway, asyncLookup, keepEndTurn }) => {
+    "continues a compacted split tool round only with the original draft ($pathway, async=$asyncLookup, keepEndTurn=$keepEndTurn, change=$change)",
+    async ({ change, pathway, asyncLookup, keepEndTurn }) => {
       const requestModel = asyncLookup ? astra : { ...astra, id: "gpt-6.3-astra", reasoning: true };
       const state: ProviderPromptState = {};
       const stream = wrapStreamFnWithProviderPromptState({
@@ -1890,8 +1890,24 @@ describe("native OpenAI Responses SSE continuation", () => {
       if (asyncLookup) {
         expect(call.async).toBe(true);
       }
+      const extra = {
+        ...draft,
+        text: "Extra.",
+        textSignature: JSON.stringify({ v: 1, id: "msg_extra", phase: "final_answer" }),
+      };
+      const prefix: AssistantMessage["content"] = [call];
+      const tail = [draft];
+      if (change === "prepend") {
+        prefix.unshift(extra);
+      } else if (change === "append") {
+        tail.push(extra);
+      } else if (change === "remove") {
+        tail.pop();
+      } else if (change === "replace") {
+        tail[0] = { ...draft, text: "Changed." };
+      }
       const round: Context["messages"] = [
-        { ...original, content: [call] },
+        { ...original, content: prefix },
         {
           role: "toolResult",
           toolCallId: call.id,
@@ -1905,7 +1921,7 @@ describe("native OpenAI Responses SSE continuation", () => {
           stopReason: "stop",
           endTurn: false,
           openclawSplitAnswer: true,
-          content: [changed ? { ...draft, text: "Changed." } : draft],
+          content: tail,
         },
       ];
       const snapshot = structuredClone(round);
@@ -1955,7 +1971,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       };
       const answer = await resume();
       expect(round).toEqual(snapshot);
-      if (changed) {
+      if (change !== "original") {
         expect(answer.errorMessage).toContain("Persistent lost the response chain");
         expect(sseState.requests).toHaveLength(1);
         return;

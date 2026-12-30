@@ -798,9 +798,15 @@ function compactedToolBaseline(
     return undefined;
   }
   const lastResponseItems = state.lastResponseItems.filter((item) => item.type !== "reasoning");
+  const replayItems = round.response.content.filter(
+    (item) => item.type === "toolCall" || item.type === "text",
+  );
+  if (replayItems.length !== lastResponseItems.length) {
+    return undefined;
+  }
   const calls = responseToolCalls(lastResponseItems);
   const lastCall = input.findLastIndex((item) => item.type === "function_call");
-  const start = lastCall - lastResponseItems.findLastIndex((item) => item.type === "function_call");
+  const start = lastCall - replayItems.findLastIndex((item) => item.type === "toolCall");
   if (!calls.length || start < 0) {
     return undefined;
   }

@@ -26,6 +26,7 @@ export function sanitizeAssistantPhasedContentBlocks(
   content: unknown[],
   openclawSplitAnswer: unknown,
   phase?: unknown,
+  display?: unknown,
 ): unknown[] {
   const inferFinal = inferSplitAnswerPhase({ content, openclawSplitAnswer, phase });
   const hasPhasedText = content.some((block) => {
@@ -41,7 +42,7 @@ export function sanitizeAssistantPhasedContentBlocks(
   let parts: string[] = [];
   let changed = false;
   const finishGroup = () => {
-    if (parts.length > 1) {
+    if (parts.length > 1 && (openclawSplitAnswer === true || display !== true)) {
       const start = filtered.length - parts.length;
       const startsItem = (at: number) =>
         startsReplyItem(filtered, start + at, (block) => {
@@ -168,7 +169,7 @@ export function projectAssistantCommentaryFallbacks(
       groups.push(group);
     }
     group.providerKeyed ||= Boolean(providerItemId);
-    if (signature?.phase !== "commentary") {
+    if (signature?.phase !== "commentary" && (pending || !signature?.narration)) {
       group.sourceBlocks.push(block);
     }
     if (hasText) {

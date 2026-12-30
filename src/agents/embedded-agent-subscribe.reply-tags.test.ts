@@ -226,6 +226,16 @@ describe("fenced block streaming", () => {
     expect(chunks().join("").trim()).toBe(first + "\n" + second);
   });
 
+  it("delivers the final closing fence when its last marker is in a separate block", async () => {
+    const { emit, subscription, chunks } = fenceHarness();
+    const message = textAssistant("```ts\nconst n = 1;\n``");
+    message.content.push({ type: "text", text: "`" });
+    emit({ type: "message_start", message: { role: "assistant" } });
+    emit({ type: "message_end", message });
+    await subscription.waitForPendingEvents();
+    expect(chunks().join("").trim()).toBe("```ts\nconst n = 1;\n```");
+  });
+
   it("preserves an indented held fence boundary across a tool flush", async () => {
     const prefix = "Intro\n\n  ~~~";
     const tail = "xml\n  <final>literal</final>\n  ~~~\n\n<think>private</think>After";

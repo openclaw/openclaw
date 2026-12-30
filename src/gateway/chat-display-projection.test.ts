@@ -1024,6 +1024,25 @@ it("reopens unkeyed provider narration from a settled split only when progress i
   ]);
 });
 
+it("keeps an answer boundary across provider narration with and without progress", () => {
+  const note = {
+    ...text("Looking."),
+    textSignature: JSON.stringify({ v: 1, anthropicProgressUpdate: "progress" }),
+  };
+  const first = text("~~~");
+  const last = text("ts\nconst n = 1;\n~~~");
+  const source = assistant([first, note, last], {
+    __openclaw: { id: "stored-example" },
+    stopReason: "stop",
+    openclawSplitAnswer: true,
+  });
+  for (const includeCommentaryFallbacks of [false, true]) {
+    const rows = projectStable([source], { includeCommentaryFallbacks });
+    expect(rows.at(-1)).toMatchObject({ content: [first, last] });
+    expect(rows).toHaveLength(includeCommentaryFallbacks ? 2 : 1);
+  }
+});
+
 it("preserves a media boundary between split reply fragments", () => {
   const image = { type: "image", url: "/media/proof.png", mimeType: "image/png" };
   const source = assistant([text("<fin"), image, text("al>Done</final>")], {

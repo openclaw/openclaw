@@ -660,6 +660,7 @@ export function sanitizeChatHistoryMessage(
           entry.content,
           entry.openclawSplitAnswer,
           entry.phase,
+          entry.display,
         );
         if (sanitizedPhases !== entry.content) {
           if (
