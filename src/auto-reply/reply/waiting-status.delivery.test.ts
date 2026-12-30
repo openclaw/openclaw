@@ -273,7 +273,7 @@ it.each([
       params.assertCurrent?.();
       await Promise.resolve();
       params.assertCurrent?.();
-      armed = params.requesterYielded === true;
+      armed = params.requesterYielded;
       return true;
     });
     const draft = { push: () => {}, retire: () => {} };
