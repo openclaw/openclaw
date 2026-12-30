@@ -191,8 +191,6 @@ function buildImageConfig(req: ImageGenerationRequest, model: string): Record<st
 
 function resolveImageRoute(baseUrl?: string) {
   const canonicalBaseUrl = normalizeOpenRouterBaseUrl(baseUrl?.trim() || OPENROUTER_BASE_URL);
-  // The runtime selects models from registration before dispatch. Custom chat endpoints
-  // can still serve only the preview IDs, so keep their defaults and shortcuts together.
   return { canonicalBaseUrl, gemini: canonicalBaseUrl ? HOSTED_GEMINI : CUSTOM_GEMINI };
 }
 
