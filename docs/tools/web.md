@@ -62,6 +62,7 @@ Each guide covers authentication and options.
 
 | Provider                                         | Results and access                                                                     |
 | ------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| [Ateve](/tools/ateve)                            | Search without an account. Filter by domain and freshness.                             |
 | [Brave Search](/tools/brave-search)              | Structured results; `llm-context` mode, country and language filters. Free tier.       |
 | [Codex Hosted Search](/plugins/codex-harness)    | AI-synthesized answers through your Codex account.                                     |
 | [DeepSeek](/providers/deepseek#web-search)       | Structured results with model-oriented summaries.                                      |
