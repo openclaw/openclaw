@@ -210,7 +210,11 @@ function registerOfficial(
 describe("direct action receipt context", () => {
   it.each([false, true])("projects lifecycle revision only with opt-in: %s", async (optIn) => {
     const fixture = registerOfficial({
-      actions: { providerOwnedReadGates: true, forwardMessageActionSource: optIn },
+      actions: {
+        describeMessageTool: () => ({ actions: ["read"] }),
+        providerOwnedReadGates: true,
+        forwardMessageActionSource: optIn,
+      },
     });
     await expect(
       fixture.dispatch({
