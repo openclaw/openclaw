@@ -201,6 +201,38 @@ it("commits the remaining change, pushes HEAD to the session branch and opens on
   });
 });
 
+it.each([true, false])(
+  "publishes against a newer base and keeps a partial clone partial (partial: %s)",
+  async (partial) => {
+    await withPublication(async ({ cwd, publish, remoteHead }) => {
+      git(github.bare, "config", "uploadpack.allowFilter", "true");
+      git(cwd, "remote", "add", "origin", `file://${github.bare}`);
+      if (partial) {
+        git(cwd, "config", "remote.origin.promisor", "true");
+        git(cwd, "config", "remote.origin.partialclonefilter", "blob:none");
+      }
+      const newer = path.join(path.dirname(cwd), "newer");
+      git(path.dirname(cwd), "clone", "-q", github.bare, newer);
+      await fs.writeFile(path.join(newer, "other.txt"), "newer base\n");
+      git(newer, "add", ".");
+      git(newer, "commit", "-qm", "newer base");
+      git(newer, "push", "-q", "origin", "main");
+      const base = git(newer, "rev-parse", "HEAD");
+      const config = await fs.readFile(path.join(cwd, ".git", "config"), "utf8");
+
+      const published = await publish();
+
+      expect(remoteHead()).toBe(published.headCommit);
+      expect(git(cwd, "cat-file", "-t", base)).toBe("commit");
+      const missing = git(cwd, "rev-list", "--objects", "--missing=print", base)
+        .split("\n")
+        .filter((line) => line.startsWith("?"));
+      expect(missing).toHaveLength(partial ? 1 : 0);
+      expect(await fs.readFile(path.join(cwd, ".git", "config"), "utf8")).toBe(config);
+    });
+  },
+);
+
 it("keeps a named update local when the PR is no longer open", async () => {
   await withPublication(async ({ cwd, publish, remoteHead }) => {
     const initial = await publish();

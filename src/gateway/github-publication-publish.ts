@@ -315,15 +315,32 @@ export async function publishGitHubWorktree(params: {
       })
     ).code === 0;
   if (!baseIsLocal) {
+    const partial =
+      (await git([
+        "config",
+        "--type=bool",
+        "--default=false",
+        "--get",
+        "remote.origin.promisor",
+      ])) === "true";
     await run(
       [
         "git",
         ...CREDENTIAL_ARGS,
+        ...(partial
+          ? [
+              "-c",
+              `remote.${baseRemote}.promisor=true`,
+              "-c",
+              `remote.${baseRemote}.partialclonefilter=blob:none`,
+            ]
+          : []),
         "fetch",
         "--no-tags",
         "--no-write-fetch-head",
         "--recurse-submodules=no",
         ...(params.materialize ? ["--filter=blob:none"] : []),
+        ...(partial ? [`--negotiation-tip=${headCommit}`] : []),
         "--",
         baseRemote,
         `refs/heads/${target.baseBranch}`,
