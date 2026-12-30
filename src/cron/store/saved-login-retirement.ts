@@ -12,10 +12,10 @@ import type { CronAccessSource } from "../types.js";
 const UNREADABLE_GUEST_LIMIT = {
   kind: "send",
   profileId: id,
-  sessionKey: `agent:main:${id}`,
+  sessionKey: `agent:${id}:${id}`,
   tools: [],
   permission: "read-only",
-  source: { agentId: "main", sessionId: id, lifecycleRevision: null, creatorProfileId: id, root: id },
+  source: { agentId: id, sessionId: id, lifecycleRevision: null, creatorProfileId: id, root: id },
 };
 const UNKNOWN_PERSON_ERROR =
   "This automation has no owner. Choose an owner on the Automations page, then turn it on.";
