@@ -46,6 +46,7 @@ function failed(runId: string, changes: Partial<SubagentRunRecord> = {}) {
     delivery: { status: "not_required" },
     completion: { required: false },
     recovery: "undispatched",
+    cleanupCompletedAt: 202,
     ...changes,
   });
 }
@@ -118,8 +119,8 @@ it("retains one original task and an unconfirmed claim across repeated SQLite op
   const rows = [
     failed("legacy", { recovery: undefined }),
     failed("unconsumed"),
+    failed("before-cleanup", { cleanupCompletedAt: undefined }),
     failed("settling", {
-      cleanupCompletedAt: 202,
       requesterSettleWake: { status: "pending", attemptCount: 0 },
     }),
     failed("claimed", { recovery: "retrying", recoveryAttempt: attempt }),
@@ -148,6 +149,7 @@ it("retains one original task and an unconfirmed claim across repeated SQLite op
 
 it("withdraws a pause while Stop owns the task, including after the pause notice was consumed", () => {
   const paused = failed("pause", {
+    cleanupCompletedAt: undefined,
     execution: { status: "terminal", endedAt: 200 },
     endedReason: undefined,
     expectsCompletionMessage: true,

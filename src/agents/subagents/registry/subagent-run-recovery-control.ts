@@ -190,6 +190,7 @@ export function isUndispatchedFailure(run: SubagentRunRecord) {
     isOriginalTask(run) &&
     run.expectsCompletionMessage === false &&
     run.cleanup === "keep" &&
+    Number.isFinite(run.cleanupCompletedAt) &&
     run.delivery?.status === "not_required" &&
     !run.killIntent &&
     !run.killReconciliation &&
