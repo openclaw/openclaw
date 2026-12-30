@@ -993,6 +993,23 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
     showToolResults(listOf(provisional, toolResult("clear-result", "progress_card", "Progress card cleared", false, toolCallId = "provisional-progress")))
     composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+    for ((suffix, arguments) in listOf("clear" to "{}", "note" to """{"markdown":"Checking files"}""")) {
+      val id = "uncertain-progress-$suffix"
+      val warning = """[{"itemId":"tool:$id","toolCallId":"$id","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","summary":"Outcome unknown"}]"""
+      showToolResults(
+        listOf(toolCall(id, "progress_card", arguments), toolResult("$id-result", "progress_card", "", false, toolCallId = id)),
+        preparedActivity("$id-start" to warning, "$id-result" to warning),
+      )
+      val uncertain = toolGroup().assert(hasText("Outcome unknown"))
+      uncertain.performClick()
+      assertions.checkSucceeds {
+        composeRule
+          .onNode(hasText("Outcome unknown") and hasClickAction().not())
+          .assertExists("Explicit receipt uncertainty must survive the $suffix arguments")
+          .assertIsDisplayed()
+      }
+      uncertain.performClick()
+    }
     showToolResults(
       listOf(
         toolResult("read-ok", "read", "Read succeeded.", isError = false),

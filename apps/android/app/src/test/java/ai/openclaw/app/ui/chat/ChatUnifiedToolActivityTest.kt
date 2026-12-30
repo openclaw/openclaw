@@ -390,7 +390,35 @@ class ChatUnifiedToolActivityTest {
     assertEquals(confirmed.tools.single().identity, streamed.tools.single().identity)
     assertEquals(null, realUnprepared.activity)
     val success = result("exec", output = "aborted").copy(activity = listOf(unpaired.copy(status = "completed", unpairedCall = false)))
-    val definitive = timeline(listOf(user, pendingScript, success), listOf(explicit)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    val emptySuccess =
+      success.copy(
+        id = "empty-exec-result",
+        content = listOf(checkNotNull(parseChatMessageContent(Json.parseToJsonElement("""{"type":"toolResult","toolCallId":"exec","name":"exec","content":[],"isError":false}""")))),
+      )
+    val emptied = timeline(listOf(user, pendingScript, placeholder, emptySuccess), emptyList()).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals(
+      "A received empty success must replace the synthetic result",
+      null,
+      emptied.tools
+        .single()
+        .activity.result,
+    )
+    assertFalse(
+      emptied.tools
+        .single()
+        .activity.isSyntheticMissingResult,
+    )
+    assertFalse(completedToolResultPresentation(emptied.tools.single().activity).expandable)
+    assertEquals("Ran commands", toolActivitySummary(emptied))
+    assertEquals(
+      "aborted",
+      placeholder.content
+        .single()
+        .toolActivity
+        ?.result,
+    )
+    val metadataOnly = pendingScript.copy(id = "exec-metadata", activity = success.activity)
+    val definitive = timeline(listOf(user, pendingScript, success, metadataOnly), listOf(explicit)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
     assertEquals(
       success.activity?.single(),
       definitive.tools
