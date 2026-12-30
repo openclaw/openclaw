@@ -32,7 +32,7 @@ If discovery is unavailable, enter a model ID by hand.
 Non-interactive, with a Bifrost virtual key:
 
 ```bash
-openclaw onboard --non-interactive --accept-risk \
+openclaw onboard --non-interactive --accept-risk --skip-health \
   --auth-choice bifrost-api-key \
   --custom-base-url http://localhost:8080/openai/v1 \
   --bifrost-api-key "$BIFROST_VIRTUAL_KEY" \
