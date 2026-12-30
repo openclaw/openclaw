@@ -57,6 +57,52 @@ async function display(
   );
 }
 
+it("keeps a resolved list caption once at the original media position", () => {
+  const one = "art/one.png";
+  const two = "other/two.png";
+  const group = `${one} and ${two}`;
+  const original = [{ type: "text", text: `Ready\nMEDIA:${group}\nDone` }];
+  const first = { ...sentData, alt: "one.png" };
+  const second = { ...sentData, alt: "two.png", artifactId: "artifact_managed_two" };
+  const rewritten = buildAssistantDisplayRewrite({
+    message: { role: "assistant", content: original },
+    displayContent: [{ type: "text", text: "Ready\nand\nDone" }, first, second],
+    mediaBySource: new Map([
+      [group, [first, second]],
+      [one, [first]],
+      [two, [second]],
+    ]),
+    retainOriginalText: true,
+  });
+  expect(rewritten.content).toBe(original);
+  expect(readAssistantDisplayContent(rewritten)).toEqual([
+    { type: "text", text: "Ready" },
+    first,
+    second,
+    { type: "text", text: "and\nDone" },
+  ]);
+});
+
+it("keeps words in a joined filename when another attachment shares a path fragment", () => {
+  const group = "art/one.png and other/two.png";
+  const authored = `Ready\nMEDIA:${group}\nDone`;
+  const rewritten = buildAssistantDisplayRewrite({
+    message: { role: "assistant", content: [{ type: "text", text: authored }] },
+    displayContent: [{ type: "text", text: "Ready\nDone" }, sentData, chartNotSaved],
+    mediaBySource: new Map<string, AssistantDisplayContentBlock[]>([
+      [group, [sentData]],
+      ["art/one.png", [chartNotSaved]],
+    ]),
+    retainOriginalText: true,
+  });
+  expect(readAssistantDisplayContent(rewritten)).toEqual([
+    { type: "text", text: "Ready" },
+    sentData,
+    { type: "text", text: "Done" },
+    chartNotSaved,
+  ]);
+});
+
 it("keeps a snapshot caption around its file exactly once", () => {
   const authored = `Intro\n\n[Data](${data})\n\nEnd`;
   const caption = splitMediaFromOutput(authored, { preserveTrailingWhitespace: true }).text;
