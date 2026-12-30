@@ -225,7 +225,6 @@ async function withAvailableWriter<T>(
           if (!active || !pid) {
             return;
           }
-          // Repeated notices for the same pending query must not invalidate an in-flight check.
           if (admission.stalls.get(index)?.() !== pid) {
             admission.stalls.set(index, pending);
           }

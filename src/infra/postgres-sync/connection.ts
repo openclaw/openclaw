@@ -275,8 +275,6 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         this.isTransaction &&
         Atomics.load(bridge.control, 0) !== id
       ) {
-        // The same statement can move from a table wait to a transaction lock.
-        // A notice only asks admission to check PostgreSQL, never to grant a writer.
         waitsUntilNotice = 10;
         const scope = currentSqliteWorkerOperationAdmission.getStore();
         if (scope?.active) {
