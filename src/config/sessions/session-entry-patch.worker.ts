@@ -338,7 +338,10 @@ export function commitSessionEntryPatch(
   };
   const run = (operation: typeof write) =>
     writeTransaction(input.operationLabel, "Session patch", operation);
-  if (!("operation" in input) || input.operation.kind !== "observer-digest") {
+  const ordinary =
+    input.operationLabel === "session-entry.patch" && input.selection.kind === "entry";
+  const digest = "operation" in input && input.operation.kind === "observer-digest";
+  if (!ordinary && !digest) {
     return run(write);
   }
   const database = getOpenClawAgentDatabaseIfOpen(context.options) ?? context.open();
