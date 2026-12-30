@@ -26,6 +26,7 @@ import {
 import { resolveSessionTranscriptsDirForAgent } from "../../config/sessions.js";
 import type { AgentConfig } from "../../config/types.agents.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -240,13 +241,20 @@ export async function saveAgentIdentityEdit(
   const application = createRuntimeConfigWriteApplication(
     captureGatewayRootWorkAdmissionContinuationScope()?.run,
   );
-  let refusal = failed;
+  let refusal: string | undefined = failed;
   try {
     const committed = await updateAgentConfigEntry(
       {
         agentId,
         identity: { name },
-        assertCurrent,
+        assertCurrent: () => {
+          try {
+            assertCurrent();
+          } catch (error) {
+            refusal = undefined;
+            throw error;
+          }
+        },
         validate: (latest) => {
           if (resolveAgentWorkspaceDir(latest, agentId) !== dir || getAgentWorkspaceAccess(dir)) {
             refusal = moved;
@@ -270,10 +278,10 @@ export async function saveAgentIdentityEdit(
       status === "applied-restart-required",
     );
   } catch (error) {
-    if (error instanceof AgentConfigPreconditionError) {
-      return refusal;
+    if (refusal === undefined || isAbortError(error)) {
+      throw error;
     }
-    throw new Error(failed, { cause: error });
+    return refusal;
   }
 }
 
