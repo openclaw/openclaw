@@ -11,6 +11,7 @@ import { createContext as createGatewayContext } from "../../../gateway/server-p
 import * as rootWork from "../../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
+import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { getOpenClawStateWorkerOwner } from "../../../state/openclaw-state-worker-owner.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import { createRequesterTranscriptWriter } from "../../test-helpers/requester-transcript-writer.test-support.js";
@@ -522,6 +523,10 @@ export function registerDeliveryRetryOwnerTests({
         await vi.advanceTimersByTimeAsync(1_000);
       }
       expect(resume).toHaveBeenCalledTimes(state === "replaced" || state === "cancelled" ? 0 : 1);
+      expect(controller.scheduledResumeTimers.size).toBe(0);
+      await getOpenClawStateWorkerOwner().close(
+        captureOpenClawStateWorkerContext().admission.identity,
+      );
       expect(vi.getTimerCount()).toBe(0);
     },
   );

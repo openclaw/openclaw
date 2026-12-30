@@ -160,6 +160,13 @@ export type SubagentRunRecord = Omit<
     | "retrying"
     | "exhausted"
     | "takeover";
+  recoveryReceipts?: readonly (readonly [
+    runId: string,
+    generation: number,
+    createdAt: number,
+    action: "resume" | "retry",
+    admission: "accepted" | "rejected",
+  ])[];
   recoveryAttempt?: {
     runId: string;
     createdAt: number;

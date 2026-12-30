@@ -1,3 +1,4 @@
+import { readMissingScopeErrorDetails } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   NativeSubagentsSnapshot,
@@ -10,6 +11,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createStandaloneSidebarNarration } from "../../components/app-sidebar-session-narration.ts";
 import { readSidebarToolActivity } from "../../components/sidebar-tool-activity.ts";
+import { t } from "../../i18n/index.ts";
 import { resolveToolDisplayIdentity } from "../../lib/chat/tool-display-identity.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { compactModelName } from "../../lib/model-compact-name.ts";
@@ -101,6 +103,7 @@ type Recovery = {
   notice?: "refused" | "uncertain";
   reason?: string;
   readError?: string;
+  unavailable?: boolean;
 };
 
 type RecoveryCheck = {
@@ -533,14 +536,25 @@ export class SubagentsPanelData {
       row.hasActiveSubagentRun,
       row.sharingRole,
       row.yieldWaitReasons,
+      row.endedAt,
     ]);
     if (this.recovery?.version === version && (!force || this.recovery.pending)) {
       return;
     }
     const original = this.unresolvedFor(owner, request.lastRunId);
     const pending = original?.pending;
+    const inspectPause =
+      original &&
+      !request.lastRunId &&
+      (row.subagentRunState === "paused" || row.yieldWaitReasons?.includes("message"));
     if (pending && this.context.sessions.isConnectionScopeCurrent(pending.scope)) {
-      this.recovery = pending.recovery.version === version ? pending.recovery : undefined;
+      if ((pending.recovery.pending && pending.recovery.version === version) || !inspectPause) {
+        this.recovery = pending.recovery.version === version ? pending.recovery : undefined;
+        return;
+      }
+      this.recovery = { owner, request, version };
+      pending.recovery = this.recovery;
+      void this.readRecovery(this.recovery, { otherThanRunId: original.target.runId });
       return;
     }
     this.recovery = { owner, request, version };
@@ -639,11 +653,25 @@ export class SubagentsPanelData {
       recovery.reason = formatUiExternalText(result.reason, recovery.reason);
       recovery.notice = result.status === "rejected" ? "refused" : undefined;
     } catch (error) {
+      if (this.recovery !== recovery || !this.current(generation)) {
+        return;
+      }
       if (
-        this.recovery === recovery &&
-        this.current(generation) &&
-        (lookup || !(error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN"))
+        error instanceof GatewayRequestError &&
+        !error.retryable &&
+        ((error.gatewayCode === "INVALID_REQUEST" &&
+          error.message === "unknown method: sessions.subagentRecovery") ||
+          (error.gatewayCode === "FORBIDDEN" &&
+            readMissingScopeErrorDetails(error.details)?.missingScope === "operator.admin"))
       ) {
+        recovery.unavailable = true;
+        recovery.readError = t("sessionsView.actionUnavailable");
+        if (check) {
+          recovery.notice = "uncertain";
+        }
+        return;
+      }
+      if (lookup || !(error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN")) {
         if (!check || !recovery.readError) {
           recovery.readError = formatUiError(error);
         }
@@ -664,7 +692,8 @@ export class SubagentsPanelData {
   }
 
   async recover(offer: SubagentRecoveryResult, action: SubagentRecoveryAction): Promise<void> {
-    const { recovery, scope, generation } = this;
+    const { scope, generation } = this;
+    let { recovery } = this;
     if (
       !scope ||
       !this.current(generation) ||
@@ -680,12 +709,13 @@ export class SubagentsPanelData {
     ) {
       return;
     }
+    const pending = { scope, recovery };
     const check: RecoveryCheck = {
       owner: recovery.owner,
       request: recovery.request,
       target: offer.target,
       operation: action,
-      pending: { scope, recovery },
+      pending,
     };
     this.unresolved.add(check);
     recovery.pending = true;
@@ -707,6 +737,7 @@ export class SubagentsPanelData {
         response = { status: "rejected", actions: [], reason: formatUiError(error) };
       }
     } finally {
+      recovery = pending.recovery;
       check.pending = undefined;
     }
     if (this.disposed || !this.context.sessions.isConnectionScopeCurrent(scope)) {

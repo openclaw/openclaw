@@ -20,6 +20,7 @@ import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
 import type { CompletedRequesterReview } from "../announce/subagent-announce-dispatch.js";
 import { replaceRequesterCronAuthorityEntry } from "../requester-cron-authority.js";
 import {
+  matchesSubagentChildSessionIdentity,
   matchesSubagentChildSessionOwner,
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
@@ -57,6 +58,7 @@ import {
   isSameSubagentRunOwner,
   nextSubagentRunGeneration,
 } from "./subagent-run-generation.js";
+import { retainedRecoveryReceipts } from "./subagent-run-recovery-control.js";
 import {
   getSubagentSessionRuntimeMs,
   getSubagentSessionStartedAt,
@@ -593,6 +595,12 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             pauseReason: undefined,
             waitForMessage: undefined,
             recovery: undefined,
+            recoveryReceipts:
+              !preserveCompletedRun &&
+              childAuthority.status === "verified" &&
+              matchesSubagentChildSessionIdentity(source, childSessionIdentity ?? null)
+                ? retainedRecoveryReceipts(source)
+                : undefined,
             recoveryAttempt: preserveCompletedRun ? undefined : replaceParams.recoveryAttempt,
             endedHookEmittedAt: undefined,
             browserCleanupDispatchedAt: undefined,

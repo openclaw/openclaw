@@ -9,7 +9,7 @@ import {
   saveSubagentRegistryToSqlite,
 } from "./subagent-registry-state.fixture.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { checkpointActions } from "./subagent-run-recovery-control.js";
+import { checkpointActions, readRecoveryCheckpoint } from "./subagent-run-recovery-control.js";
 import { markSubagentsStopping } from "./subagent-stop-mark.js";
 
 const fixture = useTempSessionsFixture("recovery-receipts-");
@@ -49,6 +49,55 @@ function failed(runId: string, changes: Partial<SubagentRunRecord> = {}) {
     ...changes,
   });
 }
+
+it.each([
+  { argument: "Progress saved.", receipt: "Progress saved.", expected: "Progress saved." },
+  { argument: "  Progress saved.  ", receipt: "Progress saved.", expected: "Progress saved." },
+  { argument: undefined, receipt: undefined, expected: undefined },
+  { argument: "   ", receipt: undefined, expected: undefined },
+  { argument: "different", receipt: "Progress saved.", expected: false },
+  { argument: 42, receipt: undefined, expected: false },
+  { argument: undefined, receipt: 42, expected: false },
+  { argument: "   ", receipt: "  ", expected: false },
+])(
+  "matches the yield tool argument $argument against receipt $receipt",
+  ({ argument, receipt, expected }) => {
+    const run = failed("pause", { model: "example/model" });
+    const call = {
+      type: "toolCall",
+      id: "yield",
+      name: "sessions_yield",
+      arguments: {
+        waitFor: "message",
+        ...(argument !== undefined ? { acknowledgment: argument } : {}),
+      },
+    };
+    const assistant = { role: "assistant", provider: "example", model: "model", content: [call] };
+    const result = {
+      role: "toolResult",
+      toolName: call.name,
+      toolCallId: call.id,
+      isError: false,
+      details: { status: "yielded", ...(receipt !== undefined ? { acknowledgment: receipt } : {}) },
+    };
+    const check = () =>
+      readRecoveryCheckpoint(run, {
+        events: [assistant, result].map((message, seq) => ({
+          event: { message: { ...message, __openclaw: { runId: run.runId } } },
+          seq,
+          eventSeq: seq,
+        })),
+        totalMessages: 2,
+        newestContiguousEventCount: 2,
+        scannedMessages: 2,
+        serializedBytes: 500,
+        snapshot: { indexedSeq: 1 },
+      });
+    expect(check()).toEqual(expected === false ? undefined : { acknowledgment: expected });
+    result.toolCallId = "other";
+    expect(check()).toBeUndefined();
+  },
+);
 
 it("retains one original task and an unconfirmed claim across repeated SQLite opens", () => {
   const attempt = {

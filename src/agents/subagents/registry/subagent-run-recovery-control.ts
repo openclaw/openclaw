@@ -7,6 +7,7 @@ import type {
 import type { SessionTranscriptBoundedMessageTailPage } from "../../../config/sessions/session-accessor.sqlite-projection-read.js";
 import { selectBySessionId } from "../../../config/sessions/session-entry-view.js";
 import { matchTranscriptRun } from "../../../config/sessions/transcript-message-identity.js";
+import { readToolStringParam } from "../../tools/common.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
 import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
@@ -22,12 +23,32 @@ import { isSubagentResumeStopped } from "./subagent-stop-mark.js";
 type Target = NonNullable<SubagentRecoveryResult["target"]>;
 type Attempt = NonNullable<SubagentRunRecord["recoveryAttempt"]>;
 
+type Receipt = NonNullable<SubagentRunRecord["recoveryReceipts"]>[number];
+
+function settledRecoveryReceipt(run: SubagentRunRecord): Receipt | undefined {
+  const attempt = run.recoveryAttempt;
+  if (
+    !attempt?.admission ||
+    (attempt.admission === "accepted" &&
+      !isSameSubagentRunOwner(subagentRuns.get(attempt.successorRunId), run))
+  ) {
+    return undefined;
+  }
+  return [attempt.runId, attempt.generation, attempt.createdAt, attempt.action, attempt.admission];
+}
+
+export function retainedRecoveryReceipts(
+  run: SubagentRunRecord,
+): SubagentRunRecord["recoveryReceipts"] {
+  const receipt = settledRecoveryReceipt(run);
+  return receipt ? [...(run.recoveryReceipts ?? []), receipt] : run.recoveryReceipts;
+}
+
 export function reconcileRecovery(
   run: SubagentRunRecord,
   target: Target,
   operation: SubagentRecoveryAction,
 ): SubagentRecoveryResult {
-  const attempt = run.recoveryAttempt;
   const current = recoveryTarget(run);
   const result = { actions: [], target, operation };
   if (
@@ -37,28 +58,20 @@ export function reconcileRecovery(
   ) {
     return { ...result, status: "accepted" };
   }
-  if (
-    current &&
-    attempt &&
-    attempt.action === operation &&
-    isDeepStrictEqual(target, {
-      runId: attempt.runId,
-      generation: attempt.generation,
-      createdAt: attempt.createdAt,
-      taskRunId: current.taskRunId,
-    })
-  ) {
-    if (attempt.admission === "rejected") {
+  if (current) {
+    const matches = ([runId, generation, createdAt, action]: Receipt) =>
+      action === operation &&
+      isDeepStrictEqual(target, { runId, generation, createdAt, taskRunId: current.taskRunId });
+    const latest = settledRecoveryReceipt(run);
+    const receipt = latest && matches(latest) ? latest : run.recoveryReceipts?.find(matches);
+    if (receipt?.[4] === "rejected") {
       return {
         ...result,
         status: "rejected",
         reason: "The recovery did not start. Check the latest task progress.",
       };
     }
-    if (
-      attempt.admission === "accepted" &&
-      isSameSubagentRunOwner(subagentRuns.get(attempt.successorRunId), run)
-    ) {
+    if (receipt?.[4] === "accepted" && isSameSubagentRunOwner(subagentRuns.get(run.runId), run)) {
       return { ...result, status: "accepted" };
     }
   }
@@ -291,9 +304,12 @@ export function readRecoveryCheckpoint(
   ) {
     return undefined;
   }
-  const acknowledgment =
-    typeof details.acknowledgment === "string" ? details.acknowledgment.trim() : undefined;
-  if (acknowledgment !== asOptionalRecord(call.arguments)?.acknowledgment) {
+  const args = asOptionalRecord(call.arguments);
+  if (!args || (args.acknowledgment !== undefined && typeof args.acknowledgment !== "string")) {
+    return undefined;
+  }
+  const acknowledgment = readToolStringParam(args, "acknowledgment");
+  if (acknowledgment !== details.acknowledgment) {
     return undefined;
   }
   return { acknowledgment };
@@ -452,6 +468,7 @@ export async function transitionRecoveryAttempt(
             {
               ...run,
               recovery: to,
+              recoveryReceipts: retainedRecoveryReceipts(run),
               recoveryAttempt:
                 to === "retryable" || to === "exhausted"
                   ? { ...attempt, admission: "rejected" as const }

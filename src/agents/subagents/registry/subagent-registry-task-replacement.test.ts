@@ -228,6 +228,9 @@ it("ignores an unregistered emitter instead of rewriting terminal tasks sharing 
       draft.cleanupHandled = true;
     });
   await freeze(previousRunId, "The predecessor answer.", 1);
+  await updateRun(previousRunId, (draft) => {
+    draft.recoveryReceipts = [["original-pause", 1, 1, "resume", "accepted"]];
+  });
   expect(
     await replaceRun(previousRunId, nextRunId, {
       expected: subagentRuns.get(previousRunId),
@@ -238,6 +241,10 @@ it("ignores an unregistered emitter instead of rewriting terminal tasks sharing 
   await freeze(nextRunId, "The successor answer.", 2);
   await fixture.settle();
   const before = loadSubagentRegistryFromSqlite();
+  expect(before.get(previousRunId)?.recoveryReceipts).toEqual([
+    ["original-pause", 1, 1, "resume", "accepted"],
+  ]);
+  expect(before.get(nextRunId)?.recoveryReceipts).toBeUndefined();
   const previousCompletion = structuredClone(before.get(previousRunId)?.completion);
   const nextCompletion = structuredClone(before.get(nextRunId)?.completion);
   expect(previousCompletion?.resultText).toBe("The predecessor answer.");

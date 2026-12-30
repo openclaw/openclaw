@@ -21,6 +21,7 @@ import {
   confirmRecoveryAdmission,
   reconcileRecovery,
   recoveryTarget,
+  transitionRecoveryAttempt,
 } from "../agents/subagents/registry/subagent-run-recovery-control.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -488,6 +489,110 @@ it("retires queued resume execution when the successor is cancelled", async () =
   });
   expect(assertCurrent).toThrow(/no longer owns/);
 });
+
+it.each(["panel", "parent", "unconfirmed", "rejected"])(
+  "reconciles the original operation after a second pause and %s continuation",
+  async (kind) => {
+    const revision = "original-incarnation";
+    const state = await arrangePausedChild(childKey, revision);
+    const pause = async (id: string) =>
+      updateRun(id, (entry) => {
+        markSubagentRunPausedAfterYield({ entry });
+        entry.waitForMessage = true;
+        entry.recovery = "checkpoint";
+      });
+    const recover = async (source: SubagentRunRecord, id: string, action: "resume" | "retry") => {
+      const target = recoveryTarget(source)!;
+      const attempt = {
+        runId: target.runId,
+        generation: target.generation,
+        createdAt: target.createdAt,
+        successorRunId: id,
+        action,
+      };
+      const resume = bindParentSubagentResume({
+        ...state,
+        childSessionId: sessionId,
+        childLifecycleRevision: revision,
+      });
+      const claim = action === "retry" ? "retrying" : "resuming";
+      await transitionRecoveryAttempt(source, source.recovery!, claim, () => {}, attempt);
+      if (kind === "rejected" && action === "resume") {
+        await transitionRecoveryAttempt(source, claim, "retryable", () => {}, attempt);
+        return;
+      }
+      const adopt = await state.prepare({
+        runId: id,
+        resume: {
+          ...resume,
+          recovery: {
+            model: "example/model",
+            attempt,
+            assertCurrent: vi.fn(),
+            onAdopted: vi.fn(),
+            onAdmissionRejected: vi.fn(),
+            onPreparationExhausted: vi.fn(),
+          },
+        },
+      });
+      const adopted = await adopt();
+      expect(reconcileRecovery(adopted, target, action).status).toBe("unconfirmed");
+      if (kind !== "unconfirmed") {
+        await expect(
+          confirmRecoveryAdmission(adopted, attempt, {
+            status: "accepted",
+            runId: id,
+            taskRunId: target.taskRunId,
+          }),
+        ).resolves.toBe(true);
+      }
+    };
+    const first = await pause(previousRunId);
+    const target = recoveryTarget(first)!;
+    await recover(first, nextRunId, "resume");
+    const finalRunId = "continued-again";
+    const next = kind === "rejected" ? subagentRuns.get(previousRunId)! : await pause(nextRunId);
+    const second = recoveryTarget(next)!;
+    if (kind === "parent" || kind === "unconfirmed") {
+      const resume = bindParentSubagentResume({
+        ...state,
+        childSessionId: sessionId,
+        childLifecycleRevision: revision,
+      });
+      const adopt = await state.prepare({ resume, runId: finalRunId });
+      await adopt();
+    } else {
+      await recover(next, finalRunId, kind === "rejected" ? "retry" : "resume");
+    }
+    for (let pass = 0; pass < 3; pass++) {
+      if (pass) {
+        subagentRuns.delete(finalRunId);
+        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      }
+      const latest = subagentRuns.get(finalRunId)!;
+      expect(latest.taskRunId).toBe(target.taskRunId);
+      expect(reconcileRecovery(latest, target, "resume").status).toBe(
+        kind === "unconfirmed" ? "unconfirmed" : kind === "rejected" ? "rejected" : "accepted",
+      );
+      for (const mismatch of [
+        { runId: "other" },
+        { taskRunId: "another-task" },
+        { generation: target.generation + 1 },
+        { createdAt: target.createdAt + 1 },
+      ]) {
+        expect(reconcileRecovery(latest, { ...target, ...mismatch }, "resume").status).toBe(
+          "unconfirmed",
+        );
+      }
+      expect(reconcileRecovery(latest, target, "takeover").status).toBe("unconfirmed");
+      if (kind === "panel" || kind === "rejected") {
+        expect(
+          reconcileRecovery(latest, second, kind === "rejected" ? "retry" : "resume").status,
+        ).toBe("accepted");
+      }
+    }
+  },
+);
 
 it("does not confirm a recovery that was adopted but rejected before admission", async () => {
   const state = await arrangePausedChild(childKey, "original-incarnation");

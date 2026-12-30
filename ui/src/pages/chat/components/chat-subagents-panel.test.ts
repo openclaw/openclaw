@@ -412,6 +412,163 @@ const waitingChild = (id: string): GatewaySessionRow => ({
   yieldWaitReasons: ["message"],
 });
 
+it.each(["reply first", "inspection first", "retry inspection", "reselect"])(
+  "inspects a later pause while Resume is pending on the same connection (%s)",
+  async (order) => {
+    let selected = waitingChild("selected");
+    const reply = createDeferred<unknown>();
+    const inspection = createDeferred<unknown>();
+    onTestFinished(() => {
+      reply.resolve({ status: "unconfirmed", actions: [] });
+      inspection.resolve({ status: "inspect-only", actions: [] });
+    });
+    const later = { ...recoveryTarget, runId: "run-three", generation: 3, createdAt: 456 };
+    const calls: Record<string, unknown>[] = [];
+    const f = mountRows(() => [selected], false, {
+      recovery: (request) => {
+        calls.push(request);
+        if (request.action === "resume") {
+          return reply.promise;
+        }
+        if (request.action === "takeover") {
+          return { status: "accepted", operation: "takeover", target: later, actions: [] };
+        }
+        if (request.operation) {
+          return { status: "unconfirmed", actions: [] };
+        }
+        if (order === "retry inspection" && calls.length === 3) {
+          throw gatewayRequestError("UNAVAILABLE", "Still starting", { retryable: true });
+        }
+        return calls.length === 1
+          ? { status: "available", actions: ["resume"], target: recoveryTarget }
+          : inspection.promise;
+      },
+    });
+    await f.waitForCount(openSelector(false), 1);
+    f.find(openSelector(false))!.click();
+    await f.waitForCount(recoveryButtons, 1);
+    f.find(recoveryButtons)!.click();
+    await waitForSolid(() => expect(f.find(recoveryButtons)?.disabled).toBe(true));
+    selected = { ...selected, updatedAt: 2, endedAt: 2 };
+    await f.sessions.refreshList({
+      ...childSessionListQuery(parentKey, 100),
+      subagentView: "working",
+      force: true,
+    });
+    await waitForSolid(() =>
+      expect(calls.filter((r) => r.action === "inspect" && !r.target)).toHaveLength(2),
+    );
+    if (order === "retry inspection") {
+      await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Check again"));
+      f.find(recoveryButtons)!.click();
+      await waitForSolid(() => expect(calls).toHaveLength(4));
+    }
+    const finish = () =>
+      reply.resolve({
+        status: "accepted",
+        operation: "resume",
+        target: recoveryTarget,
+        actions: [],
+      });
+    if (order === "reply first") {
+      finish();
+      await nextFrame();
+    }
+    inspection.resolve({ status: "available", actions: ["takeover"], target: later });
+    await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Parent takeover"));
+    if (order === "reselect") {
+      f.panel.querySelector("openclaw-chat-pane")!.subagentReader?.onBack();
+      await f.waitForCount(openSelector(false), 1);
+      f.find(openSelector(false))!.click();
+      await waitForSolid(() =>
+        expect(f.find(recoveryButtons)?.textContent).toBe("Parent takeover"),
+      );
+    }
+    if (order !== "reply first") {
+      finish();
+      await nextFrame();
+    }
+    const button = f.find(recoveryButtons)!;
+    expect(button.textContent).toBe("Parent takeover");
+    button.click();
+    button.click();
+    await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
+    expect(calls.filter((r) => r.action !== "inspect")).toEqual([
+      { ...calls[0], action: "resume", target: recoveryTarget },
+      { ...calls[0], action: "takeover", target: later },
+    ]);
+  },
+);
+
+it.each([
+  gatewayRequestError("INVALID_REQUEST", "unknown method: sessions.subagentRecovery"),
+  gatewayRequestError("FORBIDDEN", "missing scope: operator.admin", {
+    details: {
+      code: "MISSING_SCOPE",
+      missingScope: "operator.admin",
+      requiredScopes: ["operator.admin"],
+    },
+  }),
+])("keeps the transcript readable without retrying unsupported recovery: %s", async (error) => {
+  const selected = waitingChild("selected");
+  const recovery = vi.fn(() => {
+    throw error;
+  });
+  const f = mountRows(() => [selected], false, { recovery });
+  await f.waitForCount(openSelector(false), 1);
+  f.find(openSelector(false))!.click();
+  await waitForSolid(() =>
+    expect(f.panel.textContent).toContain("This Gateway does not support this session action."),
+  );
+  expect(f.panel.querySelector("openclaw-chat-pane")?.sessionKey).toBe(selected.key);
+  expect(recovery).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: "inspect" }));
+  expect(f.find(recoveryButtons)).toBeNull();
+});
+
+it("keeps the uncertainty notice without a dead receipt check on an unsupported Gateway", async () => {
+  let unsupported = false;
+  const f = mountRows(() => [waitingChild("selected")], false, {
+    recovery: (request) => {
+      if (unsupported) {
+        throw gatewayRequestError("INVALID_REQUEST", "unknown method: sessions.subagentRecovery");
+      }
+      return request.target
+        ? { status: "unconfirmed", actions: [] }
+        : { status: "available", actions: ["resume"], target: recoveryTarget };
+    },
+  });
+  await f.waitForCount(openSelector(false), 1);
+  f.find(openSelector(false))!.click();
+  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Resume"));
+  f.find(recoveryButtons)!.click();
+  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Check again"));
+  unsupported = true;
+  f.connection.publish({ phase: "reconnecting" });
+  f.connection.publish({ phase: "connected" });
+  await waitForSolid(() =>
+    expect(f.panel.textContent).toContain("This Gateway does not support this session action."),
+  );
+  expect(f.panel.textContent).toContain("wasn’t repeated");
+  expect(f.find(recoveryButtons)).toBeNull();
+});
+
+it("lets the user check again after a transient recovery inspection failure", async () => {
+  const recovery = vi
+    .fn()
+    .mockRejectedValueOnce(gatewayRequestError("UNAVAILABLE", "Starting up", { retryable: true }))
+    .mockResolvedValue({ status: "available", actions: ["resume"], target: recoveryTarget });
+  const f = mountRows(() => [waitingChild("selected")], false, { recovery });
+  await f.waitForCount(openSelector(false), 1);
+  f.find(openSelector(false))!.click();
+  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Check again"));
+  f.find(recoveryButtons)!.click();
+  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Resume"));
+  expect(recovery.mock.calls).toEqual([
+    [expect.objectContaining({ action: "inspect" })],
+    [expect.objectContaining({ action: "inspect" })],
+  ]);
+});
+
 it.each(["failed", "conflicting", "delayed", "accepted", "refused", "both failed"])(
   "checks the next message wait without a roster run ID (reconnect: %s)",
   async (receipt) => {

@@ -345,7 +345,12 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                 </span>
               )}
             </Show>
-            <Show when={data().recovery?.readError || data().recovery?.notice === "uncertain"}>
+            <Show
+              when={
+                !data().recovery?.unavailable &&
+                (data().recovery?.readError || data().recovery?.notice === "uncertain")
+              }
+            >
               <button class="btn btn--sm" type="button" onClick={() => data().refreshRecovery()}>
                 {t("chat.subagentsPanel.recovery.checkAgain")}
               </button>
