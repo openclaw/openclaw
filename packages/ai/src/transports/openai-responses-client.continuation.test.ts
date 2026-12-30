@@ -1821,9 +1821,11 @@ describe("native OpenAI Responses SSE continuation", () => {
     }
   });
 
-  it.each([false, true])(
-    "continues a compacted split tool round only with the original draft (changed=%s)",
-    async (changed) => {
+  it.each(
+    [false, true].flatMap((changed) => [false, true].map((converted) => ({ changed, converted }))),
+  )(
+    "continues a compacted split tool round only with the original draft (changed=$changed, converted=$converted)",
+    async ({ changed, converted }) => {
       const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
       const state: ProviderPromptState = {};
       const stream = wrapStreamFnWithProviderPromptState({
@@ -1832,18 +1834,17 @@ describe("native OpenAI Responses SSE continuation", () => {
         persistent: true,
         effectiveContextTokenBudget: 272000,
       });
-      const send = async (messages: Context["messages"]) =>
-        (
-          await stream(
-            requestModel,
-            { messages, tools: [functionTool("lookup")] },
-            {
-              apiKey: "synthetic",
-              sessionId: "session-1",
-              onPayload: (payload) => (isRecord(payload) ? { ...payload, store: true } : payload),
-            },
-          )
-        ).result();
+      const start = (messages: Context["messages"]) =>
+        stream(
+          requestModel,
+          { messages, tools: [functionTool("lookup")] },
+          {
+            apiKey: "synthetic",
+            sessionId: "session-1",
+            onPayload: (payload) => (isRecord(payload) ? { ...payload, store: true } : payload),
+          },
+        );
+      const send = async (messages: Context["messages"]) => (await start(messages)).result();
       const output = [
         { ...wireCall("split", "lookup"), status: "completed" },
         wireMessage("msg_draft", "Checking."),
@@ -1881,7 +1882,42 @@ describe("native OpenAI Responses SSE continuation", () => {
       ];
       const snapshot = structuredClone(round);
       state.persistentReasoning?.recordCompaction(round);
-      const answer = await send([userMessage("checkpoint"), ...round]);
+      const messages = [userMessage("checkpoint"), ...round];
+      const resume = async () => {
+        const agent = new Agent({
+          initialState: { model: requestModel, messages },
+          convertToLlm: (rows) =>
+            rows
+              .filter(
+                (row): row is Context["messages"][number] =>
+                  row.role === "assistant" || row.role === "user" || row.role === "toolResult",
+              )
+              .map((row) => {
+                if (row.role !== "assistant") {
+                  return row;
+                }
+                return {
+                  role: row.role,
+                  content: row.content,
+                  responseId: row.responseId,
+                  stopReason: row.stopReason,
+                  api: row.api,
+                  provider: row.provider,
+                  model: row.model,
+                  usage: row.usage,
+                  timestamp: row.timestamp,
+                };
+              }),
+          streamFn: (_model, context) => start(context.messages),
+        });
+        await agent.continue();
+        const last = agent.state.messages.at(-1);
+        if (last?.role !== "assistant") {
+          throw new Error("Expected a continuation response");
+        }
+        return last;
+      };
+      const answer = converted ? await resume() : await send(messages);
       expect(round).toEqual(snapshot);
       if (changed) {
         expect(answer.errorMessage).toContain("Persistent lost the response chain");
