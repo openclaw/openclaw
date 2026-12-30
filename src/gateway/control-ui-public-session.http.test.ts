@@ -616,7 +616,7 @@ describe("anonymous public session HTTP boundary", () => {
     const first = await send(server);
     expect(first.res.statusCode).toBe(200);
     const etag = responseHeader(first, "ETag");
-    for (const validator of [etag!, `W/${etag}`, `"stale", W/${etag}`, "*"]) {
+    for (const validator of [etag!, `"stale", ${etag}`, "*"]) {
       const unchanged = await send(server, { headers: { "if-none-match": validator } });
       expect([unchanged.res.statusCode, unchanged.getBody()]).toEqual([304, ""]);
     }
@@ -624,6 +624,35 @@ describe("anonymous public session HTTP boundary", () => {
     shareActive.mockReturnValue(false);
     const revoked = await send(server, { headers: { "if-none-match": "*" } });
     expect(revoked.res.statusCode).toBe(404);
+    expect(revoked.getBody()).not.toContain("The public viewer is ready");
+  });
+
+  it("compresses public pages for accepting clients and keeps a weak shared validator", async () => {
+    const server = createPublicGateway();
+    const compressed = await send(server, { headers: { "accept-encoding": "br" } });
+    expect(compressed.res.statusCode).toBe(200);
+    expect(responseHeader(compressed, "Content-Encoding")).toBe("br");
+    expect(responseHeader(compressed, "Vary")).toBe("Accept-Encoding");
+    const compressedEtag = responseHeader(compressed, "ETag");
+    expect(compressedEtag).toMatch(/^W\/"/u);
+    expect(compressed.end).toHaveBeenLastCalledWith(expect.any(Buffer));
+    const plain = await send(server, { headers: { "accept-encoding": "identity" } });
+    expect(plain.res.statusCode).toBe(200);
+    expect(responseHeader(plain, "Content-Encoding")).toBeUndefined();
+    expect(responseHeader(plain, "ETag")).toBe(compressedEtag);
+    expect(plain.getBody()).toContain("The public viewer is ready.");
+    const gzip = await send(server, { headers: { "accept-encoding": "gzip" } });
+    expect(responseHeader(gzip, "Content-Encoding")).toBe("gzip");
+    const rejected = await send(server, { headers: { "accept-encoding": "identity;q=0, *;q=0" } });
+    expect(rejected.res.statusCode).toBe(406);
+    expect(responseHeader(rejected, "Vary")).toBe("Accept-Encoding");
+    expect(reader).toHaveBeenCalledTimes(1);
+    shareActive.mockReturnValue(false);
+    const revoked = await send(server, {
+      headers: { "accept-encoding": "br", "if-none-match": compressedEtag! },
+    });
+    expect(revoked.res.statusCode).toBe(404);
+    expect(revoked.getBody()).toBe("This public session is unavailable.");
     expect(revoked.getBody()).not.toContain("The public viewer is ready");
   });
 

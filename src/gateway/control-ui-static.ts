@@ -304,20 +304,36 @@ export function respondControlUiNotAcceptable(res: ServerResponse) {
   respondPlainText(res, 406, "Not Acceptable");
 }
 
+export type ControlUiHtmlEncodingResult =
+  | { kind: "not-acceptable" }
+  | { kind: "encoded"; encoding: ControlUiRepresentationEncoding; body: string | Buffer };
+
+export async function encodeControlUiHtmlBody(
+  req: IncomingMessage,
+  res: ServerResponse,
+  body: string,
+): Promise<ControlUiHtmlEncodingResult> {
+  const encoding = resolveControlUiHtmlEncoding(req);
+  if (encoding === "not-acceptable") {
+    return { kind: "not-acceptable" };
+  }
+  setControlUiEncodingHeaders(res, "index.html", encoding);
+  const encoded =
+    encoding === "identity" ? body : await cachedCompressedControlUiHtml(body, encoding);
+  return { kind: "encoded", encoding, body: encoded };
+}
+
 export async function sendControlUiHtmlBody(
   req: IncomingMessage,
   res: ServerResponse,
   body: string,
   isCurrent?: () => boolean,
 ) {
-  const encoding = resolveControlUiHtmlEncoding(req);
-  if (encoding === "not-acceptable") {
+  const result = await encodeControlUiHtmlBody(req, res, body);
+  if (result.kind === "not-acceptable") {
     respondControlUiNotAcceptable(res);
     return;
   }
-  setControlUiEncodingHeaders(res, "index.html", encoding);
-  const encoded =
-    encoding === "identity" ? body : await cachedCompressedControlUiHtml(body, encoding);
   const ingress = getRemoteControlUiIngressContext(req);
   if (ingress) {
     assertRemoteControlUiIngressCurrent(ingress);
@@ -330,5 +346,5 @@ export async function sendControlUiHtmlBody(
     respondPlainText(res, 403, "Session access changed. Reload the conversation or log in again.");
     return;
   }
-  res.end(encoded);
+  res.end(result.body);
 }
