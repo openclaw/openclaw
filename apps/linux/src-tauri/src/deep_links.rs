@@ -213,6 +213,24 @@ fn can_repair_target(
     // Only portable registrations store a version. Once we have a command
     // record, an offline native binary and a renamed image are distinct.
     let original = entry.string("Desktop Entry", REGISTERED_EXEC).ok();
+    let replaces_record = original
+        .as_deref()
+        .is_some_and(|saved| desktop_exec(target).as_deref() != Some(saved));
+    if previous != target || replaces_record {
+        // Only replace a command while its launch settings are intact.
+        // Tauri omits the MIME delimiter and preserves ours when it appends
+        // Exec. A second MIME type would also be redirected by a repair.
+        let matching_type = entry.value("Desktop Entry", "MimeType").is_ok_and(|value| {
+            if original.is_some() {
+                value.strip_suffix(';') == Some(mime)
+            } else {
+                value.as_str() == mime
+            }
+        });
+        if !matching_type || !matches!(entry.boolean("Desktop Entry", "Terminal"), Ok(false)) {
+            return false;
+        }
+    }
     if let Some(original) = original.as_deref() {
         if recorded.is_some() != image_version.is_some() {
             return false;
@@ -239,16 +257,6 @@ fn can_repair_target(
             };
             saved_path = Some(path);
         }
-    } else if previous != target
-        && (!matches!(entry.boolean("Desktop Entry", "Terminal"), Ok(false))
-            || !entry
-                .value("Desktop Entry", "MimeType")
-                .is_ok_and(|v| v.as_str() == mime))
-    {
-        // generated_target checked the quoted command. Tauri also wrote
-        // these two fields. A missing drive must not turn an edited
-        // launcher back into one we own, even for a familiar filename.
-        return false;
     }
     let previous = saved_path.as_deref().unwrap_or(previous);
     let Some(state) = classify(previous) else {
@@ -915,6 +923,14 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    fn recorded_launcher(mime: &str) -> KeyFile {
+        let entry = KeyFile::new();
+        entry.set_boolean("Desktop Entry", "Terminal", false);
+        entry.set_string("Desktop Entry", "MimeType", &format!("{mime};"));
+        entry
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn live_images_only_move_forward_even_after_an_in_place_update_or_rename() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -936,7 +952,7 @@ mod tests {
         let disabled = upgrade(&image, "2026.12.23");
         let downgrade = upgrade(&image, "2026.12.22");
         let native_target = dir.join("openclaw-desktop");
-        let rewritten = KeyFile::new();
+        let rewritten = recorded_launcher(mime);
         let native_command = desktop_exec(&native_target).unwrap();
         let image_command = format!("\"{}\" %u", image.display());
         rewritten.set_string("Desktop Entry", REGISTERED_EXEC, &native_command);
@@ -999,10 +1015,10 @@ mod tests {
         let target = dir.join("New Copy/OpenClaw-2026.12.23-arm64.AppImage");
         let prior = dir.join("OpenClaw-2026.12.22-arm64.AppImage");
         let wrapper = dir.join("openclaw-desktop");
-        let entry = KeyFile::new();
         let original = desktop_exec(&target).unwrap();
         let quoted = |path: &Path| format!("\"{}\" %u", path.display());
         let mime = "x-scheme-handler/openclaw";
+        let entry = recorded_launcher(mime);
         let repair = |file: &Path, running| {
             can_repair_target(&entry, file, &target, "OpenClaw", mime, Some(running))
         };
@@ -1067,6 +1083,13 @@ mod tests {
             assert!(repair(&bundle, version));
             assert!(!can_replace_version(version, version, true));
         }
+        entry.set_string("Desktop Entry", "Exec", &quoted(&prior));
+        assert!(exec_is_last(&entry) && repair(&prior, current));
+        entry.set_string("Desktop Entry", "MimeType", &format!("{mime};text/plain;"));
+        assert!(exec_is_last(&entry) && !repair(&prior, current));
+        entry.set_string("Desktop Entry", "MimeType", &format!("{mime};"));
+        entry.remove_key("Desktop Entry", "Terminal").unwrap();
+        assert!(exec_is_last(&entry) && !repair(&prior, current));
     }
 
     #[cfg(target_os = "linux")]
@@ -1090,7 +1113,7 @@ mod tests {
             let target = dir.join("next").join(moved);
             let original = desktop_exec(&prior).unwrap();
             let command = format!("\"{}\" %u", prior.display());
-            let entry = KeyFile::new();
+            let entry = recorded_launcher(mime);
             entry.set_string("Desktop Entry", REGISTERED_EXEC, &original);
             if let Some(version) = version {
                 entry.set_string("Desktop Entry", IMAGE_VERSION, version);
@@ -1108,12 +1131,12 @@ mod tests {
     #[test]
     fn a_local_bundle_can_update_in_place_before_moving() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        let entry = KeyFile::new();
         let local = env!("CARGO_PKG_VERSION");
         let bundle = dir.join(format!("OpenClaw_{local}_aarch64.AppImage"));
         let moved = dir.join("Moved.AppImage");
         let command = desktop_exec(&bundle).unwrap();
         let mime = "x-scheme-handler/openclaw";
+        let entry = recorded_launcher(mime);
         let repair = |path: &Path, version| {
             can_repair_target(&entry, &bundle, path, "OpenClaw", mime, Some(version))
         };
@@ -1186,11 +1209,11 @@ mod tests {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let previous = dir.join("openclaw-desktop");
         let target = dir.join("other/openclaw-desktop");
-        let entry = KeyFile::new();
+        let mime = "x-scheme-handler/openclaw";
+        let entry = recorded_launcher(mime);
         let command = desktop_exec(&previous).unwrap();
         entry.set_string("Desktop Entry", "Exec", &command);
         entry.set_string("Desktop Entry", REGISTERED_EXEC, &command);
-        let mime = "x-scheme-handler/openclaw";
         let repair =
             |version| can_repair_target(&entry, &previous, &target, "OpenClaw", mime, version);
         let version = env!("CARGO_PKG_VERSION");
@@ -1199,6 +1222,8 @@ mod tests {
         entry.set_string("Desktop Entry", IMAGE_VERSION, version);
         assert!(!repair(None));
         assert!(repair(Some(version)));
+        entry.set_string("Desktop Entry", "MimeType", &format!("{mime};text/plain;"));
+        assert!(!repair(Some(version)));
     }
 
     #[cfg(target_os = "linux")]
