@@ -121,7 +121,15 @@ export function sendOtelCronAnnouncement() {
 
 export async function sendOtelChannelReply(
   channel: string,
-  phase: "early" | "late" | "resolver" | "sessionless" | "untracked" | "failed" | "refused",
+  phase:
+    | "early"
+    | "late"
+    | "resolver"
+    | "sessionless"
+    | "untracked"
+    | "failed"
+    | "failed-after-processing"
+    | "refused",
 ) {
   if (phase === "untracked") {
     await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
@@ -167,6 +175,9 @@ export async function sendOtelChannelReply(
       }
       lifecycle.markProcessed("completed");
       lifecycle.markIdle();
+      if (phase === "failed-after-processing") {
+        throw new Error("dispatch failed");
+      }
       if (!early || phase === "sessionless") {
         await deliverTestPayload(channel);
       }

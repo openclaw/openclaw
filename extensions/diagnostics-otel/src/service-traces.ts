@@ -47,6 +47,7 @@ export function createDiagnosticsTraceRuntime(
   },
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
+  const channelTurnSpans = new WeakSet<ReturnType<typeof tracer.startSpan>>();
   const activeGatewayHttpSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
   const activeExportedSpan = (spanId: string, httpRequest = false) =>
     httpRequest
@@ -351,6 +352,7 @@ export function createDiagnosticsTraceRuntime(
       undefined,
       { parentContext: resolvedTraceParent(scope) },
     );
+    channelTurnSpans.add(span);
     activeTrustedSpans.set(id, span);
     return (failed: boolean) => {
       if (activeTrustedSpans.get(id) !== span) {
@@ -460,6 +462,7 @@ export function createDiagnosticsTraceRuntime(
     trustedSpanAliasKey,
     spanWithDuration,
     startChannelTurn,
+    isChannelTurnSpan: (span: ReturnType<typeof tracer.startSpan>) => channelTurnSpans.has(span),
     startGatewayHttpSpan,
     trustedTraceContext,
     internalOrTrustedTraceContext,

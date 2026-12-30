@@ -234,7 +234,9 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       }
       const active = runtime.activeTrustedSpans.get(traceContext.spanId);
       if (active) {
-        runtime.setSpanAttrs(active, attrs);
+        if (runtime.isChannelTurnSpan(active)) {
+          runtime.setSpanAttrs(active, attrs);
+        }
         return;
       }
       runtime.trackInternalOrTrustedSpan(
@@ -290,6 +292,9 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       runtime.setSpanAttrs(span, spanAttrs);
       if (evt.outcome === "error" && evt.error) {
         span.setStatus({ code: SpanStatusCode.ERROR, message: redactSensitiveText(evt.error) });
+      }
+      if (runtime.isChannelTurnSpan(span)) {
+        return;
       }
       const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
       runtime.completeTrackedLifecycleSpan(trackedSpan ? traceContext : undefined, span, evt.ts);
