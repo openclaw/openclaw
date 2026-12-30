@@ -1704,8 +1704,11 @@ describe("usage archive identity", () => {
       if (operation.kind !== "refresh") {
         throw new Error("Expected a targeted refresh");
       }
+      const pricing = await import("./session-cost-usage-pricing-context.js");
+      using priced = vi.spyOn(pricing, "resolveUsageCostPricingFingerprint");
       requestDirty();
       reports.push(loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }));
+      await expectDefined(priced.mock.results[0], "aggregate pricing").value;
       const reply = await run(prepared, { ...operation, maxFiles: 1 }, wait);
       await fs.rm(expired);
       return reply;

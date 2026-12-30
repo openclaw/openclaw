@@ -17,6 +17,7 @@ import { setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { monotonicDeadlineAfter } from "../shared/monotonic-time.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -988,6 +989,7 @@ test("keeps an aggregate reader on a queued winner after both archive paths disa
     refresh,
     event,
     scope,
+    newScope,
     dirty,
     read,
   },
@@ -1011,7 +1013,6 @@ test("keeps an aggregate reader on a queued winner after both archive paths disa
     .mockImplementationOnce(async (batch) => {
       try {
         const result = await actual(batch);
-        await fs.writeFile(winner, usageLine("restored"));
         request({ sessionFiles: [winner] });
         return result;
       } finally {
@@ -1020,6 +1021,7 @@ test("keeps an aggregate reader on a queued winner after both archive paths disa
     })
     .mockImplementationOnce(async (batch) => {
       await replacement.promise;
+      await fs.writeFile(winner, usageLine("restored"));
       return actual(batch);
     })
     .mockResolvedValue("refreshed");
@@ -1029,6 +1031,9 @@ test("keeps an aggregate reader on a queued winner after both archive paths disa
   const exact = read(selector);
   dirty(dirtyFile);
   const report = scope.track(() => loadSummary({ ...params, requestRefresh: false }));
+  const bounded = newScope().track(() =>
+    loadSummary({ ...params, publicationDeadline: monotonicDeadlineAfter(100) }),
+  );
   const settled = vi.fn();
   void report.then(settled, settled);
   await tick(0, 1);
@@ -1041,6 +1046,11 @@ test("keeps an aggregate reader on a queued winner after both archive paths disa
     [dirtyFile, selector].toSorted(),
   );
   expect(refresh.mock.calls[2]?.[0].sessionFiles).toEqual([winner]);
+  await tick(98, 3);
+  expect(await bounded).toMatchObject({
+    totals: { totalTokens: 10 },
+    cacheStatus: { status: "refreshing" },
+  });
   expect(settled).not.toHaveBeenCalled();
   replacement.resolve();
   const result = await report;

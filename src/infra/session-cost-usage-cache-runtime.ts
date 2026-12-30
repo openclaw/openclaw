@@ -302,7 +302,7 @@ function collectMissingTranscripts() {
       );
     }
   }
-  return { missing, archives, handleMissing, record, filterMissing };
+  return { missing, archives, handleMissing, record, filterMissing, pendingReplacement: false };
 }
 
 function usagePublicationFiles(
@@ -400,6 +400,7 @@ async function flushPendingUsageCostRefresh(
       }
       if (publication === "published" || lost.get(name) === "missing") {
         lost.delete(name);
+        losses.pendingReplacement ||= publication === "pending";
       }
     }
   };
@@ -663,6 +664,7 @@ async function loadAggregateCostUsageSummary(
     cacheStatus.status = "partial";
   } else if (
     busy ||
+    losses.pendingReplacement ||
     isUsageCostRefreshQueued(databasePath) ||
     (prepared.memory
       ? isSessionActorUsageRefreshRunning(prepared.memory)
