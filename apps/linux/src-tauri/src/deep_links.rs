@@ -1244,16 +1244,16 @@ fn legacy_test_target(path: &Path, binary: &OsStr, product: &str, mime: &str) ->
     let ordinary = "x-scheme-handler/openclaw";
     let types = field("MimeType");
     let name = field("Name");
-    // Removing ordinary links from a shared launcher leaves just the
-    // test declaration and our withdrawal marker. Keep that opt-out.
+    // A Tauri rollback can restore the ordinary type while retaining
+    // our withdrawal marker. Recognize both states of the same launcher.
+    let both = types.as_deref() == Some(&format!("{mime};{ordinary};"))
+        || types.as_deref() == Some(&format!("{ordinary};{mime};"));
     let withdrawn = field(WITHDRAWN).as_deref() == Some(ordinary)
-        && types.as_deref() == Some(&format!("{mime};"));
+        && (both || types.as_deref() == Some(&format!("{mime};")));
     if entry.keys(GROUP).ok()?.len() != 6 + usize::from(withdrawn) {
         return None;
     }
-    let shared = withdrawn
-        || types.as_deref() == Some(&format!("{mime};{ordinary};"))
-        || types.as_deref() == Some(&format!("{ordinary};{mime};"));
+    let shared = withdrawn || both;
     let command = field("Exec")?;
     let old = desktop_path(&command)?;
     // The last build to launch wrote Exec, independent of Name.
@@ -1536,7 +1536,8 @@ fn register_handler(
     let exec = desktop_exec(target);
     // A quoted choice can work only in GIO. Keep generic XDG delivery
     // through the current fallback or the one used in a router outage.
-    let quoted_fallback = exec.as_deref().is_some_and(|line| line.starts_with('"'))
+    let needs_quotes = exec.as_deref().is_some_and(|line| line.starts_with('"'));
+    let quoted_fallback = needs_quotes
         && match action {
             Registration::Offer { protect_backup, .. } => protect_backup,
             Registration::Selected { .. } => default.as_deref().map_or(true, |id| {
@@ -1697,11 +1698,16 @@ fn register_handler(
                     let eligible = match registered.as_deref() {
                         None => previous == target,
                         Some(saved) if matches_record(command, &previous, saved) => {
-                            // An indexed backup can advance before the
-                            // old image is removed. Validate both versions below.
+                            // A generic opener can still select an indexed
+                            // backup but fail to run its new quoted command.
                             previous == target
                                 || !previous.exists()
-                                || (cached && advertises && appimage.is_some())
+                                || (cached
+                                    && advertises
+                                    && appimage.is_some()
+                                    && (!needs_quotes
+                                        || command.starts_with('"')
+                                        || glib::find_program_in_path(&previous).is_none()))
                         }
                         Some(saved) => {
                             // Tauri appends the package command on rollback.
@@ -2056,6 +2062,8 @@ mod tests {
         assert!(!inspect(&format!("{withdrawn}Custom=true\n")));
         let reverse = single.replace(mime, &format!("{normal};{mime};"));
         assert!(inspect(&reverse));
+        assert!(inspect(&format!("{reverse}{WITHDRAWN}={normal}\n")));
+        assert!(!inspect(&format!("{reverse}{WITHDRAWN}=text/plain\n")));
         for image in ["OpenClaw.AppImage", "OpenClaw-2026.12.22-arm64.AppImage"] {
             assert!(inspect(&reverse.replace("openclaw-desktop", image)));
             assert!(!inspect(&single.replace("openclaw-desktop", image)));
