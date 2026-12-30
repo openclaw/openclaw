@@ -63,7 +63,7 @@ export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval script operand changed before execution";
 export { LOGIN_APPROVAL_WARNING } from "./exec-approvals-core.js";
 export const LOGIN_APPROVAL_RECOVERY =
-  "Review this login operation interactively on the same node with the same agent, command, directory and environment. Choose Always allow here for unattended use if policy permits.";
+  "Review this login operation interactively on the same node with the same agent, directory and environment. If available, Always allow here covers only the exact command. For varying arguments, use openclaw approvals allowlist login to review startup on an eligible rule if policy permits. Use --revoke to withdraw that consent. See https://docs.openclaw.ai/tools/exec-approvals#shell-chaining-wrappers-and-multiplexers";
 export const APPROVAL_CWD_CHANGE_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind commands after cwd changes";
 export const APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE =

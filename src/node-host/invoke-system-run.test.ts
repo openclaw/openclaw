@@ -1311,7 +1311,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       } as const;
       const missed = await runLocal(request);
       expect(missed.runCommand).not.toHaveBeenCalled();
-      expectError(missed.sendInvokeResult, "login");
+      expectError(missed.sendInvokeResult, "exact command");
+      expectError(missed.sendInvokeResult, "openclaw approvals allowlist login");
+      expectError(missed.sendInvokeResult, "--revoke");
       for (const approvalDecision of ["allow-once", "allow-always"] as const) {
         const approved = await runLocal({ ...request, approvalDecision });
         expectOk(approved.sendInvokeResult);
