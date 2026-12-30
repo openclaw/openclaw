@@ -387,7 +387,9 @@ export class TelegramPollingSession {
         return;
       }
       if (message.type === "poll-error") {
-        pollingDiagnostics.publish(6);
+        if (pollState.outcome === "started") {
+          pollingDiagnostics.publish(6);
+        }
         this.#nextDeliveryDrainAt = 0;
         const retryAfterMs =
           message.errorCode === 429 &&

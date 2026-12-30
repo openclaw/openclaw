@@ -1491,7 +1491,7 @@ jobs:
                                   or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o600 or st.st_size != 64):
                               sys.exit(1)
                           total, *counts = struct.unpack('<16I', os.read(fd, 65))
-                          if not 0 < total <= 131072 or total != sum(counts):
+                          if total > 131072 or total != sum(counts):
                               sys.exit(1)
                           frames[match[1]] = counts
                       finally:
@@ -2491,13 +2491,20 @@ jobs:
                   'batchReceived', 'invalidUpdate', 'admitted', 'admissionFailed', 'stalled', 'workerFailed',
                   'abortRequested', 'cycleClosed', 'embeddedModelStarted']
           records = {}
+          seen = set()
           for stage in children(runtime / 'diagnostics'):
+              if re.fullmatch(r'pending\.[A-Za-z0-9]{8}', stage.name):
+                  print('Telegram diagnostics: rejected stage; no contents published', file=sys.stderr)
+                  continue
               require(stage.name.startswith('ready.'))
               for key, counts in read_private(stage).items():
                   require(re.fullmatch('[1-9][0-9]{0,9}', key))
                   pid = int(key)
-                  require(pid in launches and pid not in records and type(counts) is list and len(counts) == len(keys))
+                  require(pid in launches and pid not in seen and type(counts) is list and len(counts) == len(keys))
                   require(all(type(n) is int and n >= 0 for n in counts) and sum(counts) <= 131072)
+                  seen.add(pid)
+                  if not any(counts):
+                      continue
                   record = dict(zip(keys, counts))
                   require(any(record[k] for k in ('initFailed', 'pollEmpty', 'pollNonempty', 'pollError',
                           'invalidUpdate', 'admitted', 'admissionFailed', 'stalled', 'workerFailed', 'embeddedModelStarted')))
@@ -2506,7 +2513,10 @@ jobs:
                   require(record['ingressStarted'] or not any(counts[2:14]))
                   require(record['batchReceived'] == record['invalidUpdate'] + record['admitted'] + record['admissionFailed'])
                   records[pid] = record
-          require(records.keys() == launches.keys())
+          for ordinal, pid in enumerate(sorted(launches, key=lambda p: (launches[p], p)), 1):
+              if pid not in records:
+                  reason = 'no typed events' if pid in seen else 'missing or rejected frame'
+                  print(f'Telegram diagnostics unavailable for launch {ordinal}: {reason}', file=sys.stderr)
           for index, pid in enumerate(sorted(records, key=lambda p: (launches[p], p), reverse=True)[:8]):
               with (target / f'tail-{index}').open('x') as out:
                   print(json.dumps(records[pid], separators=(',', ':')), file=out)

@@ -750,6 +750,9 @@ describe("release Telegram QA workflow", () => {
         const frame = readFileSync(join(root, `.qa-telegram-${result.pid}`));
         expect(frame.length).toBe(64);
         expect(frame.readUInt32LE()).toBe(total);
+        if (total === 1) {
+          expect(frame.readUInt32LE(16)).toBe(1);
+        }
         expect(frame.includes("private")).toBe(false);
       }
       const failed = run("events.publish(4)", join(root, "absent"));
@@ -838,13 +841,33 @@ describe("release Telegram QA workflow", () => {
         throw new Error("Missing staged fixture");
       }
       rmSync(join(stage, missing));
-      expect(run().status).not.toBe(0);
-      expect(readdirSync(output)).toEqual([]);
+      const partial = run();
+      expect(partial.status, partial.stderr).toBe(0);
+      expect(partial.stderr).toContain("missing or rejected frame");
+      expect(readdirSync(output)).toHaveLength(8);
+      rmSync(output, { recursive: true });
+      mkdirSync(output);
       const invalid = makeRoot(11);
       writeFileSync(join(invalid, "state", ".qa-telegram-11"), "private-message");
-      expect(run().status).not.toBe(0);
+      const rejected = run();
+      expect(rejected.status, rejected.stderr).toBe(0);
+      expect(rejected.stderr).toContain("rejected stage");
+      expect(rejected.stderr).not.toContain("private-message");
+      expect(readdirSync(output)).toHaveLength(8);
       expect(existsSync(invalid)).toBe(false);
       expect(readdirSync(stage).some((name) => name.startsWith("pending."))).toBe(true);
+      rmSync(output, { recursive: true });
+      mkdirSync(output);
+      rmSync(stage, { recursive: true });
+      mkdirSync(stage);
+      writeFileSync(part, JSON.stringify({ launches: launches.slice(0, 1) }));
+      writeFileSync(join(makeRoot(12), "state", ".qa-telegram-1000"), Buffer.alloc(64), {
+        mode: 0o600,
+      });
+      const legacy = run();
+      expect(legacy.status, legacy.stderr).toBe(0);
+      expect(legacy.stderr).toContain("launch 1: no typed events");
+      expect(readdirSync(output)).toEqual([]);
     },
   );
 
@@ -864,7 +887,6 @@ describe("release Telegram QA workflow", () => {
       writeFileSync(leaf, frame, { mode: 0o600 });
       expect(run().status).toBe(0);
       for (const bad of [
-        Buffer.alloc(64),
         Buffer.alloc(65),
         frame.subarray(0, 63),
         Buffer.alloc(64, 255),

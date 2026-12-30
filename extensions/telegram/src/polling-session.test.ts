@@ -956,7 +956,10 @@ describe("TelegramPollingSession", () => {
             await lifetime.wait(worker.listening);
             worker.emit({ type: "poll-start", offset: 4321, startedAt: 1234 });
             worker.emit({ type: "poll-success", count: 0, finishedAt: 1235 });
-            worker.emit({ type: "poll-error", message: "private", finishedAt: 1236 });
+            worker.emit({ type: "poll-start", offset: 4321, startedAt: 1236 });
+            for (const finishedAt of [1237, 1238]) {
+              worker.emit({ type: "poll-error", message: "private", errorCode: 401, finishedAt });
+            }
             worker.emit({ type: "updates", requestId: "private", updates: [update], queued: 1 });
             await lifetime.wait(worker.firstAck);
             expect(worker.ackSpooledUpdate).toHaveBeenCalledWith(
@@ -966,7 +969,7 @@ describe("TelegramPollingSession", () => {
           } finally {
             await lifetime.close();
           }
-          expect(events).toEqual([2, 3, 4, 6, 7, code, 13, 14]);
+          expect(events).toEqual([2, 3, 4, 3, 6, 7, code, 13, 14]);
         } finally {
           diagnostics.unsubscribe(collect);
         }
