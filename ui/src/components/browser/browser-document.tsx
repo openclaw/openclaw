@@ -64,13 +64,23 @@ export function BrowserDocumentContent(props: { value: BrowserDocumentViewProps 
                 (!available() && (connected() || snapshot().lastError))
               }
             >
-              <main class="connect-splash" role="status" style="padding-inline: var(--space-4);">
+              <main
+                class="connect-splash"
+                role="status"
+                style={{ "padding-inline": "var(--space-4)" }}
+              >
                 <div class="stack">
-                  <span>{t(tab() ? "browser.unavailable" : "focus.unsupported")}</span>
-                  <Show when={snapshot().nativeAdmission}>
-                    <span>{t("connection.nativeAdmission.focusPending")}</span>
+                  <Show
+                    when={snapshot().nativeAdmission}
+                    fallback={
+                      <>
+                        <span>{t(tab() ? "browser.unavailable" : "focus.unsupported")}</span>
+                        {value.renderEscape(t("common.back"))}
+                      </>
+                    }
+                  >
+                    <span>{t("connection.nativeAdmission.browserPending")}</span>
                   </Show>
-                  {value.renderEscape(t("common.back"))}
                 </div>
               </main>
             </Show>
