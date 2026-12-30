@@ -509,6 +509,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         const retry = controller.maybeRetryTransient;
         expect(await retry({ ...refusal, retryAfterMs: 60_000 })).toBe(false);
         expect(await retry({ ...refusal, rejectedWithoutOutput: false })).toBe(false);
+        expect(await retry({ ...refusal, code: "usage_limit_reached" })).toBe(false);
         expect(await retry({ ...refusal, errorType: "usage_limit_reached" })).toBe(false);
         expect(sleep).not.toHaveBeenCalled();
         expect(await retry(refusal)).toBe(true);

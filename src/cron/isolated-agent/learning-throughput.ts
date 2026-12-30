@@ -11,18 +11,19 @@ import type { CronRunErrorClassification } from "../types.js";
 
 type Refusal = {
   reason?: string | null;
+  code?: string;
   errorType?: string;
   rawError?: string;
   rateLimitResetAt?: number;
 };
 
 function throughputDeadline(refusal: Refusal, now: number) {
-  const { rawError, errorType, reason, rateLimitResetAt } = refusal;
+  const { rawError, code, errorType, reason, rateLimitResetAt } = refusal;
   if (
     reason !== "rate_limit" ||
     !rawError ||
     isBillingErrorMessage(rawError) ||
-    classifyRateLimitWindow({ message: rawError, errorType }, now).kind !== "short"
+    classifyRateLimitWindow({ message: rawError, errorType: errorType ?? code }, now).kind !== "short"
   ) {
     return undefined;
   }
@@ -39,10 +40,12 @@ function throughputDeadline(refusal: Refusal, now: number) {
 
 export function learningStepRetryLimit({
   message: rawError,
+  code,
   errorType,
   retryAfterMs = 0,
 }: {
   message?: string;
+  code?: string;
   errorType?: string;
   retryAfterMs?: number;
 }) {
@@ -51,7 +54,7 @@ export function learningStepRetryLimit({
     return 0;
   }
   const now = Date.now();
-  const deadline = throughputDeadline({ reason: "rate_limit", rawError, errorType }, now);
+  const deadline = throughputDeadline({ reason: "rate_limit", rawError, code, errorType }, now);
   return deadline !== undefined && Math.max(deadline - now, retryAfterMs) <= 2_000 ? 2 : 0;
 }
 
@@ -105,6 +108,7 @@ export function classifyLearningThroughput(
       deadlines.push(
         throughputDeadline(
           {
+            code: failure.code,
             errorType: failure.errorType,
             reason: failure.reason,
             rateLimitResetAt: failure.rateLimitResetAt,
