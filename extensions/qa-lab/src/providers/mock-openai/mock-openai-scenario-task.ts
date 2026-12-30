@@ -1,12 +1,17 @@
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  QA_FAILED_READ_PROMPT_RE,
   QA_IMAGE_GENERATION_PROMPT_RE,
   QA_IMAGE_GENERATION_SUCCESS,
   QA_MISSING_READ_PATH,
   type FindMockToolPlan,
   type ResponsesInputItem,
 } from "./mock-openai-contracts.js";
-import { hasToolErrorOutput } from "./mock-openai-directives.js";
+import {
+  extractExactMarkerDirective,
+  extractExactReplyDirective,
+  hasToolErrorOutput,
+} from "./mock-openai-directives.js";
 import {
   type ScenarioTaskBoundary,
   classifyScenarioContinuation,
@@ -155,12 +160,17 @@ function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }) {
     return summary.split(" ");
   }
   const codes: string[] = [];
+  const labeled: string[] = [];
   for (const [match, label] of turn.text.matchAll(
     /\bread code:?\s+[`*]*([a-f0-9]+(?:-[a-f0-9]+)+)\b|\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b/giu,
   )) {
-    codes.push(label ?? match);
+    if (label) {
+      labeled.push(label);
+    } else {
+      codes.push(match);
+    }
   }
-  return codes;
+  return labeled.length ? labeled : codes;
 }
 
 function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
@@ -253,6 +263,12 @@ export function resolveActiveScenarioTask(
                 answerCodes.some((code) => !previous.includes(code))
               : readAnswered,
           priorReadCodes: previous,
+          handoff,
+          failedReadMarker: QA_FAILED_READ_PROMPT_RE.test(text)
+            ? (extractExactMarkerDirective(text) ??
+              extractExactReplyDirective(text) ??
+              "QA-FAILED-TOOL-FINALIZED-OK")
+            : undefined,
           userItem: "item" in turn ? turn.item : undefined,
           startsTask: "currentUser" in turn && turn.currentUser,
           beforeUnanchoredReceipt:

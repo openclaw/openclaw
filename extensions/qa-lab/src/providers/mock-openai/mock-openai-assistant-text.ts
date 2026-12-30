@@ -288,13 +288,10 @@ export function buildAssistantText(
       ? "QA-STRANDED-85714"
       : buildStrandedFinalRecoveryText();
   }
-  const taskPrompt = activeTask.prompt ?? "";
   if (toolOutput && activeTask.priorReadCodes) {
     const code = /Read code: ([a-f0-9-]+)/u.exec(toolOutput)?.[1];
     const previousCode = activeTask.priorReadCodes.find((previous) => previous !== code);
-    const handoff = /tool continuity check/i.test(taskPrompt)
-      ? "Protocol note: model switch handoff confirmed. "
-      : "";
+    const handoff = activeTask.handoff ? "Protocol note: model switch handoff confirmed. " : "";
     return `${handoff}${QA_MODEL_SWITCH_MISSION} ${previousCode ? `${previousCode} ` : ""}${code ?? ""}`.trim();
   }
   if (/repo contract followthrough check/i.test(allInputText)) {

@@ -2087,6 +2087,7 @@ describe("qa mock openai server", () => {
   it.each([
     "custom",
     "namespaced",
+    "namespace removed",
     "empty",
     "denied",
     "denied flagged",
@@ -2103,8 +2104,8 @@ describe("qa mock openai server", () => {
     const kind = mode.startsWith("denied") ? "failure" : "check";
     const prompt = `tool search qa ${kind} target=${name}. Call ${name} exactly once and then summarize.`;
     const tool = { type: custom ? "custom" : "function", name };
-    const tools =
-      mode === "namespaced" ? [{ type: "namespace", name: "workspace", tools: [tool] }] : [tool];
+    const namespaced = mode === "namespaced" || mode === "namespace removed";
+    const tools = namespaced ? [{ type: "namespace", name: "workspace", tools: [tool] }] : [tool];
     const call = outputItem(
       await respondOpenAi(server, prompt, { tools, client_metadata: { session_id: "source" } }),
     );
@@ -2113,7 +2114,7 @@ describe("qa mock openai server", () => {
         ? { type: "custom_tool_call", name, input: expect.any(String) }
         : { type: "function_call", name, arguments: expect.any(String) },
     );
-    if (mode === "namespaced") {
+    if (namespaced) {
       expect(call.namespace).toBe("workspace");
     }
     const target = { client_metadata: { session_id: "target" } };
@@ -2141,7 +2142,10 @@ describe("qa mock openai server", () => {
       },
       stalledResume,
     );
-    const result = await respondOpenAi(server, input, { ...target, tools });
+    const result = await respondOpenAi(server, input, {
+      ...target,
+      tools: mode === "namespace removed" ? [] : tools,
+    });
     expectNoTool(result);
     const late = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
     const marker = "Protocol note: replay unsafe after write.";
@@ -2767,7 +2771,15 @@ describe("qa mock openai server", () => {
       const poll = findToolCall(await respondOpenAi(server, running, options("source")), "wait");
       const next = toolResult(callIdOf(poll, "wait"), output);
       const marker = "Protocol note: replay unsafe after write.";
-      for (const mode of ["exec", "poll", "exec late", "poll late", "failed", "mismatch"]) {
+      for (const mode of [
+        "exec",
+        "poll",
+        "handoff",
+        "exec late",
+        "poll late",
+        "failed",
+        "mismatch",
+      ]) {
         const target = options(mode);
         const direct = { client_metadata: target.client_metadata };
         const write = findToolCall(await respondOpenAi(server, compactionPrompt, direct), "write");
@@ -2782,7 +2794,22 @@ describe("qa mock openai server", () => {
           continue;
         }
         const polled = mode.startsWith("poll");
-        const resumed = polled ? userInputs(...running, poll, next, stalledResume) : [...running];
+        const resumed =
+          mode === "handoff"
+            ? userInputs(
+                prompt,
+                {
+                  role: "assistant",
+                  phase: "final_answer",
+                  content: [{ type: "output_text", text: "Read code: aaaaaaaa-1111" }],
+                },
+                "Tool continuity check: reread QA_MODEL_SWITCH.md and give both codes.",
+                exec,
+                pending,
+              )
+            : polled
+              ? userInputs(...running, poll, next, stalledResume)
+              : [...running];
         if (mode.endsWith("late")) {
           resumed.push(late);
         }
@@ -2796,7 +2823,18 @@ describe("qa mock openai server", () => {
           : completedResult(label);
         const waitId = callIdOf(wait, "wait");
         const terminal = toolResult(waitId, answer);
-        const finished = await openAiReply(server, userInputs(prompt, terminal), target);
+        const finished = await openAiReply(
+          server,
+          mode === "handoff" ? [terminal] : userInputs(prompt, terminal),
+          target,
+        );
+        if (mode === "handoff") {
+          expect(finished).toContain("Protocol note: model switch handoff confirmed.");
+          expect(finished).toContain("aaaaaaaa-1111");
+          expect(await openAiReply(server, [terminal], options("unrelated"))).not.toContain(
+            "aaaaaaaa-1111",
+          );
+        }
         expect(finished).toContain("bbbbbbbb-2222");
         const stale = toolResult(`${waitId}|${String(wait.id)}`, output);
         const closed = await respondOpenAi(server, [stale], target);
@@ -2857,9 +2895,11 @@ describe("qa mock openai server", () => {
               ? "Script failed\nWall time: 0.1 seconds\nOutput:\nScript error: " + missing
               : JSON.stringify({ status: "failed", error: missing }),
           );
-          expect(await openAiReply(server, userInputs(task, result), target)).toBe(
-            "The requested file could not be read: ENOENT. QA-FAILED-TOOL-FINALIZED-OK",
-          );
+          for (const receipt of [[result], userInputs(task, result)]) {
+            expect(await openAiReply(server, receipt, target)).toBe(
+              "The requested file could not be read: ENOENT. QA-FAILED-TOOL-FINALIZED-OK",
+            );
+          }
         }
         expect(await openAiReply(server, [late], direct)).not.toBe(
           "Protocol note: replay unsafe after write.",
@@ -4235,6 +4275,16 @@ describe("qa mock openai server", () => {
         `QA checks the repo from source and docs, ${oldCode}.`,
       );
       expectNoTool(await respondOpenAi(server, inline, options));
+      const withRunId = `${primary} Run ID: ${newCode}.`;
+      const runOnly = retained(withRunId);
+      findToolCall(await respondOpenAi(server, runOnly, options), "read");
+      const continued = retained(primary, withRunId);
+      const read = findToolCall(await respondOpenAi(server, continued, options), "read");
+      const result = toolResult(callIdOf(read, "read"), "Read code: bbbbbbbb-2222");
+      const reply = await openAiReply(server, [...continued, read, result], options);
+      expect(reply).toContain("aaaaaaaa-1111");
+      expect(reply).toContain("bbbbbbbb-2222");
+      expect(reply).not.toContain(newCode);
     },
   );
 

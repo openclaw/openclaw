@@ -417,6 +417,7 @@ export type MockScenarioState = {
   task: {
     started: boolean;
     promptDigest?: string;
+    readReply?: { failedReadMarker?: string; priorReadCodes?: string[]; handoff?: boolean };
     issued: WeakSet<MockToolPlan>;
     compactionRetry: "idle" | "active" | "failed";
     write?: MockToolPlan;

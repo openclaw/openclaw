@@ -1966,10 +1966,16 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       findPlan,
       previousState?.task.promptDigest,
     );
-    const activeTask = resolveActiveScenarioTask(input, findPlan, {
+    const resolved = resolveActiveScenarioTask(input, findPlan, {
       taskOrigin: completion.taskOrigin,
       canLinkAcrossResume: !previousState?.task.started || completion.currentTaskReceipt,
     });
+    const activeTask =
+      resolved.prompt === undefined &&
+      completion.currentTaskReceipt &&
+      completion.completedToolName === "read"
+        ? { ...resolved, ...previousState?.task.readReply }
+        : resolved;
     const taskPrompt = activeTask.prompt ?? "";
     const scenarioState: MockScenarioState = previousState ?? {
       anthropicThinkingErrorScenarioKeys: new Set<string>(),
@@ -2066,13 +2072,23 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         ? undefined
         : buildFailedReadScenarioEvents(
             replacement ?? input,
-            taskPrompt,
+            activeTask.failedReadMarker,
             toolDeclarationBody,
             activeTask.projectedReadError,
             responseCompletion,
           );
     const fixtureText = failedRead ? taskPrompt : allInputText;
     const { task } = scenarioState;
+    if (
+      (startsTask || !task.started) &&
+      (activeTask.failedReadMarker || activeTask.priorReadCodes)
+    ) {
+      task.readReply = {
+        failedReadMarker: activeTask.failedReadMarker,
+        priorReadCodes: activeTask.priorReadCodes?.slice(0, 2),
+        handoff: activeTask.handoff,
+      };
+    }
     scenarioStates.set(sessionId ?? "", scenarioState);
     const compactionSummaryFaultMode = resolveCompactionSummaryFaultMode({
       allInputText,

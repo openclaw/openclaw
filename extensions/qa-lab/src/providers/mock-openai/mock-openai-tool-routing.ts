@@ -11,13 +11,10 @@ import {
   matchesMockCall,
   type ResponsesInputItem,
   type StreamEvent,
-  QA_FAILED_READ_PROMPT_RE,
   QA_MISSING_READ_PATH,
   parseJsonObjectBody,
 } from "./mock-openai-contracts.js";
 import {
-  extractExactMarkerDirective,
-  extractExactReplyDirective,
   findNamedToolDefinition,
   hasToolErrorOutput,
   hasDeclaredTool,
@@ -363,12 +360,12 @@ export function unwrapScenarioCatalogOutput(
 
 export function buildFailedReadScenarioEvents(
   input: ResponsesInputItem[],
-  task: string,
+  marker: string | undefined,
   tools: Record<string, unknown>,
   projectedReadError: string | null | undefined,
   completion: ReturnType<typeof readScenarioToolCompletion>,
 ) {
-  if (!QA_FAILED_READ_PROMPT_RE.test(task)) {
+  if (!marker) {
     return undefined;
   }
   let error = projectedReadError;
@@ -396,10 +393,6 @@ export function buildFailedReadScenarioEvents(
   if (error === null) {
     return buildAssistantEvents("BUG-TOOL-DID-NOT-FAIL");
   }
-  const marker =
-    extractExactMarkerDirective(task) ??
-    extractExactReplyDirective(task) ??
-    "QA-FAILED-TOOL-FINALIZED-OK";
   return buildAssistantEvents(`The requested file could not be read: ${error}. ${marker}`);
 }
 
@@ -749,18 +742,18 @@ export function readScenarioToolCompletion(
   const recovered =
     !plan && echoedPlan && replay && output ? readEchoedWaits(input, output, replay) : undefined;
   const validationPlan = plan ?? (echoedPlan && { ...echoedPlan, ...recovered });
+  const declaration =
+    !plan && echoedPlan && typeof rootCall?.name === "string" && !hasCodeModeControlOutput
+      ? scenarioToolDefinition(toolDeclarationBody, rootCall.name)
+      : undefined;
   const completedCalls = new Set<string>();
   const conflictingEcho = Boolean(
     (wait !== undefined && (plan?.retired || !wait.target || (!plan && !currentCall))) ||
     conflictsWithWaitTarget(wait, chain?.args) ||
     recovered === null ||
     (waitTarget && plan && rootCallId !== plan.plannedToolCallId) ||
-    (!plan &&
-      echoedPlan &&
-      typeof rootCall?.name === "string" &&
-      !hasCodeModeControlOutput &&
-      toolNamespace(rootCall.namespace) !==
-        toolNamespace(scenarioToolDefinition(toolDeclarationBody, rootCall.name).namespace)) ||
+    (declaration?.definition &&
+      toolNamespace(rootCall?.namespace) !== toolNamespace(declaration.namespace)) ||
     (validationPlan &&
       conflictsWithToolPlan(input, validationPlan, plan ? undefined : rootCall, completedCalls)),
   );
