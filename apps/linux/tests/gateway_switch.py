@@ -728,10 +728,43 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("Indexing the desktop default displaced a shared router")
         if preferences.exists() or desktop.read_bytes() != single_default:
             raise RuntimeError("Indexing a saved command changed a preference")
-        desktop.unlink()
         record("restart adds a missing index entry behind both shared routers")
-        router.unlink()
         alternate_router.unlink()
+
+        # A stale XDG lookup can hide an offline router. A lower XFCE
+        # default can also mask the router with a legacy system package.
+        lower = launcher.with_name("xfce-mimeapps.list")
+        returning = installed / "xfce-router"
+        router.write_text(f"[Desktop Entry]\nType=Application\nName=Router\nExec={returning.name} %u\nMimeType={mime};\n")
+        for disconnected in (True, False):
+            os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+            generated.write_text(old_entry)
+            if disconnected:
+                cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{router.name};{generated.name};\n")
+                if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
+                    raise RuntimeError("An offline handler still resolved")
+            else:
+                os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
+                lower.write_bytes(generic)
+                cache.write_text(f"[MIME Cache]\n{mime}={router.name};\n")
+                expect_handler(launcher.name)
+            app = restart()
+            wait("Studio Gateway", "heading")
+            wait("Selected: Studio Gateway")
+            expect_current_handler()
+            if disconnected:
+                returning.symlink_to("/usr/bin/echo")
+            elif lower.read_bytes() != generic:
+                raise RuntimeError("Repair changed the lower XFCE preference")
+            del os.environ["XDG_CURRENT_DESKTOP"]
+            expect_handler(router.name)
+            if desktop.read_bytes() != single_default or preferences.exists():
+                raise RuntimeError("Repair changed the selected XFCE handler")
+        returning.unlink()
+        lower.unlink()
+        desktop.unlink()
+        router.unlink()
+        record("restart preserves a shared router hidden by an outage or a lower desktop default")
         cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
         os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
         preferences.write_bytes(single_default)

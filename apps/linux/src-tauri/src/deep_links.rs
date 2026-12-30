@@ -369,6 +369,7 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 #[cfg(target_os = "linux")]
 enum Registration {
     Keep,
+    Selected,
     Repair,
     Reindex { restore_order: bool },
 }
@@ -662,8 +663,13 @@ fn saved_registration(
             check_association = false;
         }
         if selected && others.is_empty() && !check_association {
-            return Ok(repair);
+            break;
         }
+    }
+    // A saved selection already outranks the cache. Restoring its command
+    // must not promote it in other desktops that share the same index.
+    if selected {
+        return Ok(Registration::Selected);
     }
     let stale_target =
         installed && gio != generated && (cached_fallback || (xdg == generated && !*installed_xdg));
@@ -671,23 +677,21 @@ fn saved_registration(
     // association indexed even if XDG already found the stock package.
     let unindexed_package =
         gio.is_empty() && xdg == package && matches!(launcher, PackageLauncher::ForwardsUrl);
-    if !selected {
-        // Repair an indexed fallback behind offline choices. A custom or
-        // shadowed package ID can belong to another app on a missing drive.
-        if offline_choice {
-            if installed
-                && gio.is_empty()
-                && !matches!(launcher, PackageLauncher::Other)
-                && (no_xdg || xdg == generated || xdg == package)
-                && cache_position(&user_apps, mime, generated).is_some()
-            {
-                return Ok(repair);
-            }
-            return Ok(Registration::Keep);
+    // Repair an indexed fallback behind offline choices. A custom or
+    // shadowed package ID can belong to another app on a missing drive.
+    if offline_choice {
+        if installed
+            && gio.is_empty()
+            && !matches!(launcher, PackageLauncher::Other)
+            && (no_xdg || xdg == generated || xdg == package)
+            && cache_position(&user_apps, mime, generated).is_some()
+        {
+            return Ok(repair);
         }
-        if !others.is_empty() && !stale_target && !unindexed_package {
-            return Ok(Registration::Keep);
-        }
+        return Ok(Registration::Keep);
+    }
+    if !others.is_empty() && !stale_target && !unindexed_package {
+        return Ok(Registration::Keep);
     }
     Ok(repair)
 }
@@ -908,7 +912,8 @@ pub(crate) fn register_linux(
     if refresh {
         refresh_association(&applications, &mime, &generated)?;
     }
-    let old_package_wins = drops_url && current_id.as_deref() == Some(launcher.as_str());
+    let implicit_package = drops_url && !matches!(action, Registration::Selected);
+    let old_package_wins = implicit_package && current_id.as_deref() == Some(launcher.as_str());
     let promote_to = match action {
         Registration::Reindex {
             restore_order: true,
@@ -939,7 +944,7 @@ pub(crate) fn register_linux(
     // GIO can skip an offline router and land on a package that drops
     // the URL. Keep that router ahead of us for when it returns.
     let position = promote_to.or_else(|| {
-        if !drops_url {
+        if !implicit_package {
             return None;
         }
         cached_before(&applications, &mime, &launcher, &generated)
