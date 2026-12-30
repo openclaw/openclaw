@@ -12,6 +12,10 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import type { OpenClawConfig } from "../config/types.js";
 import { isActiveRunSafePluginCommand } from "../plugins/plugin-command-runtime.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
+import {
+  isRecoveredSkillCommand,
+  recordRecoveredSkillCommand,
+} from "../skills/discovery/skill-command-provenance.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 import type { CommandTurnContext } from "./command-turn-context.js";
 import { listChatCommands, listChatCommandsForConfig } from "./commands-registry-list.js";
@@ -112,6 +116,9 @@ function listNativeSpecsFromCommands(
         if (command.descriptionLocalizations) {
           nativeSpec.descriptionLocalizations = command.descriptionLocalizations;
         }
+        if (isRecoveredSkillCommand(command)) {
+          recordRecoveredSkillCommand(nativeSpec);
+        }
         return nativeSpec;
       }),
     );
@@ -152,6 +159,9 @@ export function mergeNativeCommandSpecs(params: {
 }): NativeCommandSpec[] {
   const merged: NativeCommandSpec[] = [];
   const names = new Set<string>();
+  const secondaryNames = params.primary.some(isRecoveredSkillCommand)
+    ? new Set(params.secondary.map((spec) => normalizeOptionalLowercaseString(spec.name)))
+    : undefined;
   for (const [specs, reportCollision] of [
     [params.primary, false],
     [params.secondary, true],
@@ -159,6 +169,14 @@ export function mergeNativeCommandSpecs(params: {
     for (const spec of specs) {
       const normalizedName = normalizeOptionalLowercaseString(spec.name);
       if (!normalizedName) {
+        continue;
+      }
+      if (
+        !reportCollision &&
+        isRecoveredSkillCommand(spec) &&
+        secondaryNames?.has(normalizedName) &&
+        !params.reservedSecondaryNames?.has(normalizedName)
+      ) {
         continue;
       }
       if (

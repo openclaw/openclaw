@@ -47,6 +47,7 @@ import { normalizeSkillFilter } from "./filter.js";
 import {
   isNamedBundleCommand,
   recordNamedBundleCommand,
+  recordRecoveredSkillCommand,
   recordSkillCommandFileHost,
 } from "./skill-command-provenance.js";
 import { isSkillPromptVisible, isSkillUserInvocable } from "./skill-index.js";
@@ -251,15 +252,17 @@ function recoverNamedCommands(
   missing: ReadonlySet<string>,
 ): SkillCommandSpec[] {
   return specs.concat(
-    unrestricted.filter(
-      (command) =>
-        isNamedBundleCommand(command) &&
-        missing.has(command.skillName) &&
-        !resolveSkillCommandInvocation({
-          commandBodyNormalized: `/skill ${command.name}`,
-          skillCommands: specs,
-        }),
-    ),
+    unrestricted
+      .filter(
+        (command) =>
+          isNamedBundleCommand(command) &&
+          missing.has(command.skillName) &&
+          !resolveSkillCommandInvocation({
+            commandBodyNormalized: `/skill ${command.name}`,
+            skillCommands: specs,
+          }),
+      )
+      .map(recordRecoveredSkillCommand),
   );
 }
 

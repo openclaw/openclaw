@@ -1,5 +1,9 @@
 import { isCommandFlagEnabled } from "../config/commands.flags.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  isRecoveredSkillCommand,
+  recordRecoveredSkillCommand,
+} from "../skills/discovery/skill-command-provenance.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 import { getChatCommands } from "./commands-registry.data.js";
 import type { ChatCommandDefinition } from "./commands-registry.types.js";
@@ -21,6 +25,9 @@ export function listChatCommands(params?: {
     };
     if (spec.descriptionLocalizations) {
       command.descriptionLocalizations = spec.descriptionLocalizations;
+    }
+    if (isRecoveredSkillCommand(spec)) {
+      recordRecoveredSkillCommand(command);
     }
     commands.push(command);
   }

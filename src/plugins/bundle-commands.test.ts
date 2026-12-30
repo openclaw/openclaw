@@ -1,6 +1,10 @@
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  listNativeCommandSpecs,
+  mergeNativeCommandSpecs,
+} from "../auto-reply/commands-registry.js";
 import { expandExplicitSkillReferences } from "../skills/discovery/chat-command-invocation.js";
 import { closeSkillsWatchers } from "../skills/runtime/refresh.js";
 import { writeWorkspaceSkills } from "../skills/test-support/e2e-test-helpers.js";
@@ -137,20 +141,84 @@ describe("Bundle command discovery", () => {
           }).body;
 
         setNamedCommands({ triage: { source: "./actions/triage.md" } });
-        for (const [skills, expected] of [
-          [undefined, ["foo_bar", "triage", "triage_2"]],
-          [[], []],
-          [["triage"], ["triage"]],
-          [["triage_2"], ["triage_2"]],
-          [
-            ["triage", "triage_2"],
-            ["triage", "triage_2"],
-          ],
-        ] as [string[] | undefined, string[]][]) {
+        const nativePlugin = {
+          name: "triage_2",
+          description: "Native plugin triage",
+          acceptsArgs: true,
+        };
+        for (const [skills, expected, pluginWins] of [
+          [undefined, ["foo_bar", "triage", "triage_2"], false],
+          [[], [], true],
+          [["triage"], ["triage"], true],
+          [["triage_2"], ["triage_2"], true],
+          [["triage", "triage_2"], ["triage", "triage_2"], false],
+        ] as [string[] | undefined, string[], boolean][]) {
           const commands = await loadNamedCommands(skills);
-          expect(commands.map(({ name }) => name)).toEqual(expected);
+          expect(
+            commands.map(({ name }) => name),
+            JSON.stringify(skills),
+          ).toEqual(expected);
+          const primary = listNativeCommandSpecs({ skillCommands: commands });
+          const winner = mergeNativeCommandSpecs({ primary, secondary: [nativePlugin] }).find(
+            ({ name }) => name === "triage_2",
+          );
+          if (pluginWins) {
+            expect(winner, JSON.stringify(skills)).toBe(nativePlugin);
+          } else {
+            expect(winner?.description).toBe("Bundle triage: $ARGUMENTS");
+          }
           if (expected.includes("triage_2")) {
             expect(invoke(commands, "triage_2")).toBe("Bundle triage: login fails");
+            expect(
+              mergeNativeCommandSpecs({ primary, secondary: [] }).find(
+                ({ name }) => name === "triage_2",
+              )?.description,
+            ).toBe("Bundle triage: $ARGUMENTS");
+          }
+        }
+        const conflictWorkspace = path.join(homeDir, "conflict");
+        await writeWorkspaceSkills(conflictWorkspace, [
+          { name: "triage_2", description: "Different workspace skill" },
+        ]);
+        for (const agentIds of [
+          ["recovered", "ordinary"],
+          ["ordinary", "recovered"],
+          ["recovered", "conflict"],
+          ["conflict", "recovered"],
+        ]) {
+          const reserved = new Set<string>();
+          const shared = await prepareSkillCommandsForAgents({
+            cfg: {
+              agents: {
+                ownership: "explicit",
+                entries: {
+                  recovered: { workspace: homeDir, skills: ["triage_2"] },
+                  ordinary: { workspace: homeDir, skills: ["triage", "triage_2"] },
+                  conflict: { workspace: conflictWorkspace, skills: ["triage_2"] },
+                },
+              },
+              skills: { allowBundled: [], load: { watch: false } },
+              plugins,
+            },
+            agentIds,
+            collectReservedNames: reserved,
+          });
+          const primary = listNativeCommandSpecs({ skillCommands: shared });
+          expect(reserved.has("triage_2"), agentIds.join(", ")).toBe(true);
+          if (agentIds.includes("ordinary")) {
+            expect(
+              mergeNativeCommandSpecs({ primary, secondary: [nativePlugin] }).find(
+                ({ name }) => name === "triage_2",
+              )?.description,
+            ).toBe("Bundle triage: $ARGUMENTS");
+          } else {
+            expect(
+              mergeNativeCommandSpecs({
+                primary,
+                secondary: [nativePlugin],
+                reservedSecondaryNames: reserved,
+              }).some(({ name }) => name === "triage_2"),
+            ).toBe(false);
           }
         }
         setNamedCommands({

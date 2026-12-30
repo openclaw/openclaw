@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/command-auth-native";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { mergeNativeCommandSpecs } from "openclaw/plugin-sdk/native-command-registry";
 import { createPluginCommandRuntime } from "openclaw/plugin-sdk/plugin-command-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
@@ -73,13 +74,18 @@ export const registerTelegramNativeCommands = async ({
       "nativeSkillsEnabled is true but no agent route is bound for this Telegram account; skill commands will not appear in the native menu.",
     );
   }
+  const reservedSkillCommandNames = new Set<string>();
   const skillCommands =
     nativeEnabled && nativeSkillsEnabled && boundRoute
-      ? await prepareSkillCommandsForAgents({ cfg, agentIds: [boundRoute.agentId] })
+      ? await prepareSkillCommandsForAgents({
+          cfg,
+          agentIds: [boundRoute.agentId],
+          collectReservedNames: reservedSkillCommandNames,
+        })
       : [];
   const pluginCommandRuntime = createPluginCommandRuntime();
   const pluginCommandSpecs = pluginCommandRuntime.listNativeCandidates("telegram");
-  const nativeCommands = nativeEnabled
+  const nativeCommandSpecs = nativeEnabled
     ? listNativeCommandSpecsForConfig(cfg, {
         skillCommands,
         provider: "telegram",
@@ -98,8 +104,8 @@ export const registerTelegramNativeCommands = async ({
   for (const issue of customResolution.issues) {
     runtime.error?.(danger(issue.message));
   }
-  for (const command of skillCommands) {
-    reservedCommands.add(normalizeTelegramCommandName(command.name));
+  for (const name of reservedSkillCommandNames) {
+    reservedCommands.add(normalizeTelegramCommandName(name));
   }
   const pluginCatalog = buildPluginTelegramMenuCommands({
     specs: pluginCommandSpecs,
@@ -108,6 +114,19 @@ export const registerTelegramNativeCommands = async ({
   for (const issue of pluginCatalog.issues) {
     runtime.error?.(danger(issue));
   }
+  const pluginCommands = pluginCatalog.selectedCommands.map((command) => ({
+    ...command,
+    name: command.command,
+    acceptsArgs: Boolean(command.spec.acceptsArgs),
+  }));
+  const mergedCommands = new Set(
+    mergeNativeCommandSpecs({
+      primary: nativeCommandSpecs,
+      secondary: pluginCommands,
+      reservedSecondaryNames: reservedCommands,
+    }),
+  );
+  const nativeCommands = nativeCommandSpecs.filter((command) => mergedCommands.has(command));
   const builtinCommands = listNativeCommandSpecsForConfig(cfg, {
     provider: "telegram",
     includeBundledChannelFallback: false,
@@ -210,7 +229,10 @@ export const registerTelegramNativeCommands = async ({
     });
   }
 
-  for (const pluginCommand of pluginCatalog.selectedCommands) {
+  for (const pluginCommand of pluginCommands) {
+    if (!mergedCommands.has(pluginCommand)) {
+      continue;
+    }
     bot.command(pluginCommand.command, async (ctx: TelegramNativeCommandContext, next) => {
       if (ctx.message?.forward_origin) {
         await next();

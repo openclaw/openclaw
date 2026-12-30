@@ -18,6 +18,16 @@ export function recordSkillCommandFileHost(
 }
 
 const namedBundleCommands = new WeakSet<SkillCommandSpec>();
+const recoveredSkillCommands = new WeakSet<object>();
+
+export function recordRecoveredSkillCommand<T extends object>(command: T): T {
+  recoveredSkillCommands.add(command);
+  return command;
+}
+
+export function isRecoveredSkillCommand(command: object): boolean {
+  return recoveredSkillCommands.has(command);
+}
 
 export function recordNamedBundleCommand(command: SkillCommandSpec): SkillCommandSpec {
   namedBundleCommands.add(command);

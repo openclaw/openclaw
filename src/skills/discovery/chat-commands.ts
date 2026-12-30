@@ -28,7 +28,7 @@ import {
   buildWorkspaceSkillCommandSpecs,
   prepareWorkspaceSkillCommandSpecs,
 } from "./command-specs.js";
-import { skillCommandCatalogKey } from "./skill-command-provenance.js";
+import { isRecoveredSkillCommand, skillCommandCatalogKey } from "./skill-command-provenance.js";
 export {
   expandExplicitSkillReferences,
   hasSkillReferenceCandidate,
@@ -168,13 +168,19 @@ function mergeSkillCommandCatalogs(
   const shared = indexFirstByKey(candidates, (cmd) => cmd.name);
   for (const workspace of workspaces) {
     for (const cmd of workspace) {
-      collectReservedNames?.add(cmd.name);
+      if (!isRecoveredSkillCommand(cmd)) {
+        collectReservedNames?.add(cmd.name);
+      }
       const listed = shared.get(cmd.name);
       if (
-        listed &&
-        (listed.skillName !== cmd.skillName || listed.sourceFilePath !== cmd.sourceFilePath)
+        !listed ||
+        listed.skillName !== cmd.skillName ||
+        listed.sourceFilePath !== cmd.sourceFilePath
       ) {
         shared.delete(cmd.name);
+        collectReservedNames?.add(cmd.name);
+      } else if (isRecoveredSkillCommand(listed) && !isRecoveredSkillCommand(cmd)) {
+        shared.set(cmd.name, cmd);
       }
     }
   }
