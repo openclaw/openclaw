@@ -838,7 +838,7 @@
       :is(
         html:not([data-openclaw-boot-chat], [data-openclaw-boot-route="new"]) #openclaw-boot-shell,
         .connect-splash[data-route]:not([data-chat], [data-route="new"]),
-        .lazy-view-state--loading:not([data-chat], [aria-busy="true"])
+        .lazy-view-state--loading:not([data-chat], [aria-busy="true"], openclaw-chat-pane *)
       ) {
         & .loading-skeleton {
           padding: 6px 20px 32px;
