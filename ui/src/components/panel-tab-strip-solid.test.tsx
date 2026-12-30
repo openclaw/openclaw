@@ -17,6 +17,7 @@ function mountStrip(
     tabs: initial,
     activeId: initial[0]?.id ?? null,
     ariaControls: "panel",
+    ariaLabel: "Terminal",
     ...callbacks,
     onReorder,
     newLabel: "New tab",
@@ -30,6 +31,11 @@ function mountStrip(
   };
   return { ...view, ...callbacks, button, query, update };
 }
+it("names the tab list independently of the new-tab action", () => {
+  const { query } = mountStrip();
+  expect(query('[role="tablist"]')?.getAttribute("aria-label")).toBe("Terminal");
+});
+
 afterEach(() => {
   document.documentElement.removeAttribute("dir");
   vi.useRealTimers();
