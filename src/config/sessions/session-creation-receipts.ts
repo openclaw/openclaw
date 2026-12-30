@@ -3,7 +3,6 @@ import { SESSION_CREATE_IDEMPOTENCY_RETENTION_MS } from "../../../packages/gatew
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import { SESSION_CREATION_OPERATIONS_TABLE } from "../../state/openclaw-agent-creation-operations-schema.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
@@ -14,6 +13,7 @@ import type {
   SessionCreationOperation,
   SessionCreationReceipt,
 } from "./session-creation-operation.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 import type { InternalSessionEntry } from "./types.js";
 
 type Database = Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">;
@@ -28,7 +28,7 @@ export function readSessionCreationReceipt(
   }
   const row = executeSqliteQueryTakeFirstSync(
     db,
-    getNodeSqliteKysely<DB>(db)
+    getTranscriptKysely<DB>(db)
       .selectFrom(SESSION_CREATION_OPERATIONS_TABLE)
       .selectAll()
       .where("operation_digest", "=", digest),
@@ -60,7 +60,7 @@ export function commitSessionCreationReceipt(
   sessionKey: string,
   entry: InternalSessionEntry,
 ): void {
-  const query = getNodeSqliteKysely<DB>(database.db);
+  const query = getTranscriptKysely<DB>(database.db);
   const now = Date.now();
   executeSqliteQuerySync(
     database.db,

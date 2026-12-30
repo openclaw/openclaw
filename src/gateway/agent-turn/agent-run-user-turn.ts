@@ -57,7 +57,10 @@ import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { gatewayClientSenderFields } from "../server-methods/gateway-client-identity.js";
 import { resolveGatewayInputParticipant } from "../session-input-participant.js";
-import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
+import {
+  readSessionSendDeliveryAdmission,
+  sessionSendReplyBelongsToPeer,
+} from "../session-send-delivery.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { formatForLog } from "../ws-log.js";
 import type { RequesterSettleWakeReplay } from "./internal-facade.types.js";
@@ -358,8 +361,16 @@ export async function prepareAgentRunUserTurn(params: {
         sessionId: params.admittedSessionId,
         agentId: params.activeSessionAgentId,
       });
+      const replyRecipient =
+        peerDelivery && sessionSendReplyBelongsToPeer(peerDelivery.delivery)
+          ? {
+              agentId: peerDelivery.delivery.source.agentId,
+              sessionKey: peerDelivery.delivery.source.sessionKey,
+            }
+          : undefined;
       const input: UserTurnInput = {
         subagentCompletions: params.subagentCompletions,
+        ...(replyRecipient ? { replyRecipient } : {}),
         ...(params.privateCompletion ||
         isCompletionReportInputProvenance(params.inputProvenance) ||
         isSubagentCoordinationInputProvenance(params.inputProvenance)

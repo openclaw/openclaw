@@ -1,14 +1,10 @@
 {
   "name": "@openclaw/openai-provider",
-  "version": "2026.12.21",
+  "version": "2026.12.23",
   "private": true,
   "description": "OpenClaw OpenAI provider plugins",
   "type": "module",
-  "bundleDependencies": [
-    "@shinyoshiaki/binary-data"
-  ],
   "dependencies": {
-    "@shinyoshiaki/binary-data": "0.6.1",
     "jose": "6.2.18",
     "libopus-wasm": "0.5.1",
     "werift": "0.25.2",
