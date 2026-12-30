@@ -32,6 +32,7 @@ import { isFailedOAuthRefreshFence } from "./auth-profiles/oauth-refresh-marker.
 import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
 import { resolveAuthStorePathForDisplayAsync } from "./auth-profiles/paths.js";
 import { catalogAuthProfileScope } from "./auth-profiles/runtime-scope.js";
+import { resolveLegacyInheritedAuthDir } from "./legacy-inherited-auth-dir.js";
 import { recordObservedProviderAuthResolution } from "./model-auth-failure-provenance.js";
 import { isNonSecretApiKeyMarker, resolveExplicitProviderNoAuth } from "./model-auth-markers.js";
 import { assertAuthModeAllowedForModel, isAuthModeAllowedForModel } from "./model-auth-policy.js";
@@ -109,6 +110,8 @@ export async function resolveScopedAuthProfileStoreAsync(params: {
   return ensureAuthProfileStoreAsync(params.agentDir, {
     migrationProvider: params.provider,
     config: params.cfg,
+    inheritedAuthDir:
+      params.cfg && params.agentDir ? resolveLegacyInheritedAuthDir(params.cfg) : undefined,
     profileId: params.profileId,
     externalCli: externalCliDiscoveryForProviderAuth(params),
   });

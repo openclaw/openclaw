@@ -205,7 +205,6 @@ export async function runProviderEntry(params: {
   cache: MediaAttachmentCache;
   agentId?: string;
   agentDir?: string;
-  inheritedAuthDir?: string;
   workspaceDir?: string;
   providerRegistry: Map<string, MediaUnderstandingProvider>;
   assertCurrent?: () => void;
@@ -411,26 +410,21 @@ export async function runProviderEntry(params: {
     };
     let result: AudioTranscriptionResult;
     if (provider.transcribeAudioWithContext) {
-      const transcribe = (agentDir: string | undefined) =>
-        withGuardedFetchRequestAuthority(
-          () => {
-            params.assertCurrent?.();
-            assertMediaExecutionCurrent(params.execution);
-          },
-          () =>
-            provider.transcribeAudioWithContext!({
-              ...input,
-              cfg,
-              agentDir,
-              workspaceDir: params.workspaceDir,
-              profile: entry.profile,
-              preferredProfile: entry.preferredProfile,
-            }),
-        );
-      let attempt = await transcribe(params.agentDir);
-      if (!attempt.ok && params.inheritedAuthDir) {
-        attempt = await transcribe(params.inheritedAuthDir);
-      }
+      const attempt = await withGuardedFetchRequestAuthority(
+        () => {
+          params.assertCurrent?.();
+          assertMediaExecutionCurrent(params.execution);
+        },
+        () =>
+          provider.transcribeAudioWithContext!({
+            ...input,
+            cfg,
+            agentDir: params.agentDir,
+            workspaceDir: params.workspaceDir,
+            profile: entry.profile,
+            preferredProfile: entry.preferredProfile,
+          }),
+      );
       if (!attempt.ok) {
         return attempt;
       }
@@ -440,12 +434,11 @@ export async function runProviderEntry(params: {
         provider.transcribeAudio,
         "audio transcription callback",
       );
-      const authParams = { ...params, entry: authEntry, providerId, provider };
-      const auth = await resolveProviderExecutionAuth(authParams).catch((error: unknown) => {
-        if (!params.inheritedAuthDir) {
-          throw error;
-        }
-        return resolveProviderExecutionAuth({ ...authParams, agentDir: params.inheritedAuthDir });
+      const auth = await resolveProviderExecutionAuth({
+        ...params,
+        entry: authEntry,
+        providerId,
+        provider,
       });
       result = await withGuardedFetchRequestAuthority(
         () => {

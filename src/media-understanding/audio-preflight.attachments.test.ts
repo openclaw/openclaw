@@ -1,12 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { noteCommittedSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { formatAudioTranscriptForAgent } from "../plugin-sdk/media-understanding-runtime.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
-import { withEnvAsync } from "../test-utils/env.js";
 import { applyMediaUnderstanding } from "./apply.js";
 import { transcribeAudioAttachments, transcribeFirstAudio } from "./audio-preflight.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
@@ -108,61 +106,6 @@ describe("audio preflight attachment handoff", () => {
       expect(transcript).toBe("The meeting starts at nine.");
     });
   });
-
-  it.each([
-    { location: "legacy-main", expected: "preferred" },
-    { location: "state-db", expected: "backup" },
-  ] as const)(
-    "uses the $expected service when shared logins live in $location",
-    async ({ location, expected }) => {
-      await withTestDir({ prefix: "openclaw-audio-preflight-login-" }, async (dir) => {
-        const analystDir = path.join(dir, "analyst");
-        const opsDir = path.join(dir, "ops");
-        const loginDirs: Array<string | undefined> = [];
-        const backup = vi.fn(async () => ({ ok: true as const, value: { text: "backup" } }));
-        const media = await audioFiles(dir, ["voice.wav"]);
-        const transcript = await withEnvAsync({ OPENCLAW_STATE_DIR: dir }, async () => {
-          noteCommittedSharedAuthStoreOwnership({ location });
-          return await transcribeFirstAudio({
-            ctx: { Body: "<media:audio>", SessionKey: "agent:analyst:telegram:direct:42", media },
-            cfg: {
-              plugins: { enabled: false },
-              agents: {
-                ownership: "explicit",
-                defaults: { authInheritance: { agentId: "ops" } },
-                entries: { ops: { agentDir: opsDir }, analyst: { agentDir: analystDir } },
-              },
-              tools: {
-                media: {
-                  models: ["preferred", "backup"].map((provider) => ({
-                    provider,
-                    model: "fixture-audio",
-                    capabilities: ["audio" as const],
-                  })),
-                },
-              },
-            },
-            providers: {
-              preferred: {
-                id: "preferred",
-                capabilities: ["audio"],
-                transcribeAudioWithContext: async ({ agentDir }) => {
-                  loginDirs.push(agentDir);
-                  return agentDir === opsDir
-                    ? { ok: true, value: { text: "preferred" } }
-                    : { ok: false, error: new Error("no login for this agent") };
-                },
-              },
-              backup: { id: "backup", capabilities: ["audio"], transcribeAudioWithContext: backup },
-            },
-          });
-        });
-        expect(transcript).toBe(expected);
-        expect(loginDirs).toEqual(location === "legacy-main" ? [analystDir, opsDir] : [analystDir]);
-        expect(backup).toHaveBeenCalledTimes(expected === "backup" ? 1 : 0);
-      });
-    },
-  );
 
   it.each<[string, AudioConfig["attachments"], boolean, string]>([
     ["default selection", undefined, false, "Body"],

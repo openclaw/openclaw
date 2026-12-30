@@ -4,7 +4,6 @@ import {
   formatAudioTranscripts,
 } from "../../packages/media-understanding-common/src/format.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
-import { resolveLegacyInheritedAuthDir } from "../agents/legacy-inherited-auth-dir.js";
 import type { RuntimeMsgContext as MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
@@ -121,8 +120,6 @@ async function transcribeAudio(
         attachments: cache,
         media,
         agentDir,
-        inheritedAuthDir:
-          !params.agentDir && agentDir ? resolveLegacyInheritedAuthDir(cfg) : undefined,
         workspaceDir: params.workspaceDir,
         assertCurrent: params.assertCurrent,
         providerRegistry,
