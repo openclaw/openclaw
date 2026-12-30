@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { expect, it } from "vitest";
 import {
   createOpenClawTestInstance,
@@ -9,6 +10,7 @@ import {
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { createRequireRecord } from "../../../test/helpers/record.js";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import {
   createControlUiE2eContextOptions,
@@ -95,6 +97,8 @@ suite.define(() => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const forbidden: string[] = [];
       let patches = 0;
+      let retryStart: number | undefined;
+      let retryResponse: "none" | "pending" | "ok" | "error" | "unknown" = "none";
       let holdCatalog = true;
       const catalogRequests = new Set<string>();
       const catalogReplies: Array<() => void> = [];
@@ -110,6 +114,8 @@ suite.define(() => {
       };
       await page.routeWebSocket(`ws://127.0.0.1:${owner.port}/**`, (socket) => {
         const server = socket.connectToServer();
+        // Correlate only the latest retry on its own socket; never export the ID.
+        let pendingRetry: { id: string; ordinal: number } | undefined;
         socket.onMessage((message) => {
           const frame = record(JSON.parse(message.toString()));
           if (frame.type === "req") {
@@ -129,6 +135,11 @@ suite.define(() => {
             }
             if (frame.method === "config.patch") {
               patches++;
+              if (retryStart !== undefined) {
+                pendingRetry =
+                  typeof frame.id === "string" ? { id: frame.id, ordinal: patches } : undefined;
+                retryResponse = pendingRetry ? "pending" : "unknown";
+              }
               if (hold) {
                 hold = false;
                 release = () => server.send(message);
@@ -140,6 +151,14 @@ suite.define(() => {
         });
         server.onMessage((message) => {
           const frame = record(JSON.parse(message.toString()));
+          if (
+            frame.type === "res" &&
+            pendingRetry?.ordinal === patches &&
+            pendingRetry.id === frame.id
+          ) {
+            retryResponse = frame.ok === true ? "ok" : frame.ok === false ? "error" : "unknown";
+            pendingRetry = undefined;
+          }
           if (
             frame.type === "res" &&
             typeof frame.id === "string" &&
@@ -195,8 +214,27 @@ suite.define(() => {
         // Reload through the existing config owner after the real server rejects its old hash.
         await evaluateControlUiContext(page, (app) => app.runtimeConfig.refresh());
         await expect.poll(() => save.isEnabled()).toBe(true);
-        await save.click();
-        await page.getByText("Profile saved", { exact: true }).waitFor();
+        retryStart = patches;
+        try {
+          await save.click();
+          await page.getByText("Profile saved", { exact: true }).waitFor();
+        } catch (error) {
+          recordControlUiE2eFailureFacts(page, {
+            retryPatchCount: patches - retryStart,
+            retryResponse,
+          });
+          try {
+            const config = record(
+              JSON.parse(await withTimeout(readFile(owner.configPath, "utf8"), 500)),
+            );
+            const profiles = record(record(config.cloudWorkers).profiles);
+            const settings = record(record(profiles.proof).settings);
+            recordControlUiE2eFailureFacts(page, { storedTtlMatches: settings.ttl === "9h" });
+          } catch {
+            // Omit unavailable evidence rather than report a mismatch or mask the failure.
+          }
+          throw error;
+        }
         const stored = await owner.cli([
           "config",
           "get",
