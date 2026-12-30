@@ -77,9 +77,9 @@ it.each([
       {
         bundledPluginId: "qqbot",
         pluginId: "openclaw-qqbot",
-        npmSpec: "@tencent-connect/openclaw-qqbot@2.0.3",
+        npmSpec: "@tencent-connect/openclaw-qqbot@2.0.5",
         expectedIntegrity:
-          "sha512-yngu/2cPeZjJfIfHWCXWB2/6KlDHrb9vpOUjKLdQxePLSp6wCn3CFOALcBIVq/9o6jlYz9WTU9idW6nfX1xpFA==",
+          "sha512-5+86FN7ddFIGgKSxJj5M9nqmvupUDQm3FgAU0atDLFpWEh8f/BWL3/BiSpXLxpfxYp40dtiyTiM+lQm9dANFJw==",
         channelIds: expected,
       },
     ]);
