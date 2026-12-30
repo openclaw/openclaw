@@ -8,6 +8,7 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import * as modelsJsonState from "../agents/models-config-state.js";
+import * as runtimeBuild from "../agents/prepared-model-runtime.build.js";
 import * as configuredRefresh from "../agents/prepared-model-runtime.configured-refresh.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
 import {
@@ -370,6 +371,7 @@ async function withInheritedProjection(
     admission: () => ReturnType<typeof readAgentDatabaseAdmissionRefusal>;
     expectVisible: (agentId: string) => Promise<void>;
     releaseStartup: () => Promise<void>;
+    preparation: Promise<unknown>;
     releaseProjection: (failProfile?: boolean) => Promise<void>;
     advanceConfig: () => void;
     stall: () => Promise<void>;
@@ -498,6 +500,7 @@ async function withInheritedProjection(
             await withinTest(startup!, signal);
             expect(admission()?.code).toBe("agent-database-inspection-pending");
           },
+          preparation: Promise.allSettled(prepared),
           releaseProjection: async (fail = false) => {
             failProfile = fail;
             unblock.resolve();
@@ -657,18 +660,18 @@ it.for(["shared", "unrelated"] as const)(
   },
 );
 
-async function expectObserverDispatch(signal: AbortSignal) {
+async function expectDispatch(signal: AbortSignal, agentId: string) {
   const leases: PreparedModelRuntimeLease[] = [];
   try {
     const runtime = await withinTest(
       loadPublishedGatewayReplyDispatchRuntime({
-        agentId: "observer",
+        agentId,
         abortSignal: signal,
         onRuntimeLease: (lease) => leases.push(lease),
       }),
       signal,
     );
-    expect(runtime?.agentId).toBe("observer");
+    expect(runtime?.agentId).toBe(agentId);
     expect(leases).toHaveLength(1);
     return runtime?.config.logging?.level;
   } finally {
@@ -777,7 +780,68 @@ it("settles an independent profile queued during failed admission replay", async
       expect(admission()?.reason).toContain("deferred profile projection interrupted");
       expect(snapshot("first")).toBeUndefined();
       expect(snapshot("observer")).toBeDefined();
-      await expectObserverDispatch(signal);
+      await expectDispatch(signal, "observer");
+    },
+  );
+});
+
+it("discards a late sibling projection during database cleanup after a timeout", async ({
+  signal,
+}) => {
+  const builds = vi.spyOn(runtimeBuild, "startSerializedSnapshotBuildBatch");
+  const captures = vi.spyOn(
+    await import("../state/openclaw-agent-execution.js"),
+    "captureOpenClawAgentDatabaseExecution",
+  );
+  const closing = createDeferredCore();
+  const finish = createDeferredCore();
+  await withInheritedProjection(
+    signal,
+    { deferred: "first" },
+    async ({ releaseStartup, releaseProjection, admission, snapshot, preparation }) => {
+      await releaseStartup();
+      const index = builds.mock.calls.findIndex(([, , timeout]) => timeout === 600_000);
+      const batch = builds.mock.results[index];
+      if (batch?.type !== "return") {
+        throw new Error("Expected a deferred startup build");
+      }
+      const opened = captures.mock.calls.findIndex(([input]) => input.agentId === "first");
+      const execution = captures.mock.results[opened];
+      if (execution?.type !== "return") {
+        throw new Error("Expected an open agent database");
+      }
+      const release = execution.value.release.bind(execution.value);
+      // Recovery stays current until the database worker releases its resources.
+      // Let the stalled catalog return inside this interval, before demand can repair it.
+      vi.spyOn(execution.value, "release").mockImplementationOnce(async () => {
+        closing.resolve();
+        await finish.promise;
+        await release();
+      });
+      let projection: Promise<void> | undefined;
+      try {
+        await vi.advanceTimersByTimeAsync(480_000);
+        await withinTest(
+          awaitGateBeforeSettlement(
+            closing.promise,
+            preparation,
+            "Database closed without releasing the captured execution",
+          ),
+          signal,
+        );
+        expect(admission()?.reason).toContain("timed out");
+        expect(admission()?.reason).toContain("agent second");
+        projection = releaseProjection();
+        await withinTest(batch.value.completion, signal);
+        expect(snapshot("second")).toBeUndefined();
+      } finally {
+        finish.resolve();
+        await projection;
+      }
+      expect(snapshot("first")).toBeUndefined();
+      await expectDispatch(signal, "observer");
+      await expectDispatch(signal, "second");
+      expect(snapshot("second")).toBeDefined();
     },
   );
 });
@@ -796,7 +860,7 @@ it("does not revive a failed admission after a config-only reload during startup
       expect(admission()?.reason).toContain("timed out");
       // Check before the next profile change can rebuild the healthy sibling.
       expect(snapshot("observer")?.config.logging?.level).toBe("debug");
-      expect(await expectObserverDispatch(signal)).toBe("debug");
+      expect(await expectDispatch(signal, "observer")).toBe("debug");
       await profile("observer", true);
       expect(snapshot("observer")).toBeDefined();
       expect(snapshot("first")).toBeUndefined();

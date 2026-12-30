@@ -200,8 +200,12 @@ async function buildSnapshotBatch(
     results.set(candidate.input, result);
     onPrepared?.(candidate.requestedInput, result);
   };
-  const assertBuildCurrent = (input: PreparedModelRuntimeInput) =>
+  const assertBuildCurrent = (input: PreparedModelRuntimeInput) => {
     assertPreparedModelRuntimeInputCurrent(input, candidateByInput.get(input)!.isBuildCurrent);
+    // A provider can finish after the build deadline while its agent is still current.
+    // Reject that result before progress exposes a snapshot without reply dispatch.
+    signal?.throwIfAborted();
+  };
   const preparedGenerations = new Set<PreparedModelRuntimePluginGeneration>();
   try {
     const generations = groupRecords(candidates, (candidate) => candidate.pluginGeneration);
