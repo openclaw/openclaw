@@ -104,3 +104,31 @@ export function initializeBrowserSidebarWidth(
   delete nextColumn.browserWidthPending;
   return fitSidebarLayout({ ...layout, columns: [nextColumn] }, availableWidth) ?? layout;
 }
+
+export function sidebarConversationProjection(
+  layout: SidebarLayout,
+  presentation: "desktop" | "mobile" | undefined,
+): ((paneWidth: number) => number | null) | null {
+  const conversationInMain = (sidebarMainPanel(layout)?.slot ?? "conversation") === "conversation";
+  if (
+    presentation === "mobile" ||
+    layout.open !== true ||
+    layout.expanded === true ||
+    sidebarDock(layout) === "bottom" ||
+    (!conversationInMain && sidebarActivePanel(layout)?.slot !== "conversation")
+  ) {
+    return null;
+  }
+  return (paneWidth) => {
+    if (presentation !== "desktop" && paneWidth < SIDEBAR_NARROW_BREAKPOINT_PX) {
+      return null;
+    }
+    const column = (fitSidebarLayout(layout, paneWidth) ?? layout).columns[0];
+    if (!column) {
+      return paneWidth;
+    }
+    return conversationInMain
+      ? Math.max(0, paneWidth - column.width - SIDEBAR_DIVIDER_WIDTH_PX)
+      : Math.min(paneWidth, column.width);
+  };
+}

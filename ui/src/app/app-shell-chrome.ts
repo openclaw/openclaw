@@ -32,7 +32,11 @@ import {
   resolveNewSessionShortcut,
 } from "../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { chatPanelCollapseWidth, hasChatPanel } from "../lib/right-dock-width.ts";
+import {
+  chatPanelCollapseWidth,
+  hasChatPanel,
+  reserveRestoredPanel,
+} from "../lib/right-dock-width.ts";
 import { isTerminalAvailable } from "../lib/terminal-availability.ts";
 import {
   CHAT_HISTORY_RECOVERY_CHANGED_EVENT,
@@ -95,6 +99,7 @@ import {
   type ShellNavigationSurfaces,
 } from "./navigation-surface.ts";
 import { isCustodianPanelAvailable, isHomePanelAvailable } from "./panel-availability.ts";
+import { restoredPanelReservation } from "./restored-chat-panel.ts";
 import { retryStaleChunkReloadWhenReachable } from "./stale-chunk-reload.ts";
 
 let nativeCommandsOwner: (() => void)[] | undefined;
@@ -388,6 +393,11 @@ export class ShellChromeOwner {
     const host = this.host;
     const firstFit = this.contentWidth === undefined;
     this.contentWidth = contentWidth;
+    if (firstFit && isSessionRouteId(host.routeState.routeId) && !hasChatPanel()) {
+      reserveRestoredPanel(restoredPanelReservation(host.context?.basePath ?? ""));
+    } else if (!isSessionRouteId(host.routeState.routeId)) {
+      reserveRestoredPanel(null);
+    }
     const previous = host.navigationAutoCollapse;
     host.navigationAutoCollapse = this.nextAutoCollapse(
       previous,

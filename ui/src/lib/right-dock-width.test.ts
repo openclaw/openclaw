@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it } from "vitest";
-import { sidebarConversationProjection } from "../pages/chat/components/chat-sidebar-region-geometry.ts";
+import { sidebarConversationProjection } from "../pages/chat/sidebar-layout-geometry.ts";
 import type { SidebarLayout } from "../pages/chat/sidebar-layout-types.ts";
 import { splitColumnWidths } from "../pages/chat/split-layout.ts";
 import {
