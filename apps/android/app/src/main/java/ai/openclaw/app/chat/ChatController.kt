@@ -5630,7 +5630,8 @@ class ChatController internal constructor(
         val result = parsed.sessions.mapTo(mutableListOf()) { session -> session.copy(ownerAgentId = requestAgentId) }
         var retainedSessionKey: String? = null
         var settingsChanged = false
-        val appliedSessions =
+
+        fun publishRoster(): List<ChatSessionEntry>? =
           publishGatewayState(wakeLease, { requestOwnerIsCurrent() && requestSequence == sessionsRequestSequence.get() }) {
             if (
               settingsRevision != settingsMutationRevision(requestCacheScope) ||
@@ -5694,6 +5695,8 @@ class ChatController internal constructor(
               sessions
             }
           }
+
+        val appliedSessions = historyPublicationMutex.withLock { publishRoster() }
         if (settingsChanged) continue
         if (appliedSessions == null) return false
         unreadPatchSessionKey?.let { trackedKey ->
