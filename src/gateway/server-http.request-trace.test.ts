@@ -70,7 +70,8 @@ function observeHttpSpanEnds() {
   onTestFinished(
     registerDiagnosticTracePropagationBridge({
       resolveTraceContext: () => undefined,
-      startGatewayHttpSpan: () => end,
+      startGatewayHttpSpan: (_trace, _method, _scheme, route) => (status, failed) =>
+        end(status, failed, route.template),
     }),
   );
   return end;
@@ -132,9 +133,7 @@ it("retains matched HTTP routes on plugin auth, hook transform and restart failu
     });
     await response.text();
     expect.soft(response.status, pathname).toBe(status);
-    expect
-      .soft(end.mock.calls, pathname)
-      .toEqual([route ? [status, false, route] : [status, false]]);
+    expect.soft(end.mock.calls, pathname).toEqual([[status, false, route]]);
   };
   await check("/private-exact", 401, "/{pluginRoute}");
   await check("/api/channels/private-prefix/private-id", 401, "/{pluginRoute}/{path}");

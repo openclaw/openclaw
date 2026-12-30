@@ -46,11 +46,14 @@ export function createDiagnosticsTraceRuntime(
   },
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
-  const activeGatewayHttpSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
+  const activeGatewayHttpSpans = new Map<
+    string,
+    { span: ReturnType<typeof tracer.startSpan>; applyRoute: () => void }
+  >();
   const activeExportedSpan = (spanId: string, httpRequest = false) =>
     httpRequest
-      ? activeGatewayHttpSpans.get(spanId)
-      : (activeTrustedSpans.get(spanId) ?? activeGatewayHttpSpans.get(spanId));
+      ? activeGatewayHttpSpans.get(spanId)?.span
+      : (activeTrustedSpans.get(spanId) ?? activeGatewayHttpSpans.get(spanId)?.span);
   const activeTrustedSpanAliases = new Map<
     string,
     { span: ReturnType<typeof tracer.startSpan>; spanId: string; owner: string }
@@ -61,11 +64,15 @@ export function createDiagnosticsTraceRuntime(
     const stopAt = Date.now();
     retainedTrustedSpanContexts.clear();
     retainedHttpContexts.clear();
-    for (const span of new Set([
+    const spans = new Set([
       ...activeTrustedSpans.values(),
-      ...activeGatewayHttpSpans.values(),
       ...Array.from(activeTrustedSpanAliases.values(), (entry) => entry.span),
-    ])) {
+    ]);
+    for (const entry of activeGatewayHttpSpans.values()) {
+      entry.applyRoute();
+      spans.add(entry.span);
+    }
+    for (const span of spans) {
       span.end(stopAt);
     }
     activeTrustedSpans.clear();
@@ -348,6 +355,7 @@ export function createDiagnosticsTraceRuntime(
     request: DiagnosticTraceContext,
     method: string,
     scheme: "http" | "https",
+    route: { readonly template?: string },
   ) => {
     const knownMethod = HTTP_METHODS.has(method);
     const name = knownMethod ? method : "HTTP";
@@ -365,17 +373,21 @@ export function createDiagnosticsTraceRuntime(
           : ROOT_CONTEXT,
       },
     );
+    const applyRoute = () => {
+      const template = route.template;
+      if (template) {
+        span.setAttribute("http.route", template);
+        span.updateName(`${name} ${template}`);
+      }
+    };
     if (request.spanId) {
-      activeGatewayHttpSpans.set(request.spanId, span);
+      activeGatewayHttpSpans.set(request.spanId, { span, applyRoute });
     }
-    return (statusCode?: number, failed?: boolean, route?: string) => {
+    return (statusCode?: number, failed?: boolean) => {
       if (request.spanId && !activeGatewayHttpSpans.delete(request.spanId)) {
         return;
       }
-      if (route) {
-        span.setAttribute("http.route", route);
-        span.updateName(`${name} ${route}`);
-      }
+      applyRoute();
       if (statusCode !== undefined) {
         span.setAttribute("http.response.status_code", statusCode);
       }

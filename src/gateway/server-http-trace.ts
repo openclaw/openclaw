@@ -29,15 +29,16 @@ export type GatewayHttpRoute =
   | "/sessions/{key}/kill"
   | "/sessions/{key}/force-kill";
 
-const matchedRoutes = new WeakMap<ServerResponse, GatewayHttpRoute | undefined>();
+const matchedRoutes = new WeakMap<ServerResponse, { template?: string }>();
 
 export function isGatewayHttpTraced(res: ServerResponse) {
   return matchedRoutes.has(res);
 }
 
 export function setGatewayHttpRoute(res: ServerResponse, route: GatewayHttpRoute | undefined) {
-  if (isGatewayHttpTraced(res)) {
-    matchedRoutes.set(res, route);
+  const match = matchedRoutes.get(res);
+  if (match) {
+    match.template = route;
   }
 }
 
@@ -79,28 +80,23 @@ export async function runWithGatewayHttpTrace(
   const trace = parent
     ? createChildDiagnosticTraceContext(parent, { httpRequest: true })
     : createDiagnosticTraceContext({ httpRequest: true });
-  const finish = startDiagnosticGatewayHttpSpan(
+  const span = startDiagnosticGatewayHttpSpan(
     trace,
     req.method ?? "",
     "encrypted" in req.socket && req.socket.encrypted ? "https" : "http",
   );
-  if (!finish) {
+  if (!span) {
     return runWithDiagnosticTraceContext(trace, run);
   }
   if (res !== "upgrade") {
-    matchedRoutes.set(res, undefined);
+    matchedRoutes.set(res, span.route);
   }
   const complete =
     res === "upgrade"
-      ? observeWebSocketUpgrade(req.socket, finish)
+      ? observeWebSocketUpgrade(req.socket, span.finish)
       : observeHttpResponseCompletion(res, (statusCode, failed) => {
-          const route = matchedRoutes.get(res);
           matchedRoutes.delete(res);
-          if (route) {
-            finish(statusCode, failed, route);
-          } else {
-            finish(statusCode, failed);
-          }
+          span.finish(statusCode, failed);
         });
   try {
     await runWithDiagnosticTraceContext(trace, run);

@@ -332,6 +332,7 @@ export function createGatewayPluginRequestHandler(params: {
       (grant) => grant.pluginId === firstGatewayRoute?.pluginId,
     );
     if (presentedControlUiPluginGrants && (!firstGatewayRoute || !controlUiPluginGrant)) {
+      setGatewayPluginRoute(res, (firstGatewayRoute ?? matchedRoutes[0]!).match);
       log.warn(
         `plugin http route blocked for mismatched control ui grant (${pathContext.canonicalPath})`,
       );
@@ -370,8 +371,11 @@ export function createGatewayPluginRequestHandler(params: {
       }
     }
 
-    if (controlUiPluginGrant && respondControlUiPluginAuthCookieProbe(req, res)) {
-      return true;
+    if (controlUiPluginGrant && firstGatewayRoute) {
+      setGatewayPluginRoute(res, firstGatewayRoute.match);
+      if (respondControlUiPluginAuthCookieProbe(req, res)) {
+        return true;
+      }
     }
 
     for (const route of matchedRoutes) {

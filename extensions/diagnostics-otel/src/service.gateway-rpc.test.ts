@@ -137,7 +137,8 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
         trace: DiagnosticTraceContext,
         method: string,
         scheme: "http" | "https",
-      ) => (statusCode?: number, failed?: boolean, route?: string) => void)
+        route: { readonly template?: string },
+      ) => (statusCode?: number, failed?: boolean) => void)
     | undefined;
   let resolve:
     | ((trace: DiagnosticTraceContext, purpose?: "postgres") => DiagnosticTraceContext | undefined)
@@ -156,7 +157,8 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
       };
     },
   });
-  const end = start?.(request, "POST", "https");
+  const route: { template?: string } = {};
+  const end = start?.(request, "POST", "https", route);
   const live = resolve?.(request);
   const message = { channel: "web", trace: request };
   emit({ type: "message.dispatch.started", ...message, source: "http" });
@@ -173,10 +175,11 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   await waitForDiagnosticEventsDrained();
   expect(resolve?.(request)?.spanId).toBe(live?.spanId);
   expect(finishedSpans().some((span) => span.kind === SpanKind.SERVER)).toBe(false);
-  end?.(503, false, "/hooks/{name}");
+  route.template = "/hooks/{name}";
+  end?.(503);
   expect(resolve?.(request)?.spanId).toBe(live?.spanId);
-  start?.(createDiagnosticTraceContext(), "CUSTOM", "http")(404);
-  start?.(createDiagnosticTraceContext(), "CUSTOM", "http")(405, false, "/v1/responses");
+  start?.(createDiagnosticTraceContext(), "CUSTOM", "http", {})(404);
+  start?.(createDiagnosticTraceContext(), "CUSTOM", "http", { template: "/v1/responses" })(405);
   const run = { runId: "late", trace: createChildDiagnosticTraceContext(request) };
   emit({ type: "run.started", ...run });
   emit({ type: "run.completed", ...run, ...completed });
@@ -221,12 +224,12 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
     httpRequest: true,
     parentSpanId: "1234567890abcdef",
   });
-  start?.(forwarded, "POST", "https")(202);
+  start?.(forwarded, "POST", "https", {})(202);
   const copiedParent = await queuedCopy(probe);
-  start?.(probe, "GET", "http")(200);
+  start?.(probe, "GET", "http", {})(200);
   expect(resolve?.(probe)).toBeDefined();
   for (let i = 0; i < 1025; i++) {
-    start?.(createDiagnosticTraceContext(), "GET", "http")(200);
+    start?.(createDiagnosticTraceContext(), "GET", "http", {})(200);
   }
   expect(resolve?.(probe)).toBeUndefined();
   expect(resolve?.(request)).toBeUndefined();
@@ -260,6 +263,21 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
     expect(messageSpan.parentSpanContext).toBeUndefined();
     expect(messageSpan.attributes["openclaw.parent_missing"]).toBe(true);
   }
+  const streaming: { template?: string } = {};
+  const lateEnd = start?.(
+    createDiagnosticTraceContext({ httpRequest: true }),
+    "POST",
+    "https",
+    streaming,
+  );
+  streaming.template = "/v1/chat/completions";
+  await stopStartedOtelServices();
+  const interrupted = finishedSpansNamed("POST /v1/chat/completions");
+  expect(interrupted).toHaveLength(1);
+  expect(interrupted[0]?.attributes["http.route"]).toBe(streaming.template);
+  expect(interrupted[0]?.attributes).not.toHaveProperty("http.response.status_code");
+  lateEnd?.(200);
+  expect(finishedSpansNamed("POST /v1/chat/completions")).toHaveLength(1);
 });
 
 test("marks only unresolved local parents, not intentional roots", async () => {

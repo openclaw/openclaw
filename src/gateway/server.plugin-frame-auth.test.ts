@@ -1,5 +1,10 @@
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../test/helpers/gateway-integration-fixtures.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { PluginHttpRouteRegistration } from "../plugins/registry.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -82,6 +87,50 @@ function withRoutes(
 }
 
 describe("control ui plugin frame auth route boundaries", () => {
+  test("keeps the selected frame route for early responses but not declined handlers", async () => {
+    const end = vi.fn();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => undefined,
+        startGatewayHttpSpan: (_trace, _method, _scheme, match) => (status, failed) =>
+          end(status, failed, match.template),
+      }),
+    );
+    await withRoutes(
+      [route("outer", OUTER, () => false, "prefix"), route("nested", NESTED, () => false)],
+      async (server) => {
+        const origin = await listenLoopback(server);
+        const probe =
+          "?" + CONTROL_UI_PLUGIN_AUTH_PROBE_QUERY + "=0123456789abcdef0123456789abcdef";
+        const valid =
+          probe +
+          "&" +
+          CONTROL_UI_PLUGIN_AUTH_PROBE_ORIGIN_QUERY +
+          "=" +
+          encodeURIComponent("https://gateway.example.test");
+        try {
+          for (const [path, status, template] of [
+            [OUTER + valid, 200, "/{pluginRoute}/{path}"],
+            [OUTER + probe, 400, "/{pluginRoute}/{path}"],
+            [NESTED, 401, "/{pluginRoute}"],
+            [OUTER, 404, undefined],
+          ] as const) {
+            end.mockClear();
+            const response = await fetch(origin + path, {
+              headers: { cookie: cookie("outer", OUTER, "prefix") },
+            });
+            await response.text();
+            expect.soft(response.status).toBe(status);
+            expect.soft(end).toHaveBeenCalledOnce();
+            expect.soft(end.mock.lastCall?.[2], String(status)).toBe(template);
+          }
+        } finally {
+          await closeHttpServer(server);
+        }
+      },
+    );
+  });
+
   test("probes cookie availability inside the sandbox without invoking plugin code", async () => {
     const handler = unusedHandler();
     const nonce = "0123456789abcdef0123456789abcdef";
