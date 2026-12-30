@@ -1,6 +1,6 @@
 import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { expect, it } from "vitest";
-import { markdownToSlackMessages } from "../../format.js";
+import { markdownToSlackStreamBlocks } from "../../format.js";
 import {
   planUpdate,
   preamble as preambleEvent,
@@ -58,9 +58,8 @@ it.each([
   expect(startSlackStreamMock).toHaveBeenCalledOnce();
   const answers = collectNativeStreamTimeline().filter(({ params }) => params.text === `\n${text}`);
   expect(answers).toHaveLength(1);
-  expect(answers[0]?.params.textBlocks).toEqual(
-    usesBlocks ? markdownToSlackMessages(text, Number.POSITIVE_INFINITY)[0]?.blocks : undefined,
-  );
+  expect(answers[0]?.params.textBlocks).toEqual(markdownToSlackStreamBlocks(text));
+  expect(Boolean(answers[0]?.params.textBlocks)).toBe(usesBlocks);
 });
 
 it("keeps an intermediate list in the native stream ahead of the final answer", async () => {

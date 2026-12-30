@@ -18,6 +18,8 @@ export type SlackNativeListProjection = {
   excludedRanges: Array<{ start: number; end: number }>;
 };
 
+type SlackProseRenderer = (source: MarkdownIR, start: number, end: number) => string;
+
 export function isSlackRichTextUrl(url: string): boolean {
   return /^(?:https?:\/\/|slack:\/\/|mailto:|tel:)/iu.test(url);
 }
@@ -308,11 +310,39 @@ export function hasResumedSlackListNumbering(blocks: readonly KnownBlock[]): boo
   );
 }
 
+export function hasNestedOrderedList(ir: Pick<MarkdownIR, "listItems">): boolean {
+  return Boolean(ir.listItems?.some((item) => item.kind === "ordered" && (item.depth ?? 0) > 0));
+}
+
+function renderSlackProse(
+  ir: MarkdownIR,
+  start: number,
+  end: number,
+  renderMrkdwn: SlackProseRenderer,
+): string | undefined {
+  const bareLinks = resolveProseBareLinks(ir, start, end);
+  if (!bareLinks) {
+    return undefined;
+  }
+  const links = [...ir.links, ...bareLinks].toSorted((a, b) => a.start - b.start);
+  return renderMrkdwn({ ...ir, links }, start, end).trim();
+}
+
+export function renderSlackMarkdownTextBlock(
+  ir: MarkdownIR,
+  renderMrkdwn: SlackProseRenderer,
+): KnownBlock[] | undefined {
+  const text = renderSlackProse(ir, 0, ir.text.length, renderMrkdwn);
+  return text && text.length <= SLACK_SECTION_TEXT_MAX
+    ? [{ type: "section", text: { type: "mrkdwn", text, verbatim: true } }]
+    : undefined;
+}
+
 export function renderSlackMarkdownLists(
   ir: MarkdownIR,
-  renderMrkdwn: (source: MarkdownIR, start: number, end: number) => string,
+  renderMrkdwn: SlackProseRenderer,
 ): KnownBlock[] | undefined {
-  if (ir.annotations?.length) {
+  if (ir.annotations?.length || hasNestedOrderedList(ir)) {
     return undefined;
   }
   const items = (ir.listItems ?? [])
@@ -327,12 +357,10 @@ export function renderSlackMarkdownLists(
     if (!ir.text.slice(cursor, end).trim()) {
       return true;
     }
-    const bareLinks = resolveProseBareLinks(ir, cursor, end);
-    if (!bareLinks) {
+    const text = renderSlackProse(ir, cursor, end, renderMrkdwn);
+    if (text === undefined) {
       return false;
     }
-    const links = [...ir.links, ...bareLinks].toSorted((a, b) => a.start - b.start);
-    const text = renderMrkdwn({ ...ir, links }, cursor, end).trim();
     if (text) {
       blocks.push({ type: "section", text: { type: "mrkdwn", text, verbatim: true } });
       richText = undefined;

@@ -88,6 +88,11 @@ describe("Slack edits", () => {
     expect(client.chat.update).toHaveBeenCalledExactlyOnceWith(update(text));
   }
 
+  it("keeps the numbers of a nested numbered list when editing", async () => {
+    await edit("- Release\n  1. Stage\n  2. Deploy");
+    expectUpdate("• Release\n  1. Stage\n  2. Deploy");
+  });
+
   it("clears rejected generated list blocks while keeping the complete edit text", async () => {
     client.chat.update.mockImplementationOnce(({ blocks }) => {
       if (blocks?.length) {

@@ -58,6 +58,13 @@ describe("sendMessageSlack NO_REPLY literal", () => {
   });
 });
 
+it("sends a nested numbered list as text with its numbers", async () => {
+  await send("- Release\n  1. Stage\n  2. Deploy");
+  expect(posts()).toHaveLength(1);
+  expect(postedMessage()).toMatchObject({ text: "• Release\n  1. Stage\n  2. Deploy" });
+  expect(postedMessage()).not.toHaveProperty("blocks");
+});
+
 it("retries a generated native list with complete mrkdwn and the same delivery options", async () => {
   client.chat.postMessage.mockImplementationOnce(({ blocks }) => {
     if (blocks?.length) {

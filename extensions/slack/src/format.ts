@@ -21,10 +21,12 @@ import {
 } from "openclaw/plugin-sdk/text-chunking";
 import { isAllowedSlackAngleToken } from "./angle-tokens.js";
 import {
+  hasNestedOrderedList,
   hasResumedSlackListNumbering,
   isSlackRichTextUrl,
   projectSlackNativeListText,
   renderSlackMarkdownLists,
+  renderSlackMarkdownTextBlock,
 } from "./markdown-lists.js";
 import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
 
@@ -530,17 +532,21 @@ export function markdownToSlackStreamBlocks(
   markdown: string,
   options: SlackMarkdownOptions = {},
 ): KnownBlock[] | undefined {
-  const blocks = markdownToSlackMessages(markdown, Number.POSITIVE_INFINITY, options)[0]?.blocks;
-  if (!blocks || !hasResumedSlackListNumbering(blocks)) {
-    return undefined;
-  }
   const { ir, hasTables } = markdownToIRWithMeta(markdown, {
     enableTaskLists: true,
     tableMode: "code",
   });
-  const needsMarkdownStream =
-    hasTables || Boolean(ir.blocks?.length) || ir.listItems?.some((item) => item.task);
-  return needsMarkdownStream ? undefined : blocks;
+  if (hasTables || ir.blocks?.length || ir.listItems?.some((item) => item.task)) {
+    return undefined;
+  }
+  if (hasNestedOrderedList(ir)) {
+    return renderSlackMarkdownTextBlock(
+      prepareSlackMarkdownIR(markdown, options),
+      renderSlackProseMrkdwn,
+    );
+  }
+  const blocks = markdownToSlackMessages(markdown, Number.POSITIVE_INFINITY, options)[0]?.blocks;
+  return blocks && hasResumedSlackListNumbering(blocks) ? blocks : undefined;
 }
 
 export function prepareSlackSendTextChunks(
@@ -572,6 +578,19 @@ function slackNativeListsNeedRoleProtection(text: string, blocks: readonly Known
   );
 }
 
+function renderSlackProseMrkdwn(ir: MarkdownIR, start: number, end: number): string {
+  return protectSlackAssistantTranscriptRoleHeaders(
+    renderMarkdownWithMarkers(
+      sliceMarkdownIR(ir, start, end),
+      {
+        ...buildSlackRenderOptions(),
+        buildLink: (link, content) => buildSlackLink(link, content, true),
+      },
+      SLACK_FORMAT_PROFILE,
+    ),
+  );
+}
+
 function renderSlackMarkdownChunks(
   ir: MarkdownIR,
   limit: number,
@@ -599,18 +618,7 @@ function renderSlackMarkdownChunks(
         : rendered;
     const blocks =
       nativeLists && source.listItems?.length
-        ? renderSlackMarkdownLists(source, (prose, start, end) =>
-            protectSlackAssistantTranscriptRoleHeaders(
-              renderMarkdownWithMarkers(
-                sliceMarkdownIR(prose, start, end),
-                {
-                  ...renderOptions,
-                  buildLink: (link, content) => buildSlackLink(link, content, true),
-                },
-                SLACK_FORMAT_PROFILE,
-              ),
-            ),
-          )
+        ? renderSlackMarkdownLists(source, renderSlackProseMrkdwn)
         : undefined;
     return blocks && !slackNativeListsNeedRoleProtection(text, blocks)
       ? { text, blocks }

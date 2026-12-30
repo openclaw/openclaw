@@ -345,11 +345,11 @@ describe("Slack Markdown message lists", () => {
       ],
     ],
     [
-      "3. Alpha\n   - Beta\n     1. Gamma\n4. Delta",
+      "3. Alpha\n   - Beta\n     - Gamma\n4. Delta",
       [
         { ...list("ordered", 0, "Alpha"), offset: 2 },
         list("bullet", 1, "Beta"),
-        list("ordered", 2, "Gamma"),
+        list("bullet", 2, "Gamma"),
         { ...list("ordered", 0, "Delta"), offset: 3 },
       ],
     ],
@@ -573,6 +573,16 @@ describe("Slack Markdown message lists", () => {
   it.each([
     ["a quoted list", "> - Quoted item", "> • Quoted item"],
     ["a quote inside an item", "- a\n\n  > nested quote", "• a\n\n> nested quote"],
+    [
+      "a numbered list nested under a bullet",
+      "- Release\n  1. Stage\n  2. Deploy",
+      "• Release\n  1. Stage\n  2. Deploy",
+    ],
+    [
+      "a numbered list nested under a number",
+      "1. Release\n   1. Stage\n      1. Check\n2. Done",
+      "1. Release\n  1. Stage\n    1. Check\n2. Done",
+    ],
     ["a heading inside an item", "- # Heading item", "• *Heading item*"],
     [
       "a link nested in an escaped angle token",
@@ -696,6 +706,22 @@ describe("Slack Markdown message lists", () => {
     expect(markdownToSlackMessages("```\n- code\n```", 4000)).toEqual([
       { text: "```\n- code\n```" },
     ]);
+  });
+
+  it("streams nested numbered lists as formatted text with their numbers", () => {
+    const markdown = "See https://example.com/a @here\n\n- Release\n  1. Stage\n  2. Deploy";
+    expect(markdownToSlackStreamBlocks(markdown)).toEqual([
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: "See <https://example.com/a|https://example.com/a> @here\n\n• Release\n  1. Stage\n  2. Deploy",
+          verbatim: true,
+        },
+      },
+    ]);
+    expect(markdownToSlackStreamBlocks(`# Plan\n\n${markdown}`)).toBeUndefined();
+    expect(markdownToSlackStreamBlocks(`${"x".repeat(3000)}\n\n${markdown}`)).toBeUndefined();
   });
 
   it.each([
