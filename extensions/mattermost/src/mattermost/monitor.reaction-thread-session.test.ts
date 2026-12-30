@@ -1,10 +1,12 @@
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withServer } from "openclaw/plugin-sdk/test-env";
+import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveMattermostAccount } from "./accounts.js";
 import { createMattermostClient } from "./client.js";
@@ -38,6 +40,7 @@ async function withLoopbackMattermost(
   post: LoopbackPost | null,
   run: (baseUrl: string, requests: string[]) => Promise<void>,
   channelType = "O",
+  beforeResponse?: (path: string) => Promise<void>,
 ) {
   const requests: string[] = [];
   const payloads: Record<string, unknown> = {
@@ -54,7 +57,7 @@ async function withLoopbackMattermost(
     payloads[`/api/v4/posts/${post.id}`] = { channel_id: CHANNEL_ID, ...post };
   }
   await withServer(
-    (request, response) => {
+    async (request, response) => {
       const url = request.url ?? "";
       requests.push(`${request.method ?? "GET"} ${url}`);
       response.setHeader("content-type", "application/json");
@@ -63,6 +66,7 @@ async function withLoopbackMattermost(
         response.end(JSON.stringify({ message: "unauthorized" }));
         return;
       }
+      await beforeResponse?.(url);
       const payload = Object.hasOwn(payloads, url) ? payloads[url] : undefined;
       response.writeHead(payload ? 200 : 404);
       response.end(JSON.stringify(payload ?? { message: "unknown loopback endpoint" }));
@@ -138,7 +142,9 @@ async function runReactionThroughMonitor(params: {
 }
 
 describe("mattermost reaction thread placement", () => {
-  it("routes DM reactions to the newly isolated bound conversation", async () => {
+  it("keeps an in-flight reaction on its admitted route during user lookup", async ({ signal }) => {
+    const lookupStarted = createDeferred<void>();
+    const releaseLookup = createDeferred<void>();
     await withLoopbackMattermost(
       { id: "post-dm" },
       async (baseUrl) => {
@@ -150,12 +156,26 @@ describe("mattermost reaction thread placement", () => {
         expect(loopbackState.enqueueSystemEvent.mock.calls[0]?.[1].sessionKey).toBe(
           "agent:main:main",
         );
-        const current: MattermostMonitorContext["cfg"] = {
-          ...cfg,
-          session: { dmScope: "per-channel-peer" },
-          bindings: [{ agentId: "helper", match: { channel: "mattermost" } }],
-        };
-        setRuntimeConfigSnapshot(current, current);
+        const pending = receive("user-2");
+        try {
+          await withinTest(lookupStarted.promise, signal);
+          const current: MattermostMonitorContext["cfg"] = {
+            ...cfg,
+            session: { dmScope: "per-channel-peer" },
+            bindings: [{ agentId: "helper", match: { channel: "mattermost" } }],
+          };
+          setRuntimeConfigSnapshot(current, current);
+        } finally {
+          releaseLookup.resolve();
+          await pending;
+        }
+        expect(loopbackState.enqueueSystemEvent).toHaveBeenLastCalledWith(
+          "Mattermost reaction added: :thumbsup: by @bob on post post-dm in channel chan-1",
+          {
+            sessionKey: "agent:main:main",
+            contextKey: "mattermost:reaction:post-dm:thumbsup:user-2:added",
+          },
+        );
         await receive("user-2");
         expect(loopbackState.enqueueSystemEvent).toHaveBeenLastCalledWith(
           "Mattermost reaction added: :thumbsup: by @bob on post post-dm in channel chan-1",
@@ -166,6 +186,12 @@ describe("mattermost reaction thread placement", () => {
         );
       },
       "D",
+      async (path) => {
+        if (path === "/api/v4/users/user-2") {
+          lookupStarted.resolve();
+          await releaseLookup.promise;
+        }
+      },
     );
   });
 

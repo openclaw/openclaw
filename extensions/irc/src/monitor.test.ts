@@ -307,6 +307,61 @@ describe("IRC automatic reply outcomes", () => {
     });
   });
 
+  it("keeps unlinked senders separate across receiving accounts after a scope change", async ({
+    signal,
+  }) => {
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const core = installMonitorRuntime();
+    const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
+    await withIngressQueue(async (_queue, resources) => {
+      const left = await resources.server(startMonitorServer());
+      const right = await resources.server(startMonitorServer());
+      const config: CoreConfig = {
+        ...monitorConfig(left.port, "bot", {
+          dmPolicy: "open",
+          allowFrom: ["*"],
+          channels: ["#openclaw"],
+          accounts: { left: { port: left.port }, right: { port: right.port } },
+        }),
+        agents: { ownership: "explicit", entries: { main: {} } },
+        bindings: [{ agentId: "main", match: { channel: "irc", accountId: "*" } }],
+        session: {
+          dmScope: "per-account-channel-peer",
+          identityLinks: { shared: ["irc:alice", "irc:bob"] },
+          groupScope: "main",
+          mainKey: "legacy",
+        },
+      };
+      setRuntimeConfigSnapshot(config, config);
+      await resources.monitor({ config, accountId: "left" });
+      await resources.monitor({ config, accountId: "right" });
+      await withinTest(Promise.all([left.joined, right.joined]), signal);
+      const send = async (accountId: "left" | "right", sender: string) => {
+        const completed = observeIngressCompletion(resources.queue(accountId));
+        (accountId === "left" ? left : right).sendInbound("bot", false, sender);
+        await withinTest(completed, signal);
+      };
+      await send("left", "alice");
+      await send("right", "bob");
+      const unlinked: CoreConfig = { ...config, session: { dmScope: "per-channel-peer" } };
+      setRuntimeConfigSnapshot(unlinked, unlinked);
+      await send("left", "alice");
+      await send("right", "bob");
+      expect(dispatch.mock.calls.map(([{ ctx }]) => [ctx.AccountId, ctx.SessionKey])).toEqual([
+        ["left", "agent:main:irc:left:direct:shared"],
+        ["right", "agent:main:irc:right:direct:shared"],
+        ["left", "agent:main:irc:direct:alice"],
+        ["right", "agent:main:irc:direct:bob"],
+      ]);
+      for (const [{ cfg }] of dispatch.mock.calls.slice(-2)) {
+        expect(cfg.session?.identityLinks).toBeUndefined();
+        expect(cfg.session?.groupScope).toBeUndefined();
+        expect(cfg.session?.mainKey).toBeUndefined();
+      }
+      expect([left.connectionCount, right.connectionCount]).toEqual([1, 1]);
+    });
+  });
+
   it("keeps the caption and later link when replying with a local file", async ({ signal }) => {
     await withIngressQueue(async (_queue, resources) => {
       const core = createPluginRuntimeMock();

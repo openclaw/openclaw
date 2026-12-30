@@ -162,7 +162,10 @@ vi.mock("./monitor-ingress.js", async (importOriginal) => {
           };
       return {
         ...monitor,
-        receive: mockState.receiveMattermostEvent.mockImplementation(monitor.receive),
+        receive: (rawEvent: string) => {
+          mockState.receiveMattermostEvent.mockImplementation(monitor.receive);
+          return mockState.receiveMattermostEvent(rawEvent);
+        },
       };
     },
   };
@@ -402,7 +405,7 @@ vi.mock("../runtime.js", () => ({
 
 function startTestMonitor(
   config: OpenClawConfig = testConfig,
-  overrides: { baseUrl?: string; botToken?: string } = {},
+  overrides: { baseUrl?: string; botToken?: string; accountId?: string } = {},
 ) {
   const socket = new FakeWebSocket();
   const abortController = new AbortController();
@@ -498,7 +501,7 @@ async function withIngressQueue(
 
 async function openMonitor(
   config: OpenClawConfig = testConfig,
-  overrides: { baseUrl?: string; botToken?: string } = {},
+  overrides: { baseUrl?: string; botToken?: string; accountId?: string } = {},
 ) {
   const provider = startTestMonitor(config, overrides);
   await vi.waitFor(() => expect(provider.socket.listenerCount("open")).toBeGreaterThan(0));
@@ -705,6 +708,72 @@ describe("mattermost inbound user posts", () => {
       expect(mockState.createWebSocket).toHaveBeenCalledTimes(1);
     } finally {
       await provider.stop();
+    }
+  });
+
+  it("keeps unlinked senders separate across receiving accounts after a scope change", async () => {
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const config = mattermostConfig(
+      {
+        allowFrom: ["*"],
+        streaming: { mode: "off" },
+        accounts: {
+          left: { baseUrl: "https://left.example.test", botToken: "left-token" },
+          right: { baseUrl: "https://right.example.test", botToken: "right-token" },
+        },
+      },
+      {
+        agents: { ownership: "explicit", entries: { main: {} } },
+        bindings: [{ agentId: "main", match: { channel: "mattermost", accountId: "*" } }],
+        session: {
+          dmScope: "per-account-channel-peer",
+          identityLinks: { shared: ["mattermost:alice", "mattermost:bob"] },
+          groupScope: "main",
+          mainKey: "legacy",
+        },
+      },
+    );
+    const core = installRuntime(config);
+    Object.assign(core.channel.routing, { resolveAgentRoute });
+    mockState.resolveChannelInfo.mockResolvedValue({ id: "chan-1", type: "D" });
+    setRuntimeConfigSnapshot(config, config);
+    const left = await openMonitor(config, { accountId: "left" });
+    let right: Awaited<ReturnType<typeof openMonitor>> | undefined;
+    try {
+      right = await openMonitor(config, { accountId: "right" });
+      let sequence = 0;
+      const send = (socket: FakeWebSocket, senderId: string) =>
+        emitMattermostChannelPost(socket, {
+          id: `account-post-${++sequence}`,
+          senderId,
+          message: "hello",
+        });
+      await send(left.socket, "alice");
+      await send(right.socket, "bob");
+      const unlinked: OpenClawConfig = { ...config, session: { dmScope: "per-channel-peer" } };
+      setRuntimeConfigSnapshot(unlinked, unlinked);
+      await send(left.socket, "alice");
+      await send(right.socket, "bob");
+      expect(
+        mockState.dispatchInboundMessage.mock.calls.map(([{ ctx }]) => [
+          ctx.AccountId,
+          ctx.SessionKey,
+        ]),
+      ).toEqual([
+        ["left", "agent:main:mattermost:left:direct:shared"],
+        ["right", "agent:main:mattermost:right:direct:shared"],
+        ["left", "agent:main:mattermost:direct:alice"],
+        ["right", "agent:main:mattermost:direct:bob"],
+      ]);
+      for (const [{ cfg }] of mockState.dispatchInboundMessage.mock.calls.slice(-2)) {
+        expect(cfg.session?.identityLinks).toBeUndefined();
+        expect(cfg.session?.groupScope).toBeUndefined();
+        expect(cfg.session?.mainKey).toBeUndefined();
+      }
+      expect(mockState.createWebSocket).toHaveBeenCalledTimes(2);
+    } finally {
+      await right?.stop();
+      await left.stop();
     }
   });
 

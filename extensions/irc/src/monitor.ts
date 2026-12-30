@@ -135,7 +135,13 @@ export async function monitorIrcProvider(
         ...cfg,
         agents: current.agents,
         bindings: current.bindings,
-        session: { ...cfg.session, dmScope: current.session?.dmScope },
+        session: {
+          ...cfg.session,
+          dmScope: current.session?.dmScope,
+          groupScope: current.session?.groupScope,
+          identityLinks: current.session?.identityLinks,
+          mainKey: current.session?.mainKey,
+        },
       };
       const activeClient = client;
       if (!activeClient || stopped || abortSignal.aborted) {

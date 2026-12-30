@@ -33,7 +33,13 @@ export function createMattermostRoutingConfigReader(
       ...cfg,
       agents: current.agents,
       bindings: current.bindings,
-      session: { ...cfg.session, dmScope: current.session?.dmScope },
+      session: {
+        ...cfg.session,
+        dmScope: current.session?.dmScope,
+        groupScope: current.session?.groupScope,
+        identityLinks: current.session?.identityLinks,
+        mainKey: current.session?.mainKey,
+      },
     };
   };
 }
@@ -148,8 +154,8 @@ export function planMattermostEventRoute(
 export async function buildMattermostEventPlan(
   monitor: MattermostMonitorContext,
   params: MattermostEventRouteParams & { dropLabel: string },
+  cfg = monitor.readConfig?.() ?? monitor.cfg,
 ) {
-  const cfg = monitor.readConfig?.() ?? monitor.cfg;
   const channelInfo =
     params.channelInfo ?? (await monitor.resources.resolveChannelInfo(params.channelId));
   const channelType = channelInfo?.type?.trim() || params.channelTypeFallback?.trim();
@@ -165,6 +171,7 @@ export async function buildMattermostEventPlan(
   );
   return {
     ...plan,
+    channelInfo,
     createReplyPlan: () => ({
       textLimit: monitor.core.channel.text.resolveTextChunkLimit(
         monitor.cfg,
