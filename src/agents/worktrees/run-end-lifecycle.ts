@@ -132,6 +132,11 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       const publish = () => {
         const { repoRoot, sourceCommit } = request.template;
         const discovery = recipes.discoveryFor(repoRoot);
+        if (discovery.pin?.commit !== request.pinnedCommit) {
+          discovery.pin = request.pinnedCommit
+            ? { commit: request.pinnedCommit, retryAt: 0 }
+            : undefined;
+        }
         recipes.delete(key);
         recipes.set(key, {
           request,

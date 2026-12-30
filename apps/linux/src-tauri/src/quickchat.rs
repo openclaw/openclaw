@@ -1377,7 +1377,7 @@ fn ensure_quickchat_window(app: &AppHandle) -> Result<Window, String> {
     .transparent(true)
     .always_on_top(true)
     .skip_taskbar(true)
-    .resizable(false)
+    .resizable(cfg!(target_os = "linux"))
     .visible(false)
     .build()
     .map_err(|error| format!("Could not create Quick Chat window: {error}"))?;
@@ -1385,6 +1385,23 @@ fn ensure_quickchat_window(app: &AppHandle) -> Result<Window, String> {
     crate::quickchat_widgets::install_widget_escape_handler(&window)?;
     app.state::<GatewayClient>().activate(app.clone());
     Ok(window.as_ref().window())
+}
+
+pub(crate) fn set_quickchat_size(window: &Window, height: f64) -> tauri::Result<()> {
+    // Tao applies GTK's non-resizable flag after the compositor's first configure.
+    // Pin both bounds before showing and on each resize so it can't freeze a tile size.
+    #[cfg(target_os = "linux")]
+    {
+        let width = Some(tauri::LogicalUnit::new(QUICKCHAT_WIDTH).into());
+        let height = Some(tauri::LogicalUnit::new(height).into());
+        window.set_size_constraints(tauri::WindowSizeConstraints {
+            min_width: width,
+            max_width: width,
+            min_height: height,
+            max_height: height,
+        })?;
+    }
+    window.set_size(LogicalSize::new(QUICKCHAT_WIDTH, height))
 }
 
 /// Re-express a window's physical size in a target monitor's physical pixels.
@@ -1460,11 +1477,7 @@ pub fn toggle_quickchat(app: &AppHandle) {
 fn show_quickchat(app: &AppHandle) -> Result<(), String> {
     let window = ensure_quickchat_window(app)?;
     app.state::<GatewayClient>().resume_paused_reconnect();
-    window
-        .set_size(LogicalSize::new(
-            QUICKCHAT_WIDTH,
-            QUICKCHAT_COMPACT_WINDOW_HEIGHT,
-        ))
+    set_quickchat_size(&window, QUICKCHAT_COMPACT_WINDOW_HEIGHT)
         .map_err(|error| format!("Could not reset Quick Chat size: {error}"))?;
     position_quickchat(app, &window)?;
     app.state::<QuickChatState>()
@@ -1676,8 +1689,7 @@ pub fn quickchat_set_expanded(webview: Webview, expanded: bool) -> Result<(), St
     } else {
         QUICKCHAT_COMPACT_WINDOW_HEIGHT
     };
-    window
-        .set_size(LogicalSize::new(QUICKCHAT_WIDTH, height))
+    set_quickchat_size(&window, height)
         .map_err(|error| format!("Could not resize Quick Chat: {error}"))?;
     position_quickchat(window.app_handle(), &window)
 }

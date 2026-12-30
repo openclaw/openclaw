@@ -23,6 +23,7 @@ final class IOSChatViewModelOwner {
         /// A checkout may exist without a branch name.
         struct Checkout: Equatable {
             let branch: String?
+            let hasActiveRun: Bool
         }
 
         let target: OpenClawChatSessionTarget
@@ -41,8 +42,9 @@ final class IOSChatViewModelOwner {
             self.header = active.map(Header.init)
             if let current, current.worktree != nil || current.repository != nil {
                 self
-                    .checkout = Checkout(branch: current.worktree?.branch ?? current.repository?["branch"]?
-                        .value as? String)
+                    .checkout = Checkout(
+                        branch: current.worktree?.branch ?? current.repository?["branch"]?.value as? String,
+                        hasActiveRun: current.hasActiveRun == true)
             } else {
                 self.checkout = nil
             }
@@ -88,7 +90,9 @@ final class IOSChatViewModelOwner {
     @ObservationIgnored private var needsInitialLoad = false
     @ObservationIgnored private var recoveriesBeforeReconnect: UInt64 = 0
     @ObservationIgnored private var hydratedComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
-    @ObservationIgnored private var controlUIInputs: GatewayConnectConfig.ControlUIInputs?
+    // The same chat can acquire its first connection inputs without replacing the
+    // model. A pending desktop must see isCurrent change when that sync finishes.
+    private var controlUIInputs: GatewayConnectConfig.ControlUIInputs?
     @ObservationIgnored private var isObservingPendingSend = false
 
     private var hasPendingSend: Bool {
@@ -119,6 +123,7 @@ final class IOSChatViewModelOwner {
                 self.routingContract = routingContract
                 viewModel.syncSessionRoutingContract(appModel.chatSessionRoutingContract)
             }
+            viewModel.openedRow = appModel.chatSessionPreview(for: appModel.chatSessionKey)
             viewModel.syncSession(to: appModel.chatSessionKey)
             if !viewModel.isAttachmentOwnerPinned {
                 self.capturePresentationIdentity(appModel: appModel)
@@ -196,6 +201,7 @@ final class IOSChatViewModelOwner {
             viewModel.inheritNewChatDraft(from: previousPresentation)
             if controlUIInputs != nil { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         }
+        viewModel.openedRow = appModel.chatSessionPreview(for: appModel.chatSessionKey)
         viewModel.statusStrip.toasts = appModel.toasts
         viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
         self.viewModel = viewModel

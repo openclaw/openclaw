@@ -93,6 +93,7 @@ struct ChatReadingRow: Equatable {
     var answerMessageID: UUID?
     var answerTop: CGFloat?
     var liveAnswerWidth: CGFloat?
+    var showsOnlyWorking = false
     /// Top of the row's own content in content coordinates, inside the cell's spacing and run frame.
     /// A row joining a run on an older page changes that chrome but not where its text sits.
     var contentTop: CGFloat?
@@ -689,13 +690,15 @@ struct ChatReadingPolicy {
             if case let .answerBlock(run, _) = anchor.key {
                 // The block can be absent during replacement or change text. Keep the owning
                 // answer in place while waiting for a matching laid-out block.
-                guard let priorTop = anchor.answerTop, let answer = row(.answer(run)) else { return nil }
+                guard let priorTop = anchor.answerTop, let answer = row(.answer(run)), !answer.showsOnlyWorking
+                else { return nil }
                 let target = answer.frame.minY - (priorTop - anchor.offsetY)
                 return Self.write(geometry.clamped(target), .anchor, from: geometry)
             }
             self.anchor = topRow().map { Anchor($0, offsetY: geometry.offsetY) }
             return nil
         }
+        if current.showsOnlyWorking { return nil }
         // A live paragraph's intermediate layout can move as more text arrives below it. Hold the
         // answer cell instead, retaining the paragraph's original position for a rewrap or final row.
         if let width = anchor.liveAnswerWidth, current.liveAnswerWidth == width, self.disclosure == nil,
@@ -1457,6 +1460,7 @@ final class ChatReadingPosition {
               !frame.isEmpty else { return nil }
         var row = ChatReadingRow(key: key, frame: frame)
         if case .answer = key, case let .row(id)? = marker.listID { row.answerMessageID = id }
+        row.showsOnlyWorking = marker.showsOnlyWorking
         return row
     }
 
@@ -1541,9 +1545,13 @@ final class ChatReadingPosition {
                     self.sentinel?.setNeedsLayout()
                 }
             },
-            collection.observe(\.contentSize, options: [.old, .new]) { [weak self] _, change in
-                guard change.oldValue != change.newValue else { return }
-                MainActor.assumeIsolated { self?.sentinel?.setNeedsLayout() }
+            collection.observe(\.contentSize, options: [.old, .new]) { [weak self] collection, change in
+                guard let old = change.oldValue, old != change.newValue else { return }
+                MainActor.assumeIsolated {
+                    self?.sentinel?.setNeedsLayout()
+                    let wasPastEnd = collection.contentOffset.y > old.height
+                    if wasPastEnd { collection.setNeedsLayout() }
+                }
             },
             collection.observe(\.contentInset, options: [.old, .new]) { [weak self] _, change in
                 guard change.oldValue != change.newValue else { return }
@@ -1765,6 +1773,7 @@ final class ChatReadingPosition {
         weak var owner: ChatReadingPosition?
         fileprivate(set) var key: ChatReadingRowKey?
         fileprivate var isLiveAnswer = false
+        fileprivate var showsOnlyWorking = false
         /// The List row's ForEach identity. List resolves `scrollTo` for rows it has not laid out
         /// only by this identity, not by a reading key or an `.id` inside the row.
         fileprivate var listID: ChatAssistantListCell.ID?
@@ -1845,6 +1854,7 @@ struct ChatReadingRowMarker: UIViewRepresentable {
     let key: ChatReadingRowKey
     let owner: ChatReadingPosition
     var isLiveAnswer = false
+    var showsOnlyWorking = false
     var listID: ChatAssistantListCell.ID?
 
     func makeUIView(context: Context) -> ChatReadingPosition.Marker {
@@ -1858,6 +1868,7 @@ struct ChatReadingRowMarker: UIViewRepresentable {
     func updateUIView(_ marker: ChatReadingPosition.Marker, context: Context) {
         marker.owner = self.owner
         marker.isLiveAnswer = self.isLiveAnswer
+        marker.showsOnlyWorking = self.showsOnlyWorking
         marker.listID = self.listID
         self.owner.register(marker, key: self.key)
     }

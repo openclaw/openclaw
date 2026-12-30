@@ -158,6 +158,18 @@ function resolveNextCronOccurrenceMs(
       : resolveCronRunAtTransitionMs(cron, transitionMs, timezone);
   }
 
+  const gapMs =
+    resolveCronWallTimeMs(nextMs, timezone) -
+    resolveCronWallTimeMs(nextMs - DAY_MS, timezone) -
+    DAY_MS;
+  if (gapMs > 0 && nextMs > nowMs) {
+    const searchStartMs = Math.max(nowMs, nextMs - gapMs);
+    const transitionMs = findCronTimezoneTransitionMs(searchStartMs, nextMs, timezone);
+    if (transitionMs !== undefined) {
+      return resolveCronRunAtTransitionMs(cron, transitionMs, timezone);
+    }
+  }
+
   const firstOccurrenceMs = resolveFirstCronOccurrenceMs(nextMs, timezone);
   if (firstOccurrenceMs === undefined || firstOccurrenceMs > nowMs) {
     return firstOccurrenceMs;

@@ -139,7 +139,6 @@ export function GroupedMessage(props: {
                   <div
                     class={state().bubbleClasses}
                     ref={[bindEntry]}
-                    aria-busy={props.options.pendingDelivery ? "true" : undefined}
                     data-message-id={props.messageKey}
                     data-file-session-key={props.options.fileLinkSessionKey}
                     data-entry-id={props.options.entryId || undefined}
@@ -229,11 +228,6 @@ export function GroupedMessage(props: {
                     </Show>
                     {props.reactions}
                   </div>
-                  <Show when={props.options.pendingDelivery}>
-                    <span class="chat-pending-description sr-only">
-                      {t("chat.queue.states.waitingToSend")}
-                    </span>
-                  </Show>
                   <Show
                     when={visibleMessageContext(state().message, props.options.contextVisibility)}
                   >
@@ -409,7 +403,6 @@ function VideoPreview(
 function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messageKey">) {
   const disclosureId = () => `reasoning:${props.messageKey}`;
   const open = () => props.options.isUserMessageExpanded?.(disclosureId()) ?? false;
-  const thinking = () => props.options.isStreaming && !props.state().bodyMarkdown;
   return (
     <div class="chat-reasoning">
       <button
@@ -428,11 +421,7 @@ function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messa
         </span>
       </button>
       <MarkdownText
-        class={
-          open()
-            ? "chat-thinking"
-            : `chat-thinking chat-thinking--preview${thinking() ? " text-shimmer" : ""}`
-        }
+        class={open() ? "chat-thinking" : "chat-thinking chat-thinking--preview"}
         inert={!open()}
         content={toSanitizedMarkdownHtml(props.state().reasoningMarkdown ?? "", {
           codeBlockInteraction: "interactive",

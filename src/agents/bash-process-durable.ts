@@ -333,7 +333,7 @@ export async function initializeDurableProcesses(
   try {
     await restoreDurableProcesses(current, options.crashWindows);
   } catch (error) {
-    failRestoringServices(error);
+    failRestoringServices(error, options.observationSignal?.aborted);
     throw error;
   }
 }
@@ -396,6 +396,7 @@ async function restoreDurableProcesses(
       truncated: false,
       backgrounded: true,
       independentService: true,
+      ...(record.execDelivery?.reportRoute !== undefined ? { replyOnExit: true as const } : {}),
       cleanupUncertain: record.cancellationRequested === true && !record.result,
       cursorKeyMode: "normal",
     });
@@ -408,6 +409,7 @@ async function restoreDurableProcesses(
       return prepareAdoptedDurableProcessNotification(session);
     };
     await prepareNotification();
+    const yielded = record.notificationSettled === false;
     if (session.notifySessionTarget && session.resumesYieldedRun === undefined) {
       session.wakeOwners = [
         createExecRequestOwner({
@@ -417,6 +419,9 @@ async function restoreDurableProcesses(
           storePath: session.notifySessionTarget.storePath,
         }),
       ];
+    }
+    if (yielded && session.notifySessionTarget) {
+      session.resumesYieldedRun ??= true;
     }
     const run = bind(session, record, current);
     if (task && restoreTask) {
@@ -464,7 +469,7 @@ async function restoreDurableProcesses(
         restoredResult.resolve();
       });
     }
-    if (!record.operatorSource) {
+    if (!record.operatorSource || record.operatorSource.kind === "unavailable") {
       session.unitWithoutRequester = record.unitName;
     }
   }
@@ -559,6 +564,7 @@ export async function startDurableExecProcess(
     notifyOnExit: notification.notifyOnExit ?? session.notifyOnExit,
     notifyOnExitEmptySuccess:
       notification.notifyOnExitEmptySuccess ?? session.notifyOnExitEmptySuccess,
+    replyOnExit: session.replyOnExit,
     execDelivery: session.execDelivery,
     // A record without this field is from a version that didn't always save who asked.
     operatorSource: notification.operatorSource ??
@@ -623,6 +629,8 @@ function bind(
     terminal = false,
     stopReason: TerminationReason | undefined;
   let cgroupDirectory: string | undefined;
+  let drainedTo = record.readOffset ?? 0;
+  let savedRead = `${record.readOffset ?? 0}:${record.readFlushed === true}`;
   let survivors: ReleasedProcess[] = [];
   const decoder = new StringDecoder("utf8"),
     sanitize = createStreamingBinaryOutputSanitizer();
@@ -657,7 +665,11 @@ function bind(
         const bytes = Buffer.alloc(Math.max(0, size - start));
         const { bytesRead } = await file.read(bytes, 0, bytes.length, start);
         offset = start + bytesRead;
-        appendOutput(session, "stdout", sanitize(decoder.write(bytes.subarray(0, bytesRead))));
+        const read = Math.max(0, Math.min(record.readOffset ?? 0, offset) - start);
+        if (read > 0) {
+          appendOutput(session, "stdout", sanitize(decoder.write(bytes.subarray(0, read))), true);
+        }
+        appendOutput(session, "stdout", sanitize(decoder.write(bytes.subarray(read, bytesRead))));
       } finally {
         await file.close();
       }
@@ -694,7 +706,12 @@ function bind(
       record.endedAt = endedAt;
     }
     session.endedAt = record.endedAt;
-    appendOutput(session, "stdout", sanitize(decoder.end()));
+    appendOutput(
+      session,
+      "stdout",
+      sanitize(decoder.end()),
+      record.readFlushed === true && record.readOffset === offset,
+    );
     terminal = true;
     session.cleanupUncertain = false;
     stopMemoryWatch();
@@ -831,6 +848,31 @@ function bind(
     drain: () => {
       stopMemoryWatch();
       return pending;
+    },
+    markRead: (covering) => {
+      const from = covering?.from ?? drainedTo,
+        to = offset,
+        flushed = terminal;
+      drainedTo = offset;
+      return {
+        from,
+        commit: () =>
+          void enqueue(async () => {
+            if (removal || evictedBeforeNotification) {
+              return;
+            }
+            const readOffset = record.readOffset ?? 0;
+            if (from <= readOffset && (to > readOffset || (to === readOffset && flushed))) {
+              record.readOffset = to;
+              record.readFlushed = flushed || undefined;
+            }
+            const read = `${record.readOffset ?? 0}:${record.readFlushed === true}`;
+            if (read !== savedRead) {
+              await persistence.upsert(record);
+              savedRead = read;
+            }
+          }).catch(warn),
+      };
     },
   };
   const activity = {

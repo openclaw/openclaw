@@ -178,6 +178,7 @@ export function createHookWakeDispatcher(
           expectedTarget,
           createIfMissing: true,
           assertAcceptanceCurrent,
+          replyExpectation: "allow-silence",
         });
         receipt = submitted;
         ownsReceipt = true;

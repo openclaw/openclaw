@@ -69,8 +69,7 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   z-index: 1;
 }
 
-.chat-pane-cache:has(> .chat-pane-cache__pane[data-outgoing])
-  > .chat-pane-cache__pane--visible:not([data-outgoing]) {
+.chat-pane-cache[data-switching] > .chat-pane-cache__pane--visible:not([data-outgoing]) {
   opacity: 0;
 
   & * {

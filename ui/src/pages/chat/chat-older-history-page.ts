@@ -62,7 +62,7 @@ function prepareOlderHistory(messages: unknown[]) {
       return (
         row?.role === "custom" ||
         row?.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER ||
-        row?.provenance
+        asOptionalRecord(row?.provenance)?.kind === "internal_system"
       );
     })
   ) {
@@ -350,7 +350,6 @@ function hasVisibleOlderHistoryPage(
       showReasoning,
       reasoning,
     },
-    undefined,
     "history",
   ).some((item) => !isHandoffBoundaryItem(item));
 }

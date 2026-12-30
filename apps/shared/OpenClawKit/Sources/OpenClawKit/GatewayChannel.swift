@@ -30,7 +30,7 @@ public actor GatewayChannelActor {
 
     private var connectAttemptTask: Task<Void, Never>?
     private var recoveryHandshakeDeadline: Task<Void, Error>?
-    private var handshakeStartedAt: ContinuousClock.Instant?
+    private var lastHandshakeProgressAt: ContinuousClock.Instant?
     private var handshakeBorrowsCooldown = false
     private struct RetryAfterRecoveryWake: LocalizedError {
         var errorDescription: String? {
@@ -78,7 +78,7 @@ public actor GatewayChannelActor {
     private let connectChallengeTimeoutSeconds: Double = 6.0
     private let keepaliveIntervalSeconds: Double = 15.0
     private static let keepaliveMissLimit = 2
-    private static let freshHandshakeAge: Duration = .seconds(1)
+    private static let handshakeStallThreshold: Duration = .seconds(1)
     private let networkPathUpdates: (@Sendable () -> AsyncStream<GatewayNetworkPath>)?
     private var networkPathTask: Task<Void, Never>?
     private var networkPathSettleTask: Task<Void, Never>?
@@ -329,8 +329,12 @@ public actor GatewayChannelActor {
                 error: failure,
                 connectionGeneration: unresponsiveGeneration,
                 shouldReconnect: true)
-        } else if let handshakeStartedAt, .now - handshakeStartedAt > Self.freshHandshakeAge {
-            self.recoveryHandshakeDeadline?.cancel()
+        } else if let lastHandshakeProgressAt {
+            if .now - lastHandshakeProgressAt > Self.handshakeStallThreshold {
+                self.recoveryHandshakeDeadline?.cancel()
+            } else if self.connectFailureBackoff.isBorrowingCooldown() {
+                return true
+            }
         }
         self.clearConnectFailureBackoff()
         return true
@@ -676,6 +680,7 @@ public actor GatewayChannelActor {
         let connectChallenge = try await self.waitForConnectChallenge(
             task: task, connectionGeneration: connectionGeneration)
         try self.requireCurrentConnection(connectionGeneration)
+        self.lastHandshakeProgressAt = .now
         self.connectFailureBackoff.receivedChallenge()
         options.applyOptionalConnectParams(to: &params, challenge: connectChallenge)
         let signedAtMs = connectChallenge.issuedAtMs
@@ -1274,12 +1279,12 @@ extension GatewayChannelActor {
         let deadline = Task { try await Task.sleep(for: .seconds(seconds)) }
         self.recoveryHandshakeDeadline = deadline
         self.handshakeBorrowsCooldown = canBorrow
-        self.handshakeStartedAt = .now
+        self.lastHandshakeProgressAt = .now
         defer {
             deadline.cancel()
             if self.connectionGeneration == connectionGeneration {
                 self.recoveryHandshakeDeadline = nil
-                self.handshakeStartedAt = nil
+                self.lastHandshakeProgressAt = nil
             }
         }
         return try await AsyncTimeout.withTimeout(

@@ -96,6 +96,7 @@ import type {
   SessionHistoryDelta,
 } from "./session-history-types.js";
 import type { SessionMembershipFacts } from "./session-membership-facts.types.js";
+import type { SessionForkPlan } from "./session-parent-fork.types.js";
 import type {
   PendingInputHistoryWorkerInput,
   PendingInputHistorySnapshot,
@@ -182,6 +183,7 @@ import type {
   SessionTranscriptStatsWorkerInput,
   SessionTranscriptMessagePresenceWorkerInput,
   SessionTranscriptDeltaWorkerInput,
+  SessionForkPlanWorkerInput,
   SessionTranscriptLatestAssistantWorkerInput,
   SessionMemoryCaptureWorkerInput,
   SessionProgressCardWorkerInput,
@@ -394,6 +396,7 @@ export type SessionHistoryWorkerInput =
   | SessionTranscriptMessagePresenceWorkerInput
   | SessionTranscriptDeltaWorkerInput
   | SessionTranscriptLatestAssistantWorkerInput
+  | SessionForkPlanWorkerInput
   | SessionMemoryCaptureWorkerInput
   | SessionTranscriptAnchorsWorkerInput
   | SessionActivitySummarySourceWorkerInput
@@ -492,6 +495,7 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
       kind: "transcript-replay-groups";
       result: SessionTranscriptReplayGroup[];
     };
+    "session-fork-plan": { kind: "session-fork-plan"; result: SessionForkPlan };
     "transcript-latest-assistant": {
       kind: "transcript-latest-assistant";
       result: LatestTranscriptAssistantText | undefined;
@@ -681,6 +685,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readVisibleDelta: CancellableSessionHistoryReader<"transcript-visible-delta", "result">;
     readReplayGroups: CancellableSessionHistoryReader<"transcript-replay-groups", "result">;
     readLatestAssistant: CancellableSessionHistoryReader<"transcript-latest-assistant", "result">;
+    readForkPlan: CancellableSessionHistoryReader<"session-fork-plan", "result">;
     readSessionMemoryCapture: CancellableSessionHistoryReader<"session-memory-capture", "result">;
     readBoardSnapshot: SessionHistoryReader<"board-snapshot", "value">;
     readBoardWidgetDocument: SessionHistoryReader<"board-widget-document", "value">;
