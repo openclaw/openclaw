@@ -22,7 +22,7 @@ import { buildIrcConnectOptions } from "./connect-options.js";
 import { onIrcTestLine, startIrcTestServer } from "./irc-server.test-support.js";
 import { monitorIrcProvider } from "./monitor.js";
 import { getIrcRuntime, setIrcRuntime } from "./runtime.js";
-import type { CoreConfig } from "./types.js";
+import type { CoreConfig, IrcAccountConfig } from "./types.js";
 
 type IrcIngressQueue = ReturnType<typeof createChannelIngressQueueForTests>;
 
@@ -247,7 +247,9 @@ function installPairingMonitorRuntime(
 describe("IRC automatic reply outcomes", () => {
   it("applies DM isolation and agent bindings without reconnecting", async ({ signal }) => {
     onTestFinished(clearRuntimeConfigSnapshot);
-    onTestFinished(() => vi.unstubAllEnvs());
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     for (const name of [
       "IRC_HOST",
       "IRC_NICK",
@@ -330,7 +332,7 @@ describe("IRC automatic reply outcomes", () => {
       expect(eventCfg.session).toBe(replacement.session);
       expect(eventCfg.bindings).toBe(replacement.bindings);
       expect(eventCfg.channels?.irc?.defaultAccount).toBe("other");
-      expect(Object.keys(eventCfg.channels?.irc?.accounts ?? {}).sort()).toEqual([
+      expect(Object.keys(eventCfg.channels?.irc?.accounts ?? {}).toSorted()).toEqual([
         "Default",
         "other",
       ]);
@@ -359,11 +361,12 @@ describe("IRC automatic reply outcomes", () => {
         },
       });
       const dispatchCount = dispatch.mock.calls.length;
-      for (const accounts of [
+      const unavailableAccounts: Array<Record<string, IrcAccountConfig>> = [
         { Default: { enabled: false }, other: {} },
         {},
         { other: {} },
-      ] as const) {
+      ];
+      for (const accounts of unavailableAccounts) {
         const unavailable: CoreConfig = {
           ...replacement,
           channels: {

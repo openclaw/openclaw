@@ -312,11 +312,12 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       allowPrivateNetwork: account.config.network?.dangerouslyAllowPrivateNetwork === true,
     });
 
-    const cfg = resolveMattermostEventConfig(readConfig(), account, client);
-    if (!cfg) {
+    const eventCfg = resolveMattermostEventConfig(readConfig(), account, client);
+    if (!eventCfg) {
       sendSlashCommandResponse(res, 403, "Mattermost account is unavailable.");
       return;
     }
+    const cfg = eventCfg;
     const validationAccountId = account.accountId;
     const admittedCommand = registeredCommand;
     const token = payload.token;

@@ -560,7 +560,9 @@ describe("mattermost inbound user posts", () => {
 
   it("applies DM isolation and agent bindings without reconnecting", async () => {
     onTestFinished(clearRuntimeConfigSnapshot);
-    onTestFinished(() => vi.unstubAllEnvs());
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     vi.stubEnv("MATTERMOST_URL", undefined);
     vi.stubEnv("MATTERMOST_BOT_TOKEN", undefined);
     const config = mattermostConfig(
@@ -667,7 +669,7 @@ describe("mattermost inbound user posts", () => {
       expect(eventCfg.session).toBe(replacement.session);
       expect(eventCfg.bindings).toBe(replacement.bindings);
       expect(eventCfg.channels.mattermost.defaultAccount).toBe("other");
-      expect(Object.keys(eventCfg.channels.mattermost.accounts).sort()).toEqual([
+      expect(Object.keys(eventCfg.channels.mattermost.accounts).toSorted()).toEqual([
         "Default",
         "other",
       ]);
@@ -1008,7 +1010,16 @@ describe("mattermost inbound user posts", () => {
         expect(ctx?.InboundHistory?.map((entry: { body: string }) => entry.body) ?? []).toEqual(
           expectedHistory ? ["denied second", "denied third"] : [],
         );
-        expect(isControlCommandMessage).toHaveBeenCalledWith("/reset", config);
+        expect(isControlCommandMessage).toHaveBeenCalledWith("/reset", {
+          ...config,
+          channels: {
+            ...config.channels,
+            mattermost: {
+              ...config.channels?.mattermost,
+              accounts: { default: { ...config.channels?.mattermost } },
+            },
+          },
+        });
         expect(ctx?.CommandSource).toBeUndefined();
         expect(ctx?.Body).not.toContain("/reset");
         expect(ctx?.Body).toContain("Thu 2024-04-25 07:06:40");

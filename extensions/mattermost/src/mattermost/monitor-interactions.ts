@@ -179,8 +179,7 @@ export function registerMattermostInteractions(params: {
     handler: (req, res) => {
       const cfg = resolveMattermostEventConfig(readConfig(), account, client);
       if (!cfg) {
-        sendJson(res, 403, { error: "Mattermost account is unavailable." });
-        return;
+        return sendJson(res, 403, { error: "Mattermost account is unavailable." });
       }
       return createHandler(cfg)(req, res);
     },

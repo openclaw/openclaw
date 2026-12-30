@@ -250,6 +250,7 @@ export function resolveIrcEventConfig(
   ) {
     return undefined;
   }
+  const accounts: Record<string, IrcAccountConfig> | undefined = channel.accounts;
   const nickserv = account.config.nickserv;
   return {
     ...cfg,
@@ -258,7 +259,7 @@ export function resolveIrcEventConfig(
       irc: {
         ...channel,
         accounts: {
-          ...channel.accounts,
+          ...accounts,
           [accountKey ?? account.accountId]: {
             ...current,
             host: account.host,
