@@ -688,6 +688,30 @@ export function invokePublicNodeRegistry(nodeRegistry: object, params: NodeInvok
   return invokeNodeRegistryCore(requireNodeRegistryPrivateState(nodeRegistry), params, false);
 }
 
+export function isNodeRunningWork(
+  nodeRegistry: object,
+  node: Pick<NodeRunnerRegistrySession, "nodeId" | "connId" | "pairingGeneration">,
+): boolean {
+  const slots = collectNodeCatalogRuntimeState(nodeRegistry, [node]).workerSlotsByNodeId.get(
+    node.nodeId,
+  );
+  const { pendingInvokes } = requireNodeRegistryPrivateState(nodeRegistry).context;
+  return (
+    (slots !== undefined && slots.available < slots.total) ||
+    [...pendingInvokes.values()].some(
+      (pending) => pending.nodeId === node.nodeId && pending.command === "system.run",
+    )
+  );
+}
+
+export function isNodeCommandAllowed(
+  nodeRegistry: object,
+  nodeId: string,
+  command: string,
+): boolean {
+  return requireNodeRegistryPrivateState(nodeRegistry).context.isCommandAllowed(nodeId, command);
+}
+
 /** The node must offer updates itself, and `gateway.nodes.commands.deny` must not block them. */
 export function canRequestNodeUpdate(
   nodeRegistry: object,
@@ -695,10 +719,7 @@ export function canRequestNodeUpdate(
 ): boolean {
   return (
     node.sessionCommandsCeiling?.includes(NODE_UPDATE_COMMAND) === true &&
-    requireNodeRegistryPrivateState(nodeRegistry).context.isCommandAllowed(
-      node.nodeId,
-      NODE_UPDATE_COMMAND,
-    )
+    isNodeCommandAllowed(nodeRegistry, node.nodeId, NODE_UPDATE_COMMAND)
   );
 }
 
