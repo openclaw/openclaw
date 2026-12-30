@@ -243,6 +243,7 @@ function* skillYamlTokens(source) {
   const parser = new Parser();
   let consumed = 0;
   let fed = 0;
+  let literal = false;
   while (fed < source.length) {
     let chunk = "";
     let original;
@@ -253,11 +254,7 @@ function* skillYamlTokens(source) {
       // quote escaping and document boundaries in the YAML library.
       original = firstQuotedScalar(source.slice(consumed));
       const end = consumed + original.length;
-      if (
-        end <= fed ||
-        !original.endsWith(quote) ||
-        (end === source.length && firstQuotedScalar(original + " ") !== original)
-      ) {
+      if (end <= fed || !original.endsWith(quote)) {
         throw new Error("Invalid YAML in frontmatter: Missing closing quote");
       }
       // Finish the buffered token in its original collection. The parser receives
@@ -276,6 +273,17 @@ function* skillYamlTokens(source) {
       const lexeme = original ?? token;
       original = undefined;
       consumed += physicalLength(lexeme);
+      // At EOF the lexer can return an unterminated scalar ending in an escaped
+      // quote. A closed token keeps its boundary when followed by another byte.
+      if (
+        !literal &&
+        consumed === source.length &&
+        (lexeme[0] === '"' || lexeme[0] === "'") &&
+        firstQuotedScalar(lexeme + " ") !== lexeme
+      ) {
+        throw new Error("Invalid YAML in frontmatter: Missing closing quote");
+      }
+      literal = lexeme === CST.SCALAR;
       yield* parser.next(lexeme);
     }
   }

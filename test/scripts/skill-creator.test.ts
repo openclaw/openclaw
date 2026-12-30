@@ -95,6 +95,8 @@ describe("detached skill-creator CLI", () => {
     ],
     ['name: valid\ndescription: "first\n...\nsecond"', false, "Invalid YAML"],
     ['name: valid\ndescription: "unfinished\nvalue\\"', false, "Invalid YAML"],
+    ['name: valid\ndescription: "unfinished\\"', false, "Invalid YAML"],
+    ["name: valid\ndescription: 'first\nsecond'\nmetadata: 'unclosed''", false, "Invalid YAML"],
     ['name: valid\ndescription: plain\nmetadata: {"one\ntwo": value}', false, "Invalid YAML"],
     [
       "name: valid\ndescription: useful\nmetadata: [!!float 1e3, !!float 3, !!float 1:20]",
