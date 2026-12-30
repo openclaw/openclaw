@@ -359,6 +359,7 @@ describe("handleEmbeddedAssistantFailure", () => {
       },
     }).catch((err: unknown) => err);
     return buildKnownAgentRunFailureReplyPayload({
+      audience: "owner",
       err: error,
       sessionCtx: { Provider: "discord", Surface: "discord", ChatType: "direct" },
       resolvedVerboseLevel: "off",

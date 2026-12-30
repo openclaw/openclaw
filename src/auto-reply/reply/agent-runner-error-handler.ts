@@ -490,7 +490,12 @@ export async function handleAgentExecutionError(params: {
           failoverFacts,
           connectionFailureModels: run.internalEventExecution
             ? ""
-            : resolveAudienceFailureModels(failoverFacts, turn.sessionCtx, runtimeConfig),
+            : resolveAudienceFailureModels(
+                failoverFacts,
+                turn.followupRun.providerFailureAudience,
+                turn.sessionCtx,
+                runtimeConfig,
+              ),
           failureSummary,
           shouldSurfaceToControlUi: params.shouldSurfaceToControlUi,
         },

@@ -1,4 +1,4 @@
-title: Connection-failure reply names the failing model
+title: Connection-failure reply names the failing model for the owner
 
 scenario:
   id: connection-failure-reply-names-model
@@ -6,12 +6,13 @@ scenario:
   coverage:
     primary:
       - agent-runtime.failure-recovery
-  objective: When the selected model's endpoint refuses the connection, the DM's terminal reply names the provider/model that failed and keeps the curated connection copy, with no raw diagnostics.
+  objective: When the selected model's endpoint refuses the connection, the owner's DM names the provider/model that failed, another sender's DM keeps the generic warning, and neither carries raw diagnostics.
   successCriteria:
     - Scenario is mock-openai only so live lanes do not pick it up implicitly.
     - Every model call fails to connect, because the mock provider points at a closed local port.
-    - 'The DM keeps one error reply to the message, naming the configured primary and fallback in order before "request failed: Couldn''t connect to the AI service."'
-    - The reply keeps the completed-work caution and carries no raw error text.
+    - 'The owner''s DM keeps one error reply, naming the configured primary and fallback in order before "request failed: Couldn''t connect to the AI service."'
+    - 'The member''s DM keeps one error reply that starts with "Couldn''t connect to the AI service." and names no model.'
+    - Both replies keep the completed-work caution and carry no raw error text.
     - The warning text saved in chat history does not name the models.
   docsRefs:
     - docs/gateway/troubleshooting/agent-replies-and-control-ui.md
@@ -20,6 +21,8 @@ scenario:
     - src/auto-reply/reply/agent-runner-failure-reply.ts
     - src/shared/assistant-error-format.ts
   gatewayConfigPatch:
+    commands:
+      ownerAllowFrom: [qa-channel:alice]
     messages:
       providerErrorDetails:
         history: false
@@ -31,17 +34,22 @@ scenario:
           baseUrl: http://127.0.0.1:2/v1
   execution:
     kind: flow
-    summary: Send a DM while the model endpoint refuses connections and read the terminal reply.
+    summary: Send a member DM and an owner DM while the model endpoint refuses connections and read each terminal reply.
     suiteIsolation: isolated
     isolationReason: Points the mock provider at a closed port, so no other scenario can share this gateway.
     retryCount: 0
     config:
       requiredProviderMode: mock-openai
-      conversationId: qa-connection-failure-dm
+      cases:
+        - senderId: bob
+          senderName: Bob
+          owner: false
+        - senderId: alice
+          senderName: Alice
+          owner: true
       sessionKey: agent:qa:main
       savedCopy: "Couldn't connect to the AI service."
       prompt: "Connection failure reply QA check. Reply with OK."
-      expectedCopy: "request failed: Couldn't connect to the AI service."
       expectedCaution: "Check the conversation for any completed work before trying again."
       forbiddenNeedles:
         - ECONNREFUSED
@@ -64,38 +72,41 @@ flow:
             - ref: env
             - 60000
         - call: reset
-        - sendInbound:
-            conversation:
-              id:
-                expr: config.conversationId
-              kind: direct
-            senderId:
-              expr: config.conversationId
-            senderName: Alice
-            text:
-              expr: config.prompt
-          saveAs: inbound
-        # waitForCompletedQaReply rejects isError replies, so wait for the acknowledgment and read
-        # the retained reply instead.
-        - call: waitForQaInboundCompletion
-          args:
-            - ref: state
-            - ref: inbound
-            - expr: liveTurnTimeoutMs(env, 180000)
-        - set: replies
-          value:
-            expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound' && !message.deleted && message.accountId === inbound.accountId && message.conversation.id === inbound.conversation.id && message.conversation.kind === inbound.conversation.kind && message.replyToId === inbound.id)"
-        - assert:
-            expr: "replies.length === 1 && replies[0].isError === true"
-            message:
-              expr: "`expected one retained error reply to the message, saw ${JSON.stringify(replies.map((message) => ({ text: message.text, isError: message.isError })))}`"
-        - set: replyText
-          value:
-            expr: "String(replies[0].text ?? '')"
-        - assert:
-            expr: "replyText.startsWith(`⚠️ ${env.primaryModel}, ${env.alternateModel} ${config.expectedCopy}`) && replyText.includes(config.expectedCaution) && !config.forbiddenNeedles.some((needle) => replyText.includes(needle))"
-            message:
-              expr: "`unexpected connection-failure reply: ${replyText}`"
+        - set: captures
+          value: []
+        - forEach:
+            items: { ref: config.cases }
+            item: actor
+            actions:
+              - sendInbound:
+                  conversation:
+                    id: { ref: actor.senderId }
+                    kind: direct
+                  senderId: { ref: actor.senderId }
+                  senderName: { ref: actor.senderName }
+                  text: { ref: config.prompt }
+                saveAs: inbound
+              # waitForCompletedQaReply rejects isError replies, so wait for the acknowledgment and
+              # read the retained reply instead.
+              - call: waitForQaInboundCompletion
+                args: [{ ref: state }, { ref: inbound }, { expr: "liveTurnTimeoutMs(env, 180000)" }]
+              - set: replies
+                value:
+                  expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound' && !message.deleted && message.accountId === inbound.accountId && message.conversation.id === inbound.conversation.id && message.conversation.kind === inbound.conversation.kind && message.isError === true && message.replyToId === inbound.id)"
+              - assert:
+                  expr: "replies.length === 1"
+                  message:
+                    expr: "`expected one retained error reply to ${actor.senderName}, saw ${JSON.stringify(replies.map((message) => ({ text: message.text, isError: message.isError })))}`"
+              - set: replyText
+                value:
+                  expr: "String(replies[0].text ?? '')"
+              - assert:
+                  expr: "replyText.startsWith(actor.owner ? `⚠️ ${env.primaryModel}, ${env.alternateModel} request failed: ${config.savedCopy}` : `⚠️ ${config.savedCopy}`) && replyText.includes(config.expectedCaution) && !config.forbiddenNeedles.some((needle) => replyText.includes(needle)) && (actor.owner || ![env.primaryModel, env.alternateModel].some((name) => replyText.includes(name)))"
+                  message:
+                    expr: "`unexpected connection-failure reply to ${actor.senderName}: ${replyText}`"
+              - set: captures
+                value:
+                  expr: "[...captures, `${actor.senderName}: ${replyText}`]"
         - call: waitForCondition
           saveAs: savedCopies
           args:
@@ -109,4 +120,4 @@ flow:
             expr: "!savedCopies.some((text) => text.includes(env.primaryModel) || text.includes(env.alternateModel))"
             message:
               expr: "`saved warning names a model: ${savedCopies.join(' ')}`"
-      detailsExpr: "`reply: ${replyText}; saved: ${savedCopies.join(' ')}`"
+      detailsExpr: "`${captures.join(' | ')}; saved: ${savedCopies.join(' ')}`"

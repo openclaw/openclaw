@@ -46,8 +46,12 @@ const directContext: TemplateContext = {
 };
 const externalReply = (error: Error) =>
   buildExternalRunFailureReply({ message: error.message, error });
-const knownReply = (err: unknown, sessionCtx: TemplateContext = directContext) =>
-  buildKnownAgentRunFailureReplyPayload({ err, sessionCtx, resolvedVerboseLevel: "off" });
+const knownReply = (
+  err: unknown,
+  sessionCtx: TemplateContext = directContext,
+  audience?: "owner" | "member",
+) =>
+  buildKnownAgentRunFailureReplyPayload({ err, sessionCtx, audience, resolvedVerboseLevel: "off" });
 
 it.each(["rate_limit", "billing"] as const)(
   "explains %s when the backup cannot resume",
@@ -271,6 +275,8 @@ it("names the model whose connection failed", () => {
         reason: "timeout",
         ...facts,
       }),
+      directContext,
+      "owner",
     )?.text;
 
   expect(failure({ provider: "gpufarm", model: "qwen3.8-27b" })).toBe(
@@ -297,6 +303,7 @@ it.each(["group", "channel", undefined])(
         model: "qwen3.8-27b",
       }),
       { ...directContext, ChatType },
+      "owner",
     )?.text;
     expect(text).toMatch(/^⚠️ Couldn't connect to the AI service\./);
     expect(text).not.toMatch(/gpufarm|qwen/);

@@ -34,7 +34,7 @@ For `Invalid service_tier argument`, the model does not support the selected spe
 
 ## Connection to the AI service failed
 
-Check the connection to the provider. In a direct chat on a messaging channel, when OpenClaw knows which model failed to connect, the reply starts with its name, for example `⚠️ local/my-model request failed:` for a [custom OpenAI-compatible provider](/gateway/local-models). Ollama on the same machine has its own warning instead: `Ollama isn’t responding. Check that it’s running.` Group and channel replies, the Control UI, and the text of the saved warning do not include the model name, and neither do direct replies when `messages.providerErrorDetails.direct` is `false`. The failure record in chat history still holds the requested provider and model. For a local model, check that its server is running at the configured URL. Before you retry, check the conversation: some work may already be done. For details, use `openclaw logs --follow`.
+Check the connection to the provider. In a direct chat on a messaging channel, a sender listed in `commands.ownerAllowFrom` also sees which model failed to connect, for example `⚠️ local/my-model request failed:`. Other senders, groups, the Control UI, and the saved warning text do not get the name, and neither does the owner when `messages.providerErrorDetails.direct` is `false`. Ollama on the same machine has its own warning: `Ollama isn’t responding. Check that it’s running.` For a local model, check that its server is running at the configured URL. Before you retry, check the conversation: some work may already be done. For details, use `openclaw logs --follow`.
 
 ## Unreadable conversation history
 

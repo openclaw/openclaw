@@ -303,7 +303,7 @@ it("names the model in a direct reply, not the saved warning", async () => {
     state.runEmbeddedAgentMock.mockRejectedValueOnce(refusedConnection());
     const { runId, outcome } = await runRawTurn({
       sessionKey: target.sessionKey,
-      followupRun: createFollowupRun(target),
+      followupRun: { ...createFollowupRun(target), providerFailureAudience: "owner" },
       sessionCtx: { Provider: "slack", Surface: "slack", ChatType: "direct", MessageSid: "dm" },
     });
     assert(outcome.kind === "rejected");
@@ -344,19 +344,22 @@ it.each(["Control UI", "internal event", "details-off"])(
     state.runEmbeddedAgentMock.mockRejectedValueOnce(refusedConnection());
     const { text } = await finalPayload({
       sessionCtx: { Provider: "discord", ChatType: "direct", MessageSid: "dm" },
-      followupRun: createFollowupRun(
-        surface === "internal event"
-          ? {
-              internalEventExecution: {
-                onStarted: vi.fn(),
-                onTerminal: vi.fn(),
-                onTerminalEvent: vi.fn(),
-              },
-            }
-          : surface === "details-off"
-            ? { config: { messages: { providerErrorDetails: { direct: false } } } }
-            : {},
-      ),
+      followupRun: {
+        ...createFollowupRun(
+          surface === "internal event"
+            ? {
+                internalEventExecution: {
+                  onStarted: vi.fn(),
+                  onTerminal: vi.fn(),
+                  onTerminalEvent: vi.fn(),
+                },
+              }
+            : surface === "details-off"
+              ? { config: { messages: { providerErrorDetails: { direct: false } } } }
+              : {},
+        ),
+        providerFailureAudience: "owner",
+      },
     });
     expect(text).toContain("Couldn't connect to the AI service.");
     expect(text).not.toContain("secondary");
