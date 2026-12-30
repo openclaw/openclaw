@@ -268,7 +268,7 @@ export async function startSecretEgressProxyServer(params: {
   ]).filter(
     (pem) =>
       new X509Certificate(pem).fingerprint256 !==
-      "86:A1:EC:BA:08:9C:4A:8D:3B:BE:27:34:1D:81:3E:04:3C:F9:E8:A8:62:CD:5C:57:A3:6B:BE:6B",
+      "86:A1:EC:BA:08:9C:4A:8D:3B:BE:27:34:C6:12:BA:34:1D:81:3E:04:3C:F9:E8:A8:62:CD:5C:57:A3:6B:BE:6B",
   );
   const trustBundlePath = path.join(params.caDir, "trust-bundle.pem");
   fs.writeFileSync(trustBundlePath, trustedCertificates.join("\n"), { mode: 0o644 });

@@ -346,6 +346,16 @@ describe("secret egress proxy", () => {
         fs.readFileSync(proxy.caCertPath, "utf8"),
       ]),
     ).toHaveLength(2);
+    const bundle = fs.readFileSync(path.join(caDir, "trust-bundle.pem"), "utf8");
+    const bundledCertificates = bundle.match(
+      /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/gu,
+    );
+    expect(bundledCertificates).toBeTruthy();
+    const fingerprints = bundledCertificates!.map(
+      (pem) => new X509Certificate(pem).fingerprint256,
+    );
+    expect(new Set(fingerprints).size).toBe(fingerprints.length);
+    expect(bundle).toContain(fs.readFileSync(proxy.caCertPath, "utf8").trim());
   });
 
   it("serves through an origin whose port probe was won by an unclaimed listener", async () => {
