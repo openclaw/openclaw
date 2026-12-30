@@ -56,10 +56,18 @@ access is your decision. See [Sandboxing](/gateway/sandboxing) for other backend
     ```
   </Step>
   <Step title="Connect messaging channels">
-    Log in to WhatsApp, Telegram, Discord, or Signal:
+    Use your channel's guide to prepare before the command below and to finish setup after it: [Discord](/channels/discord/setup), [Signal](/channels/signal), [Telegram](/channels/telegram/setup), or [WhatsApp](/channels/whatsapp). If the guide tells you to run `openclaw gateway`, skip that command: onboarding already installed the Gateway as a service.
+
+    For Discord, Signal, or Telegram, run guided setup with the lowercase channel name:
     ```bash
-    openclaw channels login --channel <name>
+    openclaw channels add --channel <name>
     ```
+
+    For WhatsApp, log in with a QR code:
+    ```bash
+    openclaw channels login --channel whatsapp
+    ```
+
   </Step>
   <Step title="Verify the installation">
     ```bash
@@ -87,7 +95,10 @@ openclaw logs --follow
 # Restart gateway
 openclaw gateway restart
 
-# Channel login
+# Set up a channel, such as Discord, Signal, or Telegram
+openclaw channels add --channel <name>
+
+# Log in to a channel that supports it, such as WhatsApp
 openclaw channels login --channel <name>
 ```
 
@@ -200,6 +211,9 @@ You can run this multiple times without duplicating its effects.
     sudo -i -u openclaw
     openclaw channels login --channel <name>
     ```
+
+    If the error says the channel `does not support login`, as with Discord, Signal, and Telegram, run `openclaw channels add --channel <name>` instead.
+
   </Accordion>
 </AccordionGroup>
 
