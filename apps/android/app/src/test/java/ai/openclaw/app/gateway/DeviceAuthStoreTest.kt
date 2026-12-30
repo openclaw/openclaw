@@ -179,6 +179,20 @@ class DeviceAuthStoreTest {
     assertEquals(credentials, prefs.loadGatewayCredentials("gateway-a"))
   }
 
+  @Test
+  fun handoffAfterSetupPinPromotionDoesNotRestoreSetupPin() {
+    val (prefs) = createPrefs()
+    val pin = "a".repeat(64)
+    prefs.saveGatewayCredentials("gateway-a", GatewayCredentials(bootstrapToken = "bootstrap-token", setupTlsFingerprint = pin))
+    val handoff = prefs.prepareGatewayBootstrapHandoff("gateway-a", "bootstrap-token", allowStoredTokenRecovery = false)
+
+    prefs.promoteGatewaySetupTlsFingerprint("gateway-a", pin)
+    assertTrue(handoff.complete())
+
+    assertEquals(GatewayCredentials(), prefs.loadGatewayCredentials("gateway-a"))
+    assertEquals(pin, prefs.loadGatewayTlsFingerprint("gateway-a"))
+  }
+
   private fun createPrefs(): Pair<SecurePrefs, CommitControlledSharedPreferences> {
     val app = RuntimeEnvironment.getApplication()
     val securePrefs =

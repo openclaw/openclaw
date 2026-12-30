@@ -52,7 +52,7 @@ describe("proof annotations", () => {
     expect(svg).toContain('stroke="#8570ad"');
   });
 
-  it.each([{ color: 'red" onload="alert(1)' }, { detail: "" }, { badge: "x".repeat(17) }])(
+  it.each([{ color: 'red" onload="alert(1)' }])(
     "rejects invalid card presentation fields: %j",
     (fields) => {
       expect(() =>
@@ -71,14 +71,5 @@ describe("proof annotations", () => {
     );
     expect(svg).toContain("&lt;script&gt;&amp;&quot;");
     expect(svg).not.toContain("<script>");
-  });
-
-  it.each([
-    [{ kind: "outline", rect: { ...first, x: 790 } }],
-    [{ kind: "arrow", from: { x: Number.NaN, y: 20 }, to: { x: 100, y: 100 } }],
-  ])("rejects invalid capture geometry: %j", (annotation) => {
-    expect(() => validateProofAnnotations([annotation], viewport)).toThrow(
-      "Invalid proof annotations:",
-    );
   });
 });

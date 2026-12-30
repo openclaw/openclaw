@@ -15,6 +15,7 @@ import {
   toAcpRuntimeError,
 } from "../../acp/runtime/errors.js";
 import { createAcpTurnApprovals } from "../../acp/turn-approvals.js";
+import { createAcpTurnToolLoopback } from "../../acp/turn-tool-loopback.js";
 import {
   closeAdmittedRunDelegatedAuthority,
   getAdmittedRunDelegatedAuthority,
@@ -32,7 +33,10 @@ import {
 } from "../../agents/harness/gateway-question-dispatch.js";
 import { claimPreparedPendingAgentQuestionAnswer } from "../../agents/harness/gateway-question.js";
 import { recordRuntimeActionDecision } from "../../audit/runtime-action-decision.js";
-import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
+import {
+  readChannelContextAdmissionEvidence,
+  readChannelContextGatewayContextResolver,
+} from "../../channels/message-access/admission-evidence.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { logVerbose } from "../../globals.js";
@@ -41,6 +45,11 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { generateSecureUuid } from "../../infra/secure-random.js";
 import { markDiagnosticSessionProgress } from "../../logging/diagnostic.js";
 import { stripExtractedFileImageMetadata } from "../../media-understanding/extracted-file-images.js";
+import { resolveMediaFactKind } from "../../media/media-facts.js";
+import {
+  bindGatewayContextResolver,
+  getPluginRuntimeGatewayRequestScope,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import { prepareChannelParticipantObservation } from "../../sessions/session-participant-input.js";
@@ -49,6 +58,7 @@ import { bindUserTurnInput } from "../../sessions/user-turn-transcript-runtime-c
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { shouldDeferFinalTtsText } from "../../tts/captioned-final-eligibility.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
+import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import type {
   ReplyDispatchRun,
   ReplyDispatchAssistantTranscript,
@@ -57,6 +67,7 @@ import type { FinalizedRuntimeMsgContext } from "../templating.js";
 import { resolveAcpChannelAnswerScope } from "./acp-channel-answer-scope.js";
 import { createLazyAcpElicitationHandler } from "./acp-elicitation-handler-lazy.js";
 import { createAcpReplyProjector } from "./acp-projector.js";
+import { isChatBoundToTargetSession } from "./acp-same-chat-authority.js";
 import { resolveAcpProjectionSettings } from "./acp-stream-settings.js";
 import {
   collectDescribedImageAttachmentIndexes,
@@ -382,6 +393,7 @@ export async function tryDispatchAcpReplyCore(
       : auditRuntime.emitAcpLifecycleEnd({ ...lifecycle, endFields: resolveAuditEndFields() });
   };
   let transcriptPromptText = "";
+  let modelPromptText = "";
   let turnDispatched = false;
   let transcriptPersistenceAttempted = false;
   const persistTranscript = async (finalText: string): Promise<void> => {
@@ -394,12 +406,21 @@ export async function tryDispatchAcpReplyCore(
       data: resolveAuditEndFields(),
     });
     const { persistAcpDispatchTranscript } = await loadDispatchAcpTranscriptRuntime();
+    const media = inputRecorder
+      ? undefined
+      : params.ctx.media?.filter((fact) => fact.source !== "quote");
     assistantTranscript = await persistAcpDispatchTranscript({
       cfg: params.cfg,
       sessionKey: canonicalSessionKey,
       agentId: acpAgentId,
       expectedSessionId: transcriptSessionId,
-      promptText: transcriptPromptText,
+      promptText: modelPromptText,
+      transcriptPromptText,
+      media:
+        !transcriptPromptText.trim() ||
+        media?.some((fact) => resolveMediaFactKind(fact) === "audio")
+          ? media
+          : undefined,
       finalText,
       terminalOutcome,
       meta: acpResolution.kind === "ready" ? acpResolution.meta : undefined,
@@ -573,6 +594,10 @@ export async function tryDispatchAcpReplyCore(
         ? appendRecentHistoryImageContext({ promptText: text, images: recentHistoryImages })
         : text;
     const turnPromptText = withRecentImages(promptText);
+    modelPromptText = resolveAcpTurnText({
+      promptText: turnPromptText,
+      sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+    });
     const transcript = params.ctx.MediaUnderstandingTranscriptText;
     transcriptPromptText = transcript === undefined ? turnPromptText : withRecentImages(transcript);
     if (!turnPromptText && attachments.length === 0) {
@@ -590,6 +615,20 @@ export async function tryDispatchAcpReplyCore(
       boundary: "auto-reply.acp",
       evidence: readChannelContextAdmissionEvidence(params.ctx),
       gatewayLocalUserIngress: getGatewayLocalUserIngress(params.ctx),
+      operatorAuthority:
+        !resolveCommandTurnTargetSessionKey(params.ctx) &&
+        isChatBoundToTargetSession(
+          params.ctx,
+          (bound) => bound === sessionKey || bound === canonicalSessionKey,
+        )
+          ? params.chatOperatorAuthority
+          : undefined,
+      onAdmitted: (context) =>
+        bindGatewayContextResolver(
+          context,
+          readChannelContextGatewayContextResolver(params.ctx) ??
+            getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
+        ),
     }).admit("acp");
     recordAcceptedSessionParticipantInput(params.ctx, participantTarget);
     const turnAdmission = admittedRunContext;
@@ -623,6 +662,31 @@ export async function tryDispatchAcpReplyCore(
       },
       isActive: isTurnActive,
     });
+    const toolLoopback = createAcpTurnToolLoopback({
+      admittedRunContext: turnAdmission,
+      runId: requestId,
+      config: params.cfg,
+      agentId: acpAgentId,
+      sessionKey: canonicalSessionKey,
+      sessionId: transcriptSessionId,
+      sessionEntry: acpResolution.kind === "ready" ? acpResolution.entry : undefined,
+      storePath: participantTarget.storePath,
+      workspaceDir: resolveAgentWorkspaceDir(params.cfg, acpAgentId),
+      toolsAllow: params.toolsAllow,
+      inputProvenance: params.ctx.InputProvenance,
+      userTurnTranscriptRecorder: inputRecorder,
+      requester: {
+        channel: params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
+        accountId: effectiveDispatchAccountId,
+        to: params.ctx.OriginatingTo ?? params.ctx.To,
+        threadId: params.ctx.MessageThreadId,
+        senderId: params.ctx.SenderId,
+        senderName: params.ctx.SenderName,
+        senderUsername: params.ctx.SenderUsername,
+        senderE164: params.ctx.SenderE164,
+      },
+      isActive: isTurnActive,
+    });
     await persistInput?.();
     emitAuditStart();
     try {
@@ -640,10 +704,7 @@ export async function tryDispatchAcpReplyCore(
         inputProvenance: params.ctx.InputProvenance,
         sessionEffects: params.ctx.InboundEventKind === "room_event" ? "internal" : "visible",
       }).actorType,
-      text: resolveAcpTurnText({
-        promptText: turnPromptText,
-        sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
-      }),
+      text: modelPromptText,
       attachments: attachments.length > 0 ? attachments : undefined,
       mode: "prompt",
       requestId,
@@ -652,14 +713,20 @@ export async function tryDispatchAcpReplyCore(
         await input.withCurrent(() => {});
         await params.turnAdoption?.adopt();
         await assertPreparedConversationBindingRouteCurrent(params.ctx);
-        await input.withCurrent(() => {
-          if (getAdmittedRunDelegatedAuthority(turnAdmission) === undefined) {
-            throw new Error("ACP turn admission ended before input dispatch.");
-          }
+        await input.withCurrent(async () => {
+          const assertCurrent = () => {
+            input.assertNativeCurrent();
+            if (getAdmittedRunDelegatedAuthority(turnAdmission) === undefined) {
+              throw new Error("ACP turn admission ended before input dispatch.");
+            }
+          };
+          assertCurrent();
+          await inputRecorder?.captureModelPromptProjection?.(modelPromptText, assertCurrent);
         });
       },
       onElicitation,
       approvals,
+      toolLoopback,
       onLifecycle: recordUnsupportedNativeActionEvidence,
       onEvent: async (event) => {
         auditRuntime.emitAcpRuntimeEvent({

@@ -179,7 +179,6 @@ syncBuiltinESMExports();
           "test/vitest/vitest.ui-e2e.config.ts",
           "ui/src/e2e/chat-agent-avatar.real-gateway.e2e.test.ts",
         ],
-        // This preload replaces only I/O; it does not install a TypeScript loader.
         fixtureEnv({ NODE_OPTIONS: `--import=${preload}` }),
       );
       expect(result.error, result.stderr).toBeUndefined();
@@ -197,7 +196,10 @@ syncBuiltinESMExports();
     "joins fresh children and preserves $outcome as exit $code",
     { timeout: 60_000 },
     ({ outcome, code }) => {
-      const root = tempDirs.make("oc-vt-bounded-");
+      const boundary = tempDirs.make("oc-vt-bounded-");
+      const root = path.join(boundary, "project");
+      fs.mkdirSync(root);
+      fs.writeFileSync(path.join(boundary, "package.json"), "{}\n");
       const files = scriptFiles(root);
       files.linkModules();
       const configPath = path.join(root, "test/vitest/vitest.e2e.config.ts");
@@ -209,7 +211,7 @@ syncBuiltinESMExports();
         `export default {
   root: ${JSON.stringify(root)},
   test: {
-    include: ["case-*.test.ts"], pool: "threads", isolate: false, maxWorkers: 1,
+    include: ["case-*.test.ts"], pool: "threads", isolate: false, maxWorkers: 1, fsModuleCache: false,
     env: { FIXTURE_SHARD: process.argv.find(arg => arg.startsWith("--shard=")) ?? "unsharded" },
   },
 };`,
@@ -226,7 +228,6 @@ it("case ${index}", () => {
         );
       }
       if (outcome === "bootstrap-failure") {
-        // Reject the first CLI import before assertions; infrastructure must stop admission.
         files.write(
           "preload.mjs",
           `import fs from "node:fs";
@@ -255,6 +256,7 @@ registerHooks({load(url, context, nextLoad) {
         45_000,
       );
       expect(result.error, result.stderr).toBeUndefined();
+      expect(fs.readdirSync(boundary).toSorted()).toEqual(["package.json", "project"]);
       const trailer = `[test] FAILED (exit ${code})`;
       expect(result.stderr.match(/^\[.*\] FAILED \(exit \d+\)$/gmu)).toEqual([trailer]);
       expect(result.stderr.trim().split("\n").at(-1)).toBe(trailer);
@@ -272,7 +274,6 @@ registerHooks({load(url, context, nextLoad) {
         expect(result.signal === "SIGTERM" || result.status === 143, result.stderr).toBe(true);
         expect(receipts).toHaveLength(1);
       } else {
-        // The first shard fails, later shards pass: success must not erase that failure.
         expect(result.status, result.stderr).toBe(1);
         expect(receipts.map(({ index }) => index).toSorted((left, right) => left - right)).toEqual([
           0, 1, 2, 3,

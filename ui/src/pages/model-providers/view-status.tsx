@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelAuthStatusProfile, ModelsProbeResult } from "../../api/types.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { providerUsageAttention } from "../../components/solid/provider-usage.tsx";
@@ -5,6 +6,7 @@ import { DocsLink, SettingsStatus } from "../../components/solid/settings-ui.tsx
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { hasRoutineOAuthExpiry, isOAuthRefreshPending } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import type { AccountUsageScope } from "./account-usage.tsx";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import type { ModelProviderAuthKind, ModelProviderCard } from "./data.ts";
 
@@ -22,12 +24,20 @@ export function needsOAuthSignIn(profile: ModelAuthStatusProfile): boolean {
 }
 
 function profileAuthProblem(profile: ModelAuthStatusProfile): string | undefined {
+  if (profile.type === "api_key" && profile.reconnectRequired) {
+    return "modelProviders.probe.status.auth";
+  }
   if (!needsOAuthSignIn(profile) || profile.status === "expiring") {
     return undefined;
   }
-  return profile.reasonCode !== "missing_credential"
+  if (profile.reasonCode === "missing_credential") {
+    return "modelProviders.status.missing";
+  }
+  return profile.status === "expired" &&
+    profile.refreshExpiresAt !== undefined &&
+    profile.refreshExpiresAt <= Date.now()
     ? "modelProviders.status.signInExpired"
-    : "modelProviders.status.missing";
+    : "modelProviders.status.accessUnconfirmed";
 }
 
 export function profileStatus(
@@ -124,6 +134,18 @@ export function isProviderUsable(card: ModelProviderCard): boolean {
   );
 }
 
+export function providerSignInRejected(card: ModelProviderCard): boolean {
+  return (
+    card.auth?.kind === "missing" &&
+    card.profiles.some(
+      (profile) =>
+        profile.type === "api_key" &&
+        profile.status === "missing" &&
+        profile.reasonCode !== "setup_inactive",
+    )
+  );
+}
+
 export function needsAuthAttention(card: ModelProviderCard): boolean {
   if (card.auth?.kind === "missing") {
     return true;
@@ -147,26 +169,81 @@ export function hasVerifiedProvider(card: ModelProviderCard): boolean {
   return card.catalogStatus === "ready" && !needsAuthAttention(card);
 }
 
-export function hasSeparateAccountLimits(card: ModelProviderCard): boolean {
-  return (
-    card.id === "openai" &&
-    card.profiles.some((profile) => profile.type !== "api_key") &&
-    (card.profiles.length > 1 || Boolean(card.apiKey) || card.configApiKeys.length > 0)
+export function accountUsageMethod(
+  provider: string,
+  profile: ModelAuthStatusProfile,
+): AccountUsageScope["method"] | undefined {
+  if (provider === "openai" && profile.type !== "api_key") {
+    return "codex.accountUsage";
+  }
+  return profile.accountUsage ? "usage.account" : undefined;
+}
+
+export function isOrganizationUsage({ profiles, usage }: ModelProviderCard): boolean {
+  if (usage?.usageSource === "profile" || usage?.authProfileId) {
+    return false;
+  }
+  return Boolean(
+    usage?.costHistory ||
+    (usage?.billing?.some((entry) => entry.type === "spend") &&
+      !profiles.some((profile) => profile.type === "api_key" && profile.accountUsage)),
   );
 }
 
-export function probeStatus(result: ModelsProbeResult): {
-  kind: "ok" | "warn" | "danger";
-  label: string;
-} {
-  const partial = result.status === "ok" && result.results.some((target) => target.status !== "ok");
+export function hasIndependentUsage(card: ModelProviderCard): boolean {
+  if (card.usage?.usageSource) {
+    return card.usage.usageSource === "provider";
+  }
+  if (card.usage?.authProfileId) {
+    return false;
+  }
+  return (
+    Boolean(card.apiKey) ||
+    card.configApiKeys.some(
+      ({ key }) =>
+        !card.profiles.some(
+          (profile) =>
+            profile.configuredForProvider &&
+            profile.accountUsage &&
+            normalizeProviderId(card.profileProviderIds[profile.profileId] ?? card.id) ===
+              normalizeProviderId(key),
+        ),
+    )
+  );
+}
+
+export function hasSeparateAccountLimits(card: ModelProviderCard): boolean {
+  if (
+    card.profiles.length > 1 &&
+    (card.usage?.usageSource === "profile" || card.usage?.authProfileId)
+  ) {
+    return true;
+  }
+  return (
+    card.profiles.some((profile) =>
+      accountUsageMethod(card.profileProviderIds[profile.profileId] ?? card.id, profile),
+    ) &&
+    (card.profiles.length > 1 || hasIndependentUsage(card))
+  );
+}
+
+export function probeStatus(result: ModelsProbeResult) {
+  if (result.status === "skipped") {
+    return undefined;
+  }
+  const partial =
+    result.status === "ok" &&
+    result.results.some((target) => target.status !== "ok" && target.status !== "skipped");
   return {
     kind: partial ? "warn" : result.status === "ok" ? "ok" : "danger",
     label: t(`modelProviders.probe.status.${partial ? "partial" : result.status}`),
-  };
+  } as const;
 }
 
 export function renderProviderStatus(card: ModelProviderCard, result?: ModelsProbeResult) {
+  if (providerSignInRejected(card)) {
+    return <SettingsStatus kind="danger" label={t("modelProviders.probe.status.auth")} />;
+  }
   if (card.catalogStatus === "auth-rejected") {
     return <SettingsStatus kind="danger" label={t("modelProviders.status.denied")} />;
   }

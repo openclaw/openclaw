@@ -256,7 +256,7 @@ describe("package scripts", () => {
 
   it.for([
     { platform: "windows", parts: [1, 2] },
-    { platform: "macos", parts: [1, 2] },
+    { platform: "macos", parts: [1, 2, 3] },
   ])(
     "partitions $platform CI coverage into disjoint explicit test lists",
     ({ platform, parts }) => {
@@ -264,7 +264,16 @@ describe("package scripts", () => {
       const partScripts = parts.map((part) =>
         expectDefined(scripts[`test:${platform}:ci:${part}`], `${platform} CI part ${part}`),
       );
-      const partTargets = partScripts.map(readProjectTestTargets);
+      const partTargets = partScripts.map((script, partIndex) => {
+        if (platform !== "macos" || parts[partIndex] !== 2) {
+          return readProjectTestTargets(script);
+        }
+        const [projectScript = "", ...nativeScripts] = script.split(" && ");
+        expect(nativeScripts.map((command) => command.replace(/^node --test /u, "node "))).toEqual([
+          "node test/scripts/macos-app-replacement-cpu.node.mjs",
+        ]);
+        return readProjectTestTargets(projectScript);
+      });
 
       expect(scripts[`test:${platform}:ci`]).toBe(
         parts.map((part) => `pnpm test:${platform}:ci:${part}`).join(" && "),

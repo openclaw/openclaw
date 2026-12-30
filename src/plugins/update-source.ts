@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { isDefaultClawHubBaseUrl } from "../infra/clawhub-client.js";
 import type { ClawHubTrustErrorCode } from "../infra/clawhub-install-trust.js";
 import {
   fetchClawHubPackageDetail,
@@ -355,7 +356,9 @@ export async function resolveNewerExactPinnedClawHubDefaultLine(params: {
     !parsed.version ||
     !exactVersion ||
     !probeClawHubVersion ||
-    probeClawHubVersion !== exactVersion
+    probeClawHubVersion !== exactVersion ||
+    !isDefaultClawHubBaseUrl(params.baseUrl) ||
+    !isDefaultClawHubBaseUrl()
   ) {
     return undefined;
   }
@@ -382,19 +385,6 @@ export async function resolveNewerExactPinnedClawHubDefaultLine(params: {
   }
   const registryLine = selected === latest ? "latest" : "beta";
   return { packageName: parsed.name, registryLine, version };
-}
-
-export function formatChannelFallbackOutcomeSuffix(params: {
-  fallbackLabel: string | undefined;
-  fallbackSpec: string | undefined;
-  verb: "used" | "would use";
-  channel: "stable" | "beta";
-}): string {
-  if (!params.fallbackSpec) {
-    return "";
-  }
-  const target = params.fallbackLabel ?? `${params.channel} target`;
-  return ` (warning: ${params.channel} channel fallback ${params.verb} ${params.fallbackSpec} because ${target} could not be used).`;
 }
 
 export function resolveNpmSpecPackageName(spec: string | undefined): string | undefined {
@@ -524,7 +514,7 @@ export async function resolveClawHubUpdateSpecs(params: {
   installSpec?: string;
   recordSpec?: string;
   fallbackSpec?: string;
-  fallbackLabel?: string;
+  channelSelectedTag?: "beta";
   minimumStableVersion?: string;
 }> {
   const clawhubPackage =

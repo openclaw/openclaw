@@ -8,7 +8,7 @@ import { renderCatFacePngBase64 } from "../../test/helpers/live-image-probe.js";
 import { resolveDefaultAgentDir } from "../agents/agent-scope-config.js";
 import { saveAuthProfileStore } from "../agents/auth-profiles/store-runtime.js";
 import { isLiveTestEnabled } from "../agents/live-test-helpers.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { getSessionBindingService } from "../infra/outbound/session-binding-service.js";
@@ -386,7 +386,6 @@ describeLive("gateway live (native Codex conversation binding)", () => {
         channelPlugin,
       });
 
-      clearConfigCache();
       clearRuntimeConfigSnapshot();
       clearPluginLoaderCache();
       resetPluginRuntimeStateForTest();
@@ -611,7 +610,6 @@ describeLive("gateway live (native Codex conversation binding)", () => {
         await sendCodexCommand("/codex binding", "No Codex conversation binding is attached.");
       } finally {
         try {
-          clearConfigCache();
           clearRuntimeConfigSnapshot();
           try {
             await client?.stopAndWait({ timeoutMs: 2_000 }).catch(() => {});

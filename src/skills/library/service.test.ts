@@ -7,7 +7,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { SKILL_LIBRARY_MAX_FILE_BYTES } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
-import { openOpenClawStateDatabase as openDatabase } from "../../state/openclaw-state-db.js";
+import {
+  closeOpenClawStateDatabaseAsync as closeDatabase,
+  openOpenClawStateDatabase as openDatabase,
+} from "../../state/openclaw-state-db.js";
 import {
   linkEmail,
   setDisplayName,
@@ -16,6 +19,7 @@ import {
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import { resolveSkillCommandInvocation } from "../discovery/chat-command-invocation.js";
 import {
   listSkillCommandsForWorkspace as workspaceCommands,
   listSkillCommandsForAgents as agentCommands,
@@ -24,7 +28,7 @@ import {
 import { buildWorkspaceSkillCommandSpecs as buildCommandSpecs } from "../discovery/command-specs.js";
 import { buildSkillSnapshot as buildSnapshot } from "../loading/workspace-skill-prompt.js";
 import { SkillLibraryError } from "../skill-library-error.js";
-import { skillLibraryRevisionDir as revisionDir } from "./bundle.js";
+import { skillLibraryRevisionDir as revisionDir } from "./paths.js";
 import { loadSkillLibrarySelection as loadSelection } from "./selection.js";
 import {
   content,
@@ -48,6 +52,88 @@ async function selectedFixture() {
   const context = await publishedFixture();
   return { ...context, pins: await context.lib.seed() };
 }
+
+it("resolves /skill by the Skill Library import slug while keeping the generated command identity", async () => {
+  const { options, stateDir, pins } = await selectedFixture();
+  const entries = loadSelection(pins, options);
+  const commands = buildCommandSpecs(stateDir, { entries });
+  const snapshot = await buildSnapshot(stateDir, { entries });
+  expect(commands[0]).toMatchObject({
+    name: pins[0]!.name,
+    skillName: pins[0]!.name,
+    librarySlug: "guide",
+  });
+  const invocation = resolveSkillCommandInvocation({
+    commandBodyNormalized: "/skill guide",
+    skillCommands: commands,
+  });
+  expect(invocation?.command.name).toBe(pins[0]!.name);
+  expect(snapshot.prompt).toContain(`<name>${pins[0]!.name}</name>`);
+  expect(snapshot.prompt).not.toContain("<name>guide</name>");
+});
+it("resolves /skill to the current slug after a rename and keeps the pin-time generated identity", async () => {
+  const { options, stateDir, lib, saved, pins } = await selectedFixture();
+  await lib.save({
+    ...draft("renamed-guide"),
+    skillId: saved.skillId,
+    expectedRevision: saved.revision,
+  });
+  const entries = loadSelection(pins, options);
+  const commands = buildCommandSpecs(stateDir, { entries });
+  expect(commands[0]).toMatchObject({
+    name: pins[0]!.name,
+    skillName: pins[0]!.name,
+    librarySlug: "renamed-guide",
+  });
+  const renamed = resolveSkillCommandInvocation({
+    commandBodyNormalized: "/skill renamed-guide",
+    skillCommands: commands,
+  });
+  expect(renamed?.command.name).toBe(pins[0]!.name);
+  expect(
+    resolveSkillCommandInvocation({
+      commandBodyNormalized: "/skill guide",
+      skillCommands: commands,
+    }),
+  ).toBeNull();
+  const snapshot = await buildSnapshot(stateDir, { entries });
+  expect(snapshot.prompt).toContain(`<name>${pins[0]!.name}</name>`);
+});
+it("materializes without a librarySlug after the library entry row is soft-removed", async () => {
+  const { options, stateDir, pins, saved, lib } = await selectedFixture();
+  await lib.change({ skillId: saved.skillId, revision: saved.revision }, "remove");
+  const entries = loadSelection(pins, options);
+  expect(entries[0]).not.toHaveProperty("librarySlug");
+  const commands = buildCommandSpecs(stateDir, { entries });
+  expect(commands[0]).not.toHaveProperty("librarySlug");
+  const invocation = resolveSkillCommandInvocation({
+    commandBodyNormalized: `/skill ${pins[0]!.name}`,
+    skillCommands: commands,
+  });
+  expect(invocation?.command.name).toBe(pins[0]!.name);
+  expect(
+    resolveSkillCommandInvocation({
+      commandBodyNormalized: "/skill guide",
+      skillCommands: commands,
+    }),
+  ).toBeNull();
+});
+it("materializes without a librarySlug after the library entry row is deleted", async () => {
+  const { options, stateDir, pins } = await selectedFixture();
+  expect(loadSelection(pins, options)[0]?.librarySlug).toBe("guide");
+  const db = requireNativeSqliteDatabase(openDatabase(options).db);
+  db.prepare("DELETE FROM skill_library_entries WHERE skill_id = ?").run(pins[0]!.skillId);
+  await closeDatabase();
+  const entries = loadSelection(pins, options);
+  expect(entries[0]).not.toHaveProperty("librarySlug");
+  const commands = buildCommandSpecs(stateDir, { entries });
+  expect(commands[0]).not.toHaveProperty("librarySlug");
+  const invocation = resolveSkillCommandInvocation({
+    commandBodyNormalized: `/skill ${pins[0]!.name}`,
+    skillCommands: commands,
+  });
+  expect(invocation?.command.name).toBe(pins[0]!.name);
+});
 
 it.each([
   ["heading", "# Friendly Title", "Friendly Title"],

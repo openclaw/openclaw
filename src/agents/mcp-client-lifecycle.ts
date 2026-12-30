@@ -20,6 +20,13 @@ type LifecycleSession = {
 
 class McpClientConnectTimeoutError extends Error {}
 
+export function isMcpConnectTimeout(error: unknown): boolean {
+  return (
+    error instanceof McpClientConnectTimeoutError ||
+    (error instanceof Error && error.cause instanceof McpClientConnectTimeoutError)
+  );
+}
+
 export function isMcpHttpSessionExpired(
   session: Pick<LifecycleSession, "transport" | "transportType">,
   error: unknown,
@@ -97,6 +104,16 @@ export async function connectMcpClient(params: {
     }
     throw error;
   }
+}
+
+export function getMcpStdioLaunchHint(
+  transport: Transport,
+  error: unknown,
+  diagnostic: string,
+): string | undefined {
+  return transport instanceof OpenClawStdioClientTransport
+    ? transport.launchFailureHint(error, diagnostic)
+    : undefined;
 }
 
 export async function ensureMcpSessionConnected(

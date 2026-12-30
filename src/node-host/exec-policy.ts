@@ -7,7 +7,10 @@ import {
   type ExecAsk,
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
-import { applyExecPolicyLayer } from "../infra/exec-policy.js";
+import {
+  applyExecPolicyLayer,
+  isWindowsShellWrapperAllowlistBlocked,
+} from "../infra/exec-policy.js";
 
 export function resolveNodeExecConfigPolicy(params: {
   cfg: OpenClawConfig;
@@ -45,11 +48,7 @@ export function evaluateSystemRunPolicy(params: {
   cmdInvocation: boolean;
   shellWrapperInvocation: boolean;
 }) {
-  const shellWrapperBlocked =
-    params.security === "allowlist" &&
-    params.shellWrapperInvocation &&
-    params.isWindows &&
-    params.cmdInvocation;
+  const shellWrapperBlocked = isWindowsShellWrapperAllowlistBlocked(params);
   const analysisOk = shellWrapperBlocked ? false : params.analysisOk;
   const allowlistSatisfied = shellWrapperBlocked ? false : params.allowlistSatisfied;
   const approvedByAsk = params.approvalDecision !== null || params.approved === true;

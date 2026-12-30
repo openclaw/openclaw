@@ -122,10 +122,20 @@ function collectViolations(filePath: string, sourceFile: ts.SourceFile) {
 function scanViolations() {
   using parser = createNativeTypeScriptParser({ cwd: repoRoot });
   const files = SCAN_ROOTS.flatMap((root) => walk(path.join(repoRoot, root)));
-  const sourceFiles = parser.parseSourceFiles(
-    files.map((fileName) => ({ fileName, text: fs.readFileSync(fileName, "utf8") })),
-  );
-  return sourceFiles.flatMap((sourceFile) => collectViolations(sourceFile.fileName, sourceFile));
+  const candidates = files
+    .map((fileName) => ({ fileName, text: fs.readFileSync(fileName, "utf8") }))
+    .filter(({ text }) => text.includes("//") || text.includes("/*"));
+  const violations: Violation[] = [];
+  const batchSize = 32;
+  for (let index = 0; index < candidates.length; index += batchSize) {
+    const sourceFiles = parser.parseSourceFiles(candidates.slice(index, index + batchSize));
+    for (const sourceFile of sourceFiles) {
+      for (const violation of collectViolations(sourceFile.fileName, sourceFile)) {
+        violations.push(violation);
+      }
+    }
+  }
+  return violations;
 }
 
 const violations = scanViolations();

@@ -1,3 +1,5 @@
+import { assertExtensionOriginCommand } from "./extension-origin-barrier.js";
+
 export function createRelayCommandHandler({
   send,
   isCurrent,
@@ -9,6 +11,7 @@ export function createRelayCommandHandler({
   captureDebugger,
   captureAccess,
   requireAccessibleTab,
+  requireInputReceipt,
   requireNavigatedTab,
   navigateTab,
 }) {
@@ -48,9 +51,11 @@ export function createRelayCommandHandler({
           reply({ type: "result", seq, result: {} });
           return;
         case "cdp": {
+          assertExtensionOriginCommand(message.method, message.params);
           const assertAttachment = captureDebugger(message.tabId);
           const epoch = captureAccess(message.tabId, message.method);
-          if (typeof message.method === "string" && message.method.startsWith("Input.")) {
+          const isInput = typeof message.method === "string" && message.method.startsWith("Input.");
+          if (isInput) {
             const previous = inputDispatches.get(message.tabId);
             const dispatched = new Promise((resolve) => {
               releaseInput = () => {
@@ -85,10 +90,15 @@ export function createRelayCommandHandler({
             ? await navigateTab(message.tabId, epoch, message.params, isCurrent, sendCommand)
             : await sendCommand(message.method, message.params ?? {});
           assertAttachment();
+          // Only a completed, empty input acknowledgement is independent of the document.
+          const inputReceipt =
+            isInput &&
+            (result == null || (typeof result === "object" && Object.keys(result).length === 0));
+          const checkResult = inputReceipt ? requireInputReceipt : requireAccessibleTab;
           await requireTab(
             message.tabId,
             epoch,
-            controlledBlank ? requireNavigatedTab : requireAccessibleTab,
+            controlledBlank ? requireNavigatedTab : checkResult,
           );
           assertAttachment();
           reply({ type: "result", seq, result: result ?? {} });

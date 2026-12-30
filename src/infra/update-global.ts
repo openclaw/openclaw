@@ -74,7 +74,7 @@ type NpmLifecyclePolicyGate =
   | { policy: NpmLifecyclePolicy | null; error: null }
   | { policy: null; error: string };
 
-export function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
+function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
   const parsed = parseSemver(version);
   if (!parsed) {
     return null;
@@ -144,7 +144,7 @@ function isExplicitPackageInstallSpec(value: string): boolean {
   );
 }
 
-export function npmInstallScriptsAllowArgs(
+function npmInstallScriptsAllowArgs(
   spec: string,
   installCwd: string | null | undefined,
   policy: NpmLifecyclePolicy,
@@ -410,7 +410,7 @@ async function collectInstalledPathErrors(params: {
   if (actualSet !== null && params.unexpectedMessage) {
     const expectedSet = new Set(params.expectedFiles);
     for (const relativePath of params.actualFiles ?? []) {
-      if (!expectedSet.has(relativePath)) {
+      if (!expectedSet.has(relativePath) && path.basename(relativePath) !== ".DS_Store") {
         errors.push(params.unexpectedMessage(relativePath));
       }
     }
@@ -803,7 +803,7 @@ function resolveBunGlobalInstallSpec(spec: string): string {
   return `${PRIMARY_PACKAGE_NAME}@${target}`;
 }
 
-async function resolveGlobalRoot(
+export async function resolveGlobalRoot(
   resolved: ResolvedGlobalInstallCommand,
   runCommand: CommandRunner,
   timeoutMs: number,

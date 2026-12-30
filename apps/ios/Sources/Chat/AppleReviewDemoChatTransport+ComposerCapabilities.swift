@@ -2,6 +2,32 @@ import Foundation
 import OpenClawChatUI
 
 extension LocalFixtureChatTransport {
+    var supportsSlashCommandCatalog: Bool {
+        ProcessInfo.processInfo.arguments.contains("--openclaw-slash-catalog-fixture")
+    }
+
+    func listCommands(sessionKey _: String) async throws -> [OpenClawChatCommandChoice] {
+        let commands = ["help", "commands", "tools", "skill", "dashboard", "status", "context", "new", "reset", "stop"]
+        return commands.map { name in
+            OpenClawChatCommandChoice(
+                id: name,
+                name: name,
+                textAliases: ["/\(name)"],
+                description: "Show \(name)",
+                source: .command,
+                acceptsArgs: true)
+        } + (1...24).map { index in
+            let name = "report-\(index)"
+            return OpenClawChatCommandChoice(
+                id: name,
+                name: name,
+                textAliases: ["/\(name)"],
+                description: "Prepare report \(index)",
+                source: .skill,
+                acceptsArgs: true)
+        }
+    }
+
     var supportsComposerCapabilities: Bool {
         true
     }

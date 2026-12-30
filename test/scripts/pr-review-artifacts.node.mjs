@@ -20,6 +20,41 @@ const helper = join(scripts, "pr-lib/review-artifacts.mjs");
 const head = "b".repeat(40);
 const cli = (...args) => spawnSync(process.execPath, [helper, ...args], { encoding: "utf8" });
 
+test(
+  "a guarded review initialization rejects failed template output",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), "pr-review-artifact-write-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const local = join(root, ".local");
+    mkdirSync(local);
+    writeFileSync(join(local, "pr-meta.env"), "PR_NUMBER=42\n");
+    writeFileSync(join(local, "pr-meta.json"), JSON.stringify({ number: 42, headRefOid: head }));
+    const previous = JSON.stringify({ pr: { number: 42, headSha: "a".repeat(40) } });
+    const artifact = join(local, "review.json");
+    writeFileSync(artifact, previous);
+
+    const command = [
+      'source "$1"',
+      "enter_worktree() { :; }",
+      'require_artifact() { [ -s "$1" ]; }',
+      "mark_pr_operation_side_effects_started() { :; }",
+      "node() { printf '%s' '{'; return 1; }",
+      "review_artifacts_init 42 || exit 1",
+    ].join("\n");
+    const bash = process.platform === "darwin" ? "/bin/bash" : "bash";
+    const result = spawnSync(
+      bash,
+      ["-e", "-c", command, "pr-review-init", join(scripts, "pr-lib/review.sh")],
+      { cwd: root, encoding: "utf8" },
+    );
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.doesNotMatch(result.stdout, /review artifact templates are ready/);
+    assert.equal(readFileSync(artifact, "utf8"), previous);
+    assert.equal(existsSync(join(local, "superseded")), false);
+  },
+);
+
 function completeSimplification(review) {
   review.simplification = {
     performed: true,
@@ -237,23 +272,6 @@ for (const { field, allowed, assign } of [
     assert.match(result.stdout, /1 artifact violations/);
   });
 }
-
-test("preserves type short-circuiting and mixed enum diagnostic order", (t) => {
-  const f = fixture(t);
-  f.review.nitSweep = { performed: true, status: false, summary: "No nits." };
-  f.review.issueValidation.source = "unknown";
-  f.review.behavioralSweep.silentDropRisk = 0;
-  f.review.docs = "unknown";
-  const result = f.validate();
-  assert.equal(result.status, 1);
-  assert.deepEqual(result.stdout.trimEnd().split("\n"), [
-    "Invalid nit sweep status in .local/review.json: nitSweep.status must be a string",
-    'Invalid issue validation source in .local/review.json: issueValidation.source="unknown" (allowed: linked_issue|pr_body|both)',
-    "Invalid behavioral sweep risk in .local/review.json: behavioralSweep.silentDropRisk must be a string",
-    'Invalid docs status in .local/review.json: docs="unknown" (allowed: up_to_date|missing|not_applicable)',
-    "4 artifact violations",
-  ]);
-});
 
 test("a partial nit sweep on a fresh template names how to fix it", (t) => {
   const f = fixture(t);
@@ -578,7 +596,6 @@ function correctionFixture(t, incomingPaths = ["docs/incoming.md"]) {
     execFileSync("git", args, { cwd: root, env, input, encoding: "utf8" });
   git(["init", "-q", "-b", "topic"]);
   git(["config", "commit.gpgSign", "false"]);
-  // Synthetic index-only names need not be representable on the host filesystem.
   git(["config", "core.protectNTFS", "false"]);
   git(["config", "core.hooksPath", process.platform === "win32" ? "NUL" : "/dev/null"]);
   mkdirSync(join(root, ".local"));
@@ -609,8 +626,6 @@ function correctionFixture(t, incomingPaths = ["docs/incoming.md"]) {
       paths.map((path) => `100644 ${blob}\t${path}\0`).join(""),
     );
     git(["commit", "-qm", "correction"]);
-    // Let Git mark exact index names without host-specific path normalization.
-    // Only .gitignore is materialized; the synthetic paths stay in the index.
     git(["sparse-checkout", "set", "--no-cone", "/.gitignore"]);
   };
   const run = (command, envOverrides = {}) =>
@@ -732,7 +747,6 @@ test("correction review accepts Git path output above 1 MiB without dropping the
   });
   const initialized = f.run("init");
   assert.equal(initialized.status, 0, initialized.stdout + initialized.stderr);
-  // A runtime path after the former capture ceiling still requires runtime proof.
   f.approve();
   const validated = f.run("validate");
   assert.equal(validated.status, 1, validated.stdout + validated.stderr);

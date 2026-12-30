@@ -61,6 +61,7 @@ type PromptCacheTracker = {
   sessionKey?: string;
   history: PromptHistoryFingerprint[];
   historyBytes: number;
+  minimumAnchorIndex: number;
   declaredRewrites?: Set<PromptHistoryRewriteReason>;
   snapshot: PromptCacheSnapshot;
   lastCacheRead: number | null;
@@ -335,9 +336,12 @@ export function beginPromptCacheObservation(
     }
   }
   const immediate = (previous && diffSnapshots(previous.snapshot, snapshot)) || [];
+  const declaredRewrite = Boolean(previous?.declaredRewrites?.size);
   const changes = previous
     ? [
-        ...(previous.unmeasuredChanges ?? []),
+        ...(previous.unmeasuredChanges?.filter(
+          (change) => !declaredRewrite || change.code !== "historyRewrite",
+        ) ?? []),
         ...(previous.pendingChanges?.filter(
           (change) => change.code === "aggregateToolResultTruncation",
         ) ?? []),
@@ -354,15 +358,22 @@ export function beginPromptCacheObservation(
     ? previous.history.findIndex((message, index) => message !== history[index])
     : -1;
   const violation =
-    previous && divergence >= 0 && !restarted && !previous.declaredRewrites?.size
+    previous && divergence >= 0 && !restarted && !declaredRewrite
       ? findHistoryRewrite(previous, history, divergence)
       : undefined;
   if (violation) {
     changes.push(violation);
   }
   const pendingChanges = [...new Map(changes.map((change) => [change.code, change])).values()];
+  const prefixRejections = [
+    ...immediate.map(({ code }) => code),
+    ...(divergence < 0 ? [] : ["history"]),
+    ...(previous?.declaredRewrites?.has("compaction") ? ["compaction"] : []),
+  ];
+  const prefixUnchanged = previous !== undefined && prefixRejections.length === 0;
   const tracker: PromptCacheTracker = {
     sessionId: params.sessionId,
+    minimumAnchorIndex: prefixUnchanged ? previous.minimumAnchorIndex : history.length,
     sessionKey: params.sessionKey?.trim(),
     history,
     historyBytes,
@@ -415,7 +426,9 @@ export function beginPromptCacheObservation(
   }
   return {
     snapshot,
-    prefixUnchanged: previous !== undefined && divergence < 0,
+    prefixUnchanged,
+    prefixRejections,
+    minimumAnchorIndex: tracker.minimumAnchorIndex,
     changes: tracker.pendingChanges,
     previousCacheRead: previous?.lastCacheRead ?? null,
     previousCacheWrite: previous?.lastCacheWrite,

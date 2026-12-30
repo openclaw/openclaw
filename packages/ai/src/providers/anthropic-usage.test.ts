@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { calculateCost } from "../model-utils.js";
 import type { Usage } from "../types.js";
 import { createZeroUsage } from "../usage.test-support.js";
 import {
+  applyAnthropicFastModePricing,
   applyAnthropicMessageDeltaUsage,
   applyAnthropicMessageStartUsage,
   readAnthropicCacheWriteUsage,
   readLastAnthropicIterationUsage,
 } from "./anthropic-usage.js";
+import { makeProviderModel } from "./provider-model.test-support.js";
 
 const buckets = (values?: readonly [number?, number?]) =>
   values && {
@@ -104,6 +107,86 @@ describe("Anthropic usage", () => {
       },
     });
   });
+  it.each([
+    [undefined, 40],
+    [40, 0],
+    [40, 80],
+  ] as const)(
+    "reconciles an inclusive prompt when only the cache read changes from %s to %s",
+    (initial, next) => {
+      const model = { compat: { inputTokensIncludeCacheRead: true } };
+      const usage = createZeroUsage();
+      const start = applyAnthropicMessageStartUsage(
+        usage,
+        {
+          input_tokens: 100,
+          cache_read_input_tokens: initial,
+          output_tokens: 0,
+        },
+        model,
+      );
+      applyAnthropicMessageDeltaUsage(usage, { cache_read_input_tokens: next }, start, model);
+      applyAnthropicMessageDeltaUsage(usage, { output_tokens: 2 }, start, model);
+      expect(usage).toMatchObject({
+        input: 100 - next,
+        cacheRead: next,
+        cacheTelemetry: { state: "available" },
+        totalTokens: 102,
+        contextUsage: { state: "available", promptTokens: 100, totalTokens: 102 },
+      });
+    },
+  );
+
+  it("keeps an explicit aggregate and requires both lifetimes before deriving a count", () => {
+    for (const aggregate of [undefined, 0, 55]) {
+      const usage = createZeroUsage();
+      const start = applyAnthropicMessageStartUsage(usage, {
+        input_tokens: 100,
+        output_tokens: 0,
+        cache_read_input_tokens: 10,
+        cache_creation_input_tokens: aggregate,
+        cache_creation: buckets([6]),
+      });
+      expect(usage.cacheWrite).toBe(aggregate ?? 0);
+      applyAnthropicMessageDeltaUsage(
+        usage,
+        { cache_creation: buckets([undefined, 4]), output_tokens: 1 },
+        start,
+      );
+      expect(usage.cacheWrite).toBe(aggregate ?? 10);
+      expect(usage.totalTokens).toBe(111 + (aggregate ?? 10));
+    }
+  });
+
+  it("combines independently reported lifetime buckets only in the absence of an aggregate", () => {
+    const usage = createZeroUsage();
+    const start = applyAnthropicMessageStartUsage(usage, {
+      input_tokens: 100,
+      output_tokens: 0,
+      cache_read_input_tokens: 0,
+      cache_creation: buckets([6]),
+    });
+    applyAnthropicMessageDeltaUsage(
+      usage,
+      { output_tokens: 2, cache_creation: buckets([undefined, 4]) },
+      start,
+    );
+    expect(usage).toMatchObject({
+      cacheWrite: 10,
+      cacheWrite5m: 6,
+      cacheWrite1h: 4,
+      totalTokens: 112,
+      contextUsage: { state: "available", promptTokens: 110, totalTokens: 112 },
+    });
+    applyAnthropicMessageDeltaUsage(
+      usage,
+      { cache_creation_input_tokens: 0, output_tokens: 3 },
+      start,
+    );
+    applyAnthropicMessageDeltaUsage(usage, { output_tokens: 4 }, start);
+    expect(usage).toMatchObject({ cacheWrite: 0, totalTokens: 104 });
+  });
+
   it("subtracts the last cache read when an inclusive delta omits it", () => {
     const usage = createZeroUsage();
     const inclusive = { compat: { inputTokensIncludeCacheRead: true } };
@@ -417,5 +500,35 @@ describe("Anthropic usage", () => {
       expect(omittedMarker).toEqual({ state: "unavailable" });
       expect(explicitMarker).toEqual({ state: "available" });
     });
+  });
+
+  it("preserves unpriced cost coverage when scaling Anthropic fast-mode pricing", () => {
+    const cost = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 0 };
+    const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const model = makeProviderModel("anthropic-messages", "anthropic", "claude-opus-5", {
+      cost: {
+        ...cost,
+        unpriced: ["cacheWrite"],
+        tieredPricing: [
+          { range: [0, 200_000], ...cost },
+          { range: [200_000, Infinity], ...cost, input: 10 },
+        ],
+      },
+    });
+    const fast = applyAnthropicFastModePricing(model);
+    expect(fast.cost.unpriced).toEqual(["cacheWrite"]);
+    expect(fast.cost.unpriced).not.toBe(model.cost.unpriced);
+    const usage: Usage = { ...createZeroUsage(), input: 1_000, cacheRead: 250_000 };
+    Object.assign(usage, { cacheWrite: 20_000, cacheWrite1h: 5_000 });
+    const partial = calculateCost(fast, usage);
+    expect([partial.cacheWrite, partial.total, partial.status]).toEqual([0, 0.27, "partial"]);
+    const all = applyAnthropicFastModePricing({
+      ...model,
+      cost: { ...zero, unpriced: ["input", "output", "cacheRead", "cacheWrite"] },
+    });
+    const unavailable = calculateCost(all, { ...createZeroUsage(), input: 1_000 });
+    expect([unavailable.total, unavailable.status]).toEqual([0, "unavailable"]);
+    const empty = applyAnthropicFastModePricing({ ...model, cost: { ...cost, unpriced: [] } });
+    expect(empty.cost).not.toHaveProperty("unpriced");
   });
 });

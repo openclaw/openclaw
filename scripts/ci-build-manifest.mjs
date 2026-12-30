@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { resolveTestGitCommits } from "../.github/actions/git-owner/test-prerequisites.mjs";
 import {
   getChangedPathFacts as getHarnessChangedPathFacts,
+  isConfigurableTimeoutSource,
   isTestFileTarget,
 } from "./lib/changed-path-facts.mjs";
 import { blacksmithRunnerLabel } from "./lib/ci-blacksmith-capacity.mjs";
@@ -137,7 +138,9 @@ const parseCiEnvFlag = (value, fallback = false) => {
   }
   return fallback;
 };
-const fullUiPullRequest = ordinaryPullRequest && parseCiEnvFlag(process.env.OPENCLAW_CI_FULL);
+const prUiCoverage = eventName === "pull_request";
+const fullUiPullRequest = prUiCoverage && parseCiEnvFlag(process.env.OPENCLAW_CI_FULL);
+const admitUiRealGateway = !prUiCoverage || fullUiPullRequest;
 
 const pluginContractPlan = await importTargetPlan(
   existsSync("./scripts/lib/plugin-contract-test-plan.mts")
@@ -155,15 +158,16 @@ const createPluginContractTestShards =
           task: "contracts-plugins",
         },
       ];
+const fullBoat = process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat";
+const nodeTestIncludes = (shard) => [
+  ...(shard.includePatterns ?? []),
+  ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
+];
 const createMatrix = (include) => ({
   include: include.map((row) => {
-    const capacity =
-      process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat"
-        ? resolveBoatNodeTestCapacity(row.runner, row.check_name, undefined, [
-            ...(row.includePatterns ?? []),
-            ...(row.groups ?? []).flatMap((group) => group.includePatterns ?? []),
-          ])
-        : undefined;
+    const capacity = fullBoat
+      ? resolveBoatNodeTestCapacity(row.runner, row.check_name, undefined, nodeTestIncludes(row))
+      : undefined;
     if (capacity) {
       return { ...row, runner: capacity.runner, runner_label: capacity.runner };
     }
@@ -300,10 +304,9 @@ const nativeGeneratedOnly =
   (
     await import(fromTarget("./scripts/lib/ci-native-generated-scope.mjs"))
   ).isNativeGeneratedOnlyChange(changedPaths);
+const docsOrDataOnly = docsOnly || nodeDataOnly || nativeGeneratedOnly;
 const runNode =
-  !nodeDataOnly &&
-  !nativeGeneratedOnly &&
-  ((scopeEnabled(process.env.OPENCLAW_CI_RUN_NODE) && !docsOnly) || toolingOwnerChange);
+  !docsOrDataOnly && (scopeEnabled(process.env.OPENCLAW_CI_RUN_NODE) || toolingOwnerChange);
 const runNodeFastOnly =
   runNode &&
   !runtimePullRequest &&
@@ -410,7 +413,22 @@ const runMacos =
   !docsOnly &&
   isCanonicalRepository &&
   !releaseFastLane;
+const hasMacosNodePartitions = [1, 2].every((part) => hasPackageScript(`test:macos:ci:${part}`));
+const runMacosCleanup =
+  ordinaryPullRequest &&
+  !nativeGeneratedOnly &&
+  !docsOnly &&
+  isCanonicalRepository &&
+  !releaseFastLane &&
+  hasMacosNodePartitions &&
+  hasPackageScript("test:macos:ci:3") &&
+  changedPaths?.some((file) =>
+    /^src\/commands\/(?:cleanup-(?:path-dependencies|live-state|(?:workspace-)?plan|utils)|uninstall|reset)(?:\.test)?\.ts$/u.test(
+      file,
+    ),
+  );
 const runMacosNode =
+  runMacosCleanup ||
   runMacos ||
   (!ordinaryPullRequest &&
     !nativeGeneratedOnly &&
@@ -461,7 +479,10 @@ let runWindows =
   !runNodeFastOnly &&
   isCanonicalRepository;
 const runSkillsPython =
-  scopeEnabled(process.env.OPENCLAW_CI_RUN_SKILLS_PYTHON) && !docsOnly && !releaseFastLane;
+  parseCiEnvFlag(process.env.OPENCLAW_CI_HAS_SKILLS_PYTHON_TESTS) &&
+  scopeEnabled(process.env.OPENCLAW_CI_RUN_SKILLS_PYTHON) &&
+  !docsOnly &&
+  !releaseFastLane;
 const runControlUiI18n =
   scopeEnabled(process.env.OPENCLAW_CI_RUN_CONTROL_UI_I18N) && !docsOnly && !releaseFastLane;
 let runUiTests =
@@ -493,8 +514,9 @@ const includeReleaseOnlyUiTests =
     compatibilityTarget ||
     changedPaths === null);
 const compactUiE2e = supportsUiE2eProjects && !includeReleaseOnlyUiTests;
+// Full coverage needs ten Control UI shards to stay below the step deadline.
 let uiE2eJobCount = compactUiE2e
-  ? 10
+  ? 11
   : supportsUiE2eProjects
     ? 13
     : usesHostedRunnerProfile
@@ -555,14 +577,23 @@ const androidBenchmarkChanged =
   );
 const supportsFormatCheck = targetWorkflow.split("pnpm format:check").length - 1 >= 2;
 const runFormatCheck = !frozenTarget || supportsFormatCheck;
-let runBaselineRatchets = runNode && !frozenTarget && !releaseFastLane;
-const checksFastCoreTasks = runBaselineRatchets
-  ? ["startup-corpus", "coercion-helpers"].map((task) => ({
-      check_name: `checks-fast-${task}`,
-      runtime: "node",
-      task,
-    }))
-  : [];
+const currentCheckProfile = !frozenTarget && !releaseFastLane;
+const runBaselineRatchets =
+  currentCheckProfile &&
+  (runNode
+    ? (proposedCheckScope?.baselineRatchets ?? true)
+    : ordinaryPullRequest &&
+      !docsOrDataOnly &&
+      proposedCheckScope?.baselineRatchets === true &&
+      changedPaths?.some(isConfigurableTimeoutSource) === true);
+const checksFastCoreTasks =
+  runNode && currentCheckProfile
+    ? ["startup-corpus", "coercion-helpers"].map((task) => ({
+        check_name: `checks-fast-${task}`,
+        runtime: "node",
+        task,
+      }))
+    : [];
 if (runNodeFull && !releaseFastLane) {
   checksFastCoreTasks.push(
     { check_name: "checks-fast-bundled-protocol", runtime: "node", task: "bundled-protocol" },
@@ -631,12 +662,19 @@ process.env.OPENCLAW_CI_TEST_RUNTIME_POLICY = testRuntimeMode;
 const nodeSelectionMode = process.env.OPENCLAW_CI_NODE_SELECTION === "full" ? "full" : "aggressive";
 const nodeSelectionReasons = [];
 let selectedTestTargets;
+let nodeVolumeBaseline;
 const nodeVolumeContext =
   runtimePullRequest && changedPaths !== null
     ? Object.freeze({
         revision: checkoutRevision,
         runtimePolicy: testRuntimeMode,
-        fullPlan: () => createFullNodeTestPlan(),
+        fullPlan: (requestedConfig) => {
+          nodeVolumeBaseline ??=
+            typeof nodeTestPlan.createNodeTestVolumeBaseline === "function"
+              ? nodeTestPlan.createNodeTestVolumeBaseline(fullNodeTestPlanOptions())
+              : (config) => createFullNodeTestPlan({ requestedConfig: config });
+          return nodeVolumeBaseline(requestedConfig);
+        },
         environment: Object.freeze({ ...process.env }),
         eligibility: Object.freeze({
           changedPaths: Object.freeze([...changedPaths]),
@@ -671,6 +709,7 @@ if (runtimePullRequest && runNodeFull) {
     },
   });
 }
+const selectedOwnerTestTargets = selectedTestTargets;
 const selectUiE2eFamily = (family) =>
   fullUiPullRequest ||
   (!docsOnly &&
@@ -685,8 +724,7 @@ const selectUiE2eFamily = (family) =>
       : runUiTests));
 let runControlUiE2e = selectUiE2eFamily("control-ui");
 let runBrowserExtensionE2e = selectUiE2eFamily("browser-extension");
-let runUiRealGateway =
-  (fullUiPullRequest || !ordinaryPullRequest) && selectUiE2eFamily("real-gateway");
+let runUiRealGateway = admitUiRealGateway && selectUiE2eFamily("real-gateway");
 let runUiE2e = runControlUiE2e || runBrowserExtensionE2e;
 const fullIosSimulatorPr = parseCiEnvFlag(process.env.OPENCLAW_CI_IOS_SIMULATOR_FULL);
 const iosSimulatorSelection = resolveIosSimulatorTestSelection(changedPaths, {
@@ -742,6 +780,12 @@ let uiTestGroups =
         includePrExemptRuntimeTests:
           fullUiPullRequest || selectedTestTargets ? true : includePrExemptRuntimeTests,
         changedPaths: changedPaths ?? [],
+        ...(!uiOwnerScope.unit &&
+        !uiOwnerScope.mocked &&
+        !uiOwnerScope.realGateway &&
+        selectedTestTargets
+          ? { selectedTestTargets }
+          : {}),
         ...(uiE2eSelection ? { uiE2eFiles: uiE2eSelection.files } : {}),
       })
     : null;
@@ -755,12 +799,11 @@ if (selectedTestTargets) {
   if (!uiTestGroups) {
     throw new Error("Current PR CI requires UI target groups");
   }
-  const { controlUiE2eTestGlobs, isUiTestTarget, uiE2eRealGatewayTestFiles } = await import(
+  const { controlUiE2eTestGlobs, isUiTestTarget, isUiE2eRealGatewayTestFile } = await import(
     fromTarget("./test/vitest/vitest.ui-paths.mjs")
   );
-  const realGatewayTargets = new Set(uiE2eRealGatewayTestFiles);
-  if (ordinaryPullRequest) {
-    selectedTestTargets = selectedTestTargets.filter((file) => !realGatewayTargets.has(file));
+  if (prUiCoverage) {
+    selectedTestTargets = selectedTestTargets.filter((file) => !isUiE2eRealGatewayTestFile(file));
   }
   const selected = new Set(selectedTestTargets);
   const selectedControlUiFiles = new Set(uiE2eSelection?.files);
@@ -782,12 +825,11 @@ if (selectedTestTargets) {
     e2e: narrowGroups(
       uiTestGroups.e2e,
       (file) =>
-        realGatewayTargets.has(file) ||
+        isUiE2eRealGatewayTestFile(file) ||
         controlUiE2eTestGlobs.some((pattern) => matchesGlob(file, pattern)),
       (file) =>
-        realGatewayTargets.has(file)
-          ? (fullUiPullRequest || !ordinaryPullRequest) &&
-            (uiOwnerScope.realGateway || selected.has(file))
+        isUiE2eRealGatewayTestFile(file)
+          ? admitUiRealGateway && (uiOwnerScope.realGateway || selected.has(file))
           : uiE2eSelection
             ? selectedControlUiFiles.has(file)
             : uiOwnerScope.mocked || selected.has(file),
@@ -795,13 +837,13 @@ if (selectedTestTargets) {
   };
   const uiTargets = uiTestGroups.ui.flatMap((group) => group.includePatterns);
   const e2eTargets = uiTestGroups.e2e.flatMap((group) => group.includePatterns);
-  const controlTargets = e2eTargets.filter((file) => !realGatewayTargets.has(file));
+  const controlTargets = e2eTargets.filter((file) => !isUiE2eRealGatewayTestFile(file));
   runUiTests = uiTargets.length > 0;
   runControlUiE2e = controlTargets.length > 0;
   runBrowserExtensionE2e =
     uiOwnerScope.browser ||
     selected.has("extensions/browser/chrome-extension/bootstrap.chromium.test.ts");
-  runUiRealGateway = e2eTargets.some((file) => realGatewayTargets.has(file));
+  runUiRealGateway = e2eTargets.some((file) => isUiE2eRealGatewayTestFile(file));
   runUiE2e = runControlUiE2e || runBrowserExtensionE2e;
   uiTestShardCount = Math.min(
     3,
@@ -924,8 +966,9 @@ const compactPlanMode = !isCanonicalRepository
       ? "push"
       : undefined;
 const nodeMatrixLimit = mainValidation ? 77 : compactPlanMode === "pull-request" ? 130 : 70;
-function createFullNodeTestPlan(workerShardCount = 0) {
-  return createNodeTestPlan({
+function fullNodeTestPlanOptions({ workerShardCount = 0, requestedConfig } = {}) {
+  return {
+    ...(requestedConfig ? { requestedConfig } : {}),
     includeProofTests: runProofTier,
     includeReleaseOnlyPluginShards: false,
     includeReleaseOnlyToolingShards:
@@ -944,7 +987,10 @@ function createFullNodeTestPlan(workerShardCount = 0) {
         ? undefined
         : nodeMatrixLimit - workerShardCount,
     runnerBackend: nodeRunnerBackend,
-  });
+  };
+}
+function createFullNodeTestPlan(options = {}) {
+  return createNodeTestPlan(fullNodeTestPlanOptions(options));
 }
 let changedNodeTestShards = null;
 /** @type {string | undefined} */
@@ -1009,12 +1055,22 @@ if (runCheckPlan && proposedCheckScope?.types) {
       fromTarget("./scripts/lib/changed-path-facts.mjs")
     );
     const sourceOnlyFallback = compilerPaths.every((file) => file.startsWith("src/"));
+    const testPlannerInputs = new Set([
+      "scripts/lib/ci-node-test-capacity.mts",
+      "scripts/lib/ci-node-test-groups-codec.mts",
+      "scripts/lib/ci-node-test-inventory.mts",
+      "scripts/lib/ci-node-test-plan.mts",
+    ]);
     preserveFullChecks = !changedPaths.every((file) => {
       const facts = getChangedPathFacts(file);
       return (
         path.posix.normalize(file) === file &&
         !file.includes("\\") &&
         ((sourceOnlyFallback && facts.surface === "docs") ||
+          (extensionLintMode === "affected" &&
+            (testPlannerInputs.has(file) ||
+              (file.endsWith(".json") && compilerPaths.includes(file)) ||
+              (facts.isRootTestSource && isTestFileTarget(file)))) ||
           (["source", "package", "ui", "extension"].includes(facts.surface) &&
             (sourceOnlyFallback || (facts.isTestOnly && facts.isChangedLaneTest))))
       );
@@ -1052,7 +1108,6 @@ const extensionLintRows = compactExtensionLint
   : [1, 2, 3, 4, 5, 6].map((stripe) => ({ stripe }));
 const coreTypeRows = (frozenTarget ? [1, 2] : [1, 2, 3, 4, 5]).map((stripe) => ({ stripe }));
 if (proposedCheckScope) {
-  runBaselineRatchets &&= proposedCheckScope.baselineRatchets;
   for (let index = checksFastCoreTasks.length - 1; index >= 0; index--) {
     if (
       !proposedCheckScope.fastTasks.includes(checksFastCoreTasks[index].task) &&
@@ -1100,7 +1155,9 @@ const changedScopeHasQaImpact =
   changedPaths === null ||
   (eventName === "workflow_dispatch" && !releaseGate) ||
   typeof changedNodeTestPlan.hasQaSmokeAffectingChange !== "function" ||
-  changedNodeTestPlan.hasQaSmokeAffectingChange(changedPaths);
+  changedNodeTestPlan.hasQaSmokeAffectingChange(changedPaths, {
+    skipExtensionTests: ordinaryPullRequest && !releaseGate,
+  });
 const changedScopeHasPromptSnapshotImpact =
   changedPaths === null ||
   eventName !== "pull_request" ||
@@ -1129,6 +1186,17 @@ if (
   throw new Error("PostgreSQL conformance test ownership must be a function");
 }
 const { isPostgresConformanceTestTarget } = postgresConformancePlan;
+const privateReloadGraphClear =
+  ordinaryPullRequest &&
+  !releaseGate &&
+  !fullUiPullRequest &&
+  typeof isPostgresConformanceTestTarget === "function" &&
+  Array.isArray(selectedOwnerTestTargets) &&
+  selectedOwnerTestTargets.length > 0 &&
+  selectedOwnerTestTargets.every(
+    (file) =>
+      typeof file === "string" && isTestFileTarget(file) && !isPostgresConformanceTestTarget(file),
+  );
 const postgresConformancePaths = [
   "package.json",
   "pnpm-lock.yaml",
@@ -1248,6 +1316,12 @@ const runPostgresConformance =
       (changedPaths === null ||
         changedPaths.some(
           (file) =>
+            !(
+              privateReloadGraphClear &&
+              (file === "src/gateway/server.plugin-reload-product-fixture.test-support.ts" ||
+                file ===
+                  "src/gateway/server.plugin-reload-send-continuation.product.test-support.ts")
+            ) &&
             !changedNodeTestPlan.isCiDocumentationPath?.(file) &&
             (isPostgresConformanceTestTarget?.(file) ||
               postgresConformancePaths.some(
@@ -1321,6 +1395,18 @@ const runBuildArtifacts =
       runDiscordComponentProof ||
       runGatewayWatch ||
       selectedTuiPty));
+const shareDockerPackage =
+  ordinaryPullRequest &&
+  isCanonicalRepository &&
+  process.env.OPENCLAW_CI_HEAD_REPOSITORY === process.env.OPENCLAW_CI_REPOSITORY &&
+  process.env.GITHUB_RUN_ATTEMPT === "1" &&
+  /^[0-9a-f]{40}$/u.test(checkoutRevision) &&
+  checkoutRevision === process.env.GITHUB_SHA &&
+  !frozenTarget &&
+  !compatibilityTarget &&
+  runBuildArtifacts &&
+  dockerSeedLanes.length > 0 &&
+  publishedDriverUpdate;
 const reuseBrowserExtensionBuild =
   runBrowserExtensionE2e && runBuildArtifacts && !frozenTarget && !compatibilityTarget;
 const reuseControlUiI18nSetup =
@@ -1349,7 +1435,10 @@ const nodeWorkerE2eShards =
 const rawNodeTestShards = runNodeFull
   ? changedNodeTestShards
     ? changedNodeTestShards
-    : [...createFullNodeTestPlan(nodeWorkerE2eShards.length), ...nodeWorkerE2eShards]
+    : [
+        ...createFullNodeTestPlan({ workerShardCount: nodeWorkerE2eShards.length }),
+        ...nodeWorkerE2eShards,
+      ]
   : [];
 if (
   ciQualification &&
@@ -1410,13 +1499,15 @@ if (
   throw new Error("Current PR CI requires target-owned real-Gateway groups");
 }
 const plannedUiRealGatewayShards =
+  runUiRealGateway &&
   uiTestGroups &&
   (!frozenTarget || releaseGate) &&
   typeof uiTestPlan.createUiRealGatewayTestShards === "function"
     ? uiTestPlan.createUiRealGatewayTestShards(
         uiTestGroups.e2e,
         process.env,
-        releaseGate ||
+        mainValidation ||
+          releaseGate ||
           (workflowEventName === "workflow_dispatch" &&
             process.env.OPENCLAW_CI_TARGET_CONTEXT_TARGET === "true")
           ? 3
@@ -1425,17 +1516,16 @@ const plannedUiRealGatewayShards =
     : selectedTestTargets
       ? []
       : [{ shard: 1, shard_count: 1, run_desktop: true, groups: uiTestGroups?.e2e }];
-const uiRealGatewayShards =
-  ordinaryPullRequest && !fullUiPullRequest
-    ? []
-    : selectedTestTargets
-      ? plannedUiRealGatewayShards
-          .map((shard) => ({
-            ...shard,
-            groups: shard.groups?.filter((group) => group.includePatterns?.length > 0),
-          }))
-          .filter((shard) => shard.run_desktop || shard.groups?.length > 0)
-      : plannedUiRealGatewayShards;
+const uiRealGatewayShards = !admitUiRealGateway
+  ? []
+  : selectedTestTargets
+    ? plannedUiRealGatewayShards
+        .map((shard) => ({
+          ...shard,
+          groups: shard.groups?.filter((group) => group.includePatterns?.length > 0),
+        }))
+        .filter((shard) => shard.run_desktop || shard.groups?.length > 0)
+    : plannedUiRealGatewayShards;
 const projectNodeTestGroup = ({
   configs,
   env,
@@ -1540,6 +1630,7 @@ const nodeTestShards = targetNodeTestShards
           "test/scripts/bun-standalone-codegen.test.ts",
           "src/infra/update-retained-runtime-imports.process.test.ts",
           "src/agents/worktrees/filesystem-native.test.ts",
+          "src/process/terminal-pty-node.test.ts",
         ],
         (plan) =>
           plan.configs?.some((config) =>
@@ -1547,6 +1638,7 @@ const nodeTestShards = targetNodeTestShards
               goToolingConfig,
               "test/vitest/vitest.infra.config.ts",
               "test/vitest/vitest.agents-support.config.ts",
+              "test/vitest/vitest.process.config.ts",
             ].includes(config),
           ),
       );
@@ -1575,19 +1667,20 @@ const nodeTestShards = targetNodeTestShards
         targetVolumes = encodeNodeTestGroups(shard.targetVolumes);
       }
     } catch {}
+    // The compiler needs a larger machine on Boat. Hosted runners already have
+    // 16 GiB, so that Boat-only floor must not consume an ordinary CI start.
     let capacity =
-      process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat" ||
+      fullBoat ||
       (remainingBoatNodeJobs > 0 &&
         !shard.requiresDist &&
-        ![
-          ...(shard.includePatterns ?? []),
-          ...(shard.targets ?? []),
-          ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
-        ].includes(BOAT_HOSTED_PREPARED_WORKSPACE))
-        ? resolveBoatNodeTestCapacity(shard.runner, shard.checkName, minTotalMemoryBytes, [
-            ...(shard.includePatterns ?? []),
-            ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
-          ])
+        !shard.targets?.includes(BOAT_HOSTED_PREPARED_WORKSPACE) &&
+        !nodeTestIncludes(shard).includes(BOAT_HOSTED_PREPARED_WORKSPACE))
+        ? resolveBoatNodeTestCapacity(
+            shard.runner,
+            shard.checkName,
+            minTotalMemoryBytes,
+            fullBoat ? nodeTestIncludes(shard) : undefined,
+          )
         : undefined;
     if (capacity && nodeRunnerBackend === "github") {
       capacity =
@@ -1638,15 +1731,19 @@ const nodeTestShards = targetNodeTestShards
       cpu_budget: capacity?.cpuBudget ?? shard.cpuBudget,
       predicted_seconds: shard.predictedTestSeconds ?? shard.predictedSeconds,
       targets: shard.targets,
-      requires_go: shardRequiresTests(shard, ["test/scripts/docs-i18n.test.ts"], (plan) => {
-        if (
-          plan.configs?.length &&
-          plan.configs.every((config) => knownToolingConfigs.has(config))
-        ) {
-          return plan.configs.includes(goToolingConfig);
-        }
-        return (plan.shard_name ?? plan.shardName).startsWith("core-tooling");
-      }),
+      requires_go: shardRequiresTests(
+        shard,
+        ["test/scripts/docs-i18n.test.ts", "test/scripts/install-smoke-candidate-payload.test.ts"],
+        (plan) => {
+          if (
+            plan.configs?.length &&
+            plan.configs.every((config) => knownToolingConfigs.has(config))
+          ) {
+            return plan.configs.includes(goToolingConfig);
+          }
+          return (plan.shard_name ?? plan.shardName).startsWith("core-tooling");
+        },
+      ),
       requires_ripgrep: shardRequiresTests(
         shard,
         [
@@ -1655,10 +1752,12 @@ const nodeTestShards = targetNodeTestShards
           "src/agents/sessions/tools/grep.byte-path.test.ts",
           "src/agents/filesystem-tools-output-contract.test.ts",
           "test/scripts/check-database-worker-ratchet.test.ts",
+          "test/scripts/shrink-ratchet.test.ts",
           "test/scripts/pr-baseline-publication.test.ts",
           "test/scripts/pr-baseline-signing.test.ts",
           "test/scripts/pr-baseline-successor.test.ts",
           "test/scripts/pr-correction-continuation.test.ts",
+          "test/scripts/pr-orphan-refs.test.ts",
         ],
         (plan) =>
           ["agentic-agents-support", "agentic-agents-core-runtime"].includes(
@@ -1679,6 +1778,7 @@ const nodeTestShards = targetNodeTestShards
         shard,
         [
           "test/e2e/qa-lab/runtime/agent-sandboxed-exec-behavior.e2e.test.ts",
+          "test/e2e/qa-lab/runtime/managed-workspace-conflict-recovery.e2e.test.ts",
           "test/e2e/qa-lab/runtime/openclaw-sandbox-workspace-isolation.e2e.test.ts",
         ],
         (plan) => plan.configs?.includes("test/vitest/vitest.e2e.config.ts") ?? false,
@@ -1777,6 +1877,34 @@ if (
   }
 }
 const nodeTestNonDistShards = nodeTestShards.filter((shard) => !shard.requires_dist);
+const nodeTestNonDistMatrix = createMatrix(nodeTestNonDistShards);
+const workerSeedRunner = "blacksmith-8vcpu-ubuntu-2404";
+const workerSeedRows =
+  workflowEventName === "workflow_dispatch" &&
+  ciQualification &&
+  isCanonicalRepository &&
+  process.env.GITHUB_RUN_ATTEMPT === "1" &&
+  /^[0-9a-f]{40}$/u.test(checkoutRevision) &&
+  checkoutRevision === workflowRevision &&
+  !frozenTarget &&
+  !compatibilityTarget
+    ? nodeTestNonDistMatrix.include.filter(
+        (row) =>
+          (row.runner_label ?? row.runner) === workerSeedRunner &&
+          (row.worker_cache_preset ?? "full") === "full" &&
+          row.pretest_build_mode == null &&
+          (row.node_version == null || row.node_version === "24.x") &&
+          !["checks-node-compact-large-9", "checks-node-compact-large-5"].includes(
+            row.base_check_name ?? row.check_name,
+          ),
+      )
+    : [];
+const runNodeWorkerSeed = workerSeedRows.length >= 12;
+if (runNodeWorkerSeed) {
+  workerSeedRows.forEach((row) => {
+    row.shared_worker_seed = true;
+  });
+}
 if (compactPlanMode && nodeTestNonDistShards.length > nodeMatrixLimit) {
   throw new Error(
     `Canonical ${eventName} Node matrix has ${nodeTestNonDistShards.length} jobs, exceeding limit ${nodeMatrixLimit}`,
@@ -1945,7 +2073,23 @@ const manifest = {
   docs_only: docsOnly,
   docs_changed: docsChanged,
   run_node: runNode,
+  run_node_worker_seed: runNodeWorkerSeed,
+  node_shared_matrix: {
+    include: nodeTestNonDistMatrix.include.filter((row) => row.shared_worker_seed),
+  },
+  node_worker_seed_matrix: {
+    include: runNodeWorkerSeed
+      ? [
+          {
+            check_name: "prepare-shared-full-workers",
+            runner: workerSeedRunner,
+            runner_label: workerSeedRunner,
+          },
+        ]
+      : [],
+  },
   run_docker_seed_e2e: dockerSeedLanes.length > 0,
+  share_docker_package: shareDockerPackage,
   docker_seed_lanes: dockerSeedLanes.join(" "),
   run_published_driver_update: publishedDriverUpdate,
   run_macos: runMacos,
@@ -1993,8 +2137,12 @@ const manifest = {
   channel_contracts_matrix: createContractMatrix(channelContractShards, "contracts-channels"),
   run_checks: runNodeFull,
   source_channel_test_env_json: JSON.stringify(sourceChannelTestEnv),
-  run_checks_node_core_nondist: nodeTestNonDistShards.length > 0,
-  checks_node_core_nondist_matrix: createMatrix(nodeTestNonDistShards),
+  run_checks_node_core_nondist: nodeTestNonDistMatrix.include.some(
+    (row) => !row.shared_worker_seed,
+  ),
+  checks_node_core_nondist_matrix: {
+    include: nodeTestNonDistMatrix.include.filter((row) => !row.shared_worker_seed),
+  },
   node_test_group_pools_json: JSON.stringify(nodeTestGroupPools),
   run_checks_node_core_dist: runNodeCoreDist,
   run_check: runCheck,
@@ -2097,20 +2245,22 @@ const manifest = {
   ),
   run_native_i18n: runNativeI18n,
   run_skills_python_job: runSkillsPython,
-  skills_python_targets_json: resolveSkillsPythonTargets(changedPaths, {
-    full: !ordinaryPullRequest || frozenTarget,
-  }),
+  skills_python_targets_json: runSkillsPython
+    ? resolveSkillsPythonTargets(changedPaths, { full: !ordinaryPullRequest || frozenTarget })
+    : [],
   run_checks_windows: runWindows,
   checks_windows_matrix: createMatrix(windowsShards),
   run_macos_node: runMacosNode,
   macos_node_matrix: createMatrix(
     runMacosNode
-      ? [1, 2].every((part) => hasPackageScript(`test:macos:ci:${part}`))
-        ? (hasPackageScript("test:macos:ci:3") ? [1, 2, 3] : [1, 2]).map((part) => ({
-            check_name: `macos-node-${part}`,
-            runtime: "node",
-            task: `test-${part}`,
-          }))
+      ? hasMacosNodePartitions
+        ? (runMacosCleanup ? [3] : hasPackageScript("test:macos:ci:3") ? [1, 2, 3] : [1, 2]).map(
+            (part) => ({
+              check_name: `macos-node-${part}`,
+              runtime: "node",
+              task: `test-${part}`,
+            }),
+          )
         : [{ check_name: "macos-node", runtime: "node", task: "test" }]
       : [],
   ),

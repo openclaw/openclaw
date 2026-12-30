@@ -85,7 +85,9 @@ import {
 import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
   isAmazonErgoModel,
+  resolveBedrockGptEffort,
   resolveBedrockThinkingProfile,
+  resolveOpenAiGptConverseModel,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
 
@@ -355,7 +357,11 @@ function streamBedrock(
       options.signal?.throwIfAborted();
       client = await createBedrockStreamClient(model, options, transport);
       const cachePolicy = resolveBedrockPromptCachePolicy(model);
-      const cacheRetention = resolveBedrockCacheRetention(cachePolicy, options.cacheRetention);
+      const cacheRetention = resolveBedrockCacheRetention(
+        cachePolicy,
+        options,
+        transport ? undefined : model,
+      );
       const cachePoint = resolveBedrockCachePoint(cachePolicy, cacheRetention);
       const additionalModelRequestFields = buildAdditionalModelRequestFields(model, options);
       const thinking = asOptionalRecord(asOptionalRecord(additionalModelRequestFields)?.thinking);
@@ -546,6 +552,13 @@ function streamSimpleBedrockWithTransport(
   options?: SimpleStreamOptions,
   transport?: ConverseProxyTransportFactory,
 ) {
+  return streamBedrock(model, context, resolveBedrockOptions(model, options), transport);
+}
+
+export function resolveBedrockOptions(
+  model: Model<"bedrock-converse-stream">,
+  options?: SimpleStreamOptions,
+): BedrockOptions {
   const base: BedrockOptions = {
     ...options,
     ...buildBaseOptions(model, options, undefined),
@@ -554,7 +567,7 @@ function streamSimpleBedrockWithTransport(
     base.maxTokens = resolveAdaptiveBedrockMaxTokens(model, base.maxTokens);
     base.reasoning = options?.reasoning;
     base.thinkingBudgets = options?.thinkingBudgets;
-    return streamBedrock(model, context, base, transport);
+    return base;
   }
   if (!options?.reasoning || options.reasoning === "off") {
     base.reasoning =
@@ -566,7 +579,7 @@ function streamSimpleBedrockWithTransport(
     if (base.reasoning === "high" || supportsAdaptiveThinking(model)) {
       base.maxTokens = resolveAdaptiveBedrockMaxTokens(model, base.maxTokens);
     }
-    return streamBedrock(model, context, base, transport);
+    return base;
   }
 
   base.reasoning = options.reasoning;
@@ -592,7 +605,7 @@ function streamSimpleBedrockWithTransport(
       }
     }
   }
-  return streamBedrock(model, context, base, transport);
+  return base;
 }
 
 function isClaudeMythosPreviewModelId(modelId?: string): boolean {
@@ -620,7 +633,11 @@ function requiresMandatoryAdaptiveThinking(model: Model<"bedrock-converse-stream
 }
 
 function resolveMandatoryAdaptiveDefault(model: Model<"bedrock-converse-stream">): ThinkingLevel {
-  const defaultLevel = resolveBedrockThinkingProfile(model.id, model.params).defaultLevel;
+  const defaultLevel = resolveBedrockThinkingProfile({
+    provider: model.provider,
+    modelId: model.id,
+    params: model.params,
+  }).defaultLevel;
   switch (defaultLevel) {
     case "minimal":
     case "low":
@@ -800,21 +817,24 @@ function convertMessages(
               break;
             case "thinking": {
               if (c.redacted) {
-                if (!isAnthropicClaudeModel(model)) {
+                const claude = isAnthropicClaudeModel(model);
+                if (!claude && !resolveOpenAiGptConverseModel(model.id, model.params)) {
                   continue;
                 }
-                if (!c.thinkingSignature) {
+                const signature = c.thinkingSignature;
+                const encoded = signature && canonicalizeBase64(signature);
+                if (!encoded) {
+                  if (!claude) {
+                    continue;
+                  }
                   throw new Error(
-                    "Bedrock redacted reasoning block is missing its opaque signature",
+                    signature
+                      ? "Bedrock redacted reasoning block has a malformed opaque signature"
+                      : "Bedrock redacted reasoning block is missing its opaque signature",
                   );
                 }
                 contentBlocks.push({
-                  reasoningContent: {
-                    redactedContent: decodeBedrockBase64(
-                      c.thinkingSignature,
-                      "Bedrock redacted reasoning block has a malformed opaque signature",
-                    ),
-                  },
+                  reasoningContent: { redactedContent: decodeCanonicalBase64(encoded) },
                 });
                 break;
               }
@@ -992,6 +1012,10 @@ function buildAdditionalModelRequestFields(
       ? { reasoning_config: effort === "off" || effort === "minimal" ? "low" : effort }
       : undefined;
   }
+  const gptEffort = resolveBedrockGptEffort(model, options.reasoning);
+  if (gptEffort !== undefined) {
+    return { reasoning: { effort: gptEffort } };
+  }
   const mandatoryAdaptiveThinking = requiresMandatoryAdaptiveThinking(model);
   const reasoning =
     options.reasoning === "off"
@@ -1074,6 +1098,10 @@ function decodeBedrockBase64(data: string, errorMessage: string): Uint8Array {
   if (!canonicalBase64) {
     throw new Error(errorMessage);
   }
+  return decodeCanonicalBase64(canonicalBase64);
+}
+
+function decodeCanonicalBase64(canonicalBase64: string): Uint8Array {
   const binaryString = atob(canonicalBase64);
   const bytes = new Uint8Array(binaryString.length);
   for (let i = 0; i < binaryString.length; i++) {

@@ -17,6 +17,7 @@ const entry: SessionEntry = {
     createdAt: 1,
     updatedAt: 2,
     tokenStart: 100,
+    tokenStartFresh: true,
     tokensUsed: 12,
     tokenBudget: 50,
     continuationTurns: 3,

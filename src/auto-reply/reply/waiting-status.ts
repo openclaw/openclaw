@@ -1,11 +1,18 @@
 import type { AcceptedSessionSpawn } from "../../agents/accepted-session-spawn.js";
+import { listOwnedYieldWaits } from "../../agents/bash-process-registry.js";
+import { adoptExecProgressDraft } from "../../agents/exec-progress-draft.js";
 import { adoptMediaGenerationProgressDraft } from "../../agents/media-generation-activity.js";
 import { isRequiredReplyExpectation, type ReplyCompletion } from "../../agents/reply-completion.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   SubagentRegistryWriteError,
 } from "../../agents/subagents/registry/subagent-registry-persistence.js";
-import type { ProgressContinuationCapability } from "../../channels/progress-continuation.js";
+import {
+  endProgressDraft,
+  type ProgressContinuationCapability,
+  type ProgressContinuationDraft,
+} from "../../channels/progress-continuation.js";
+import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
@@ -15,8 +22,10 @@ import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js"
 import type { PendingContinuationSettlement } from "./get-reply.types.js";
 import { resolveReplyOperationAbortReason } from "./reply-operation-abort.js";
 
-export const STEERED_INPUT_WAITING_STATUS_TEXT =
+const STEERED_INPUT_WAITING_STATUS_TEXT =
   "Got your message. Still working on it; the result will follow.";
+const COMMAND_WAITING_STATUS_TEXT =
+  "A command is still running in the background; I’ll reply when it finishes.";
 
 export function buildWaitingStatusPayload(params: {
   completion: ReplyCompletion;
@@ -24,6 +33,7 @@ export function buildWaitingStatusPayload(params: {
   mediaContinuation?: boolean;
   yieldAcknowledgment?: string;
   yielded?: boolean;
+  runId: string;
   hasVisibleMessageDelivery: boolean;
   steeredInputUnanswered?: boolean;
 }): ReplyPayload | undefined {
@@ -33,7 +43,9 @@ export function buildWaitingStatusPayload(params: {
       ? "I’m continuing this work and will send the result when it is ready."
       : params.steeredInputUnanswered
         ? STEERED_INPUT_WAITING_STATUS_TEXT
-        : undefined);
+        : params.yielded && listOwnedYieldWaits(params.runId).length > 0
+          ? COMMAND_WAITING_STATUS_TEXT
+          : undefined);
   if (
     !isRequiredReplyExpectation(params.completion.expectation) ||
     params.completion.outcome !== "pending" ||
@@ -52,29 +64,77 @@ export function buildWaitingStatusPayload(params: {
   );
 }
 
+function shareProgressDraft(
+  draft: ProgressContinuationDraft,
+  owners: readonly ProgressContinuationCapability["adopt"][],
+): boolean {
+  const [soleOwner, ...otherOwners] = owners;
+  if (soleOwner && otherOwners.length === 0) {
+    return soleOwner(draft);
+  }
+  let holders = owners.length;
+  let adopted = false;
+  let failure: string | undefined;
+  const release = () => {
+    holders--;
+    if (holders === 0 && adopted) {
+      endProgressDraft(draft, failure);
+    }
+  };
+  const shared: ProgressContinuationDraft = {
+    push: (item) => draft.push(item),
+    retire: release,
+    fail: (text) => {
+      failure ??= text;
+      release();
+    },
+  };
+  for (const adopt of owners) {
+    if (adopt(shared)) {
+      adopted = true;
+    } else {
+      release();
+    }
+  }
+  return adopted;
+}
+
 export async function attachWaitingStatusProgressContinuation(params: {
   payload: ReplyPayload;
+  runId: string;
   acceptedSessionSpawns?: readonly AcceptedSessionSpawn[];
   mediaRequester?: { sessionKey: string; agentId?: string };
   operation: ReplyOperation;
 }): Promise<void> {
   const { acceptedSessionSpawns, mediaRequester, operation } = params;
-  let adoptDraft: ProgressContinuationCapability["adopt"];
+  if (hasUnansweredSteeredUserInput(operation)) {
+    return;
+  }
+  const owners: ProgressContinuationCapability["adopt"][] = [];
   if (mediaRequester) {
-    adoptDraft = (draft) =>
-      adoptMediaGenerationProgressDraft(mediaRequester.sessionKey, mediaRequester.agentId, draft);
-  } else if (acceptedSessionSpawns?.length) {
-    const { adoptSubagentProgressDraft } =
-      await import("../../agents/subagents/registry/subagent-progress-draft.js");
-    adoptDraft = (draft) => adoptSubagentProgressDraft(acceptedSessionSpawns, draft);
+    owners.push((draft) =>
+      adoptMediaGenerationProgressDraft(mediaRequester.sessionKey, mediaRequester.agentId, draft),
+    );
   } else {
+    if (acceptedSessionSpawns?.some((spawn) => spawn.expectsCompletionMessage === true)) {
+      const { adoptSubagentProgressDraft } =
+        await import("../../agents/subagents/registry/subagent-progress-draft.js");
+      owners.push((draft) => adoptSubagentProgressDraft(acceptedSessionSpawns, draft));
+    }
+    if (listOwnedYieldWaits(params.runId).length > 0) {
+      owners.push((draft) => adoptExecProgressDraft(params.runId, draft));
+    }
+  }
+  if (owners.length === 0) {
     return;
   }
   let open = true;
   setReplyPayloadMetadata(params.payload, {
     progressContinuation: {
       adopt: (draft) =>
-        open && resolveReplyOperationAbortReason(operation) === undefined && adoptDraft(draft),
+        open &&
+        resolveReplyOperationAbortReason(operation) === undefined &&
+        shareProgressDraft(draft, owners),
       close: () => {
         open = false;
       },
@@ -118,6 +178,7 @@ export async function prepareWaitingStatusContinuation(params: {
   if (payload) {
     await attachWaitingStatusProgressContinuation({
       payload,
+      runId,
       acceptedSessionSpawns,
       mediaRequester: mediaSessionKey
         ? { sessionKey: mediaSessionKey, agentId: followupRun.run.agentId }

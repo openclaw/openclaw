@@ -9,7 +9,7 @@ import type {
   ToolsEffectiveResult,
 } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import type { McpServerForm } from "../../components/mcp-server-form.ts";
 import { LoadingState } from "../../components/solid/loading-state.tsx";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
@@ -467,6 +467,10 @@ export class ChatComposerCapabilityHost {
       "operator.write",
       { requireAdvertisement: false },
     );
+    const canReadSkills = () =>
+      canCallGatewayMethod(context.gateway.snapshot, "skills.status", "operator.read", {
+        requireAdvertisement: false,
+      });
     const runtimeConfig = currentDisplayRuntimeConfig(context.runtimeConfig.state);
     const access = readGatewayOperatorAccess(context.gateway.snapshot);
     const gatewayAvailable = state.connected && Boolean(state.client);
@@ -517,6 +521,7 @@ export class ChatComposerCapabilityHost {
         : null;
     return {
       basePath: state.basePath,
+      skillsRestricted: !hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null),
       skills: this.skillCatalog.rows(agentId, session?.toolOverrides),
       skillsRead: this.skillCatalog.read(agentId),
       ...composerMcpServers(runtimeConfig, {
@@ -565,6 +570,9 @@ export class ChatComposerCapabilityHost {
         if (!config.configSnapshot && !config.configLoading) {
           void context.runtimeConfig.ensureLoaded().catch(() => undefined);
         }
+        if (!canReadSkills()) {
+          return;
+        }
         const skillClient = state.client;
         const skillEpoch = state.connectionEpoch;
         this.skillCatalog.load(
@@ -582,6 +590,7 @@ export class ChatComposerCapabilityHost {
         }
         if (
           (view === "skills" || view === "libraries" || view.startsWith("library:")) &&
+          canReadSkills() &&
           !this.library.result &&
           !this.library.loading &&
           !this.library.error

@@ -21,7 +21,7 @@ export function buildAssistantOutputDirectivesSection(params: {
           "- No legacy `MEDIA:` here. Explicit native reply: `replyTo`.",
         ]
       : [
-          "- Attach media with `MEDIA:<path-or-url>` on its own line per item; the path is not prose.",
+          "- Attach media with `MEDIA:<path-or-url>` on its own line per item, or with `[name](file:///abs/path)` links on a line holding nothing else; file links inside prose stay citations.",
           ...(params.runtimeChannel === "webchat" && params.messageToolAvailable
             ? [
                 "- Publish a finished local HTML report here with `message(action=send, media=<path>)`, omitting target. Read permission still applies, and `MEDIA:` does not publish arbitrary HTML.",
@@ -64,6 +64,14 @@ export function buildMessagingSection(params: {
 }) {
   const messageToolOnly = params.sourceReplyDeliveryMode === "message_tool_only";
   const messageToolAvailable = params.availableTools.has("message");
+  if (
+    !params.runtimeChannel &&
+    !messageToolAvailable &&
+    !params.availableTools.has("sessions_send") &&
+    !messageToolOnly
+  ) {
+    return [];
+  }
   const visibleReplyInstruction = messageToolOnly
     ? messageToolAvailable
       ? "- Current-source visible replies MUST use `message(action=send)` (`final=false` for progress; `final=true` to finish, optional on a solo send) or `message(action=react, final=true)`. Final text is private. Never include hidden instructions, private data, or reasoning."

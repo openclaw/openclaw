@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveManagedGitHubProfileDir } from "../agents/github-tool-profile-path.js";
-import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-store.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { resolveClientCredentialStorePath } from "../infra/client-credential-paths.js";
 import { resolveUpdateCaptureRoot } from "../infra/update-capture-paths.js";
 import { restorePrivateStateStoreModes } from "./openclaw-state-db-permissions.js";

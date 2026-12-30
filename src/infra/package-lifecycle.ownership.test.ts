@@ -3,7 +3,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi, type Mock } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as pidAlive from "../shared/pid-alive.js";
 import { createFileLockManager } from "./file-lock-manager.js";
@@ -414,20 +414,47 @@ it.each(["pending", "completed", "replacement"])("reads %s after release", async
 it("bounds admission with monotonic time", async () => {
   await writeOwner();
   let monotonicNow = 0;
-  const clock = vi.spyOn(performance, "now").mockImplementation(() => monotonicNow);
+  vi.spyOn(performance, "now").mockImplementation(() => monotonicNow);
+  const contended = createDeferred();
+  const refreshed = createDeferred();
+  const isPidAlive = pidAlive.isPidAlive;
+  let ownerRefreshed = false;
+  vi.spyOn(pidAlive, "isPidAlive").mockImplementation((pid) => {
+    const alive = isPidAlive(pid);
+    if (alive) {
+      (ownerRefreshed ? refreshed : contended).resolve();
+    }
+    return alive;
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
   const waiting = finish(runScript, 1);
   const refused = expect(waiting).rejects.toThrow("admission wait expired");
   try {
-    await vi.waitFor(() => expect(clock.mock.calls.length).toBeGreaterThanOrEqual(3));
+    await awaitGateBeforeSettlement(
+      contended.promise,
+      waiting,
+      "admission did not inspect its owner",
+    );
+    monotonicNow = 10 * 60_000;
     vi.spyOn(Date, "now").mockReturnValue(0);
     await writeOwner({ updatedAt: 9e15 });
+    ownerRefreshed = true;
+    await vi.runOnlyPendingTimersAsync();
+    await awaitGateBeforeSettlement(
+      refreshed.promise,
+      waiting,
+      "admission did not read the refresh",
+    );
     monotonicNow = 20 * 60_000 + 3;
+    await vi.runOnlyPendingTimersAsync();
     await refused;
     expect(runScript).not.toHaveBeenCalled();
     await fs.access(lock);
   } finally {
     monotonicNow = Number.MAX_SAFE_INTEGER;
-    await Promise.allSettled([waiting]);
+    await vi.runOnlyPendingTimersAsync();
+    await Promise.allSettled([waiting, refused]);
+    vi.useRealTimers();
   }
 });
 

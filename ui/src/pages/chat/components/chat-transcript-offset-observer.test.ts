@@ -54,6 +54,7 @@ function offsetOwner(
     releaseAnchor: () => {},
     motionSettled: () => {},
     canFollowEnd: () => false,
+    followEnd: () => {},
     isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
     cancelScroll: () => {},
     onLayoutCorrection: () => {},
@@ -64,6 +65,58 @@ function offsetOwner(
     ...overrides,
   };
 }
+
+it.each(["instant", "smooth", "cancelled", "end"] as const)(
+  "hands a revealed message to the reader only on arrival: %s",
+  (arrival) => {
+    const element = document.createElement("div");
+    Object.defineProperties(element, {
+      clientHeight: { value: 300 },
+      scrollHeight: { value: 1000 },
+    });
+    const state = new TranscriptOffsetState();
+    const virtualizer = offsetVirtualizer(element, 100);
+    virtualizer.targetWindow = window;
+    const pinMessage = vi.fn();
+    const onReaderScroll = vi.fn();
+    onTestFinished(
+      observeTranscriptOffset(
+        offsetOwner(state, element, { pinMessage, onReaderScroll }),
+        virtualizer,
+        () => {},
+      ),
+    );
+    const anchor = { messageKey: "original", rowKey: "original-row", top: 150 };
+    const offset = arrival === "end" ? 700 : 400;
+    state.scrollCommand = {
+      target: "message-offset",
+      behavior: arrival === "smooth" ? "smooth" : "auto",
+      offset,
+      anchor,
+    };
+    state.recordProgrammaticScroll?.(0, 0, false);
+    expect(pinMessage).not.toHaveBeenCalled();
+    if (arrival === "cancelled") {
+      state.scrollCommand = null;
+    }
+    element.scrollTop = offset;
+    if (arrival === "smooth") {
+      element.dispatchEvent(new Event("scroll"));
+    } else {
+      state.recordProgrammaticScroll?.(0, offset, false);
+    }
+    expect(state.scrollCommand).toBeNull();
+    if (arrival === "instant" || arrival === "smooth") {
+      expect(pinMessage).toHaveBeenCalledExactlyOnceWith(anchor);
+      expect(onReaderScroll).toHaveBeenCalledWith(false);
+    } else {
+      expect(pinMessage).not.toHaveBeenCalled();
+      if (arrival === "end") {
+        expect(onReaderScroll).toHaveBeenCalledWith(true);
+      }
+    }
+  },
+);
 
 it("waits for measured rows before renewing a growing end destination", () => {
   const element = document.createElement("div");
@@ -120,7 +173,7 @@ it("keeps a shorter end request smooth while the native viewport is still travel
   expect(nativeScroll).toHaveBeenCalledExactlyOnceWith({ top: 943, behavior: "smooth" });
 });
 
-function createWheelForecastObserver() {
+function observedTranscript() {
   const element = document.createElement("div");
   Object.defineProperties(element, {
     clientHeight: { value: 300 },
@@ -131,13 +184,11 @@ function createWheelForecastObserver() {
   const virtualizer = offsetVirtualizer(element, 120);
   virtualizer.scrollOffset = 1000;
   virtualizer.targetWindow = window;
-  const onWheel = vi.fn();
-  const onOffset = vi.fn();
+  const onReaderScroll = vi.fn();
   onTestFinished(
     observeTranscriptOffset(
       offsetOwner(state, element, {
-        onOffset,
-        onWheel,
+        onReaderScroll,
       }),
       virtualizer,
       (offset) => {
@@ -145,13 +196,11 @@ function createWheelForecastObserver() {
       },
     ),
   );
-  onWheel.mockClear();
-  onOffset.mockClear();
-  return { element, state, virtualizer, onWheel, onOffset };
+  return { element, state, onReaderScroll };
 }
 
 it("releases detached contacts without losing another contact on the same target", () => {
-  const { element, state } = createWheelForecastObserver();
+  const { element, state } = observedTranscript();
   document.body.append(element);
   onTestFinished(() => element.remove());
   const target = element.appendChild(document.createElement("p"));
@@ -176,34 +225,15 @@ it("releases detached contacts without losing another contact on the same target
 });
 
 it.each([
-  { name: "pixel", options: {}, expected: true },
-  { name: "horizontal", options: { deltaX: 300 }, expected: false },
-  { name: "line", options: { deltaMode: WheelEvent.DOM_DELTA_LINE }, expected: false },
-  { name: "page", options: { deltaMode: WheelEvent.DOM_DELTA_PAGE }, expected: false },
-  { name: "zoom", options: { ctrlKey: true }, expected: false },
-  { name: "meta", options: { metaKey: true }, expected: false },
-  { name: "alt", options: { altKey: true }, expected: false },
-  { name: "shift", options: { shiftKey: true }, expected: false },
-])("forecasts eligible $name wheel input without consuming it", ({ options, expected }) => {
-  const { element, virtualizer, onWheel } = createWheelForecastObserver();
-  const event = new WheelEvent("wheel", { deltaY: 240, cancelable: true, ...options });
-  element.dispatchEvent(event);
-  expect(onWheel.mock.calls).toEqual(expected ? [[240]] : []);
-  expect(event.defaultPrevented).toBe(false);
-  expect(element.scrollTop).toBe(1000);
-  expect(virtualizer.scrollOffset).toBe(1000);
-});
-
-it.each([
   { name: "consumed", top: 50, behavior: "auto", cancelled: false, expected: false },
   { name: "chained", top: 0, behavior: "auto", cancelled: false, expected: true },
   { name: "contained", top: 0, behavior: "contain", cancelled: false, expected: false },
   { name: "blocked", top: 0, behavior: "none", cancelled: false, expected: false },
   { name: "cancelled", top: 0, behavior: "auto", cancelled: true, expected: false },
 ])(
-  "forecasts only $name nested wheel movement that can reach the transcript",
+  "follows only $name nested wheel movement that can reach the transcript",
   ({ top, behavior, cancelled, expected }) => {
-    const { element, onWheel } = createWheelForecastObserver();
+    const { element, onReaderScroll } = observedTranscript();
     const nested = document.createElement("div");
     nested.style.overflowY = "auto";
     nested.style.overscrollBehaviorY = behavior;
@@ -219,24 +249,7 @@ it.each([
     nested.dispatchEvent(
       new WheelEvent("wheel", { deltaY: -240, bubbles: true, cancelable: true }),
     );
-    expect(onWheel.mock.calls).toEqual(expected ? [[-240]] : []);
-  },
-);
-
-it.each([
-  { direction: 1, consumed: 100, remaining: 140 },
-  { direction: -1, consumed: 100, remaining: 140 },
-  { direction: 1, consumed: 240, remaining: 0 },
-  { direction: -1, consumed: 240, remaining: 0 },
-])(
-  "retains the wheel input after discounting $consumed px of native travel ($direction)",
-  ({ direction, consumed, remaining }) => {
-    const { element, virtualizer, onWheel, onOffset } = createWheelForecastObserver();
-    element.scrollTop += direction * consumed;
-    element.dispatchEvent(new WheelEvent("wheel", { deltaY: direction * 240 }));
-    expect(onOffset).toHaveBeenCalledExactlyOnceWith(direction * consumed);
-    expect(onWheel).toHaveBeenCalledExactlyOnceWith(direction * remaining);
-    expect(virtualizer.scrollOffset).toBe(1000 + direction * consumed);
+    expect(onReaderScroll.mock.calls).toEqual(expected ? [[false]] : []);
   },
 );
 
@@ -276,6 +289,51 @@ it("keeps maintenance and active commands owned until the committed viewport set
   element.scrollTop = 800;
   expect(isTranscriptProgrammaticScroll(state, element)).toBe(false);
 });
+
+it.each(["arrival", "travelling", "interrupted"] as const)(
+  "renews a smooth Latest request only at its former end after row growth (%s)",
+  (phase) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const element = document.createElement("div");
+    let height = 1000;
+    Object.defineProperties(element, {
+      clientHeight: { value: 200 },
+      scrollHeight: { get: () => height },
+    });
+    const state = new TranscriptOffsetState();
+    const issued = element.scrollHeight - element.clientHeight;
+    const command = { target: "end", behavior: "smooth", offset: issued } as const;
+    state.scrollCommand = command;
+    const virtualizer = offsetVirtualizer(element, 40);
+    virtualizer.targetWindow = window;
+    const followEnd = vi.fn();
+    const cancelScroll = vi.fn(() => {
+      state.scrollCommand = null;
+    });
+    onTestFinished(
+      observeTranscriptOffset(
+        offsetOwner(state, element, { canFollowEnd: () => true, followEnd, cancelScroll }),
+        virtualizer,
+        vi.fn(),
+      ),
+    );
+
+    height += 40;
+    element.scrollTop = phase === "travelling" ? issued - 2 : issued;
+    element.dispatchEvent(new Event("scroll"));
+    expect(followEnd).not.toHaveBeenCalled();
+    if (phase === "interrupted") {
+      element.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
+    }
+    vi.advanceTimersByTime(virtualizer.options.isScrollingResetDelay);
+    expect(followEnd).toHaveBeenCalledTimes(phase === "arrival" ? 1 : 0);
+    expect(state.scrollCommand).toBe(phase === "interrupted" ? null : command);
+    expect(cancelScroll).not.toHaveBeenCalledWith(true);
+  },
+);
 
 it.each([undefined, 1000])(
   "keeps latest through a temporary native end clamp (issued target: %s)",
@@ -522,6 +580,10 @@ it("keeps a scroll key's native input until its own scroll goes idle", () => {
     new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }),
   );
   vi.advanceTimersByTime(1_000);
+  expect(state.nativeInputActive).toBe(true);
+  element.scrollTop = 400;
+  element.dispatchEvent(new Event("scroll"));
+  element.dispatchEvent(new Event("scrollend"));
   expect(state.nativeInputActive).toBe(true);
   element.scrollTop = 0;
   element.dispatchEvent(new Event("scroll"));

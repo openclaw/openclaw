@@ -25,6 +25,7 @@ import {
   androidReleaseCommandFacts,
   androidReleaseErrorFacts,
   androidReleaseNativeFacts,
+  androidReleasePhoneReaderFacts,
 } from "./lib/android-release-e2e-diagnostics.js";
 import {
   ANDROID_RELEASE_APPLICATION_ID,
@@ -1077,7 +1078,13 @@ export async function main(argv = process.argv.slice(2)) {
               10_000,
               { cleanup: true },
             );
-            JSON.parse(facts);
+            const capture: unknown = JSON.parse(facts);
+            if (device.role === "phone" && stage === "phone-reader") {
+              const summary = androidReleasePhoneReaderFacts(capture);
+              if (summary) {
+                diagnostic(captureName, summary);
+              }
+            }
             await writeFile(path.join(root, `${captureName}.private.json`), facts);
             await command(
               adb,

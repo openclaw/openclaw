@@ -493,11 +493,17 @@ function prepareCompactionSource<
   );
   const keepRecentTokens = Math.min(
     Number.MAX_SAFE_INTEGER,
-    settings.keepRecentTokens / triggerUnitScale + resetPreludeTokens,
+    settings.keepRecentTokens === 0 && constraints?.budget
+      ? 0
+      : settings.keepRecentTokens / triggerUnitScale + resetPreludeTokens,
   );
 
   const cutPoint = source.cut(effectiveEntries, boundaryStart, boundaryEnd, keepRecentTokens);
-  if (cutPoint.firstKeptEntryIndex === boundaryEnd) {
+  const emptyTailEntryId =
+    cutPoint.firstKeptEntryIndex === boundaryEnd && !constraints?.requestBoundary?.preserve
+      ? constraints?.storedHistory?.emptyTailEntryId
+      : undefined;
+  if (cutPoint.firstKeptEntryIndex === boundaryEnd && !emptyTailEntryId) {
     return err(
       new CompactionError(
         "summarization_failed",
@@ -506,7 +512,8 @@ function prepareCompactionSource<
     );
   }
   const firstKeptEntry = effectiveEntries[cutPoint.firstKeptEntryIndex];
-  if (!firstKeptEntry?.id) {
+  const firstKeptEntryId = firstKeptEntry?.id ?? emptyTailEntryId;
+  if (!firstKeptEntryId) {
     return err(
       new CompactionError(
         "invalid_session",
@@ -514,12 +521,16 @@ function prepareCompactionSource<
       ),
     );
   }
-  const firstKeptEntryId = firstKeptEntry.id;
 
-  const historyEnd = cutPoint.isSplitTurn ? cutPoint.turnStartIndex : cutPoint.firstKeptEntryIndex;
+  const historyEnd = constraints?.storedHistory
+    ? boundaryEnd
+    : cutPoint.isSplitTurn
+      ? cutPoint.turnStartIndex
+      : cutPoint.firstKeptEntryIndex;
   const messagesToSummarize: M[] = [...resetPreludeMessages];
   const turnPrefixMessages: M[] = [];
-  for (let i = boundaryStart; i < cutPoint.firstKeptEntryIndex; i++) {
+  const summarizeEnd = constraints?.storedHistory ? boundaryEnd : cutPoint.firstKeptEntryIndex;
+  for (let i = boundaryStart; i < summarizeEnd; i++) {
     const entry = effectiveEntries.at(i);
     const msg = entry ? source.message(entry) : undefined;
     if (msg && entry) {

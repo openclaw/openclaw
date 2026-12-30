@@ -64,6 +64,7 @@ export async function prepareEmbeddedAttemptPromptPreflight(input: {
     contextTokenBudget: input.contextTokenBudget,
     reserveTokens: input.reserveTokens,
     toolResultMaxChars: input.toolResultMaxChars,
+    route: { provider: attempt.provider, id: attempt.modelId },
     ...(typeof input.toolSchemaTokens === "number"
       ? { toolSchemaTokens: input.toolSchemaTokens }
       : {}),

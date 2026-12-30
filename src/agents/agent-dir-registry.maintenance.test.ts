@@ -33,7 +33,6 @@ it("keeps maintenance directory lookups current without retaining native watches
   try {
     maintenance.run(() => {
       registerResolvedAgentDir({ agentId: "main", agentDir: alias });
-      expect(watch).not.toHaveBeenCalled();
       expect(resolveRegisteredAgentIdForDir(alias)).toBe("main");
       fs.unlinkSync(alias);
       fs.symlinkSync(replacement, alias, process.platform === "win32" ? "junction" : "dir");

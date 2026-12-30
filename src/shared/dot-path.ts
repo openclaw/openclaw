@@ -86,6 +86,11 @@ export function tokenizeConcreteConfigPath(raw: string): ParsedConcreteConfigPat
   if (!trimmed) {
     throw new Error("Path is empty.");
   }
+  if (trimmed === ".") {
+    throw new Error(
+      'Invalid path ".": a config path names a setting such as gateway.port, not the whole config.',
+    );
+  }
   const parts: ConcreteConfigPathSegment[] = [];
   const quotedNumericSegments = new Set<number>();
   let current = "";

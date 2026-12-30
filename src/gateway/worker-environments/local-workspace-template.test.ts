@@ -63,6 +63,7 @@ import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
 const mocks = vi.hoisted(() => ({
   backend: vi.fn(),
+  identity: vi.fn<() => Promise<{ key: string; docker: { workdir: string } } | undefined>>(),
   install: vi.fn<typeof prepareSandboxDependencyTemplate>(),
   preparation: vi.fn(),
 }));
@@ -77,10 +78,7 @@ vi.mock("../../agents/worktrees/filesystem-backend.js", () => ({
 }));
 // mock-isolation: The installer writes synthetic dependencies; no real container engine is used.
 vi.mock("../../agents/sandbox/dependency-template.js", () => ({
-  resolveSandboxDependencyTemplateIdentity: async () => ({
-    key: "pinned-guest-image",
-    docker: { workdir: "/workspace" },
-  }),
+  resolveSandboxDependencyTemplateIdentity: mocks.identity,
   prepareSandboxDependencyTemplate: mocks.install,
   retireSandboxDependencyTemplate: async () => {},
 }));
@@ -176,6 +174,10 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.backend.mockResolvedValue(createCopyWorktreeBackend());
+  mocks.identity.mockResolvedValue({
+    key: "pinned-guest-image",
+    docker: { workdir: "/workspace" },
+  });
   mocks.install.mockImplementation(async ({ directory }) => {
     await expectMissing(directory, ...hostSecrets);
     return installFiles(directory, {
@@ -830,6 +832,9 @@ it("prepares the exact non-default commit after a source-only chat starts", asyn
     await withinTest(install.waitForStart(preparation), signal);
     using concurrent = await start("concurrent");
     assert(concurrent);
+    // The only ready generation sits across a .gitattributes change, so this start is
+    // source-only rather than a clone that would keep the newer line endings.
+    expect(await git(concurrent.workspaceDir, "rev-parse", "HEAD")).toBe(sourceCommit);
     await expectMissing(concurrent.workspaceDir, dependencyFile);
     install.release.resolve();
     await preparation;
@@ -999,8 +1004,10 @@ it("starts sandbox chats from ready dependencies while the default branch advanc
         );
       }
       expect(await read(workspaceDir, "pnpm-lock.yaml")).toBe(index >= 3 ? secondLock : firstLock);
+      // Incompatible manifests or lockfiles still clone a ready generation; its dependencies
+      // can predate the session's lockfile until the agent reinstalls.
       if (index >= 2) {
-        await expectMissing(workspaceDir, dependencyFile);
+        await fs.access(path.join(workspaceDir, dependencyFile));
       } else {
         expect(await read(workspaceDir, dependencyFile)).toBe(firstLock);
       }
@@ -1023,6 +1030,44 @@ it("starts sandbox chats from ready dependencies while the default branch advanc
     }
     clearRuntimeConfigSnapshot();
   }
+});
+
+it("asks the container engine for the image only when a template can match", async ({ signal }) => {
+  const warmed = prewarmFixture();
+  const templateRoot = path.join(warmed.state, "worktree-projections");
+  await fs.mkdir(templateRoot, { recursive: true });
+  const select = () =>
+    prepareLocalWorkspaceTemplate({
+      source,
+      repoRoot: source,
+      baseCommit,
+      temporaryRoot: templateRoot,
+      templateRoot,
+      env: warmed.env,
+      sandbox,
+      requestForAgent: "main",
+      buildCacheInputs: [],
+      guard: {
+        signal,
+        commitGuard: () => signal.throwIfAborted(),
+        waitBudget: { remainingMs: 60_000 },
+      },
+    });
+  mocks.identity.mockClear();
+  expect(await select()).toBeUndefined();
+  expect(mocks.identity).not.toHaveBeenCalled();
+
+  mocks.identity.mockResolvedValueOnce(undefined);
+  await warmed.prepare(signal);
+  expect(mocks.install).not.toHaveBeenCalled();
+  await warmed.prepare(signal);
+  expect(mocks.install).toHaveBeenCalledOnce();
+
+  mocks.identity.mockClear();
+  const ready = await select();
+  expect(ready?.record.sourceCommit).toBe(baseCommit);
+  expect(mocks.identity).toHaveBeenCalledOnce();
+  await ready?.record.release();
 });
 
 it("defers dependency builds while maintenance reports pressure", async ({ signal }) => {
@@ -1264,15 +1309,18 @@ it.each(["shutdown", "config", "base advance"])(
       expect(settled).toBe(false);
       release.resolve();
       await preparation;
-      expect(await listTemplatesAsync(warmed.env)).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            backend: "sandbox-btrfs",
-            sourceCommit: builtCommit,
-            status: reason === "base advance" ? "ready" : "preparing",
-          }),
-        ]),
+      const sandboxTemplates = (await listTemplatesAsync(warmed.env)).filter(
+        (row) => row.backend === "sandbox-btrfs",
       );
+      // An abandoned build is discarded instead of being left preparing.
+      expect(sandboxTemplates.filter((row) => row.status === "preparing")).toEqual([]);
+      if (reason === "base advance") {
+        expect(sandboxTemplates).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ sourceCommit: builtCommit, status: "ready" }),
+          ]),
+        );
+      }
     } finally {
       controller.abort();
       release.resolve();

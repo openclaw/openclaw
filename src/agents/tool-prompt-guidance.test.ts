@@ -51,6 +51,32 @@ describe("tool-gated prompt guidance", () => {
     expect(ordered.indexOf("## alpha guidance")).toBeLessThan(ordered.indexOf("## beta guidance"));
   });
 
+  it("keeps prompt bytes stable when a factory declares its names in a different order", () => {
+    const render = (names: string[]) => {
+      const builder = createTestPluginRegistry();
+      const record = createPluginRecord({
+        id: "multi",
+        source: "/synthetic/multi.ts",
+        origin: "global",
+        enabled: true,
+        configSchema: false,
+        contracts: { tools: ["alpha", "middle", "zebra"] },
+      });
+      builder.registry.plugins.push(record);
+      const api = builder.createApi(record, { config: {} });
+      api.registerTool(() => null, { names, promptGuidance: "## grouped guidance" });
+      api.registerTool(() => null, { name: "middle", promptGuidance: "## middle guidance" });
+      setActivePluginRegistry(builder.registry);
+      const prompt = buildAgentSystemPrompt({ workspaceDir: "/w", toolNames: ["middle", "zebra"] });
+      expect(builder.registry.tools[0]?.names).toEqual(names);
+      return prompt;
+    };
+    const prompt = render(["alpha", "zebra"]);
+    expect(prompt).toContain("## grouped guidance");
+    expect(prompt).toContain("## middle guidance");
+    expect(render(["zebra", "alpha"])).toBe(prompt);
+  });
+
   it("keeps the tool but drops its guidance when prompt injection is disabled", () => {
     const builder = createTestPluginRegistry();
     const record = createPluginRecord({

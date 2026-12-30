@@ -154,6 +154,23 @@ it("passes agent context to memory guidance without MEMORY.md", async () => {
   );
 });
 
+it("keeps workspace instructions when recall preparation fails", async () => {
+  const error = new Error("Recall unavailable");
+  const warn = vi.fn();
+  registerMemoryCapability("test-memory", {
+    promptBuilder: () => {
+      throw error;
+    },
+    workspacePromptBuilder: () => ["File save guidance"],
+  });
+  const context = await prepare([], {
+    memoryTools: { toolNames: ["write"] },
+    onMemoryPreparationError: warn,
+  });
+  expect(warn).toHaveBeenCalledWith(error);
+  expect(context.memoryRecallInstructions).toBe("File save guidance");
+});
+
 it("preserves project ordering for whitespace-prefixed hook filenames", async () => {
   const paddedSoul = bootstrapFile("SOUL.md", "Hook project context.", "pkg/ SOUL.md");
   const bootstrap = bootstrapFile("BOOTSTRAP.md", "Setup guidance.", "pkg/BOOTSTRAP.md");

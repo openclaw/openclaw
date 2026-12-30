@@ -6,31 +6,14 @@ readonly RUNNER_USER="openclaw-bench"
 readonly NODE_VERSION="24.22.1"
 readonly NODE_SHA256="6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6"
 readonly PNPM_VERSION="12.15.0"
-readonly OCM_BINARY="/opt/openclaw-performance/ocm"
 readonly CRABBOX_COMMIT="8ba71f913bbe57285ae29af45ef0d8ec6712477d"
+readonly ISOLATED_ROOT="/srv/openclaw-performance"
+readonly ISOLATED_HARNESS="/opt/openclaw-performance/harness"
+readonly ISOLATED_RESULTS="/home/${RUNNER_USER}/results"
 readonly MAX_ARTIFACT_FILES=256
 readonly MAX_ARTIFACT_BYTES=250000000
 readonly MAX_ARTIFACT_FILE_BYTES=50000000
 VERIFY_TMP=""
-
-build_helpers() {
-  local version output=".github/crabbox/performance-control/helpers"
-  [[ ! -e "$output" && ! -L "$output" ]] || die "helper output must be fresh"
-  version="$(node -p 'require("./package.json").devDependencies.esbuild')"
-  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "esbuild must be pinned"
-  npm exec --yes --package="esbuild@$version" -- esbuild \
-    scripts/lib/kova-report-selector.mjs scripts/lib/kova-workflow-evidence.mts \
-    scripts/lib/kova-report-gate.mts scripts/kova-ci-summary.mts \
-    scripts/bench-cli-startup.ts scripts/openclaw-performance-source-summary.mts \
-    --bundle --platform=node --format=esm --target=node24 --outbase=scripts \
-    --outdir="$output" --out-extension:.js=.mjs \
-    --alias:@openclaw/normalization-core/record-coerce=./packages/normalization-core/src/record-coerce.ts
-  [[ "$(find "$output" -type f | LC_ALL=C sort)" == "$(printf '%s\n' \
-    "$output/bench-cli-startup.mjs" "$output/kova-ci-summary.mjs" \
-    "$output/lib/kova-report-gate.mjs" "$output/lib/kova-report-selector.mjs" \
-    "$output/lib/kova-workflow-evidence.mjs" "$output/openclaw-performance-source-summary.mjs")" ]] ||
-    die "unexpected helper bundle set"
-}
 
 die() {
   printf 'openclaw-performance-crabbox: %s\n' "$*" >&2
@@ -81,7 +64,7 @@ as_runner() {
   runuser -u "$RUNNER_USER" -- /usr/bin/env -C "/home/${RUNNER_USER}" -i \
     HOME="/home/${RUNNER_USER}" \
     XDG_CACHE_HOME="/home/${RUNNER_USER}/.cache" \
-    PATH="/opt/node-v${NODE_VERSION}/bin:/usr/bin:/bin" \
+    PATH="/home/${RUNNER_USER}/.local/node_modules/.bin:/opt/node-v${NODE_VERSION}/bin:/usr/bin:/bin" \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0 CI=1 \
     "$@"
 }
@@ -105,9 +88,45 @@ as_candidate() {
 }
 
 candidate_transport() {
-  candidate_environment | jq -Rn --arg binary "$1" --arg user "$SUT_USER" '
+  candidate_environment | jq -Rn --arg binary "$1" --arg user "$SUT_USER" --arg launcher "$0" '
     [inputs | capture("^(?<key>[^=]+)=(?<value>.*)$")] | from_entries |
-    {prefix:["/usr/bin/sudo","-n","-u",$user,"--"],binary:$binary,env:.,cwd:.HOME}'
+    {prefix:["/usr/bin/sudo","-n","-u",$user,"--"],binary:$binary,env:.,cwd:.HOME,
+      gatewayProxy:[$launcher,"__candidate-gateway"],cleanupProxy:[$launcher,"__candidate-cleanup"]}'
+}
+
+candidate_gateway_proxy() {
+  local scope="${OPENCLAW_QA_SOURCE_RUNTIME_ID:-}"
+  [[ "$scope" =~ ^[0-9a-f-]{36}$ ]] || die "invalid source runtime scope"
+  local projection="/home/${SUT_USER}/qa-source-runtime/$scope"
+  [[ -f "${OPENCLAW_CONFIG_PATH:-}" && ! -L "$OPENCLAW_CONFIG_PATH" ]] || die "source config is missing"
+  as_candidate mkdir -p "$projection" "$projection/home" "$projection/state" "$projection/tmp" \
+    "$projection/xdg-config" "$projection/xdg-data" "$projection/xdg-cache" "$projection/workspace"
+  local source_root
+  source_root="$(dirname "$OPENCLAW_CONFIG_PATH")"
+  jq --arg source "$source_root" --arg target "$projection" \
+    'walk(if type == "string" then split($source) | join($target) else . end)' \
+    < "$OPENCLAW_CONFIG_PATH" | as_candidate tee "$projection/openclaw.json" >/dev/null
+  local name entries=()
+  while IFS= read -r name; do
+    case "$name" in
+      OPENCLAW_* | XDG_*)
+        [[ "$name" =~ ^[A-Z0-9_]+$ ]] || die "invalid source environment key"
+        entries+=("$name=${!name}") ;;
+    esac
+  done < <(compgen -e)
+  as_candidate /usr/bin/env "${entries[@]}" \
+    "HOME=$projection/home" "OPENCLAW_HOME=$projection/home" \
+    "OPENCLAW_STATE_DIR=$projection/state" "OPENCLAW_CONFIG_PATH=$projection/openclaw.json" \
+    "OPENCLAW_OAUTH_DIR=$projection/state/credentials" "OPENCLAW_QA_TEMP_ROOT=$projection" \
+    "TMPDIR=$projection/tmp" "TMP=$projection/tmp" "TEMP=$projection/tmp" \
+    "XDG_CONFIG_HOME=$projection/xdg-config" "XDG_DATA_HOME=$projection/xdg-data" \
+    "XDG_CACHE_HOME=$projection/xdg-cache" \
+    "/opt/node-v${NODE_VERSION}/bin/node" "$@"
+}
+
+candidate_gateway_cleanup() {
+  [[ "$1" =~ ^[0-9a-f-]{36}$ ]] || die "invalid source runtime cleanup scope"
+  as_candidate rm -rf -- "/home/${SUT_USER}/qa-source-runtime/$1"
 }
 
 clone_exact() {
@@ -136,16 +155,12 @@ install_toolchain() {
     -o "$node_archive"
   echo "${NODE_SHA256}  ${node_archive}" | sha256sum -c -
   rm -rf "$node_root"
-  mkdir -p "$node_root"
-  tar -xJf "$node_archive" -C "$node_root" --strip-components=1
+  install -d -o root -g root -m 0755 "$node_root"
+  # Archive builder UIDs can match the newly created SUT user on hosted runners.
+  tar --no-same-owner -xJf "$node_archive" -C "$node_root" --strip-components=1
   [[ "$("$node_root/bin/node" --version)" == "v${NODE_VERSION}" ]] || die "Node version mismatch"
 
-  local payload="$PWD/.github/crabbox/performance-control"
-  [[ -f "$payload/ocm" && ! -L "$payload/ocm" ]] || die "trusted OCM build is missing"
-  (cd "$payload" && sha256sum -c ocm.sha256)
-  install -D -o root -g root -m 0755 "$payload/ocm" "$OCM_BINARY"
-  "$OCM_BINARY" env artifact export --help >/dev/null ||
-    die "OCM build does not support bounded artifact export"
+
 }
 
 prepare_metadata_denial() {
@@ -216,6 +231,8 @@ prepare_sut() {
 }
 
 prepare_runner() {
+  # Hosted runner images may ship /opt writable; seal harness ancestors before candidate code runs.
+  install -d -o root -g root -m 0755 /opt /usr/local/libexec
   ! id "$RUNNER_USER" >/dev/null 2>&1 || die "dedicated lease already has ${RUNNER_USER}"
   useradd --create-home --shell /bin/bash --user-group "$RUNNER_USER"
   chmod 0700 "/home/${RUNNER_USER}" "/home/${SUT_USER}"
@@ -245,172 +262,30 @@ prepare_candidate() {
   pnpm install --frozen-lockfile
 }
 
-run_sut() {
-  local lane="$1" root="$2" profile="$3" repeat="$4" contract="$5"
-  local include_filters="$6" expected_entries="$7" fail_on_regression="$8"
-  local helpers="$9" model="${10}" require_instrumented="${11}" results="${12}"
-  local kova="${13}" admitted="${14}"
-  local openclaw="$root/openclaw"
-  local report_dir="$results/.artifacts/kova/reports/$lane"
-  local bundle_dir="$results/.artifacts/kova/bundles/$lane"
-  local summary_dir="$results/.artifacts/kova/summaries"
+prepare_harness() {
+  cd "$1"
+  npm --prefix "$HOME/.local" install --no-audit --no-fund "pnpm@${PNPM_VERSION}"
+  export PATH="$HOME/.local/node_modules/.bin:$PATH"
+  pnpm install --frozen-lockfile
+  test -f extensions/qa-lab/src/performance-cli.mts
+  test -f scripts/tsx.mjs
+}
 
-  if [[ "$lane" == "source" ]]; then
-    cd "$openclaw"
-    local source_dir="$openclaw/.artifacts/openclaw-performance/source/mock-provider"
-    mkdir -p "$source_dir/mock-hello"
-    if ! node -e "const fs=require('node:fs'); const scripts=require('./package.json').scripts||{}; const extensionProbe=['scripts/profile-extension-memory.mts','scripts/profile-extension-memory.mjs'].some((entry)=>fs.existsSync(entry)); process.exit(scripts['test:gateway:cpu-scenarios'] && scripts['test:extensions:memory'] && scripts.openclaw && fs.existsSync('openclaw.mjs') && extensionProbe ? 0 : 1)"; then
-      printf 'Source probes skipped: required probe entry points are unavailable in this tested ref.\n'
-      return
-    fi
-    local supported_startup_cases startup_case
-    local startup_case_args=()
-    supported_startup_cases="$(
-      node --import tsx scripts/bench-gateway-startup.ts --help |
-        sed -n 's/^  \([[:alnum:]_-][[:alnum:]_-]*\) (.*/\1/p'
-    )"
-    for startup_case in default skipChannels preparedRuntimeCatalogStall preparedRuntimeScaleOne preparedRuntimeScaleMany oneInternalHook allInternalHooks fiftyPlugins fiftyStartupLazyPlugins; do
-      if grep -Fxq "$startup_case" <<< "$supported_startup_cases"; then
-        startup_case_args+=(--startup-case "$startup_case")
-      fi
-    done
-    [[ " ${startup_case_args[*]} " == *" --startup-case default "* ]] ||
-      die "target startup benchmark did not advertise its required default case"
-    pnpm test:gateway:cpu-scenarios \
-      --output-dir "$source_dir/gateway-cpu" --runs "$repeat" --warmup 1 --skip-qa \
-      "${startup_case_args[@]}"
-    pnpm test:extensions:memory -- --json "$source_dir/extension-memory.json"
-    local run_index run_dir
-    for ((run_index = 1; run_index <= repeat; run_index++)); do
-      run_dir=".artifacts/openclaw-performance/source/mock-provider/mock-hello/run-$(printf '%03d' "$run_index")"
-      pnpm openclaw qa suite --provider-mode mock-openai --model "mock-openai/$model" \
-        --concurrency 1 --output-dir "$run_dir" --scenario channel-chat-baseline
-    done
-    if node -e "const fs=require('node:fs'); const scripts=require('./package.json').scripts||{}; process.exit(scripts['test:sqlite:perf:smoke'] && fs.existsSync('scripts/bench-sqlite-state.ts') ? 0 : 1)"; then
-      pnpm test:sqlite:perf:smoke
-      cp .artifacts/sqlite-perf/smoke.json "$source_dir/sqlite-perf-smoke.json"
-    else
-      echo "SQLite state smoke probe is unavailable in this tested ref; continuing with the remaining source probes."
-    fi
-    return
-  fi
-
-  cd "$results"
-  npm --prefix "$kova" ci --ignore-scripts --no-audit --no-fund
-  export KOVA_HOME="$HOME/.kova"
-  kova() { node "$kova/bin/kova.mjs" "$@"; }
-  if [[ "$admitted" == true ]]; then
-    export KOVA_OCM_TRANSPORT_JSON
-    KOVA_OCM_TRANSPORT_JSON="$(candidate_transport "$OCM_BINARY")"
-  fi
-  mkdir -p "$report_dir" "$bundle_dir" "$summary_dir"
-
-  local timeout_ms=300000
-  [[ "$profile" == release ]] && timeout_ms=900000
-  local plan_json="$results/.artifacts/kova/plans/$lane.json"
-  mkdir -p "$(dirname "$plan_json")"
-  kova matrix plan \
-    --profile "$profile" --target "local-build:$openclaw" --include "$include_filters" \
-    --parallel 1 --repeat "$repeat" --json > "$plan_json"
-  [[ "$admitted" != true ]] || validate_plan "$plan_json" "$profile" "$include_filters" "$expected_entries"
-  local args=(
-    matrix run --profile "$profile" --target "local-build:$openclaw" --include "$include_filters"
-    --parallel 1 --repeat "$repeat" --auth mock --timeout-ms "$timeout_ms"
-    --report-dir "$report_dir" --execute --json
-  )
-  [[ "$lane" != "mock-deep-profile" ]] || args+=(--deep-profile)
-  [[ "$fail_on_regression" != true || "$admitted" != true ]] || args+=(--gate)
-  local status=0 bundle_status=0
-  KOVA_OPENCLAW_CONFIG_CONTRACT="$contract" KOVA_SCENARIO_TIMEOUT_MS="$timeout_ms" \
-    kova "${args[@]}" > "$report_dir/$lane.log" 2>&1 || status=$?
-  local report
-  if [[ "$admitted" == true ]]; then
-    report="$(node "$helpers/lib/kova-report-selector.mjs" --report-dir "$report_dir")"
+run_qa() {
+  local lane="$1" target="$2" harness="$3" output="$4" profile="$5" repeat="$6" gate="$7" model="$8"
+  local entry="$harness/extensions/qa-lab/src/performance-cli.mts"
+  local args=(--target-root "$target" --output-dir "$output" --repeat "$repeat" --model "$model")
+  if [[ "$lane" == source ]]; then
+    entry="$harness/extensions/qa-lab/src/performance-source-cli.mts"
   else
-
-    local candidate reports=()
-    for candidate in "$report_dir"/*.json; do
-      [[ "$candidate" == *.summary.json ]] || reports+=("$candidate")
-    done
-    ((${#reports[@]} == 1)) || die "custom Kova must emit one diagnostic report"
-    report="${reports[0]}"
+    args+=(--profile "$profile" --lane "$lane")
+    [[ "$gate" != true ]] || args+=(--gate)
   fi
-  kova report bundle "$report" \
-    --output-dir "$bundle_dir" --json > "$bundle_dir/bundle.json" || bundle_status=$?
-  ((bundle_status == 0)) || return "$bundle_status"
-  if [[ "$admitted" == true ]]; then
-
-    printf '%s\n' "$status" > "$results/.artifacts/kova/$lane-matrix-exit"
-    return 0
-  fi
-  return "$status"
-}
-
-validate_plan() {
-  node --input-type=module - "$@" <<'NODE'
-import fs from "node:fs";
-const [file, profile, include, expected] = process.argv.slice(2);
-const plan = JSON.parse(fs.readFileSync(file, "utf8"));
-const filters = include.split(",");
-if (!Array.isArray(plan.controls?.include) ||
-    plan.controls.include.length !== filters.length ||
-    plan.controls.include.some((filter, index) => filter !== filters[index])) {
-  throw new Error("Kova plan did not preserve the requested include filters");
-}
-if (profile === "release") {
-  if (!Array.isArray(plan.entries)) throw new Error("Kova release plan did not contain entries");
-  const actual = plan.entries.map((entry) => {
-    if (entry.status !== "SELECTED" || !entry.scenario?.id || !entry.state?.id) {
-      throw new Error("Kova release plan contained an invalid selected entry");
-    }
-    return `${entry.scenario.id}:${entry.state.id}`;
-  }).sort();
-  const required = expected.split(",").sort();
-  if (actual.length !== required.length || actual.some((entry, index) => entry !== required[index])) {
-    throw new Error("Kova release plan entries did not match the required lane coverage");
-  }
-}
-NODE
-}
-
-validate_kova() {
-  local lane="$1" root="$2" profile="$3" repeat="$4" include_filters="$5" expected_entries="$6"
-  local fail_on_regression="$7" helpers="$8" model="$9" require_instrumented="${10}"
-  local results="${11}" status="${12}" admitted="${13}"
-  local report_dir="$results/.artifacts/kova/reports/$lane"
-  local bundle_dir="$results/.artifacts/kova/bundles/$lane"
-  local summary_dir="$results/.artifacts/kova/summaries"
-  local plan_json="$results/.artifacts/kova/plans/$lane.json" openclaw="$root/openclaw"
-  validate_plan "$plan_json" "$profile" "$include_filters" "$expected_entries"
-  local report
-  report="$(node "$helpers/lib/kova-report-selector.mjs" --report-dir "$report_dir")"
-  local evidence_status=0 summary_status=0 effective_status="$status"
-  node "$helpers/lib/kova-workflow-evidence.mjs" \
-    --plan "$plan_json" --report "$report" --profile "$profile" \
-    --target "local-build:$openclaw" --repeat "$repeat" --include "$include_filters" \
-    --auth mock --model "$model" || evidence_status=$?
-  if [[ "$admitted" == true && "$evidence_status" == 0 && "$fail_on_regression" == true && "$status" != 0 ]]; then
-    local gate_args=("$report")
-    [[ "$require_instrumented" != true ]] || gate_args+=(--require-instrumented-performance-contract)
-    if node "$helpers/lib/kova-report-gate.mjs" "${gate_args[@]}"; then
-      effective_status=0
-    fi
-  fi
-  node "$helpers/kova-ci-summary.mjs" --report "$report" \
-    --output "$summary_dir/$lane.md" --lane "$lane" || summary_status=$?
-  node --input-type=module - "$report" <<'NODE'
-import fs from "node:fs";
-const metadata = fs.lstatSync(process.argv[2]);
-if (!metadata.isFile() || metadata.size > 50000000) throw new Error("invalid diagnostic report file");
-NODE
-  ((evidence_status == 0 && summary_status == 0)) ||
-    die "Kova evidence, bundle, or summary validation failed"
-  [[ -s "$bundle_dir/bundle.json" && -s "$summary_dir/$lane.md" ]] ||
-    die "Kova bundle or summary evidence is missing"
-  if [[ "$admitted" != true ]]; then
-    [[ "$fail_on_regression" != true ]] || die "custom Kova cannot authorize a performance gate"
-  fi
-  [[ "$fail_on_regression" != true ]] || return "$effective_status"
+  export OPENCLAW_PERFORMANCE_TRANSPORT_JSON
+  OPENCLAW_PERFORMANCE_TRANSPORT_JSON="$(candidate_transport "/opt/node-v${NODE_VERSION}/bin/node")"
+  mkdir -p "$output"
+  cd "$harness"
+  node --import "$harness/scripts/tsx.mjs" "$entry" "${args[@]}"
 }
 
 build_source_performance() {
@@ -424,89 +299,6 @@ build_source_performance() {
     pnpm build
   fi
 }
-
-source_cli_probes() (
-  local openclaw="$1" source_dir="$2" repeat="$3" helpers="$4" supported="$5"
-  [[ "$supported" == true || "$supported" == false ]] || die "invalid CLI capability"
-  mkdir -p "$source_dir"
-  printf '{"supported":%s,"entry":"openclaw.mjs"}\n' "$supported" > "$source_dir/cli-capability.json"
-  if [[ "$supported" == false ]]; then
-    printf '# OpenClaw Source Performance\n\nTrusted CLI measurement unsupported: the pinned target has no openclaw.mjs entry.\n' > "$source_dir/index.md"
-    return
-  fi
-  local gateway_home gateway_readiness_home gateway_port gateway_token gateway_pid=""
-  gateway_home="$(as_candidate mktemp -d)"
-  gateway_readiness_home="$(as_candidate mktemp -d)"
-  cleanup_gateway() {
-    if [[ -n "${gateway_pid:-}" ]] && kill -0 "$gateway_pid" 2>/dev/null; then
-      kill "$gateway_pid" 2>/dev/null || true
-      wait "$gateway_pid" 2>/dev/null || true
-    fi
-    as_candidate rm -rf -- "${gateway_home:-}" "${gateway_readiness_home:-}"
-  }
-  trap cleanup_gateway EXIT
-  gateway_port="$(node -e "const net=require('node:net'); const s=net.createServer(); s.listen(0,'127.0.0.1',()=>{ console.log(s.address().port); s.close(); });")"
-  gateway_token="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
-  local gateway_state="$gateway_home/.openclaw" gateway_config="$gateway_home/.openclaw/openclaw.json"
-  local readiness_state="$gateway_readiness_home/.openclaw" readiness_config="$gateway_readiness_home/.openclaw/openclaw.json"
-  local gateway_log="$source_dir/cli-gateway.log" readiness_log="$source_dir/cli-gateway-readiness.log"
-  as_candidate mkdir -p "$gateway_state" "$readiness_state"
-  local catalog_refresh_config=""
-  if as_candidate grep -q 'catalogRefresh:' "$openclaw/src/config/zod-schema.core.ts"; then
-    catalog_refresh_config='"models": { "catalogRefresh": { "enabled": false } },'
-  fi
-  as_candidate tee "$gateway_config" >/dev/null <<EOF
-{
-  "browser": { "enabled": false },
-  ${catalog_refresh_config}
-  "update": { "checkOnStart": false },
-  "gateway": {
-    "mode": "local", "port": ${gateway_port}, "bind": "loopback",
-    "auth": { "mode": "token" }, "controlUi": { "enabled": false },
-    "tailscale": { "mode": "off" }
-  },
-  "plugins": { "enabled": true, "entries": { "browser": { "enabled": false } } }
-}
-EOF
-  as_candidate cp "$gateway_config" "$readiness_config"
-  as_candidate env OPENCLAW_GATEWAY_TOKEN="$gateway_token" OPENCLAW_HOME="$gateway_home" \
-    OPENCLAW_STATE_DIR="$gateway_state" OPENCLAW_CONFIG_PATH="$gateway_config" \
-    OPENCLAW_GATEWAY_PORT="$gateway_port" OPENCLAW_SKIP_CHANNELS=1 OPENCLAW_SKIP_CRON=1 \
-    node "$openclaw/dist/entry.js" gateway run --bind loopback --port "$gateway_port" --auth token --allow-unconfigured --force \
-    > "$gateway_log" 2>&1 &
-  gateway_pid="$!"
-  local deadline=$((SECONDS + 120)) remaining probe_timeout
-  while true; do
-    remaining=$((deadline - SECONDS))
-    ((remaining > 0)) || die "timed out waiting for gateway HTTP health"
-    probe_timeout="$remaining"
-    ((probe_timeout <= 5)) || probe_timeout=5
-    if curl -fsS --connect-timeout 2 --max-time "$probe_timeout" "http://127.0.0.1:$gateway_port/healthz" >/dev/null; then
-      break
-    fi
-    kill -0 "$gateway_pid" 2>/dev/null || die "gateway exited before HTTP health"
-    sleep 1
-  done
-  while true; do
-    remaining=$((deadline - SECONDS))
-    ((remaining > 0)) || die "timed out waiting for gateway WebSocket health"
-    if as_candidate env OPENCLAW_GATEWAY_TOKEN="$gateway_token" OPENCLAW_HOME="$gateway_readiness_home" \
-      OPENCLAW_STATE_DIR="$readiness_state" OPENCLAW_CONFIG_PATH="$readiness_config" \
-      node "$openclaw/dist/entry.js" gateway health --port "$gateway_port" --timeout "$((remaining * 1000))" \
-      --json > "$readiness_log" 2>&1; then
-      break
-    fi
-    kill -0 "$gateway_pid" 2>/dev/null || die "gateway exited before WebSocket health"
-    ((SECONDS >= deadline)) || sleep 1
-  done
-  OPENCLAW_BENCH_TRANSPORT_JSON="$(candidate_transport "/opt/node-v${NODE_VERSION}/bin/node")" \
-    OPENCLAW_GATEWAY_TOKEN="$gateway_token" OPENCLAW_HOME="$gateway_home" \
-    OPENCLAW_STATE_DIR="$gateway_state" OPENCLAW_CONFIG_PATH="$gateway_config" \
-    OPENCLAW_GATEWAY_PORT="$gateway_port" \
-    node "$helpers/bench-cli-startup.mjs" --entry "$openclaw/openclaw.mjs" \
-    --case gatewayHealthJsonWarmState --case gatewayHealthJsonFreshState \
-    --case configGetGatewayPort --runs "$repeat" --warmup 1 --output "$source_dir/cli-startup.json"
-)
 
 collect_diagnostics() {
   local source="$1" destination="$2" subtree="$3"
@@ -553,25 +345,17 @@ quiesce_sut() {
 
 write_payload() {
   local lane="$1" root="$2" control_workspace="$3" tested_ref="$4"
-  local openclaw_sha="$5" kova_sha="$6" workflow_sha="$7"
+  local openclaw_sha="$5" harness_sha="$6" workflow_sha="$7"
   local run_id="$8" run_attempt="$9" crabbox_commit="${10}" crabbox_version="${11}"
   local started_at="${12}" finished_at="${13}"
-  local profile="${14}" repeat="${15}" contract="${16}" include_filters="${17}"
-  local fail_on_regression="${18}" workload_status="${19}"
+  local profile="${14}" repeat="${15}" fail_on_regression="${16}" workload_status="${17}"
   local output="$control_workspace/.artifacts/performance-crabbox/$lane"
   local manifest="$output/artifacts.jsonl" payload="$output/payload.tar.gz"
   local paths=()
 
   case "$lane" in
-    mock-provider | mock-deep-profile)
-      paths=(
-        ".artifacts/kova/plans/$lane.json"
-        ".artifacts/kova/reports/$lane"
-        ".artifacts/kova/bundles/$lane"
-        ".artifacts/kova/summaries/$lane.md"
-      )
-      ;;
-    source) paths=(".artifacts/openclaw-performance/source") ;;
+    mock-provider | mock-deep-profile | source | gateway-cold-turn-calibration)
+      paths=(".artifacts/qa-performance/$lane") ;;
     *) die "unsupported payload lane $lane" ;;
   esac
 
@@ -587,7 +371,7 @@ write_payload() {
         die "unsafe artifact path"
       [[ "$(as_runner /usr/bin/realpath "$file")" == "$file" ]] || die "artifact symlink ancestors are forbidden"
       size="$(as_runner /usr/bin/stat -c %s "$file")"
-      ((size > 0 && size <= MAX_ARTIFACT_FILE_BYTES)) || die "artifact size is out of bounds: $rel"
+      ((size >= 0 && size <= MAX_ARTIFACT_FILE_BYTES)) || die "artifact size is out of bounds: $rel"
       sha="$(as_runner /usr/bin/sha256sum "$file" | cut -d' ' -f1)"
       jq -cn --arg path "$rel" --argjson size "$size" --arg sha256 "$sha" \
         '{path:$path,size:$size,sha256:$sha256}' >> "$manifest"
@@ -605,22 +389,20 @@ write_payload() {
 
   jq -n \
     --arg lane "$lane" --arg testedRef "$tested_ref" \
-    --arg openclawSha "$openclaw_sha" --arg kovaSha "$kova_sha" \
+    --arg openclawSha "$openclaw_sha" --arg harnessSha "$harness_sha" \
     --arg workflowSha "$workflow_sha" --arg runId "$run_id" --arg runAttempt "$run_attempt" \
     --arg crabboxCommit "$crabbox_commit" --arg crabboxVersion "$crabbox_version" \
     --arg startedAt "$started_at" --arg finishedAt "$finished_at" \
-    --arg profile "$profile" --arg repeat "$repeat" --arg contract "$contract" \
-    --arg includeFilters "$include_filters" --arg failOnRegression "$fail_on_regression" \
+    --arg profile "$profile" --arg repeat "$repeat" --arg failOnRegression "$fail_on_regression" \
     --argjson exitCode "$workload_status" \
     --slurpfile artifacts "$output/artifacts.json" \
     '{
-      schemaVersion:1,lane:$lane,testedRef:$testedRef,openclawSha:$openclawSha,kovaSha:$kovaSha,
+      schemaVersion:1,lane:$lane,testedRef:$testedRef,openclawSha:$openclawSha,harnessSha:$harnessSha,
       workflow:{sha:$workflowSha,runId:$runId,runAttempt:$runAttempt},
       crabbox:{commit:$crabboxCommit,version:$crabboxVersion},
       command:{
         name:$lane,
-        argv:["profile="+$profile,"repeat="+$repeat,"contract="+$contract,
-          "include="+$includeFilters,"failOnRegression="+$failOnRegression],
+        argv:["profile="+$profile,"repeat="+$repeat,"failOnRegression="+$failOnRegression],
         exitCode:$exitCode,startedAt:$startedAt,finishedAt:$finishedAt
       },
       isolation:{
@@ -635,28 +417,154 @@ write_payload() {
   chmod 0644 "$payload" "$output/remote-evidence.json"
 }
 
+copy_artifact_tree() {
+  local source="$1" destination="$2" file relative size count=0 total=0
+  [[ -d "$source" && ! -L "$source" ]] || die "artifact source is not a directory"
+  [[ ! -e "$destination" && ! -L "$destination" ]] || die "artifact destination already exists"
+  install -d -m 0755 "$destination"
+  while IFS= read -r -d '' file; do
+    [[ ! -L "$file" && ( -d "$file" || -f "$file" ) ]] || die "artifact links or special files are forbidden"
+    [[ -f "$file" ]] || continue
+    relative="${file#"$source/"}"
+    [[ "$relative" =~ ^[A-Za-z0-9._/-]+$ && "$relative" != *"/../"* ]] || die "unsafe artifact path"
+    size="$(file_size "$file")"
+    count=$((count + 1)) total=$((total + size))
+    ((size <= MAX_ARTIFACT_FILE_BYTES && count <= MAX_ARTIFACT_FILES && total <= MAX_ARTIFACT_BYTES)) ||
+      die "artifact tree exceeds payload limit"
+    install -D -m 0644 "$file" "$destination/$relative"
+  done < <(find "$source" -print0)
+}
+
+run_isolated_performance() {
+  local lane="$1" openclaw_sha="$2" workflow_sha="$3" profile="$4" repeat="$5"
+  local fail_on_regression="$6" model="$7" baseline_source="$8"
+  local root="$ISOLATED_ROOT" harness="$ISOLATED_HARNESS" results="$ISOLATED_RESULTS"
+  local started_at finished_at status
+  rm -rf "$root"
+  install -d -m 0755 "$root"
+  install_toolchain
+  prepare_sut
+  prepare_runner
+  clone_exact openclaw/openclaw "$openclaw_sha" "$root/openclaw" "$SUT_USER"
+  clone_exact openclaw/openclaw "$workflow_sha" "$harness" "$RUNNER_USER"
+  local baseline=""
+  if [[ -n "$baseline_source" ]]; then
+    baseline="/opt/openclaw-performance/baseline"
+    copy_artifact_tree "$baseline_source" "$baseline"
+  fi
+  started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  set +e
+  (
+    set -e
+    as_runner /usr/bin/timeout --signal=TERM --kill-after=30s 2400s "$0" __prepare-harness "$harness"
+    chown -R root:root "$harness"
+    chmod -R a+rX,go-w "$harness"
+    as_sut /usr/bin/timeout --signal=TERM --kill-after=30s 2400s "$0" __prepare "$root"
+    as_sut /usr/bin/timeout --signal=TERM --kill-after=30s 2400s "$0" __build "$root/openclaw"
+    chmod 0755 "$root/openclaw"
+    as_runner /usr/bin/env "SOURCE_PERF_BASELINE_DIR=$baseline" "$0" __qa "$lane" "$root/openclaw" "$harness" \
+      "$results/.artifacts/qa-performance/$lane" "$profile" "$repeat" "$fail_on_regression" "$model"
+  )
+  status=$?
+  set -e
+  finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  quiesce_sut
+  [[ "$(as_sut /usr/bin/git -C "$root/openclaw" rev-parse HEAD)" == "$openclaw_sha" ]] ||
+    die "OpenClaw HEAD changed during SUT execution"
+  [[ "$(/usr/bin/git -C "$harness" rev-parse HEAD)" == "$workflow_sha" ]] ||
+    die "QA harness HEAD changed during SUT execution"
+  if [[ "$lane" == source && -e "$root/openclaw/.artifacts/qa-source-probes" ]]; then
+    local raw_status=0
+    set +e
+    (
+      set -e
+      collect_diagnostics "$root/openclaw" "$results" ".artifacts/qa-source-probes"
+      mv "$results/.artifacts/qa-source-probes" "$results/.artifacts/qa-performance/source/raw-source-probes"
+    )
+    raw_status=$?
+    set -e
+    if ((status == 0)); then status="$raw_status"; fi
+  fi
+  if [[ ! -s "$results/.artifacts/qa-performance/$lane/qa-performance.json" ||
+    ! -s "$results/.artifacts/qa-performance/$lane/qa-performance.md" ]]; then
+    ((status != 0)) || status=1
+  fi
+  install -d -m 0700 -o "$RUNNER_USER" -g "$RUNNER_USER" "$results/.artifacts/qa-performance/$lane"
+  jq -n --argjson exitCode "$status" --arg startedAt "$started_at" --arg finishedAt "$finished_at" \
+    '{exitCode:$exitCode,startedAt:$startedAt,finishedAt:$finishedAt}' \
+    > "$results/.artifacts/qa-performance/$lane/workload-execution.json"
+  chown "$RUNNER_USER:$RUNNER_USER" "$results/.artifacts/qa-performance/$lane/workload-execution.json"
+}
+
+native_main() {
+  (($# == 12)) || die "native mode requires 12 arguments"
+  local lane="$1" openclaw_sha="$2" workflow_sha="$3" profile="$4" repeat="$5"
+  local fail_on_regression="$6" output="$7" baseline_source="$8" control_home="$9"
+  local control_tmp="${10}" model="${11}" control_workspace="${12}"
+  require_installed_root_harness
+  case "$lane" in source | mock-provider | mock-deep-profile | gateway-cold-turn-calibration) ;; *) die "invalid native lane" ;; esac
+  case "$profile" in smoke | diagnostic | soak | release) ;; *) die "invalid profile" ;; esac
+  require_sha openclaw_sha "$openclaw_sha"
+  require_sha workflow_sha "$workflow_sha"
+  require_scalar model "$model"
+  [[ "$repeat" =~ ^[1-9][0-9]*$ && ( "$fail_on_regression" == true || "$fail_on_regression" == false ) ]] || die "invalid native workload controls"
+  [[ "$control_home" == /* && -d "$control_home" && "$control_tmp" == /* && -d "$control_tmp" ]] || die "native control directories are unavailable"
+  [[ "$control_workspace" == /* && -d "$control_workspace" && "$output" == "$control_workspace/.artifacts/"* ]] || die "native output escaped the control workspace"
+  if [[ -n "$baseline_source" ]]; then
+    baseline_source="$(realpath "$baseline_source")"
+    [[ "$baseline_source" == "$(realpath "$control_tmp")/"* ]] || die "baseline source escaped controller temp"
+  fi
+  chmod 0700 "$control_home" "$control_tmp" "$control_workspace"
+  local results="$ISOLATED_RESULTS" status
+  run_isolated_performance "$lane" "$openclaw_sha" "$workflow_sha" "$profile" "$repeat" "$fail_on_regression" "$model" "$baseline_source"
+  status="$(jq -er '.exitCode' "$results/.artifacts/qa-performance/$lane/workload-execution.json")"
+  local export_status ownership_status=0 output_was_absent=false
+  if [[ ! -e "$output" && ! -L "$output" ]]; then
+    output_was_absent=true
+  fi
+  set +e
+  (
+    set -e
+    copy_artifact_tree "$results/.artifacts/qa-performance/$lane" "$output"
+  )
+  export_status=$?
+  if [[ "$output_was_absent" == true && -d "$output" && ! -L "$output" ]]; then
+    chown -R "$(stat -c '%u:%g' "$control_home")" "$output"
+    ownership_status=$?
+  fi
+  set -e
+  ((status == 0)) || return "$status"
+  ((export_status == 0)) || return "$export_status"
+  return "$ownership_status"
+}
+
+require_installed_root_harness() {
+  ((EUID == 0)) || die "isolated execution requires root setup"
+  [[ "$0" == /usr/local/libexec/openclaw-performance-*.sh ]] || die "root harness is not installed"
+  [[ "$(stat -c '%U:%G:%a' "$0")" == "root:root:755" ]] || die "root harness ownership is invalid"
+  local installed_hash="${0##*/openclaw-performance-}"
+  installed_hash="${installed_hash%.sh}"
+  [[ "$(sha256sum "$0" | cut -d' ' -f1)" == "$installed_hash" ]] || die "root harness hash is invalid"
+}
+
 remote_main() {
-  (($# == 17)) || die "remote mode requires 17 arguments"
-  local lane="$1" openclaw_sha="$2" kova_sha="$3" workflow_sha="$4" tested_ref="$5"
-  local profile="$6" repeat="$7" contract="$8" include_filters="$9"
-  local expected_entries="${10}" fail_on_regression="${11}" run_id="${12}" run_attempt="${13}"
-  local crabbox_version="${14}"
-  local model="${15}" require_instrumented="${16}"
-  local admitted_kova_sha="${17}"
+  (($# == 11)) || die "remote mode requires 11 arguments"
+  local lane="$1" openclaw_sha="$2" workflow_sha="$3" tested_ref="$4"
+  local profile="$5" repeat="$6" fail_on_regression="$7" run_id="$8" run_attempt="$9"
+  local crabbox_version="${10}" model="${11}"
   case "$lane" in
-    source | mock-provider | mock-deep-profile) ;;
+    source | mock-provider | mock-deep-profile | gateway-cold-turn-calibration) ;;
     *) die "unsupported lane $lane" ;;
   esac
+  case "$profile" in smoke | diagnostic | soak | release) ;; *) die "invalid profile" ;; esac
   require_sha openclaw_sha "$openclaw_sha"
-  require_sha kova_sha "$kova_sha"
   require_sha workflow_sha "$workflow_sha"
-  require_sha admitted_kova_sha "$admitted_kova_sha"
   require_scalar tested_ref "$tested_ref"
   require_scalar crabbox_version "$crabbox_version"
   require_scalar model "$model"
-  [[ "$require_instrumented" == true || "$require_instrumented" == false ]] ||
-    die "instrumented contract requirement must be boolean"
+  [[ "$fail_on_regression" == true || "$fail_on_regression" == false ]] || die "gate must be boolean"
   [[ "$repeat" =~ ^[1-9][0-9]*$ ]] || die "repeat must be positive"
+  [[ "$run_id" =~ ^[0-9]+$ && "$run_attempt" =~ ^[1-9][0-9]*$ ]] || die "invalid run identity"
 
   if ((EUID != 0)); then
     local self_sha root_script control_workspace
@@ -691,130 +599,18 @@ remote_main() {
     printf 'performance-result %s\n' "$result"
     return "$status"
   fi
-  [[ "$0" == /usr/local/libexec/openclaw-performance-*.sh ]] || die "root harness is not installed"
-  [[ "$(stat -c '%U:%G:%a' "$0")" == "root:root:755" ]] || die "root harness ownership is invalid"
-  local installed_hash="${0##*/openclaw-performance-}"
-  installed_hash="${installed_hash%.sh}"
-  [[ "$(sha256sum "$0" | cut -d' ' -f1)" == "$installed_hash" ]] || die "root harness hash is invalid"
+  require_installed_root_harness
 
-  local control_workspace="$PWD" root="/srv/openclaw-performance" started_at finished_at status
-  rm -rf "$root"
-  install -d -m 0755 "$root"
-  install_toolchain
-  local helpers="/usr/local/libexec/openclaw-performance-helpers"
-  local helper
-  for helper in lib/kova-report-selector.mjs lib/kova-workflow-evidence.mjs \
-    lib/kova-report-gate.mjs kova-ci-summary.mjs bench-cli-startup.mjs \
-    openclaw-performance-source-summary.mjs; do
-    install -D -o root -g root -m 0644 \
-      "$control_workspace/.github/crabbox/performance-control/helpers/$helper" "$helpers/$helper"
-  done
-  prepare_sut
-  prepare_runner
-  clone_exact openclaw/openclaw "$openclaw_sha" "$root/openclaw" "$SUT_USER"
-  local admitted=false kova="$root/kova" executor=as_sut
-  local results="/home/${RUNNER_USER}/results" workload_results="$root/openclaw"
-  if [[ "$kova_sha" == "$admitted_kova_sha" ]]; then
-    admitted=true kova="/home/${RUNNER_USER}/kova" executor=as_runner
-    workload_results="$results"
-  fi
-  clone_exact openclaw/Kova "$kova_sha" "$kova" "$([[ "$admitted" == true ]] && echo "$RUNNER_USER" || echo "$SUT_USER")"
-
-  local source_cli_supported=false source_cli_entry
-  if [[ "$lane" == source ]]; then
-
-    source_cli_entry="$(as_sut /usr/bin/git -C "$root/openclaw" ls-tree --name-only "$openclaw_sha" -- openclaw.mjs)"
-    case "$source_cli_entry" in
-      openclaw.mjs) source_cli_supported=true ;;
-      "") ;;
-      *) die "unexpected CLI entry inventory" ;;
-    esac
-  fi
-  started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  set +e
-  (
-    set -e
-    as_sut "$0" __prepare "$root"
-    if [[ "$lane" == source ]]; then
-      [[ "$source_cli_supported" != true ]] || as_sut "$0" __build "$root/openclaw"
-      source_status=0
-      as_sut "$0" __sut "$lane" "$root" "$profile" "$repeat" "$contract" "$include_filters" \
-        "$expected_entries" false "$helpers" "$model" "$require_instrumented" "$workload_results" "$kova" false || source_status=$?
-      as_runner "$0" __source-cli "$root/openclaw" \
-        "$results/.artifacts/openclaw-performance/source/mock-provider" "$repeat" "$helpers" "$source_cli_supported"
-      exit "$source_status"
-    else
-      as_sut "$0" __build "$root/openclaw"
-      "$executor" "$0" __sut "$lane" "$root" "$profile" "$repeat" "$contract" "$include_filters" \
-        "$expected_entries" "$fail_on_regression" "$helpers" "$model" "$require_instrumented" "$workload_results" "$kova" "$admitted"
-    fi
-  )
-  status=$?
-  set -e
-  finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  quiesce_sut
-  [[ "$(as_sut /usr/bin/git -C "$root/openclaw" rev-parse HEAD)" == "$openclaw_sha" ]] ||
-    die "OpenClaw HEAD changed during SUT execution"
-  [[ "$("$executor" /usr/bin/git -C "$kova" rev-parse HEAD)" == "$kova_sha" ]] ||
-    die "Kova HEAD changed during SUT execution"
-
-  if [[ "$lane" == source ]]; then
-    local source_status
-    set +e
-    (
-      set -e
-      collect_diagnostics "$root/openclaw" "$results" ".artifacts/openclaw-performance/source"
-      if [[ "$source_cli_supported" == true ]]; then
-        as_runner node "$helpers/openclaw-performance-source-summary.mjs" \
-          --source-dir "$results/.artifacts/openclaw-performance/source/mock-provider" \
-          --output "$results/.artifacts/openclaw-performance/source/mock-provider/index.md"
-      fi
-    )
-    source_status=$?
-    set -e
-    if ((status == 0)); then status="$source_status"; fi
-  elif [[ "$admitted" != true ]]; then
-    local finalization_status
-    set +e
-    (
-      set -e
-      collect_diagnostics "$root/openclaw" "$results" ".artifacts/kova"
-      local validation_status=0
-      as_runner "$0" __validate-kova "$lane" "$root" "$profile" "$repeat" "$include_filters" \
-        "$expected_entries" "$fail_on_regression" "$helpers" "$model" "$require_instrumented" \
-        "$results" "$status" "$admitted" || validation_status=$?
-      as_runner /bin/sh -eu -c '
-        mkdir -p "$(dirname "$1")"
-        printf "\nCustom Kova: candidate-produced diagnostics only; not gate evidence.\n" >> "$1"
-      ' sh "$results/.artifacts/kova/summaries/$lane.md"
-      exit "$validation_status"
-    )
-    finalization_status=$?
-    set -e
-    if ((status == 0)); then status="$finalization_status"; fi
-  else
-    local validation_status=0 matrix_status="$status"
-    if [[ "$status" == 0 ]]; then
-      local matrix_receipt="$results/.artifacts/kova/$lane-matrix-exit" matrix_receipt_size
-      matrix_receipt_size="$(as_runner /usr/bin/stat -c %s "$matrix_receipt")"
-      ((matrix_receipt_size >= 2 && matrix_receipt_size <= 4)) || die "invalid matrix phase receipt size"
-      matrix_status="$(as_runner /usr/bin/cat "$matrix_receipt")"
-      [[ "$matrix_status" =~ ^(0|[1-9][0-9]{0,2})$ && "$matrix_status" -le 255 ]] ||
-        die "invalid matrix phase exit"
-    fi
-    as_runner "$0" __validate-kova "$lane" "$root" "$profile" "$repeat" "$include_filters" \
-      "$expected_entries" "$fail_on_regression" "$helpers" "$model" "$require_instrumented" \
-      "$results" "$matrix_status" "$admitted" || validation_status=$?
-    if ((status == 0)); then status="$validation_status"; fi
-  fi
+  local control_workspace="$PWD" results="$ISOLATED_RESULTS" started_at finished_at status
+  run_isolated_performance "$lane" "$openclaw_sha" "$workflow_sha" "$profile" "$repeat" "$fail_on_regression" "$model" ""
+  read -r started_at finished_at status < <(jq -er '[.startedAt,.finishedAt,.exitCode] | @tsv' "$results/.artifacts/qa-performance/$lane/workload-execution.json")
   local export_status
   set +e
   (
     set -e
-    write_payload "$lane" "$results" "$control_workspace" "$tested_ref" "$openclaw_sha" "$kova_sha" \
+    write_payload "$lane" "$results" "$control_workspace" "$tested_ref" "$openclaw_sha" "$workflow_sha" \
     "$workflow_sha" "$run_id" "$run_attempt" "$CRABBOX_COMMIT" "$crabbox_version" \
-    "$started_at" "$finished_at" "$profile" "$repeat" "$contract" "$include_filters" \
-    "$fail_on_regression" "$status"
+    "$started_at" "$finished_at" "$profile" "$repeat" "$fail_on_regression" "$status"
   )
   export_status=$?
   set -e
@@ -843,10 +639,10 @@ verify_payload() {
   jq -e --arg lane "$lane" --slurpfile expected "$expected" \
     '. as $e | $expected[0] as $x |
       .schemaVersion == 1 and .lane == $lane and
-      all(["testedRef","openclawSha","kovaSha","workflow","crabbox","command"][]; $e[.] == $x[.]) and
+      all(["testedRef","openclawSha","harnessSha","workflow","crabbox","command"][]; $e[.] == $x[.]) and
       (.artifacts | length > 0 and length <= 256) and
       (.artifacts | map(.path) | length == (unique | length)) and
-      all(.artifacts[]; (.size > 0 and .size <= 50000000) and
+      all(.artifacts[]; (.size >= 0 and .size <= 50000000) and
         (.path | test("^\\.artifacts/[A-Za-z0-9._/-]+$")) and
         (.path | split("/") | all(. != ".." and . != "."))) and
       ([.artifacts[].size] | add <= 250000000)' \
@@ -883,16 +679,21 @@ confirm_stop() {
 }
 
 case "${1:-}" in
-  build-helpers)
-    build_helpers
+  native)
+    shift
+    native_main "$@"
     ;;
   remote)
     shift
     remote_main "$@"
     ;;
-  __sut)
+  __qa)
     shift
-    run_sut "$@"
+    run_qa "$@"
+    ;;
+  __prepare-harness)
+    shift
+    prepare_harness "$@"
     ;;
   __prepare)
     shift
@@ -902,16 +703,16 @@ case "${1:-}" in
     cd "$2"
     build_source_performance
     ;;
-  __source-cli)
+  __candidate-gateway)
     shift
-    source_cli_probes "$@"
+    candidate_gateway_proxy "$@"
+    ;;
+  __candidate-cleanup)
+    shift
+    candidate_gateway_cleanup "$@"
     ;;
   __candidate-id)
     as_candidate id -u
-    ;;
-  __validate-kova)
-    shift
-    validate_kova "$@"
     ;;
   verify)
     shift
@@ -922,6 +723,6 @@ case "${1:-}" in
     confirm_stop "$@"
     ;;
   *)
-    die "usage: $0 build-helpers|remote|verify|confirm-stop ..."
+    die "usage: $0 native|remote|verify|confirm-stop ..."
     ;;
 esac

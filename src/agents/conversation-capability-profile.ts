@@ -61,6 +61,7 @@ export function resolveManifestToolProfileNames(
 export type ConversationCapabilityProfileParams = {
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   operatorProfileId?: string;
   operatorAuthority?: AdmittedRunOperatorAuthority | null;
   conversationId?: string | null;
@@ -102,6 +103,7 @@ export type ConversationCapabilityProfileParams = {
   inputProvenance?: InputProvenance;
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
+  scheduledOwnerSender?: ScheduledToolPolicyContext["ownerSender"];
 };
 
 export function resolveConversationQuestionInputMode(
@@ -140,6 +142,7 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
   const requesterPolicies = resolveRequesterToolPolicies({
     ...params,
     subagentSessionKey,
+    scheduledOwnerSender: params.scheduledOwnerSender ?? params.scheduledToolPolicy?.ownerSender,
     agentId: effective.agentId,
     messageProvider: callerContext.local
       ? (messageProvider ?? params.messageChannel)
@@ -224,6 +227,7 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     inheritedToolPolicyForSpawn,
     delegatedToolPolicy: requesterPolicies.delegatedToolPolicy,
     inheritedToolPolicySource: requesterPolicies.inheritedToolPolicySource,
+    inheritedToolPolicyScope: requesterPolicies.inheritedToolPolicyScope,
     delegated: requesterPolicies.delegated,
     requesterPolicySource: requesterPolicies.requesterPolicySource,
     runtimeToolPolicyForInheritance,

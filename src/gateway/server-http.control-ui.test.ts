@@ -348,3 +348,38 @@ it.each([false, true])("retains proxy attribution rejection with core ready=%s",
     }),
   ),
 );
+
+it.each([false, true])(
+  "mounts the dashboard at root only for v2 tunnel requests (tunnel=%s)",
+  (tunnel) =>
+    withUiRoot(
+      async (check) => {
+        const base = tunnel ? "" : "/console";
+        if (!tunnel) {
+          await check("/", 404);
+          await check("/assets/app.js", 404);
+        }
+        await check(`${base}/`, 200);
+        await check(`${base}/new`, 200);
+        const asset = await check(`${base}/assets/app.js`, 200);
+        expect(asset.setHeader).toHaveBeenCalledWith(
+          "Content-Type",
+          expect.stringContaining("javascript"),
+        );
+        const bootstrap = await check(`${base}/control-ui-config.json`, 200);
+        expect(JSON.parse(bootstrap.getBody()).basePath).toBe(base);
+        await check("/", 404, { method: "POST" });
+      },
+      () => ({
+        controlUiBasePath: "/console",
+        ingressTransport: tunnel
+          ? {
+              kind: "openclaw-id-tunnel",
+              clientIp: "192.0.2.1",
+              peerKey: "test-peer",
+              resolveChannel: () => ({ kind: "owner", peerKey: "test-peer" }),
+            }
+          : { kind: "ordinary" },
+      }),
+    ),
+);

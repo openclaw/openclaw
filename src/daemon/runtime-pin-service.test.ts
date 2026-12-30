@@ -8,6 +8,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { readLaunchAgentProgramArguments } from "./launchd.js";
 import { resolveNodeService } from "./node-service.js";
 import {
@@ -162,6 +163,15 @@ it.for(["start", "restart"] as const)(
     expect(fs.existsSync(state.statePath("state", "openclaw.sqlite"))).toBe(false);
   },
 );
+it("removes the service without recreating an absent runtime pin store", async () => {
+  await withOpenClawTestState({ label: "uninstall-after-state" }, async (state) => {
+    const service = withMockedPlatform("darwin", () => resolveGatewayService());
+    await service.uninstall({ env: state.env, stdout: process.stdout });
+    expect(native.uninstall).toHaveBeenCalledOnce();
+    expect(fs.existsSync(state.statePath("control", "services.sqlite"))).toBe(false);
+  });
+});
+
 it.for(["gateway", "node"] as const)(
   "admits pending migration before %s uninstall",
   async (kind, { state }) => {
@@ -233,7 +243,9 @@ it.for(["gateway", "node"] as const)(
       runtimePinUpdate: { ...runtimePinUpdate, expected },
     });
     expect(readPin().pin).toEqual(pin);
-    await withoutSnapshots(() => service.uninstall(args));
+    await withoutSnapshots(async () => {
+      await service.uninstall(args);
+    });
     expect(readPin(null).stored).toBe(false);
   },
 );

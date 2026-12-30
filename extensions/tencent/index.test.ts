@@ -13,6 +13,7 @@ import { assert, describe, expect, it, vi } from "vitest";
 import { runSingleProviderCatalog } from "../test-support/provider-model-test-helpers.js";
 import { buildTokenHubProvider, buildTokenPlanProvider } from "./api.js";
 import tencentPlugin from "./index.js";
+import discovery from "./provider-discovery.js";
 
 type OpenAICompletionsModel = Model<"openai-completions">;
 
@@ -158,6 +159,68 @@ describe("tencent provider plugin", () => {
       expect(await provider.augmentModelCatalog?.(context)).toEqual(expectedAugmented);
     },
   );
+
+  it.each([
+    ["tencent-tokenhub", buildTokenHubProvider],
+    ["tencent-tokenplan", buildTokenPlanProvider],
+  ] as const)("applies %s defaults only to exact static and listed IDs", async (id, build) => {
+    const provider = await getProvider(id);
+    const offline = requireRegisteredProvider(discovery, id);
+    const standalone = build();
+    const ids = ["hy4", "hy4-foo", "hy4-flash", "hy4-flash-2030", "hy4-preview", "hy3"];
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () =>
+        Response.json({ data: ids.map((modelId) => ({ id: modelId, object: "model" })) }),
+      );
+    try {
+      for (const target of ["hy4", "hy4-flash"]) {
+        const ctx = {
+          config: {},
+          env: {},
+          resolveProviderApiKey: () => ({ apiKey: "test-key" }),
+          resolveProviderAuth: () => {
+            throw new Error("Do not reselect auth");
+          },
+          manifestModelDefaults: {
+            models: [{ id: target, compat: { defaultThinkingLevel: "off" } }],
+          },
+        };
+        for (const hook of [provider.staticCatalog, offline.staticCatalog]) {
+          const result = await hook?.run(ctx);
+          assert(result && "provider" in result);
+          expect(result.provider.models).toStrictEqual(
+            standalone.models.map((model) =>
+              model.id === target
+                ? { ...model, compat: { ...model.compat, defaultThinkingLevel: "off" } }
+                : model,
+            ),
+          );
+        }
+        const live = await provider.catalog?.run(ctx);
+        assert(live && "provider" in live);
+        expect(live.outcomes).toMatchObject([
+          { provider: id, status: "ready", modelIdCatalog: { modelIds: ids } },
+        ]);
+        const levels = live.provider.models.map(
+          (row) => [row.id, row.compat?.defaultThinkingLevel] as const,
+        );
+        expect(Object.fromEntries(levels)).toStrictEqual({
+          hy4: target === "hy4" ? "off" : "high",
+          "hy4-flash": target === "hy4-flash" ? "off" : "high",
+          "hy4-foo": "high",
+          "hy4-flash-2030": "high",
+          "hy4-preview": undefined,
+          hy3: undefined,
+        });
+      }
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(build()).toStrictEqual(standalone);
+    } finally {
+      fetch.mockRestore();
+      clearLiveCatalogCacheForTests();
+    }
+  });
 
   it("keeps listed ids the catalog does not describe out of default pickers", async () => {
     const provider = await getProvider();

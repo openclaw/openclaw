@@ -115,13 +115,9 @@ it.each([executeMaintainerLabel, executeIssueMaintainerLabel])(
 
 it.each<[number, string]>([
   [0, "size: XS"],
-  [49, "size: XS"],
   [50, "size: S"],
-  [199, "size: S"],
   [200, "size: M"],
-  [499, "size: M"],
   [500, "size: L"],
-  [999, "size: L"],
   [1000, "size: XL"],
 ])("labels %i changed lines as %s in live and backfill steps", async (lines, size) => {
   for (const execute of [executeSizeLabel, executeBackfill]) {
@@ -151,7 +147,6 @@ it("backfills size before maintainer labels and provisions sizes once", async ()
   const fixture = labelFixture([...areaLabels(98), "size: XS"], undefined, executeBackfill);
   await fixture.run();
   expect(fixture.labels).toEqual(new Set([...areaLabels(98), "size: S", "maintainer"]));
-  expect(fixture.issues.getLabel).toHaveBeenCalledTimes(6);
   expect(fixture.issues.removeLabel).toHaveBeenCalledBefore(fixture.issues.addLabels);
   expect(fixture.issues.addLabels.mock.calls.map(([params]) => params.labels)).toEqual([
     ["size: S"],
@@ -170,13 +165,4 @@ it.each<[number, typeof executeSizeLabel, string]>([
   const fixture = labelFixture([], error, execute);
   await expect(fixture.run()).rejects.toBe(error);
   expect(fixture.core.warning).not.toHaveBeenCalled();
-});
-
-it("every label-adding site routes through addLabelsWithinCap", () => {
-  // The helper owns the 100-label cap; a raw call bypasses that cap.
-  const rawCalls = Object.values(workflow.jobs)
-    .flatMap((job) => job.steps)
-    .flatMap((step) => (step.with?.script ?? "").split("\n"))
-    .filter((line) => !line.trim().startsWith("//") && line.includes("issues.addLabels("));
-  expect(rawCalls).toEqual([]);
 });

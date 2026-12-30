@@ -63,6 +63,7 @@ import type { SignalSseEvent } from "../client-types.js";
 import {
   formatSignalPairingIdLine,
   formatSignalSenderDisplay,
+  formatSignalSenderAliasIds,
   formatSignalSenderId,
   normalizeSignalAllowRecipient,
   resolveSignalPeerId,
@@ -98,6 +99,7 @@ import {
 import { renderSignalMentions, resolveSignalMentionDecision } from "./mentions.js";
 import {
   buildSignalReactionSystemEventText,
+  describeSignalReactionFailure,
   finalizeSignalStatusReaction,
   isSignalReactionMessage,
   resolveSignalReactionTargets,
@@ -196,6 +198,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         : `signal:${entry.senderRecipient}`,
       sender: {
         id: entry.senderDisplay,
+        aliases: formatSignalSenderAliasIds(entry.sender),
         name: entry.senderName,
       },
       conversation: {
@@ -315,6 +318,30 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     if (statusReactionController) {
       void statusReactionController.setQueued();
     }
+
+    const showJoinedReaction = async () => {
+      if (
+        statusReactionController ||
+        (cfg.messages?.ackReactionScope ?? "group-mentions") !== "group-mentions" ||
+        !ackReaction ||
+        signalReactionLevel.level === "off" ||
+        !statusReactionTimestamp
+      ) {
+        return;
+      }
+      try {
+        await sendReactionSignal(
+          statusReactionRecipient,
+          statusReactionTimestamp,
+          "👍",
+          signalReactionOpts,
+        );
+      } catch (err) {
+        logVerbose(
+          `signal: ${entry.isGroup ? "group" : "direct"} joined reaction failed: ${describeSignalReactionFailure(err)}`,
+        );
+      }
+    };
 
     const sendTyping = async (stop?: true) => {
       if (ctxPayload.To) {
@@ -467,6 +494,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
             isGroup: entry.isGroup,
             historyKey,
             historyMap: deps.groupHistories,
+            capturedEntries: history?.capturedHistory ?? [],
             limit: deps.historyLimit,
           },
           afterRecord: () => {
@@ -509,6 +537,15 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
           },
         }),
         onFinalize: (result) => {
+          const joinedActiveRun =
+            result.dispatched && result.dispatchResult.deferredToActiveRun === "steer";
+          if (
+            joinedActiveRun &&
+            !result.dispatchResult.sendPolicyDenied &&
+            result.dispatchResult.sourceReplyDeliveryMode !== "message_tool_only"
+          ) {
+            void showJoinedReaction();
+          }
           if (!statusReactionController) {
             return;
           }
@@ -521,10 +558,10 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
             );
           const hasAgentRunFailure =
             result.dispatched && readAgentRunTerminalOutcome(result.dispatchResult) === "failed";
+          const succeededOutcome = hasFinalResponse ? "done" : joinedActiveRun ? "joined" : "error";
           void finalizeSignalStatusReaction({
             controller: statusReactionController,
-            outcome:
-              hasFinalResponse && !hasDeliveryFailure && !hasAgentRunFailure ? "done" : "error",
+            outcome: hasDeliveryFailure || hasAgentRunFailure ? "error" : succeededOutcome,
           }).catch((err: unknown) => {
             logVerbose(`signal: status reaction finalize failed: ${String(err)}`);
           });
@@ -585,7 +622,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     entries: SignalInboundEntry[],
     createFlush: SignalInboundFlushFactory,
   ): SignalInboundFlush => {
-    const { lifecycle, settle } = fanInChannelIngressLifecycles(
+    const { lifecycle, settle, cancel } = fanInChannelIngressLifecycles(
       entries.map((entry) => entry.turnAdoptionLifecycle),
     );
     return createFlush({
@@ -593,6 +630,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       dispatch: async (admissionLifecycle) => {
         const hasActiveEnqueue = entries.some((entry) => activeEnqueueEntries.has(entry));
         if (!hasActiveEnqueue && deps.abortSignal?.aborted) {
+          await cancel();
           return;
         }
         try {
@@ -626,6 +664,12 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     channel: "signal",
     resolveDebounceMs: (entry) => resolveInboundDebounceMs({ cfg: entry.cfg, channel: "signal" }),
     buildKey: (entry) => resolveSignalInboundDebounceKey(deps.accountId, entry),
+    // Messages with different sender id sets never share a batch, so each keeps its own tool policy.
+    // Every accepted append shares one id set, so the first entry stands for the batch.
+    canAppend: (entry, [first]) =>
+      !first ||
+      formatSignalSenderAliasIds(first.sender)?.join(",") ===
+        formatSignalSenderAliasIds(entry.sender)?.join(","),
     shouldDebounce: (entry) =>
       shouldDebounceTextInbound({
         text: entry.commandBody,
@@ -634,7 +678,16 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       }),
     onFlush: flushNormalSignalInboundEntries,
     onError: reportSignalInboundFlushError,
-    onCancel: pendingInboundRegistry.cancelled,
+    onCancel: (entries) => {
+      pendingInboundRegistry.cancelled(entries);
+      const { settle, cancel } = fanInChannelIngressLifecycles(
+        entries.map((entry) => entry.turnAdoptionLifecycle),
+      );
+      const settlement = (deps.abortSignal?.aborted ? cancel() : settle()).catch((err: unknown) => {
+        deps.runtime.error?.(`signal ingress cancellation failed: ${String(err)}`);
+      });
+      deps.runTrackedTask?.(() => settlement);
+    },
   });
   const { debouncer: controlDebouncer } = createChannelInboundDebouncer<SignalInboundEntry>({
     cfg: deps.cfg,
@@ -701,6 +754,9 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     const rawMessage = dataMessage?.message ?? "";
     const normalizedMessage = renderSignalMentions(rawMessage, dataMessage?.mentions);
     const messageText = normalizedMessage.trim();
+    const formattedMessage = dataMessage?.textStyles?.length
+      ? renderSignalMentions(rawMessage, dataMessage.mentions, dataMessage.textStyles).trim()
+      : messageText;
     const groupId = dataMessage?.groupInfo?.groupId ?? reaction?.groupInfo?.groupId ?? undefined;
     const isGroup = Boolean(groupId);
     if (groupId && (dataMessage?.adminDelete || dataMessage?.remoteDelete)) {
@@ -719,6 +775,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         sender,
         groupId,
         isGroup,
+        isReaction: Boolean(reaction),
         cfg,
         hasControlCommand: hasControlCommandInMessage,
         contextBinding,
@@ -945,7 +1002,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         limit: deps.historyLimit,
         entry: {
           sender: envelope.sourceName ?? senderDisplay,
-          body: messageText || visibleQuoteText,
+          body: formattedMessage || visibleQuoteText,
           media: toHistoryMediaEntries(mediaFacts),
           timestamp: inboundTimestamp,
           messageId,
@@ -1043,7 +1100,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     }
 
     const bodyText = formatSignalUnavailableMediaText({
-      body: messageText,
+      body: formattedMessage,
       viewOnce: dataMessage.viewOnce === true,
       unavailableAttachmentCount,
     });

@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as configIo from "../config/io.js";
 import * as databaseBackup from "../snapshot/database-backup.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import * as fileDescriptor from "./file-descriptor.js";
 import * as fileGeneration from "./sqlite-file-generation.js";
 import * as sqliteIntegrity from "./sqlite-integrity.js";
@@ -443,8 +444,7 @@ it.each([
   if (outcome === "throw") {
     expect(causes).toContain(cleanupFailure);
   }
-  expect(reacquire).not.toHaveBeenCalled();
-  expect(publish).not.toHaveBeenCalled();
+  expectNoCalls(reacquire, publish);
   expect(f.generationImages).toHaveBeenCalledTimes(1);
   expect(fs.readdirSync(f.stagingRoot)).toEqual([]);
 });
@@ -540,10 +540,7 @@ it.each(["automatic", "original"] as const)(
         originalCaptureSourcePaths: mode === "original" ? [f.shared, postgres] : undefined,
       }),
     ).rejects.toThrow("PostgreSQL update capture requires exclusive ownership");
-    expect(fingerprint).not.toHaveBeenCalled();
-    expect(capture).not.toHaveBeenCalled();
-    expect(config).not.toHaveBeenCalled();
-    expect(snapshot).not.toHaveBeenCalled();
+    expectNoCalls(fingerprint, capture, config, snapshot);
     expect(fs.readdirSync(f.directory)).toEqual([]);
     expect(fs.readdirSync(f.stagingRoot)).toEqual([]);
     expect([f.shared, postgres].map((file) => fs.readFileSync(file))).toEqual(before);

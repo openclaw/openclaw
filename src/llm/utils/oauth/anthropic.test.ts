@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type * as Loopback from "../../../infra/oauth-loopback-callback.js";
+import { unstubGlobalsAndEnvs } from "../../../test-utils/mock-cleanup.js";
 
 const startOAuthLoopbackCallbackServer = vi.hoisted(() =>
   vi.fn<typeof Loopback.startOAuthLoopbackCallbackServer>(),
@@ -47,10 +48,7 @@ function exchangeBody(fetch: ReturnType<typeof stubResponse>) {
 }
 const refresh = () =>
   anthropicOAuthProvider.refreshToken({ access: "expired", refresh: "old", expires: 0 });
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-});
+afterEach(unstubGlobalsAndEnvs);
 
 describe("Anthropic OAuth", () => {
   it.each([

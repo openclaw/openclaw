@@ -647,7 +647,12 @@ it("keeps retained progress static after a reconnect until the run is read again
     reads = Promise.resolve();
     await flushMicrotasks();
     flush();
-    await waitForSolid(() => expect(modal.textContent).toContain("Run status read failed"));
+    await waitForSolid(() =>
+      expect(modal.textContent).toContain(
+        "Couldn’t check the update status. Run status read failed",
+      ),
+    );
+    expect(modal.textContent).not.toContain("Couldn’t update OpenClaw.");
     expect(details()).toBe("No step details recorded yet.");
     expect(buildRow()).not.toContain("·");
     expect(findButton("Check status").disabled).toBe(false);
@@ -697,7 +702,7 @@ it.each(["close", "retire"] as const)(
       expect(modal.querySelector(".update-run-view")).toBe(report);
       expect(report?.textContent).toContain("Gateway restarting…");
       expect(findButton("Checking status…")).toBe(check);
-      expect(modal.textContent).toContain("Reconnect to the Gateway");
+      expect(modal.textContent).toContain("The Gateway is disconnected.");
 
       if (exit === "close") {
         findButton("Close").click();
@@ -899,7 +904,9 @@ it.each([
       await flushMicrotasks();
       flush();
       const view = modal.querySelector(".update-run-view")!;
-      expect(modal.textContent).toContain("Run status read failed");
+      expect(modal.textContent).toContain(
+        "Couldn’t check the update status. Run status read failed",
+      );
       expect(view).toBe(retainedView);
       expect(view.getAttribute("data-run-id")).toBe(run.runId);
       expect(view.getAttribute("data-run-status")).toBe(status);
@@ -974,7 +981,7 @@ it.each([
       harness.update({ phase: "connecting", client: null });
       await flushMicrotasks();
       expect(findButton("Check status").disabled).toBe(true);
-      expect(modal.textContent).toContain("Reconnect to the Gateway");
+      expect(modal.textContent).toContain("The Gateway is disconnected.");
       if (status === "failed") {
         expect(findButton("Retry update").disabled).toBe(true);
       }

@@ -1,10 +1,10 @@
-import { existsSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { configureMerge, expectExit, observeMerged } from "./pr-merge-assertions.test-support.js";
 import { createMergeOutcomeFixtureHarness } from "./pr-merge-outcome.test-support.js";
 
-const { fixture, reconciledMergeAfterCleanup, outcomeRef, describePosix } =
+const { fixture, suiteFixture, reconciledMergeAfterCleanup, outcomeRef, lockRef, describePosix } =
   createMergeOutcomeFixtureHarness();
 
 const noPush = { push: false, admin: false, maintain: false };
@@ -212,51 +212,84 @@ describePosix("native merge resource retention", () => {
     expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
   });
 
+  let sharedRetained: ReturnType<typeof fixture> | undefined;
+
+  function withRetainedFixture(check: (f: ReturnType<typeof fixture>, outcome: string) => void) {
+    const f = sharedRetained ?? suiteFixture();
+    if (!sharedRetained) {
+      f.bindWorkflow();
+      expectExit(f.retain());
+    }
+    sharedRetained = undefined;
+    const state = f.state();
+    const { dev, ino } = lstatSync(f.worktree);
+    const gitDir = () => f.git(["-C", f.worktree, "rev-parse", "--absolute-git-dir"]);
+    const originalGitDir = gitDir();
+    expect(f.record()).toMatchObject({
+      version: 2,
+      phase: "retained",
+      head: f.head,
+      retention: { nativeIdentity: `${dev}:${ino}` },
+    });
+    const outcome = f.git(["rev-parse", outcomeRef]);
+    const bindingRef = "refs/openclaw/pr-workflow-bindings/123";
+    const binding = f.git(["rev-parse", bindingRef]);
+    try {
+      check(f, outcome);
+      expect(f.git(["for-each-ref", "--format=%(refname)", lockRef])).toBe("");
+      expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
+      expect(lstatSync(f.worktree)).toMatchObject({ dev, ino });
+      expect(gitDir()).toBe(originalGitDir);
+      expect(f.git(["worktree", "list", "--porcelain", "-z"]).split("\0\0")).toContain(
+        `worktree ${f.worktree}\0HEAD ${f.head}\0branch refs/heads/pr-123-prep`,
+      );
+      expect(f.git(["rev-parse", outcomeRef])).toBe(outcome);
+      expect(f.git(["rev-parse", bindingRef])).toBe(binding);
+      expect(f.git(["rev-parse", "pr-123-prep"])).toBe(f.head);
+      expect(f.git(["--git-dir=" + f.remote, "rev-parse", "topic"])).toBe(f.head);
+    } finally {
+      f.save(state);
+    }
+    sharedRetained = f;
+  }
+
   it.each(["gc", "stale", "finalized"] as const)(
     "refuses native %s cleanup even without capture files",
     (entry) => {
-      const f = fixture();
-      f.bindWorkflow();
-      expectExit(f.retain());
-      for (const [name] of f.captures()) {
-        rmSync(join(f.worktree, ".local", name));
-      }
-      const moved = f.worktree + "-held";
-      if (entry === "stale") {
-        renameSync(f.worktree, moved);
-      }
-      if (entry === "finalized") {
-        f.git(["remote", "set-url", "origin", "https://github.com/fixture/repo.git"]);
-        // Finalized-task admission reads the advertised origin, not a fixture transport URL.
-        f.git(["config", "--unset-all", `url.file://${f.remote}.insteadOf`]);
-      }
-      try {
-        const result = f.maintenance(entry);
-        expectExit(result, 1);
-        expect(result.output).toContain(
-          entry === "finalized"
-            ? "unresolved native merge/completion"
-            : "explicit merge resource retention",
-        );
-        expect(f.git(["rev-parse", "pr-123-prep"])).toBe(f.head);
-        expect(f.git(["--git-dir=" + f.remote, "rev-parse", "topic"])).toBe(f.head);
-        expect(existsSync(entry === "stale" ? moved : f.worktree)).toBe(true);
-      } finally {
-        if (entry === "stale") {
-          renameSync(moved, f.worktree);
-        }
-        if (entry === "finalized") {
-          f.git(["remote", "set-url", "origin", f.remote]);
-          for (const suffix of ["", ".git"]) {
-            f.git([
-              "config",
-              "--add",
-              `url.file://${f.remote}.insteadOf`,
-              `https://github.com/fixture/repo${suffix}`,
-            ]);
+      withRetainedFixture((f) => {
+        const captures = f.captures();
+        const config = join(f.repo, ".git/config");
+        const original = entry === "finalized" ? readFileSync(config) : undefined;
+        const held = f.worktree + "-held";
+        try {
+          for (const [name] of captures) {
+            renameSync(join(f.worktree, ".local", name), join(f.root, name));
+          }
+          if (entry === "stale") {
+            renameSync(f.worktree, held);
+          } else if (entry === "finalized") {
+            f.git(["config", "--unset-all", `url.file://${f.remote}.insteadOf`]);
+            f.git(["remote", "set-url", "origin", "https://github.com/fixture/repo.git"]);
+          }
+          const result = expectExit(f.maintenance(entry), 1);
+          expect(result.output).toContain(
+            entry === "finalized"
+              ? "unresolved native merge/completion"
+              : "explicit merge resource retention",
+          );
+          expect(existsSync(entry === "stale" ? held : f.worktree)).toBe(true);
+        } finally {
+          if (entry === "stale" && existsSync(held)) {
+            renameSync(held, f.worktree);
+          }
+          if (original) {
+            writeFileSync(config, original);
+          }
+          for (const [name] of captures) {
+            renameSync(join(f.root, name), join(f.worktree, ".local", name));
           }
         }
-      }
+      });
     },
   );
 
@@ -607,39 +640,39 @@ describePosix("native merge resource retention", () => {
   it.each(["metadata", "phase", "unknown"])(
     "refuses corrupt v2 %s without cleanup or redispatch",
     (fault) => {
-      const f = fixture();
-      f.bindWorkflow();
-      expectExit(f.retain());
-      const original = f.git(["rev-parse", outcomeRef]);
-      const record = f.record();
-      record.previous = original;
-      if (fault === "metadata") {
-        record.retention.localRefs["pr-123-prep"] = f.base;
-      }
-      if (fault === "phase") {
-        record.phase = "complete";
-      }
-      if (fault === "unknown") {
-        record.allowCleanup = true;
-      }
-      const blob = f.git(["hash-object", "-w", "--stdin"], JSON.stringify(record));
-      const entries = f
-        .git(["ls-tree", original])
-        .split("\n")
-        .filter((line) => !line.endsWith("\toutcome.json"));
-      const tree = f.git(
-        ["mktree"],
-        [...entries, `100644 blob ${blob}\toutcome.json`, ""].join("\n"),
-      );
-      const parents = f.git(["show", "-s", "--format=%P", original]).split(" ");
-      f.git(["update-ref", outcomeRef, f.commit(tree, [...parents, original])]);
-      const result = f.run();
-      expectExit(result, 1);
-      expect(result.output).toMatch(
-        /retention metadata or phase changed|corrupt or mismatched retained record/u,
-      );
-      expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
-      expect(existsSync(f.worktree)).toBe(true);
+      withRetainedFixture((f, previous) => {
+        const record = f.record();
+        record.previous = previous;
+        if (fault === "metadata") {
+          record.retention.localRefs["pr-123-prep"] = f.base;
+        } else if (fault === "phase") {
+          record.phase = "complete";
+        } else {
+          record.allowCleanup = true;
+        }
+        const blob = f.git(["hash-object", "-w", "--stdin"], JSON.stringify(record));
+        const entries = f
+          .git(["ls-tree", previous])
+          .split("\n")
+          .filter((entry) => !entry.endsWith("\toutcome.json"));
+        const tree = f.git(
+          ["mktree"],
+          [...entries, `100644 blob ${blob}\toutcome.json`, ""].join("\n"),
+        );
+        const parents = f.git(["show", "-s", "--format=%P", previous]).split(" ");
+        const corrupt = f.commit(tree, [...parents, previous]);
+        f.git(["update-ref", outcomeRef, corrupt, previous]);
+        try {
+          const result = expectExit(f.run(), 1);
+          expect(result.output).toContain(
+            fault === "metadata"
+              ? "retention metadata or phase changed"
+              : "corrupt or mismatched retained record",
+          );
+        } finally {
+          f.git(["update-ref", outcomeRef, previous, corrupt]);
+        }
+      });
     },
   );
 });

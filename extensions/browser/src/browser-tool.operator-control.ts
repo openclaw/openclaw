@@ -17,14 +17,20 @@ export function userHasControlResult(error: unknown): AgentToolResult<unknown> {
   });
 }
 
+export async function isBrowserInputPaused(profile: string): Promise<boolean> {
+  const { getBrowserControlState } = await import("./browser-control-state.js");
+  const state = getBrowserControlState();
+  const resolved = state ? resolveProfile(state.resolved, profile) : null;
+  return Boolean(
+    state && resolved && readBrowserOperatorControl(state, resolved, undefined).controlled,
+  );
+}
+
 export async function withOperatorControlNote(
   result: AgentToolResult<unknown>,
   profile: string,
 ): Promise<AgentToolResult<unknown>> {
-  const { getBrowserControlState } = await import("./browser-control-state.js");
-  const state = getBrowserControlState();
-  const resolved = state ? resolveProfile(state.resolved, profile) : null;
-  if (!state || !resolved || !readBrowserOperatorControl(state, resolved, undefined).controlled) {
+  if (!(await isBrowserInputPaused(profile))) {
     return result;
   }
   const note =

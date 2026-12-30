@@ -60,15 +60,9 @@ import type { ValidatedCanonicalSessionValidationBatch } from "./session-canonic
 import type { SessionColdWorkerData } from "./session-cold-storage-worker.js";
 import type { SessionColdMutationResult } from "./session-cold-storage.types.js";
 
-async function settleReclamationDatabase(pathname: string): Promise<{
-  cleanupWarnings: string[];
-  settled: boolean;
-}> {
-  const outcome = await settleOpenClawAgentDatabaseWorkerClose(pathname);
-  return {
-    cleanupWarnings: outcome.errors.map((error) => error.message),
-    settled: outcome.settled,
-  };
+async function settleReclamationDatabase(pathname: string, options?: { skipCheckpoint?: boolean }) {
+  const { errors, ...status } = await settleOpenClawAgentDatabaseWorkerClose(pathname, options);
+  return { ...status, cleanupWarnings: errors.map((error) => error.message) };
 }
 
 function throwReclamationFailure(
@@ -79,7 +73,7 @@ function throwReclamationFailure(
   if (!cleanup.settled) {
     throw new AggregateError(
       [error, ...cleanup.cleanupWarnings.map((warning) => new Error(warning))],
-      "SQLite session reclamation failed and Worker cleanup is incomplete; restart OpenClaw before deleting the owning agent",
+      `SQLite session reclamation failed and Worker cleanup is incomplete (${cleanup.pending}); restart OpenClaw before deleting the owning agent`,
       { cause: error },
     );
   }
@@ -111,12 +105,11 @@ export async function runColdMutationWorkerPort(
         },
         operationId,
       );
-      if (result.result.cleanupIncomplete) {
-        throw new Error(
-          "Cold transcript worker cleanup is incomplete; restart OpenClaw before another maintenance operation",
-        );
-      }
-      closeOpenClawStateDatabaseByPath(request.coordination.databasePath);
+      // A cold batch releases its own lease while other workers still use shared state.
+      // Leave WAL truncation to the shared database owner so writers can keep running.
+      closeOpenClawStateDatabaseByPath(request.coordination.databasePath, {
+        checkpointMode: "PASSIVE",
+      });
       return result;
     },
   );
@@ -138,6 +131,7 @@ async function runColdMutationWorker(
     mutateSessionColdTranscriptInWorker,
     assertSessionColdSourceCurrent,
     prepareColdBatchCommit,
+    prepareColdSweepNavigation,
   } = await import("./session-cold-storage-worker.js");
   const { prepareSessionColdSourceGuard, SessionColdSourceRefusedError } =
     await import("./session-cold-storage-source-guard.worker.js");
@@ -201,6 +195,7 @@ async function runColdMutationWorker(
       assertSourceCurrent,
       data.plan.kind === "cold-restore",
     );
+  const closeOptions = data.plan.kind === "cold-restore" ? undefined : { skipCheckpoint: true };
   try {
     try {
       if (data.plan.kind === "cold-restore") {
@@ -216,6 +211,10 @@ async function runColdMutationWorker(
         const batch =
           data.plan.kind === "cold-batch"
             ? prepareColdBatchCommit(data.plan, assertPending)
+            : undefined;
+        const preparedSweep =
+          data.plan.kind === "cold-sweep" && data.plan.afterSeq !== undefined
+            ? prepareColdSweepNavigation(data.plan, assertPending)
             : undefined;
         const preparedDetach =
           data.plan.kind === "cold-detach"
@@ -237,6 +236,7 @@ async function runColdMutationWorker(
             preparedDetach,
             batch,
             assertPending,
+            preparedSweep,
           ),
         );
       }
@@ -259,21 +259,25 @@ async function runColdMutationWorker(
       }
     }
   } catch (error) {
-    const cleanup = await settleReclamationDatabase(data.plan.databaseOptions.path);
+    const cleanup = await settleReclamationDatabase(data.plan.databaseOptions.path, closeOptions);
     throwReclamationFailure(error, cleanup, commitGate);
   }
-  const cleanup = await settleReclamationDatabase(data.plan.databaseOptions.path);
+  const cleanup = await settleReclamationDatabase(data.plan.databaseOptions.path, closeOptions);
+  if (!cleanup.settled) {
+    throw new Error(
+      `Cold transcript worker cleanup is incomplete (${cleanup.pending}); restart OpenClaw before another maintenance operation`,
+    );
+  }
   const workerResult = {
     result,
     ...(cleanup.cleanupWarnings.length > 0 ? { cleanupWarnings: cleanup.cleanupWarnings } : {}),
-    ...(!cleanup.settled ? { cleanupIncomplete: true } : {}),
   };
   return {
     type: "reclaimed",
     operationId,
     result: workerResult,
     settled: true,
-    validation: cleanup.settled ? validation : undefined,
+    validation,
   } satisfies SqliteMutationWorkerMessage<typeof workerResult>;
 }
 
@@ -288,10 +292,9 @@ export async function runReclamationWorkerPort(
   let lease: OpenClawAgentDatabaseWorkerLeaseReceipt | undefined;
   let operationId = pooledTask?.operationId ?? 0;
   let failureCleanup: Awaited<ReturnType<typeof settleReclamationDatabase>> | undefined;
-  let checkpointResultOwnedByRequest = false;
   const checkpointPath = sqliteReaderDatabasePathKey(databaseOptions.path);
   const stopCheckpointRelay = onSqliteWalCheckpoint(({ databasePath, ...snapshot }) => {
-    if (!checkpointResultOwnedByRequest && databasePath === checkpointPath && claim?.isCurrent()) {
+    if (databasePath === checkpointPath && claim?.isCurrent()) {
       port.postMessage({
         type: "checkpoint",
         operationId,
@@ -300,7 +303,6 @@ export async function runReclamationWorkerPort(
     }
   });
   const closeDatabase = async () => {
-    checkpointResultOwnedByRequest = false;
     const cleanup = await settleReclamationDatabase(databaseOptions.path);
     claim?.release();
     claim = undefined;
@@ -331,7 +333,9 @@ export async function runReclamationWorkerPort(
           const cleanup = await closeDatabase();
           if (pooledTask) {
             if (!cleanup.settled) {
-              throw new Error("Canonical validation task could not close its agent database");
+              throw new Error(
+                `Canonical validation task could not close its agent database (${cleanup.pending})`,
+              );
             }
             closeOpenClawStateDatabaseByPath(request.coordination.databasePath);
           }
@@ -424,8 +428,6 @@ export async function runReclamationWorkerPort(
                     validation: getOpenClawAgentDatabaseValidation(database),
                   } satisfies SqliteReclamationPreparation;
                 }
-                checkpointResultOwnedByRequest =
-                  request.type === "reclaim" && request.plan.kind === "maintenance-pages";
                 const conversationPublication: ConversationPublication[] = [];
                 const reclaimed =
                   request.type === "canonical-validation"
@@ -485,7 +487,6 @@ export async function runReclamationWorkerPort(
                   ? { ...reclaimed, conversationPublication }
                   : reclaimed;
               } finally {
-                checkpointResultOwnedByRequest = false;
                 clearNodeSqliteKyselyCacheForDatabase(sqlPublicationAnchor(database.db));
               }
             },

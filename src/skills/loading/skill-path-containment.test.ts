@@ -17,7 +17,7 @@ import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
 vi.mock("./plugin-skills.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./plugin-skills.js")>()),
   resolvePluginSkillRoots: () => [],
-  resolvePluginAgentSkillsDirs: () => ["workshop-skills"],
+  resolvePluginAgentSkillsDirs: () => [{ dirName: "workshop-skills", pluginId: "skill-workshop" }],
 }));
 
 const skill = (dir: string, name = path.basename(dir), description = name, body?: string) =>

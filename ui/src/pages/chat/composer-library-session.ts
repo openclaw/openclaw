@@ -14,7 +14,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 
 registerSessionSkillLibraryEnglish();
 
-export type LibrarySessionTarget = {
+type LibrarySessionTarget = {
   client: GatewayBrowserClient;
   connectionEpoch: number;
   sessionKey: string;

@@ -8,6 +8,7 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/cron.types.js";
 import type { AgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.types.js";
 import type { AgentTerminalSnapshot } from "../agents/agent-terminal-snapshot.js";
+import type { OAuthRefreshFailureReason } from "../agents/auth-profiles/oauth-refresh-failure.js";
 import type { EmbeddedAgentExecutionPhase } from "../agents/embedded-agent-runner/execution-phase.js";
 import type { FailoverReason } from "../agents/failover/signal.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
@@ -16,6 +17,7 @@ import type { SessionCreatedActor } from "../config/sessions/session-entry-prove
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { CronAuthenticatedChannelRequester } from "../gateway/cron-creator-authority-grant.types.js";
 import type { HookExternalContentSource } from "../security/external-content.js";
+import type { AutomationChecks } from "./automation-checks-schema.js";
 import type { CronCompletionStatus } from "./completion-status.js";
 import type {
   PluginCommandSchedule,
@@ -61,6 +63,14 @@ export type CronDelivery = {
   failureDestination?: CronFailureDestination;
 };
 
+export type CronDeliveryPlan = Pick<
+  CronDelivery,
+  "mode" | "target" | "directPolicy" | "channel" | "to" | "threadId" | "accountId"
+> & {
+  source: "delivery";
+  requested: boolean;
+};
+
 type CronCompletionDestination = {
   mode: "webhook";
   to?: string;
@@ -96,6 +106,7 @@ export type CronDeliveryStatus = NonNullable<CronRunLogWireEntry["deliveryStatus
 export type CronWebhookDeliveryOutcome = {
   status: "delivered" | "not-delivered" | "unknown";
   error?: string;
+  rejected?: true;
 };
 
 export type CronDeliveryTraceTarget = NonNullable<CronDeliveryTrace["intended"]>;
@@ -153,15 +164,23 @@ export type CronRunDiagnostic = CronRunDiagnostics["entries"][number];
 
 export type CronRunDiagnostics = NonNullable<CronRunLogWireEntry["diagnostics"]>;
 
+type MissingCreatorChannel = {
+  kind: "missing-creator-channel";
+  requiresGatewayAuthorization: boolean;
+};
+
 export type CronRunErrorClassification =
   | { kind: "reason"; reason: FailoverReason }
-  | { kind: "permanent"; recovery?: "schedule" | "enable" }
+  | MissingCreatorChannel
+  | { kind: "permanent"; recovery?: "schedule" | "enable" | "occurrence" }
   | { kind: "session-conflict" }
   | { kind: "transient-preflight" }
   | { kind: "aborted" };
 
 export type CronFailureNotificationDetail =
   | { kind: "invalid-target" }
+  | (MissingCreatorChannel & { source?: "payload" | "trigger" })
+  | { kind: "scheduler-execution-deadline" }
   | { kind: "command-exit"; exitCode: number }
   | { kind: "command-timeout"; mode: "wall-clock" | "no-output" }
   | {
@@ -170,21 +189,32 @@ export type CronFailureNotificationDetail =
       code: CronTriggerFailureCode;
     }
   | { kind: "human-owner-unavailable"; catalogUnavailable: boolean }
-  | { kind: "agent-stall"; classification: string };
+  | { kind: "agent-stall"; classification: string }
+  | { kind: "token-budget"; tokenBudget: number };
+
+export type CronAuthRecovery =
+  | { kind: "none" }
+  | { kind: "api-key-rejected" }
+  | { kind: "no-usable-account" }
+  | { kind: "oauth"; provider: string | null; reason: OAuthRefreshFailureReason };
 
 export type CronRunOutcome = {
   agentTerminal?: AgentTerminalSnapshot;
   status: CronRunStatus;
   error?: string;
   executionStarted?: boolean;
+  hadPotentialSideEffects?: boolean;
   admissionDeferred?: boolean;
   admissionDeferredReason?: "busy" | "active-hours";
   interruptedByRestart?: boolean;
   errorKind?: "delivery-target";
   errorClassification?: CronRunErrorClassification;
+  terminalAuthRecovery?: CronAuthRecovery;
   failureNotificationDetail?: CronFailureNotificationDetail;
   summary?: string;
+  conflictNotice?: string;
   result?: AutomationResult;
+  checks?: AutomationChecks;
   replyDisposition?: AgentRunTerminalReplySnapshot["disposition"];
   sessionId?: string;
   sessionKey?: string;
@@ -194,9 +224,8 @@ export type CronRunOutcome = {
 };
 
 export type CronParentUnavailable = {
-  reason: "removed" | "archived" | "worktree-missing";
+  reason: "removed" | "archived";
   parentSessionKey: string;
-  worktreePath?: string;
 };
 
 export type CronRunDeliveryResult = {
@@ -209,6 +238,7 @@ export type CronRunDeliveryResult = {
 };
 
 export type CronTriggerEvalOutcome = {
+  checks?: AutomationChecks;
   fired: boolean;
   stateChanged: boolean;
   state?: unknown;
@@ -217,18 +247,15 @@ export type CronTriggerEvalOutcome = {
 export type CronJobExecutionResult = CronRunOutcome &
   CronRunTelemetry &
   CronRunDeliveryResult & {
+    manualRun?: boolean;
     hasNoticeOverflow?: true;
+    unreadNoticeThroughMs?: number;
+    exposedNoticeThroughMs?: number;
     nextCheck?: CronNextCheckProposal;
     scriptStateChanged?: boolean;
     scriptState?: unknown;
     triggerEval?: CronTriggerEvalOutcome;
-    scriptEvidence?: CronScriptEvidence;
   };
-
-export type CronScriptEvidence = {
-  definition: string;
-  reading?: { args: Record<string, unknown>; value: number };
-};
 
 export type CronNextCheckProposal = {
   delayMs: number;
@@ -277,6 +304,8 @@ type CronExternalContent = {
   externalContentSource?: HookExternalContentSource;
 };
 
+type CronFailureScope = "run" | "trigger";
+
 export type CronJobState = Omit<
   CronJobWire["state"],
   "admissionDeferred" | "deliverySuppressionReason" | "lastStatus"
@@ -285,8 +314,17 @@ export type CronJobState = Omit<
     activeHoursEligibleAtMs?: number;
   };
   startupCatchupAtMs?: number;
+  restartRetryConsumed?: true | { sessionId: string };
+  restartResume?: {
+    receiptId: string;
+    sessionId: string;
+    phase: "pending" | "running";
+    remainingTimeoutMs?: number;
+  };
   pacedNextRunAtMs?: number;
   forcePreservedNextRunAtMs?: number;
+  unreadNoticeThroughMs?: number;
+  exposedNoticeThroughMs?: number;
   pluginCommandRuns?: number;
   pluginCommandBinding?: PluginCommandScheduleBinding;
   queuedAtMs?: number;
@@ -296,9 +334,20 @@ export type CronJobState = Omit<
   runSlotWaitProvider?: string;
   extraRunSlotReceiptId?: string;
   runningScheduleChangeId?: string;
+  checkFailures?: {
+    id: string;
+    reports?: number;
+    repairId?: string;
+  }[];
   failureAlertIncident?: {
+    /** Identity of the current routed renewal, independent of the aggregate incident. */
+    renewalAlert?: { scope: CronFailureScope; signature: string; cooldownMs?: number };
+    /** A condition can recover while the agent run still needs renewal. */
+    renewalOutcomes?: Partial<
+      Record<CronFailureScope, { id: string; atMs: number; signature: string }>
+    >;
     signature?: string;
-    scope: "run" | "trigger";
+    scope: CronFailureScope;
   };
   lastFailureNotificationId?: string;
   scheduleErrorCount?: number;
@@ -320,9 +369,22 @@ export type CronTriggerFailureCode =
   | "plugin_reload_failed"
   | "tool_budget_exceeded";
 
+export type CronScriptFailure = {
+  kind: "error";
+  code: CronTriggerFailureCode;
+  error: string;
+  errorClassification?: MissingCreatorChannel;
+};
+
 export type CronTriggerEvaluationResult =
-  | { kind: "evaluated"; fire: boolean; message?: string; state?: unknown }
-  | { kind: "error"; code: CronTriggerFailureCode; error: string };
+  | {
+      kind: "evaluated";
+      fire: boolean;
+      message?: string;
+      state?: unknown;
+      checks?: AutomationChecks;
+    }
+  | CronScriptFailure;
 
 export type CronJob = CronJobBase<
   CronSchedule,
@@ -370,11 +432,15 @@ export type CronToolsAllowProvenance =
     ));
 
 export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {
+  openClawIdSuspension?: import("../gateway/openclaw-id/schedule-lineage.js").ScheduleLineage & {
+    wasEnabled: boolean;
+  };
   requiresOperatorSource?: true;
   pluginCommand?: PluginCommandSchedule;
   operatorSource?: {
     source: import("../gateway/operator-run-recovery-source.codec.js").RestartRecoveryOperatorSource;
     executionRevision: string;
+    directGatewayCapture?: boolean;
   };
   ownerTransferPending?: true;
   useTransferredOwnerAccount?: true;
@@ -405,19 +471,24 @@ type CronJobStateInput = Partial<
   Omit<
     CronJobState,
     | "lastMeaningfulResult"
-    | "scriptOffer"
+    | "review"
     | "autoDisabled"
     | "admissionDeferred"
     | "scheduleActivatedAtMs"
     | "oneShotEnded"
+    | "unreadNoticeThroughMs"
+    | "exposedNoticeThroughMs"
     | "streamSourceIdentity"
     | "sourceIdentity"
     | "runningReceiptId"
+    | "restartRetryConsumed"
+    | "restartResume"
     | "conditionCheckReceiptId"
     | "runSlotWaitReceiptId"
     | "runSlotWaitProvider"
     | "extraRunSlotReceiptId"
     | "runningScheduleChangeId"
+    | "checkFailures"
     | "pluginCommandRuns"
     | "pluginCommandBinding"
   >

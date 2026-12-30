@@ -270,6 +270,10 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
         ],
       },
     }),
+    long: mail("18c0ffee00a7", {
+      sender: "Ann Lee <ann@acme.example>",
+      messageText: "a".repeat(299) + "😀 tail after the cap",
+    }),
   };
   const inputs = [];
   for (const [name, thread] of Object.entries(threads)) {
@@ -288,8 +292,12 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
     ["18c0ffee00a4", "bulk-category"],
     ["18c0ffee00a5", null],
     ["18c0ffee00a6", null],
+    ["18c0ffee00a7", null],
   ]);
   expect(rows[6].decision.state.value.messages[0].text).toBe("Thanks.");
+  const excerpt = rows[7].decision.state.value.messages[0].text;
+  expect(excerpt.isWellFormed()).toBe(true);
+  expect(excerpt.length <= 300).toBe(true);
   expect(rows[0]).toMatchObject({
     history_id: "900",
     newest_message_id: "18c0ffee0002",
@@ -534,6 +542,11 @@ if (mode === "busy") {
   process.stderr.write("HTTP 429 Too Many Requests\n");
   process.exit(75);
 }
+// A CLI failure whose first line is long enough to be cut inside an astral pair.
+if (mode === "long-error") {
+  process.stderr.write("a".repeat(299) + "\u{1F600}" + " tail after the cap\n");
+  process.exit(1);
+}
 if (args[1] === "GMAIL_GET_PROFILE") {
   answer({ emailAddress: "Owner@Example.com", historyId: "1000" });
 } else if (args[1] === "GMAIL_LIST_THREADS") {
@@ -660,6 +673,9 @@ it("reads Gmail through the Composio CLI with read-only tools only", async () =>
   expect(problem(["check"], "signed-out")).toBe("signed-out");
   expect(problem(["check"], "unlinked")).toBe("gmail-not-linked");
   expect(problem(["check"], "busy")).toBe("temporary");
+  const longError = read(["check"], "long-error");
+  expect(JSON.parse(longError.stdout).problem).toBe("gmail-error");
+  expect(JSON.parse(longError.stdout).detail.isWellFormed()).toBe(true);
   const missing = spawnSync(process.execPath, [path.join(scripts, "gmail-read.mjs"), "check"], {
     encoding: "utf8",
     env: { ...process.env, PATH: path.join(dir, "empty") },

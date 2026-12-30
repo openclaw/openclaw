@@ -415,7 +415,11 @@ it("prepares current compaction facts in one native extraction after source cust
         throw new Error("expected preflight facts");
       }
       await waitForDiagnosticEventsDrained();
-      expect(requests).toEqual(["execute", "execute", "task"]);
+      expect(requests).toEqual([
+        "session-target-prepare",
+        "session-store-target",
+        "compaction-preparation",
+      ]);
       expect(prepared.reads.extractedRows).toBe(prepared.eventCount + 1);
       expect(sql.queries).toEqual([]);
       expect(prepared.sessionTarget).toEqual(target);

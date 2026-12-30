@@ -541,7 +541,7 @@ export function closeOpenClawStateDatabaseByPath(
   );
 }
 
-export function sealOpenClawStateDatabaseByPath(pathname: string): boolean {
+export function retireOpenClawStateDatabaseByPath(pathname: string): boolean {
   const resolvedPath = resolveDatabasePath({ path: pathname });
   const identity = asyncResources.identity(pathname);
   if (
@@ -627,8 +627,11 @@ export async function joinOpenClawStateDatabaseBorrowers(): Promise<void> {
   );
 }
 
-export async function releaseOpenClawStateDatabaseCustody(): Promise<void> {
-  await closeOpenClawStateDatabaseAsync();
+export async function releaseOpenClawStateDatabaseCustody(
+  finalWrite?: () => Promise<void>,
+): Promise<void> {
+  await closeOpenClawStateDatabaseAsync(finalWrite ? { checkpointMode: "PASSIVE" } : undefined);
+  await finalWrite?.();
   retireSqliteDatabaseDescriptorCustody();
 }
 
@@ -658,7 +661,7 @@ export const openClawStateDatabaseCache = {
   clearOpenClawStateDatabaseOpenFailure,
   closeOpenClawStateDatabase,
   closeOpenClawStateDatabaseByPath,
-  sealOpenClawStateDatabaseByPath,
+  retireOpenClawStateDatabaseByPath,
   closeOpenClawStateDatabaseForTest,
   closeOpenClawStateDatabaseHandle,
   closeUnpublishedOpenClawStateDatabaseHandle,

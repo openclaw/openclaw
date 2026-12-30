@@ -12,13 +12,21 @@ function invalid(config: unknown) {
   return res.error.issues;
 }
 
+it("only enables linked DM roles on a specific Discord account", () => {
+  const entry = { dmAllowRoles: ["maintainer"] };
+  expect(schema.parse({ accounts: { work: entry } }).accounts?.work).toMatchObject(entry);
+  expect(schema.safeParse(entry).success).toBe(false);
+  expect(schema.safeParse({ accounts: { work: { dmAllowRoles: [" "] } } }).success).toBe(false);
+});
+
 it.each([
   ["2026.7.2-beta.3", true],
   ["2026.7.2-beta.4", false],
+  ["2026.9.1", false],
   [null, false],
 ] as const)("preserves supported Discord DM input for baseline %s", (version, legacy) => {
   const step = resolveUpgradeSurvivorConfigStepsForBaseline("base", version).find(
-    (entry) => entry.argv[2] === "channels.discord" || entry.argv[2] === "--batch-json",
+    (entry) => entry.intent === "discord-channel" || entry.intents?.includes("discord-channel"),
   );
   const payload = JSON.parse(step?.argv[3] ?? "");
   const discord =

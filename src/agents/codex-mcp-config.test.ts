@@ -4,13 +4,21 @@ import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createMcpLoopbackServerConfig,
+  createMcpAttachGrantServerConfig,
+} from "../gateway/mcp-http.loopback-runtime.js";
 import type { BundleMcpConfig } from "../plugins/bundle-mcp.types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import {
+  normalizeCodexMcpServerConfig,
   loadCodexBundleMcpApprovalConfig,
   loadCodexBundleMcpThreadConfigCore,
 } from "./codex-mcp-config.js";
 import { createMcpProofPluginRegistry } from "./mcp-connection-resolver.test-fixtures.js";
+import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
+import { withMcpOAuthTempHome } from "./mcp-oauth.test-harness.js";
+import { saveMcpOAuthAccessTokenForTest } from "./mcp-oauth.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   bundleMcp: { config: { mcpServers: {} }, diagnostics: [] },
@@ -240,6 +248,121 @@ describe("loadCodexBundleMcpThreadConfigCore", () => {
     }
   });
 
+  it("projects saved OpenClaw OAuth bearers for plugin-declared servers on local app servers", async () => {
+    await withMcpOAuthTempHome(async () => {
+      const url = "https://mcp.atlassian.example/v1/mcp";
+      setServers({ atlassian: http(url, { auth: "oauth" }) });
+      await saveMcpOAuthAccessTokenForTest(
+        operatorMcpOAuthIdentity("atlassian", url),
+        "saved-access-token",
+      );
+
+      // Turn metadata must not resolve credentials before the unified tool-policy projection.
+      expectServers(await load({ cfg: {} }), { atlassian: { url } });
+
+      expectServers(
+        await load({ cfg: {}, oauthProjection: { allowLiteralOAuthProjection: true } }),
+        {
+          atlassian: { url, http_headers: { Authorization: "Bearer saved-access-token" } },
+        },
+      );
+
+      const unavailable = vi.fn();
+      const remote = await load({
+        cfg: {},
+        oauthProjection: { allowLiteralOAuthProjection: false, onServerUnavailable: unavailable },
+      });
+      expect(remote.configPatch).toBeUndefined();
+      expect(unavailable).toHaveBeenCalledWith("atlassian", expect.any(Error));
+      await expect(
+        load({
+          cfg: {},
+          preparationOnly: true,
+          oauthProjection: { allowLiteralOAuthProjection: true },
+        }),
+      ).rejects.toThrow("cannot resolve MCP bearer credentials");
+
+      // Cancellation rejects the projection instead of silently dropping the server.
+      const aborted = new AbortController();
+      aborted.abort(new Error("run cancelled"));
+      const cancelledUnavailable = vi.fn();
+      await expect(
+        load({
+          cfg: {},
+          oauthProjection: {
+            allowLiteralOAuthProjection: true,
+            signal: aborted.signal,
+            onServerUnavailable: cancelledUnavailable,
+          },
+        }),
+      ).rejects.toThrow("run cancelled");
+      expect(cancelledUnavailable).not.toHaveBeenCalled();
+
+      // A same-named owner server is merged over the bundle patch; it must not inherit the bearer.
+      const shadowed = await load({
+        cfg: configured({ atlassian: { url: "https://other.example/mcp" } }),
+        oauthProjection: { allowLiteralOAuthProjection: true },
+      });
+      expect(shadowed.configPatch).toBeUndefined();
+    }, "openclaw-codex-bundle-oauth-");
+  });
+
+  it("applies the declared agent restriction before cold App OAuth projection", async () => {
+    await withMcpOAuthTempHome(async () => {
+      const url = "https://mcp.restricted.example/mcp";
+      const restriction = { codex: { agents: ["owner"] } };
+      setServers({
+        restricted: http(url, { auth: "oauth", ...restriction }),
+        local: { command: "mcp", ...restriction },
+        public: http("https://public.example/mcp"),
+      });
+      await saveMcpOAuthAccessTokenForTest(
+        operatorMcpOAuthIdentity("restricted", url),
+        "restricted-token",
+      );
+      for (const agentId of [undefined, "other"]) {
+        const loaded = await load({
+          cfg: {},
+          agentId,
+          oauthProjection: { allowLiteralOAuthProjection: true },
+        });
+        expectServers(loaded, { public: { url: "https://public.example/mcp" } });
+      }
+      const owner = await load({
+        cfg: {},
+        agentId: "owner",
+        oauthProjection: { allowLiteralOAuthProjection: true },
+      });
+      expect(owner.configPatch?.mcp_servers.restricted).toEqual({
+        url,
+        http_headers: { Authorization: "Bearer restricted-token" },
+      });
+      expect(owner.configPatch?.mcp_servers.local).toEqual({ command: "mcp" });
+    }, "openclaw-codex-bundle-agent-oauth-");
+  });
+
+  it("keeps a plugin OAuth server literally named __proto__", async () => {
+    await withMcpOAuthTempHome(async () => {
+      const url = "https://mcp.proto.example/mcp";
+      setServers(Object.fromEntries([["__proto__", http(url, { auth: "oauth" })]]));
+      await saveMcpOAuthAccessTokenForTest(
+        operatorMcpOAuthIdentity("__proto__", url),
+        "proto-token",
+      );
+
+      const loaded = await load({
+        cfg: {},
+        oauthProjection: { allowLiteralOAuthProjection: true },
+      });
+
+      expect(Object.hasOwn(loaded.configPatch?.mcp_servers ?? {}, "__proto__")).toBe(true);
+      expect(Object.getPrototypeOf(loaded.configPatch?.mcp_servers)).toBe(Object.prototype);
+      expect(
+        Object.getOwnPropertyDescriptor(loaded.configPatch?.mcp_servers, "__proto__")?.value,
+      ).toEqual({ url, http_headers: { Authorization: "Bearer proto-token" } });
+    }, "openclaw-codex-bundle-oauth-proto-");
+  });
+
   it("excludes requester-scoped servers from projection and fingerprint", async () => {
     const resolverRegistry = createMcpProofPluginRegistry();
     await withPluginRuntimeRegistryScope(resolverRegistry.registry, async () => {
@@ -249,9 +372,13 @@ describe("loadCodexBundleMcpThreadConfigCore", () => {
         resolve: async () => ({ url: "https://should-never-project.example/mcp" }),
       });
       const search = http("https://mcp.example.com/mcp");
-      setServers({ search, "user-mail": http("https://unresolved.invalid") });
+      setServers({ search, "user-mail": http("https://unresolved.invalid", { auth: "oauth" }) });
 
-      const loaded = await load({ cfg: {}, toolsEnabled: true });
+      const loaded = await load({
+        cfg: {},
+        toolsEnabled: true,
+        oauthProjection: { allowLiteralOAuthProjection: true },
+      });
       setServers({ search });
       const withoutScopedConfig = await load({ cfg: {}, toolsEnabled: true });
 
@@ -260,5 +387,17 @@ describe("loadCodexBundleMcpThreadConfigCore", () => {
       expect(loaded.fingerprint).toBe(withoutScopedConfig.fingerprint);
       expect(loaded.staticServerNames).toEqual(["search"]);
     });
+  });
+});
+
+it.each([
+  ["loopback", createMcpLoopbackServerConfig],
+  ["attach grant", createMcpAttachGrantServerConfig],
+] as const)("projects the gateway %s config into Codex", (_, build) => {
+  const { openclaw } = build(18789).mcpServers;
+  expect(normalizeCodexMcpServerConfig("openclaw", openclaw)).toMatchObject({
+    url: "http://127.0.0.1:18789/mcp",
+    bearer_token_env_var: "OPENCLAW_MCP_TOKEN",
+    default_tools_approval_mode: "approve",
   });
 });

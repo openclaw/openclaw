@@ -29,6 +29,7 @@ import {
   compareStableReleases,
   evaluatePluginSdkShippedSurface,
   formatPluginSdkShippedSurfaceFailures,
+  matchesWorkspaceCutover,
   isStableRelease,
   parsePluginSdkShippedSurface,
   shippedSurfacePath,
@@ -192,12 +193,12 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
     ),
     publicExports: readPluginSdkSurfaceBudgetEnv(
       "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_EXPORTS",
-      3976,
+      3985,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
       "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_FUNCTION_EXPORTS",
-      2287,
+      2294,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
@@ -612,7 +613,16 @@ async function main(argv: string[] = process.argv.slice(2), env = process.env) {
       listPluginCompatRecords(),
       env.OPENCLAW_PLUGIN_SDK_SURFACE_NOW ?? new Date().toISOString().slice(0, 10),
     );
-    failures.push(...formatPluginSdkShippedSurfaceFailures(inventory, shippedFailures));
+    const unexpected = shippedFailures.filter((failure) => {
+      if (!matchesWorkspaceCutover(inventory, failure)) {
+        return true;
+      }
+      process.stderr.write(
+        `WARNING: ${inventory.release} workspace cutover exception: openclaw/plugin-sdk/${failure.subpath}: ${failure.names.join(", ")}\n`,
+      );
+      return false;
+    });
+    failures.push(...formatPluginSdkShippedSurfaceFailures(inventory, unexpected));
     if (shippedFailures.length === 0) {
       process.stdout.write(`shipped Plugin SDK ${inventory.release}: no unauthorized removals\n`);
     }

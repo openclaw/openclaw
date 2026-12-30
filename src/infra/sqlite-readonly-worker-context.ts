@@ -15,6 +15,20 @@ export type SqliteReadOnlyWorkerScope = {
 export const readOnlyWorkerScope = new AsyncContext<SqliteReadOnlyWorkerScope>(
   Symbol("sqliteReadOnlyWorkerScope"),
 );
+let nativeAuthReaderReuseScopes = 0;
+
+export async function withSqliteAuthReaderReuse<T>(operation: () => Promise<T>): Promise<T> {
+  nativeAuthReaderReuseScopes++;
+  try {
+    return await operation();
+  } finally {
+    nativeAuthReaderReuseScopes--;
+  }
+}
+
+export function shouldReuseBusySqliteAuthReader(): boolean {
+  return nativeAuthReaderReuseScopes > 0;
+}
 
 export function resolveSqliteInspectionSignal(signal?: AbortSignal): AbortSignal | undefined {
   const scope = readOnlyWorkerScope.getStore();

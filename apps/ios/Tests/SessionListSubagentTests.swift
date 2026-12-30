@@ -76,6 +76,13 @@ struct SessionListSubagentTests {
         ])
     }
 
+    @Test func `an active memory recall child stays hidden while its non-main parent remains listed`() {
+        let recallKey = "agent:main:plan:active-memory:fedcba987654"
+        let parent = Self.row("agent:main:plan", children: [recallKey])
+        let recall = Self.row(recallKey, parent: "agent:main:plan")
+        #expect(Self.listed([Self.row("agent:main:main"), parent, recall]) == ["agent:main:plan"])
+    }
+
     @Test func `a running hidden subagent makes its nearest listed ancestor read as working`() {
         let parent = Self.row("agent:main:plan")
         let nested = Self.row("agent:main:subagent:outer", parent: "agent:main:plan")

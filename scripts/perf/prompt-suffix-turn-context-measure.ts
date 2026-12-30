@@ -56,7 +56,6 @@ async function measure(arm: "base" | "candidate", pair: number) {
   ];
   const priorPrompts: Array<string | undefined> = [];
   let changed = 0;
-  let updates = 0;
   let restarts = 0;
   let encodedChars = 0;
   function runOne(index: number) {
@@ -93,11 +92,9 @@ async function measure(arm: "base" | "candidate", pair: number) {
       systemPrompt: rendered,
     });
     projection.commit();
-    updates += Number(Boolean(projection.update));
     restarts += Number(projection.restart);
     encodedChars += JSON.stringify({
       systemPrompt: projection.systemPrompt,
-      update: projection.update,
       turn: split.turn
         ? buildSystemUpdateMessage(
             projectRuntimeContextFragments([
@@ -117,7 +114,7 @@ async function measure(arm: "base" | "candidate", pair: number) {
     for (let index = 0; index < 100; index++) {
       runOne(index);
     }
-    changed = updates = restarts = encodedChars = 0;
+    changed = restarts = encodedChars = 0;
     globalThis.gc?.();
     if (mode === "allocation") {
       await startCollectedHeapSampling(inspector, 32768);
@@ -137,9 +134,8 @@ async function measure(arm: "base" | "candidate", pair: number) {
       mode === "allocation"
         ? (await inspector.post("HeapProfiler.stopSampling")).profile
         : undefined;
-    assert.equal(restarts, 0);
     assert.equal(changed, arm === "base" ? iterations : 0);
-    assert.equal(updates, arm === "base" ? iterations : 0);
+    assert.equal(restarts, changed);
     console.log(
       JSON.stringify({
         arm,
@@ -149,7 +145,6 @@ async function measure(arm: "base" | "candidate", pair: number) {
         childInstructionChars: child.length,
         toolCount: tools.length,
         renderedPrefixChanges: changed,
-        promptUpdates: updates,
         restarts,
         encodedChars,
         elapsedMs,

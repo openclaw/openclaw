@@ -8,10 +8,10 @@ import * as replyTesting from "openclaw/plugin-sdk/reply-payload-testing";
 import * as replyRuntime from "openclaw/plugin-sdk/reply-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { trackAddedDiscordReaction } from "../internal/reaction-tracking.js";
 import * as h from "./message-handler.process.test-harness.js";
 import {
   expectReactAckCallAt,
-  expectReactionCallsContain,
   getReactionEmojis,
   requireRecord,
   expectFreshFinalText,
@@ -113,31 +113,131 @@ it.each(["delivery", "agent"] as const)("reacts to %s failure", async (failure) 
   expect(getReactionEmojis()).toContain(DEFAULT_EMOJIS.error);
 });
 
+it.each(["c1", "dm-u1"])("tracks a confirmed reaction in %s", async (channelId) => {
+  dispatch.mockImplementationOnce(async () => {
+    trackAddedDiscordReaction({
+      accountId: "default",
+      channelId,
+      messageId: "tracked-m1",
+      emoji: "📈",
+    });
+    trackAddedDiscordReaction({ accountId: "default", channelId, messageId: "next", emoji: "📈" });
+    return h.createNoQueuedDispatchResult();
+  });
+  await runAutomatic({
+    ...(channelId === "dm-u1" ? h.createDirectMessageContextOverrides() : {}),
+    message: { id: "1001", timestamp: new Date().toISOString(), attachments: [] },
+    messageChannelId: channelId === "dm-u1" ? channelId : "fallback-channel",
+  });
+  expect(getReactionEmojis()).not.toContain("📈");
+  expect(h.sendMocksForTest.removeReactionDiscord).toHaveBeenCalledWith(
+    channelId,
+    "tracked-m1",
+    "📈",
+    expect.anything(),
+  );
+});
+
 it.each([
-  { target: "channel", args: { channelId: "c1" }, channelId: "c1", messageId: "tracked-m1" },
-  { target: "user", args: { to: "user:u1" }, channelId: "dm-u1", messageId: "m1" },
-])("routes source acknowledgements and tracked $target reactions", async (scenario) => {
+  { ack: "👀", confirmed: "👀", failed: true },
+  { ack: "❤️", confirmed: "❤", failed: false },
+])("adopts an equivalent confirmed source reaction: %o", async ({ ack, confirmed, failed }) => {
+  if (failed) {
+    h.sendMocksForTest.reactMessageDiscord.mockRejectedValueOnce(new Error("ack failed"));
+    h.readAgentRunTerminalOutcomeForTest.mockReturnValueOnce("failed");
+  }
+  dispatch.mockImplementationOnce(async () => {
+    trackAddedDiscordReaction({
+      accountId: "default",
+      channelId: "c1",
+      messageId: "1001",
+      emoji: confirmed,
+    });
+    return h.createNoQueuedDispatchResult();
+  });
+  await runAutomatic({
+    cfg: { messages: { ackReaction: ack } },
+    message: { id: "1001", timestamp: new Date().toISOString(), attachments: [] },
+    messageChannelId: "c1",
+  });
+  expectReactAckCallAt(0, ack, { channelId: "c1" });
+  if (failed) {
+    expect(h.sendMocksForTest.removeReactionDiscord).toHaveBeenCalledWith(
+      "c1",
+      "1001",
+      ack,
+      expect.anything(),
+    );
+    expect(getReactionEmojis()).toContain(DEFAULT_EMOJIS.error);
+  } else {
+    expect(h.sendMocksForTest.removeReactionDiscord).not.toHaveBeenCalled();
+    expect(getReactionEmojis()).toEqual([ack]);
+  }
+});
+
+it.each(["failure", "retarget"] as const)(
+  "cleans up a confirmed reaction on immediate %s",
+  async (event) => {
+    const target = { accountId: "default", channelId: "c1", messageId: "tracked-m1", emoji: "📈" };
+    if (event === "failure") {
+      h.readAgentRunTerminalOutcomeForTest.mockReturnValueOnce("failed");
+    }
+    dispatch.mockImplementationOnce(async () => {
+      trackAddedDiscordReaction(target);
+      trackAddedDiscordReaction(target);
+      if (event === "retarget") {
+        trackAddedDiscordReaction({ ...target, messageId: "tracked-m2" });
+      }
+      return h.createNoQueuedDispatchResult();
+    });
+    await runAutomatic();
+    const removals = h.sendMocksForTest.removeReactionDiscord.mock.calls.filter(
+      ([channel, messageId, emoji]) =>
+        channel === "c1" && messageId === "tracked-m1" && emoji === "📈",
+    );
+    expect(removals).toHaveLength(1);
+    if (event === "failure") {
+      expect(getReactionEmojis()).toContain(DEFAULT_EMOJIS.error);
+    } else {
+      expect(getReactionEmojis()).not.toContain("📈");
+    }
+  },
+);
+
+it.each([
+  { dryRun: true, enabled: true },
+  { dryRun: false, enabled: false },
+  { dryRun: false, enabled: true },
+])("does not retarget from tool start alone: %o", async ({ dryRun, enabled }) => {
   dispatch.mockImplementationOnce(async (params) => {
     await params?.replyOptions?.onToolStart?.({
       name: "message",
       phase: "start",
       args: {
         action: "react",
-        ...scenario.args,
-        messageId: scenario.messageId,
+        to: "user:u1",
+        messageId: "tracked-m1",
         emoji: "📈",
         trackToolCalls: true,
+        dryRun,
       },
+    });
+    trackAddedDiscordReaction({
+      accountId: "other",
+      channelId: "c1",
+      messageId: "tracked-m1",
+      emoji: "📈",
     });
     return h.createNoQueuedDispatchResult();
   });
   await runAutomatic({
+    cfg: { channels: { discord: { groupPolicy: "open", actions: { reactions: enabled } } } },
     message: { id: "1001", timestamp: new Date().toISOString(), attachments: [] },
     messageChannelId: "fallback-channel",
   });
   expectReactAckCallAt(0, "👀", { channelId: "fallback-channel" });
-  expectReactionCallsContain(scenario.channelId, scenario.messageId, "📈");
-  expect(getReactionEmojis()).toEqual(["👀", "📈"]);
+  expect(h.targetMocksForTest.resolveDiscordTargetChannelId).not.toHaveBeenCalled();
+  expect(getReactionEmojis()).toEqual(["👀"]);
 });
 
 it("records the cancelled turn without delivering its block reply", async () => {
@@ -268,13 +368,16 @@ it("rebuilds a released replay without duplicating its pending history", async (
 
 it.each([true, false])("clears delivered room-event history (group DM=%s)", async (groupDm) => {
   const guildHistories = new Map();
-  const notify = () =>
+  const fresh = { sender: "Bob", body: "fresh correction", messageId: "fresh" };
+  const notify = () => {
+    guildHistories.get("c1").push(fresh);
     h.discordInboundEventDelivery.notify({
       sessionKey: route.sessionKey,
       inboundEventKind: "room_event",
       to: "channel:c1",
       accountId: "default",
     });
+  };
   if (groupDm) {
     dispatch.mockImplementationOnce(async () => {
       notify();
@@ -300,7 +403,7 @@ it.each([true, false])("clears delivered room-event history (group DM=%s)", asyn
     notify();
     end?.();
   }
-  expect(guildHistories.get("c1")).toEqual([]);
+  expect(guildHistories.get("c1")).toEqual([fresh]);
 });
 
 it("omits starter context for an existing thread session", async () => {

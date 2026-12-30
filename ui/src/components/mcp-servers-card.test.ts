@@ -278,6 +278,7 @@ it("starts the selected connector and keeps a usable link when the popup is bloc
   expect(card.querySelector('[aria-label="Sign in to docs"]')).toBeNull();
   openRow(card, "docs");
   await waitForFast(() => expectNamedAction(card, "Sign in to docs", "Sign in"));
+  expect(card.textContent).toContain("Anyone allowed to use this Gateway connection");
   actionButton(card, "Sign in").click();
   await waitForFast(() =>
     expect(open).toHaveBeenCalledWith(loginUrl, "_blank", "noopener,noreferrer"),
@@ -764,7 +765,7 @@ it("labels a matching session diagnostic without marking other or disabled serve
     { docs: docsServer, other: docsServer, off: { ...docsServer, enabled: false } },
   );
   await waitForFast(() => expect(rowStatus(card, "docs")).toBe("Issue reported"));
-  expect(rowStatus(card, "other")).toBe("No tools");
+  expect(rowStatus(card, "other")).toBe("No tools in this session");
   expect(rowStatus(card, "off")).toBe("");
   openRow(card, "docs");
   expect(card.querySelector(".mcp-server-row__note")?.textContent?.trim()).toBe(detail);
@@ -788,7 +789,7 @@ it("does not call an unused server failing before a session has connected it", a
     { docs: docsServer, login: oauthServer },
   );
   await waitForFast(() => expect(rowStatus(card, "docs")).toBe("Not connected yet"));
-  expect(rowStatus(card, "login")).toBe("No tools");
+  expect(rowStatus(card, "login")).toBe("No tools in this session");
   expect(card.querySelector(".settings-status--danger")).toBeNull();
   expect(card.querySelector(".settings-section__desc")).toBeNull();
   expect(card.querySelector(".settings-section__help-button")).not.toBeNull();

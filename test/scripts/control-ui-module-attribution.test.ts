@@ -31,7 +31,6 @@ describe("Control UI emitted module attribution", () => {
           "/build/node_modules/.pnpm/example@1.0.0/node_modules/example/a.js",
           "../../ui/src/b.ts",
         ],
-        // Deliberately unrelated source sizes: measure emitted code, not these.
         sourcesContent: ["", "very large original source".repeat(200)],
         names: [],
         mappings: "EAAA,W,ECAA;;",

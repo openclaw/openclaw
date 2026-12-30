@@ -1,4 +1,3 @@
-import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolveChannelIngressEffectiveAllowFromLists as resolveEffectiveAllowFromLists } from "../channels/message-access/effective-allow-from.js";
 import type { GroupPolicy } from "../config/types.base.js";
@@ -12,19 +11,18 @@ export function resolvePinnedMainDmOwnerFromAllowlist(params: {
     return null;
   }
   const rawAllowFrom = Array.isArray(params.allowFrom) ? params.allowFrom : [];
-  if (rawAllowFrom.some((entry) => String(entry).trim() === "*")) {
-    return null;
+  const normalizedOwners = new Set<string>();
+  for (const entry of rawAllowFrom) {
+    const owner = String(entry).trim() === "*" ? "*" : params.normalizeEntry(String(entry));
+    if (owner === "*") {
+      return null;
+    }
+    if (owner) {
+      normalizedOwners.add(owner);
+    }
   }
-  const normalizedOwners = Array.from(
-    new Set(
-      rawAllowFrom
-        .map((entry) => params.normalizeEntry(String(entry)))
-        .filter((entry): entry is string => Boolean(entry)),
-    ),
-  );
-  return normalizedOwners.length === 1
-    ? expectDefined(normalizedOwners[0], "normalized owners entry at 0")
-    : null;
+  const [owner] = normalizedOwners;
+  return normalizedOwners.size === 1 && owner ? owner : null;
 }
 
 /** @deprecated Use `resolveChannelMessageIngress` from `openclaw/plugin-sdk/channel-ingress-runtime`. */

@@ -6,6 +6,7 @@ import { parseCatalogSessionKey, type CatalogSessionKey } from "../../lib/sessio
 import type { TerminalGatewayClient } from "./terminal-connection.ts";
 import type { TerminalPanelTab } from "./terminal-panel-tabs.tsx";
 import type { TerminalPanelUpload } from "./terminal-panel-upload.ts";
+import type { TerminalRestoreInput } from "./terminal-restore-input.ts";
 import type { StartupInputBuffer } from "./terminal-startup-input.ts";
 import type { TerminalTabReadinessState } from "./terminal-tab-readiness.ts";
 
@@ -44,6 +45,7 @@ export type TerminalInputs = {
   basePath: string;
   fullscreen: boolean;
   embedded: boolean;
+  openingInput?: TerminalRestoreInput;
   onClose: (() => void) | undefined;
   tabsInHeader: boolean;
   page: boolean;
@@ -61,7 +63,7 @@ export type TerminalRestoreBatch = {
   operation: TerminalOperation;
   pending: Map<string, TerminalPanelSessionTab | undefined>;
   userClosedTab: boolean;
-  input: { interacted: boolean; stop: () => void };
+  input: TerminalRestoreInput;
   cancelIntent?: () => void;
 };
 

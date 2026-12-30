@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 
 const { values } = parseArgs({
   options: {
@@ -29,10 +30,7 @@ process.env.TMPDIR = values.scratch;
 if (values["profile-dir"]) {
   fs.mkdirSync(values["profile-dir"], { recursive: true });
 }
-if (values["owner-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["owner-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["owner-dir"]);
 const [{ withOpenClawTestState }, agent, entries, owner, { chatRef }] = await Promise.all([
   import("../../src/test-utils/openclaw-test-state.ts"),
   import("../../src/state/openclaw-agent-db.ts"),

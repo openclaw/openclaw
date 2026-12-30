@@ -12,6 +12,7 @@ import {
   registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import * as chatAbortDescendants from "../../agents/subagents/cancel-descendants.js";
 import * as subagentControlSession from "../../agents/subagents/registry/subagent-control-session.js";
 import { createControlRunFixture } from "../../agents/subagents/registry/subagent-control.fixtures.test-support.js";
@@ -419,8 +420,7 @@ it.for(["cascade native new", "RPC reset", "RPC delete"])(
       task: "child",
       expectsCompletionMessage: false,
     });
-    const entered = createDeferred();
-    const release = createDeferred();
+    const enteredGate = createEnteredGate();
     const child = (await getSubagentRunByChildSessionKey(childKey))!;
     const childTerminated = createDeferred();
     const stopObservingChild = subscribeSubagentRunChanges("persistence", () => {
@@ -481,8 +481,7 @@ it.for(["cascade native new", "RPC reset", "RPC delete"])(
       .mockImplementation(async (params) => {
         if (!markerHeld && params.childSessionKey === childKey && params.abortedLastRun) {
           markerHeld = true;
-          entered.resolve();
-          await release.promise;
+          await enteredGate.hold();
         }
         return await persistMarker(params);
       });
@@ -502,7 +501,7 @@ it.for(["cascade native new", "RPC reset", "RPC delete"])(
     try {
       await withinTest(
         Promise.race([
-          Promise.all([entered.promise, childTerminated.promise]),
+          Promise.all([enteredGate.entered, childTerminated.promise]),
           abort.then(() => {
             throw new Error("abort completed before child gate");
           }),
@@ -568,7 +567,7 @@ it.for(["cascade native new", "RPC reset", "RPC delete"])(
           events.findLast((event) => asOptionalRecord(event)?.type === "reset"),
         ).not.toHaveProperty("firstKeptEntryId");
       }
-      release.resolve();
+      enteredGate.release();
       const response = await abort;
       expect(response).toHaveBeenCalledWith(true, expect.objectContaining({ aborted: true }));
       await expectKilled(childKey);
@@ -584,7 +583,7 @@ it.for(["cascade native new", "RPC reset", "RPC delete"])(
       stopObservingChild();
       parentAdmission.release();
       operation.complete();
-      release.resolve();
+      enteredGate.release();
       markerWriter.mockRestore();
       clearActiveEmbeddedRun("incarnation-child", childHandle, childKey);
       childOperation.complete();

@@ -310,45 +310,72 @@ async function generateEntry(options: {
           "Release-note evidence exceeds the final review input budget. Retain this attempt and narrow the supported claims before retrying generation; no upload was attempted.",
         );
       }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        throw new Error(
-          "Release-note generation exceeded its five-minute budget. No upload was attempted.",
-        );
-      }
       if (++requestCount > 5) {
         throw new Error("Release-note generation exceeded its request budget.");
       }
-      const started = Date.now();
-      console.error(
-        `[release-notes] ${baseline.audience} ${name}: request ${requestCount}/5, ${serialized.length} input characters.`,
-      );
-      const response = await client.responses.parse(
-        {
-          model: MODEL,
-          reasoning: { effort },
-          store: false,
-          instructions: `${instructions}\n${instruction}`,
-          input: serialized,
-          max_output_tokens: 4_000,
-          text: { format: zodTextFormat(schema, name) },
-        },
-        { signal: AbortSignal.timeout(remaining), timeout: Math.min(90_000, remaining) },
-      );
-      if (Date.now() >= deadline) {
-        throw new Error(
-          "Release-note generation exceeded its five-minute budget. No upload was attempted.",
+      let outputLimit = 4_000;
+      while (true) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new Error(
+            "Release-note generation exceeded its five-minute budget. No upload was attempted.",
+          );
+        }
+        const started = Date.now();
+        console.error(
+          `[release-notes] ${baseline.audience} ${name}: stage ${requestCount}/5, ${serialized.length} input characters, ${outputLimit} output-token limit.`,
         );
-      }
-      console.error(
-        `[release-notes] ${baseline.audience} ${name} completed in ${((Date.now() - started) / 1000).toFixed(1)}s.`,
-      );
-      if (response.status !== "completed" || !response.output_parsed) {
-        throw new Error(
-          "OpenAI did not complete release-note generation. No upload was attempted.",
+        const response = await client.responses.parse(
+          {
+            model: MODEL,
+            reasoning: { effort },
+            store: false,
+            instructions: `${instructions}\n${instruction}`,
+            input: serialized,
+            max_output_tokens: outputLimit,
+            text: { format: zodTextFormat(schema, name) },
+          },
+          { signal: AbortSignal.timeout(remaining), timeout: Math.min(90_000, remaining) },
         );
+        const refused = response.output.some(
+          (item) =>
+            item.type === "message" && item.content.some((content) => content.type === "refusal"),
+        );
+        const diagnostics = {
+          status: response.status,
+          incompleteReason: response.incomplete_details?.reason ?? null,
+          refused,
+          inputTokens: response.usage?.input_tokens ?? null,
+          outputTokens: response.usage?.output_tokens ?? null,
+          reasoningTokens: response.usage?.output_tokens_details?.reasoning_tokens ?? null,
+        };
+        console.error(
+          `[release-notes] ${baseline.audience} ${name} returned in ${((Date.now() - started) / 1000).toFixed(1)}s: ${JSON.stringify(diagnostics)}.`,
+        );
+        if (Date.now() >= deadline) {
+          throw new Error(
+            "Release-note generation exceeded its five-minute budget. No upload was attempted.",
+          );
+        }
+        if (
+          response.status === "incomplete" &&
+          response.incomplete_details?.reason === "max_output_tokens" &&
+          !refused &&
+          outputLimit === 4_000
+        ) {
+          console.error(
+            `[release-notes] ${baseline.audience} ${name}: retrying the token-limited stage once with a 16000 output-token limit.`,
+          );
+          outputLimit = 16_000;
+          continue;
+        }
+        if (response.status !== "completed" || !response.output_parsed || refused) {
+          throw new Error(
+            `OpenAI did not complete release-note generation (${name}: ${JSON.stringify(diagnostics)}). No upload was attempted.`,
+          );
+        }
+        return schema.parse(response.output_parsed);
       }
-      return schema.parse(response.output_parsed);
     };
     const selected = await request(
       Selection,

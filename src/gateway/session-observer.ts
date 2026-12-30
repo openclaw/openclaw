@@ -20,7 +20,6 @@ import {
 import { createSessionObserverCompanionSnapshotReader } from "./session-observer-companion.js";
 import {
   createSessionObserverCompletion,
-  reportSessionObserverDegradation,
   SessionObserverOwnerRefusal,
 } from "./session-observer-completion.js";
 import type { SessionObserverEvent, SessionObserverService } from "./session-observer-contract.js";
@@ -168,8 +167,9 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
   const preamblePublisher = createSessionObserverPreamblePublisher({
     isCurrent: (state) => audienceLifecycle.stateIsCurrent(state),
     preparePublication: work.preparePublication,
-    publish: (state, digest) => {
-      broadcastDigest(digest, audience.recipients(state.sessionKey, state.agentId), state.agentId);
+    broadcast: (state, digest) =>
+      broadcastDigest(digest, audience.recipients(state.sessionKey, state.agentId), state.agentId),
+    persist: (state, digest) => {
       work.background(() => persistAcceptedDigest(state, digest, false, "preamble"));
     },
   });
@@ -388,7 +388,12 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
           state.consecutiveFailures += 1;
           if (refused || state.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
             if (!refused) {
-              reportSessionObserverDegradation(state, error, deps.getConfig());
+              observerLog.warn("session observer disabled after consecutive failures", {
+                sessionKey: state.sessionKey,
+                runId: state.runId,
+                consecutiveFailures: state.consecutiveFailures,
+                error: formatErrorMessage(error),
+              });
             }
             if (final || state.finalPending || state.terminalHealth) {
               retireTerminalState(state);

@@ -240,6 +240,22 @@ describe("restart sentinel", () => {
     await expect(hasRestartSentinel()).resolves.toBe(false);
   });
 
+  it("reports a failed read and an invalid row to diagnostics without treating absence as a failure", async () => {
+    const unavailable = vi.fn();
+    const read = () => readRestartSentinelReadOnly(process.env, unavailable);
+    await expect(read()).resolves.toBeNull();
+    expect(unavailable).not.toHaveBeenCalled();
+    mockThrowWorkerRead.mockImplementationOnce(() => {
+      throw new Error("SQLITE_BUSY");
+    });
+    await expect(read()).resolves.toBeNull();
+    expect(unavailable).toHaveBeenCalledOnce();
+    await writeRestartSentinel(restartPayload());
+    updateSentinelRow({ kind: "unknown" });
+    await expect(read()).resolves.toBeNull();
+    expect(unavailable).toHaveBeenCalledTimes(2);
+  });
+
   it("canonicalizes nullable top-level fields and empty delivery context", async () => {
     const written = await writeRestartSentinel({
       ...restartPayload(),

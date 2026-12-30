@@ -489,6 +489,9 @@ export function registerRequesterWakeReceiptBoundaryTests({
         "report a blocker only when progress needs new user authority or an unavailable external decision",
       );
       expect(wakeMessage).toContain(
+        "A child that stopped with a question or a missing value is waiting: if you can supply the answer within scope and can still message that kept child session, answer it there instead of reporting it as a final result.",
+      );
+      expect(wakeMessage).toContain(
         "Keep this runtime-authored model-route change notice internal on this shared surface.",
       );
     }

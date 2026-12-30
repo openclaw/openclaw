@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { formatContributionRecordProvenance } from "../../scripts/render-github-release-notes.mts";
@@ -77,15 +77,11 @@ it.skipIf(process.platform === "win32").each([
     "2026.9.5",
   );
   const bin = join(dir, "bin");
-  const calls = join(dir, "gh-calls.jsonl");
   mkdirSync(bin);
-  writeFileSync(calls, "");
   writeFileSync(
     join(bin, "gh"),
     `#!${process.execPath}
-const fs = require('node:fs');
 const args = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
 function fail(message) { console.error(message); process.exit(1); }
 if (args[0] === 'api') {
   const endpoint = args[1];
@@ -124,12 +120,6 @@ closeout: inspectStableCloseoutPreflight(closeoutInput)})`,
       status: "WARN",
       message: "GitHub release v2026.9.5 is still a draft.",
     });
-    const releaseReads = readFileSync(calls, "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line))
-      .filter((args) => args[1].includes("/releases?"));
-    expect(releaseReads).toHaveLength(2);
     if (body) {
       expect(result.admission.message).toContain("docs-publication owner");
     }

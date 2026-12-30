@@ -1,10 +1,12 @@
-import { mkdirSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { detectChangedLanes } from "../../scripts/changed-lanes.mts";
 import { createChangedCheckPlan, createChangedCiLintPlan } from "../../scripts/check-changed.mts";
 import { createCiCheckPlan } from "../../scripts/ci-check-plan.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -31,6 +33,221 @@ function fixture() {
   vi.spyOn(process, "cwd").mockReturnValue(cwd);
   return { write };
 }
+
+const qualification = "scripts/lib/ci-test-native-bun-qualification.json";
+function qualificationFixture(file = qualification) {
+  const { write } = fixture();
+  const cwd = process.cwd();
+  const data = { setup: { setup: "a".repeat(64) }, tests: { test: "b".repeat(64) }, helpers: {} };
+  const writeData = (value: unknown) => write(file, `${JSON.stringify(value, null, 2)}\n`);
+  writeData(data);
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd,
+      env: createNestedGitEnv(),
+      encoding: "utf8",
+    }).trim();
+  git("init", "--quiet");
+  git("add", ".");
+  const tree = git("write-tree");
+  const base = git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit-tree",
+    tree,
+    "-m",
+    "fixture",
+  );
+  return { write, writeData, data, base };
+}
+
+it.each(profiles)(
+  "skips unchanged lint types for qualification hash refreshes: %s",
+  async (runnerProfile) => {
+    const { writeData, data, base } = qualificationFixture();
+    writeData({ ...data, tests: { test: "c".repeat(64) } });
+    const result = detectChangedLanes([qualification]);
+    const plan = await createChangedCiLintPlan(result, { runnerProfile, baseRef: base });
+    expect(plan?.central).toMatchObject({ files: [], rootTestFiles: [], fullGroups: [] });
+    const commands = createChangedCheckPlan(result, {
+      lintOnly: true,
+      lintSelection: plan!.central,
+    }).commands;
+    expect(commands.map(({ args }) => args[0])).toEqual(
+      expect.arrayContaining(["format:check", "lint:docker-e2e", "lint:tmp:no-raw-http2-imports"]),
+    );
+    expect(
+      commands.filter(({ args }) => args.includes("--only=scripts:resource-safety")),
+    ).toHaveLength(1);
+    expect(commands.some(({ args }) => args.includes("--only=scripts"))).toBe(false);
+    const input = {
+      typeGraphBoundaryOwner: "" as const,
+      changedBaseRef: base,
+      changedPaths: [qualification],
+      changedCoreTestPaths: null,
+      runnerProfile,
+      preserveFullChecks: true,
+      extensionLintMode: "affected" as const,
+      checkMatrix: {
+        include: ["lint", "guards", "prod-types", "test-types"].map((task) => ({
+          task,
+          check_name: `check-${task}`,
+          runner: "unchanged",
+        })),
+      },
+      coreTypeMatrix: { include: [{ stripe: 1 }] },
+      lintCoreMatrix: { include: [1, 2, 3, 4, 5].map((stripe) => ({ stripe })) },
+      lintExtensionMatrix: { include: [1, 2, 3, 4, 5, 6].map((stripe) => ({ stripe })) },
+    };
+    const ciPlan = await createCiCheckPlan(input);
+    expect(JSON.parse(ciPlan.central_lint_selection_json).fullGroups).toEqual([]);
+    expect(ciPlan.check_matrix.include.filter(({ task }) => task !== "lint")).toEqual(
+      input.checkMatrix.include.filter(({ task }) => task !== "lint"),
+    );
+    const full = await createCiCheckPlan({ ...input, extensionLintMode: undefined });
+    expect(full.central_lint_selection_json).toBe("");
+    expect(full.lint_core_matrix).toEqual(input.lintCoreMatrix);
+  },
+);
+
+it.each([
+  "keys",
+  "type",
+  "value",
+  "array",
+  "noncanonical",
+  "invalid",
+  "duplicate",
+  "missing-base",
+  "unchanged",
+])("retains full lint for qualification changes to %s", async (kind) => {
+  const { write, writeData, data, base } = qualificationFixture();
+  if (kind === "keys") {
+    writeData({ ...data, tests: { renamed: "c".repeat(64) } });
+  } else if (kind === "type") {
+    writeData({ ...data, tests: { test: {} } });
+  } else if (kind === "value") {
+    writeData({ ...data, tests: { test: "not-a-hash" } });
+  } else if (kind === "array") {
+    writeData({ ...data, tests: ["c".repeat(64)] });
+  } else if (kind === "noncanonical") {
+    write(qualification, JSON.stringify(data));
+  } else if (kind === "invalid") {
+    write(qualification, "{");
+  } else if (kind === "duplicate") {
+    write(qualification, `{"tests":{"test":"${"b".repeat(64)}","test":"${"c".repeat(64)}"}}\n`);
+  } else if (kind === "missing-base") {
+    writeData({ ...data, tests: { test: "c".repeat(64) } });
+  }
+  const plan = await createChangedCiLintPlan(detectChangedLanes([qualification]), {
+    runnerProfile: "github",
+    baseRef: kind === "missing-base" ? "0".repeat(40) : base,
+  });
+  expect(plan?.central.fullGroups).toEqual(["scripts"]);
+});
+
+it("retains full lint for unowned JSON and missing comparison refs", async () => {
+  const file = "scripts/lib/unowned.json";
+  const { writeData, data, base } = qualificationFixture(file);
+  writeData({ ...data, tests: { test: "c".repeat(64) } });
+  expect(
+    (
+      await createChangedCiLintPlan(detectChangedLanes([file]), {
+        runnerProfile: "github",
+        baseRef: base,
+      })
+    )?.central.fullGroups,
+  ).toEqual(["scripts"]);
+  expect(
+    (
+      await createChangedCiLintPlan(detectChangedLanes([qualification]), {
+        runnerProfile: "github",
+      })
+    )?.central.fullGroups,
+  ).toEqual(["scripts"]);
+});
+
+it.each(["symlink", "directory", "invalid-utf8"])(
+  "retains full lint for %s qualification input",
+  async (kind) => {
+    const { write, writeData, data, base } = qualificationFixture();
+    writeData({ ...data, tests: { test: "c".repeat(64) } });
+    const file = path.join(process.cwd(), qualification);
+    if (kind === "invalid-utf8") {
+      writeFileSync(file, Buffer.from([0xff]));
+    } else {
+      unlinkSync(file);
+      if (kind === "directory") {
+        mkdirSync(file);
+      } else {
+        const target = write("other.json", `${JSON.stringify(data, null, 2)}\n`);
+        symlinkSync(target, file, "file");
+      }
+    }
+    expect(
+      (
+        await createChangedCiLintPlan(detectChangedLanes([qualification]), {
+          runnerProfile: "github",
+          baseRef: base,
+        })
+      )?.central.fullGroups,
+    ).toEqual(["scripts"]);
+  },
+);
+
+it("retains source lint when a hash refresh accompanies code", async () => {
+  const { write, writeData, data, base } = qualificationFixture();
+  const source = "scripts/consumer.ts";
+  write(source, "export const value = 1;\n");
+  writeData({ ...data, tests: { test: "c".repeat(64) } });
+  const plan = await createChangedCiLintPlan(detectChangedLanes([qualification, source]), {
+    runnerProfile: "github",
+    baseRef: base,
+  });
+  expect(plan?.central.files).toEqual([source]);
+  expect(plan?.central.groups).toEqual(["scripts"]);
+});
+
+it("keeps native JSON hash types unchanged and detects a structural change", () => {
+  const repo = process.cwd();
+  const { write, writeData, data } = qualificationFixture();
+  const cwd = process.cwd();
+  write(
+    "tsconfig.json",
+    JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        noEmit: true,
+        target: "es2022",
+        module: "nodenext",
+        resolveJsonModule: true,
+        types: [],
+      },
+      files: ["scripts/consumer.ts"],
+    }),
+  );
+  write(
+    "scripts/consumer.ts",
+    'import data from "./lib/ci-test-native-bun-qualification.json" with { type: "json" }; export const other: typeof data.tests.test = "not a hash"; export const text: string = data.tests.test;\n',
+  );
+  const check = () =>
+    spawnSync(
+      process.execPath,
+      [path.join(repo, "scripts/run-tsgo.mjs"), "-p", path.join(cwd, "tsconfig.json")],
+      { cwd: repo, encoding: "utf8" },
+    );
+  const before = check();
+  expect(before.status, before.stderr + before.stdout).toBe(0);
+  writeData({ ...data, tests: { test: "c".repeat(64) } });
+  const after = check();
+  expect(after.status, after.stderr + after.stdout).toBe(0);
+  writeData({ ...data, tests: { test: {} } });
+  const changed = check();
+  expect(changed.status).not.toBe(0);
+  expect(changed.stderr + changed.stdout).toContain("not assignable");
+});
 
 it.each(profiles)("keeps installer fallback on scripts: %s", async (runnerProfile) => {
   fixture();
@@ -205,23 +422,21 @@ it("keeps root JavaScript and its consumers on selected lint without widening ty
   expect(rootLint?.args).toEqual(expect.arrayContaining([helper, consumer]));
 });
 
-it.each(["test/fixtures/options.json", "test/fixtures/options.yaml"])(
-  "retains full scripts for non-source input %s",
-  async (file) => {
-    const { write } = fixture();
-    write(file, "{}\n");
-    const result = detectChangedLanes([rootTest, file]);
-    const plan = await createChangedCiLintPlan(result, { runnerProfile: "github" });
-    expect(plan?.central.fullGroups).toEqual(["scripts"]);
-    const commands = createChangedCheckPlan(result, {
-      lintOnly: true,
-      lintSelection: plan!.central,
-    }).commands;
-    expect(commands.filter(({ args }) => args.includes("--only=scripts:resource-safety"))).toEqual(
-      [],
-    );
-  },
-);
+it("retains full scripts for a non-source fixture", async () => {
+  const file = "test/fixtures/options.json";
+  const { write } = fixture();
+  write(file, "{}\n");
+  const result = detectChangedLanes([rootTest, file]);
+  const plan = await createChangedCiLintPlan(result, { runnerProfile: "github" });
+  expect(plan?.central.fullGroups).toEqual(["scripts"]);
+  const commands = createChangedCheckPlan(result, {
+    lintOnly: true,
+    lintSelection: plan!.central,
+  }).commands;
+  expect(commands.filter(({ args }) => args.includes("--only=scripts:resource-safety"))).toEqual(
+    [],
+  );
+});
 
 it.each([
   "package.json",

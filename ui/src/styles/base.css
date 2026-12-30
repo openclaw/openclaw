@@ -157,8 +157,6 @@
   --media-control-bg: rgba(255, 255, 255, 0.16);
   --media-control-bg-hover: rgba(255, 255, 255, 0.22);
   --exec-highlight: #f97316;
-  --moon-highlight: #fef3c7;
-  --moon-base: #fbbf24;
 
   --brand-codex: #10a37f;
   --brand-claude: #d97757;
@@ -304,8 +302,6 @@
   --spinner-mask-small: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.75px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/></svg>");
   --spinner-mask-avatar: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.75'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.875px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='42 58' stroke-linecap='round'/></svg>");
   --spinner-mask-large: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.25px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/></svg>");
-  --spinner-trace-stroke: 1.75px;
-  --spinner-trace-dash: 42 58;
 
   --scrollbar-size: 12px;
   --scrollbar-size-compact: 8px;
@@ -353,10 +349,6 @@
   --skeleton-highlight-strength: 12%;
   --skeleton-sweep-width: 50%;
   --skeleton-base-raised: color-mix(in srgb, var(--muted) 15%, transparent);
-  --text-shimmer-duration: 2.4s;
-  --text-shimmer-easing: ease-in-out;
-  --text-shimmer-highlight-strength: 100%;
-  --text-shimmer-sweep-width: 30%;
   --motion-sheet-duration: 441ms;
   --motion-sheet: 441ms
     linear(
@@ -471,16 +463,16 @@
   }
 
   :where(:root:not([data-theme="crt"], [data-theme="crt-light"]))
-    :is(.chat-thread, .chat-session-rail__thread)
+    .chat-thread
     .chat-group.user
     .chat-bubble,
   :where(:root:not([data-theme="crt"], [data-theme="crt-light"]))
-    :is(.chat-thread, .chat-session-rail__thread)
+    .chat-thread
     .chat-group.user
     :is(.chat-bubble--with-images, .chat-bubble--with-images > .chat-message-avatar-anchor)
     > .chat-text,
   :where(:root:not([data-theme="crt"], [data-theme="crt-light"]))
-    :is(.chat-thread, .chat-session-rail__thread)
+    .chat-thread
     .chat-group.user
     :is(.chat-bubble--with-images, .chat-bubble--with-images > .chat-message-avatar-anchor)
     > .chat-message-disclosure {
@@ -798,6 +790,7 @@
 }
 
 .sr-only,
+.ocid-access .ocid-access__sr-only,
 .settings-control__sr-label,
 .cron-required-sr {
   position: absolute;
@@ -806,12 +799,18 @@
   margin: -1px;
   padding: 0;
   overflow: hidden;
-  clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
 }
 
-.sr-only {
+.sr-only,
+.settings-control__sr-label,
+.cron-required-sr {
+  clip: rect(0, 0, 0, 0);
+}
+
+.sr-only,
+.ocid-access .ocid-access__sr-only {
   clip-path: inset(50%);
 }
 
@@ -945,8 +944,7 @@ a:where(
     .chat-thinking a,
     .sidebar-markdown a,
     .markdown a,
-    .markdown-body a,
-    .dreams-diary__para a
+    .markdown-body a
   ):not(:where(.btn, [role="button"], .chat-assistant-attachment-card__action)) {
   text-decoration: underline;
 }
@@ -1096,32 +1094,95 @@ textarea,
   }
 }
 
-@keyframes text-shimmer {
-  from {
-    background-position: 100% 0;
-  }
-  to {
-    background-position: -100% 0;
+[data-run-motion="offscreen"],
+[data-presented="false"] [data-run-motion],
+:root:is(
+    [data-page-hidden],
+    [data-native-window-active="false"],
+    [data-window-blurred]:not([data-native-window-active])
+  )
+  [data-run-motion] {
+  &,
+  &.chat-reading-indicator *,
+  & > .session-glyph__trace-run > svg,
+  &.shimmer-light *,
+  &::before,
+  &::after {
+    animation-play-state: paused !important;
   }
 }
 
-@supports (background-clip: text) or (-webkit-background-clip: text) {
-  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-    .text-shimmer.text-shimmer {
-      background-image: linear-gradient(
+@keyframes text-shimmer {
+  from {
+    transform: translateX(0);
+  }
+
+  to {
+    transform: translateX(var(--shimmer-travel));
+  }
+}
+
+.shimmer-light {
+  display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :where(span.text-shimmer) {
+    display: inline-block;
+  }
+
+  .text-shimmer.text-shimmer {
+    position: relative;
+    -webkit-text-fill-color: var(--muted);
+  }
+
+  .text-shimmer > .shimmer-light {
+    position: absolute;
+    inset: 0;
+    -webkit-text-fill-color: var(--text);
+
+    &,
+    > span,
+    > span > span {
+      display: inherit;
+      overflow: hidden;
+      gap: inherit;
+      text-overflow: inherit;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: inherit;
+    }
+
+    > span,
+    > span > span {
+      position: absolute;
+      left: -300%;
+      width: 400%;
+      height: 100%;
+      animation: text-shimmer var(--text-shimmer-duration, 2.4s) ease-in-out infinite;
+    }
+
+    > span {
+      --shimmer-travel: 50%;
+
+      mask: linear-gradient(
         90deg,
-        var(--muted) 0%,
-        var(--muted) calc(50% - var(--text-shimmer-sweep-width) / 2),
-        color-mix(in srgb, var(--text) var(--text-shimmer-highlight-strength), var(--muted)) 50%,
-        var(--muted) calc(50% + var(--text-shimmer-sweep-width) / 2),
-        var(--muted) 100%
+        transparent 17.5%,
+        #000 25%,
+        transparent 32.5% 67.5%,
+        #000 75%,
+        transparent 82.5%
       );
-      background-size: 200% 100%;
-      background-repeat: repeat-x;
-      -webkit-background-clip: text;
-      background-clip: text;
-      -webkit-text-fill-color: transparent;
-      animation: text-shimmer var(--text-shimmer-duration) var(--text-shimmer-easing) infinite;
+    }
+
+    > span > span {
+      --shimmer-travel: -200%;
+
+      left: 75%;
+      width: 25%;
+    }
+
+    [data-text]::before {
+      content: attr(data-text);
     }
   }
 }
@@ -1160,16 +1221,6 @@ textarea,
 
 .skeleton-line--long {
   width: 85%;
-}
-
-@keyframes pulse-subtle {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.7;
-  }
 }
 
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {

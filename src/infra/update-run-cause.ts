@@ -9,12 +9,15 @@ type CauseInput = {
 };
 
 const CODE_CAUSES: Readonly<Record<string, UpdateRunCause>> = {
+  "node-engine-mismatch": "node-unsupported",
   "node-runtime-preflight": "node-unsupported",
   "preflight-node-runtime-incompatible": "node-unsupported",
   "git-version-unsupported": "git-unsupported",
+  "insufficient-install-space": "disk-full",
   "preflight-insufficient-space": "disk-full",
   "snapshot-capacity-insufficient": "disk-full",
   ENOSPC: "disk-full",
+  "prefix-not-writable": "permission-denied",
   "global-install-permission-denied": "permission-denied",
   EACCES: "permission-denied",
   EPERM: "permission-denied",
@@ -31,7 +34,6 @@ const CODE_CAUSES: Readonly<Record<string, UpdateRunCause>> = {
   "config-read-failed": "config-invalid",
   "repair-requires-config-change": "config-invalid",
   "doctor-failed": "state-migration-failed",
-  "state-migrated-no-rollback": "state-migration-failed",
   "retired-state-format": "state-migration-failed",
   "step-refused": "state-migration-failed",
   "blocked-by-session-repair-failure": "state-migration-failed",

@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -24,6 +25,7 @@ import {
 import { decodeUtf8Input, Utf8InputError } from "../infra/utf8-input.js";
 import { decodeWindowsTextFileBuffer } from "../infra/windows-encoding.js";
 import { escapeRegExp, pathExists } from "../utils.js";
+import { formatCliCommand } from "./command-format.js";
 import { publishOutputFileAtomically } from "./output-file.runtime.js";
 import { quotePowerShellArg } from "./quote-cli-arg.js";
 
@@ -357,8 +359,10 @@ async function resolveCompletionProfileWritePath(profilePath: string): Promise<s
   return path.join(await fs.realpath(targetDir), path.basename(targetPath));
 }
 
-export function resolveCompletionProfilePath(shell: CompletionShell): string {
-  const env = process.env;
+export function resolveCompletionProfilePath(
+  shell: CompletionShell,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
   const platform = process.platform;
   const pathApi = platform === "win32" ? path.win32 : path.posix;
   const home = env.HOME || os.homedir();
@@ -396,16 +400,62 @@ export function resolveCompletionProfilePath(shell: CompletionShell): string {
   );
 }
 
+function isBashSyntaxValid(script: string, extglob = false): Promise<boolean | undefined> {
+  if (process.platform === "win32") {
+    return Promise.resolve(undefined);
+  }
+  return new Promise((resolve) => {
+    const args = extglob ? ["-O", "extglob", "-n"] : ["-n"];
+    const child = execFile("bash", args, { timeout: 10_000 }, (error) => {
+      if (!error) {
+        resolve(true);
+        return;
+      }
+      resolve(typeof error.code === "number" && !error.killed ? false : undefined);
+    });
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(script);
+  });
+}
+
+async function removeHooksKeepingBashSyntax(
+  original: string,
+  hookCount: number,
+  render: (retired: ReadonlySet<number>) => string,
+  retireWhenUnverified: boolean,
+): Promise<string> {
+  const removed = render(new Set());
+  if (hookCount === 0 || removed === original || (await isBashSyntaxValid(removed)) !== false) {
+    return removed;
+  }
+  const plainValid = await isBashSyntaxValid(original);
+  const extglob = plainValid === false && !retireWhenUnverified;
+  const originalValid = extglob ? await isBashSyntaxValid(original, true) : plainValid;
+  if (originalValid === undefined || (!originalValid && !retireWhenUnverified)) {
+    return removed;
+  }
+  const retired = new Set(Array.from({ length: hookCount }, (_, index) => index));
+  for (let index = 0; index < hookCount; index += 1) {
+    retired.delete(index);
+    if ((await isBashSyntaxValid(render(retired), extglob)) !== true) {
+      retired.add(index);
+    }
+  }
+  return render(retired);
+}
+
 export async function removeCompletionRegistrations(
   opts: {
     stateDirs: readonly string[];
     preservePaths: readonly string[];
+    env?: NodeJS.ProcessEnv;
   } & ({ dryRun: true } | { dryRun?: false; assertCurrent: () => void }),
 ): Promise<string[]> {
   const affected: string[] = [];
   const visited = new Set<string>();
   const pathApi = process.platform === "win32" ? path.win32 : path.posix;
-  const home = process.env.HOME || os.homedir();
+  const env = opts.env ?? process.env;
+  const home = env.HOME || os.homedir();
   const cachePaths = COMPLETION_SHELLS.flatMap((shell) =>
     opts.stateDirs.map((stateDir) => resolveCompletionCachePath(shell, "openclaw", stateDir)),
   ).filter((cachePath) => !opts.preservePaths.some((kept) => isPathInside(kept, cachePath)));
@@ -422,14 +472,14 @@ export async function removeCompletionRegistrations(
         : shell === "powershell" && process.platform === "win32"
           ? ["PowerShell", "WindowsPowerShell"].map((directory) =>
               appendCompletionProfilePath(
-                process.env.USERPROFILE || home,
+                env.USERPROFILE || home,
                 pathApi,
                 "Documents",
                 directory,
                 "Microsoft.PowerShell_profile.ps1",
               ),
             )
-          : [resolveCompletionProfilePath(shell)];
+          : [resolveCompletionProfilePath(shell, env)];
     for (const profilePath of profiles) {
       let profile: Awaited<ReturnType<typeof readCompletionProfile>>;
       try {
@@ -450,10 +500,26 @@ export async function removeCompletionRegistrations(
         .join("|");
       const start = utf16 ? "^" : "(?:^|(?<=^\\xEF\\xBB\\xBF))";
       const registration = new RegExp(
-        `${start}(?:[\\t ]*# OpenClaw Completion[\\t ]*\\r?\\n)?[\\t ]*(?:${pattern})[\\t ]*(?:\\r?\\n|$)`,
+        `${start}(?:[\\t ]*# OpenClaw Completion[\\t ]*\\r?\\n)?([\\t ]*)(?:${pattern})[\\t ]*(\\r?\\n|$)`,
         "gm",
       );
-      const next = content.replace(registration, "");
+      const matches = [...content.matchAll(registration)];
+      const render = (retired: ReadonlySet<number>) => {
+        let rendered = "";
+        let offset = 0;
+        matches.forEach((match, index) => {
+          rendered += content.slice(offset, match.index);
+          if (retired.has(index)) {
+            rendered += `${match[1]}true${match[2]}`;
+          }
+          offset = match.index + match[0].length;
+        });
+        return rendered + content.slice(offset);
+      };
+      const next =
+        shell === "bash" || shell === "zsh"
+          ? await removeHooksKeepingBashSyntax(content, matches.length, render, false)
+          : render(new Set());
       if (next === content) {
         continue;
       }
@@ -599,8 +665,9 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
   const cachePath = resolveCompletionCachePath(shell, binName);
   const cacheExists = await pathExists(cachePath);
   if (!cacheExists) {
+    const command = formatCliCommand(`${binName} completion --write-state`);
     throw new CompletionCacheMissingError(
-      `Completion cache not found at ${cachePath}. Run \`${binName} completion --write-state\` first.`,
+      `Completion cache not found at ${cachePath}. Run \`${command}\` first.`,
     );
   }
 
@@ -647,9 +714,11 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
     }
 
     const lines = content.split("\n");
-    const filtered: string[] = [];
+    const filtered: Array<string | { retiredIndent: string }> = [];
     let hadExisting = false;
     let portableCoversCurrent = false;
+    const removeHook = (line: string) =>
+      filtered.push({ retiredIndent: /^[\t ]*/u.exec(line)?.[0] ?? "" });
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i] ?? "";
@@ -664,12 +733,14 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
           isCompletionProfileLine(following, binName, cachePath) ||
           isPreviousCompletionSourceLine(following, cachePath, shell)
         ) {
+          removeHook(following);
           i += 1;
         }
         continue;
       }
       if (isCompletionProfileLine(line, binName, cachePath)) {
         hadExisting = true;
+        removeHook(line);
         continue;
       }
       if (isPortableCompletionSourceLine(line, shell, cachePath, homeDir)) {
@@ -679,14 +750,28 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
       filtered.push(line);
     }
 
-    let next: string;
-    if (portableCoversCurrent) {
-      next = filtered.join("\n");
-    } else {
-      const trimmed = filtered.join("\n").replace(/(?<!\n)\n+$/u, "");
+    const hookIndexes = filtered.flatMap((line, index) =>
+      typeof line === "string" ? [] : [index],
+    );
+    const render = (retired: ReadonlySet<number>) => {
+      const kept = filtered.flatMap((line, index) =>
+        typeof line === "string"
+          ? [line]
+          : retired.has(hookIndexes.indexOf(index))
+            ? [`${line.retiredIndent}true`]
+            : [],
+      );
+      if (portableCoversCurrent) {
+        return kept.join("\n");
+      }
+      const trimmed = kept.join("\n").replace(/(?<!\n)\n+$/u, "");
       const block = `# OpenClaw Completion\n${formatCompletionSourceLine(shell, cachePath)}`;
-      next = trimmed ? `${trimmed}\n\n${block}\n` : `${block}\n`;
-    }
+      return trimmed ? `${trimmed}\n\n${block}\n` : `${block}\n`;
+    };
+    const next =
+      shell === "bash"
+        ? await removeHooksKeepingBashSyntax(content, hookIndexes.length, render, true)
+        : render(new Set());
     const writeEncoding =
       shell === "powershell" &&
       process.platform === "win32" &&

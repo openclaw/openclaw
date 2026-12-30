@@ -79,7 +79,8 @@ it.each([
       expect(output).toContain("Gateway failed to start: Gateway refused startup");
       expect(output).toContain(facts);
       expect(output).toContain("Refused by OpenClaw");
-      expect(output).toContain("Use the newer install that supports these schemas");
+      expect(output).toContain("Use the newer install that supports these schemas. ");
+      expect(output).toContain("#the-gateway-refuses-to-start-with-a-newer-schema-version-error");
       expect(output).toContain("restore your pre-upgrade backup");
       expect(output).toContain("Parked the managed LaunchAgent.");
       expect(runtimeError).toHaveBeenCalledOnce();

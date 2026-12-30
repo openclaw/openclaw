@@ -14,8 +14,6 @@ it("refuses fanout before writing its matrix when the current quota cannot cover
   expect(existsSync(f.previewManifest)).toBe(false);
 });
 
-// This release-size proof deliberately crosses 202 independent CLI processes:
-// preview admission alone cannot prove that the enforced transport caps suffice.
 it.each([true, false])(
   "runs the full 101-package flow within 12k requests (parent=%s)",
   async (parent) => {
@@ -69,7 +67,6 @@ it.each([true, false])(
     f.sealCarrier();
     expect(f.consume("consume", 0).status).toBe(0);
     expect(f.authorize("authorize").status).toBe(0);
-    // Different packages share the exact authenticated graph, not package bytes.
     const beta = f.consume("consume-beta", 1);
     expect(beta.status, beta.stderr).toBe(0);
     expect(readFileSync(beta.output, "utf8")).toContain("package_name=@openclaw/beta\n");
@@ -81,8 +78,6 @@ it.each([true, false])(
         f.records().filter((row) => row.kind === "request" && row.invocation === phase).length,
       ]),
     );
-    // Preview acquires the waiver policy and stable-client qualification evidence.
-    // Every process revalidates the stable-client run before proceeding.
     expect(counts).toEqual({
       preview: 57,
       consume: 26,
@@ -91,7 +86,6 @@ it.each([true, false])(
       "authorize-beta": 23,
     });
     console.log(JSON.stringify({ scenario: "ordinary-cli", requestsByProcess: counts }));
-    // Carrier replay avoids downloading immutable qualification evidence again.
     for (const invocation of ["consume", "authorize", "consume-beta", "authorize-beta"]) {
       const calls = f
         .records()
@@ -103,7 +97,6 @@ it.each([true, false])(
     const selectedRoute = "actions/artifacts/9002/zip";
     const selected = f.responses[selectedRoute]!;
     const ref = "git/ref/" + f.f.publisherFullRef.slice(5);
-    // Refresh authority after package download, rather than trusting the preview's verdict.
     for (const [route, changed, pattern] of [
       [
         "collaborators/release-operator/permission",
@@ -145,7 +138,6 @@ it.each([true, false])(
   60_000,
 );
 
-// Parent dispatch has no preview carrier.
 it.each(["authorize", "consume"])(
   "%s reuses carrierless evidence",
   async (command) => {
@@ -187,7 +179,6 @@ it.each(["authorize", "consume"])(
       JSON.stringify({ scenario: command + "-no-carrier", requests: calls.length, limit: 256 }),
     );
 
-    // Change authority at the last immutable acquisition, before the final live sweep.
     const trigger = calls.findLast((row) => row.route?.endsWith("/zip"))?.route;
     if (!trigger) {
       throw new Error("Missing immutable acquisition boundary");
@@ -311,8 +302,6 @@ it("charges direct carrier retries and refuses pagination beyond the transport c
     true,
   );
 
-  // Pages and their retries share the same enforced cap as preview admission.
-  // Even a bounded inventory cannot silently consume the authority headroom.
   for (let page = 1; page <= 10; page += 1) {
     const pageRoute = "actions/runs/5001/artifacts?page=" + page + "&per_page=100";
     f.json(pageRoute, {

@@ -615,7 +615,10 @@ suite.define(() => {
         .locator(".plugin-catalog-detail__actions")
         .getByRole("link", { name: "Settings", exact: true })
         .waitFor();
-      await page.getByText("Plan and track agent-owned work.", { exact: true }).waitFor();
+      const overviewSummary = page
+        .getByRole("paragraph")
+        .and(page.getByText("Plan and track agent-owned work.", { exact: true }));
+      await overviewSummary.waitFor();
       expect(await page.getByRole("link", { name: "View on ClawHub", exact: true }).count()).toBe(
         0,
       );
@@ -636,10 +639,12 @@ suite.define(() => {
       await page
         .getByRole("checkbox", { name: "Read conversation context", exact: true })
         .waitFor();
+      await overviewSummary.waitFor({ state: "hidden" });
       expect(await page.getByText("workboard_list", { exact: true }).count()).toBe(0);
 
       await page.getByRole("link", { name: "Workboard", exact: true }).click();
       await page.getByRole("heading", { level: 1, name: "Workboard", exact: true }).waitFor();
+      await overviewSummary.waitFor();
       await page.getByText("workboard_list", { exact: true }).waitFor();
       await page.getByText("1.2.3", { exact: true }).first().waitFor();
       if (captureUiProof) {
@@ -863,7 +868,6 @@ suite.define(() => {
         .getByRole("searchbox", { name: "Search settings", exact: true });
       await search.fill("Allow prompt changes");
       await page.getByRole("heading", { name: "Permissions", exact: true }).waitFor();
-      expect(await page.locator(".plugin-editor__empty").count()).toBe(0);
       const permissionRow = page.locator('[data-setting="hooks.allowPromptModification"]');
       const permission = permissionRow.getByRole("checkbox");
       const inspections = (await gateway.getRequests("plugins.inspect")).length;

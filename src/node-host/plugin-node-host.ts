@@ -82,6 +82,7 @@ export function listRegisteredNodeHostCapsAndCommands(
     const caps = new Set<string>();
     const commands = new Set<string>();
     let computerUse: ComputerUseCapabilityDescriptor | undefined;
+    let readsLocalAgentSessions = false;
     const nodePluginTools = new Map<string, NodePluginToolDescriptor>();
     for (const entry of registry?.nodeHostCommands ?? []) {
       if (options.commandAllowlist && !options.commandAllowlist.has(entry.command.command)) {
@@ -94,6 +95,7 @@ export function listRegisteredNodeHostCapsAndCommands(
         caps.add(entry.command.cap);
       }
       commands.add(entry.command.command);
+      readsLocalAgentSessions ||= entry.command.readsLocalAgentSessions === true;
       if (!options.commandAllowlist && entry.command.computerUse) {
         computerUse = parseComputerUseCapabilityDescriptor(entry.command.computerUse(context));
       }
@@ -106,6 +108,7 @@ export function listRegisteredNodeHostCapsAndCommands(
       caps: [...caps].toSorted((left, right) => left.localeCompare(right)),
       commands: [...commands].toSorted((left, right) => left.localeCompare(right)),
       ...(computerUse ? { computerUse } : {}),
+      ...(readsLocalAgentSessions ? { readsLocalAgentSessions } : {}),
       nodePluginTools: [...nodePluginTools.values()].toSorted(
         (left, right) =>
           left.pluginId.localeCompare(right.pluginId) || left.name.localeCompare(right.name),

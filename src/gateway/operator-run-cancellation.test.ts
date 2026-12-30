@@ -215,14 +215,6 @@ async function createCancellationFixture(cfg: OpenClawConfig, stateDir: string) 
     warn,
     register,
     finishClaim,
-    abortRun: async (entry: RpcSourceRef) => {
-      const aborted = createDeferredCore();
-      entry.input.abortSignal.addEventListener("abort", () => aborted.resolve(), { once: true });
-      stopController.abort();
-      await aborted.promise;
-      await finishClaim(entry);
-      await settle();
-    },
     release: () => {
       for (const release of releases) {
         release();
@@ -276,7 +268,7 @@ describe("operator access cancellation", () => {
             "admitted continuation's recorded source",
           );
           expect(saved.kind).toBe("gateway");
-          expect(source.entry.adapter.initiatingPersonalOperator).toBeUndefined();
+          expect(source.entry.adapter.initiatingPersonalOperator).toBe(retained.authority);
           expect(captureSessionRestartOperatorSource(operation)).toEqual(saved);
         } finally {
           releaseClaim();

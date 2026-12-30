@@ -1,5 +1,8 @@
 export {
+  isSessionAwaitingResult,
   isSessionRunStateActive,
+  isSessionTurnOpen,
+  isSessionWorking,
   isUnfinishedSubagent,
 } from "../../../src/shared/session-run-state.js";
 

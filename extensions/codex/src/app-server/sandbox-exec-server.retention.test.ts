@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { getCodexNativeProcessClient } from "./native-process-authority.js";
 import { sandboxExecServerRegistry } from "./sandbox-exec-server-registry.js";
 import {
@@ -129,28 +130,50 @@ describe("sandbox exec-server client lifetime", () => {
   });
 
   it.each(["websocket", "unix"] as const)(
-    "keeps externally owned %s process endpoints after connection exit",
+    "shares one port while retaining each external %s sandbox after connection exit",
     async (transport) => {
-      const owner = clientHarness();
-      const sandbox = createSandboxContext({});
-      await ensureCodexSandboxExecServerEnvironment({
-        client: owner.client,
-        sandbox,
-        appServerStartOptions: {
-          transport,
-          url: "ws://127.0.0.1:12345",
-          command: "codex",
-          args: [],
-          headers: {},
-        },
-      });
-      await releaseCodexSandboxExecServerEnvironment(sandbox);
-      owner.exit();
-      const socket = await openSocket(owner.url());
-      await expect(rpc(socket, "environment/status", {})).resolves.toEqual({ status: "ready" });
-      const closed = waitForSocketClose(socket);
+      const scope = new AsyncLocalStorage<string>();
+      const endpoints = [];
+      for (const name of ["first", "second", "third"]) {
+        const owner = clientHarness();
+        const sandbox = createSandboxContext({
+          readFile: async () => Buffer.from(`${name}:${scope.getStore()}`),
+        });
+        await scope.run(name, () =>
+          ensureCodexSandboxExecServerEnvironment({
+            client: owner.client,
+            sandbox,
+            appServerStartOptions: {
+              transport,
+              url: "ws://127.0.0.1:12345",
+              command: "codex",
+              args: [],
+              headers: {},
+            },
+          }),
+        );
+        await releaseCodexSandboxExecServerEnvironment(sandbox);
+        owner.exit();
+        endpoints.push({ name, url: new URL(owner.url()) });
+      }
+      expect(new Set(endpoints.map(({ url }) => url.port)).size).toBe(1);
+      const closed = [];
+      for (const { name, url } of endpoints) {
+        const socket = await openSocket(url.href);
+        closed.push(waitForSocketClose(socket));
+        await rpc(socket, "initialize", {});
+        await expect(
+          rpc(socket, "fs/readFile", { path: "file:///workspace/test.txt" }),
+        ).resolves.toEqual({ dataBase64: Buffer.from(`${name}:${name}`).toString("base64") });
+      }
+      const first = endpoints[0]?.url.href;
+      assert.isDefined(first);
+      await expect(openSocket(`${first}/unknown`)).rejects.toThrow(
+        "Unexpected server response: 401",
+      );
       await sandboxExecServerRegistry.closeAll();
-      await closed;
+      await Promise.all(closed);
+      await expect(openSocket(first)).rejects.toThrow();
     },
   );
 

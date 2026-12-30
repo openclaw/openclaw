@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createBrokerNativeResourceServer } from "./resource-server.js";
 import type { createBrokerResourceSocket } from "./resource-socket.js";
 
@@ -17,12 +18,8 @@ afterEach(() => {
 
 it("joins the same native close after transport loss instead of abandoning or duplicating it", async () => {
   const created = createDeferred();
-  const entered = createDeferred();
-  const released = createDeferred();
-  const close = vi.fn(async () => {
-    entered.resolve();
-    await released.promise;
-  });
+  const enteredGate = createEnteredGate();
+  const close = vi.fn(enteredGate.wait);
   const receive = vi.fn(() => {
     throw new Error("owner callback refused");
   });
@@ -92,20 +89,20 @@ it("joins the same native close after transport loss instead of abandoning or du
     expect(responses).toContain("resource-owner-rejected");
     expect(responses).not.toContain("resource-owner-received");
     resource.receive({ type: "resource-close", id: 1, requestId: 1 });
-    await entered.promise;
+    await enteredGate.entered;
     resource.disconnect();
     const settled = vi.fn();
     const closing = resource.close().then(settled);
-    await Promise.resolve();
+    await nextEventLoopTurn();
     expect(settled).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledOnce();
-    released.resolve();
+    enteredGate.release();
     await closing;
     expect(resource.size).toBe(0);
     expect(close).toHaveBeenCalledOnce();
     expect(nativeServer.close).toHaveBeenCalledOnce();
   } finally {
-    released.resolve();
+    enteredGate.release();
     await resource.close();
   }
 });

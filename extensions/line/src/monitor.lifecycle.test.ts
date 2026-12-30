@@ -411,6 +411,28 @@ describe("monitorLineProvider lifecycle", () => {
     },
   );
 
+  it("delivers with the inbound event's config rather than the monitor's startup limits", async () => {
+    const resolvedTurn = await captureTurn();
+    const monitor = await startMonitor({ config: { channels: { line: { textChunkLimit: 12 } } } });
+    try {
+      const cfg = { channels: { line: { accounts: { default: { textChunkLimit: 6 } } } } };
+      await dispatchInbound({ replyToken: "reply-token" }, cfg);
+      const { deliverLineAutoReply } = await import("./auto-reply-delivery.js");
+      vi.mocked(deliverLineAutoReply).mockResolvedValueOnce({
+        status: "delivered",
+        replyTokenUsed: true,
+        visibleReplySent: true,
+      });
+      const delivery = expectDefined(resolvedTurn(), "LINE inbound turn").delivery;
+      await expectDefined(delivery.deliver, "LINE reply")({ text: "1234567" }, { kind: "final" });
+      expect(deliverLineAutoReply).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cfg, accountId: "default" }),
+      );
+    } finally {
+      await monitor.stop();
+    }
+  });
+
   it("leaves direct-chat loading to the admitted reply lifecycle", async () => {
     const { messagingApi } = await import("@line/bot-sdk");
     const loading = vi

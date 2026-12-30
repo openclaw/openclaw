@@ -12,6 +12,7 @@ import type { EmbeddedRunAttemptParams, StreamRunState } from "./types.js";
 
 export type PrepareEmbeddedAttemptStreamInput = {
   attempt: EmbeddedRunAttemptInternalParams;
+  supportsNativeAudio?: boolean;
   toolSearchCatalogRef?: ToolSearchCatalogRef;
   agentSession: Pick<
     Awaited<ReturnType<typeof prepareEmbeddedAttemptAgentSession>>,
@@ -39,6 +40,7 @@ export type PrepareEmbeddedAttemptStreamInput = {
     typeof subscribeEmbeddedAgentSession
   >[0]["getUserTranscriptContexts"];
   runtimeChannel?: string;
+  offersReminders?: boolean;
   hookAgentId: string;
   diagnosticTrace: DiagnosticTraceContext;
   nestedToolActivityState: AttemptNestedToolActivityState;

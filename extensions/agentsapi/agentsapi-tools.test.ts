@@ -25,6 +25,7 @@ import { Type } from "typebox";
 import { afterEach, assert, describe, expect, it, vi, type Mock } from "vitest";
 import { createAttemptParams } from "./agentsapi-attempt.test-helpers.js";
 import { buildAgentsApiToolSurface, type AgentsApiToolSurface } from "./agentsapi-tools.js";
+import { recordAgentsApiToolTranscript } from "./agentsapi-transcript.js";
 
 // mock-isolation: Transcript persistence is independent of Gateway file authorization.
 vi.mock("./agentsapi-transcript.js", () => ({ recordAgentsApiToolTranscript: vi.fn() }));
@@ -55,6 +56,8 @@ it("omits both tool-call hooks for a pure gate", async () => {
     copyAgentToolMetadata(source, gateAgentToolExecution(source, reason)),
   );
   await withFixtureTool(tool, async (surface) => {
+    expect(surface.declarations.map((entry) => entry.name)).toEqual([tool.name]);
+    expect(surface.callableToolNames).toEqual([]);
     expect(await execute(surface, tool.name, "pure-gate", {})).toEqual({
       success: false,
       error: reason,
@@ -91,6 +94,7 @@ it("keeps both tool-call hooks for scoped reads and management refusals", async 
   }).tools;
   assert(tool);
   await withFixtureTool(tool, async (surface) => {
+    expect(surface.callableToolNames).toEqual([tool.name]);
     expect(await execute(surface, tool.name, "scoped-list", { action: "list" })).toEqual({
       success: true,
       output: "scoped read",
@@ -105,6 +109,44 @@ it("keeps both tool-call hooks for scoped reads and management refusals", async 
     expect(source.execute).toHaveBeenCalledOnce();
   });
 });
+
+it.each(["returned", "thrown"])(
+  "shortens a %s error for the model and transcript but not for hooks",
+  async (kind) => {
+    const long = `FIRST ${"detail ".repeat(800)}LAST`;
+    const afterToolCall = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "after_tool_call", handler: afterToolCall }]),
+    );
+    const tool: AnyAgentTool = {
+      name: "failing_tool",
+      label: "Failing",
+      description: "Fails with a long error",
+      parameters: Type.Object({}),
+      execute: async () => {
+        if (kind === "thrown") {
+          throw new Error(long);
+        }
+        return { content: [{ type: "text", text: long }], details: { status: "error" } };
+      },
+    };
+    vi.mocked(recordAgentsApiToolTranscript).mockClear();
+    await withFixtureTool(
+      tool,
+      async (surface) => {
+        const result = await execute(surface, tool.name, "long-error", {});
+
+        expect(result.success).toBe(false);
+        expect(JSON.stringify(result).length).toBeLessThanOrEqual(2_200);
+        const transcript = vi.mocked(recordAgentsApiToolTranscript).mock.calls[0]?.[2];
+        expect(JSON.stringify(transcript?.content).length).toBeLessThanOrEqual(2_200);
+        expect(JSON.stringify(afterToolCall.mock.calls[0]?.[0])).toContain(long);
+      },
+      undefined,
+      200_000,
+    );
+  },
+);
 
 it("records source payloads separately from outbound message targets", async () => {
   const tool: AnyAgentTool = {
@@ -336,6 +378,29 @@ describe("a delivered send to a configured delivery target", () => {
       );
     },
   );
+});
+
+it("continues after a delivered send that does not answer the current message", async () => {
+  const tool: AnyAgentTool = {
+    name: "message",
+    label: "Fixture message",
+    description: "Fixture message tool",
+    parameters: Type.Object({}, { additionalProperties: true }),
+    execute: async () => ({
+      content: [{ type: "text", text: '{"ok":true}' }],
+      details: {
+        ok: true,
+        receipt: { replyToId: "steered-message" },
+        messageDelivery: { status: "settled", partialDelivery: false, createdThreadIds: [] },
+      },
+    }),
+  };
+  await withFixtureTool(tool, async (surface) => {
+    const args = { action: "send", message: "quoted answer", replyTo: "steered-message" };
+    const result = await execute(surface, "message", "quote-call", args);
+    expect(result.terminate).toBeUndefined();
+    expect(surface.delivery.sourceReplyDelivered).toBeUndefined();
+  });
 });
 
 async function withFixtureTool(

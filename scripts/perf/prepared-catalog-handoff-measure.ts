@@ -12,7 +12,7 @@ import type { PreparedModelCatalogWorkerTask } from "../../src/agents/prepared-m
 import { AuthStorage } from "../../src/agents/sessions/auth-storage.js";
 import { captureRuntimeConfig } from "../../src/config/runtime-source-projection.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -122,8 +122,7 @@ const elapsedMs = performance.now() - started;
 const cpu = process.cpuUsage(cpuStart);
 let sampledAllocationBytes: number | undefined;
 if (values.allocations) {
-  const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  sampledAllocationBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+  sampledAllocationBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   inspector.disconnect();
 }
 console.log(

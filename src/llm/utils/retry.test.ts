@@ -95,8 +95,10 @@ describe("isRetryableAssistantError", () => {
     PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE,
     "STATE_DATABASE_READ_ADMISSION_INVALIDATED",
     "tool_repeat_limit",
+    "persistent_chain_lost",
     "openclaw_repetitive_output",
     "reasoning_disabled",
+    "cyber_policy",
   ])("does not retry terminal outcome %s", (errorCode) => {
     expectRetry("The WebSocket closed after dispatch", false, { errorCode }, true);
   });

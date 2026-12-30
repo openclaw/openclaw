@@ -31,7 +31,6 @@ ${body}`,
   );
 }
 
-// Reviewed public SKILL.md from @steipete/gifgrep 1.0.1; data, never executed.
 const maintainedSkillText = [
   "---",
   "name: gifgrep",

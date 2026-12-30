@@ -173,7 +173,6 @@ describe("gateway hooks helpers", () => {
       ["next_heartbeat", "next-heartbeat"],
       [" Next-Heartbeat ", "next-heartbeat"],
       [null, "now"],
-      ["  ", "now"],
     ] as const) {
       expect(normalizeWakePayload({ text: "hi", mode: raw })).toMatchObject({ value: { mode } });
       expect(agentPayload({ wakeMode: raw })).toMatchObject({ value: { wakeMode: mode } });

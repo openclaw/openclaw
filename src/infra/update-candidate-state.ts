@@ -2,7 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-store.js";
+import { listGatewayOwnedAgentIds } from "../agents/agent-roster.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { listDefaultAgentDatabasePaths } from "../state/agent-database-path-discovery.js";
 import {
   migrateCronDefaultStoreIdentity,
@@ -16,6 +17,8 @@ import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import type { ClientCredentialRehearsalBinding } from "./client-credential-restore-contract.js";
 import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
 import { resolveStatePortRoots } from "./database-engine/state-port.js";
+import { ignoreMissingPath } from "./errno.js";
+import { sameFileMutationFingerprint, type FileMutationFingerprint } from "./file-descriptor.js";
 import { resolveUserPath } from "./home-dir.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
@@ -24,6 +27,10 @@ import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-direct
 import { tryInspectSqliteReadOnlyInProcess } from "./sqlite-readonly-inspection.js";
 import { retainSnapshotWork } from "./sqlite-readonly-location-cleanup.js";
 import { createSqliteSnapshotStagingDirectory } from "./sqlite-snapshot-staging.js";
+import {
+  databaseFileIdentityKey,
+  readSqliteDatabaseAdmissionIdentity,
+} from "./sqlite-worker-identity.js";
 import {
   StateDatabaseDiscoverySchema,
   UPDATE_CANDIDATE_PLUGIN_PLAN_FILENAME,
@@ -102,8 +109,8 @@ export async function collectStateDatabasePaths(
   const shared = path.resolve(input.stateDir, "state", "openclaw.sqlite");
   const stateRoot = path.resolve(input.stateDir);
   const files = new Map<string, StateDatabaseDiscovery>();
-  const queue = (file: string, owner?: UpdateStateDatabaseOwner) => {
-    queueStateDatabaseSpelling(files, stateRoot, file, owner);
+  const queue = (file: string, owner?: UpdateStateDatabaseOwner, inferred = false) => {
+    queueStateDatabaseSpelling(files, stateRoot, file, owner, undefined, inferred);
   };
   queue(shared, { role: "global" });
   for (const file of resolveStatePortRoots({ ...input, env: input.env ?? process.env })) {
@@ -122,7 +129,10 @@ export async function collectStateDatabasePaths(
     queue(file);
   }
   const projected = (input.config.agents?.list ?? []).map((agent) => [agent.id, agent] as const);
-  for (const [id, agent] of [...configured, ...projected]) {
+  const agents = [...configured, ...projected];
+  const canonicalIds = new Set(["main", ...listGatewayOwnedAgentIds(input.config)]);
+  for (const [id, agent] of agents) {
+    canonicalIds.add(id);
     directories.push(id);
     if (agent.agentDir) {
       queue(path.join(resolveUserPath(agent.agentDir, input.env), "openclaw-agent.sqlite"), {
@@ -132,10 +142,11 @@ export async function collectStateDatabasePaths(
     }
   }
   for (const id of new Set(["main", ...directories])) {
-    queue(path.resolve(input.stateDir, "agents", id, "agent", "openclaw-agent.sqlite"), {
-      role: "agent",
-      agentId: id,
-    });
+    queue(
+      path.resolve(input.stateDir, "agents", id, "agent", "openclaw-agent.sqlite"),
+      { role: "agent", agentId: id },
+      !canonicalIds.has(id),
+    );
   }
   return new Map(
     [...files.entries()].toSorted(([, a], [, b]) =>
@@ -537,6 +548,14 @@ export async function snapshotUpdateCandidateState(
       files.set(identity, discovery);
     }
   }
+  const published = new Map<
+    string,
+    {
+      source: string;
+      target: FileMutationFingerprint;
+      version: Omit<UpdateStateSchemaVersion, "path">;
+    }
+  >();
   for (const [identity, discovery] of files) {
     if (!admittedDatabases.has(identity)) {
       throw new Error(
@@ -544,11 +563,27 @@ export async function snapshotUpdateCandidateState(
       );
     }
     const file = discovery.spellings[0];
-    if (!(await updateStateDatabaseExists(file))) {
+    const sourceStat = await fs.stat(file, { bigint: true }).catch(ignoreMissingPath);
+    if (!sourceStat) {
       inspected.set(identity, { userVersion: null });
       continue;
     }
     const target = targetPath(file);
+    // A serving WAL checkpoint can change the source after online backup.
+    // Match its identity, but require the private copy to remain unchanged
+    // when a second rollback spelling reaches the same destination.
+    const sourceIdentity =
+      sourceStat.isFile() && sourceStat.ino !== 0n && sourceStat.nlink === 1n
+        ? readSqliteDatabaseAdmissionIdentity(sourceStat)
+        : undefined;
+    const existing = await fs.lstat(target, { bigint: true }).catch(ignoreMissingPath);
+    if (sourceIdentity && existing?.isFile()) {
+      const prior = published.get(databaseFileIdentityKey(existing));
+      if (prior?.source === sourceIdentity && sameFileMutationFingerprint(existing, prior.target)) {
+        inspected.set(identity, prior.version);
+        continue;
+      }
+    }
     const sourceSharedFile = file === shared ? readClientCredentialFileIdentity(file) : null;
     let contentVersion: number | undefined;
     await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
@@ -655,11 +690,26 @@ export async function snapshotUpdateCandidateState(
         }
       },
     });
-    progress.complete((await fs.stat(target)).size);
-    inspected.set(identity, {
+    const copied = await fs.lstat(target, { bigint: true });
+    progress.complete(Number(copied.size));
+    const version = {
       userVersion: snapshot.userVersion,
       ...(contentVersion === undefined ? {} : { contentVersion }),
-    });
+    };
+    inspected.set(identity, version);
+    if (
+      sourceIdentity &&
+      copied.isFile() &&
+      copied.ino !== 0n &&
+      copied.nlink === 1n &&
+      readSqliteDatabaseAdmissionIdentity(await fs.stat(file, { bigint: true })) === sourceIdentity
+    ) {
+      published.set(databaseFileIdentityKey(copied), {
+        source: sourceIdentity,
+        target: copied,
+        version,
+      });
+    }
     if (sourceSharedFile) {
       copiedShared = {
         sourceSharedFile,
