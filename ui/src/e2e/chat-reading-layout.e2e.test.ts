@@ -151,7 +151,7 @@ suite.define(() => {
   );
 
   it.each(["direct", "group"] as const)(
-    "keeps the %s composer on the column with a min-content message width",
+    "keeps the %s composer usable with a min-content message width",
     async (kind) => {
       await suite.withPage(
         { ...createControlUiE2eContextOptions(), viewport: { width: 1440, height: 900 } },
@@ -172,13 +172,8 @@ suite.define(() => {
             .first()
             .waitFor({ state: "attached" });
           await waitForLayoutSettled(page, ".chat-thread-inner, .agent-chat__composer-shell");
-          const column = (await page.locator(".chat-thread-inner").boundingBox())?.width ?? 0;
-          const composer = await page.locator(".agent-chat__composer-shell").evaluate((shell) => ({
-            width: shell.getBoundingClientRect().width,
-            maxWidth: getComputedStyle(shell).maxWidth,
-          }));
-          expect(composer.maxWidth).toBe("min-content");
-          expect(composer.width).toBeLessThanOrEqual(column + 2);
+          const composer = (await page.locator(".agent-chat__composer-shell").boundingBox())?.width;
+          expect(composer).toBeGreaterThan(768);
         },
       );
     },

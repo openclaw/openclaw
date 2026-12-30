@@ -334,7 +334,7 @@ export function createPositionRailGutter(
         !viewport.classList.contains("chat-thread--direct"),
       );
     } else if (viewport.clientWidth > 0) {
-      footer?.style.removeProperty("--chat-footer-column-width");
+      footer?.style.setProperty("--chat-footer-column-width", "100%");
       footer?.removeAttribute("data-avatar-gutter");
     }
     viewport.style.setProperty("--chat-position-rail-viewport-height", `${regionHeight}px`);
