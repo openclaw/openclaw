@@ -1,6 +1,10 @@
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { beforeEach, describe, expect, it } from "vitest";
+import {
+  clearLiveCatalogCacheForTests,
+  type LiveModelCatalogFetchGuard,
+} from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createProviderDynamicModelContext,
   runSingleProviderCatalog,
@@ -13,6 +17,17 @@ import {
   FIREWORKS_DEFAULT_MODEL_ID,
 } from "./provider-catalog.js";
 import { resolveThinkingProfile } from "./provider-policy-api.js";
+
+const { catalogFetch } = vi.hoisted(() => ({ catalogFetch: vi.fn<LiveModelCatalogFetchGuard>() }));
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
+  fetchWithSsrFGuard: catalogFetch,
+}));
+
+afterEach(() => {
+  clearLiveCatalogCacheForTests();
+  catalogFetch.mockReset();
+});
 
 const makeModel = (overrides: Partial<ProviderRuntimeModel> = {}): ProviderRuntimeModel => ({
   id: FIREWORKS_DEFAULT_MODEL_ID,
@@ -53,6 +68,57 @@ describe("fireworks provider plugin", () => {
       maxTokens: FIREWORKS_DEFAULT_MAX_TOKENS,
     });
   });
+
+  it.each([
+    { baseUrl: FIREWORKS_BASE_URL, shorten: true },
+    { baseUrl: "https://proxy.example.test/v1", shorten: false },
+  ])(
+    "keeps exact ids and uses readable names in the live catalog from $baseUrl",
+    async ({ baseUrl, shorten }) => {
+      const models = [
+        { id: "accounts/example/models/model-v1" },
+        { id: "accounts/example/routers/auto-fast", name: "accounts/example/routers/auto-fast" },
+        { id: "accounts/example/deployments/deploy-chat", display_name: "Hosted Chat" },
+        { id: "accounts/example/models/managed", display_name: "Auto-Fast" },
+        { id: "example/model-v1" },
+        { id: "example/custom-chat" },
+        { id: FIREWORKS_DEFAULT_MODEL_ID },
+      ];
+      catalogFetch.mockResolvedValue({
+        response: Response.json({ data: models }),
+        finalUrl: `${baseUrl}/models`,
+        release: async () => {},
+      });
+      assert(provider.catalog);
+      const result = await provider.catalog.run({
+        config: { models: { providers: { fireworks: { baseUrl, models: [] } } } },
+        env: {},
+        resolveProviderApiKey: () => ({ apiKey: "synthetic-key" }),
+        resolveProviderAuth: () => ({ apiKey: "synthetic-key", mode: "api_key", source: "env" }),
+      });
+      assert(result && "provider" in result);
+      expect(Object.fromEntries(result.provider.models.map(({ id, name }) => [id, name]))).toEqual({
+        "accounts/example/models/model-v1": shorten
+          ? "model-v1"
+          : "accounts/example/models/model-v1",
+        "accounts/example/routers/auto-fast": shorten
+          ? "auto-fast (example routers)"
+          : "accounts/example/routers/auto-fast",
+        "accounts/example/deployments/deploy-chat": "Hosted Chat",
+        "accounts/example/models/managed": "Auto-Fast",
+        "example/model-v1": shorten ? "model-v1 (example)" : "example/model-v1",
+        "example/custom-chat": shorten ? "custom-chat" : "example/custom-chat",
+        [FIREWORKS_DEFAULT_MODEL_ID]: "GLM 5.3 Fast",
+      });
+      expect(result.outcomes).toMatchObject([
+        {
+          provider: "fireworks",
+          status: "ready",
+          modelIdCatalog: { modelIds: models.map(({ id }) => id) },
+        },
+      ]);
+    },
+  );
 
   it.each([
     undefined,

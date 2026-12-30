@@ -6,17 +6,18 @@ import {
   renderResultsView,
 } from "./ui-render-content.js";
 import { renderEvidenceView } from "./ui-render-evidence.js";
+import { createScenarioOutcomeLookup, type ScenarioOutcomeLookup } from "./ui-render-scenario.js";
 import { renderHeader, renderSidebar, renderTabBar } from "./ui-render-shell.js";
 import type { UiState } from "./ui-types.js";
 
 export * from "./ui-types.js";
 
-function renderActiveTab(state: UiState): string {
+function renderActiveTab(state: UiState, findOutcome: ScenarioOutcomeLookup): string {
   switch (state.activeTab) {
     case "chat":
       return renderChatView(state);
     case "results":
-      return renderResultsView(state);
+      return renderResultsView(state, findOutcome);
     case "evidence":
       return renderEvidenceView(state);
     case "report":
@@ -31,6 +32,7 @@ function renderActiveTab(state: UiState): string {
 }
 
 export function renderQaLabUi(state: UiState): string {
+  const findOutcome = createScenarioOutcomeLookup(state.scenarioRun?.scenarios);
   const shellClasses = [
     "app-shell",
     state.sidebarCollapsed ? "app-shell--sidebar-collapsed" : "",
@@ -42,11 +44,11 @@ export function renderQaLabUi(state: UiState): string {
     <div class="${shellClasses}" data-theme="${state.theme}">
       ${renderHeader(state)}
       <div class="layout">
-        ${renderSidebar(state)}
+        ${renderSidebar(state, findOutcome)}
         <main class="main-content">
           ${renderTabBar(state)}
           <div class="tab-content">
-            ${renderActiveTab(state)}
+            ${renderActiveTab(state, findOutcome)}
           </div>
         </main>
       </div>

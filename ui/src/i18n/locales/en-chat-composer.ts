@@ -234,6 +234,8 @@ const catalog = {
       notSent: "Not sent",
       retry: "Retry",
       checkDelivery: "Check delivery",
+      deliveryUnknown:
+        "Delivery unknown. Check without resending. Leave it here to keep your message or play your recording. Discard removes only the local copy and unblocks the queue.",
       retryQueuedMessage: "Retry queued message",
       discard: "Discard",
       discardPendingMessage:
