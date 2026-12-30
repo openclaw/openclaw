@@ -3717,6 +3717,7 @@
     "native.apple.7b16d7568b44b005": "デバイス上のセッションを停止しました",
     "native.apple.7b6cd8b4f8cb3d44": "ペアリングパネルを表示 (デモ)",
     "native.apple.7b73622ab746e0d3": "このMacの機能の使用を許可しますか？",
+    "native.apple.7b8d22a9eb6012f6": "前回のサインインを確認できませんでした。不足しているものがある場合は、もう一度サインインしてください。",
     "native.apple.7b98fb5e39e7293a": "このチャットのツールをリセット",
     "native.apple.7ba6d37a0b82d0e7": "画像を読み込めませんでした。",
     "native.apple.7bcba17ae138b107": "安全な接続でのみ送信されます。Cloudflare Accessのサービストークンを使用する場合は、2つのヘッダーを追加してください。まず、ヘッダー名にCF-Access-Client-Id、ヘッダー値にクライアントIDを入力します。次に、ヘッダー名にCF-Access-Client-Secret、ヘッダー値にクライアントシークレットを入力します。",

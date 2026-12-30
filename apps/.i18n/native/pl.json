@@ -3761,6 +3761,7 @@
     "native.apple.7b16d7568b44b005": "Sesja zatrzymana na urządzeniu",
     "native.apple.7b6cd8b4f8cb3d44": "Pokaż panel parowania (demo)",
     "native.apple.7b73622ab746e0d3": "Zezwolić na korzystanie z funkcji tego Maca?",
+    "native.apple.7b8d22a9eb6012f6": "Nie udało się potwierdzić ostatniego logowania. Jeśli czegoś brakuje, zaloguj się ponownie.",
     "native.apple.7b98fb5e39e7293a": "Zresetuj narzędzia dla tego czatu",
     "native.apple.7ba6d37a0b82d0e7": "Nie udało się wczytać obrazu.",
     "native.apple.7bcba17ae138b107": "Wysyłane tylko przez bezpieczne połączenia. W przypadku tokena usługi Cloudflare Access dodaj dwa nagłówki: w polu Nazwa nagłówka wpisz CF-Access-Client-Id, a w polu Wartość nagłówka — swój identyfikator klienta (Client ID). Następnie w polu Nazwa nagłówka wpisz CF-Access-Client-Secret, a w polu Wartość nagłówka — swój sekret klienta (Client Secret).",

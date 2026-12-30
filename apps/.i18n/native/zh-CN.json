@@ -3721,6 +3721,7 @@
     "native.apple.7b16d7568b44b005": "设备上的会话已停止",
     "native.apple.7b6cd8b4f8cb3d44": "显示配对面板 (演示)",
     "native.apple.7b73622ab746e0d3": "允许使用这台 Mac 的功能吗？",
+    "native.apple.7b8d22a9eb6012f6": "无法确认上次登录的结果。如果有内容缺失，请重新登录。",
     "native.apple.7b98fb5e39e7293a": "重置此聊天的工具",
     "native.apple.7ba6d37a0b82d0e7": "无法加载图片。",
     "native.apple.7bcba17ae138b107": "仅通过安全连接发送。如需使用 Cloudflare Access 服务令牌，请添加两个请求头：第一个请求头名称为 CF-Access-Client-Id，请求头值为您的客户端 ID；第二个请求头名称为 CF-Access-Client-Secret，请求头值为您的客户端密钥。",

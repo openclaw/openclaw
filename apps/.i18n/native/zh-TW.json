@@ -3718,6 +3718,7 @@
     "native.apple.7b16d7568b44b005": "已在裝置上停止工作階段",
     "native.apple.7b6cd8b4f8cb3d44": "顯示配對面板（示範）",
     "native.apple.7b73622ab746e0d3": "允許使用這部 Mac 的功能嗎？",
+    "native.apple.7b8d22a9eb6012f6": "無法確認上次的登入。如果有任何內容遺漏，請重新登入。",
     "native.apple.7b98fb5e39e7293a": "重設此對話的工具",
     "native.apple.7ba6d37a0b82d0e7": "無法載入圖片。",
     "native.apple.7bcba17ae138b107": "僅透過安全連線傳送。若要使用 Cloudflare Access 服務權杖，請新增兩個標頭：將第一個標頭名稱設為 CF-Access-Client-Id，並以您的用戶端 ID 作為標頭值；再將第二個標頭名稱設為 CF-Access-Client-Secret，並以您的用戶端密鑰作為標頭值。",

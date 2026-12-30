@@ -3771,6 +3771,7 @@
     "native.apple.7b16d7568b44b005": "Sesión detenida en el dispositivo",
     "native.apple.7b6cd8b4f8cb3d44": "Mostrar panel de emparejamiento (demo)",
     "native.apple.7b73622ab746e0d3": "¿Permitir las capacidades de este Mac?",
+    "native.apple.7b8d22a9eb6012f6": "No se pudo confirmar el último inicio de sesión. Si falta algo, vuelve a iniciar sesión.",
     "native.apple.7b98fb5e39e7293a": "Restablecer las herramientas de este chat",
     "native.apple.7ba6d37a0b82d0e7": "No se pudo cargar la imagen.",
     "native.apple.7bcba17ae138b107": "Se envían solo a través de conexiones seguras. Para un token de servicio de Cloudflare Access, añade dos encabezados: uno con CF-Access-Client-Id en Nombre del encabezado y tu Client ID en Valor del encabezado, y otro con CF-Access-Client-Secret en Nombre del encabezado y tu Client Secret en Valor del encabezado.",
