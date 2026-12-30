@@ -725,6 +725,7 @@ test.each([
   { ending: "a restart", kept: ["a", "b"], ended: [] },
   { ending: "a Stop", kept: [], ended: ["a", "b"] },
   { ending: "an admitted Stop after restart", kept: ["other"], ended: ["a"] },
+  { ending: "a refused Stop after restart", kept: ["a", "b", "other"], ended: [] },
 ])("$ending while permission is checked keeps $kept", async ({ ending, kept, ended }) => {
   const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
   const admit = async () => {
@@ -739,14 +740,18 @@ test.each([
   owed("a", { request, admit });
   owed("b", { request, admit });
   const stop = captureExecRequestCancellation({ runId: "first", agentId: "main", sessionKey });
-  if (ending === "an admitted Stop after restart") {
+  const delayed =
+    ending === "an admitted Stop after restart" || ending === "a refused Stop after restart";
+  if (delayed) {
     owed("other");
   }
   await vi.advanceTimersByTimeAsync(10_000);
-  if (ending === "an admitted Stop after restart") {
+  if (delayed) {
     expect(rows.get("a")).toBe("a\nb");
     expect(rows.has("b")).toBe(false);
-    stop.cancel();
+    if (ending === "an admitted Stop after restart") {
+      stop.cancel();
+    }
     await stop.settle();
   }
   expect(Object.fromEntries(withheld)).toEqual(
