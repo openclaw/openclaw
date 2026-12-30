@@ -476,8 +476,6 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
               {
                 ...target,
                 env: queueContext.environment,
-                expectedLifecycleRevision:
-                  (binding ?? sessionEntry)?.lifecycleRevision ?? undefined,
               },
               {
                 type: "custom",

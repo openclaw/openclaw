@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
+  appendTranscriptMessage,
   deleteSessionEntryLifecycle,
   loadTranscriptEvents,
   replaceSessionEntry,
@@ -323,6 +324,71 @@ it.each([
       expect(messages.filter((message) => !isSilentAssistantTranscriptMessage(message))).toEqual(
         [],
       );
+    });
+  },
+);
+
+it.each(["correlated", "unrelated"] as const)(
+  "retains media privately only after a %s explanation when text delivery fails",
+  async (replySource) => {
+    await withOpenClawTestState({ prefix: "media-failed-reply-" }, async (state) => {
+      const { scope } = await requester(state);
+      const lifecycle = createMediaGenerationTaskLifecycle("video");
+      const handle = await lifecycle.createTaskRun({
+        sessionKey,
+        requesterAgentId: "main",
+        prompt: "a synthetic lighthouse",
+      });
+      assert(handle);
+      const explanation = "The video exceeds the upload limit.";
+      const failed = { delivered: false, path: "direct" as const, error: "channel_archived" };
+      const announce = vi
+        .spyOn(announceDelivery, "deliverSubagentAnnouncement")
+        .mockImplementation(async ({ runTurn, directIdempotencyKey }) => {
+          const run = async () => {
+            await appendTranscriptMessage(
+              { ...scope, sessionId },
+              {
+                message: {
+                  role: "assistant",
+                  content: [{ type: "text", text: explanation }],
+                  stopReason: "stop",
+                  __openclaw: {
+                    runId: replySource === "correlated" ? directIdempotencyKey : "other-turn",
+                  },
+                },
+              },
+            );
+            return failed;
+          };
+          return runTurn ? runTurn(run, false) : run();
+        });
+      const completed = vi.spyOn(lifecycle, "completeTaskRun");
+      const mediaPath = state.statePath("media", "lighthouse.mp4");
+      const complete = scheduleCompletion({
+        lifecycle,
+        handle,
+        run: async () => ({
+          ...generated,
+          attachments: [{ type: "video", path: mediaPath, mimeType: "video/mp4" }],
+        }),
+      });
+      await complete();
+      await complete();
+      expect(announce).toHaveBeenCalledOnce();
+      expect(completed).toHaveBeenCalledWith(
+        expect.objectContaining({ terminalResult: { terminalOutcome: "blocked" } }),
+      );
+      const messages = (await loadTranscriptEvents({ ...scope, sessionId }))
+        .filter((event) => isRecord(event) && event.type === "message")
+        .map((event) => isRecord(event) && event.message);
+      expect(messages).toHaveLength(2);
+      expect(messages[1]).toMatchObject({ openclawDelivery: { mediaUrls: [mediaPath] } });
+      expect(isSilentAssistantTranscriptMessage(messages[1])).toBe(replySource === "correlated");
+      expect(
+        messages.filter((message) => !isSilentAssistantTranscriptMessage(message)),
+      ).toHaveLength(replySource === "correlated" ? 1 : 2);
+      expect(hasPending(sessionKey, "main")).toBe(false);
     });
   },
 );

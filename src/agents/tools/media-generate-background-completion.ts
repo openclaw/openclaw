@@ -5,6 +5,7 @@ import { getRuntimeConfig } from "../../config/config.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { prepareSessionTranscriptHydration } from "../../config/sessions/session-transcript-hydration.js";
+import { findTranscriptEvent } from "../../config/sessions/session-transcript-match.js";
 import { sessionMatchesExpectedTranscriptTurn } from "../../config/sessions/session-transcript-turn-state.js";
 import {
   captureSessionTranscriptStorageEnvironment,
@@ -627,7 +628,17 @@ async function wakeMediaGenerationTaskCompletionOnce(
               },
             )
           : await run();
-        if (result.delivered && !filesSent && params.status === "ok" && mediaUrls.length > 0) {
+        const explained =
+          !filesSent && params.status === "ok" && mediaUrls.length > 0
+            ? result.delivered ||
+              Boolean(
+                await findTranscriptEvent(target, {
+                  kind: "visible-final",
+                  runId: announceId,
+                }).catch(() => undefined),
+              )
+            : false;
+        if (explained) {
           await retainBlockedMediaCompletion({
             handle,
             terminalResult: { terminalOutcome: "blocked" },
