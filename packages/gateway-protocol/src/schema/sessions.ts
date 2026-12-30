@@ -549,6 +549,15 @@ export const SessionsUsageParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   agentScope: Type.Optional(Type.Literal("all")),
   creatorKey: Type.Optional(NonEmptyString),
+  creatorModel: Type.Optional(
+    Type.Object(
+      {
+        provider: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
+        model: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
+      },
+      { additionalProperties: false, minProperties: 1 },
+    ),
+  ),
   startDate: Type.Optional(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" })),
   endDate: Type.Optional(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" })),
   mode: Type.Optional(stringLiteralUnion(["utc", "gateway", "specific"])),

@@ -13,6 +13,7 @@ import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-erro
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import type { SessionUsageQuery } from "../../lib/sessions/usage.ts";
 import { isUsageCacheIncomplete, resolveUsagePublication } from "./cache-status.ts";
+import { createCreatorModelScope, type CreatorModel } from "./creator-model.ts";
 import { createUsageExportRequest } from "./export.ts";
 import {
   createDefaultUsageDateRange,
@@ -118,6 +119,7 @@ export function createUsagePage(context: ApplicationContext) {
       refreshPolicy.interrupt();
       manualRefreshQuery = null;
       usageRequest.reset();
+      creatorModels.cancel();
       providerUsage.cancel();
       details.cancel();
     },
@@ -134,6 +136,14 @@ export function createUsagePage(context: ApplicationContext) {
     notify();
   });
 
+  const creatorModels = createCreatorModelScope(
+    notify,
+    () => (gateway.connected && canReadUsage() ? gateway.client : null),
+    currentQuery,
+    isCurrentQuery,
+    usageLoading,
+  );
+
   const usageRequest = createPageRequest(notify, {
     task: async (
       {
@@ -148,10 +158,13 @@ export function createUsagePage(context: ApplicationContext) {
       { signal },
     ) => {
       refreshPolicy.beginSessionsLoad();
+      creatorModels.cancel();
+      const model = creatorModels.model;
       return {
         query,
+        model,
         refreshSessionKey,
-        snapshot: await requestUsageSnapshot(client, query, signal),
+        snapshot: await requestUsageSnapshot(client, query, signal, model),
       };
     },
     onComplete: (value) => {
@@ -165,6 +178,7 @@ export function createUsagePage(context: ApplicationContext) {
           result,
         };
         usageError = null;
+        creatorModels.acceptOverview(value.query, value.model, result);
         const sessionKey =
           usageSelectedSessions.length === 1 ? usageSelectedSessions[0] : undefined;
         if (sessionKey) {
@@ -269,6 +283,7 @@ export function createUsagePage(context: ApplicationContext) {
       routeDataEnabled = false;
     }
     usageSnapshot = null;
+    creatorModels.select(undefined);
     providerUsage.cancel();
     resetProviderUsage();
     usageError = null;
@@ -374,6 +389,7 @@ export function createUsagePage(context: ApplicationContext) {
       : formatUiError(error, "request failed");
     if (missingScope) {
       usageSnapshot = null;
+      creatorModels.select(undefined);
     }
   }
 
@@ -595,6 +611,7 @@ export function createUsagePage(context: ApplicationContext) {
         sessions: usageRosterResult()?.sessions ?? [],
         sessionPage: usageRosterResult()?.overview,
         creatorOptions: usageCreatorOptions(),
+        creatorModelScope: creatorModels.read(),
         filterOptions:
           usageSnapshot && isCurrentQuery(usageSnapshot.query, "filterOptions")
             ? usageSnapshot.result?.overview?.filterOptions
@@ -686,6 +703,7 @@ export function createUsagePage(context: ApplicationContext) {
           },
         },
         display: {
+          onCreatorModelChange: (model: CreatorModel | undefined) => creatorModels.select(model),
           onExportJson: () => void usageExportRequest.run("json"),
           onExportCsv: (format: "sessions-csv" | "daily-csv") =>
             void usageExportRequest.run(format),
@@ -755,6 +773,7 @@ export function createUsagePage(context: ApplicationContext) {
     clearDebounce("dateDebounceTimer");
     clearDebounce("queryDebounceTimer");
     refreshPolicy.dispose();
+    creatorModels.cancel();
     usageRequest.reset();
     providerUsage.cancel();
     details.cancel();
