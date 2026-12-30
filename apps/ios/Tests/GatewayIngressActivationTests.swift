@@ -1464,6 +1464,7 @@ extension GatewayIngressControllerTests {
         let controller = GatewayConnectionController(
             appModel: model, startDiscovery: false,
             autoConnectRetryDelay: { duration in
+                #expect(!model.isManualGatewayConnectPending)
                 delays.append(duration)
                 fixture.now.addTimeInterval(Double(duration.components.seconds))
                 if delays.count == 7 { model.disconnectGateway() }

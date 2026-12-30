@@ -71,13 +71,8 @@ extension SettingsProTab {
         } else {
             await gatewayController.connectActiveGateway()
         }
-        switch result {
-        case .accepted:
-            self.manualReconnectGeneration = self.appModel.gatewayConnectGeneration
-        case let .failed(message):
-            self.gatewayActionStatusText = message
-        case .superseded:
-            break
+        if case let .failed(message) = result {
+            gatewayActionStatusText = message
         }
     }
 

@@ -2066,6 +2066,7 @@ private func pendingHandoffDiagnostic(
         probe.results.continuation.finish()
         await connectTask.value
         await controller.acceptPendingTrustPrompt(controller.pendingTrustPrompt)
+        #expect(appModel.isManualGatewayConnectPending)
         appModel.applyGatewayConnectConfig(
             duringResolutionConfig,
             expectedGeneration: duringResolutionGeneration)

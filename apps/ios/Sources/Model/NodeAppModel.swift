@@ -158,7 +158,7 @@ struct GatewayPairingRetry {
 struct GatewayConnection: Equatable {
     var node = GatewaySessionPhase.idle
     var `operator` = GatewaySessionPhase.idle
-    var operatorRetryProblem: GatewayConnectionProblem?
+    var sessionRetryProblem: GatewayConnectionProblem?
 
     var isPaused: Bool {
         self.pausedProblem != nil
@@ -744,6 +744,7 @@ final class NodeAppModel {
     @ObservationIgnored private var operatorTalkConnectionGeneration: UInt64 = 0
     @ObservationIgnored private var operatorTalkHydrationGeneration: UInt64?
     private(set) var gatewayConnectGeneration: UInt64 = 0
+    private(set) var isManualGatewayConnectPending = false
     /// Socket, foreground and wake reconnects keep their attempt's generation, so they must not
     /// override an "Auto-connect on launch" choice the user made after the attempt connected.
     @ObservationIgnored private var autoConnectEnabledGeneration: UInt64?
@@ -4171,7 +4172,8 @@ extension NodeAppModel {
         self.connectToGateway(cfg, forceReconnect: forceReconnect)
     }
 
-    func beginGatewayConnectAttempt() -> UInt64 {
+    func beginGatewayConnectAttempt(userInitiated: Bool = false) -> UInt64 {
+        self.isManualGatewayConnectPending = userInitiated
         if self.reconnectDisposition == .explicitlyDisconnected {
             self.reconnectDisposition = .suspended
         }
@@ -4180,6 +4182,7 @@ extension NodeAppModel {
     }
 
     private func invalidateGatewayConnectAttempts() {
+        self.isManualGatewayConnectPending = false
         self.gatewayConnectGeneration &+= 1
         self.cancelGatewayPreconnectVerification()
     }
@@ -4426,17 +4429,24 @@ extension NodeAppModel {
         case .operator:
             let next = self.connection.operator.applying(event)
             if next != self.connection.operator { self.connection.operator = next }
-            if case .connecting = next {
-                if case let .failed(problem) = event { self.connection.operatorRetryProblem = problem }
-            } else if self.connection.operatorRetryProblem != nil {
-                self.connection.operatorRetryProblem = nil
-            }
             // Operator success retires the shown problem once the node is up. Node success or failure
             // owns it while the node is down; a recorded preconnect failure owns its own.
             if case .connected = event, self.gatewayConnected, let problem = self.lastGatewayProblem,
                problem != self.gatewayPreconnectProblem?.problem
             {
                 self.lastGatewayProblem = nil
+            }
+        }
+        if role == .operator || self.connection.operator == .idle {
+            switch event {
+            case .connected, .stopped, .failed:
+                if self.gatewayConnectionProgress == nil { self.isManualGatewayConnectPending = false }
+                if case let .failed(problem) = event, !self.connection.isPaused {
+                    self.connection.sessionRetryProblem = problem
+                } else if self.connection.sessionRetryProblem != nil {
+                    self.connection.sessionRetryProblem = nil
+                }
+            case .addressResolved, .attemptStarted, .dropped: break
             }
         }
         switch event {
@@ -4499,6 +4509,7 @@ extension NodeAppModel {
     {
         guard expectedGeneration == self.gatewayConnectGeneration else { return }
         let problem = GatewayConnectionIssue.addingEndpointGuidance(to: problem, host: host)
+        self.isManualGatewayConnectPending = false
         self.gatewayPreconnectProblem = (stableID: stableID, problem: problem)
         // The failure belongs to a target that has not committed, so no session phase changes.
         self.lastGatewayProblem = problem

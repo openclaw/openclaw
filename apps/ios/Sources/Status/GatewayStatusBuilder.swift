@@ -104,12 +104,8 @@ enum GatewayStatusBuilder {
         let route = appModel.activeGatewayConnectConfig?.effectiveStableID ?? appModel.connectedGatewayID
         guard GatewayStableIdentifier.matches(stableID, route) else { return .phase(.idle) }
         let connection = appModel.connection
-        if connection.operator.connectedInfo != nil { return .phase(connection.operator) }
-        if let problem = connection.pausedProblem ?? connection.operatorRetryProblem { return .problem(problem) }
-        if connection.operator == .idle, case .connecting = connection.node {
-            return self.source(for: connection.node, appModel: appModel)
-        }
-        return .phase(connection.operator)
+        if let problem = connection.pausedProblem ?? connection.sessionRetryProblem { return .problem(problem) }
+        return .phase(connection.operator == .idle ? connection.node : connection.operator)
     }
 
     /// The one precedence every surface maps from. Any pause, the operator's included, stops both

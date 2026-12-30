@@ -18,6 +18,9 @@ import Testing
             try await TestWait.observed("node connected") { appModel.gatewayConnected }
             // The fixture issues no operator credential, so no operator loop runs, as in bootstrap pairing.
             #expect(appModel.connection.operator == .idle)
+            let stableID = try #require(appModel.connectedGatewayID)
+            #expect(GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID)
+                .displayState == .connected)
             #expect(GatewayStatusBuilder.buildChat(appModel: appModel) == .disconnected)
 
             server.closeConnection(at: 0)
