@@ -608,8 +608,6 @@ it.for(["before", "after"] as const)(
       async ({ profile, waitForProfile, snapshot, releaseStartup, stall, admission }) => {
         const pending = timing === "before" ? profile("first") : undefined;
         await releaseStartup();
-        // Grace releases the startup barrier. Observe the same mutation's owner gate without
-        // triggering a second change, so a dropped or resolved profile waiter fails this test.
         await pending;
         const gate = pending ? waitForProfile("first") : profile("first");
         const rejected = expect(gate).rejects.toThrow("timed out");

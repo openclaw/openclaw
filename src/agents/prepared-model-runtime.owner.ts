@@ -415,7 +415,6 @@ export function recordPreparedModelRuntimeFailure(
   owner.needsRefresh = true;
   owner.refreshError = capturePreparedModelRuntimeRefreshError(error);
   if (recover && owner.provenance === "configured") {
-    // Recovery requires the current error identity. Keep any existing retry window.
     owner.catalogRecovery ??= {
       error: owner.refreshError,
       scheduledAttempted: false,

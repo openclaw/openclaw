@@ -571,8 +571,6 @@ export function refreshPreparedModelRuntimeSnapshots(
               !owner.pending &&
               !owner.refreshError
             ) {
-              // A config-only reload can prevent both publication and error recording.
-              // Give unfinished siblings a fresh demand path without publishing the abandoned build.
               recordPreparedModelRuntimeFailure(owner, error);
             }
           }

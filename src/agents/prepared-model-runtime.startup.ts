@@ -37,8 +37,6 @@ export class PreparedModelRuntimeStartup {
 
   update(event: "stage" | "publish" | "rejected" = "stage"): void {
     const current = this.host.isCurrent();
-    // A config-only reload can block publication without replacing this startup epoch.
-    // Its rejection still owns health cleanup, never publication under the old config.
     const settling = event === "rejected" && this.host.background;
     if (!current && !settling) {
       return;
