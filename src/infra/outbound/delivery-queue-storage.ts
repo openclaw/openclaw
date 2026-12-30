@@ -259,7 +259,7 @@ export async function enqueuePreparedDeliveryOnce(
 }
 
 function deliveryFailureRecorder(
-  kind: "fail" | "fail-before-send" | "fail-partial" | "fail-after-send",
+  kind: "defer-reconciliation" | "fail" | "fail-before-send" | "fail-partial" | "fail-after-send",
 ) {
   return async (
     id: string,
@@ -276,6 +276,7 @@ function deliveryFailureRecorder(
   };
 }
 
+export const deferDeliveryReconciliation = deliveryFailureRecorder("defer-reconciliation");
 export const failDelivery = deliveryFailureRecorder("fail");
 export const failDeliveryBeforePlatformSend = deliveryFailureRecorder("fail-before-send");
 export const failDeliveryAfterPartialSend = deliveryFailureRecorder("fail-partial");
