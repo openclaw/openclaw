@@ -7,11 +7,8 @@ struct ChatModelPickerEffort: View {
     @State private var preview = ChatEffortPreview()
 
     var body: some View {
-        let options = self.viewModel.showsThinkingPicker ? self.viewModel.thinkingLevelOptions : []
-        let selected = options.firstIndex {
-            OpenClawChatViewModel.normalizedThinkingLevel($0.id) == OpenClawChatViewModel
-                .normalizedThinkingLevel(self.viewModel.thinkingLevel)
-        }
+        let options = self.viewModel.phoneEffortOptions
+        let selected = self.viewModel.phoneEffortIndex(in: options)
         let index = self.preview.index(in: options) ?? selected
         let level = index.map { options[$0].displayLabel } ?? self.viewModel.phoneEffortLevel
         let lock = self.viewModel.composerPhoneEffortLockReason

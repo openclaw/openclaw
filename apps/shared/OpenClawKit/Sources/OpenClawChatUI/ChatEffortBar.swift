@@ -8,12 +8,10 @@ struct ChatEffortBar: View {
     @State private var preview = ChatEffortPreview()
 
     var body: some View {
-        let options = self.viewModel.showsThinkingPicker ? self.viewModel.thinkingLevelOptions : []
-        let current = OpenClawChatViewModel.normalizedThinkingLevel(self.viewModel.thinkingLevel)
-        let selectedIndex = options.firstIndex { OpenClawChatViewModel.normalizedThinkingLevel($0.id) == current }
+        let options = self.viewModel.phoneEffortOptions
+        let selectedIndex = self.viewModel.phoneEffortIndex(in: options)
         let shownIndex = self.preview.index(in: options) ?? selectedIndex
-        let level = shownIndex.map { options[$0].displayLabel }
-            ?? OpenClawChatThinkingLevelOption.displayLabel(for: self.viewModel.thinkingLevel)
+        let level = shownIndex.map { options[$0].displayLabel } ?? self.viewModel.phoneEffortLevel
         let lockReason = self.viewModel.composerPhoneEffortLockReason
         let showsInlineSpeed = self.viewModel.selectedModelSupportsFastMode
         // Saves happen in the background; only a missing permission locks the controls.
@@ -256,8 +254,25 @@ enum ChatEffortBarMetrics {
 }
 
 extension OpenClawChatViewModel {
+    var phoneEffortOptions: [OpenClawChatThinkingLevelOption] {
+        guard self.showsThinkingPicker else { return [] }
+        let levels = self.thinkingLevelOptions
+        let confirmed = levels.filter { $0.fallback != true }
+        let saved = self.thinkingSelectionID
+        let shown = levels.filter { $0.fallback != true || $0.id == saved }
+        guard confirmed.count < levels.count, confirmed.allSatisfy({ $0.id == "ultra" }) else { return shown }
+        return [.init(id: Self.inheritedThinkingSelectionID, label: String(localized: "Default"))] + shown
+    }
+
+    func phoneEffortIndex(in options: [OpenClawChatThinkingLevelOption]) -> Int? {
+        let level = Self.normalizedThinkingLevel(self.thinkingLevel)
+        return options.firstIndex { Self.normalizedThinkingLevel($0.id) == level }
+            ?? options.firstIndex { $0.id == self.thinkingSelectionID }
+    }
+
     var phoneEffortLevel: String {
-        self.thinkingLevelOptions.first { $0.id == self.thinkingLevel }?.displayLabel
+        let options = self.phoneEffortOptions
+        return self.phoneEffortIndex(in: options).map { options[$0].displayLabel }
             ?? OpenClawChatThinkingLevelOption.displayLabel(for: self.thinkingLevel)
     }
 

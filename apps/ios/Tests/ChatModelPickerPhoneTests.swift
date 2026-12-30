@@ -670,6 +670,34 @@ struct ChatModelPickerPhoneTests {
         #expect(preview.index(in: [low, high]) == nil)
     }
 
+    @Test func `effort levels the Gateway only guessed become one Default stop`() throws {
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:notes", transport: OpeningTransport())
+        defer { model.detachTransport() }
+        func levels(_ row: String) throws -> [String] {
+            let session = #"{"key":"agent:main:notes","thinkingDefault":"medium","thinkingLevels":[\#(row)]}"#
+            model.sessions = try [JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(session.utf8))]
+            model.syncThinkingLevelOptions()
+            return model.phoneEffortOptions.map(\.displayLabel)
+        }
+        let guessed = ["off", "medium", "high"]
+            .map { #"{"id":"\#($0)","label":"\#($0)","fallback":true}"# }.joined(separator: ",")
+        let ultra = #"{"id":"ultra","label":"ultra"}"#
+
+        #expect(try levels(guessed + "," + ultra) == ["Default", "Ultra"])
+        #expect(model.phoneEffortIndex(in: model.phoneEffortOptions) == 0)
+        #expect(model.phoneEffortLevel == "Default")
+        #expect(try levels(guessed) == ["Default"])
+        #expect(try levels(#"{"id":"medium","label":"medium"},"# + ultra) == ["Medium", "Ultra"])
+        #expect(model.phoneEffortLevel == "Medium")
+        let low = #"{"id":"minimal","label":"minimal","fallback":true},{"id":"low","label":"low"},"#
+        #expect(try levels(low + ultra) == ["Low", "Ultra"])
+
+        model.prefersExplicitThinkingLevel = true
+        model.preferredThinkingLevel = "high"
+        #expect(try levels(guessed) == ["Default", "High"])
+        #expect(model.phoneEffortIndex(in: model.phoneEffortOptions) == 1)
+    }
+
     @Test func `effort levels read as the Control UI writes them`() {
         let labels = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "adaptive", "turbo"]
             .map { OpenClawChatThinkingLevelOption(id: $0, label: $0).displayLabel }
