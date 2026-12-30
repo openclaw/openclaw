@@ -16,6 +16,7 @@ const warning = (written: string, running: string) =>
 const historicalWarning = warning("2026.9.5", "2026.9.4");
 const posixIt = process.platform === "win32" ? it.skip : it;
 type VersionField =
+  | "beforeBuild"
   | "manifestName"
   | "installedBuild"
   | "reportedBuild"
@@ -63,7 +64,7 @@ esac
   const url = "https://candidate.invalid/candidate.tgz";
   json(payload, {
     status: "ok",
-    before: { version: options.beforeVersion ?? "2026.9.4" },
+    before: { version: options.beforeVersion ?? "2026.9.4", buildId: options.beforeBuild },
     after: {
       version: options.afterVersion ?? "2026.9.5",
       buildId: options.reportedBuild ?? "candidate",
@@ -255,6 +256,45 @@ posixIt.each([
   },
 ])("rejects unverified 11.34 update %j", (override) => {
   const result = runFixture({ ...extendedPair, ...override });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).not.toContain("fresh PATH and global install verified");
+});
+
+const extended36Pair = {
+  beforeBuild: "2026.11.35-release-35f55d01f723-2026-12-25T11-11-43.753Z",
+  baseline: "2026.11.35",
+  beforeVersion: "2026.11.35",
+  expectVersion: "2026.11.36",
+  afterVersion: "2026.11.36",
+  manifestVersion: "2026.11.36",
+  freshVersion: "2026.11.36",
+  updateWarning: warning("2026.11.36", "2026.11.35"),
+};
+posixIt("retains the published 11.35 warning after verifying the exact 11.36 build", () => {
+  const result = runFixture(extended36Pair);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).toContain(extended36Pair.updateWarning);
+  expect(result.stderr).toContain("fresh PATH and global install verified as 2026.11.36");
+});
+posixIt.each([
+  { beforeBuild: "other" },
+  { updateExit: 7 },
+  { globalExit: 1 },
+  { freshVersion: "2026.11.35" },
+  { updateWarning: warning("2026.11.37", "2026.11.35") },
+  { installedBuild: "other" },
+  { reportedBuild: "" },
+  { manifestName: "other" },
+  { foreignPath: true },
+  { freshWarning: extended36Pair.updateWarning },
+  { updateWarning: `${extended36Pair.updateWarning}\n${extended36Pair.updateWarning}` },
+  {
+    baseline: "2026.11.34",
+    beforeVersion: "2026.11.34",
+    updateWarning: warning("2026.11.36", "2026.11.34"),
+  },
+])("rejects unverified 11.35 update %j", (override) => {
+  const result = runFixture({ ...extended36Pair, ...override });
   expect(result.status).not.toBe(0);
   expect(result.stderr).not.toContain("fresh PATH and global install verified");
 });

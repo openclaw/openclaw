@@ -369,8 +369,9 @@ verify_historical_self_update_warning() {
   # swap: 2026.9.4 (#150757), and 2026.11.10 through 2026.11.12 after a recoverable
   # post-install Doctor advisory (2026.11.12 observed in Release Checks 46354043922).
   # Published 11.34 also re-reads 11.35 config (installer job 158346199375).
+  # Job 163009904662 observed the same behavior from the published 11.35 build.
   case "$UPDATE_BASELINE_VERSION:$UPDATE_EXPECT_VERSION" in
-    2026.9.4:2026.9.5 | 2026.11.10:2026.11.11 | 2026.11.11:2026.11.12 | 2026.11.12:2026.11.13 | 2026.11.34:2026.11.35) ;;
+    2026.9.4:2026.9.5 | 2026.11.10:2026.11.11 | 2026.11.11:2026.11.12 | 2026.11.12:2026.11.13 | 2026.11.34:2026.11.35 | 2026.11.35:2026.11.36) ;;
     *) return 1 ;;
   esac
   [[ "$PACKAGE_NAME" == "openclaw" &&
@@ -396,10 +397,13 @@ const [command, root, expected] = process.argv.slice(2);
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.[manifest.name];
 assert.equal(manifest.version, expected);
-if (expected === "2026.11.35") {
+if (expected === "2026.11.35" || expected === "2026.11.36") {
   const result = JSON.parse(process.env.UPDATE_JSON);
   assert.equal(manifest.name, "openclaw");
   assert.equal(result.status, "ok");
+  if (expected === "2026.11.36") {
+    assert.equal(result.before.buildId, "2026.11.35-release-35f55d01f723-2026-12-25T11-11-43.753Z");
+  }
   assert.ok(typeof result.after.buildId === "string" && result.after.buildId.length > 0);
   const installed = JSON.parse(fs.readFileSync(path.join(root, "dist/build-info.json"), "utf8"));
   assert.equal(installed.buildId, result.after.buildId);
