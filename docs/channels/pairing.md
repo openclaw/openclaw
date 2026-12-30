@@ -180,6 +180,11 @@ there are several. To restore those pairings:
    `openclaw doctor --fix` again. This adds its people to the ones already
    paired.
 
+If another channel's name and account form the same file name, leave the file
+where it is and have those people pair again. For example,
+`telegram-business-default` can mean the main account of `telegram-business` or
+the `business-default` account of `telegram`.
+
 ## 2) Node device pairing (iOS/Android/macOS/headless nodes)
 
 Nodes connect to the Gateway as **devices** with `role: node`. The Gateway
