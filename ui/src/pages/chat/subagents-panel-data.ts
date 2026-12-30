@@ -618,12 +618,13 @@ export class SubagentsPanelData {
     const checks = recovery.checks.filter((check) => !check.pending && !check.outcome);
     const unavailable = recovery.unavailable || checks.some((check) => check.unavailable);
     const retry = Boolean(recovery.readError || recovery.result?.status === "unconfirmed");
-    const messages = recovery.checks.flatMap(({ operation, target, outcome }) => {
-      if (!outcome || (outcome.status === "accepted" && checks.length)) {
+    const messages = recovery.checks.flatMap(({ operation, target, outcome, pending }) => {
+      if (pending || (!outcome && checks.length !== 1)) {
         return [];
       }
-      const message =
-        outcome.status === "accepted"
+      const message = !outcome
+        ? t("chat.subagentsPanel.recovery.uncertain")
+        : outcome.status === "accepted"
           ? t("chat.subagentsPanel.recovery.accepted")
           : formatUiExternalText(outcome.reason, t("chat.subagentsPanel.recovery.refused"));
       return recovery.checks.length === 1
@@ -634,9 +635,13 @@ export class SubagentsPanelData {
             message,
           });
     });
+    if (checks.length > 1) {
+      messages.push(
+        t("chat.subagentsPanel.recovery.unconfirmedCount", { count: String(checks.length) }),
+      );
+    }
     return {
       messages,
-      uncertain: checks.length,
       error: unavailable
         ? t("sessionsView.actionUnavailable")
         : recovery.readError || checks.find((check) => check.readError)?.readError,
@@ -658,21 +663,42 @@ export class SubagentsPanelData {
     if (!current || current.owner !== check.owner || !this.current(this.generation)) {
       return;
     }
-    const visibleRun = current.result?.target?.runId ?? current.request.lastRunId;
-    const same = visibleRun ? visibleRun === check.target.runId : current.version === check.version;
-    if (same && current.pending) {
+    if (current.pending && current.result?.target?.runId === check.target.runId) {
       current.pending = false;
       current.result = undefined;
     }
-    if (
-      same &&
-      !current.result?.target &&
-      (result.status === "stale" ||
-        (result.status === "rejected" && (result.target || submitted !== current)))
-    ) {
+    if (!current.reading && this.needsAvailability(current, check, submitted)) {
       void this.readRecovery(current);
     }
     this.changed();
+  }
+
+  private needsAvailability(
+    current: Recovery,
+    check: RecoveryCheck,
+    submitted?: Recovery,
+  ): boolean {
+    const displayedRun =
+      current.request.lastRunId ??
+      current.checks.findLast((entry) => entry.version === current.version)?.target.runId;
+    if (
+      !check.outcome ||
+      current.readError ||
+      current.unavailable ||
+      current.result?.target ||
+      (displayedRun && displayedRun !== check.target.runId)
+    ) {
+      return false;
+    }
+    if (current.result) {
+      return current.result.status === "inspect-only" && Boolean(current.result.reason);
+    }
+    return (
+      displayedRun === check.target.runId &&
+      (check.outcome.status === "stale" ||
+        (check.outcome.status === "rejected" &&
+          (Boolean(check.outcome.target) || submitted !== current)))
+    );
   }
 
   private async readRecovery(recovery: Recovery, check?: RecoveryCheck): Promise<void> {
@@ -688,7 +714,7 @@ export class SubagentsPanelData {
     read.reading = scope;
     read.unavailable = false;
     read.readError = undefined;
-    const hasChecks = recovery.checks.length > 0;
+    const unsettled = check ? [] : this.checksFor(recovery.owner);
     try {
       const result = await scope.client.request<SubagentRecoveryResult>(
         "sessions.subagentRecovery",
@@ -720,7 +746,7 @@ export class SubagentsPanelData {
         recovery.reason = t("chat.subagentsPanel.recovery.refused");
       } else {
         recovery.result = result;
-        if (result.status === "rejected" && hasChecks) {
+        if (result.status === "rejected" && unsettled.length) {
           recovery.readError = formatUiExternalText(
             result.reason,
             t("chat.subagentsPanel.recovery.refused"),
@@ -747,7 +773,7 @@ export class SubagentsPanelData {
         read.unavailable = true;
       } else if (
         check ||
-        hasChecks ||
+        unsettled.length ||
         !(error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN")
       ) {
         read.readError = formatUiError(error);
@@ -756,6 +782,13 @@ export class SubagentsPanelData {
       if (read.reading === scope) {
         read.reading = undefined;
         if (this.recovery?.owner === recovery.owner && this.current(this.generation)) {
+          if (
+            this.recovery === recovery &&
+            recovery.result?.status === "inspect-only" &&
+            unsettled.some((entry) => this.needsAvailability(recovery, entry))
+          ) {
+            void this.readRecovery(recovery);
+          }
           this.changed();
         }
       }

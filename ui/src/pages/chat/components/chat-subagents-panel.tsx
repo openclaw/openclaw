@@ -318,11 +318,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
         <Show
           when={
             props.presented &&
-            (offer() ||
-              feedback()?.messages.length ||
-              data().recovery?.reason ||
-              feedback()?.uncertain ||
-              feedback()?.error)
+            (offer() || feedback()?.messages.length || data().recovery?.reason || feedback()?.error)
           }
         >
           <div
@@ -332,17 +328,6 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
             <For each={feedback()?.messages}>
               {(message) => <span role="status">{message}</span>}
             </For>
-            <Show when={feedback()?.uncertain}>
-              {(count) => (
-                <span role="status">
-                  {count() === 1
-                    ? t("chat.subagentsPanel.recovery.uncertain")
-                    : t("chat.subagentsPanel.recovery.unconfirmedCount", {
-                        count: String(count()),
-                      })}
-                </span>
-              )}
-            </Show>
             <Show when={data().recovery?.reason}>
               {(reason) => <span role="status">{reason()}</span>}
             </Show>

@@ -648,80 +648,109 @@ it.each(["account", "session"])("drops the old receipt on a change of %s", async
   expect(f.panel.querySelector(".chat-subagents__recovery")).toBeNull();
 });
 
-it.each(["status first", "availability first"])(
-  "restores same-run Retry after the exact Resume rejection (%s)",
-  async (order) => {
-    let row = waitingChild("selected");
-    const rejected = createDeferred<unknown>();
-    const availability = createDeferred<unknown>();
-    onTestFinished(() => {
-      rejected.resolve({ status: "unconfirmed", actions: [] });
-      availability.resolve({ status: "inspect-only", actions: [] });
+it.each([
+  "status first",
+  "availability first",
+  "in progress first",
+  "in progress last",
+  "ineligible first",
+  "ineligible last",
+])("keeps same-run eligibility accurate after the exact Resume rejection (%s)", async (order) => {
+  let row = waitingChild("selected");
+  const inProgress = order.startsWith("in progress");
+  const ineligible = order.startsWith("ineligible");
+  const retry = { status: "available", target: recoveryTarget, actions: ["retry"] };
+  const rejected = createDeferred<unknown>();
+  const availability = createDeferred<unknown>();
+  onTestFinished(() => {
+    rejected.resolve({ status: "unconfirmed", actions: [] });
+    availability.resolve({ status: "inspect-only", actions: [] });
+  });
+  const calls: Record<string, unknown>[] = [];
+  const f = mountRows(() => [row], false, {
+    recovery: (request) => {
+      calls.push(request);
+      if (calls.length === 1) {
+        return { status: "available", actions: ["resume"], target: recoveryTarget };
+      }
+      if (request.action === "retry") {
+        return { status: "accepted", actions: [], target: recoveryTarget, operation: "retry" };
+      }
+      if (!row.endedAt) {
+        return { status: "unconfirmed", actions: [] };
+      }
+      if (!request.operation && calls.length === 6) {
+        return retry;
+      }
+      return request.operation ? rejected.promise : availability.promise;
+    },
+  });
+  await f.waitForCount(openSelector(false), 1);
+  f.find(openSelector(false))!.click();
+  await f.waitForCount(recoveryButtons, 1);
+  f.find(recoveryButtons)!.click();
+  await waitForSolid(() => expect(calls).toHaveLength(3));
+  row = { ...row, endedAt: 2, updatedAt: 2 };
+  f.connection.publish({ phase: "reconnecting" });
+  f.connection.publish({ phase: "connected" });
+  await waitForSolid(() => expect(calls).toHaveLength(5));
+  const decline = () =>
+    rejected.resolve({
+      status: "rejected",
+      operation: "resume",
+      target: recoveryTarget,
+      actions: [],
+      reason: "Resume did not start.",
     });
-    const calls: Record<string, unknown>[] = [];
-    const f = mountRows(() => [row], false, {
-      recovery: (request) => {
-        calls.push(request);
-        if (calls.length === 1) {
-          return { status: "available", actions: ["resume"], target: recoveryTarget };
-        }
-        if (request.action === "retry") {
-          return { status: "accepted", actions: [], target: recoveryTarget, operation: "retry" };
-        }
-        if (!row.endedAt) {
-          return { status: "unconfirmed", actions: [] };
-        }
-        return request.operation ? rejected.promise : availability.promise;
-      },
-    });
-    await f.waitForCount(openSelector(false), 1);
-    f.find(openSelector(false))!.click();
-    await f.waitForCount(recoveryButtons, 1);
-    f.find(recoveryButtons)!.click();
-    await waitForSolid(() => expect(calls).toHaveLength(3));
-    row = { ...row, endedAt: 2, updatedAt: 2 };
-    f.connection.publish({ phase: "reconnecting" });
-    f.connection.publish({ phase: "connected" });
-    await waitForSolid(() => expect(calls).toHaveLength(5));
-    const decline = () =>
-      rejected.resolve({
-        status: "rejected",
-        operation: "resume",
-        target: recoveryTarget,
-        actions: [],
-        reason: "Resume did not start.",
-      });
-    const offer = () =>
-      availability.resolve({ status: "available", target: recoveryTarget, actions: ["retry"] });
-    if (order === "availability first") {
-      offer();
-      await nextFrame();
-      expect(f.find(recoveryButtons)?.textContent).toBe("Check again");
-      expect(f.panel.textContent).not.toContain("Retry");
-      decline();
-    } else {
-      decline();
-      await nextFrame();
-      offer();
-    }
-    await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Retry"));
-    expect(f.panel.textContent).toContain("Resume did not start.");
-    f.find(recoveryButtons)!.click();
-    await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
-    const read = calls[0];
-    const check = { ...read, operation: "resume", target: recoveryTarget };
-    expect(calls).toEqual([
-      read,
-      { ...read, action: "resume", target: recoveryTarget },
-      check,
-      check,
-      read,
-      { ...read, action: "retry", target: recoveryTarget },
-    ]);
-  },
-);
+  const offer = () =>
+    availability.resolve(
+      ineligible
+        ? { status: "inspect-only", actions: [] }
+        : inProgress
+          ? {
+              status: "inspect-only",
+              actions: [],
+              reason: "A recovery request is unconfirmed. Inspect the task before continuing.",
+            }
+          : retry,
+    );
+  if (order !== "status first" && order.endsWith("first")) {
+    offer();
+    await nextFrame();
+    expect(f.find(recoveryButtons)?.textContent).toBe("Check again");
+    expect(f.panel.textContent).not.toContain("Retry");
+    decline();
+  } else {
+    decline();
+    await nextFrame();
+    offer();
+  }
+  if (ineligible) {
+    await waitForSolid(() => expect(f.panel.textContent).toContain("Resume did not start."));
+    await nextFrame();
+    expect(f.find(recoveryButtons)).toBeNull();
+    expect(calls).toHaveLength(5);
+    return;
+  }
+  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Retry"));
+  expect(f.panel.textContent).toContain("Resume did not start.");
+  expect(f.panel.textContent).not.toContain("is unconfirmed");
+  f.find(recoveryButtons)!.click();
+  await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
+  const read = calls[0];
+  const check = { ...read, operation: "resume", target: recoveryTarget };
+  expect(calls).toEqual([
+    read,
+    { ...read, action: "resume", target: recoveryTarget },
+    check,
+    check,
+    read,
+    ...(inProgress ? [read] : []),
+    { ...read, action: "retry", target: recoveryTarget },
+  ]);
+});
 
-it.each(["switch child", "older rejected first", "older rejected last"])(
+it.each(["switch child", "older rejected first", "older rejected last", "older unconfirmed"])(
   "checks each outstanding operation once (%s)",
   async (order) => {
     const first = waitingChild("selected");
@@ -811,8 +840,18 @@ it.each(["switch child", "older rejected first", "older rejected last"])(
     }
     await nextFrame();
     expect(f.panel.textContent).toContain("wasn’t repeated");
-    expect(f.panel.textContent).not.toContain("Recovery request accepted");
+    if (order !== "older rejected first") {
+      expect(f.panel.textContent).toContain("Parent takeover (run 3): Recovery request accepted.");
+    }
     expect(f.find(recoveryButtons)?.textContent).toBe("Check again");
+    if (order === "older unconfirmed") {
+      a.resolve({ status: "unconfirmed", actions: [] });
+      await waitForSolid(() => expect(check.disabled).toBe(false));
+      expect(f.panel.textContent).toContain("Parent takeover (run 3): Recovery request accepted.");
+      expect(f.panel.textContent).toContain("Resume (run 2): Couldn’t confirm recovery.");
+      expect(calls).toHaveLength(8);
+      return;
+    }
     if (order !== "switch child") {
       if (order === "older rejected first") {
         acceptTakeover();
