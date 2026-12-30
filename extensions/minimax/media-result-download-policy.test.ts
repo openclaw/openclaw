@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { createServer, type RequestListener } from "node:http";
-import { connect, isIP, type AddressInfo } from "node:net";
+import net, { connect, isIP, type AddressInfo } from "node:net";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, expect, it, vi } from "vitest";
 import { buildMinimaxMusicGenerationProvider } from "./music-generation-provider.js";
@@ -14,7 +14,8 @@ vi.mock("openclaw/plugin-sdk/provider-auth-runtime", async (importOriginal) => (
 vi.mock("node:dns/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:dns/promises")>();
   const lookup = async (host: string) => {
-    const address = host === "relay.example.test" ? "127.0.0.1" : host;
+    const address =
+      { "relay.example.test": "127.0.0.1", "cdn.example.test": "93.184.216.34" }[host] ?? host;
     if (isIP(address)) {
       return [{ address, family: isIP(address) }];
     }
@@ -105,6 +106,10 @@ async function listenRelay(host: string) {
         res.writeHead(302, { location: `${origin}/out/video.mp4` }).end();
         return;
       }
+      if (url.endsWith("public.mp4")) {
+        res.writeHead(302, { location: "http://cdn.example.test/out/video.mp4" }).end();
+        return;
+      }
       if (url.endsWith("elsewhere.mp4")) {
         res.writeHead(302, { location: `http://127.0.0.1:${port}/internal.mp4` }).end();
         return;
@@ -137,7 +142,7 @@ it.each([
   "blocks %s result %s although the MiniMax relay is trusted",
   async (kind, url, target) => {
     const { run, urls } = generate(kind, url);
-    await expect(run).rejects.toThrow(/^Blocked|Cross-origin redirect refused/);
+    await expect(run).rejects.toMatchObject({ name: "SsrFBlockedError" });
     expect(urls()).not.toContain(target);
   },
 );
@@ -171,13 +176,29 @@ it.each(["video.mp4", "moved.mp4"])(
   },
 );
 
+it("follows a redirect from a loopback relay hostname to a public host", async () => {
+  const local = await listenRelay("relay.example.test");
+  local.result.url = `${local.origin}/out/public.mp4`;
+  const connectActual = net.connect as (options: net.NetConnectOpts) => net.Socket;
+  const hosts: unknown[] = [];
+  vi.spyOn(net, "connect").mockImplementation(((options: net.TcpNetConnectOpts) => {
+    hosts.push(options.host);
+    return connectActual({ host: "127.0.0.1", port: local.port });
+  }) as typeof net.connect);
+  const minimax = { baseUrl: local.origin, models: [], request: { allowPrivateNetwork: true } };
+  await expect(
+    runProvider("video", { models: { providers: { minimax } } } as OpenClawConfig),
+  ).resolves.toMatchObject({ videos: [{ buffer: Buffer.from("media") }] });
+  expect(hosts.at(-1)).toBe("cdn.example.test");
+});
+
 it("blocks a redirect from a loopback relay hostname to another origin", async () => {
   const local = await listenRelay("relay.example.test");
   local.result.url = `${local.origin}/out/elsewhere.mp4`;
   const minimax = { baseUrl: local.origin, models: [], request: { allowPrivateNetwork: true } };
   await expect(
     runProvider("video", { models: { providers: { minimax } } } as OpenClawConfig),
-  ).rejects.toThrow("Cross-origin redirect refused");
+  ).rejects.toMatchObject({ name: "SsrFBlockedError" });
   expect(local.requests).not.toContain("/internal.mp4");
 });
 

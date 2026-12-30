@@ -478,6 +478,7 @@ export async function fetchWithTimeoutGuarded(
     lookupFn?: LookupFn;
     pinDns?: boolean;
     dispatcherPolicy?: PinnedDispatcherPolicy;
+    resolveDispatcherPolicy?: (url: URL) => PinnedDispatcherPolicy | undefined;
     auditContext?: string;
     maxRedirects?: number;
     mode?: GuardedFetchMode;
@@ -505,6 +506,7 @@ export async function fetchWithTimeoutGuarded(
     lookupFn: options?.lookupFn,
     pinDns: options?.pinDns,
     dispatcherPolicy: options?.dispatcherPolicy,
+    resolveDispatcherPolicy: options?.resolveDispatcherPolicy,
     auditContext: sanitizeAuditContext(options?.auditContext),
     maxRedirects: options?.maxRedirects,
     ...(resolvedMode ? { mode: resolvedMode } : {}),
