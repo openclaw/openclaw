@@ -3,6 +3,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { upsertAuthProfile } from "../agents/auth-profiles/profiles.js";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
+import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -24,7 +25,6 @@ const {
   compactions,
   send,
   until,
-  settled,
   start,
   useSharedGateway,
   expectReusedPrefix,
@@ -235,9 +235,8 @@ it.each(["same", "replaced"])(
     await start("memory");
     const key = `agent:main:switch-owed-notes-${plainKey}`;
     await fillTasks(key, 310_000);
-    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-    await until(() => expect(requests).toContain("notes"));
-    await settled();
+    await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+    await waitForSessionMaintenance(key);
     if (plainKey === "replaced") {
       replacePlainKey(stored(key)!.modelProvider!);
     }
@@ -253,7 +252,7 @@ it.each(["same", "replaced"])(
   180_000,
 );
 
-it.each(["known", "unknown", "added later", "plain key replaced"])(
+it.each(["known", "unknown", "added later", "plain key replaced", "saved key replaced"])(
   "asks the previous provider for a summary only on the account that served the chat (%s)",
   async (account) => {
     fx.contextWindow = 1_000_000;
@@ -264,14 +263,15 @@ it.each(["known", "unknown", "added later", "plain key replaced"])(
     await send(key, "Which provider is this?", 1_000);
     const provider = stored(key)!.modelProvider!;
     const agentDir = resolveAgentDir({}, "main");
+    const saveKey = (name: string, value = `key-${name}`) =>
+      upsertAuthProfile({
+        profileId: `${provider}:${name}`,
+        credential: { type: "api_key", provider, key: value },
+        agentDir,
+      });
     const saveAccounts = () => {
-      for (const name of ["first", "work"]) {
-        upsertAuthProfile({
-          profileId: `${provider}:${name}`,
-          credential: { type: "api_key", provider, key: `key-${name}` },
-          agentDir,
-        });
-      }
+      saveKey("first");
+      saveKey("work");
     };
     if (account === "plain key replaced") {
       await fillTasks(key, 300_000);
@@ -287,6 +287,9 @@ it.each(["known", "unknown", "added later", "plain key replaced"])(
         authProfileOverrideSource: "user" as const,
       }));
       await fillTasks(key, 300_000);
+    }
+    if (account === "saved key replaced") {
+      saveKey("work", "key-replaced");
     }
     if (account === "unknown") {
       promptCacheKeepWarmState.served.clear();

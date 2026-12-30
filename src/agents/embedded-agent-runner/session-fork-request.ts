@@ -7,7 +7,11 @@ import type { Model } from "../../llm/types.js";
 import { normalizeReservedToolNames } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
-import { fingerprintResolvedProviderAuth } from "../execution-auth-binding.js";
+import type { AuthProfileStore } from "../auth-profiles/types.js";
+import {
+  fingerprintAuthProfileCredential,
+  fingerprintResolvedProviderAuth,
+} from "../execution-auth-binding.js";
 import { supportsModelTools } from "../model-tool-support.js";
 import type { ServedAccount } from "../prompt-cache-keep-warm-candidates.js";
 import type { AnyAgentTool } from "../tools/common.js";
@@ -220,10 +224,14 @@ export type SessionForkRequest = {
 export function readAttemptAccount(attempt: {
   runtimePlan?: { auth: { forwardedAuthProfileId?: string } };
   resolvedApiKey?: string;
+  authProfileStore?: Pick<AuthProfileStore, "profiles">;
 }): ServedAccount {
   const authProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
   if (authProfileId) {
-    return { authProfileId };
+    const credential = attempt.authProfileStore?.profiles[authProfileId];
+    const keyHash =
+      credential && fingerprintAuthProfileCredential({ profileId: authProfileId, credential });
+    return { authProfileId, ...(keyHash ? { keyHash } : {}) };
   }
   const keyHash = fingerprintResolvedProviderAuth({
     apiKey: attempt.resolvedApiKey,
