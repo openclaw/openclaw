@@ -53,7 +53,6 @@ import {
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
-import { isSilentReplyText } from "../../../auto-reply/tokens.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   isImageMediaFact,
@@ -61,7 +60,6 @@ import {
   readRuntimePromptMediaFacts,
 } from "../../../media/media-facts.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
-import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
 import {
   extractObservedOverflowInputLimit,
   extractObservedOverflowTokenCount,
@@ -70,6 +68,7 @@ import { dropOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
 import { stripThinkingBlocksFromMessage } from "../../embedded-agent-runner/thinking-replay.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
+import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
 import { isBilledUsage, type UsageLike } from "../../usage.js";
 import { SAFETY_MARGIN, estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
@@ -161,14 +160,8 @@ export type CheckpointRequest = (
 ) => Promise<CheckpointReply>;
 
 function readShownReply(message: AssistantHistoryMessage): string {
-  if (Reflect.get(message, "display") === false) {
-    return "";
-  }
-  const text = extractCompactionMessageText({
-    ...message,
-    content: [{ type: "text", text: extractAssistantPhaseText(message) ?? "" }],
-  }).trim();
-  return isSilentReplyText(text) ? "" : text;
+  const text = extractStoredAssistantText(message) ?? "";
+  return extractCompactionMessageText({ ...message, content: [{ type: "text", text }] }).trim();
 }
 
 const usesMessageTool = ({ content }: AssistantHistoryMessage) =>
@@ -413,7 +406,11 @@ function renderQuote(
       : "";
   const candidates =
     estimateTokens(message.text) <= QUOTE_MAX_TOKENS
-      ? [quotedText(message), `${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`]
+      ? [
+          quotedText(message),
+          message.text,
+          `${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`,
+        ]
       : [`${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`];
   for (const candidate of candidates) {
     const rendered = render(candidate);

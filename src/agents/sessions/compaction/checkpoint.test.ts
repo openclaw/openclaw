@@ -1812,6 +1812,7 @@ describe("checkpoint inputs", () => {
       user("Next one."),
       says("Delete the logs?"),
       says("NO_REPLY"),
+      says("<final>NO_REPLY</final>"),
       user("Yes"),
       says("Use port 80?"),
       says("Hidden note", [], { display: false }),
@@ -1834,10 +1835,10 @@ describe("checkpoint inputs", () => {
       [1, undefined],
       [3, "Shall I put env=staging in each file?"],
       [4, undefined],
-      [7, "Delete the logs?"],
-      [10, "Use port 80?"],
-      [12, undefined],
-      [15, undefined],
+      [8, "Delete the logs?"],
+      [11, "Use port 80?"],
+      [13, undefined],
+      [16, undefined],
     ]);
 
     const warm = async () => reply(checkpointText({ Constraints: "- env=staging [m:3]" }));
@@ -1859,6 +1860,15 @@ describe("checkpoint inputs", () => {
     });
     expect(uncited.summary).toContain("[m:1 User] Yes\n  (in reply to: Use port 80?)");
     expect(uncited.summary).toContain("[m:2 User] Yes\n  (in reply to: Delete the logs?)");
+
+    const crowded = await run({
+      warm: async () => reply(checkpointText({})),
+      messages: [
+        { ref: 1, origin: "User", text: "Opening" },
+        { ref: 2, origin: "User", text: "Yes", answered: "word ".repeat(20_000) },
+      ],
+    });
+    expect(crowded.summary).toMatch(/\[m:2 User\] Yes$/m);
   });
 
   it("shortens every tool result before it stubs the oldest", () => {
