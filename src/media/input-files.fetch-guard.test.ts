@@ -569,7 +569,11 @@ describe("input file MIME sniffing", () => {
   it("times out local PDF extraction with the input file timeout", async () => {
     vi.useFakeTimers();
     try {
-      extractPdfContentMock.mockReturnValueOnce(new Promise(() => {}));
+      const extractionStarted = Promise.withResolvers<AbortSignal>();
+      extractPdfContentMock.mockImplementationOnce(({ signal }: { signal: AbortSignal }) => {
+        extractionStarted.resolve(signal);
+        return new Promise(() => {});
+      });
 
       const pending = expect(
         extractFileContentFromSource({
@@ -583,9 +587,9 @@ describe("input file MIME sniffing", () => {
         }),
       ).rejects.toThrow("PDF extraction timed out after 1ms");
 
+      const signal = await extractionStarted.promise;
       await vi.advanceTimersByTimeAsync(1);
       await pending;
-      const signal = extractPdfContentMock.mock.calls[0]?.[0]?.signal as AbortSignal;
       expect(signal.aborted).toBe(true);
       expect(signal.reason).toEqual(new Error("PDF extraction timed out after 1ms"));
     } finally {
