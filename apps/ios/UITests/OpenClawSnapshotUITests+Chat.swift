@@ -3,6 +3,17 @@ import Vision
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testEmptyComposerNamesItsFieldWithThePromptOnce() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-empty-chat-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let input = self.chatMessageInput(in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        let prompt = NSPredicate(format: "label BEGINSWITH %@", "Message ")
+        let named = XCTNSPredicateExpectation(predicate: prompt, object: input)
+        XCTAssertEqual(XCTWaiter.wait(for: [named], timeout: 5), .completed, "Field name: \(input.label)")
+        XCTAssertEqual(app.descendants(matching: .any).matching(prompt).count, 1, app.debugDescription)
+    }
+
     func testFirstSendStaysBelowHeaderWhileWaitingForReply() throws {
         self.launchApp(for: Self.chatScreenshotTarget, appearance: "light", additionalArguments: [
             "--openclaw-empty-chat-fixture", "--openclaw-hold-initial-chat-run",
