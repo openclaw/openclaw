@@ -337,6 +337,11 @@ export async function prepareSubagentRegistrationRows(
     });
 }
 
+function createRunIdMatcher(requested: ReadonlySet<string>) {
+  return (entry: SubagentRunReadRecord) =>
+    requested.has(entry.runId) || Boolean(entry.swarmRunId && requested.has(entry.swarmRunId));
+}
+
 export function getSubagentRunsSnapshotForRead(
   inMemoryRuns: Map<string, SubagentRunRecord>,
   runId?: string,
@@ -352,7 +357,7 @@ export function getSubagentRunsSnapshotForRead(
   const durableIds = persisted ? getSessionListLookup(cache, persisted).selectRunIds(ids) : [];
   const liveIds = getSubagentSessionReadLookup(inMemoryRuns).selectRunIds(ids, durableIds);
   return getSubagentRunsSnapshot(inMemoryRuns, cache, {
-    matches: (entry) => entry.runId === runId || entry.swarmRunId === runId,
+    matches: createRunIdMatcher(ids),
     liveRunIds: new Set(liveIds),
     load: () => (persisted ? indexedSnapshotRows(persisted, durableIds) : []),
   });
@@ -438,8 +443,7 @@ export async function prepareSubagentRunsSnapshotForRunIds(
   options: { yieldedChildren?: boolean } = {},
 ): Promise<PreparedSubagentRunsRead> {
   const requested = new Set(runIds.map((runId) => runId.trim()));
-  const matches = (entry: SubagentRunReadRecord) =>
-    requested.has(entry.runId) || Boolean(entry.swarmRunId && requested.has(entry.swarmRunId));
+  const matches = createRunIdMatcher(requested);
   const prepared = await prepareSubagentRunReadSnapshot({
     inMemoryRuns,
     fullCache: persistedSubagentRunsReadCache,

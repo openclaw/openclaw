@@ -88,13 +88,15 @@ const { resolveEmbeddedCliBackendDispatchEligibilityAsync } =
 
 const sideQuestion = (
   cfg: OpenClawConfig = {},
-  source: Pick<
+  overrides: Pick<
     Parameters<typeof runSessionSideFork>[0],
-    "operatorAuthority" | "assertCurrent"
-  > = {},
+    "operatorAuthority" | "assertCurrent" | "sideForkHistory"
+  > &
+    Partial<
+      Pick<Parameters<typeof runSessionSideFork>[0], "owner" | "prompt" | "optionalTools">
+    > = {},
 ) =>
   runSessionSideFork({
-    ...source,
     owner: "btw",
     prompt: { sideQuestion: "what is it doing?" },
     tools: [],
@@ -110,6 +112,7 @@ const sideQuestion = (
     isNewSession: false,
     resolvedThinkLevel: "off",
     resolvedReasoningLevel: "off",
+    ...overrides,
   });
 
 describe("runSessionSideFork", () => {
@@ -151,12 +154,25 @@ describe("runSessionSideFork", () => {
     await expect(sideQuestion()).resolves.toEqual({ text: "It is migrating." });
 
     expect(activePrompt).toHaveBeenCalledWith(sessionKey);
+    expect(forkLatestTurn.mock.lastCall?.[0]?.sideForkHistory).toBe("full");
     const prompt: string = forkLatestTurn.mock.calls[0]?.[0]?.prompt;
     expect(prompt).toContain(`<in_progress_request>\n${inProgressPrompt}\n</in_progress_request>`);
     expect(prompt.indexOf("<in_progress_request>")).toBeLessThan(
       prompt.indexOf("what is it doing?"),
     );
   });
+
+  it.each([undefined, "recent"] as const)(
+    "passes the plugin fork history option %s through unchanged",
+    async (sideForkHistory) => {
+      forkLatestTurn.mockResolvedValueOnce({ status: "settled", value: { text: "Review." } });
+      await sideQuestion(
+        {},
+        { owner: "plugin:reviewer", prompt: "Review the work.", sideForkHistory },
+      );
+      expect(forkLatestTurn.mock.lastCall?.[0]?.sideForkHistory).toBe(sideForkHistory);
+    },
+  );
 
   it("forks with the auth selection the runtime resolved, not the raw session override", async () => {
     activePrompt.mockReturnValue(undefined);

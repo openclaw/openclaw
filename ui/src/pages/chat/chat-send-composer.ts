@@ -25,11 +25,7 @@ import { excludeComposerAttachments } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { chatAttachmentDraftSignature } from "./composer-draft.ts";
-import {
-  activeChatInputRecall,
-  type ChatInputRecall,
-  resetChatInputHistoryNavigation,
-} from "./input-history.ts";
+import { type ChatInputRecall, clearSubmittedChatInput } from "./input-history.ts";
 import { isPastedTextAttachment } from "./pasted-text-card.ts";
 
 export function chatSubmitKey(
@@ -38,17 +34,31 @@ export function chatSubmitKey(
   message: string,
   attachments: ChatAttachment[],
   mentions?: readonly HumanMention[],
+  replyToId?: string,
 ): string {
   return JSON.stringify([
     kind,
     host.sessionKey,
     chatAttachmentDraftSignature(message.trim(), attachments, undefined, mentions),
+    replyToId,
   ]);
 }
 
-export type ChatComposerRetention = "none" | "references" | "annotations" | "all";
+export type ChatComposerRetention =
+  | "none"
+  | "references"
+  | "annotations"
+  | "all"
+  | "draft"
+  | { sentIds: ReadonlySet<string> };
 
 function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAttachment) {
+  if (typeof retention === "object") {
+    return !retention.sentIds.has(attachment.id) && !isPastedTextAttachment(attachment);
+  }
+  if (retention === "draft") {
+    return true;
+  }
   return retention === "all"
     ? !isPastedTextAttachment(attachment)
     : retention === "annotations"
@@ -65,6 +75,7 @@ export function clearSubmittedComposerState(
   submittedMentions: readonly HumanMention[] | undefined,
   submittedReplyTarget: ChatReplyTarget | null | undefined,
   retainAttachments: ChatComposerRetention = "none",
+  sentReplyTarget = false,
 ) {
   if (
     chatAttachmentDraftSignature(
@@ -84,16 +95,16 @@ export function clearSubmittedComposerState(
   ) {
     return {};
   }
-  const recall = activeChatInputRecall(host);
-  const previousRecall = recall && recall.index >= 0 ? recall : undefined;
-  Object.assign(host, previousRecall?.draft ?? { chatMessage: "", chatMentions: [] });
-  host.chatReplyTarget = null;
-  const consumed = host.chatAttachments.filter(isPastedTextAttachment);
+  const previousRecall = clearSubmittedChatInput(host);
+  if (!previousRecall || sentReplyTarget) {
+    host.chatReplyTarget = null;
+  }
+  const consumed =
+    retainAttachments === "draft" ? [] : host.chatAttachments.filter(isPastedTextAttachment);
   host.chatAttachments = host.chatAttachments.filter((attachment) =>
     retainsAttachment(retainAttachments, attachment),
   );
   releaseChatAttachmentPayloads(consumed);
-  resetChatInputHistoryNavigation(host);
   host.composerDraftChanged?.();
   return {
     retainedAttachments: retainAttachments,
@@ -102,6 +113,7 @@ export function clearSubmittedComposerState(
     previousDraft: submittedDraft,
     previousMentions: submittedMentions,
     previousReplyTarget: submittedReplyTarget,
+    restoredReplyTarget: host.chatReplyTarget,
   };
 }
 
@@ -299,6 +311,7 @@ export type PendingComposerSnapshot = {
   previousDraft?: string;
   previousMentions?: readonly HumanMention[];
   previousReplyTarget?: ChatReplyTarget | null;
+  restoredReplyTarget?: ChatReplyTarget | null;
   previousGoalDraftMode?: ChatGoalDraftMode | null;
 };
 
@@ -309,9 +322,9 @@ function canRestoreComposer(host: ChatHost, snapshot: PendingComposerSnapshot) {
     (restored
       ? !host.chatInputRecall &&
         host.chatMessage === restored.chatMessage &&
-        host.chatMentions === restored.chatMentions
-      : !host.chatMessage.trim()) &&
-    !host.chatReplyTarget &&
+        host.chatMentions === restored.chatMentions &&
+        (host.chatReplyTarget ?? null) === (snapshot.restoredReplyTarget ?? null)
+      : !host.chatMessage.trim() && !host.chatReplyTarget) &&
     (!host.chatGoalDraftMode || host.chatGoalDraftMode === snapshot.previousGoalDraftMode) &&
     (host.chatAttachments.length === 0 ||
       composerRetainsSubmittedAttachments(

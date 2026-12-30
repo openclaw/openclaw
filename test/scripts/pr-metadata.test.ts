@@ -883,13 +883,30 @@ it("collects only complete paginated REST metadata", () => {
     baseRefOid: base,
     headRepository: { nameWithOwner: "fork-owner/fork-repo" },
   });
-  expect(metadata.files).toHaveLength(101);
-  expect(metadata.files.at(-1)).toEqual(graphqlFile("src/file-100.ts", "DELETED"));
+  expect(metadata.files).toEqual(
+    Array.from({ length: 101 }, (_, i) =>
+      graphqlFile(`src/file-${i}.ts`, i === 100 ? "DELETED" : "MODIFIED"),
+    ),
+  );
   expect(
     result.calls.some((args) =>
       args.some((arg) => arg.includes("/check-runs?") || arg.includes("/status?")),
     ),
   ).toBe(false);
+});
+
+it("checks the PR head before rejecting a missing file status", () => {
+  const fixture = { changedFiles: 1, files: [restFile({ status: null })] };
+  const changed = readPrMetadata({
+    ...fixture,
+    finalPatch: { head: { sha: "b".repeat(40), ref: "topic" } },
+  });
+  expectResult(changed, 1, { stdout: "", attempts: 2 });
+  expect(changed.stderr).toContain("PR head changed while collecting file metadata");
+
+  const deferred = readPrMetadata(fixture, "pr_meta_json 42 false");
+  expectResult(deferred, 1, { stdout: "", attempts: 1 });
+  expect(deferred.stderr).toContain("Invalid paginated PR file metadata");
 });
 
 it.each<{ fixture: Fixture; diagnostic: string }>([
@@ -914,6 +931,10 @@ it.each<{ fixture: Fixture; diagnostic: string }>([
     fixture: { changedFiles: files.length, files },
     diagnostic: "files must be an explicit array",
   })),
+  {
+    fixture: { changedFiles: 1, files: [restFile({ status: "" })] },
+    diagnostic: "Invalid paginated PR file metadata",
+  },
   { fixture: { changedFiles: null }, diagnostic: "changedFiles must be a non-negative integer" },
 ])("rejects invalid REST files: $diagnostic ($fixture)", ({ fixture, diagnostic }) => {
   const result = readPrMetadata(fixture);

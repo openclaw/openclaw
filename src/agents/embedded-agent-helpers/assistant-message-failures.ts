@@ -10,14 +10,17 @@ import {
   isBillingErrorMessage,
   isRateLimitErrorMessage,
 } from "../failover/classify.js";
+import { readProviderMessageVerdict } from "../failover/provider-message-verdict.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
+import { serviceFailures } from "../failover/service-failures.generated.js";
 import { extractFailoverSignalDetails } from "../failover/signal-details.js";
 import type { FailoverReason, FailoverSignal } from "../failover/signal.js";
 export function buildAssistantFailoverSignal(
   msg: AssistantHistoryMessage,
   opts?: { provider?: string; nowMs?: number },
 ): FailoverSignal {
+  const messageVerdict = readProviderMessageVerdict(msg);
   const textRetryAfterMs = resolveRetryAfterMs(msg.errorMessage, opts?.nowMs, msg.errorBody);
   const retryAfterMs =
     msg.retryAfterMs === null
@@ -26,6 +29,7 @@ export function buildAssistantFailoverSignal(
         ? textRetryAfterMs
         : Math.max(msg.retryAfterMs, textRetryAfterMs ?? 0);
   return {
+    ...(messageVerdict ? { messageVerdict } : {}),
     status: extractErrorHttpStatus(msg.errorMessage?.trim() ?? "")?.code,
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
     code: msg.errorCode,
@@ -42,28 +46,24 @@ export function classifyAssistantFailoverReason(
   return resolveAssistantFailoverFacts(msg, opts)?.reason ?? null;
 }
 
-function isNvidiaDegradedFunctionError(
-  signal: FailoverSignal,
-  errorBody: string | undefined,
-): boolean {
+function matchesServiceFailure(signal: FailoverSignal, errorBody: string | undefined): boolean {
+  const rule = serviceFailures.find((candidate) => candidate.provider === signal.provider);
   if (
-    signal.provider !== "nvidia" ||
-    signal.status !== 400 ||
-    (signal.code !== undefined && signal.code !== "400") ||
-    signal.errorType?.trim().toLowerCase() === "invalid_request_error"
+    !rule ||
+    signal.status !== rule.status ||
+    (signal.code !== undefined && signal.code !== rule.code) ||
+    signal.errorType?.trim().toLowerCase() === rule.excludedErrorType
   ) {
     return false;
   }
-  const body = signal.message?.match(
-    /^400(?::\s*|\s+)(\{[\s\S]*\})(?:; Retry-After: \S+ seconds)?$/,
-  )?.[1];
+  const body = signal.message?.match(rule.messageBody)?.[1];
   const detail = body ? safeParseJsonRecord(body)?.detail : undefined;
   const response = safeParseJsonRecord(errorBody ?? "");
   return (
     typeof detail === "string" &&
     response?.detail === detail &&
     (response?.param === undefined || response.param === null) &&
-    /^Function id '[^']+': DEGRADED function cannot be invoked$/i.test(detail)
+    rule.detail.test(detail)
   );
 }
 
@@ -84,7 +84,7 @@ export function resolveAssistantFailoverFacts(
     classifyFailoverSignal(signal, { providerPlugin: providerOwner }),
   );
   const reason =
-    classifiedReason === "format" && isNvidiaDegradedFunctionError(signal, msg.errorBody)
+    classifiedReason === "format" && matchesServiceFailure(signal, msg.errorBody)
       ? "server_error"
       : classifiedReason;
   const retryAfterMs = signal.retryAfterMs;

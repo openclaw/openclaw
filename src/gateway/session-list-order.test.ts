@@ -36,6 +36,7 @@ describe("sortAndLimitSessionEntries", () => {
         const expected = input.toSorted((a, b) => compareSessionEntryPairs(a, b, sortBy));
         for (const limit of [0, 1, 20, 100, 200, 201, 1000, undefined]) {
           const selected = sortAndLimitSessionEntries(input, limit, sortBy);
+          expect(selected).not.toBe(input);
           expect(selected).toEqual(limit === undefined ? expected : expected.slice(0, limit));
           selected.forEach((entry) => expect(input).toContain(entry));
           expect(input).toEqual(original);
@@ -79,6 +80,8 @@ describe("sortAndLimitSessionEntries", () => {
       .toSorted((a, b) => compareSessionEntryPairs(a, b, "activity"))
       .slice(0, 200);
     reads = 0;
+    expect(sortAndLimitSessionEntries(input, 0, "activity")).toEqual([]);
+    expect(reads).toBe(0);
     expect(sortAndLimitSessionEntries(input, 200, "activity")).toEqual(expected);
     expect(reads).toBe(input.length);
   });

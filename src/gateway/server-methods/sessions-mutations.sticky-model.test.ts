@@ -4,6 +4,8 @@ import {
   testing as cliBackendsTesting,
 } from "../../agents/cli-backends.test-support.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import { recordingDestinationRevision, recordingMatchesAttempt } from "../../agents/model-input.js";
+import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
 import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
 import { clearFollowupQueue } from "../../auto-reply/reply/queue/state.js";
 import { resolveReplySessionRolloverState } from "../../auto-reply/reply/session-rollover-state.js";
@@ -15,6 +17,9 @@ import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.j
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { readUnsentRecording } from "../../sessions/user-turn-transcript-admission.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import * as userModelAccounts from "../../state/user-model-accounts.js";
@@ -215,7 +220,13 @@ function runtimeOptions(key: string) {
   };
 }
 
-function queueRuntimeSelection(sessionKey: string) {
+function queueRuntimeSelection(
+  sessionKey: string,
+  recording?: Pick<
+    Parameters<typeof enqueueFollowupRun>[1],
+    "media" | "userTurnTranscriptRecorder"
+  >,
+) {
   const queued = {
     agentId: "main",
     agentDir: "/tmp/agent",
@@ -231,7 +242,7 @@ function queueRuntimeSelection(sessionKey: string) {
   };
   enqueueFollowupRun(
     sessionKey,
-    { prompt: "Queued work", enqueuedAt: 1, run: queued },
+    { prompt: "Queued work", enqueuedAt: 1, run: queued, ...recording },
     { mode: "followup" },
     "none",
     undefined,
@@ -256,12 +267,6 @@ beforeAll(async () => {
     assertCurrent: () => {},
   }).authProfileId;
   profileCatalog = await prepareUserProfileCatalog();
-  pluginMetadata.snapshot = createPluginMetadataSnapshotFixture({
-    plugins: [
-      { id: "codex", activation: { onAgentHarnesses: ["codex"] } },
-      { id: "native-fixture", activation: { onAgentHarnesses: ["claude-cli"] } },
-    ],
-  });
 });
 
 afterEach(() => {
@@ -272,6 +277,12 @@ afterEach(() => {
 beforeEach(() => {
   cfg = structuredClone(defaultConfig);
   setRuntimeConfigSnapshot(cfg);
+  pluginMetadata.snapshot = createPluginMetadataSnapshotFixture({
+    plugins: [
+      { id: "codex", activation: { onAgentHarnesses: ["codex"] } },
+      { id: "native-fixture", activation: { onAgentHarnesses: ["claude-cli"] } },
+    ],
+  });
   runtimeChoice.prepare.mockReset().mockImplementation(async (input) => ({
     kind: "ready",
     runtimeId: input.runtimeId ?? "openclaw",
@@ -308,6 +319,62 @@ registerSessionNativeRuntimeConsentTests({
 });
 
 registerSessionOperatorPreparationTests({ context, profileId: () => accountOwnerId, personClient });
+
+it("changes the session model without authorizing an agent to redirect a queued recording", async () => {
+  const key = "agent:main:queued-recording";
+  await seedSession(key, { sessionId: key });
+  const model = makeProviderModelFixture<"openai-responses">({
+    provider: "anthropic",
+    id: "claude-opus-4-6",
+    api: "openai-responses",
+    baseUrl: "https://voice.example.test/v1",
+  });
+  const recordingRevision = recordingDestinationRevision({
+    agentId: "main",
+    runtime: "openclaw",
+    provider: model.provider,
+    model: model.id,
+    api: model.api,
+    baseUrl: model.baseUrl,
+  });
+  const media = [{ url: "media://inbound/clip.wav", nativeAudio: true as const }];
+  const recorder = createUserTurnTranscriptRecorder({
+    target: createTestUserTurnTranscriptTarget(),
+    message: {
+      role: "user",
+      content: "listen",
+      timestamp: 1,
+      __openclaw: { media, chatSendRuntime: { recordingRevision } },
+    },
+  });
+  const queued = queueRuntimeSelection(key, { media, userTurnTranscriptRecorder: recorder });
+  const scopes = ["operator.admin"];
+  const caller = client(scopes);
+  caller.internal = { ...caller.internal, syntheticClient: true };
+  try {
+    const response = await patchSession(
+      { key, model: "anthropic/claude-sonnet-4-6" },
+      scopes,
+      context(),
+      caller,
+    );
+    expect(response[0]).toBe(true);
+    expect(queued.model).toBe("claude-sonnet-4-6");
+    const recording = readUnsentRecording(recorder);
+    if (!recording) {
+      throw new Error("Expected the pending recording");
+    }
+    expect(
+      await recordingMatchesAttempt(
+        recording,
+        { provider: model.provider, modelId: model.id, model },
+        "main",
+      ),
+    ).toBe(true);
+  } finally {
+    clearFollowupQueue(key, "reset");
+  }
+});
 
 describe("sessions.patch sticky model persistence", () => {
   it.each(["agent", "global"] as const)(
@@ -620,6 +687,113 @@ describe("explicit session model runtimes", () => {
       });
     },
   );
+
+  it.each([
+    { source: undefined, expectCleared: true },
+    { source: "user" as const, expectCleared: false },
+  ])(
+    "clears inferred same-provider runtime on model-only patch while keeping explicit user pins (source=$source)",
+    async ({ source, expectCleared }) => {
+      const key = `agent:main:same-provider-switch-${source ?? "inferred"}`;
+      cfg.agents!.defaults!.models = {
+        "openai/gpt-5.6-sol": {},
+        "openai/gpt-4o": { agentRuntime: { id: "openclaw" } },
+      };
+      await seedSession(key, {
+        ...selectedModel,
+        agentRuntimeOverride: "codex",
+        ...(source ? { agentRuntimeOverrideSource: source } : {}),
+      });
+      runtimeChoice.prepare.mockImplementation(async ({ runtimeId }) =>
+        runtimeId === "codex"
+          ? {
+              kind: "unavailable",
+              message: 'Runtime "codex" is not available for openai/gpt-4o.',
+            }
+          : { kind: "ready", runtimeId: runtimeId ?? "openclaw", validate: () => undefined },
+      );
+
+      const response = await patchSession({ key, model: "openai/gpt-4o" });
+      if (expectCleared) {
+        expect(response[0], response[2]?.message).toBe(true);
+        expect(response[1]).toMatchObject({ resolved: { agentRuntime: { id: "openclaw" } } });
+        expect(readSession(key)).toMatchObject({
+          providerOverride: "openai",
+          modelOverride: "gpt-4o",
+        });
+        expect(readSession(key)?.agentRuntimeOverride).toBeUndefined();
+      } else {
+        expect(response[0]).toBe(false);
+        expect(response[2]?.message).toContain(
+          'Runtime "codex" is not available for openai/gpt-4o',
+        );
+        expect(readSession(key)).toMatchObject({
+          providerOverride: "openai",
+          modelOverride: "gpt-5.6-sol",
+          agentRuntimeOverride: "codex",
+          agentRuntimeOverrideSource: "user",
+        });
+      }
+    },
+  );
+
+  it("preserves nativeRuntimeConsent for operator.write same-provider model switch staying on the same inferred runtime", async () => {
+    const key = "agent:main:same-runtime-consent";
+    cfg.agents!.defaults!.models = {
+      "openai/gpt-5.6-sol": {},
+      "openai/gpt-5.4": {},
+    };
+    await seedSession(key, {
+      ...selectedModel,
+      agentRuntimeOverride: "codex",
+      nativeRuntimeConsent: "codex",
+    });
+    runtimeChoice.prepare.mockResolvedValue({
+      kind: "ready",
+      runtimeId: "codex",
+      validate: () => undefined,
+    });
+
+    const response = await patchSession({ key, model: "openai/gpt-5.4" }, ["operator.write"]);
+    expect(response[0], response[2]?.message).toBe(true);
+    expect(readSession(key)).toMatchObject({
+      providerOverride: "openai",
+      modelOverride: "gpt-5.4",
+      agentRuntimeOverride: "codex",
+      nativeRuntimeConsent: "codex",
+    });
+  });
+
+  it("clears inferred runtime when switching from a channel-default model to the agent default", async () => {
+    const key = "agent:main:telegram:group:-100123";
+    cfg.agents!.defaults!.model = { primary: "openai/gpt-4o" };
+    cfg.agents!.defaults!.models = {
+      "openai/gpt-5.6-sol": {},
+      "openai/gpt-4o": { agentRuntime: { id: "openclaw" } },
+    };
+    cfg.channels = {
+      modelByChannel: {
+        telegram: { "-100123": "openai/gpt-5.6-sol" },
+      },
+    };
+    await seedSession(key, {
+      groupId: "-100123",
+      agentRuntimeOverride: "codex",
+    });
+    runtimeChoice.prepare.mockImplementation(async ({ runtimeId }) =>
+      runtimeId === "codex"
+        ? {
+            kind: "unavailable",
+            message: 'Runtime "codex" is not available for openai/gpt-4o.',
+          }
+        : { kind: "ready", runtimeId: runtimeId ?? "openclaw", validate: () => undefined },
+    );
+
+    const response = await patchSession({ key, model: "openai/gpt-4o" });
+    expect(response[0], response[2]?.message).toBe(true);
+    expect(response[1]).toMatchObject({ resolved: { agentRuntime: { id: "openclaw" } } });
+    expect(readSession(key)?.agentRuntimeOverride).toBeUndefined();
+  });
 
   it.each([
     { model: undefined, agentRuntime: "codex" },

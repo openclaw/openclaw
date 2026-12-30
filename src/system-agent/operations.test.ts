@@ -8,6 +8,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import * as configSchema from "../config/schema.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { listSecretStoreEntries, readSecretStoreValue } from "../secrets/store/secret-store.js";
@@ -511,6 +512,17 @@ describe("system agent operations", () => {
         }
       },
     );
+  });
+
+  it("reads fresh config values without rebuilding the schema on each config get", async () => {
+    await withMetadata({ gateway: { port: 19_001 } }, async () => {
+      const buildSchema = vi.spyOn(configSchema, "buildConfigSchemaCore");
+      for (const port of [19_001, 19_002, 19_003]) {
+        mockConfig.setConfig({ gateway: { port } });
+        expect(await readConfigOutput("gateway.port")).toBe(`gateway.port = ${port}`);
+      }
+      expect(buildSchema).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("redacts sensitive config values using their complete paths", async () => {

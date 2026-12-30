@@ -571,6 +571,10 @@ export const artifactsHandlers: GatewayRequestHandlers = {
     }
     if (lookup.download) {
       const assertArtifactCurrent = lookup.assertCurrent;
+      const hint =
+        artifact.messageSeq !== undefined
+          ? { messageSeq: artifact.messageSeq, title: artifact.title }
+          : undefined;
       const download = createArtifactDownload({
         client,
         prepared: lookup.download,
@@ -594,6 +598,7 @@ export const artifactsHandlers: GatewayRequestHandlers = {
             kind: "download-response",
             sessionKey: selected.sessionKey,
             response,
+            ...(hint ? { hint } : {}),
           });
           const pending = selected.prepareRead();
           if (pending) {

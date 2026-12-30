@@ -36,6 +36,7 @@ import type {
 import { isExactAttachedEnvironment, matchesWorkerPlacementTarget } from "./placement-target.js";
 import type { WorkerRuntimeRefreshInFlight } from "./provider-runtime-refresh.js";
 import type { WorkerEnvironmentService } from "./service.js";
+import { abandonUnsavedDeviceResult } from "./unsaved-device-workspace.js";
 import { prepareWorkerTurnTranscriptSource } from "./worker-turn-transcript-target.js";
 import {
   projectWorkspaceResultConflict,
@@ -173,6 +174,7 @@ export async function hasWorkerResultToSettle(
 
 export async function waitForPendingWorkerResult(params: {
   placements: WorkerSessionPlacementStore;
+  environments: Pick<WorkerEnvironmentService, "get">;
   sessionId: string;
   signal?: AbortSignal;
 }): Promise<void> {
@@ -184,7 +186,8 @@ export async function waitForPendingWorkerResult(params: {
   params.signal?.throwIfAborted();
   if (
     !facts.placements.get(params.sessionId)?.turnClaim &&
-    facts.pendingResults.has(params.sessionId)
+    facts.pendingResults.has(params.sessionId) &&
+    !(await abandonUnsavedDeviceResult(params))
   ) {
     throw new Error(
       "Workspace recovery is still pending after its turn ended. " +

@@ -8,6 +8,10 @@ import {
 } from "./client-runtime.js";
 import { CodexAppServerClient } from "./client.js";
 import {
+  CodexNativeProcessAuthority,
+  getCodexNativeProcessClient,
+} from "./native-process-authority.js";
+import {
   createAgentLifecycleHarness,
   createParams as createRunAttemptParams,
   setupRunAttemptTestHooks,
@@ -126,7 +130,7 @@ function loseNextPolicyInvalidation(onClear?: () => void) {
 setupRunAttemptTestHooks({ isolateNativeSkillHome: true });
 
 describe("Codex warm subscription cleanup", () => {
-  it.for(["settlement", "cancellation", "deadline"] as const)(
+  it.for(["settlement", "cancellation", "deadline", "retained sandbox command"] as const)(
     "joins background cleanup before cold resume: %s",
     { timeout: 15_000 },
     async (scenario) => {
@@ -142,6 +146,24 @@ describe("Codex warm subscription cleanup", () => {
       const started = await startOrResumeThread(common);
       expect(await retainWarmThread(fixture.client, started)).toBe(true);
       const releaseProtection = protectCodexAppServerLiveThread(fixture.client, threadId);
+      const terminate = vi.fn(async () => {});
+      let settleProcess = () => {};
+      if (scenario === "retained sandbox command") {
+        const authority = new CodexNativeProcessAuthority(params.hostCapabilities, () => {});
+        authority.bindTurn(fixture.client, threadId, "finished-turn");
+        authority.admit(
+          fixture.client,
+          { threadId, turnId: "finished-turn", itemId: "preview" },
+          () => {},
+        );
+        const process = getCodexNativeProcessClient(fixture.client).claim(
+          { threadId, toolCallId: "preview" },
+          terminate,
+        );
+        authority.release();
+        settleProcess = process.settle;
+      }
+      const bindingBefore = await readCodexAppServerBinding(params.sessionFile);
       fixture.request.mockClear();
       const controller = new AbortController();
       const resumed = startOrResumeThread({
@@ -161,6 +183,18 @@ describe("Codex warm subscription cleanup", () => {
           controller.abort(reason);
           expect(await outcome).toBe(reason);
           expectNoLifecycleRequests(fixture);
+        } else if (scenario === "retained sandbox command") {
+          expect(await outcome).not.toHaveProperty("code", "NATIVE_THREAD_BUSY");
+          expect(await outcome).toMatchObject({
+            name: "AgentHarnessPreflightError",
+            userMessage: expect.stringContaining("send /stop"),
+            summaryAsTitle: true,
+          });
+          expect(terminate).not.toHaveBeenCalled();
+          await expect(readCodexAppServerBinding(params.sessionFile)).resolves.toEqual(
+            bindingBefore,
+          );
+          expectNoLifecycleRequests(fixture);
         } else if (scenario === "deadline") {
           expect(await outcome).toMatchObject({
             code: "NATIVE_THREAD_BUSY",
@@ -176,6 +210,7 @@ describe("Codex warm subscription cleanup", () => {
           expect(fixture.request.mock.calls.map(([method]) => method)).toContain("thread/resume");
         }
       } finally {
+        settleProcess();
         releaseProtection();
         await outcome;
       }

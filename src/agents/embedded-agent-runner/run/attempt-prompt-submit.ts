@@ -1,3 +1,4 @@
+import { withProviderAcceptanceObserver } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import {
@@ -5,6 +6,8 @@ import {
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
 import type { ImageContent, UserMessage } from "../../../llm/types.js";
+import { isRecordedAudioFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
+import { readUnsentTurnRecordings } from "../../../sessions/reply-operation-steered-input.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
@@ -87,6 +90,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "skipPreparedUserTurnMessage"
     | "afterRepetition"
     | "suppressNextUserMessagePersistence"
+    | "replyOperation"
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
     | "abortSignal"
@@ -222,9 +226,10 @@ export async function submitEmbeddedAttemptPrompt(input: {
             : undefined;
           assertRequestCurrent();
           const { compactBeforeRequest, measureRequestBoundaryCompaction } = input;
+          let requestContext = context;
           if (foregroundRequest && compactBeforeRequest) {
             const compact = async () => {
-              await compactBeforeRequest(
+              const fitted = await compactBeforeRequest(
                 async (compactionModel, compactionContext, compactionOptions, extendsRequest) => {
                   await input.onModelRequest?.(
                     compactionModel,
@@ -246,6 +251,18 @@ export async function submitEmbeddedAttemptPrompt(input: {
                 assembledView,
               );
               assertRequestCurrent();
+              if (fitted) {
+                requestContext = fitted;
+                declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
+                await input.onModelRequest?.(
+                  model,
+                  fitted,
+                  options?.signal,
+                  input.prepareRequestTokenPressure?.(fitted, model),
+                );
+                declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
+                assertRequestCurrent();
+              }
             };
             await (measureRequestBoundaryCompaction
               ? measureRequestBoundaryCompaction(compact)
@@ -271,6 +288,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
             }
             assertRequestCurrent();
           }
+          let requestOptions = options;
           if (foregroundRequest) {
             if (!attemptDispatched && input.contextHandoff) {
               emitContextHandoff({
@@ -281,10 +299,44 @@ export async function submitEmbeddedAttemptPrompt(input: {
               });
             }
             attemptDispatched = true;
-            projectionRecorder?.markSentToProvider?.();
+            const recordings = readUnsentTurnRecordings(attempt.replyOperation, projectionRecorder);
+            if (!recordings.some(({ recorder }) => recorder === projectionRecorder)) {
+              projectionRecorder?.markSentToProvider?.();
+            }
+            const submitted = recordings.filter(({ recorder }) => {
+              const key = persistedUserTurnKey(recorder);
+              return (
+                key &&
+                requestContext.messages.some(
+                  (message) =>
+                    message.role === "user" &&
+                    "idempotencyKey" in message &&
+                    message.idempotencyKey === key &&
+                    readPersistedMediaFacts(message)?.some(isRecordedAudioFact),
+                )
+              );
+            });
+            if (submitted.length) {
+              const confirm = async () => {
+                for (const { recorder } of submitted) {
+                  recorder.markSentToProvider?.(assertRequestCurrent);
+                  await recorder.waitForRuntimePersistence();
+                }
+              };
+              requestOptions = withProviderAcceptanceObserver<NonNullable<typeof options>>(
+                {
+                  ...options,
+                  onResponse: async (response, responseModel) => {
+                    await confirm();
+                    return options?.onResponse?.(response, responseModel);
+                  },
+                },
+                ({ kind }) => (kind === "provider_stream_opened" ? confirm() : undefined),
+              );
+            }
           }
           input.startProviderRequestPreparation?.();
-          const stream = await baseStreamFn(model, context, options);
+          const stream = await baseStreamFn(model, requestContext, requestOptions);
           const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
           if (handoff) {
             // Later turns of this model's run keep the view only when its replies record it.
@@ -485,13 +537,27 @@ type EmbeddedAttemptPromptErrorOutcome = {
   };
 };
 
+/** Saves accepted messages the closing attempt withdrew, in order, for the next attempt to read. */
+export async function saveWithdrawnMail(
+  session: AgentSession,
+  mail: readonly UserMessage[] = [],
+  signal?: AbortSignal,
+): Promise<void> {
+  for (const message of mail) {
+    signal?.throwIfAborted();
+    if (await session.sessionManager.appendMessageAsync(message)) {
+      session.messages.push(message);
+    }
+  }
+}
+
 export async function handleEmbeddedAttemptPromptError(input: {
   activeSession: AgentSession;
   attempt: PromptErrorAttempt;
   error: unknown;
   markYieldAborted: () => void;
   withOwnedTranscriptWrite: WithOwnedTranscriptWrite;
-  withdrawnYieldMail?: readonly UserMessage[];
+  withdrawnMail?: readonly UserMessage[];
   yieldAbortSettled: Promise<void> | null;
   yieldDetected: boolean;
   yieldMessage: string | null;
@@ -512,12 +578,11 @@ export async function handleEmbeddedAttemptPromptError(input: {
         input.activeSession.sessionManager,
         async () => {
           const rewritten = await stripSessionsYieldArtifacts(input.activeSession);
-          for (const message of input.withdrawnYieldMail ?? []) {
-            input.attempt.abortSignal?.throwIfAborted();
-            if (await input.activeSession.sessionManager.appendMessageAsync(message)) {
-              input.activeSession.messages.push(message);
-            }
-          }
+          await saveWithdrawnMail(
+            input.activeSession,
+            input.withdrawnMail,
+            input.attempt.abortSignal,
+          );
           return rewritten;
         },
       );

@@ -385,15 +385,25 @@ it("gives aged background writes and their remaining cleanup a FIFO place before
   const held = workerWrite(options, hold);
   await entered.promise;
   const budget = { deferredMs: 0 };
-  const background = workerWrite(options, record("background"), undefined, undefined, budget);
+  const backgroundTiming = {};
+  const cleanupTiming = {};
+  const background = workerWrite(
+    options,
+    record("background"),
+    backgroundTiming,
+    undefined,
+    budget,
+  );
   const early = workerWrite(options, record("early"));
   try {
     await delay(5_500);
-    const cleanup = workerWrite(options, record("cleanup"), undefined, undefined, budget);
+    const cleanup = workerWrite(options, record("cleanup"), cleanupTiming, undefined, budget);
     const late = workerWrite(options, record("late"));
     release.resolve();
     await Promise.all([held, early, background, cleanup, late]);
     expect(order).toEqual(["early", "background", "cleanup", "late"]);
+    expect(backgroundTiming).toHaveProperty("backgroundDeferralMs", budget.deferredMs);
+    expect(cleanupTiming).not.toHaveProperty("backgroundDeferralMs");
   } finally {
     release.resolve();
     await Promise.allSettled([held, early, background]);
@@ -805,6 +815,7 @@ it.each([
         warning({
           operation: kind,
           outcome,
+          database: path.basename(options.path),
           writerExecutionMs: 1_600,
           reentrant: false,
           ...(kind === "direct" ? { caller: "session-manager.write" } : {}),
@@ -958,3 +969,17 @@ it.each(["ok", "error"] as const)(
     }
   },
 );
+
+it.each([
+  { parent: "agents", database: "synthetic-agent" },
+  { parent: "clients", database: "openclaw-agent.sqlite" },
+])("names the $parent database without its path in the slow log", async ({ parent, database }) => {
+  const { clock, warnings, root } = fixture();
+  const agentPath = path.join(root, parent, "synthetic-agent", "agent", "openclaw-agent.sqlite");
+  await fsPromises.mkdir(path.dirname(agentPath), { recursive: true });
+  await pathWrite(agentPath, async () => {
+    clock.now += 1_500;
+  });
+  expect(warnings).toEqual([warning({ database, writerExecutionMs: 1_500 })]);
+  expect(JSON.stringify(warnings)).not.toContain(root);
+});

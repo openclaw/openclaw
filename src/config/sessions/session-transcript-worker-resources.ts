@@ -156,10 +156,33 @@ registerOpenClawStateDatabaseAsyncResource({
   },
 });
 
+let storeDrainSignal: AbortSignal | undefined;
+
+export function deferSessionStoreIdleRetirementUntil(tail: Promise<void>): void {
+  const signal = getGatewayShutdownCleanupSignal();
+  if (!signal.aborted) {
+    return;
+  }
+  storeDrainSignal = signal;
+  const release = () => {
+    if (storeDrainSignal !== signal) {
+      return;
+    }
+    storeDrainSignal = undefined;
+    if (signal === getGatewayShutdownCleanupSignal()) {
+      armDatabaseWorkerIdleRetirement(sessionStoreLane);
+    }
+  };
+  void tail.then(release, release);
+}
+
 function retireIdleDatabaseWorkers(pressure = false, critical = false): void {
   for (const lane of databaseWorkerLanes) {
     if (
       lane.pending > 0 ||
+      (!pressure &&
+        lane === sessionStoreLane &&
+        storeDrainSignal === getGatewayShutdownCleanupSignal()) ||
       lane.rotation ||
       !lane.native ||
       (pressure && !isWorkerIdleForPressure(lane.idleSince, critical))
@@ -496,13 +519,27 @@ export async function runSessionReadWithCapacityWait<T>(
       ) {
         throw error;
       }
-      const remaining = deadline - performance.now();
-      if (remaining <= 0) {
-        throw error;
-      }
-      await waitForCapacityOrDeadline(error.capacityAvailable, remaining, signal);
-      if (deadline - performance.now() <= 0) {
-        throw error;
+      let blocked = { message: error.message, capacityAvailable: error.capacityAvailable };
+      for (;;) {
+        const remaining = deadline - performance.now();
+        if (remaining > 0) {
+          await waitForCapacityOrDeadline(blocked.capacityAvailable, remaining, signal);
+        }
+        if (deadline - performance.now() <= 0) {
+          if (blocked.capacityAvailable === error.capacityAvailable) {
+            throw error;
+          }
+          throw new WorkerTaskError(blocked.message, error.code, {
+            cause: error,
+            capacityAvailable: blocked.capacityAvailable,
+            recheckCapacity: error.recheckCapacity,
+          });
+        }
+        const next = error.recheckCapacity?.();
+        if (!next || getGatewayShutdownCleanupSignal().aborted) {
+          break;
+        }
+        blocked = next;
       }
     }
   }
