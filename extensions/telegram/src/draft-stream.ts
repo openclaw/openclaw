@@ -151,7 +151,6 @@ export function createTelegramDraftStream(params: {
   let attemptedText = "";
   let lastRequestedPreview: TelegramDraftPreview | undefined;
   let pendingPlatformSendDispatch: (() => Promise<void>) | undefined;
-  let rejectPlatformSend: (() => Promise<void>) | undefined;
   let pendingPlatformSendAuthorization: (() => void) | undefined;
   let requestedUpdates = 0;
   let finalPagePlan: { pages: TelegramTextDeliveryPage[]; nextPageIndex: number } | undefined;
@@ -374,9 +373,6 @@ export function createTelegramDraftStream(params: {
         return true;
       }
       lastSentPreviewKey = previousSentPreviewKey;
-      if (isSafeToRetrySendError(err) || isTelegramClientRejection(err)) {
-        await rejectPlatformSend?.();
-      }
       if (!streamState.final && isTelegramRateLimitError(err)) {
         if (targetAtSend !== previewTarget) {
           if (!previewRetryTimer) {
@@ -578,7 +574,6 @@ export function createTelegramDraftStream(params: {
     preview?: TelegramDraftPreview,
     onPlatformSendDispatch?: () => Promise<void>,
     assertPlatformSendAuthorized?: () => void,
-    onPlatformSendRejected?: () => Promise<void>,
   ) => {
     if (streamState.stopped || streamState.final) {
       return;
@@ -587,10 +582,6 @@ export function createTelegramDraftStream(params: {
       lastRequestedPreview = preview;
       lastRequestedText = update;
       pendingPlatformSendDispatch = onPlatformSendDispatch;
-      rejectPlatformSend = async () => {
-        await onPlatformSendRejected?.();
-        pendingPlatformSendDispatch = onPlatformSendDispatch;
-      };
     }
     pendingPlatformSendAuthorization = assertPlatformSendAuthorized;
     requestedUpdates += 1;
@@ -788,7 +779,6 @@ export function createTelegramDraftStream(params: {
       options?: {
         onPlatformSendDispatch?: () => Promise<void>;
         assertPlatformSendAuthorized?: () => void;
-        onPlatformSendRejected?: () => Promise<void>;
       },
     ) =>
       requestDraftUpdate(
@@ -796,7 +786,6 @@ export function createTelegramDraftStream(params: {
         undefined,
         options?.onPlatformSendDispatch,
         options?.assertPlatformSendAuthorized,
-        options?.onPlatformSendRejected,
       ),
     updateLazy: (resolveText: () => string | undefined) => requestDraftUpdate({ resolveText }),
     updatePreview: (preview: TelegramDraftPreview, assertPlatformSendAuthorized?: () => void) => {

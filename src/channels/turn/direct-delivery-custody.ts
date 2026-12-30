@@ -65,8 +65,11 @@ export async function createDirectPendingFinalCustody(
     assertPlatformSendAuthorized: () => assertSessionWriterDeliveryAuthorized(authority),
     release,
     onPlatformSendRejected: async () => {
-      if (completion && admission) {
-        await admission;
+      const admitted = await admission?.then(
+        () => true,
+        () => false,
+      );
+      if (completion && admitted) {
         await settlePendingFinalDelivery(completion, "prepared", ["unknown"]);
         admission = undefined;
       }

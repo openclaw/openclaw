@@ -257,7 +257,6 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
         if (finalizePreview && onPlatformSendDispatch) {
           stream.update(previewText, {
             onPlatformSendDispatch,
-            onPlatformSendRejected,
             assertPlatformSendAuthorized,
           });
         } else {
@@ -309,6 +308,8 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
           lane.lastPartialText = "";
           lane.hasStreamedMessage = false;
           lane.finalized = false;
+        } else if (!lane.retainedPromptContextPages.length) {
+          await onPlatformSendRejected?.();
         }
         return undefined;
       }
