@@ -1011,10 +1011,6 @@ export async function startPairedNodeWorkerGateway(params: {
               },
             }
           : {}),
-        nodeHost: {
-          ...config.nodeHost,
-          workerRuns: { enabled: true },
-        },
       };
       return params.mutateConfig ? params.mutateConfig(next) : next;
     },

@@ -177,7 +177,8 @@ export async function prepareNodeHostRuntime(params?: {
       : null;
   let workerRunsEnabled =
     !commandAllowlist &&
-    (params?.forceWorkerRuns === true || config.nodeHost?.workerRuns?.enabled === true);
+    (params?.forceWorkerRuns === true ||
+      (config.nodeHost?.workerRuns?.enabled ?? platform !== "win32"));
   const containerIsolation = config.nodeHost?.workerRuns?.isolation === "container";
   const dedicatedNodeExecution =
     workerRunsEnabled && params?.ephemeral === true && !containerIsolation;
