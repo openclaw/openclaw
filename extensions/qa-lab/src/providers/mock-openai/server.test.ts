@@ -468,11 +468,11 @@ describe("qa mock openai server", () => {
       callIdOf(toolCall, "message"),
       JSON.stringify({ status: "suppressed" }),
     );
-    const reply = await respondOpenAi(server, userInputs(retryInput, toolCall, result), {
+    const response = await respondOpenAi(server, userInputs(retryInput, toolCall, result), {
       tools: [MESSAGE_TOOL],
     });
-    expectNoTool(reply);
-    expect(outputText(reply)).toBe("The previous reply could not be delivered.");
+    expectNoTool(response);
+    expect(outputText(response)).toBe("The previous reply could not be delivered.");
   });
 
   it.each([
@@ -2055,19 +2055,21 @@ describe("qa mock openai server", () => {
         "Successfully wrote 35 bytes to compaction-retry-summary.txt",
       );
       const unchanged = toolResult(id, compactionNoChange);
-      const reply = (input: unknown) => openAiReply(server, input, options);
-      expect(await reply([unchanged])).toBe("");
-      expect(await reply([{ ...created, call_id: previous + "|other" }])).toBe("");
-      expect(await reply([{ ...first, arguments: "{}" }, created])).toBe("");
-      expect(await reply([unchanged])).toBe("");
+      const checkWrite = (input: unknown) => openAiReply(server, input, options);
+      expect(await checkWrite([unchanged])).toBe("");
+      expect(await checkWrite([{ ...created, call_id: previous + "|other" }])).toBe("");
+      expect(await checkWrite([{ ...first, arguments: "{}" }, created])).toBe("");
+      expect(await checkWrite([unchanged])).toBe("");
       if (mode === "failed") {
-        expect(await reply([{ ...created, is_error: true }])).toBe("");
+        expect(await checkWrite([{ ...created, is_error: true }])).toBe("");
       }
       if (mode !== "batch") {
-        expect(await reply([created])).toBe("");
-        expect(await reply([{ ...created, call_id: previous + "|" + String(first.id) }])).toBe("");
+        expect(await checkWrite([created])).toBe("");
+        expect(await checkWrite([{ ...created, call_id: previous + "|" + String(first.id) }])).toBe(
+          "",
+        );
       }
-      expect(await reply(mode === "batch" ? [created, unchanged] : [unchanged])).toBe(
+      expect(await checkWrite(mode === "batch" ? [created, unchanged] : [unchanged])).toBe(
         mode === "late" || mode === "batch" ? "Protocol note: replay unsafe after write." : "",
       );
     }
@@ -4929,7 +4931,12 @@ describe("qa mock openai server", () => {
     const rejected = native
       ? "Script failed\nOutput:\n" + value
       : completedResult({ kind: "text", content: fresh, isError: true });
-    findToolCall(await respondOpenAi(server, projectWith(rejected), options), "exec");
+    const retry = outputItem(await respondOpenAi(server, projectWith(rejected), options));
+    expect(retry).toMatchObject({
+      type: native ? "custom_tool_call" : "function_call",
+      name: "exec",
+    });
+    expect(native ? retry.input : retry.arguments).toContain("QA_MODEL_SWITCH.md");
   });
 
   it.each(["wire", "projection"])(
@@ -4992,13 +4999,13 @@ describe("qa mock openai server", () => {
         const receipt = toolResult(callIdOf(delivery, "message"), '{"ok":true}');
         const full = [...input, delivery, receipt, ...context];
         const cold = { ...options, client_metadata: { session_id: `recovered-${role ?? "none"}` } };
-        for (const reply of [
+        for (const response of [
           await respondOpenAi(server, full, options),
           await respondOpenAi(server, [receipt], options),
           await respondOpenAi(server, full, cold),
         ]) {
-          expectNoTool(reply);
-          expect(outputText(reply)).toBe("");
+          expectNoTool(response);
+          expect(outputText(response)).toBe("");
         }
       }
       const earlier = functionCall("read", { path: "QA_MODEL_SWITCH.md" }, "read-before-retry");
@@ -5118,9 +5125,9 @@ describe("qa mock openai server", () => {
         { status: "partial_failed" },
         { ok: true, payload: { sentBeforeError: true } },
       ]) {
-        const reply = await respondOpenAi(server, result(JSON.stringify(receipt)), options);
-        expectNoTool(reply);
-        expect(outputText(reply)).toBe("The previous reply could not be delivered.");
+        const response = await respondOpenAi(server, result(JSON.stringify(receipt)), options);
+        expectNoTool(response);
+        expect(outputText(response)).toBe("The previous reply could not be delivered.");
       }
       findToolCall(
         await respondOpenAi(server, [...result('{"ok":true}'), makeUserInput(first)], {
@@ -5648,23 +5655,27 @@ describe("qa mock openai server", () => {
       expect(resumed.stop_reason).toBe("end_turn");
       expect(resumed.content.some((block) => block.type === "tool_use")).toBe(false);
       expect((await retry("I'll check the file.")).stop_reason).toBe("tool_use");
-      expect((await retry(answer.content, prompt)).stop_reason).toBe("tool_use");
-      for (const result of [
-        makeAnthropicErrorToolResult(read?.id, "EACCES: permission denied"),
-        anthropicResult(
-          read?.id,
-          JSON.stringify({ status: "error", tool: "read", error: "EACCES" }),
-        ),
-      ]) {
+      let current = await retry(answer.content, prompt);
+      expect(current.stop_reason).toBe("tool_use");
+      for (const flagged of [true, false]) {
+        const call = current.content.find((block) => block.type === "tool_use");
+        expect(call).toMatchObject({ name: "read", id: expect.any(String), input: read?.input });
+        expect(call?.id).not.toBe(read?.id);
+        const result = flagged
+          ? makeAnthropicErrorToolResult(call?.id, "EACCES: permission denied")
+          : anthropicResult(
+              call?.id,
+              JSON.stringify({ status: "error", tool: "read", error: "EACCES" }),
+            );
         const denied = await anthropicJson(server, {
           tools,
-          messages: [user, { role: "assistant", content: first.content }, result],
+          messages: [user, { role: "assistant", content: current.content }, result],
         });
         expect(denied.content[0]?.text).toBe(
           "File access denied (EACCES). Check read permissions and retry.",
         );
-        const again = await retry(denied.content);
-        expect(again.content.find((block) => block.type === "tool_use")).toMatchObject({
+        current = await retry(denied.content);
+        expect(current.content.find((block) => block.type === "tool_use")).toMatchObject({
           name: "read",
           input: read?.input,
         });
