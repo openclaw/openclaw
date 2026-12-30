@@ -38,6 +38,60 @@ class XaiRealtimeMalformedAudioError extends Error {}
 
 const XAI_REALTIME_INPUT_SETTLE_MS = 1_500;
 
+// Terminal order wins. Keep buffered items that a partial response omitted.
+function reconcileTranscript(
+  buffer: ReadonlyMap<string | symbol, string>,
+  terminal: { id?: string; text: string }[],
+) {
+  const pending = new Map(buffer);
+  const buffered = Array.from(pending.values()).join("");
+  if (terminal.length === 1 && !terminal[0]?.id && terminal[0]?.text.startsWith(buffered)) {
+    return terminal[0].text;
+  }
+  // Reserve exact IDs before pairing anonymous entries, each at most once.
+  const matches = terminal.map<string | symbol | undefined>(({ id }) =>
+    id && pending.has(id) ? id : undefined,
+  );
+  const reserved = new Set(matches.filter((key) => key !== undefined));
+  for (const [index, { id, text }] of terminal.entries()) {
+    if (matches[index] !== undefined || !text) {
+      continue;
+    }
+    for (const [key, value] of pending) {
+      if (reserved.has(key) || (id && typeof key === "string" && key)) {
+        continue;
+      }
+      if (value === text || (key === "" && text.startsWith(value))) {
+        matches[index] = key;
+        reserved.add(key);
+        break;
+      }
+    }
+  }
+  const result: string[] = [];
+  for (const [index, item] of terminal.entries()) {
+    const match = matches[index];
+    if (match !== undefined || !reserved.size) {
+      for (const [key, value] of pending) {
+        if (key === match) {
+          pending.delete(key);
+          reserved.delete(key);
+          result.push(item.text || value);
+          break;
+        }
+        if (!reserved.has(key)) {
+          pending.delete(key);
+          result.push(value);
+        }
+      }
+    }
+    if (match === undefined) {
+      result.push(item.text);
+    }
+  }
+  return [...result, ...pending.values()].join("");
+}
+
 export class XaiRealtimeVoiceBridge
   extends XaiRealtimeVoiceProtocol
   implements RealtimeVoiceBridge
@@ -409,13 +463,18 @@ export class XaiRealtimeVoiceBridge
         if (itemId === this.pendingTranscriptItem) {
           this.pendingTranscriptItem = undefined;
         }
+        const anonymous = this.assistantTranscript.get("");
         const itemText =
           event.transcript ||
           event.text ||
-          this.assistantTranscript.get(this.transcriptKey(itemId));
+          this.assistantTranscript.get(this.transcriptKey(itemId)) ||
+          anonymous;
         if (this.config.onIncompleteTranscript) {
           if (itemText) {
-            if (!itemId) {
+            if (
+              !itemId ||
+              (anonymous && !this.assistantTranscript.has(itemId) && itemText.startsWith(anonymous))
+            ) {
               this.assistantTranscript.delete("");
             }
             this.assistantTranscript.set(itemId || Symbol("completed item"), itemText);
@@ -508,12 +567,7 @@ export class XaiRealtimeVoiceBridge
             const messages = output.filter(
               (item) => item.type === "message" && item.role === "assistant",
             );
-            const pending = new Map(
-              this.config.onIncompleteTranscript ? this.assistantTranscript : undefined,
-            );
-            const buffered = Array.from(pending.values()).join("");
-            const terminalIds = new Set(messages.map((item) => item.id));
-            const confirmed: string[] = [];
+            const terminal: { id?: string; text: string }[] = [];
             for (const item of messages) {
               const text = (Array.isArray(item.content) ? item.content.filter(isRecord) : [])
                 .map((part) =>
@@ -524,51 +578,15 @@ export class XaiRealtimeVoiceBridge
                       : "",
                 )
                 .join("");
-              if (!text) {
-                continue;
-              }
-              const id = typeof item.id === "string" && item.id ? item.id : undefined;
-              if (!this.config.onIncompleteTranscript) {
-                confirmed.push(text);
-                continue;
-              }
-              if (!id && messages.length === 1 && buffered && text.startsWith(buffered)) {
-                confirmed.push(text);
-                pending.clear();
-                continue;
-              }
-              // A terminal item may acquire an ID after its anonymous completion.
-              const key =
-                id && pending.has(id)
-                  ? id
-                  : Array.from(pending).find(
-                      ([candidate, value]) =>
-                        (!id || !candidate || typeof candidate === "symbol") && value === text,
-                    )?.[0];
-              if (key !== undefined) {
-                // Keep omitted earlier items ahead of the first terminal item they precede.
-                for (const [earlier, value] of pending) {
-                  if (earlier !== key && terminalIds.has(earlier)) {
-                    continue;
-                  }
-                  pending.delete(earlier);
-                  if (earlier === key) {
-                    break;
-                  }
-                  confirmed.push(value);
-                }
-              }
-              if (
-                key === undefined &&
-                !Array.from(pending.keys()).some((entry) => terminalIds.has(entry))
-              ) {
-                confirmed.push(...pending.values());
-                pending.clear();
-              }
-              confirmed.push(text);
+              terminal.push({
+                id: typeof item.id === "string" && item.id ? item.id : undefined,
+                text,
+              });
             }
             this.flushAssistantTranscript(
-              [...confirmed, ...pending.values()].join(""),
+              this.config.onIncompleteTranscript
+                ? reconcileTranscript(this.assistantTranscript, terminal)
+                : terminal.map((item) => item.text).join(""),
               outcome.status !== "completed",
             );
           }

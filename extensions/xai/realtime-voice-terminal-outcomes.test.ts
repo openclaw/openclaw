@@ -587,3 +587,56 @@ it.each([
     { speaker: "assistant", text: expected, final: true },
   ]);
 });
+it.each([
+  {
+    name: "delta then keyed completion",
+    events: [
+      { type: "response.output_text.delta", delta: "Hi" },
+      { type: "response.output_text.done", item_id: "a", text: "Hi" },
+    ],
+    output: [],
+    expected: "Hi",
+  },
+  {
+    name: "extended delta",
+    events: [{ type: "response.output_text.delta", delta: "Hi" }],
+    output: [["a", "Hi there"]],
+    expected: "Hi there",
+  },
+  {
+    name: "late anonymous second",
+    events: [{ type: "response.output_text.done", text: "Second." }],
+    output: [
+      ["a", "First. "],
+      ["b", "Second."],
+    ],
+    expected: "First. Second.",
+  },
+  {
+    name: "equal distinct keyed items",
+    events: [{ type: "response.output_text.done", item_id: "a", text: "Hi" }],
+    output: [
+      ["a", "Hi"],
+      ["b", "Hi"],
+    ],
+    expected: "HiHi",
+  },
+])("reconciles delayed identity: $name", async ({ events, output, expected }) => {
+  const result = await captureRealtimeOutcome(
+    [
+      ...events,
+      terminal("completed", {
+        output: output.map(([id, text]) => ({
+          type: "message",
+          role: "assistant",
+          id,
+          content: [{ type: "output_text", text }],
+        })),
+      }),
+    ],
+    { onIncompleteTranscript: vi.fn() },
+  );
+  expect(result.transcripts.filter((t) => t.final)).toEqual([
+    { speaker: "assistant", text: expected, final: true },
+  ]);
+});
