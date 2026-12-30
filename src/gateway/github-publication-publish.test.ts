@@ -15,6 +15,7 @@ const github = vi.hoisted(() => ({
   posts: 0,
   loseCreateResponse: false,
   crashBeforeCreate: false,
+  baseFetchRefs: [] as string[],
 }));
 
 vi.mock("../agents/github-host.js", async (original) => ({
@@ -40,6 +41,9 @@ vi.mock("../process/exec.js", async (original) => {
     ) => {
       if (argv.includes(`file://${github.bare}`)) {
         expect(options?.env?.GIT_ALLOW_PROTOCOL).toBe("https");
+        if (argv.includes("fetch")) {
+          github.baseFetchRefs.push(git(options!.cwd!, "for-each-ref", "--format=%(refname)"));
+        }
         return await actual.runCommandBuffered(argv, {
           ...options,
           env: { ...options?.env, GIT_ALLOW_PROTOCOL: "file" },
@@ -129,6 +133,7 @@ async function withPublication(
     github.posts = 0;
     github.loseCreateResponse = false;
     github.crashBeforeCreate = false;
+    github.baseFetchRefs = [];
     setRuntimeConfigSnapshot({ agents: { entries: { main: { workspace: state.workspaceDir } } } });
     github.bare = state.path("origin.git");
     const cwd = state.path("worktree");
@@ -202,7 +207,7 @@ it("commits the remaining change, pushes HEAD to the session branch and opens on
 });
 
 it.each([true, false])(
-  "publishes against a newer base and keeps a partial clone partial (partial: %s)",
+  "publishes against a newer base without reading local refs in a partial clone (partial: %s)",
   async (partial) => {
     await withPublication(async ({ cwd, publish, remoteHead }) => {
       git(github.bare, "config", "uploadpack.allowFilter", "true");
@@ -228,6 +233,8 @@ it.each([true, false])(
         .split("\n")
         .filter((line) => line.startsWith("?"));
       expect(missing).toHaveLength(partial ? 1 : 0);
+      expect(github.baseFetchRefs).toHaveLength(1);
+      expect(github.baseFetchRefs[0] === "").toBe(partial);
       expect(await fs.readFile(path.join(cwd, ".git", "config"), "utf8")).toBe(config);
     });
   },

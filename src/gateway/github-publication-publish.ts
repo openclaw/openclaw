@@ -6,6 +6,7 @@ import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-id
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { gitNullConfigPath } from "../infra/git-exec.js";
+import { withGitObjectStoreTransport } from "../infra/git-object-store-transport.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import { prepareGitHubPublicationContent } from "./github-publication-content.js";
 import {
@@ -125,10 +126,15 @@ export async function publishGitHubWorktree(params: {
   const run = async (
     argv: string[],
     code: GitHubPublicationFailureCode,
-    options: { env?: NodeJS.ProcessEnv; input?: string; allowFailure?: boolean } = {},
+    options: {
+      cwd?: string;
+      env?: NodeJS.ProcessEnv;
+      input?: string;
+      allowFailure?: boolean;
+    } = {},
   ) => {
     const result = await runPublicationCommand(argv, {
-      ...(argv[0] === "git" ? { cwd } : {}),
+      ...(argv[0] === "git" ? { cwd: options.cwd ?? cwd } : {}),
       env: options.env ?? (params.materialize && argv[0] === "git" ? transportEnv : undefined),
       input: options.input,
       timeoutMs: NETWORK_TIMEOUT_MS,
@@ -315,7 +321,29 @@ export async function publishGitHubWorktree(params: {
       })
     ).code === 0;
   if (!baseIsLocal) {
-    const partial =
+    const fetchBase = (staging?: string, objects?: string) =>
+      run(
+        [
+          "git",
+          ...CREDENTIAL_ARGS,
+          "fetch",
+          "--no-tags",
+          "--no-write-fetch-head",
+          "--recurse-submodules=no",
+          ...(objects ? [`--negotiation-tip=${headCommit}`] : []),
+          ...(objects || params.materialize ? ["--filter=blob:none"] : []),
+          "--",
+          baseRemote,
+          `refs/heads/${target.baseBranch}`,
+        ],
+        "unavailable",
+        {
+          cwd: staging,
+          env: objects ? { ...transportEnv, GIT_OBJECT_DIRECTORY: objects } : transportEnv,
+        },
+      );
+    const partialClone =
+      !params.materialize &&
       (await git([
         "config",
         "--type=bool",
@@ -323,31 +351,17 @@ export async function publishGitHubWorktree(params: {
         "--get",
         "remote.origin.promisor",
       ])) === "true";
-    await run(
-      [
-        "git",
-        ...CREDENTIAL_ARGS,
-        ...(partial
-          ? [
-              "-c",
-              `remote.${baseRemote}.promisor=true`,
-              "-c",
-              `remote.${baseRemote}.partialclonefilter=blob:none`,
-            ]
-          : []),
-        "fetch",
-        "--no-tags",
-        "--no-write-fetch-head",
-        "--recurse-submodules=no",
-        ...(params.materialize ? ["--filter=blob:none"] : []),
-        ...(partial ? [`--negotiation-tip=${headCommit}`] : []),
-        "--",
-        baseRemote,
-        `refs/heads/${target.baseBranch}`,
-      ],
-      "unavailable",
-      { env: transportEnv },
-    );
+    if (partialClone) {
+      await withGitObjectStoreTransport(
+        cwd,
+        async (directory, args) =>
+          (await run(["git", ...args], "unavailable", { cwd: directory, env: transportEnv }))
+            .stdout,
+        fetchBase,
+      );
+    } else {
+      await fetchBase();
+    }
   }
   const isAncestor = async (ancestor: string, descendant: string) =>
     (
