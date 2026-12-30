@@ -103,12 +103,17 @@ function createTranscriptIndexScanner(
           sessionStoreLane,
         );
       } catch (error) {
-        // The writer can page by itself. Asking again would repeat the capacity wait on every page.
-        if (error instanceof WorkerTaskError && error.code === "overloaded") {
-          busyTraversal = current.from.completedTraversals;
-          break;
+        if (
+          !(error instanceof WorkerTaskError) ||
+          (error.code !== "overloaded" && error.code !== "timeout")
+        ) {
+          throw error;
         }
-        throw error;
+        signal.throwIfAborted();
+        assertCurrent();
+        // Let the writer finish this traversal without repeating the reader wait on every page.
+        busyTraversal = current.from.completedTraversals;
+        break;
       }
       assertCurrent();
       current.sessionIds.push(...page.sessionIds);
