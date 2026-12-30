@@ -321,7 +321,10 @@ export function createGatewayHttpRequestHandler(
         if (
           !nodeCapability &&
           handlePluginRequest &&
-          opts.isPluginAuthenticatedRoute?.(pluginPathContext) &&
+          opts.isPluginAuthenticatedRoute?.(
+            pluginPathContext,
+            isGatewayHttpTraced(res) ? (match) => setGatewayPluginRoute(res, match) : undefined,
+          ) &&
           (await handlePluginRequest(req, res, pluginPathContext, {
             gatewayRequestClientIp: ingressAttribution.remoteAddress,
           }))

@@ -18,19 +18,28 @@ export function matchedPluginRoutesRequireGatewayAuth(
 function findRoutesOutsideProtectedPaths(
   registry: PluginRegistry,
   pathnameOrContext: string | PluginRoutePathContext,
+  onGatewayMatch?: (match: "exact" | "prefix") => void,
 ) {
   const pathContext =
     typeof pathnameOrContext === "string"
       ? resolvePluginRoutePathContext(pathnameOrContext)
       : pathnameOrContext;
-  if (
+  const protectedPath =
     pathContext.malformedEncoding ||
     pathContext.decodePassLimitReached ||
-    isProtectedPluginRoutePathFromContext(pathContext)
-  ) {
+    isProtectedPluginRoutePathFromContext(pathContext);
+  if (protectedPath && !onGatewayMatch) {
     return undefined;
   }
-  return findMatchingPluginHttpRoutes(registry, pathContext);
+  const routes = findMatchingPluginHttpRoutes(registry, pathContext);
+  if (onGatewayMatch) {
+    const match =
+      routes.find((route) => route.auth === "gateway") ?? (protectedPath ? routes[0] : undefined);
+    if (match) {
+      onGatewayMatch(match.match);
+    }
+  }
+  return protectedPath ? undefined : routes;
 }
 
 export function shouldEnforceGatewayAuthForPluginPath(
@@ -38,29 +47,15 @@ export function shouldEnforceGatewayAuthForPluginPath(
   pathnameOrContext: string | PluginRoutePathContext,
   onMatch?: (match: "exact" | "prefix") => void,
 ): boolean {
-  const routes = findRoutesOutsideProtectedPaths(registry, pathnameOrContext);
-  const required = routes === undefined || matchedPluginRoutesRequireGatewayAuth(routes);
-  if (required && onMatch) {
-    const matches =
-      routes ??
-      findMatchingPluginHttpRoutes(
-        registry,
-        typeof pathnameOrContext === "string"
-          ? resolvePluginRoutePathContext(pathnameOrContext)
-          : pathnameOrContext,
-      );
-    const match = matches.find((route) => route.auth === "gateway") ?? matches[0];
-    if (match) {
-      onMatch(match.match);
-    }
-  }
-  return required;
+  const routes = findRoutesOutsideProtectedPaths(registry, pathnameOrContext, onMatch);
+  return routes === undefined || matchedPluginRoutesRequireGatewayAuth(routes);
 }
 
 export function isPluginAuthenticatedRoutePath(
   registry: PluginRegistry,
   pathnameOrContext: string | PluginRoutePathContext,
+  onGatewayMatch?: (match: "exact" | "prefix") => void,
 ): boolean {
-  const routes = findRoutesOutsideProtectedPaths(registry, pathnameOrContext);
+  const routes = findRoutesOutsideProtectedPaths(registry, pathnameOrContext, onGatewayMatch);
   return Boolean(routes?.length && routes.every((route) => route.auth === "plugin"));
 }

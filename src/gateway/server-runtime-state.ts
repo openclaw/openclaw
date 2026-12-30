@@ -42,6 +42,7 @@ import type { ControlUiRootState } from "./server-control-ui-root.js";
 import { setGatewayHookRoute, setGatewayHttpRoute } from "./server-http-trace.js";
 import { attachGatewayUpgradeHandler } from "./server-http-upgrades.js";
 import { createGatewayHttpServer, getGatewayHttpRequestHandler } from "./server-http.js";
+import type { PluginRouteAuthCheck } from "./server-http.types.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import type { HookClientIpConfig, HooksRequestHandler } from "./server/hooks-request-handler.js";
 import { listenGatewayHttpServer } from "./server/http-listen.js";
@@ -280,19 +281,10 @@ export async function createGatewayHttpTransport(params: {
     });
     return await loadedPluginUpgradeHandler(req, socket, head, pathContext, dispatchContext);
   };
-  const shouldEnforcePluginGatewayAuth = (
-    pathContext: PluginRoutePathContext,
-    onMatch?: (match: "exact" | "prefix") => void,
-  ): boolean => {
-    return shouldEnforceGatewayAuthForPluginPath(
-      resolvePluginRouteRegistry(),
-      pathContext,
-      onMatch,
-    );
-  };
-  const isPluginAuthenticatedRoute = (pathContext: PluginRoutePathContext): boolean => {
-    return isPluginAuthenticatedRoutePath(resolvePluginRouteRegistry(), pathContext);
-  };
+  const shouldEnforcePluginGatewayAuth: PluginRouteAuthCheck = (pathContext, onMatch) =>
+    shouldEnforceGatewayAuthForPluginPath(resolvePluginRouteRegistry(), pathContext, onMatch);
+  const isPluginAuthenticatedRoute: PluginRouteAuthCheck = (pathContext, onMatch) =>
+    isPluginAuthenticatedRoutePath(resolvePluginRouteRegistry(), pathContext, onMatch);
   const resolvePluginNodeCapabilityRoute = (pathContext: PluginRoutePathContext) => {
     const coreCanvasCapability = isCoreCanvasHostEnabled(loadRuntimeConfig())
       ? resolveCanvasNodeCapability(pathContext.candidates)

@@ -125,11 +125,16 @@ it("retains matched HTTP routes on plugin auth, hook transform and restart failu
       }),
   );
   const origin = await listenLoopback(runtime.httpServer);
-  const check = async (pathname: string, status: number, route?: string) => {
+  const check = async (
+    pathname: string,
+    status: number,
+    route?: string,
+    headers?: Record<string, string>,
+  ) => {
     end.mockClear();
     const response = await fetch(origin + pathname + "?secret=private-query", {
       method: "POST",
-      headers: { "x-openclaw-token": hooks.token },
+      headers: { "x-openclaw-token": hooks.token, ...headers },
       body: "{}",
     });
     await response.text();
@@ -139,6 +144,10 @@ it("retains matched HTTP routes on plugin auth, hook transform and restart failu
   await check("/private-exact", 401, "/{pluginRoute}");
   await check("/api/channels/private-prefix/private-id", 401, "/{pluginRoute}/{path}");
   await check("/api/channels/unknown", 401);
+  const forwarded = { "x-forwarded-for": "203.0.113.99" };
+  await check("/private-exact", 403, "/{pluginRoute}", forwarded);
+  await check("/api/channels/private-prefix/private-id", 403, "/{pluginRoute}/{path}", forwarded);
+  await check("/api/channels/unknown", 403, undefined, forwarded);
   hooksConfig.mockReturnValueOnce({ ...hooks, basePath: "/hooks" });
   await check("/hooks/wake", 404);
   await check("/private-hooks/private-trigger", 500, "/{hookBase}/{name}");
