@@ -317,13 +317,13 @@ export async function runSystemAgentTurn(
         stopToolStateMirror();
       }
       const agentMeta = result.meta?.agentMeta;
-      if (agentMeta?.clearCliSessionBinding || !agentMeta?.cliSessionBinding?.sessionId) {
+      const nextBinding =
+        agentMeta?.cliSessionBinding ??
+        (result.meta?.error?.kind === "hook_block" ? previousBinding : undefined);
+      if (agentMeta?.clearCliSessionBinding || !nextBinding?.sessionId) {
         delete params.session.cliSession;
       } else {
-        params.session.cliSession = {
-          routeKey,
-          binding: agentMeta.cliSessionBinding,
-        };
+        params.session.cliSession = { routeKey, binding: nextBinding };
       }
     } else {
       delete params.session.cliSession;

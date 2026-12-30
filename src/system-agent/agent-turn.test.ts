@@ -541,6 +541,42 @@ describe("runSystemAgentTurn", () => {
     expect(runEmbeddedAgent).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "resumes the native session after a policy refusal unless cleared (clear=%s)",
+    async (clear) => {
+      const binding = { sessionId: "native-session" };
+      const run = vi.spyOn(cliRunner, "runCliAgent").mockResolvedValue(cliResult(binding));
+      const { session } = await createVerifiedSession(
+        defaultConfig("claude-cli/claude-opus-4-8@claude-cli:ops"),
+      );
+      try {
+        await runSystemAgentTurn(turnParams(session, "first"));
+        run.mockResolvedValueOnce({
+          payloads: [{ text: "Refused.", isError: true }],
+          meta: {
+            durationMs: 0,
+            error: { kind: "hook_block", message: "Refused." },
+            providerStarted: false,
+            agentMeta: {
+              sessionId: session.sessionId,
+              provider: "claude-cli",
+              model: "claude-opus-4-8",
+              ...(clear ? { clearCliSessionBinding: true } : {}),
+            },
+          },
+        });
+        await expect(runSystemAgentTurn(turnParams(session, "blocked"))).resolves.toMatchObject({
+          policyBlocked: true,
+        });
+        await runSystemAgentTurn(turnParams(session, "follow up"));
+        const followUp = expectDefined(run.mock.calls[2]?.[0], "missing follow-up CLI call");
+        expect(followUp.cliSessionBinding).toEqual(clear ? undefined : binding);
+      } finally {
+        await cleanupSystemAgentSession(session);
+      }
+    },
+  );
+
   it.each(["timeout", "aborted"] as const)(
     "resumes Claude's native transcript and clears continuity after a partial %s",
     async (stopReason) => {
