@@ -1759,6 +1759,40 @@ describe("checkpoint inputs", () => {
     ]);
   });
 
+  it("keeps what a short reply answers", async () => {
+    const messages = [
+      { role: "user", content: "x".repeat(300), timestamp: 1 },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "Shall I put env=staging in each file?" }],
+        timestamp: 2,
+      },
+      { role: "user", content: "Agreed, from now on.", timestamp: 3 },
+      { role: "user", content: "Next one.", timestamp: 4 },
+    ] as AgentMessage[];
+    const entries = messages.map((message, index) => ({ id: `e${index}`, message }));
+
+    const collected = collectCheckpointMessages(
+      entries,
+      { messagesToSummarize: messages, turnPrefixMessages: [] },
+      (message) => entries.find((entry) => entry.message === message),
+    );
+
+    expect(collected.map(({ ref, answered }) => [ref, answered])).toEqual([
+      [1, undefined],
+      [3, "Shall I put env=staging in each file?"],
+      [4, undefined],
+    ]);
+
+    const warm = async () => reply(checkpointText({ Constraints: "- env=staging [m:3]" }));
+    const quote =
+      "- env=staging [m:3]\n  > [m:3 User] Agreed, from now on.\n  >   (in reply to: Shall I put env=staging in each file?)\n";
+    const first = await run({ warm, messages: collected });
+    expect(first.summary).toContain(quote);
+    const second = await run({ warm, messages: [], previousSummary: first.summary });
+    expect(second.summary).toContain(quote);
+  });
+
   it("shortens every tool result before it stubs the oldest", () => {
     const ask = {
       id: "ask",

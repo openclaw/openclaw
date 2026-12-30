@@ -118,6 +118,9 @@ const CONTINUATION = "  ";
 const QUOTE_MAX_TOKENS = 2_000;
 const QUOTES_MAX_TOKENS = 16_000;
 const QUOTE_HEAD_CHARS = 300;
+/** A reply this short can mean nothing without the message it answers. */
+const SHORT_REPLY_CHARS = 200;
+const ANSWERED_TAIL_CHARS = 600;
 
 const CITABLE_ORIGINS: Record<string, true> = { User: true, "Inter-session input": true };
 const ORIGIN_PATTERN = "User|Inter-session input";
@@ -125,7 +128,14 @@ const REF_PATTERN = /\[m:(\d+)\]/g;
 const QUOTE_START = new RegExp(`^${QUOTE_PREFIX}\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`, "s");
 const RECENT_START = new RegExp(`^\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`, "s");
 
-export type CheckpointMessage = { ref: number; origin: string; text: string; entryId?: string };
+export type CheckpointMessage = {
+  ref: number;
+  origin: string;
+  text: string;
+  entryId?: string;
+  /** End of the assistant message that a short user reply answers. */
+  answered?: string;
+};
 
 export type CheckpointSource = {
   messages: CheckpointMessage[];
@@ -156,7 +166,11 @@ export function collectCheckpointMessages(
 ): CheckpointMessage[] {
   const position = new Map(pathEntries.map((entry, index) => [entry.id, index + 1]));
   const messages: CheckpointMessage[] = [];
+  let answered = "";
   for (const message of [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]) {
+    if (message.role === "assistant") {
+      answered = extractCompactionMessageText(message).trim() || answered;
+    }
     if (message.role !== "user") {
       continue;
     }
@@ -165,8 +179,17 @@ export function collectCheckpointMessages(
     const ref = entry ? position.get(entry.id) : undefined;
     const text = extractCompactionMessageText(message);
     if (ref !== undefined && text && CITABLE_ORIGINS[origin]) {
-      messages.push({ ref, origin, text, entryId: entry!.id });
+      messages.push({
+        ref,
+        origin,
+        text,
+        entryId: entry!.id,
+        ...(origin === "User" && answered && text.length <= SHORT_REPLY_CHARS
+          ? { answered: sliceUtf16Safe(answered, -ANSWERED_TAIL_CHARS) }
+          : {}),
+      });
     }
+    answered = "";
   }
   return messages;
 }
@@ -278,7 +301,7 @@ function buildCheckpointInstruction(params: {
       "- The state after the final reply wins: when a later message finishes, changes or cancels something, record only the latest state.",
       "- Pending asks: every request that is not fully answered or done yet, each citing its message as [m:<n>].",
       "- Constraints: every rule, preference or limit stated or agreed in the conversation, with everything it applies to, each citing its message as [m:<n>].",
-      "- When the user accepts or picks something in a few words, write out what they accepted, as it was proposed: only the user's message is appended, not the proposal.",
+      "- When the user accepts or picks something in a few words, write out what they accepted, as it was proposed and with the same scope.",
       "- Cite only references listed in the message index. The exact text of each cited message is appended after your reply, so do not quote it.",
       "- Exact identifiers: copy file paths, commands, URLs, IDs, names, numbers and error messages character for character.",
       "- Unverified: claims, guesses and results that nobody checked.",
@@ -432,7 +455,14 @@ function renderCheckpointSummary(params: {
         const quote =
           message === opening
             ? openingQuote
-            : renderQuote(message, historyTools, allowance, citedQuoteLines(message));
+            : renderQuote(
+                message.answered
+                  ? { ...message, text: `${message.text}\n(in reply to: ${message.answered})` }
+                  : message,
+                historyTools,
+                allowance,
+                citedQuoteLines(message),
+              );
         if (quote === undefined) {
           omitted += 1;
         } else {
