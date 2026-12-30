@@ -201,8 +201,6 @@ const AutomationPauseSchema = Type.Union([
   }),
 ]);
 
-export type AutomationPause = Static<typeof AutomationPauseSchema>;
-
 export const SessionsPatchManyResultSchema = closedObject({
   automationPause: Type.Optional(AutomationPauseSchema),
   outcomes: Type.Array(

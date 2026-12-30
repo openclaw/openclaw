@@ -1,7 +1,9 @@
 import type { TranslationMap } from "../lib/types.ts";
+import { registerSessionAutomationEnglish } from "./en-session-automation.ts";
 import { registerSessionOrganizationSharedEnglish } from "./en-session-organization-shared.ts";
 import { en } from "./en.ts";
 
+const automation = registerSessionAutomationEnglish.catalog.sessionsView;
 const sharedSessions = registerSessionOrganizationSharedEnglish.catalog.sessionsView;
 const sharedWorktrees = registerSessionOrganizationSharedEnglish.catalog.worktrees;
 
@@ -21,18 +23,18 @@ const enSessionOrganization = {
       "cleanup-failed": "cleanup failed",
     },
     draftCleanupFailed: en.sessionsView.draftCleanupFailed,
-    archiveAutomationSkipped: sharedSessions.archiveAutomationSkipped,
-    archiveAutomationUnknown: sharedSessions.archiveAutomationUnknown,
-    archiveAutomationEnabledOne: sharedSessions.archiveAutomationEnabledOne,
-    archiveAutomationEnabledMany: sharedSessions.archiveAutomationEnabledMany,
-    archiveAutomationUnknownOne: sharedSessions.archiveAutomationUnknownOne,
-    archiveAutomationUnknownMany: sharedSessions.archiveAutomationUnknownMany,
-    archiveAutomationChangedOne: sharedSessions.archiveAutomationChangedOne,
-    archiveAutomationChangedMany: sharedSessions.archiveAutomationChangedMany,
-    archiveAutomationDisabledOne: sharedSessions.archiveAutomationDisabledOne,
-    archiveAutomationDisabledMany: sharedSessions.archiveAutomationDisabledMany,
-    archiveAutomationPaused: sharedSessions.archiveAutomationPaused,
-    archiveAutomationCheck: sharedSessions.archiveAutomationCheck,
+    archiveAutomationSkipped: automation.archiveAutomationSkipped,
+    archiveAutomationUnknown: automation.archiveAutomationUnknown,
+    archiveAutomationEnabledOne: automation.archiveAutomationEnabledOne,
+    archiveAutomationEnabledMany: automation.archiveAutomationEnabledMany,
+    archiveAutomationUnknownOne: automation.archiveAutomationUnknownOne,
+    archiveAutomationUnknownMany: automation.archiveAutomationUnknownMany,
+    archiveAutomationChangedOne: automation.archiveAutomationChangedOne,
+    archiveAutomationChangedMany: automation.archiveAutomationChangedMany,
+    archiveAutomationDisabledOne: automation.archiveAutomationDisabledOne,
+    archiveAutomationDisabledMany: automation.archiveAutomationDisabledMany,
+    archiveAutomationPaused: automation.archiveAutomationPaused,
+    archiveAutomationCheck: automation.archiveAutomationCheck,
     title: sharedSessions.title,
     subtitle: sharedSessions.subtitle,
     store: "Store: {path}",

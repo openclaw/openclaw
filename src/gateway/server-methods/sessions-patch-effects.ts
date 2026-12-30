@@ -4,6 +4,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { SessionEntryCommitContext } from "../../config/sessions/session-accessor.types.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import { archiveSubagentDescendants } from "../../config/sessions/session-subagent-archive.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { disableCronJobsBoundToSessions } from "../../cron/job-session-bindings.js";
@@ -155,8 +156,7 @@ export async function publishSessionPatchEffects(params: {
             current.canonicalKey !== sessionKey ||
             current.agentId !== target.targetAgentId ||
             current.storePath !== target.storePath ||
-            current.entry.sessionId !== sessionId ||
-            current.entry.lifecycleRevision !== lifecycleRevision ||
+            !isSameSessionOccurrence({ sessionId, lifecycleRevision }, current.entry) ||
             archivedAt === undefined ||
             current.entry.archivedAt !== archivedAt
           ) {

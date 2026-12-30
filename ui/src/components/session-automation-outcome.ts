@@ -1,9 +1,9 @@
 import type { SessionsPatchResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
-import { registerSessionOrganizationSharedEnglish } from "../i18n/locales/en-session-organization-shared.ts";
+import { registerSessionAutomationEnglish } from "../i18n/locales/en-session-automation.ts";
 import { showToast } from "../lib/toast.ts";
 
-registerSessionOrganizationSharedEnglish();
+registerSessionAutomationEnglish();
 
 export function notifyArchiveOutcome(
   result: SessionsPatchResult["automationPause"],
