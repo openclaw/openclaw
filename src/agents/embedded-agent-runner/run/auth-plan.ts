@@ -228,6 +228,24 @@ export async function prepareEmbeddedRunAuthPlan(params: {
           agentId: runParams.agentId,
         }) !== undefined),
   });
+  let savedSubscription = runParams.savedSubscription;
+  if (
+    savedSubscription &&
+    !lockedProfileId &&
+    attemptAuthProfileStore.profiles[savedSubscription.profileId]?.type === "token"
+  ) {
+    const { canUseSavedSubscription } = await import("../../auth-profiles/oauth.js");
+    const usable = await canUseSavedSubscription({
+      cfg: runParams.config,
+      agentDir: params.agentDir,
+      store: attemptAuthProfileStore,
+      profileId: savedSubscription.profileId,
+      signal: runParams.abortSignal,
+    });
+    if (!usable) {
+      savedSubscription = undefined;
+    }
+  }
   const createAuthPreparation = (): PreparedAgentRuntimeAuth => {
     const harness = params.getAgentHarness();
     const shared =
@@ -272,6 +290,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       metadataSnapshot: params.preparedModelRuntime?.metadataSnapshot,
       authProfileStore: attemptAuthProfileStore,
       sessionAuthProfileId: preferredProfileId,
+      savedSubscription,
       sessionAuthProfileSource: runParams.authProfileIdSource,
       allowAuthProfileFallback: runParams.allowAuthProfileFallback,
       harnessId: harness.id,
