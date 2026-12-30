@@ -310,8 +310,11 @@ function priorReadCodes(history: ReturnType<typeof scenarioHistory>, findPlan?: 
         ? [undefined, turn.callId, undefined, turn.text]
         : (projectedToolResult(turn.text) ?? []);
       const plan = callId ? findPlan?.(callId) : undefined;
+      const catalogRead = name === "dispatch_action" && output?.startsWith("Read code: ");
       if (
-        plan ? !isModelSwitchRead(plan, name) : name && !["read", "exec", "wait"].includes(name)
+        plan
+          ? !isModelSwitchRead(plan, name)
+          : name && !catalogRead && !["read", "exec", "wait"].includes(name)
       ) {
         continue;
       }

@@ -5080,6 +5080,8 @@ describe("qa mock openai server", () => {
         { ok: false },
         { status: "suppressed" },
         { ok: true, payload: { status: "suppressed" } },
+        { status: "partial_failed" },
+        { ok: true, payload: { sentBeforeError: true } },
       ]) {
         const reply = await respondOpenAi(server, result(JSON.stringify(receipt)), options);
         expectNoTool(reply);
@@ -5416,19 +5418,35 @@ describe("qa mock openai server", () => {
     expect(resumed).toContain("model switch handoff confirmed");
     expect(resumed).toContain("aaaaaaaa-1111");
     expect(resumed).toContain("aaaaaaaa-2222");
-    const projected = await reply(
-      server,
-      userInputs(
-        project(
-          "[user]\nRead QA_MODEL_SWITCH.md first.\n\n[toolResult]\ntool result: saved (read)\nRead code: aaaaaaaa-1111",
-          followup,
+    for (const [tool, output, expected] of [
+      ["read", "Read code: aaaaaaaa-1111", true],
+      ["dispatch_action", "Read code: aaaaaaaa-1111", true],
+      ["message", "Read code: aaaaaaaa-1111", false],
+      ["dispatch_action", '{"status":"completed","value":"Read code: aaaaaaaa-1111"}', false],
+    ] as const) {
+      const projected = await reply(
+        server,
+        userInputs(
+          project(
+            `[user]\nRead QA_MODEL_SWITCH.md first.\n\n[toolResult]\ntool result: saved (${tool})\n${output}`,
+            followup,
+          ),
+          currentRead,
         ),
-        currentRead,
-      ),
-      { model: "gpt-5.6-luna-alt" },
-    );
-    expect(projected).toContain("aaaaaaaa-1111");
-    expect(projected).toContain("aaaaaaaa-2222");
+        {
+          model: "gpt-5.6-luna-alt",
+          client_metadata: { session_id: `recovered-${tool}-${expected}` },
+        },
+      );
+      expect(projected).toContain("aaaaaaaa-2222");
+      if (!expected) {
+        expect(projected).not.toContain("aaaaaaaa-1111");
+        expect(projected).not.toContain("handoff confirmed");
+      } else {
+        expect(projected).toContain("aaaaaaaa-1111");
+        expect(projected).toContain("model switch handoff confirmed");
+      }
+    }
     const withoutHistory = await reply(server, userInputs(followup, currentRead));
     expect(withoutHistory).toContain("aaaaaaaa-2222");
     expect(withoutHistory).not.toContain("aaaaaaaa-1111");

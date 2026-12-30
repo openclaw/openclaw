@@ -744,7 +744,7 @@ export function readToolOutputState(
     const delivery = projectPluginMessageDeliveryFact(
       typeof payload === "string" ? parseToolOutputJson(payload) : payload,
     );
-    if (delivery && delivery.status !== "settled") {
+    if (delivery && (delivery.status !== "settled" || delivery.partialDelivery)) {
       return "failed";
     }
   }
