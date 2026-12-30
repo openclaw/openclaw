@@ -599,6 +599,7 @@ it.each([
   "spoken",
   "spoken with a command pending",
   "spoken before a second question",
+  "stopped after an update",
   "refused",
   "failed",
   "failed after an update",
@@ -745,10 +746,16 @@ it.each([
       }
       const followUps = () => sent().filter(({ callId }) => callId !== "storage");
       expect(followUps()).toEqual([]);
+      const stopped = mode === "stopped after an update";
+      if (stopped) {
+        await rpc("chat.abort", { sessionKey });
+      }
       finish.resolve();
       const outcome = failed
         ? "OpenClaw stopped before finishing. Details are in the chat."
-        : "already_delivered";
+        : stopped
+          ? "cancelled"
+          : "already_delivered";
       const expected =
         mode === "failed with two questions"
           ? [
@@ -767,7 +774,9 @@ it.each([
       const reasonFor = (callId: string) =>
         asOptionalRecord(bridge.submitToolResult.mock.calls.findLast(([id]) => id === callId)?.[1])
           ?.reason;
-      expect(reasonFor("wifi")).toBe(mode.startsWith("spoken") ? "steered_follow_up" : undefined);
+      const closesSilently =
+        stopped || mode.startsWith("spoken") || mode === "failed with two questions";
+      expect(reasonFor("wifi")).toBe(closesSilently ? "steered_follow_up" : undefined);
       expect(reasonFor("printer")).toBeUndefined();
       if (mode === "spoken with a command pending") {
         await submit("storage", "OpenClaw finished with no text.");

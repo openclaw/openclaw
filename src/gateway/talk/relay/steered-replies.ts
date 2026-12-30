@@ -89,7 +89,7 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
         progress && !sentReply,
       );
   }
-  const settleFollowUps = (resultFor: (id: string) => unknown, spokenResult?: unknown) => {
+  const settleFollowUps = (result: object, spokenResult?: unknown) => {
     const spokenId =
       spokenResult === undefined
         ? undefined
@@ -109,7 +109,9 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
       void submitRelayResult(
         session,
         id,
-        id === spokenId ? spokenResult : resultFor(id),
+        id === spokenId
+          ? spokenResult
+          : { ...result, ...(updatedFollowUps.has(id) ? { reason: "steered_follow_up" } : {}) },
         id === spokenId
           ? undefined
           : forced
@@ -158,20 +160,16 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
       session.harness.forcedConsults.markCancelled(forcedConsult);
     }
     if (signal.aborted) {
-      settleFollowUps(() => ({ status: "cancelled" }));
+      settleFollowUps({ status: "cancelled" });
     } else if (failed && isLive()) {
       settleFollowUps(
-        () =>
-          buildRealtimeVoiceAgentCancelProviderResult(
-            "OpenClaw cancelled this consult before completion. Do not restart it.",
-          ),
+        buildRealtimeVoiceAgentCancelProviderResult(
+          "OpenClaw cancelled this consult before completion. Do not restart it.",
+        ),
         { result: REALTIME_VOICE_AGENT_CONSULT_UNFINISHED_TEXT },
       );
     } else {
-      settleFollowUps((id) => ({
-        ...buildAlreadyDeliveredToolResult(),
-        ...(updatedFollowUps.has(id) ? { reason: "steered_follow_up" } : {}),
-      }));
+      settleFollowUps(buildAlreadyDeliveredToolResult());
     }
   };
   unsubscribes.push(

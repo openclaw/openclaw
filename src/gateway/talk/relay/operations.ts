@@ -358,7 +358,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
   const quiet = stopped ? suppressedToolResultOptions(session) : undefined;
   const requestedOptions = quiet ?? params.options;
   const resultToSubmit =
-    stopped && !quiet
+    stopped && !quiet && asOptionalRecord(params.result)?.reason !== "steered_follow_up"
       ? buildRealtimeVoiceAgentCancelProviderResult(REALTIME_VOICE_AGENT_CHAT_STOP_MESSAGE)
       : params.result;
   const { result: settled, onAccepted: onLateResultAccepted } =
