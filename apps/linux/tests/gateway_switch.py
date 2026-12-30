@@ -746,6 +746,9 @@ class GatewaySwitchFixture(GatewayFixture):
         record("restart keeps an explicit fallback behind an offline first choice")
 
         preferences.write_bytes(generic)
+        # The existing shared slot leads the index. The explicit generic
+        # preference must still win outside each desktop after repair.
+        listed = cache.read_bytes()
         for session in ("LXQt", "XFCE"):
             if session == "XFCE":
                 unavailable.unlink()
@@ -757,13 +760,17 @@ class GatewaySwitchFixture(GatewayFixture):
             if session == "XFCE" and self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
                 raise RuntimeError("XDG did not fall through to the generic default")
             app = restart_for_registration()
-            expect_current_handler(declaration="")
+            expect_current_handler()
+            if cache.read_bytes() != listed:
+                raise RuntimeError("The desktop-specific repair changed a shared index slot")
             if session == "XFCE" and self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
                 raise RuntimeError("XDG did not recover the desktop-specific first choice")
             if preferences.read_bytes() != generic or backend.read_bytes() != single_default or attempted.exists():
                 raise RuntimeError("Launcher repair changed a desktop or generic preference")
             del os.environ["XDG_CURRENT_DESKTOP"]
             expect_handler(launcher.name)
+            if session == "XFCE" and self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
+                raise RuntimeError("The repaired shared slot displaced the explicit generic default")
             backend.unlink()
         preferences.write_bytes(single_default)
         write_launcher(binary.name)

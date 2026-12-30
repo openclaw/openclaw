@@ -1200,12 +1200,12 @@ pub(crate) fn register_linux(
             ..
         }
     ) && default.is_ok();
-    // A desktop-specific repair must not erase the only shared route.
-    // XDG can still use that entry while GIO falls back to a quoted app.
+    // Both lookups can temporarily select a desktop-only fallback during
+    // a move. The shared index and declaration outlive that session.
+    // Without the file, only restore the slot when no other app works.
     let shared = !removed
         && prior_order.first() == Some(&generated)
-        && (!installed || advertises)
-        && (current.is_none() || (installed && default.as_deref().is_ok_and(|id| id == generated)));
+        && (advertises || (!installed && current.is_none()));
     let mut defer = selection_only && !installed && !shared;
     let mut record_only = false;
     let (exec, write_launcher) = if installed {
@@ -1335,7 +1335,7 @@ pub(crate) fn register_linux(
         // A wrapper can be eligible for discovery long after the user
         // cleared a removal. Recheck on each launch: a system router
         // that kept us out of the user cache may have gone away.
-        if association && exec.is_none() {
+        if association && !selection_only && exec.is_none() {
             let append = !cached
                 && ((restore && shared_router) || matches!(action, Registration::Repair) || offer);
             let front = recover_xdg || missing_backup;
