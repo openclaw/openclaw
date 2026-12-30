@@ -1,78 +1,38 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core";
-import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
+import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
 import { stripHeartbeatToken } from "../auto-reply/heartbeat.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
 import { isSilentReplyText } from "../auto-reply/tokens.js";
 
 function extractVisibleMarkdownText(text: string): string {
-  const lines = text.split(/\r?\n/);
-  const outsideLines: string[] = [];
-  const fencedChunks: string[] = [];
-  let openFence: { char: string; length: number; quoteDepth: number } | undefined;
-  let currentFenceLines: string[] = [];
-
-  for (const line of lines) {
-    const quotePrefixMatch = /^(?: {0,3}>[ \t]?)+/.exec(line);
-    const quotePrefix = quotePrefixMatch?.[0] ?? "";
-    const quoteDepth = quotePrefix ? (quotePrefix.match(/>/g)?.length ?? 0) : 0;
-    const unquoted = quotePrefix ? line.slice(quotePrefix.length) : line;
-
-    if (!openFence) {
-      const openMatch = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/.exec(unquoted);
-      const marker = openMatch?.[1];
-      const fenceChar = marker?.[0];
-      const info = openMatch?.[2] ?? "";
-      if (marker && fenceChar && (fenceChar === "~" || !info.includes("`"))) {
-        openFence = { char: fenceChar, length: marker.length, quoteDepth };
-        currentFenceLines = [];
-        continue;
-      }
-      outsideLines.push(line);
-      continue;
-    }
-    if (openFence.quoteDepth > 0 && quoteDepth < openFence.quoteDepth) {
-      const body = currentFenceLines.join("\n").trim();
-      if (body) {
-        fencedChunks.push(body);
-      }
-      openFence = undefined;
-      currentFenceLines = [];
-      outsideLines.push(line);
-      continue;
-    }
-    const contentLine = openFence.quoteDepth > 0 ? unquoted : line;
-    const closeMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(contentLine);
-    const closer = closeMatch?.[1];
-    if (closer && closer[0] === openFence.char && closer.length >= openFence.length) {
-      const body = currentFenceLines.join("\n").trim();
-      if (body) {
-        fencedChunks.push(body);
-      }
-      openFence = undefined;
-      currentFenceLines = [];
-      continue;
-    }
-    currentFenceLines.push(contentLine);
+  const ir = markdownToIR(text, {
+    autolink: false,
+    blockquotePrefix: "",
+    headingStyle: "none",
+    horizontalRuleText: "",
+    linkify: false,
+    tableMode: "bullets",
+  });
+  const markerRanges = (ir.listItems ?? [])
+    .flatMap((item) => [item.listMarker, item.taskMarker])
+    .filter((range): range is { start: number; end: number } =>
+      Boolean(range && range.end > range.start),
+    )
+    .toSorted((a, b) => a.start - b.start);
+  if (markerRanges.length === 0) {
+    return ir.text.trim();
   }
-  if (openFence) {
-    const body = currentFenceLines.join("\n").trim();
-    if (body) {
-      fencedChunks.push(body);
+  let output = "";
+  let cursor = 0;
+  for (const range of markerRanges) {
+    if (range.start > cursor) {
+      output += ir.text.slice(cursor, range.start);
+    }
+    if (range.end > cursor) {
+      cursor = range.end;
     }
   }
-
-  const outsideText = outsideLines
-    .join("\n")
-    .replace(/`{3,}([^\r\n]*?)`{3,}/g, (_match, inner: string) => {
-      const trimmed = inner.trim();
-      if (trimmed) {
-        fencedChunks.push(trimmed);
-      }
-      return " ";
-    });
-  const plainOutside = flattenMarkdownToPlainText(outsideText).trim();
-  const visibleParts = [...(plainOutside ? [plainOutside] : []), ...fencedChunks];
-  return visibleParts.join("\n").trim();
+  return (output + ir.text.slice(cursor)).trim();
 }
 
 export function normalizeCronCompletionText(value: unknown): string | undefined {

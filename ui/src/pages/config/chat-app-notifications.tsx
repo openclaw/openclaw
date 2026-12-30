@@ -19,7 +19,7 @@ function detailLevel(value: string): WebPushDetailLevel {
   return value === "identified" || value === "detailed" ? value : "private";
 }
 
-export function ChatAppNotifications() {
+export function ChatAppNotifications(sectionProps: { deferRender?: boolean }) {
   const context = useOptionalApplication();
   const { owner: state, view } = projectCallbackOwner(
     (publish) =>
@@ -137,7 +137,7 @@ export function ChatAppNotifications() {
     );
   };
   return (
-    <Show when={view.read().visible}>
+    <Show when={!sectionProps.deferRender && view.read().visible}>
       <section class="settings-section">
         <SettingsSectionHeader title={t("configView.notifications.chatApps")} />
         <p class="settings-row__desc">{t("configView.notifications.chatAppsHint")}</p>

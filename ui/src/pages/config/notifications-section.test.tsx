@@ -893,3 +893,117 @@ it("recovers from a rejected initial Web Push read instead of sticking on the lo
     );
   });
 });
+
+it("keeps the same Chat apps owner mounted and preserves an in-flight save when a Web Push refresh rejects", async () => {
+  const host = document.body.appendChild(document.createElement("openclaw-toast-host"));
+  onTestFinished(() => host.remove());
+  const chatSave = createDeferred();
+  let channelStatusCalls = 0;
+  const request = vi.fn(async (method: string) => {
+    if (method === "channels.status") {
+      channelStatusCalls += 1;
+      return {
+        ts: 1,
+        channelOrder: ["telegram"],
+        channelLabels: { telegram: "Telegram" },
+        channels: {},
+        channelAccounts: { telegram: [{ accountId: "default", allowFrom: [] }] },
+        channelDefaultAccountId: { telegram: "default" },
+      };
+    }
+    if (method === "users.channelIdentity") {
+      return {
+        status: "ready",
+        accounts: [{ accountId: "default", available: true, senderIds: ["42"] }],
+      };
+    }
+    if (method === "users.prefs.get") {
+      return {
+        status: "ok",
+        entries: {
+          "notifications.channels.v1": {
+            accounts: { '["telegram","default","42"]': { enabled: true } },
+          },
+        },
+      };
+    }
+    if (method === "users.prefs.set") {
+      await chatSave.promise;
+      return { status: "conflict" };
+    }
+    return {};
+  });
+  const client = createTestGatewayClient(request);
+  const source = createApplicationGateway({
+    client,
+    phase: "connected",
+    offlineStable: false,
+    selfUser: { id: "profile-owner" },
+    hello: {
+      server: { connId: "conn-1" },
+      auth: { role: "operator", scopes: ["operator.admin"] },
+    },
+    canvasPluginSurfaceUrl: null,
+    assistantAgentId: "main",
+    sessionKey: "main",
+    lastError: null,
+    lastErrorCode: null,
+  } as unknown as Parameters<typeof createApplicationGateway>[0]);
+  const { wrapper: Provider } = createSolidApplicationContextProvider({
+    gateway: source.gateway,
+  } as unknown as ApplicationContext);
+  const initialRead = createDeferred();
+  const [current, setCurrent] = createSignal<WebPushSnapshot>({
+    ...webPush(),
+    read: initialRead.promise,
+  });
+  const retired = new Promise<void>(() => {});
+  const view = mountSolid(() => (
+    <Provider>
+      <NotificationsSection
+        connected={true}
+        presentationRetired={() => retired}
+        webPush={current()}
+      />
+    </Provider>
+  ));
+  initialRead.resolve();
+  await waitForSolid(() => {
+    expect(view.container.textContent).toContain("Telegram · 42");
+  });
+  const chatToggle = expectDefined(
+    view.container.querySelector<HTMLInputElement>(
+      '[id="notifications.chatApps.enabled.telegram.default.42"] input[type="checkbox"]',
+    ),
+    "chat toggle",
+  );
+  const chatSectionBefore = chatToggle.closest("section.settings-section");
+  expect(chatSectionBefore).not.toBeNull();
+  expect(channelStatusCalls).toBe(1);
+
+  chatToggle.click();
+  await waitForSolid(() => {
+    expect(request).toHaveBeenCalledWith("users.prefs.set", expect.anything(), expect.anything());
+  });
+
+  const failedRefresh = createDeferred();
+  setCurrent({ ...webPush(), read: failedRefresh.promise });
+  flush();
+  failedRefresh.reject(new Error("Example refresh failure"));
+  await waitForSolid(() => {
+    expect(view.container.textContent).toContain(
+      "Couldn’t load notification preferences. Reload this page to try again.",
+    );
+  });
+
+  const chatSectionAfter = view.container
+    .querySelector('[id="notifications.chatApps.enabled.telegram.default.42"]')
+    ?.closest("section.settings-section");
+  expect(chatSectionAfter).toBe(chatSectionBefore);
+  expect(channelStatusCalls).toBe(1);
+
+  chatSave.resolve();
+  await waitForSolid(() => {
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+  });
+});

@@ -366,35 +366,17 @@ function WebPushStatusSection(props: {
 function WebPushSection(props: {
   push: NonNullable<NotificationsSectionProps["webPush"]>;
   actions: NotificationsSectionProps;
+  awaitingInitialBootstrap: boolean;
 }) {
-  const context = useOptionalApplication();
-  const gateway = context ? projectOwner(context.gateway, (owner) => owner.snapshot) : null;
-  const awaitingInitialBootstrap = createMemo(() => {
-    if (
-      !props.push.supported ||
-      props.push.subscription !== "unknown" ||
-      props.push.preferences ||
-      props.push.error ||
-      props.push.read
-    ) {
-      return false;
-    }
-    const snapshot = gateway?.read();
-    return (
-      snapshot?.phase === "connecting" ||
-      snapshot?.phase === "starting" ||
-      (snapshot?.phase === "connected" && snapshot.client !== null)
-    );
-  });
   const read = createMemo(() =>
-    awaitingInitialBootstrap() ? PENDING_INITIAL_WEB_PUSH_READ : props.push.read,
+    props.awaitingInitialBootstrap ? PENDING_INITIAL_WEB_PUSH_READ : props.push.read,
   );
   const initialStatusPending = () =>
     props.push.supported &&
     props.push.subscription === "unknown" &&
     !props.push.preferences &&
     !props.push.error &&
-    (awaitingInitialBootstrap() || props.push.read !== undefined);
+    (props.awaitingInitialBootstrap || props.push.read !== undefined);
   const [preferences, setPreferences] = createOptimistic(() => props.push.preferences);
   const [saving, setSaving] = createOptimistic(false, { equals: false });
   const present = action(function* (
@@ -448,7 +430,6 @@ function WebPushSection(props: {
               />
             </Show>
             <SettingsRow info title={t("configView.notifications.preferencesUnavailable")} />
-            <ChatAppNotifications />
           </>
         )}
       >
@@ -524,7 +505,6 @@ function WebPushSection(props: {
               </div>
             )}
           </Show>
-          <ChatAppNotifications />
         </Loading>
       </Errored>
     </>
@@ -532,6 +512,59 @@ function WebPushSection(props: {
 }
 
 export function NotificationsSection(props: NotificationsSectionProps) {
+  const context = useOptionalApplication();
+  const gateway = context ? projectOwner(context.gateway, (owner) => owner.snapshot) : null;
+  const awaitingInitialBootstrap = createMemo(() => {
+    const push = props.webPush;
+    if (
+      props.nativeNotifications ||
+      !push ||
+      !push.supported ||
+      push.subscription !== "unknown" ||
+      push.preferences ||
+      push.error ||
+      push.read
+    ) {
+      return false;
+    }
+    const snapshot = gateway?.read();
+    return (
+      snapshot?.phase === "connecting" ||
+      snapshot?.phase === "starting" ||
+      (snapshot?.phase === "connected" && snapshot.client !== null)
+    );
+  });
+  let webPushSettledOnce = false;
+  const initialWebPushPending = createMemo(
+    () => {
+      if (webPushSettledOnce) {
+        return false;
+      }
+      const push = props.webPush;
+      if (props.nativeNotifications || !push || !push.supported) {
+        webPushSettledOnce = true;
+        return false;
+      }
+      if (push.read) {
+        return push.read.then(
+          () => {
+            webPushSettledOnce = true;
+            return false;
+          },
+          () => {
+            webPushSettledOnce = true;
+            return false;
+          },
+        );
+      }
+      if (awaitingInitialBootstrap()) {
+        return PENDING_INITIAL_WEB_PUSH_READ;
+      }
+      webPushSettledOnce = true;
+      return false;
+    },
+    { loadingValue: true },
+  );
   return (
     <SettingsPage>
       <Show
@@ -540,39 +573,35 @@ export function NotificationsSection(props: NotificationsSectionProps) {
           <Show
             when={props.webPush}
             fallback={
-              <>
-                <NotificationSection
-                  title={t("configView.notifications.title")}
-                  status={
-                    <SettingsStatus
-                      kind="muted"
-                      label={t("configView.notifications.unavailable")}
-                    />
-                  }
-                >
-                  <div class="settings-row" data-settings-info>
-                    <div class="settings-row__text">
-                      <span class="settings-row__desc">
-                        {t("configView.notifications.unavailableHint")}
-                      </span>
-                    </div>
+              <NotificationSection
+                title={t("configView.notifications.title")}
+                status={
+                  <SettingsStatus kind="muted" label={t("configView.notifications.unavailable")} />
+                }
+              >
+                <div class="settings-row" data-settings-info>
+                  <div class="settings-row__text">
+                    <span class="settings-row__desc">
+                      {t("configView.notifications.unavailableHint")}
+                    </span>
                   </div>
-                </NotificationSection>
-                <ChatAppNotifications />
-              </>
+                </div>
+              </NotificationSection>
             }
           >
-            {(push) => <WebPushSection push={push()} actions={props} />}
+            {(push) => (
+              <WebPushSection
+                push={push()}
+                actions={props}
+                awaitingInitialBootstrap={awaitingInitialBootstrap()}
+              />
+            )}
           </Show>
         }
       >
-        {(native) => (
-          <>
-            <NativeNotificationSection native={native()} actions={props} />
-            <ChatAppNotifications />
-          </>
-        )}
+        {(native) => <NativeNotificationSection native={native()} actions={props} />}
       </Show>
+      <ChatAppNotifications deferRender={initialWebPushPending()} />
     </SettingsPage>
   );
 }

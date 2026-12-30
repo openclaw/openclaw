@@ -51,6 +51,8 @@ describe("normalizeCronCompletionText", () => {
     { label: "language-tagged fenced JSON", input: '```json\n{"status":"ok"}\n```' },
     { label: "tilde fenced report", input: "~~~text\nBackup complete\n~~~" },
     { label: "blockquoted fenced report", input: "> ```\n> Backup complete\n> ```" },
+    { label: "list-nested fenced report", input: '- ```json\n  {"status":"ok"}\n  ```' },
+    { label: "ordered list-nested fenced report", input: "1. ```\n   Backup complete\n   ```" },
     { label: "four-backtick fenced report", input: "````md\n```nested```\n````" },
     { label: "single-line triple-backtick report", input: "```Backup complete```" },
     {
@@ -69,13 +71,18 @@ describe("normalizeCronCompletionText", () => {
     { label: "quoted heartbeat token", input: "> `HEARTBEAT_OK`" },
     { label: "fenced heartbeat token", input: "```\nHEARTBEAT_OK\n```" },
     { label: "blockquoted fenced heartbeat token", input: "> ```\n> HEARTBEAT_OK\n> ```" },
+    { label: "list-nested fenced heartbeat token", input: "- ```\n  HEARTBEAT_OK\n  ```" },
     { label: "single-line fenced heartbeat token", input: "```HEARTBEAT_OK```" },
     { label: "bare silent reply token", input: "NO_REPLY" },
     { label: "formatted silent reply token", input: "**NO_REPLY**" },
     { label: "fenced silent reply token", input: "```\nNO_REPLY\n```" },
+    { label: "list-nested fenced silent reply token", input: "- ```\n  NO_REPLY\n  ```" },
     { label: "empty code fence", input: "```\n```" },
     { label: "language-only empty code fence", input: "```json\n   \n```" },
     { label: "empty tilde fence", input: "~~~\n~~~" },
+    { label: "empty list-nested code fence", input: "- ```json\n  ```" },
+    { label: "empty ordered list-nested code fence", input: "1. ```json\n   ```" },
+    { label: "empty blockquoted list-nested code fence", input: "> - ```json\n>   ```" },
   ])("suppresses silent or empty text for $label", ({ input }) => {
     expect(normalizeCronCompletionText(input)).toBeUndefined();
   });
