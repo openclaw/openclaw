@@ -7,7 +7,7 @@ import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-rea
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { chatSessionListResponse } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { installScriptedRfbServer } from "./desktop-rfb-test-support.ts";
+import { createRfbCursor, installScriptedRfbServer } from "./desktop-rfb-test-support.ts";
 import { workerDesktop } from "./panel-fixtures.test-support.ts";
 
 const realVncWsUrl = process.env.OPENCLAW_DESKTOP_REAL_VNC_WS_URL?.trim() || null;
@@ -358,6 +358,58 @@ suite.define(() => {
       );
     },
   );
+
+  it("keeps the noVNC pointer above the fullscreen desktop on a touch device", async () => {
+    await suite.withPage({ hasTouch: true, serviceWorkers: "block" }, async ({ page }) => {
+      await installMockGateway(page, {
+        featureMethods: ["desktop.observe", "environments.list"],
+        methodResponses: {
+          "sessions.list": sessionsList(),
+          "environments.list": { environments: [workerDesktopEnvironment] },
+          "desktop.observe": {
+            transport: "rfb",
+            wsPath: "/desktop/observe?token=control",
+            expiresAtMs: 60_000,
+            control: true,
+          },
+        },
+      });
+      const panel = await openDesktopPanel(page);
+      const rfb = await installScriptedRfbServer(page);
+      await panel.getByRole("button", { name: "Connect", exact: true }).click();
+      await expect.poll(() => rfb.events()).toContain("authenticated:1");
+      await rfb.send([createRfbCursor()]);
+      const pointer = page.locator("body > canvas");
+      const raised = () => pointer.evaluate((element) => element.matches(":popover-open"));
+      const fullscreen = panel.locator(".desktop-fullscreen-button");
+      const expectPointerAtMouse = async () => {
+        const box = await panel.locator(".desktop-surface canvas").boundingBox();
+        if (!box) {
+          throw new Error("Desktop canvas geometry is unavailable");
+        }
+        const x = Math.round(box.x + box.width / 2);
+        const y = Math.round(box.y + box.height / 2);
+        await page.mouse.move(x, y);
+        await expect.poll(() => pointer.boundingBox()).toEqual({ x, y, width: 32, height: 32 });
+      };
+      await expect.poll(() => pointer.evaluate((element) => element.clientWidth)).toBe(32);
+      expect(await raised()).toBe(false);
+
+      for (let cycle = 0; cycle < 2; cycle++) {
+        await fullscreen.click();
+        await expect.poll(raised).toBe(true);
+        await expectPointerAtMouse();
+        await fullscreen.click();
+        await expect.poll(raised).toBe(false);
+        await expectPointerAtMouse();
+      }
+
+      await fullscreen.click();
+      await expect.poll(raised).toBe(true);
+      await panel.getByRole("button", { name: "Disconnect", exact: true }).click();
+      await expect.poll(() => pointer.count()).toBe(0);
+    });
+  });
 
   it.each(["unavailable", "denied"])("reports %s fullscreen requests", async (mode) => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {

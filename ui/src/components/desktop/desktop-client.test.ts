@@ -27,6 +27,7 @@ function createFakeRfb() {
     readonly disconnect = vi.fn();
     readonly sendKey = vi.fn();
     autoFirstImage = true;
+    readonly _cursor = { _canvas: document.createElement("canvas") };
     _display: NoVncFirstImageHost["_display"] = {
       width: 2,
       height: 2,

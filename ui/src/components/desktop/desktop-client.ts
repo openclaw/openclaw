@@ -5,6 +5,7 @@ import { isApplePlatform } from "../../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { DesktopSizingMode } from "./desktop-panel-state.ts";
 import { openDesktopSocket } from "./desktop-socket.ts";
+import { keepNoVncCursorAboveFullscreen, type NoVncCursorHost } from "./novnc-cursor.ts";
 import { observeNoVncFirstImage, type NoVncFirstImageHost } from "./novnc-first-image.ts";
 
 export type DesktopDisconnectDetail = {
@@ -108,6 +109,7 @@ export type DesktopConnectionHandle = {
 };
 
 type RfbClient = EventTarget &
+  NoVncCursorHost &
   NoVncFirstImageHost & {
     background: string;
     disconnect(): void;
@@ -171,6 +173,7 @@ export class DesktopClient {
       viewport.dispose();
       throw error;
     }
+    const stopCursor = keepNoVncCursorAboveFullscreen(rfb, options.target);
     rfb.background = options.background ?? getComputedStyle(options.target).backgroundColor;
     // Authentication is not proof of a usable image; noVNC must not grab input yet.
     rfb.viewOnly = true;
@@ -352,6 +355,7 @@ export class DesktopClient {
       disableInput();
       stopInputTracking();
       stopSocketClose();
+      stopCursor();
       stopRfb.forEach((stop) => stop());
       viewport.dispose();
     };
