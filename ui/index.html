@@ -836,117 +836,48 @@
       }
 
       :is(
-          html[data-openclaw-boot-route="settings"] #openclaw-boot-shell,
-          .connect-splash[data-route="settings"],
-          html[data-openclaw-boot-route="sessions"] #openclaw-boot-shell,
-          .connect-splash[data-route="sessions"],
-          html[data-openclaw-boot-route="cron"] #openclaw-boot-shell,
-          .connect-splash[data-route="cron"]
-        )
-        .loading-skeleton {
-        padding: 6px 20px 32px;
-      }
+        html:not([data-openclaw-boot-chat], [data-openclaw-boot-route="new"]) #openclaw-boot-shell,
+        .connect-splash[data-route]:not([data-chat], [data-route="new"]),
+        .lazy-view-state--loading:not([data-chat], [aria-busy="true"])
+      ) {
+        & .loading-skeleton {
+          padding: 6px 20px 32px;
+        }
 
-      :is(
-          html[data-openclaw-boot-route="settings"] #openclaw-boot-shell,
-          .connect-splash[data-route="settings"],
-          html[data-openclaw-boot-route="sessions"] #openclaw-boot-shell,
-          .connect-splash[data-route="sessions"],
-          html[data-openclaw-boot-route="cron"] #openclaw-boot-shell,
-          .connect-splash[data-route="cron"]
-        )
-        .loading-skeleton__header {
-        width: min(100%, 1120px);
-        height: 40px;
-        justify-content: center;
-        margin: 0 auto;
-        padding: 0;
-        border: 0;
-      }
+        & .loading-skeleton__header {
+          width: min(100%, 1120px);
+          height: 40px;
+          justify-content: center;
+          margin: 0 auto;
+          padding: 0;
+          border: 0;
+        }
 
-      :is(
-          html[data-openclaw-boot-route="settings"] #openclaw-boot-shell,
-          .connect-splash[data-route="settings"],
-          html[data-openclaw-boot-route="sessions"] #openclaw-boot-shell,
-          .connect-splash[data-route="sessions"],
-          html[data-openclaw-boot-route="cron"] #openclaw-boot-shell,
-          .connect-splash[data-route="cron"]
-        )
-        .loading-skeleton__header
-        .loading-skeleton__avatar,
-      :is(
-          html[data-openclaw-boot-route="settings"] #openclaw-boot-shell,
-          .connect-splash[data-route="settings"],
-          html[data-openclaw-boot-route="sessions"] #openclaw-boot-shell,
-          .connect-splash[data-route="sessions"],
-          html[data-openclaw-boot-route="cron"] #openclaw-boot-shell,
-          .connect-splash[data-route="cron"]
-        )
-        .loading-skeleton__message
-        .loading-skeleton__avatar,
-      :is(
-          html[data-openclaw-boot-route="settings"] #openclaw-boot-shell,
-          .connect-splash[data-route="settings"],
-          html[data-openclaw-boot-route="sessions"] #openclaw-boot-shell,
-          .connect-splash[data-route="sessions"],
-          html[data-openclaw-boot-route="cron"] #openclaw-boot-shell,
-          .connect-splash[data-route="cron"]
-        )
-        .loading-skeleton__composer {
-        display: none;
-      }
+        & .loading-skeleton__avatar,
+        & .loading-skeleton__composer {
+          display: none;
+        }
 
-      :is(
-          html[data-openclaw-boot-route="settings"] #openclaw-boot-shell,
-          .connect-splash[data-route="settings"],
-          html[data-openclaw-boot-route="sessions"] #openclaw-boot-shell,
-          .connect-splash[data-route="sessions"],
-          html[data-openclaw-boot-route="cron"] #openclaw-boot-shell,
-          .connect-splash[data-route="cron"]
-        )
-        .loading-skeleton__title {
-        height: 26px;
-        width: 180px;
-      }
+        & .loading-skeleton__title {
+          height: 26px;
+          width: 180px;
+        }
 
-      :is(
-          html[data-openclaw-boot-route="settings"] #openclaw-boot-shell,
-          .connect-splash[data-route="settings"],
-          html[data-openclaw-boot-route="sessions"] #openclaw-boot-shell,
-          .connect-splash[data-route="sessions"],
-          html[data-openclaw-boot-route="cron"] #openclaw-boot-shell,
-          .connect-splash[data-route="cron"]
-        )
-        .loading-skeleton__messages {
-        flex: none;
-        gap: 24px;
-        width: min(100%, 1120px);
-        margin-top: 32px;
-      }
+        & .loading-skeleton__messages {
+          flex: none;
+          gap: 24px;
+          width: min(100%, 1120px);
+          margin-top: 32px;
+        }
 
-      :is(
-          html[data-openclaw-boot-route="settings"] #openclaw-boot-shell,
-          .connect-splash[data-route="settings"],
-          html[data-openclaw-boot-route="sessions"] #openclaw-boot-shell,
-          .connect-splash[data-route="sessions"],
-          html[data-openclaw-boot-route="cron"] #openclaw-boot-shell,
-          .connect-splash[data-route="cron"]
-        )
-        .loading-skeleton__message {
-        width: 100%;
-        gap: 24px;
-      }
+        & .loading-skeleton__message {
+          width: 100%;
+          gap: 24px;
+        }
 
-      :is(
-          html[data-openclaw-boot-route="settings"] #openclaw-boot-shell,
-          .connect-splash[data-route="settings"],
-          html[data-openclaw-boot-route="sessions"] #openclaw-boot-shell,
-          .connect-splash[data-route="sessions"],
-          html[data-openclaw-boot-route="cron"] #openclaw-boot-shell,
-          .connect-splash[data-route="cron"]
-        )
-        .loading-skeleton__message--user {
-        align-self: stretch;
+        & .loading-skeleton__message--user {
+          align-self: stretch;
+        }
       }
 
       :is(

@@ -260,6 +260,11 @@ suite.define(() => {
     };
 
     try {
+      await page.goto(`${suite.server.baseUrl}focus/desktop`, { waitUntil: "commit" });
+      const desktop = page.locator("#openclaw-boot-shell");
+      await desktop.locator(".loading-skeleton__title").waitFor();
+      expect(await desktop.locator(".loading-skeleton__avatar:visible").count()).toBe(0);
+      expect(await desktop.locator(".loading-skeleton__composer").isVisible()).toBe(false);
       await page.goto(`${suite.server.baseUrl}chat?session=main`, { waitUntil: "commit" });
       const initial = await placeholderFrame(page.locator("#openclaw-boot-shell"), "document");
       entryModule.resolve();
