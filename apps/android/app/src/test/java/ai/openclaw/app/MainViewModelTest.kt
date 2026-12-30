@@ -102,7 +102,15 @@ class MainViewModelTest {
         withContext(Dispatchers.Main) { viewModel.patchChatSession(ChatSessionPatch(key = "agent:main:child", category = "Work")) }
       }
 
-      assertEquals("Could not update this thread. Try again.", ShadowToast.getTextOfLatestToast())
+      assertEquals("Could not update this thread. Reconnect and try again.", ShadowToast.getTextOfLatestToast())
+
+      val display = ReflectionHelpers.getField<MutableStateFlow<GatewayConnectionDisplay>>(runtime, "_gatewayConnectionDisplay")
+      display.value = display.value.copy(isConnected = true)
+      assertTrue(waitUntil { viewModel.isConnected.value })
+      drainWithMainLooper {
+        withContext(Dispatchers.Main) { viewModel.patchChatSession(ChatSessionPatch(key = "agent:main:child", category = "Work")) }
+      }
+      assertEquals("Could not update this thread. It may have moved, so open its menu again.", ShadowToast.getTextOfLatestToast())
 
       ShadowToast.reset()
       drainWithMainLooper {

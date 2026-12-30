@@ -1758,7 +1758,13 @@ class MainViewModel internal constructor(
   internal suspend fun patchChatSession(patch: ChatSessionPatch) {
     if (ensureRuntime().chat.patchSession(patch)) return
     currentCoroutineContext().ensureActive()
-    Toast.makeText(getApplication(), nativeString("Could not update this thread. Try again."), Toast.LENGTH_LONG).show()
+    val message =
+      if (isConnected.value) {
+        nativeString("Could not update this thread. It may have moved, so open its menu again.")
+      } else {
+        nativeString("Could not update this thread. Reconnect and try again.")
+      }
+    Toast.makeText(getApplication(), message, Toast.LENGTH_LONG).show()
   }
 
   suspend fun deleteChatSession(
