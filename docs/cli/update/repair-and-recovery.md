@@ -14,14 +14,15 @@ What to do when [`openclaw update`](/cli/update) fails or leaves the Gateway sto
 
 ## Before you upgrade
 
-Keep the same service account, profile, and state/config paths throughout.
+Keep the service account, profile, and state/config paths unchanged.
 
 1. Create a [verified backup](#before-updating-create-a-verified-backup).
-2. Check that the CLI and Gateway use the same installation: `openclaw gateway status --deep`.
-3. Check that your Node version is [supported](/install/node). The service can use a different Node than your shell.
-4. Run `openclaw update --dry-run` and fix what it names.
+2. Confirm CLI and Gateway installations match with `openclaw gateway status --deep`.
+3. Check the [service's Node version](/install/node), which may differ from your shell's.
+4. Resolve issues from `openclaw update --dry-run`.
+5. Shared `none`/`ro` sandboxes get dedicated workspaces. [Restore previous shared files](/gateway/sandboxing/workspace-access#recover-a-previous-shared-workspace). Save needed container files before upgrading if pruning is due.
 
-If the CLI and Gateway differ, find each installation with `type -a openclaw node`, or `Get-Command openclaw -All` and `Get-Command node -All` on Windows.
+Find mismatched installations with `type -a openclaw node`, or `Get-Command openclaw -All` and `Get-Command node -All` on Windows.
 
 ### Before updating: create a verified backup
 

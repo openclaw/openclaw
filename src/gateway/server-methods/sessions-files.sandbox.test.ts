@@ -864,11 +864,24 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             await expectContent("shared.txt", "shared bytes", admin, adminKey);
             const checkout = state.path("alternate-checkout");
             await fs.symlink(state.workspaceDir, checkout, "dir");
-            cfg.agents!.entries!.other = { workspace: shared.sandboxWorkspaceDir };
-            setRuntimeConfigSnapshot(cfg);
-            await expect(request("list", { sessionKey: adminKey }, admin)).rejects.toThrow(
-              /overlaps an agent workspace/u,
+            const sharedCheckout = path.join(shared.sandboxWorkspaceDir, "agent-checkout");
+            await fs.symlink(state.workspaceDir, sharedCheckout, "dir");
+            const sharedCaseCheckout = path.join(
+              path.dirname(shared.sandboxWorkspaceDir),
+              "SHARED-A4D26868",
+              "agent-checkout",
             );
+            const sharedWorkspaces = [shared.sandboxWorkspaceDir, sharedCheckout];
+            if (syncFs.existsSync(sharedCaseCheckout)) {
+              sharedWorkspaces.push(sharedCaseCheckout);
+            }
+            for (const workspace of sharedWorkspaces) {
+              cfg.agents!.entries!.other = { workspace };
+              setRuntimeConfigSnapshot(cfg);
+              await expect(request("list", { sessionKey: adminKey }, admin)).rejects.toThrow(
+                /overlaps an agent workspace/u,
+              );
+            }
             cfg.agents!.entries!.other.workspace = checkout;
             setRuntimeConfigSnapshot(cfg);
             await expectContent("shared.txt", "shared bytes", admin, adminKey);

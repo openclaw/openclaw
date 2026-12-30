@@ -342,6 +342,9 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
         const leaf = identity?.realPath ?? resolvePathViaExistingAncestorSync(params.workspaceDir);
         const inspected = new Set<string>();
         const contains = async (pathname: string) => {
+          if (isPathInside(params.workspaceDir, pathname)) {
+            return true;
+          }
           const candidate = resolvePathViaExistingAncestorSync(pathname);
           if (isPathInside(leaf, candidate)) {
             return true;
@@ -349,14 +352,24 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
           if (!identity) {
             return false;
           }
-          for (const ancestor of directoryAncestors(candidate)) {
-            if (inspected.has(ancestor)) {
-              break;
-            }
-            inspected.add(ancestor);
-            const observed = await directoryIdentity(ancestor, true);
-            if (observed && sameFileIdentity(identity, observed)) {
-              return true;
+          const routes = [candidate];
+          if (
+            candidate !== pathname &&
+            (containsReservedSharedWorkspace(pathname) ||
+              (process.platform === "win32" && pathname.includes("~")))
+          ) {
+            routes.push(pathname);
+          }
+          for (const route of routes) {
+            for (const ancestor of directoryAncestors(route)) {
+              if (inspected.has(ancestor)) {
+                break;
+              }
+              inspected.add(ancestor);
+              const observed = await directoryIdentity(ancestor, true);
+              if (observed && sameFileIdentity(identity, observed)) {
+                return true;
+              }
             }
           }
           return false;
@@ -369,7 +382,7 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
           }
         }
         for (const configured of configuredRoots) {
-          if (isPathInside(params.workspaceDir, configured) || (await contains(configured))) {
+          if (await contains(configured)) {
             throw new Error(
               `Managed shared workspace ${params.workspaceDir} overlaps a sandbox workspace root ${configured}. Move any private files outside the shared workspace before changing the sandbox root.`,
             );
