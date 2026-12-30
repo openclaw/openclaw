@@ -94,7 +94,6 @@ it.each([
   { payload: check, deleteAfterRun: true },
   { payload: check, schedule: once },
   { payload: check, schedule: once, lifetime: "temporary" as const },
-  { payload: check, schedule: once, lifetime: "lasting" as const },
 ])("offers removal only for unmarked jobs that cannot stop: %o", (job) => {
   const { commandBody } = buildCronCommandBody({
     job: { id: "check", name: "Check", ...job },

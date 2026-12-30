@@ -529,11 +529,13 @@ it("creates a one-shot webhook system event with an explicit keep policy", async
       "--system-event": "hi",
       "--webhook": " https://example.invalid/openclaw ",
       "--keep-after-run": true,
+      "--lifetime": "lasting",
     },
     "Reminder",
   );
   expect(params).toMatchObject({
     name: "Reminder",
+    lifetime: "lasting",
     sessionTarget: "main",
     deleteAfterRun: false,
     schedule: { kind: "at", at: "2026-05-25T00:30:00.000Z" },
@@ -610,11 +612,8 @@ it("keeps invalid add target/payload guidance in JSON mode before RPC", async ()
   }
 });
 
-it("accepts a positional every interval with a lifetime and no delivery", async () => {
-  expect(
-    await add("every 1h", "summary", "--name", "job", "--no-deliver", "--lifetime", "lasting"),
-  ).toMatchObject({
-    lifetime: "lasting",
+it("accepts a positional every interval without delivery", async () => {
+  expect(await add("every 1h", "summary", "--name", "job", "--no-deliver")).toMatchObject({
     schedule: { kind: "every", everyMs: 3_600_000 },
     payload: { kind: "agentTurn", message: "summary" },
     delivery: { mode: "none" },
@@ -737,6 +736,7 @@ it("updates configured agent payload fields", async () => {
 });
 
 it.each([
+  ["marks a job as temporary", ["--lifetime", "temporary"], { lifetime: "temporary" }],
   [
     "sets agent routing",
     ["--agent", " Ops ", "--session", "SESSION:Project-Alpha"],
@@ -788,7 +788,6 @@ it.each([
     },
   ],
   ["disables failure alerts", ["--no-failure-alert"], { failureAlert: false }],
-  ["marks a job as temporary", ["--lifetime", "temporary"], { lifetime: "temporary" }],
   [
     "converts to a zoned one-shot with keep-after-run",
     ["--at", "+002027-01-15T12:00:00", "--tz", "America/New_York", "--keep-after-run"],

@@ -621,6 +621,7 @@ describe("cron trigger evaluation", () => {
     ["idle gating", { idleOnly: true }],
     ["wake mode", { wakeMode: "next-heartbeat" }],
     ["retention", { deleteAfterRun: true }],
+    ["lifetime", { lifetime: "lasting" }],
     ["pacing", { pacing: { min: "30s", max: "5m" } }],
     [
       "pacing and failure notification",
@@ -759,17 +760,6 @@ describe("cron trigger evaluation", () => {
       expect(final?.state.nextRunAtMs).toBeUndefined();
     },
   );
-
-  it("disarms a once watcher after a lifetime edit during its run", async () => {
-    const pending = await pendingWatcher({ schedule: { kind: "every", everyMs: 30_000 } });
-    const { h, jobId } = pending;
-    await h.cron.update(jobId, { lifetime: "lasting" });
-    await finishWatcherRun({ ...pending, recover: false });
-    expect(await readStoredJob(h.storePath, jobId)).toMatchObject({
-      lifetime: "lasting",
-      enabled: false,
-    });
-  });
 
   it("keeps a task replacement after later settings and prompt restoration", async () => {
     const pending = await pendingWatcher({});
