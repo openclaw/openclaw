@@ -120,6 +120,31 @@ it("omits the viewer hint for a nested bind outside the host workspace", async (
   expect(await notice("/workspace/cache/pixel.png")).not.toContain("view_image");
 });
 
+it("omits the hint when the viewer resolves a host path as another container file", async () => {
+  const root = tempDirs.make("openclaw-read-overlap-");
+  const pixel = path.join(root, "pixel.png");
+  const other = path.join(root, "project", "pixel.png");
+  await fs.mkdir(path.dirname(other));
+  await fs.writeFile(pixel, png);
+  const green = encodePngRgba(Buffer.from([0, 255, 0, 255]), 1, 1);
+  await fs.writeFile(other, green);
+  const workspace = createHostSandboxFsBridge(root);
+  const bridge = createSandboxFsBridgeFromResolver(
+    (filePath, cwd) =>
+      workspace.resolvePath({
+        filePath: filePath === pixel ? "/workspace/project/pixel.png" : filePath,
+        cwd,
+      }),
+    workspace.pathMappings,
+  );
+  const filePath = "/workspace/pixel.png";
+  expect(await bridge.readFile({ filePath })).toEqual(png);
+  expect(await bridge.readFile({ filePath: pixel })).toEqual(green);
+  const { withViewer, notice } = imageTools(root, bridge);
+  finalizeAgentToolAvailability(withViewer);
+  expect(await notice(filePath)).not.toContain("view_image");
+});
+
 it.runIf(process.platform === "win32")(
   "suggests the workspace file after Windows drive conversion",
   async () => {

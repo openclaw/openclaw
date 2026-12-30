@@ -338,19 +338,23 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       if (sandbox && sandboxFsBridge) {
         try {
           const root = sandbox.workspaceDir;
-          const { containerPath } = sandboxFsBridge.resolvePath({ filePath, cwd: root });
-          const relative = relativePathInsideSandboxRoot(sandbox.containerWorkdir, containerPath);
+          const input = sandboxFsBridge.resolvePath({ filePath, cwd: root });
+          const relative = relativePathInsideSandboxRoot(
+            sandbox.containerWorkdir,
+            input.containerPath,
+          );
           if (relative === null || relative.startsWith("@")) {
             return undefined;
           }
-          // A nested bind can be readable by read but outside the viewer's host workspace.
-          await resolveSandboxedBridgeMediaPath({
+          const { resolved } = await resolveSandboxedBridgeMediaPath({
             sandbox: { root, bridge: sandboxFsBridge, workspaceOnly: options.workspaceOnly },
-            mediaPath: containerPath,
+            mediaPath: input.containerPath,
           });
-          return containerPath;
+          const viewer = sandboxFsBridge.resolvePath({ filePath: resolved, cwd: root });
+          return viewer.hostPath === input.hostPath && viewer.containerPath === input.containerPath
+            ? input.containerPath
+            : undefined;
         } catch {
-          // An optional hint must never turn a successful read into an error.
           return undefined;
         }
       }
