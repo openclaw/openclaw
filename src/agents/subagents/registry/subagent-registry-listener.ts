@@ -10,8 +10,6 @@ import {
   resolveProjectedAgentRunProgressState,
   type ProjectedAgentRunIndex,
 } from "../../../infra/agent-run-registry.js";
-import { getCompletedSubagentRunTrace } from "../../../infra/diagnostic-events.js";
-import { runWithDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import {
   isGatewayRestartDraining,
   runWithGatewayDetachedWorkContinuation,
@@ -29,6 +27,7 @@ import {
   SUBAGENT_ENDED_REASON_KILLED,
 } from "./subagent-lifecycle-events.js";
 import {
+  captureSubagentCompletionTrace,
   persistWatchdogDecision,
   prepareSubagentTerminalObservation,
 } from "./subagent-registry-completion-runtime.js";
@@ -139,16 +138,10 @@ export function createSubagentRegistryListener(config: {
       }
       const entry = runs.get(evt.runId);
       if (entry) {
-        const trace =
-          evt.data.phase === "end" || evt.data.phase === "error"
-            ? getCompletedSubagentRunTrace(evt.runId)
-            : undefined;
-        const handle = () => handleLifecycleEvent(evt, entry);
-        void (trace ? runWithDiagnosticTraceContext(trace, handle) : handle()).catch(
-          (err: unknown) => {
-            subagentRegistryLog.warn("lifecycle event handler failed", { err, runId: evt.runId });
-          },
-        );
+        captureSubagentCompletionTrace(entry, evt.data.phase);
+        void handleLifecycleEvent(evt, entry).catch((err: unknown) => {
+          subagentRegistryLog.warn("lifecycle event handler failed", { err, runId: evt.runId });
+        });
       }
     });
 
