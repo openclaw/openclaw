@@ -126,6 +126,7 @@ export function resolveReplyFailoverFacts(
       transportCopy &&
       !storageCopy &&
       diagnosticStatus === undefined &&
+      described.responseStatus === undefined &&
       isKnownTransportErrorCode(described.code ?? "") &&
       (route || !failover?.attempts?.length)
         ? modelKey(described.provider ?? "", described.model ?? "")

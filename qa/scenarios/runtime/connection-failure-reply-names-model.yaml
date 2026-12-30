@@ -60,7 +60,7 @@ flow:
           args: [{ ref: state }, { ref: inbound }, { expr: "liveTurnTimeoutMs(env, 180000)" }]
         - set: aliceReplies
           value:
-            expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound' && message.isError === true && message.replyToId === inbound.id).map((message) => String(message.text))"
+            expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound' && message.isError === true && !message.deleted && message.accountId === inbound.accountId && message.conversation.id === inbound.conversation.id && message.conversation.kind === inbound.conversation.kind && message.replyToId === inbound.id).map((message) => String(message.text))"
         # Only the owner has written so far, so this saved warning is from the owner's turn.
         - call: waitForCondition
           saveAs: saved
@@ -81,7 +81,7 @@ flow:
           args: [{ ref: state }, { ref: inbound }, { expr: "liveTurnTimeoutMs(env, 180000)" }]
         - set: bobReplies
           value:
-            expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound' && message.isError === true && message.replyToId === inbound.id).map((message) => String(message.text))"
+            expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound' && message.isError === true && !message.deleted && message.accountId === inbound.accountId && message.conversation.id === inbound.conversation.id && message.conversation.kind === inbound.conversation.kind && message.replyToId === inbound.id).map((message) => String(message.text))"
         - assert:
             expr: "JSON.stringify([aliceReplies, bobReplies, saved]) === JSON.stringify([[`⚠️ ${env.primaryModel} request failed: ${config.copy}`], [`⚠️ ${config.copy}`], `⚠️ ${config.copy}`])"
             message:

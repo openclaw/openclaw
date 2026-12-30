@@ -602,6 +602,7 @@ export async function handleEmbeddedAssistantFailure(input: {
       profileId: runtime.lastProfileId,
       authMode,
       status,
+      responseStatus: assistantStatus,
       code: listedModelRejection ? MODEL_CHAT_REJECTED_CODE : failedAssistant?.errorCode,
       rawError: failedAssistant?.errorMessage?.trim(),
       timeout:

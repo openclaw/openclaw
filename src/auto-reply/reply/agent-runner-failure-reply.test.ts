@@ -271,6 +271,12 @@ it.each<[string, Partial<ConstructorParameters<typeof FailoverError>[1]>, Templa
       directContext,
       "local/auto request failed: ",
     ],
+    [
+      "a name with replacement tokens",
+      { model: "model$&v2" },
+      directContext,
+      "local/model$&v2 request failed: ",
+    ],
     ["an unknown model", { model: undefined, provider: undefined }, directContext, ""],
     ["an HTTP 408 answer", { rawError: "408 connection error" }, directContext, ""],
     ["a group", {}, { ...directContext, ChatType: "group" }, ""],

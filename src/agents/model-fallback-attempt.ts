@@ -550,6 +550,7 @@ function buildFailedCandidateAttempt(
     rateLimitAccounts: described.rateLimitAccounts,
     authMode: described.authMode,
     status: described.status,
+    responseStatus: described.responseStatus,
     code: described.code,
   };
 }

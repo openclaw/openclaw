@@ -345,47 +345,56 @@ describe("handleEmbeddedAssistantFailure", () => {
     ).toBe("Ollama isn’t responding. Check that it’s running.");
   });
 
-  it.each([
-    ["refused as well", undefined, "ECONNREFUSED", "connect ECONNREFUSED 127.0.0.1:8001"],
-    ["answered HTTP 408 with a socket code", 408, "ECONNREFUSED", "connection error"],
-  ])(
-    "names only the requested route when its fallback %s",
-    async (_name, status, code, message) => {
-      const refused = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:8000"), {
-        code: "ECONNREFUSED",
-      });
-      const err = await runWithModelFallback({
-        cfg: {},
-        provider: "local",
-        model: "primary",
-        fallbacksOverride: ["backup/secondary"],
-        skipAuthProfileRuntime: true,
-        run: async (provider) => {
-          if (provider === "backup") {
-            throw Object.assign(new Error(message), { status, code });
-          }
+  const socketError = (message: string, status?: number) =>
+    Object.assign(new Error(message), { code: "ECONNREFUSED", ...(status && { status }) });
+  const refused = socketError("connect ECONNREFUSED 127.0.0.1:8000");
+  const answered408 = socketError("connection error", 408);
+
+  it.each(
+    ["thrown", "reported"].flatMap(
+      (path) =>
+        [
+          [path, "refused route", refused, undefined, true],
+          [path, "HTTP 408 answer", answered408, undefined, false],
+          [path, "refused route before an HTTP 408 answer", refused, answered408, true],
+          [path, "HTTP 408 answer before a refused route", answered408, refused, false],
+        ] as const,
+    ),
+  )("names only a selected route that refused the connection: %s %s", async (...row) => {
+    const [path, , selected, fallback, named] = row;
+    const err = await runWithModelFallback({
+      cfg: {},
+      provider: "local",
+      model: "selected",
+      fallbacksOverride: fallback ? ["backup/secondary"] : [],
+      skipAuthProfileRuntime: true,
+      run: async (provider, model) => {
+        const error = provider === "backup" && fallback ? fallback : selected;
+        if (path === "reported") {
           await handleEmbeddedAssistantFailure(
             makeAssistantFailureInput({
               provider,
-              model: "primary",
+              model,
               content: [],
-              ...projectProviderError(refused),
+              ...projectProviderError(error),
             }),
           );
-          throw new Error("expected the refused route to surface");
-        },
-      }).catch((error: unknown) => error);
-      const reply = buildKnownAgentRunFailureReplyPayload({
-        err,
-        ownerTurn: true,
-        sessionCtx: { Provider: "discord", Surface: "discord", ChatType: "direct" },
-        resolvedVerboseLevel: "off",
-      });
-      expect(reply?.text).toMatch(
-        /^⚠️ local\/primary request failed: Couldn't connect to the AI service\./u,
-      );
-    },
-  );
+        }
+        throw error;
+      },
+    }).catch((error: unknown) => error);
+    const reply = buildKnownAgentRunFailureReplyPayload({
+      err,
+      ownerTurn: true,
+      sessionCtx: { Provider: "discord", Surface: "discord", ChatType: "direct" },
+      resolvedVerboseLevel: "off",
+    });
+    expect(reply?.text).toMatch(
+      named
+        ? /^⚠️ local\/selected request failed: Couldn't connect to the AI service\./u
+        : /^⚠️ Couldn't connect to the AI service\./u,
+    );
+  });
 
   it.each([
     ["tagged tier", "unsupported_service_tier", true, true],

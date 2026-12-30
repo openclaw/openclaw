@@ -44,6 +44,7 @@ export type FallbackAttemptRecord = {
   model: string;
   reason: FailoverReason;
   status?: number;
+  responseStatus?: number;
   code?: string;
   authMode?: string;
   error?: string;
@@ -64,6 +65,7 @@ export class FailoverError extends Error {
   readonly profileId?: string;
   readonly authMode?: string;
   readonly status?: number;
+  readonly responseStatus?: number;
   readonly code?: string;
   readonly rawError?: string;
   readonly userMessage?: string;
@@ -96,6 +98,7 @@ export class FailoverError extends Error {
     this.profileId = params.profileId;
     this.authMode = params.authMode;
     this.status = params.status;
+    this.responseStatus = params.responseStatus;
     this.code = params.code;
     this.rawError = params.rawError;
     this.userMessage = params.userMessage;

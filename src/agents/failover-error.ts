@@ -548,6 +548,7 @@ export function describeFailoverError(err: unknown): {
   rateLimitAccounts?: FailoverError["rateLimitAccounts"];
   reason?: FailoverReason;
   status?: number;
+  responseStatus?: number;
   code?: string;
   provider?: string;
   model?: string;
@@ -574,6 +575,7 @@ export function describeFailoverError(err: unknown): {
       rateLimitAccounts: err.rateLimitAccounts,
       reason: err.reason,
       status: normalizeFailoverStatus(err.status, err.code),
+      responseStatus: err.responseStatus,
       code: err.code,
       provider: err.provider,
       model: err.model,
@@ -589,6 +591,7 @@ export function describeFailoverError(err: unknown): {
     message,
     reason: resolveFailoverReasonFromError(err) ?? undefined,
     status: signal.status,
+    responseStatus: signal.status,
     code: signal.code,
     provider: signal.provider,
   };
@@ -638,6 +641,7 @@ export function coerceToFailoverError(
           profileId: err.profileId,
           authMode: err.authMode ?? context?.authMode,
           status,
+          responseStatus: err.responseStatus,
           code: err.code,
           userMessage: err.userMessage,
           providerAuthoredUserMessage: err.providerAuthoredUserMessage,
@@ -694,6 +698,7 @@ export function coerceToFailoverError(
         sessionId: context?.sessionId,
         lane: context?.lane,
         status,
+        responseStatus: signal.status,
         code,
         rawError: message,
         cause: err instanceof Error ? err : undefined,

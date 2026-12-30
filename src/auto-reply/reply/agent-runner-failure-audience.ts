@@ -63,7 +63,7 @@ export function nameFailedConnection(params: {
     normalizeChatType(sessionCtx.ChatType) === "direct" &&
     isProviderErrorDetailsEnabled(params.config, "direct") &&
     ![sessionCtx.Provider, sessionCtx.Surface].some((channel) => isInternalMessageChannel(channel))
-    ? text.replace(/^⚠️ /u, `⚠️ ${facts.connectionFailureModel} request failed: `)
+    ? text.replace(/^⚠️ /u, () => `⚠️ ${facts.connectionFailureModel} request failed: `)
     : text;
 }
 

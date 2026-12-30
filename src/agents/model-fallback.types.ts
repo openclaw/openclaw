@@ -56,6 +56,7 @@ export type FallbackAttempt = ModelCandidate & {
   authMode?: string;
   authProfileReason?: "expired";
   status?: number;
+  responseStatus?: number;
   code?: string;
 };
 
