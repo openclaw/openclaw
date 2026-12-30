@@ -318,6 +318,26 @@ describe("bindConfigOwner", () => {
     );
   });
 
+  it.each([
+    { name: "past the path limit", lists: 256, key: "people[]" },
+    { name: "whose key no path can express", lists: 1, key: "a[0].people" },
+  ])("refuses when the Gateway would keep a removed entry of a list $name", async (testCase) => {
+    const cfg = (value: unknown, people: { id: string }[]): OpenClawConfig => {
+      const others = Array.from({ length: testCase.lists }, (_, i) => [`k${i}`, value]);
+      const group = { ...Object.fromEntries(others), [testCase.key]: people };
+      return { agents: { entries: { main: { params: { group } } } } };
+    };
+    const previous = cfg(["x"], [{ id: "a" }, { id: "b" }]);
+    await expect(
+      commitThroughOwner(
+        { previous, next: cfg({ mode: "all" }, [{ id: "a" }]) },
+        { config: previous },
+        {},
+        [["agents", "entries", "main", "params", "group"]],
+      ),
+    ).rejects.toThrow("cannot be expressed as a Gateway config patch");
+  });
+
   it("does not let an inferred confirmation push a request over the path limit", async () => {
     const cfg = (rules: unknown, lists: Record<string, unknown> = {}): OpenClawConfig => ({
       agents: { entries: { main: { params: { group: { rules, ...lists } } } } },

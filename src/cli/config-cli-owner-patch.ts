@@ -82,10 +82,10 @@ function collectReplacePaths(patch: unknown, bases: unknown[], parentPath?: stri
 function createOwnerMergePatch(previous: OpenClawConfig, next: OpenClawConfig, gateway?: unknown) {
   const patch = createMergePatch(previous, next);
   const replacePaths = collectReplacePaths(patch, [previous, gateway]);
-  const apply = (base: OpenClawConfig): OpenClawConfig => {
+  const apply = (base: unknown, paths: Iterable<string> = replacePaths): OpenClawConfig => {
     const merged = applyMergePatch(base, patch, {
       mergeObjectArraysById: true,
-      replaceArrayPaths: new Set(replacePaths),
+      replaceArrayPaths: new Set(paths),
     });
     // SAFETY: a patch between validated configs over a validated config models the Gateway's merge; the Gateway validates the real result.
     return merged as OpenClawConfig;
@@ -148,8 +148,14 @@ function* listsTouchedByPatch(
   if (Array.isArray(base)) {
     yield { path, keys };
     if (Array.isArray(patch) && isIdKeyedArray(base)) {
+      const baseEntriesById = new Map<unknown, unknown[]>();
+      for (const baseEntry of base) {
+        const sameId = baseEntriesById.get(baseEntry.id) ?? [];
+        sameId.push(baseEntry);
+        baseEntriesById.set(baseEntry.id, sameId);
+      }
       for (const entry of patch.filter(isPlainObject)) {
-        for (const baseEntry of base.filter(({ id }) => id === entry.id)) {
+        for (const baseEntry of baseEntriesById.get(entry.id) ?? []) {
           yield* listsTouchedByPatch(baseEntry, entry, `${path}[]`, null);
         }
       }
@@ -249,8 +255,17 @@ function buildConfigOwnerPatch(
       sentPathByReading.set(path, encodedPath);
     }
   }
+  const gatewayResult = (paths: Iterable<string>) => apply(owner.config ?? change.previous, paths);
+  const sentReadings = [...sentPathByReading.keys()];
+  const mergesReplacedList =
+    replacedObjects.length > 0 &&
+    !isDeepStrictEqual(
+      gatewayResult(sentReadings),
+      gatewayResult([...sentReadings, ...everyListNamed.keys()]),
+    );
   if (
     sentPathByReading.size > MAX_REPLACE_PATHS ||
+    mergesReplacedList ||
     !isDeepStrictEqual(apply(change.previous), change.next)
   ) {
     throw new Error(
