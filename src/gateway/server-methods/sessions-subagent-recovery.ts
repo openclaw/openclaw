@@ -14,6 +14,7 @@ import { getLatestLiveSubagentRunByChildSessionKey } from "../../agents/subagent
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "../../agents/subagents/registry/subagent-run-generation.js";
 import {
+  claimRecoveryAttempt,
   confirmRecoveryAdmission,
   handBackSubagentCheckpoint,
   checkpointActions,
@@ -23,7 +24,6 @@ import {
   reconcileRecovery,
   readRecoveryCheckpoint,
   recoveryTarget,
-  transitionRecoveryAttempt,
 } from "../../agents/subagents/registry/subagent-run-recovery-control.js";
 import { buildSubagentStandingInstructions } from "../../agents/subagents/spawn/subagent-system-prompt.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
@@ -44,6 +44,7 @@ import { OperatorRefusalError, operatorRefusalText } from "../operator-refusal.j
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { runWithOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
 import { dispatchGatewayMethodInProcess } from "../server-plugin-in-process-dispatch.js";
+import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import type { MaterializedRow } from "../session-row-projection-record.js";
@@ -388,43 +389,28 @@ async function recover(
       );
       return handedBack ? { status: "accepted", actions: [], target, operation: action } : stale;
     }
-    const state = action === "resume" ? "resuming" : "retrying";
     const runId = randomUUID();
-    const attempt = {
-      runId: target.runId,
-      generation: target.generation,
-      createdAt: target.createdAt,
-      successorRunId: runId,
-      action,
-    };
-    await transitionRecoveryAttempt(run, run.recovery, state, assertCurrent, attempt);
-    const assertClaim = () => {
-      assertCurrent();
-      if (!isDeepStrictEqual(currentRecoveryPause(run, state)?.recoveryAttempt, attempt)) {
-        throw new Error("This recovery attempt no longer owns the paused task.");
-      }
-    };
-    let exhausted = false;
-    let rejected = false;
+    const claim = await claimRecoveryAttempt(run, action, runId, assertCurrent);
+    let rejection: "refused" | "preparation-exhausted" | undefined;
     let adopted: SubagentRunRecord | undefined;
     const { authority } = original;
     const recovery = {
-      assertCurrent: assertClaim,
-      attempt,
+      assertCurrent: claim.assertCurrent,
+      attempt: claim.attempt,
       onAdmissionRejected: () => {
-        rejected = true;
+        rejection ??= "refused";
       },
       onAdopted: (entry: SubagentRunRecord) => {
         adopted = entry;
       },
       failedInput: failedTask?.row,
       onPreparationExhausted: () => {
-        exhausted = true;
+        rejection = "preparation-exhausted";
       },
       model: run.model,
     };
     try {
-      assertClaim();
+      claim.assertCurrent();
       dispatching = runId;
       const receipt = await runWithOperatorToolGatewayAuthority(
         {
@@ -470,7 +456,7 @@ async function recover(
             ),
           ),
       );
-      if (adopted && (await confirmRecoveryAdmission(adopted, attempt, receipt))) {
+      if (adopted && (await confirmRecoveryAdmission(adopted, claim.attempt, receipt))) {
         return { status: "accepted", actions: [], target, operation: action };
       }
       return { status: "unconfirmed", actions: [], target, operation: action };
@@ -485,17 +471,15 @@ async function recover(
         }
         throw error;
       }
-      if (!exhausted && !rejected && !(error instanceof OperatorRefusalError)) {
+      if (!dispatching || error instanceof SessionMutationAuthorizationChangedError) {
+        await claim.reject("refused");
         throw error;
       }
-      await transitionRecoveryAttempt(
-        run,
-        state,
-        exhausted && action === "resume" ? "retryable" : "exhausted",
-        assertCurrent,
-        attempt,
-      );
-      if (!exhausted) {
+      if (!rejection && !(error instanceof OperatorRefusalError)) {
+        throw error;
+      }
+      await claim.reject(rejection ?? "refused");
+      if (rejection !== "preparation-exhausted") {
         return {
           status: "rejected",
           actions: [],

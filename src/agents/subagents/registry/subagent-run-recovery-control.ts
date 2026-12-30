@@ -442,50 +442,64 @@ export function currentRecoveryPause(
     : undefined;
 }
 
-export async function transitionRecoveryAttempt(
+export async function claimRecoveryAttempt(
   expected: SubagentRunRecord,
-  from: NonNullable<SubagentRunRecord["recovery"]>,
-  to: NonNullable<SubagentRunRecord["recovery"]>,
+  action: Attempt["action"],
+  successorRunId: string,
   assertCurrent: () => void,
-  attempt: Attempt,
 ) {
-  const guard = () => {
+  const target = recoveryTarget(expected);
+  if (!target || !checkpointActions(expected).includes(action)) {
+    throw new SubagentRegistryMutationRejectedError("The paused task has changed.");
+  }
+  const attempt: Attempt = {
+    runId: target.runId,
+    generation: target.generation,
+    createdAt: target.createdAt,
+    successorRunId,
+    action,
+  };
+  const state = action === "resume" ? "resuming" : "retrying";
+  const assertOwner = () => {
+    const active = currentRecoveryPause(expected, state);
+    if (!active || !isDeepStrictEqual(active.recoveryAttempt, attempt)) {
+      throw new SubagentRegistryMutationRejectedError(
+        "This recovery attempt no longer owns the paused task.",
+      );
+    }
+  };
+  const assertEligible = () => {
     assertCurrent();
-    const active = currentRecoveryPause(expected, from);
-    if (
-      !active ||
-      ((from === "resuming" || from === "retrying") &&
-        !isDeepStrictEqual(active.recoveryAttempt, attempt))
-    ) {
+    if (!currentRecoveryPause(expected, expected.recovery)) {
       throw new SubagentRegistryMutationRejectedError("The paused task has changed.");
     }
   };
-  await mutateSubagentRuns(
-    [expected.runId],
-    (rows) => {
-      guard();
-      const run = rows.get(expected.runId);
-      if (!run || run.recovery !== from || !isSameSubagentRunOwner(run, expected)) {
-        throw new SubagentRegistryMutationRejectedError("The paused task has changed.");
-      }
-      return {
-        value: undefined,
-        postimages: new Map([
-          [
-            run.runId,
-            {
-              ...run,
-              recovery: to,
-              recoveryReceipts: retainedRecoveryReceipts(run),
-              recoveryAttempt:
-                to === "retryable" || to === "exhausted"
-                  ? { ...attempt, admission: "rejected" as const }
-                  : attempt,
-            },
-          ],
-        ]),
-      };
+  const write = (rejection?: "retryable" | "exhausted") =>
+    mutateSubagentRuns(
+      [expected.runId],
+      (rows) => {
+        const run = rows.get(expected.runId);
+        if (!run || !isSameSubagentRunOwner(run, expected)) {
+          throw new SubagentRegistryMutationRejectedError("The paused task has changed.");
+        }
+        const next: SubagentRunRecord = {
+          ...run,
+          recovery: rejection ?? state,
+          recoveryReceipts: retainedRecoveryReceipts(run),
+          recoveryAttempt: rejection ? { ...attempt, admission: "rejected" } : attempt,
+        };
+        return { value: undefined, postimages: new Map([[run.runId, next]]) };
+      },
+      { runs: subagentRuns, assertCurrent: rejection ? assertOwner : assertEligible },
+    );
+  await write();
+  return {
+    attempt,
+    assertCurrent: () => {
+      assertCurrent();
+      assertOwner();
     },
-    { runs: subagentRuns, assertCurrent: guard },
-  );
+    reject: (cause: "refused" | "preparation-exhausted") =>
+      write(cause === "preparation-exhausted" && action === "resume" ? "retryable" : "exhausted"),
+  };
 }

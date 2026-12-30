@@ -18,10 +18,10 @@ import { registerSubagentRun } from "../agents/subagents/registry/subagent-regis
 import { writeSubagentSessionEntry } from "../agents/subagents/registry/subagent-registry.persistence.test-support.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import {
+  claimRecoveryAttempt,
   confirmRecoveryAdmission,
   reconcileRecovery,
   recoveryTarget,
-  transitionRecoveryAttempt,
 } from "../agents/subagents/registry/subagent-run-recovery-control.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -503,22 +503,15 @@ it.each(["panel", "parent", "unconfirmed", "rejected"])(
       });
     const recover = async (source: SubagentRunRecord, id: string, action: "resume" | "retry") => {
       const target = recoveryTarget(source)!;
-      const attempt = {
-        runId: target.runId,
-        generation: target.generation,
-        createdAt: target.createdAt,
-        successorRunId: id,
-        action,
-      };
       const resume = bindParentSubagentResume({
         ...state,
         childSessionId: sessionId,
         childLifecycleRevision: revision,
       });
-      const claim = action === "retry" ? "retrying" : "resuming";
-      await transitionRecoveryAttempt(source, source.recovery!, claim, () => {}, attempt);
+      const claim = await claimRecoveryAttempt(source, action, id, () => {});
+      const { attempt } = claim;
       if (kind === "rejected" && action === "resume") {
-        await transitionRecoveryAttempt(source, claim, "retryable", () => {}, attempt);
+        await claim.reject("preparation-exhausted");
         return;
       }
       const adopt = await state.prepare({
@@ -528,7 +521,7 @@ it.each(["panel", "parent", "unconfirmed", "rejected"])(
           recovery: {
             model: "example/model",
             attempt,
-            assertCurrent: vi.fn(),
+            assertCurrent: claim.assertCurrent,
             onAdopted: vi.fn(),
             onAdmissionRejected: vi.fn(),
             onPreparationExhausted: vi.fn(),
@@ -536,6 +529,7 @@ it.each(["panel", "parent", "unconfirmed", "rejected"])(
         },
       });
       const adopted = await adopt();
+      await expect(claim.reject("refused")).rejects.toThrow(/no longer owns/);
       expect(reconcileRecovery(adopted, target, action).status).toBe("unconfirmed");
       if (kind !== "unconfirmed") {
         await expect(
@@ -593,6 +587,22 @@ it.each(["panel", "parent", "unconfirmed", "rejected"])(
     }
   },
 );
+
+it("keeps an interrupted claim unconfirmed across restore and refuses stale settlement", async () => {
+  const { entry } = await arrangePausedChild(childKey, "original-incarnation");
+  const source = await updateRun(entry.runId, (run) => {
+    run.waitForMessage = true;
+    run.recovery = "checkpoint";
+  });
+  const target = recoveryTarget(source)!;
+  const claim = await claimRecoveryAttempt(source, "resume", nextRunId, () => {});
+  subagentRuns.delete(source.runId);
+  await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+  await expect(claim.reject("refused")).rejects.toThrow(/no longer owns/);
+  const restored = loadSubagentRegistryFromSqlite().get(source.runId)!;
+  expect(restored.recoveryAttempt).toEqual(claim.attempt);
+  expect(reconcileRecovery(restored, target, "resume").status).toBe("unconfirmed");
+});
 
 it("does not confirm a recovery that was adopted but rejected before admission", async () => {
   const state = await arrangePausedChild(childKey, "original-incarnation");
