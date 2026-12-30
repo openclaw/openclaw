@@ -165,6 +165,8 @@ describe("classifyRateLimitWindow", () => {
     ["Try again in 0.5 minutes", { kind: "short", retryAfterSeconds: 30 }],
     ["Retry-After: 60000ms", { kind: "short", retryAfterSeconds: 60 }],
     ["Retry-After: 60001ms", { kind: "long" }],
+    ["Try again in 1 minute 30 seconds", { kind: "long" }],
+    ["Retry-After: 1 second 250ms", { kind: "short", retryAfterSeconds: 1.25 }],
   ])("compares converted durations against the one-minute limit: %s", (message, expected) =>
     expect(classifyRateLimitWindow(`429 ${message}`, NOW_MS)).toEqual(expected),
   );

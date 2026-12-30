@@ -118,6 +118,9 @@ describe("provider error retry authority", () => {
     expect(textSeconds("6s")).toBe(6);
     expect(textSeconds("250ms")).toBe(0.25);
     expect(textSeconds("2 minutes")).toBe(120);
+    expect(textSeconds("1 minute 30 seconds")).toBe(90);
+    expect(textSeconds("1m30s")).toBe(90);
+    expect(textSeconds("1 second 250ms")).toBe(1.25);
     expect(textSeconds("1.5 hours")).toBe(5400);
     expect(textSeconds("7")).toBe(7);
     expect(textSeconds("Sun, 06 Nov 1994 08:49:44 GMT", EXAMPLE_TIMESTAMP)).toBe(7);

@@ -151,10 +151,14 @@ export function sameLearningTarget(
   previous: CronScheduleIdentityInput,
   next: CronScheduleIdentityInput,
 ) {
+  const before = asOptionalRecord(previous.payload);
+  const after = asOptionalRecord(next.payload);
   return (
     keepsLearning(previous) &&
     keepsLearning(next) &&
-    cronSchedulingInputsEqual({ ...previous, schedule: next.schedule }, next)
+    cronSchedulingInputsEqual({ ...previous, schedule: next.schedule }, next) &&
+    before?.model === after?.model &&
+    isDeepStrictEqual(before?.fallbacks, after?.fallbacks)
   );
 }
 
@@ -164,13 +168,5 @@ export function cronSchedulingInputsEqual(
 ): boolean {
   const previousIdentity = tryCronScheduleIdentity(previous);
   const nextIdentity = tryCronScheduleIdentity(next);
-  if (previousIdentity === undefined || previousIdentity !== nextIdentity) {
-    return false;
-  }
-  if (!keepsLearning(previous)) {
-    return true;
-  }
-  const before = asOptionalRecord(previous.payload);
-  const after = asOptionalRecord(next.payload);
-  return before?.model === after?.model && isDeepStrictEqual(before?.fallbacks, after?.fallbacks);
+  return previousIdentity !== undefined && previousIdentity === nextIdentity;
 }

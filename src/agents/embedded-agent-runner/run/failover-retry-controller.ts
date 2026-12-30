@@ -544,7 +544,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         hasFallback &&
         retry.failoverEligible !== false &&
         (retries.sharedTpmFallback || hasOrganizationTpmRateLimitEvidence(retry.message));
-      if (rateLimit && hasLongWindowRateLimitEvidence(retry.message)) {
+      if (rateLimit && !stepLimit && hasLongWindowRateLimitEvidence(retry.message)) {
         recordDecision("rejected", "long_window_rate_limit");
         return false;
       }

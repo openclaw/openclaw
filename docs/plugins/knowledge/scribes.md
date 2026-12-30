@@ -300,8 +300,9 @@ The schedule checks for missed work. Existing jobs keep their instructions and
 schedule until you choose **Keep caught up**. Review the replacement first.
 
 Each batch bills your model without a daily cap. Recent runs inform estimates.
-Confirmed per-minute limits retry automatically. Other limits or three failures
-can pause learning. Use **Disable** to pause or **Enable** to resume.
+Short provider limits retry automatically, with no overall retry limit. Other
+limits or three unsuccessful batches can pause learning. Use **Disable** to pause
+or **Enable** to resume.
 
 <a id="example-prompt" />
 

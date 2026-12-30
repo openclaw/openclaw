@@ -225,7 +225,7 @@ export function parseRetryAfterErrorTiming(
 export const RETRY_AFTER_TEXT_RE =
   /\b(?:retry[- ]after\b\s*:?\s*(?:in\b\s*)?|(?:please\s+)?(?:try again|retry) in\s+)([^\r\n;]+)/i;
 
-const RETRY_TEXT_NUMBER_RE = /^(\d+(?:\.\d+)?|Infinity)\s*([a-z]+)?\b/i;
+const RETRY_TEXT_NUMBER_RE = /^(\d+(?:\.\d+)?|Infinity)\s*([a-z]+)?/i;
 const MS_PER_SECOND = 1000;
 const RETRY_TEXT_UNIT_MS = new Map<string, number>(
   (
@@ -245,19 +245,27 @@ export function parseRetryAfterTextSeconds(
   valueText: string,
   nowMs = Date.now(),
 ): number | undefined {
-  const secondsMatch = RETRY_TEXT_NUMBER_RE.exec(valueText);
+  let secondsMatch = RETRY_TEXT_NUMBER_RE.exec(valueText);
   if (secondsMatch?.[1]) {
-    const value = /^infinity$/i.test(secondsMatch[1]) ? Infinity : Number(secondsMatch[1]);
-    if (Number.isNaN(value) || value < 0) {
-      return undefined;
+    let seconds = 0;
+    let remaining = valueText;
+    while (secondsMatch?.[1]) {
+      const value = /^infinity$/i.test(secondsMatch[1]) ? Infinity : Number(secondsMatch[1]);
+      if (Number.isNaN(value) || value < 0) {
+        return undefined;
+      }
+      const unitMilliseconds = RETRY_TEXT_UNIT_MS.get(secondsMatch[2]?.toLowerCase() ?? "s");
+      if (unitMilliseconds === undefined) {
+        return undefined;
+      }
+      seconds += unitMilliseconds === 1 ? value / MS_PER_SECOND : value * (unitMilliseconds / MS_PER_SECOND);
+      remaining = remaining.slice(secondsMatch[0].length).trimStart();
+      secondsMatch = RETRY_TEXT_NUMBER_RE.exec(remaining);
+      if (!secondsMatch?.[2] || !RETRY_TEXT_UNIT_MS.has(secondsMatch[2].toLowerCase())) {
+        break;
+      }
     }
-    const unitMilliseconds = RETRY_TEXT_UNIT_MS.get(secondsMatch[2]?.toLowerCase() ?? "s");
-    if (unitMilliseconds === undefined) {
-      return undefined;
-    }
-    return unitMilliseconds === 1
-      ? value / MS_PER_SECOND
-      : value * (unitMilliseconds / MS_PER_SECOND);
+    return seconds;
   }
   const retryAtMs = parseRetryAfterHttpDateMs(valueText, nowMs);
   return retryAtMs === undefined ? undefined : Math.max(0, (retryAtMs - nowMs) / MS_PER_SECOND);

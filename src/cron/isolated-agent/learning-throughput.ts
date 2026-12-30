@@ -1,11 +1,11 @@
-import { RETRY_AFTER_TEXT_RE } from "@openclaw/ai/internal/retry-after";
 import type { FailoverError } from "../../agents/failover/error.js";
-import { resolveRetryAfterMs } from "../../agents/failover/retry-evidence.js";
-import { keepsLearning, learningProgress } from "../../agents/knowledge-scribe-scope.js";
+import { isBillingErrorMessage } from "../../agents/failover/message-patterns.js";
 import {
-  type FallbackAttempt,
-  MODEL_FALLBACK_SKIPPED_CODE,
-} from "../../agents/model-fallback.types.js";
+  classifyRateLimitWindow,
+  resolveRetryAfterMs,
+} from "../../agents/failover/retry-evidence.js";
+import { keepsLearning, learningProgress } from "../../agents/knowledge-scribe-scope.js";
+import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { CronRunErrorClassification } from "../types.js";
 
@@ -16,43 +16,24 @@ type Refusal = {
   rateLimitResetAt?: number;
 };
 
-function throughputDeadline(refusal: Refusal, now: number, fromFallback: boolean) {
+function throughputDeadline(refusal: Refusal, now: number) {
   const { rawError, code, reason, rateLimitResetAt } = refusal;
   if (
     reason !== "rate_limit" ||
-    (code &&
-      !(fromFallback && code === "embedded_error_payload") &&
-      !/^(?:429|rate_limit_exceeded)$/i.test(code)) ||
     !rawError ||
-    /quota|subscription|billing|credits?|spend|usage.limit|daily|weekly|monthly|per day|insufficient|payment/i.test(
-      rawError,
-    )
+    isBillingErrorMessage(rawError) ||
+    classifyRateLimitWindow({ message: rawError, errorType: code }, now).kind !== "short"
   ) {
     return undefined;
   }
-  const match =
-    /\brate limit reached\b[^\r\n]*?\bon (?:tokens per min(?:ute)? \(TPM\)|requests per min(?:ute)? \(RPM\)):\s*Limit (\d+), Used \d+, Requested (\d+)\./i.exec(
-      rawError,
-    );
-  if (!match || Number(match[2]) > Number(match[1]) || Number(match[2]) <= 0) {
-    return undefined;
-  }
-  const header = /; Retry-After: (\d+(?:\.\d+)?) seconds$/.exec(rawError);
-  const diagnostic = header ? rawError.slice(0, header.index) : rawError;
-  const delay = resolveRetryAfterMs(diagnostic, now);
-  if (/try again|retry/i.test(diagnostic)) {
-    const wait = RETRY_AFTER_TEXT_RE.exec(diagnostic)?.[1];
-    if (
-      delay === undefined ||
-      !wait ||
-      !/^\d+(?:\.\d+)?\s*[a-z]*(?:\.(?:\s|$)|\s*$)/i.test(wait) ||
-      diagnostic.match(/try again|retry/gi)?.length !== 1
-    ) {
+  for (const match of rawError.matchAll(
+    /\bLimit\s+(\d+),\s*(?:Used\s+\d+,\s*)?Requested\s+(\d+)/gi,
+  )) {
+    if (Number(match[2]) > Number(match[1])) {
       return undefined;
     }
   }
-  const headerDelay = header ? Math.ceil(Number(header[1]) * 1000) : 0;
-  const deadline = Math.max(now + Math.max(delay ?? 0, headerDelay), rateLimitResetAt ?? 0);
+  const deadline = Math.max(now + (resolveRetryAfterMs(rawError, now) ?? 0), rateLimitResetAt ?? 0);
   return Number.isSafeInteger(deadline) && deadline >= now ? deadline : undefined;
 }
 
@@ -70,7 +51,7 @@ export function learningStepRetryLimit({
     return 0;
   }
   const now = Date.now();
-  const deadline = throughputDeadline({ reason: "rate_limit", rawError, code }, now, false);
+  const deadline = throughputDeadline({ reason: "rate_limit", rawError, code }, now);
   return deadline !== undefined && Math.max(deadline - now, retryAfterMs) <= 2_000 ? 2 : 0;
 }
 
@@ -85,7 +66,11 @@ export function classifyLearningThroughput(
       }
     | { failover: FailoverError | undefined },
 ): CronRunErrorClassification | undefined {
-  if (classification?.kind !== "reason" || !keepsLearning(job)) {
+  if (
+    classification?.kind !== "reason" ||
+    classification.reason !== "rate_limit" ||
+    !keepsLearning(job)
+  ) {
     return classification;
   }
   const attempts = ("failover" in source ? source.failover?.attempts : source.attempts)?.filter(
@@ -101,21 +86,6 @@ export function classifyLearningThroughput(
   if ("error" in source && !refusals.length && source.error) {
     refusals.push({ ...source.error, rawError: source.error.message });
   }
-  const hasRefusal = (reason: string) =>
-    attempts?.some(
-      (attempt) => attempt.code !== MODEL_FALLBACK_SKIPPED_CODE && attempt.reason === reason,
-    ) || refusals.some((refusal) => refusal.reason === reason);
-  if (classification.reason === "billing") {
-    return classification;
-  }
-  if (hasRefusal("billing")) {
-    return { ...classification, learningPause: "billing" };
-  }
-  if (classification.reason !== "rate_limit") {
-    return hasRefusal("rate_limit")
-      ? { ...classification, learningPause: "rate_limit" }
-      : classification;
-  }
   const now = Date.now();
   const deadlines = [];
   for (const attempt of attempts ?? []) {
@@ -123,7 +93,6 @@ export function classifyLearningThroughput(
       throughputDeadline(
         { ...attempt, rawError: attempt.errorIsProviderDiagnostic ? attempt.error : undefined },
         now,
-        true,
       ),
     );
   }
@@ -142,7 +111,6 @@ export function classifyLearningThroughput(
             rawError: failure.rawError ?? failure.message,
           },
           now,
-          true,
         ),
       );
     }
@@ -150,7 +118,7 @@ export function classifyLearningThroughput(
     if (!refusals.length) {
       return classification;
     }
-    deadlines.push(...refusals.map((refusal) => throughputDeadline(refusal, now, false)));
+    deadlines.push(...refusals.map((refusal) => throughputDeadline(refusal, now)));
   }
   return deadlines.length &&
     deadlines.every((deadline): deadline is number => deadline !== undefined)

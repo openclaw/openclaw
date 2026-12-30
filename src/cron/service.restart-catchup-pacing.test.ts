@@ -174,8 +174,8 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     const run = vi
       .fn<CronServiceDeps["runIsolatedAgentJob"]>()
       .mockImplementationOnce(async () => ({
-        ...throttle(tpm.replace("118ms", "600s")),
-        rateLimitResetAt: FIRST_RUN_AT + MINUTE,
+        ...throttle(),
+        rateLimitResetAt: FIRST_RUN_AT + 10 * MINUTE,
       }))
       .mockImplementationOnce(async () => {
         Object.assign(learningProgress.getStore()!, { checkedEffect: true });
@@ -228,20 +228,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
         return { ...throttle(), hadPotentialSideEffects: true };
       },
     ],
-    [
-      "auth after throttle",
-      () => ({
-        ...throttle(),
-        errorClassification: {
-          kind: "reason" as const,
-          reason: "auth" as const,
-          learningPause: "rate_limit" as const,
-        },
-      }),
-    ],
-    ["quota", () => throttle(`Quota exceeded. ${tpm}`)],
-    ["billing", () => throttle("Billing disabled", "billing")],
-    ["unknown 429", () => throttle("429 Too Many Requests. Please try again in 60s.")],
+    ["quota", () => throttle("insufficient_quota: no credits available")],
     ["oversized request", () => throttle(tpm.replace("36153", "40000001"))],
   ] as const)("pauses learning on %s without safe replay", async (kind, failure) => {
     const run = vi.fn(async () => failure());
@@ -252,13 +239,90 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     expect(run).toHaveBeenCalledOnce();
     expect(saved?.enabled).toBe(false);
     expect(saved?.state.nextRunAtMs).toBeUndefined();
-    if (kind === "billing") {
-      expect(saved?.state.lastError).toContain("check billing");
-    } else if (kind === "auth after throttle") {
-      expect(saved?.state.lastErrorReason).toBe("auth");
-      expect(saved?.state.lastError).toContain("sign in");
+    expect(saved?.state.lastError).toContain("provider limit reached");
+    expect(saved?.state.lastError).toContain("Provider refused the request");
+    if (kind === "possible write" || kind === "uncertain after checkpoint") {
+      expect(saved?.state.lastError).toContain("Verify earlier writes");
     }
   });
+
+  it.each(["billing", "billing fallback", "rate-limit fallback"])(
+    "preserves main cadence and the third-failure pause for %s",
+    async (kind) => {
+      const reason = kind === "billing" ? "billing" : "server_error";
+      const error =
+        reason === "billing"
+          ? "Payment required: synthetic account"
+          : "Terminal service unavailable";
+      const failover = new FailoverError(error, {
+        reason,
+        attempts:
+          kind === "billing"
+            ? undefined
+            : [
+                {
+                  provider: "synthetic",
+                  model: "primary",
+                  reason: kind === "billing fallback" ? "billing" : "rate_limit",
+                  error: kind === "billing fallback" ? "Payment required" : tpm,
+                  errorIsProviderDiagnostic: true,
+                },
+              ],
+      });
+      const run = vi.fn<CronServiceDeps["runIsolatedAgentJob"]>().mockResolvedValue({
+        status: "error",
+        error,
+        executionStarted: true,
+        hadPotentialSideEffects: false,
+        errorClassification: classifyLearningThroughput(
+          learning,
+          { kind: "reason", reason },
+          { failover },
+        ),
+      });
+      const { cron, id } = await runLearning(run);
+      const offsets = reason === "billing" ? [0, 24 * 60 * MINUTE, 48 * 60 * MINUTE] : [0, 30_000, 90_000];
+      for (const [index, offset] of offsets.entries()) {
+        if (offset) {
+          vi.setSystemTime(FIRST_RUN_AT + offset);
+          await cron.run(id, "due");
+        }
+        const saved = await cron.readJob(id);
+        expect(saved?.enabled).toBe(index < 2);
+        expect(saved?.state.consecutiveErrors).toBe(index + 1);
+        expect(saved?.state.lastErrorReason).toBe(reason);
+        const next = offsets[index + 1];
+        expect(saved?.state.nextRunAtMs).toBe(next === undefined ? undefined : FIRST_RUN_AT + next);
+        expect(saved?.state.lastError).toContain(error);
+      }
+      expect(run).toHaveBeenCalledTimes(3);
+      expect((await cron.readJob(id))?.state.lastError).toContain("three unsuccessful batches");
+    },
+  );
+
+  it.each([{ model: "other/replacement" }, { fallbacks: ["other/replacement"] }])(
+    "continues a running learning batch after a model-only edit %j",
+    async (route) => {
+      const { storePath } = await makeStorePath();
+      const run = vi.fn<CronServiceDeps["runIsolatedAgentJob"]>(async (params) => {
+        await cron.update(params.job.id, { payload: { kind: "agentTurn", ...route } });
+        return productiveRun()(params);
+      });
+      const cron = restartService(storePath, { runIsolatedAgentJob: run });
+      onTestFinished(() => cron.stop());
+      await cron.start();
+      const job = await cron.add(learning);
+      const activatedAt = job.state.scheduleActivatedAtMs;
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      const state = (await cron.readJob(job.id))?.state;
+      expect(state?.scheduleActivatedAtMs).toBe(activatedAt);
+      expect(state?.nextRunAtMs).toBe(FIRST_RUN_AT + 2_000);
+      vi.setSystemTime(FIRST_RUN_AT + 2_000);
+      await cron.run(job.id, "due");
+      expect(run).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it.each([
     [{ status: "skipped", executionStarted: false }, 1],

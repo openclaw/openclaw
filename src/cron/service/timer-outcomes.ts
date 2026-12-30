@@ -230,14 +230,8 @@ export function applyJobResult(
     !opts.replaySchedule &&
     !result.parentUnavailable &&
     !result.admissionDeferred;
-  const pauseReason =
-    (result.errorClassification?.kind === "reason"
-      ? result.errorClassification.learningPause
-      : undefined) ?? job.state.lastErrorReason;
   const learningProviderLimit =
-    pauseReason === "rate_limit" ||
-    pauseReason === "billing" ||
-    result.rateLimitResetAt !== undefined;
+    job.state.lastErrorReason === "rate_limit" || result.rateLimitResetAt !== undefined;
   const learningRetryAtMs = learning && runFailed ? safeLearningRetryAt(result) : undefined;
   const previousConsecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
   const pendingLearningWait =
@@ -486,20 +480,20 @@ export function applyJobResult(
     ) {
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
+      job.state.lastError =
+        (learningProviderLimit
+          ? "Paused: provider limit reached. "
+          : "Paused after three unsuccessful batches. ") + (result.error ?? "Check Recent runs.");
       if (uncertainLearningWrite) {
-        job.state.lastError = "Paused: verify earlier writes before enabling learning again.";
+        job.state.lastError += " Verify earlier writes before enabling learning again.";
       } else if (
         job.state.lastErrorReason === "auth" ||
         job.state.lastErrorReason === "auth_permanent"
       ) {
-        job.state.lastError = "Paused: sign in to your provider before enabling learning again.";
-      } else if (pauseReason === "billing") {
-        job.state.lastError =
-          "Paused: check billing on your provider account before enabling learning again.";
-      } else {
-        job.state.lastError = learningProviderLimit
-          ? "Paused: provider limit reached. Resume when capacity is available."
-          : "Paused after three unsuccessful batches. " + (result.error ?? "Check Recent runs.");
+        job.state.lastError += " Sign in to your provider before enabling learning again.";
+      } else if (job.state.lastErrorReason === "billing") {
+        job.state.lastError +=
+          " Check billing on your provider account before enabling learning again.";
       }
     } else if (
       learning &&

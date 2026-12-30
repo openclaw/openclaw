@@ -463,34 +463,63 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
   };
   const tpmMessage =
     "Rate limit reached for synthetic in organization synthetic on tokens per min (TPM): Limit 40000000, Used 40000000, Requested 36153. Please try again in 118ms.";
+  const perMinuteRefusals = [
+    {
+      kind: "anthropic",
+      message:
+        "This request would exceed the rate limit for your organization of 30000 input tokens per minute. Please try again in 118ms.",
+    },
+    {
+      kind: "gemini",
+      message: `429: ${JSON.stringify({
+        error: {
+          status: "RESOURCE_EXHAUSTED",
+          message: "You exceeded your current quota. Please retry in 0.118s.",
+          details: [
+            {
+              "@type": "type.googleapis.com/google.rpc.RetryInfo",
+              retryDelay: "0.118s",
+            },
+          ],
+        },
+      })}`,
+    },
+    {
+      kind: "openrouter",
+      message: "429 Rate limit exceeded: requests per minute. Retry-After: 0.118 seconds",
+    },
+  ];
 
-  it("retries a refused learning step twice, never across an uncertain write", async () => {
-    harness.mockRunCronFallbackPassthrough();
-    const progress = { unverifiedEffect: false };
-    await learningProgress.run(progress, async () => {
-      await runTurn({ job: learningJob });
-      using sleep = vi.spyOn(backoff, "sleepWithAbort").mockResolvedValue(undefined);
-      const controller = createRetryController({
-        runParams: harness.runEmbeddedAgentMock.mock.lastCall?.[0],
+  it.each([{ kind: "openai", message: tpmMessage }, ...perMinuteRefusals])(
+    "retries a $kind learning step twice, never across an uncertain write",
+    async ({ message }) => {
+      harness.mockRunCronFallbackPassthrough();
+      const progress = { unverifiedEffect: false };
+      await learningProgress.run(progress, async () => {
+        await runTurn({ job: learningJob });
+        using sleep = vi.spyOn(backoff, "sleepWithAbort").mockResolvedValue(undefined);
+        const controller = createRetryController({
+          runParams: harness.runEmbeddedAgentMock.mock.lastCall?.[0],
+        });
+        const refusal = {
+          reason: "rate_limit",
+          message,
+          rejectedWithoutOutput: true,
+        } as const;
+        const retry = controller.maybeRetryTransient;
+        expect(await retry({ ...refusal, retryAfterMs: 60_000 })).toBe(false);
+        expect(await retry({ ...refusal, rejectedWithoutOutput: false })).toBe(false);
+        expect(sleep).not.toHaveBeenCalled();
+        expect(await retry(refusal)).toBe(true);
+        expect(await retry(refusal)).toBe(true);
+        expect(await retry(refusal)).toBe(false);
+        controller.observeAttempt({ hasSuccessfulModelResponse: true });
+        expect(await retry(refusal)).toBe(true);
+        progress.unverifiedEffect = true;
+        expect(await retry(refusal)).toBe(false);
       });
-      const refusal = {
-        reason: "rate_limit",
-        message: tpmMessage,
-        rejectedWithoutOutput: true,
-      } as const;
-      const retry = controller.maybeRetryTransient;
-      expect(await retry({ ...refusal, retryAfterMs: 60_000 })).toBe(false);
-      expect(await retry({ ...refusal, rejectedWithoutOutput: false })).toBe(false);
-      expect(sleep).not.toHaveBeenCalled();
-      expect(await retry(refusal)).toBe(true);
-      expect(await retry(refusal)).toBe(true);
-      expect(await retry(refusal)).toBe(false);
-      controller.observeAttempt({ hasSuccessfulModelResponse: true });
-      expect(await retry(refusal)).toBe(true);
-      progress.unverifiedEffect = true;
-      expect(await retry(refusal)).toBe(false);
-    });
-  });
+    },
+  );
 
   const failAfterStart =
     (error: FailoverError) => async (params: { onExecutionStarted: () => Promise<void> }) => {
@@ -541,7 +570,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
   it.each([
     ["returned", longThrottle],
     ["thrown", billing],
-  ] as const)("retains the first refusal before a %s 503", async (path, first) => {
+  ] as const)("preserves the terminal 503 after a %s refusal", async (path, first) => {
     await useRealOutcome();
     if (path === "thrown") {
       harness.mockRunCronFallbackPassthrough();
@@ -571,7 +600,6 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     expect(result.errorClassification).toEqual({
       kind: "reason",
       reason: "server_error",
-      learningPause: first.reason,
     });
   });
   it("accepts a successful fallback after provider refusals", async () => {
@@ -579,11 +607,23 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     mockAgentRun({ payloads: [{ text: "Complete" }] }, [longThrottle, billing]);
     expect((await runTurn({ job: learningJob })).status).toBe("ok");
   });
-  it.each([
+  it.each<{
+    kind: string;
+    hadPotentialSideEffects: boolean;
+    attempts?: FallbackAttempt[];
+    message?: string;
+    wait?: number;
+  }>([
     { kind: "codex-prompt", hadPotentialSideEffects: true },
     { kind: "codex-prompt", hadPotentialSideEffects: false },
     { kind: "assistant-payload", hadPotentialSideEffects: true },
     { kind: "wrapped-tpm", hadPotentialSideEffects: false, wait: 118 },
+    ...perMinuteRefusals.map(({ kind, message }) => ({
+      kind,
+      message,
+      hadPotentialSideEffects: true,
+      wait: 118,
+    })),
     {
       kind: "reordered-tpm",
       hadPotentialSideEffects: true,
@@ -608,26 +648,19 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       kind: "longer-tpm",
       hadPotentialSideEffects: true,
       attempts: [longThrottle],
-      wait: 600_000,
     },
     {
       kind: "header-tpm",
       hadPotentialSideEffects: false,
-      message: `${tpmMessage}; Retry-After: 90 seconds`,
-      wait: 90_000,
+      message: `${tpmMessage}; Retry-After: 5 seconds`,
+      wait: 5_000,
     },
     {
       kind: "compound-tpm",
       hadPotentialSideEffects: true,
       message: tpmMessage.replace("118ms", "1 minute 30 seconds"),
     },
-  ] satisfies {
-    kind: string;
-    hadPotentialSideEffects: boolean;
-    attempts?: FallbackAttempt[];
-    message?: string;
-    wait?: number;
-  }[])(
+  ])(
     "preserves $kind rate limit and replay evidence (effects: $hadPotentialSideEffects)",
     async ({ kind, hadPotentialSideEffects, attempts, message, wait }) => {
       const learning = kind !== "codex-prompt" && kind !== "assistant-payload";
@@ -690,7 +723,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       const before = Date.now();
       const res = await runTurn({
         onPotentialSideEffects,
-        job: learningJob,
+        job: learning ? learningJob : undefined,
       });
       expect(onPotentialSideEffects).toHaveBeenCalledTimes(hadPotentialSideEffects ? 1 : 0);
       expect(res.hadPotentialSideEffects === true).toBe(hadPotentialSideEffects);
@@ -699,7 +732,6 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         expect(classification).toMatchObject({
           kind: "reason",
           reason: "rate_limit",
-          ...(kind === "billing-tpm" ? { learningPause: "billing" } : {}),
         });
         const retry = classification?.kind === "reason" && classification.learningRetryAtMs;
         if (wait) {
