@@ -340,21 +340,39 @@ export function recoveryTarget(
   return { runId, taskRunId, generation, createdAt };
 }
 
-export function pendingAdoptedRecovery(run: SubagentRunRecord, displayedRunId?: string) {
+export function pendingRecoveryCheck(run: SubagentRunRecord, displayedRunId?: string) {
   const attempt = run.recoveryAttempt;
   if (
     !attempt ||
     attempt.admission ||
-    attempt.successorRunId !== run.runId ||
-    attempt.runId === run.runId ||
-    !run.generation ||
-    attempt.generation >= run.generation ||
-    (displayedRunId && displayedRunId !== run.runId && displayedRunId !== attempt.runId)
+    !attempt.successorRunId ||
+    attempt.successorRunId === attempt.runId ||
+    (displayedRunId &&
+      displayedRunId !== attempt.runId &&
+      displayedRunId !== attempt.successorRunId)
   ) {
     return undefined;
   }
   const target = recoveryTarget({ ...attempt, taskRunId: run.taskRunId });
-  return target ? { target, operation: attempt.action } : undefined;
+  if (!target) {
+    return undefined;
+  }
+  if (attempt.runId === run.runId) {
+    if (
+      attempt.generation !== run.generation ||
+      attempt.createdAt !== run.createdAt ||
+      run.recovery !== (attempt.action === "resume" ? "resuming" : "retrying")
+    ) {
+      return undefined;
+    }
+  } else if (
+    attempt.successorRunId !== run.runId ||
+    !run.generation ||
+    attempt.generation >= run.generation
+  ) {
+    return undefined;
+  }
+  return { target, operation: attempt.action };
 }
 
 export function isRecoverablePause(run: SubagentRunRecord) {

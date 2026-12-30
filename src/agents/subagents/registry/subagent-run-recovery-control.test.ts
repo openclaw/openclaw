@@ -11,7 +11,7 @@ import {
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import {
   checkpointActions,
-  pendingAdoptedRecovery,
+  pendingRecoveryCheck,
   readRecoveryCheckpoint,
   undispatchedFailureState,
 } from "./subagent-run-recovery-control.js";
@@ -152,14 +152,17 @@ it("retains one original task and an unconfirmed claim across repeated SQLite op
     expect(restored.get("legacy")?.recovery).toBeUndefined();
     expect(restored.get("claimed")?.recoveryAttempt).toEqual(attempt);
     const next = restored.get("next")!;
-    expect(pendingAdoptedRecovery(next, "next")).toEqual({
+    const claimed = restored.get("claimed")!;
+    expect(pendingRecoveryCheck(claimed, "next")).toEqual(pendingRecoveryCheck(next));
+    expect(pendingRecoveryCheck({ ...claimed, recovery: "resuming" })).toBeUndefined();
+    expect(pendingRecoveryCheck(next, "next")).toEqual({
       operation: "retry",
       target: { taskRunId: "claimed", runId: "claimed", generation: 1, createdAt: 100 },
     });
-    expect(pendingAdoptedRecovery(next, "unrelated")).toBeUndefined();
-    expect(pendingAdoptedRecovery({ ...next, runId: "replacement" })).toBeUndefined();
+    expect(pendingRecoveryCheck(next, "unrelated")).toBeUndefined();
+    expect(pendingRecoveryCheck({ ...next, runId: "replacement" })).toBeUndefined();
     expect(
-      pendingAdoptedRecovery({ ...next, recoveryAttempt: { ...attempt, admission: "accepted" } }),
+      pendingRecoveryCheck({ ...next, recoveryAttempt: { ...attempt, admission: "accepted" } }),
     ).toBeUndefined();
     for (const row of restored.values()) {
       expect(undispatchedFailureState(row) === "settling", row.runId).toBe(

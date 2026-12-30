@@ -635,6 +635,20 @@ it.each([
                 await expect(
                   other.request(method, { ...input, action: "inspect" }),
                 ).resolves.toEqual(waiting);
+                const attempt = expectDefined(
+                  subagentRuns.get(runId)?.recoveryAttempt,
+                  "pending claim",
+                );
+                await expect(
+                  other.request(method, {
+                    ...input,
+                    lastRunId: attempt.successorRunId,
+                    action: "inspect",
+                  }),
+                ).resolves.toEqual(waiting);
+                await expect(
+                  other.request(method, { ...input, lastRunId: "other-run", action: "inspect" }),
+                ).resolves.toEqual({ status: "inspect-only", actions: [] });
               } finally {
                 await disconnectGatewayClient(other);
               }
@@ -751,6 +765,17 @@ it.each([
           target,
           pending,
         });
+        {
+          const prepare = vi.spyOn(admission, "prepareSessionSystemTurnAuthority");
+          try {
+            prepare.mockResolvedValueOnce(undefined);
+            await expect(gateway.client.request(method, inspect)).resolves.toEqual(status);
+            prepare.mockRejectedValueOnce(new OperatorRefusalError("requester-access-ended"));
+            await expect(gateway.client.request(method, inspect)).resolves.toEqual(status);
+          } finally {
+            prepare.mockRestore();
+          }
+        }
         await updateSessionEntry(scope, () => ({
           model: "replacement",
           modelProvider: session?.modelProvider,

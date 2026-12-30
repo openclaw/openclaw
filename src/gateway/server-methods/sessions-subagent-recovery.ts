@@ -25,7 +25,7 @@ import {
   checkpointActions,
   currentRecoveryPause,
   isRecoverablePause,
-  pendingAdoptedRecovery,
+  pendingRecoveryCheck,
   undispatchedFailureState,
   reconcileRecovery,
   readRecoveryCheckpoint,
@@ -172,15 +172,16 @@ async function recover(
   const settling = action === "inspect" && failure === "settling";
   const undispatched = failure === "ready" || settling;
   const target = recoveryTarget(run);
+  const unresolved = pendingRecoveryCheck(run, input.lastRunId);
   const pending =
-    action === "inspect" && !input.operation && !input.target
-      ? pendingAdoptedRecovery(run, input.lastRunId)
-      : undefined;
+    action === "inspect" && !input.operation && !input.target ? unresolved : undefined;
   const eligible =
     run.recovery &&
     (isRecoverablePause(run) || undispatched) &&
     (!input.target || isDeepStrictEqual(input.target, target));
-  const checking = requestedCheck ?? (!eligible ? pending : undefined);
+  const checking =
+    requestedCheck ??
+    (pending && (!eligible || pending.target.runId === run.runId) ? pending : undefined);
   if (!target || (!checking && !eligible)) {
     return refused;
   }
@@ -296,24 +297,15 @@ async function recover(
     }
     return reconcileRecovery(run, pending.target, pending.operation);
   };
+  if (run.recovery === "resuming" || run.recovery === "retrying") {
+    return unresolved?.target.runId === run.runId &&
+      action === unresolved.operation &&
+      selectRun() === run
+      ? reconcileRecovery(run, unresolved.target, unresolved.operation)
+      : refused;
+  }
   if (!run.recovery || !matchesTarget(rows)) {
     return noOffer();
-  }
-  if (run.recovery === "resuming" || run.recovery === "retrying") {
-    const attempt = run.recoveryAttempt;
-    if (
-      !attempt ||
-      attempt.admission ||
-      attempt.action !== (run.recovery === "resuming" ? "resume" : "retry") ||
-      attempt.runId !== target.runId ||
-      attempt.generation !== target.generation ||
-      attempt.createdAt !== target.createdAt ||
-      (action !== "inspect" && action !== attempt.action) ||
-      selectRun() !== run
-    ) {
-      return noOffer();
-    }
-    return reconcileRecovery(run, target, attempt.action);
   }
   const { child, parent } = rows;
   const placement =
@@ -412,24 +404,28 @@ async function recover(
       preserveRecordedSource: true,
       assertCurrent: assertBound,
     });
-  assertBound();
-  const requester = await admit(parent);
-  if (!requester) {
-    return refused;
-  }
-  let original: Awaited<ReturnType<typeof admit>>;
   try {
-    original = await admit(child);
-    if (!original || original.authority.profileId !== requester.authority.profileId) {
-      return refused;
+    assertBound();
+    const requester = await admit(parent);
+    if (!requester) {
+      return noOffer();
+    }
+    admissions.defer(() => requester.release());
+    const original = await admit(child);
+    if (!original) {
+      return noOffer();
+    }
+    admissions.defer(() => original.release());
+    if (original.authority.profileId !== requester.authority.profileId) {
+      return noOffer();
     }
     const assertCurrent = () => {
       try {
         assertBound();
         requester.assertCurrent?.();
         requester.authority.signal?.throwIfAborted();
-        original?.assertCurrent?.();
-        original?.authority.signal?.throwIfAborted();
+        original.assertCurrent?.();
+        original.authority.signal?.throwIfAborted();
       } catch (cause) {
         if (cause instanceof GatewayOperatorAccessDeniedError) {
           throw refuseGatewayOperatorAccess(cause);
@@ -609,9 +605,16 @@ async function recover(
           "The child could not start with the updated model runtime. Check the available recovery options.",
       };
     }
-  } finally {
-    original?.release();
-    requester.release();
+  } catch (error) {
+    if (
+      pending &&
+      (error instanceof OperatorRefusalError ||
+        error instanceof RecoveryTargetChangedError ||
+        error instanceof GatewayOperatorAccessDeniedError)
+    ) {
+      return noOffer();
+    }
+    throw error;
   }
 }
 
