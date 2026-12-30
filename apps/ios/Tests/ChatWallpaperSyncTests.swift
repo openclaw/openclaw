@@ -62,8 +62,6 @@ private final class WallpaperReadGate: @unchecked Sendable {
         }
         waiters.forEach { $0.resume() }
         return await withCheckedContinuation { continuation in
-            // Atomic: either the gate already released (resume now with its
-            // data) or this read parks until release(_:).
             let parked = self.withLock { state -> Bool in
                 if state.released { return false }
                 state.releaseContinuation = continuation
@@ -286,18 +284,15 @@ struct ChatWallpaperSyncTests {
         model.chatWallpaperImageFetcher = { _ in await gate.call() }
         _ = try await self.connect(model, gatewayID: gatewayID, profileID: "alice", source: source)
 
-        // First live refresh: the snapshot names asset-1 and its read parks inside the fetch.
         let stale = try await self.firePreferenceEvent(model, keys: ["ui.background"])
         await gate.waitUntilEntered()
         #expect(model.chatWallpaper == nil)
 
-        // The Dashboard switches the profile to None while that read is still parked.
         source.json = #"{"kind":"none"}"#
         try await self.firePreferenceEvent(model, keys: ["ui.background"])
         await model.awaitProfileWallpaperRefresh()
         #expect(model.chatWallpaper == nil)
 
-        // Let the older read finish successfully: it must not restore the artwork.
         gate.release(wallpaperJPEG)
         await stale?.value
         #expect(model.chatWallpaper == nil)
@@ -311,14 +306,12 @@ struct ChatWallpaperSyncTests {
         let gatewayID = "manual|wallpaper-read-fail-test.invalid|80"
         model.connectedGatewayID = gatewayID
         let source = WallpaperSource(#"{"kind":"custom","assetId":"asset-1"}"#)
-        // asset-1 reads fine; asset-2 does not.
         model.chatWallpaperImageFetcher = { assetId in assetId == "asset-1" ? wallpaperJPEG : nil }
         _ = try await self.connect(model, gatewayID: gatewayID, profileID: "alice", source: source)
         try await self.firePreferenceEvent(model, keys: ["ui.background"])
         await model.awaitProfileWallpaperRefresh()
         #expect(model.chatWallpaper != nil)
 
-        // The profile now names asset-2 and its read fails: asset-1 must not linger.
         source.json = #"{"kind":"custom","assetId":"asset-2"}"#
         try await self.firePreferenceEvent(model, keys: ["ui.background"])
         await model.awaitProfileWallpaperRefresh()
@@ -337,11 +330,29 @@ struct ChatWallpaperSyncTests {
         await model.awaitProfileWallpaperRefresh()
         #expect(model.chatWallpaper != nil)
 
-        // The Gateway answers with a non-ok status: no artwork can be derived.
         source.raw = #"{"status":"conflict"}"#
         try await self.firePreferenceEvent(model, keys: ["ui.background"])
         await model.awaitProfileWallpaperRefresh()
         #expect(model.chatWallpaper == nil)
+        await model.operatorSession.disconnect()
+    }
+
+    @Test func `undecodable bytes are not cached so the same asset can retry`() async throws {
+        let model = NodeAppModel()
+        let gatewayID = "manual|wallpaper-undecodable-test.invalid|80"
+        model.connectedGatewayID = gatewayID
+        let source = WallpaperSource(#"{"kind":"custom","assetId":"asset-1"}"#)
+        model.chatWallpaperImageFetcher = { _ in Data([0xFF, 0xD8, 0xFF, 0xE0]) }
+        _ = try await self.connect(model, gatewayID: gatewayID, profileID: "alice", source: source)
+        try await self.firePreferenceEvent(model, keys: ["ui.background"])
+        await model.awaitProfileWallpaperRefresh()
+        #expect(model.chatWallpaper == nil)
+        #expect(model.chatWallpaperPresentation(isNewChatDraft: true) == nil)
+
+        model.chatWallpaperImageFetcher = { _ in wallpaperJPEG }
+        try await self.firePreferenceEvent(model, keys: ["ui.background"])
+        await model.awaitProfileWallpaperRefresh()
+        #expect(model.chatWallpaper != nil)
         await model.operatorSession.disconnect()
     }
 }

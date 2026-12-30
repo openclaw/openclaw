@@ -2387,8 +2387,6 @@ final class NodeAppModel {
               let profileID = self.connection.operator.connectedInfo?.profileID
         else { return }
         let scopeKey = "\(sourceGatewayID)|\(profileID)|"
-        // Current means: no newer refresh superseded this one, and the
-        // connection still routes to the same gateway and profile.
         let isCurrent: @MainActor () -> Bool = {
             self.chatWallpaperRefreshGeneration == generation
                 && GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID)
@@ -2409,8 +2407,6 @@ final class NodeAppModel {
                 self.clearChatWallpaper()
                 return
             }
-            // The summary names the source kind only; a custom asset id is a
-            // private profile identifier and never reaches diagnostics.
             GatewayDiagnostics.log("wallpaper snapshot \(snapshot.diagnosticSummary)")
             guard let preference = snapshot.preference else {
                 // An unreadable preference is no artwork; drop a stale value.
@@ -2436,13 +2432,20 @@ final class NodeAppModel {
                 }
                 guard isCurrent() else { return }
                 guard let fetched else {
-                    // The current image read failed: the documented fallback is
-                    // the plain canvas, not the previous artwork.
                     GatewayDiagnostics.log("wallpaper image read failed; clearing previous artwork")
                     self.clearChatWallpaper()
                     return
                 }
                 imageData = fetched
+            }
+            // The loader already rejects empty and non-image replies; this
+            // catches a 200 that still carries undecodable bytes, so nothing
+            // unreadable enters the cache and the same asset can retry.
+            guard UIImage(data: imageData) != nil else {
+                GatewayDiagnostics.log("wallpaper image undecodable; clearing previous artwork")
+                self.chatWallpaperImageCache[imageKey] = nil
+                self.clearChatWallpaper()
+                return
             }
             // Cache stays small on purpose: bytes re-fetch after relaunch anyway.
             if self.chatWallpaperImageCache.count > 4 { self.chatWallpaperImageCache.removeAll() }

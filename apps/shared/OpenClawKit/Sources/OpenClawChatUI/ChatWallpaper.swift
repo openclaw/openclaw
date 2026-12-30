@@ -54,19 +54,35 @@ extension EnvironmentValues {
 
 /// Wallpaper canvas: theme background, artwork, then a theme scrim so the
 /// transcript reads over the image. The web contract governs the artwork:
-/// zero visibility suppresses it, and its opacity scales with the saved
-/// slider so the visibility setting controls the complete image. Reduce
-/// Transparency and increased contrast suppress the artwork, matching the
-/// Dashboard behavior.
+/// zero visibility suppresses it, and its opacity is the Dashboard's
+/// palette-based contrast limit scaled by the saved slider, so every chat
+/// text color stays readable over any photograph. Reduce Transparency and
+/// increased contrast suppress the artwork, matching the Dashboard behavior.
 struct ChatWallpaperBackgroundView: View {
     let wallpaper: OpenClawChatWallpaper
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.colorScheme) private var colorScheme
 
     private var suppressesArtwork: Bool {
         self.reduceTransparency || self.colorSchemeContrast == .increased
     }
+
+    #if os(iOS)
+    /// Dashboard parity for a custom image: capped by what the chat palette
+    /// can keep readable, scaled by visibility, reduced further in light mode.
+    private var artworkOpacity: Double {
+        ChatWallpaperContrast.artworkOpacity(
+            visibility: self.wallpaper.visibility,
+            for: self.colorScheme == .dark ? .dark : .light)
+    }
+    #else
+    /// No solid palette to read on this host; the cap alone bounds the art.
+    private var artworkOpacity: Double {
+        min(ChatWallpaperContrast.imageOpacityCap, self.wallpaper.visibility)
+    }
+    #endif
 
     /// 1 - visibility; the person's own visibility choice dims the artwork.
     private var veilOpacity: Double {
@@ -81,7 +97,7 @@ struct ChatWallpaperBackgroundView: View {
                 ZStack {
                     OpenClawChatTheme.background
                     self.artwork
-                        .opacity(self.wallpaper.visibility)
+                        .opacity(self.artworkOpacity)
                         .frame(width: proxy.size.width, height: proxy.size.height)
                     self.scrim
                         .frame(width: proxy.size.width, height: proxy.size.height)
