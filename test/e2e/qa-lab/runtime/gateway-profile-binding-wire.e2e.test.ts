@@ -344,6 +344,9 @@ describe("profile binding through an authenticated child Gateway", () => {
           await expectOpenClawRuntime(alice, key);
           const committed = await history(alice, key);
           await alice.close();
+          await expect(alice.waitForRun(runId, REQUEST_TIMEOUT_MS)).rejects.toThrow(
+            "Gateway socket is not open",
+          );
 
           const reconnected = await reconnectAlice();
           await expect(reconnected.request<Self>("users.self", {})).resolves.toMatchObject({

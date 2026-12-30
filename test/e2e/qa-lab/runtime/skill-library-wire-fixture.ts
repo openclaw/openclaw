@@ -45,7 +45,6 @@ export class SkillLibraryWireClient {
     {
       resolve: (value: unknown) => void;
       reject: (error: Error) => void;
-      timer: ReturnType<typeof setTimeout>;
     }
   >();
 
@@ -66,8 +65,6 @@ export class SkillLibraryWireClient {
       if (!pending) {
         return;
       }
-      this.pending.delete(frame.id);
-      clearTimeout(pending.timer);
       if (frame.ok) {
         pending.resolve(frame.payload);
       } else {
@@ -80,10 +77,8 @@ export class SkillLibraryWireClient {
     });
     const rejectPending = (error: Error) => {
       for (const pending of this.pending.values()) {
-        clearTimeout(pending.timer);
         pending.reject(error);
       }
-      this.pending.clear();
     };
     socket.on("error", rejectPending);
     socket.on("close", (code) => rejectPending(new Error(`Gateway socket closed (${code})`)));
@@ -162,28 +157,34 @@ export class SkillLibraryWireClient {
     timeoutMs = 30_000,
     options?: { expectedProfileId?: string },
   ): Promise<T> {
+    if (this.socket.readyState !== WebSocket.OPEN) {
+      throw new Error("Gateway socket is not open");
+    }
     const id = randomUUID();
-    return await new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`${method} timed out`));
-      }, timeoutMs);
-      this.pending.set(id, { resolve: (value) => resolve(value as T), reject, timer });
-      this.socket.send(
-        JSON.stringify({
-          type: "req",
-          id,
-          method,
-          params,
-          expectedProfileId: options?.expectedProfileId,
-        }),
-      );
+    const frame = JSON.stringify({
+      type: "req",
+      id,
+      method,
+      params,
+      expectedProfileId: options?.expectedProfileId,
     });
+    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+    const timer = setTimeout(() => reject(new Error(`${method} timed out`)), timeoutMs);
+    this.pending.set(id, { resolve, reject });
+    try {
+      this.socket.send(frame, (error) => {
+        if (error) {
+          reject(error);
+        }
+      });
+      return (await promise) as T;
+    } finally {
+      clearTimeout(timer);
+      this.pending.delete(id);
+    }
   }
 
   async waitForRun(runId: string, budgetMs: number) {
-    // A queued turn answers agent.wait immediately. Observe the same run
-    // within the original budget without resubmitting the message.
     const deadline = performance.now() + budgetMs;
     for (;;) {
       const timeoutMs = Math.ceil(deadline - performance.now());
