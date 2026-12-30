@@ -194,14 +194,7 @@ function providerReplay(messages: AgentMessage[]): AgentMessage[] {
       return;
     }
     for (const message of restoreSplitResponses(response)) {
-      const pendingSyncRound =
-        message.role === "assistant" &&
-        message.openclawSplitAnswer &&
-        message.stopReason === "stop" &&
-        message.endTurn === false &&
-        !message.openclawToolTurnEnded &&
-        message.content.some((item) => item.type === "toolCall" && !item.async);
-      replay.push(pendingSyncRound ? { ...message, stopReason: "toolUse" } : message);
+      replay.push(message);
     }
     response.length = 0;
   };

@@ -22,6 +22,7 @@ import {
   createOpenAIResponsesContextManagementWrapper,
   createOpenAITextVerbosityWrapper,
 } from "../../../../src/llm/providers/stream-wrappers/openai.js";
+import { restoreSplitResponses } from "../../../../src/plugin-sdk/provider-stream-shared.js";
 import {
   freezeJsonSnapshot,
   isDeeplyFrozenPlainData,
@@ -1822,10 +1823,12 @@ describe("native OpenAI Responses SSE continuation", () => {
   });
 
   it.each(
-    [false, true].flatMap((changed) => [false, true].map((converted) => ({ changed, converted }))),
+    [false, true].flatMap((changed) =>
+      ["direct", "agent", "adapter"].map((pathway) => ({ changed, pathway })),
+    ),
   )(
-    "continues a compacted split tool round only with the original draft (changed=$changed, converted=$converted)",
-    async ({ changed, converted }) => {
+    "continues a compacted split tool round only with the original draft (changed=$changed, pathway=$pathway)",
+    async ({ changed, pathway }) => {
       const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
       const state: ProviderPromptState = {};
       const stream = wrapStreamFnWithProviderPromptState({
@@ -1883,7 +1886,29 @@ describe("native OpenAI Responses SSE continuation", () => {
       const snapshot = structuredClone(round);
       state.persistentReasoning?.recordCompaction(round);
       const messages = [userMessage("checkpoint"), ...round];
+      const standardFields = (row: Context["messages"][number]): Context["messages"][number] => {
+        if (row.role !== "assistant") {
+          return row;
+        }
+        return {
+          role: row.role,
+          content: row.content,
+          responseId: row.responseId,
+          stopReason: row.stopReason,
+          api: row.api,
+          provider: row.provider,
+          model: row.model,
+          usage: row.usage,
+          timestamp: row.timestamp,
+        };
+      };
       const resume = async () => {
+        if (pathway === "direct") {
+          return send(messages);
+        }
+        if (pathway === "adapter") {
+          return send(restoreSplitResponses(messages).map(standardFields));
+        }
         const agent = new Agent({
           initialState: { model: requestModel, messages },
           convertToLlm: (rows) =>
@@ -1892,22 +1917,7 @@ describe("native OpenAI Responses SSE continuation", () => {
                 (row): row is Context["messages"][number] =>
                   row.role === "assistant" || row.role === "user" || row.role === "toolResult",
               )
-              .map((row) => {
-                if (row.role !== "assistant") {
-                  return row;
-                }
-                return {
-                  role: row.role,
-                  content: row.content,
-                  responseId: row.responseId,
-                  stopReason: row.stopReason,
-                  api: row.api,
-                  provider: row.provider,
-                  model: row.model,
-                  usage: row.usage,
-                  timestamp: row.timestamp,
-                };
-              }),
+              .map(standardFields),
           streamFn: (_model, context) => start(context.messages),
         });
         await agent.continue();
@@ -1917,7 +1927,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         }
         return last;
       };
-      const answer = converted ? await resume() : await send(messages);
+      const answer = await resume();
       expect(round).toEqual(snapshot);
       if (changed) {
         expect(answer.errorMessage).toContain("Persistent lost the response chain");

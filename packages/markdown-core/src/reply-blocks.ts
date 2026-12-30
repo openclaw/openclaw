@@ -314,13 +314,30 @@ export function assembleReplyBlocks(
   return mergeReplyFragments(blocks, separators);
 }
 
+const FENCE_LANGUAGE =
+  /^(?:bash|sh|shell|cpp|c\+\+|css|diff|go|java|javascript|js|json|markdown|md|python|py|rust|rs|typescript|ts|xml|html|yaml|yml|text|txt)$/i;
+
 export function assembleReplyFences(parts: readonly string[]): readonly string[] {
   if (parts.length < 2 || !parts.some((part) => /[`~]$/.test(part))) {
     return parts;
   }
-  const separators = replyBlockSeparators(parts).map((separator, index) =>
-    /[`~]$/.test(parts[index - 1] ?? "") ? separator : "\n",
-  );
+  const separators = replyBlockSeparators(parts).map((separator, index) => {
+    const previous = parts[index - 1] ?? "";
+    if (separator || !/[`~]$/.test(previous)) {
+      return "\n";
+    }
+    const next = parts[index] ?? "";
+    if (
+      /^[^\s~`]/.test(next) &&
+      isMarkdownFenceOpener(previous.slice(previous.lastIndexOf("\n") + 1))
+    ) {
+      const [label = "", body] = next.split("\n", 2);
+      if (!FENCE_LANGUAGE.test(label.trimEnd()) || !body?.trim() || isMarkdownFenceOpener(body)) {
+        return "\n";
+      }
+    }
+    return "";
+  });
   return mergeReplyFragments(parts, separators);
 }
 

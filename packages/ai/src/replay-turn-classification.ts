@@ -63,7 +63,16 @@ export function restoreSplitResponses(messages: Context["messages"]): Context["m
       continue;
     }
     restored.length = start;
-    restored.push({ ...tail, content: content.concat(tail.content) });
+    const pendingSyncRound =
+      tail.stopReason === "stop" &&
+      tail.endTurn === false &&
+      !tail.openclawToolTurnEnded &&
+      content.some((item) => item.type === "toolCall" && !item.async);
+    restored.push({
+      ...tail,
+      stopReason: pendingSyncRound ? "toolUse" : tail.stopReason,
+      content: content.concat(tail.content),
+    });
     for (const result of results) {
       restored.push(result);
     }
