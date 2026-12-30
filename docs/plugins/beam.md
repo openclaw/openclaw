@@ -52,7 +52,7 @@ cloudflared access curl https://gateway.example.com/api/v1/beam/sessions \
   --data-binary @sanitized-beam.json
 ```
 
-The `beam` skill in [openclaw/agent-skills](https://github.com/openclaw/agent-skills) handles transcript discovery, redaction, Cloudflare Access login, and upload for Claude Code and Codex.
+Install the [Beam skill](https://github.com/openclaw/beam/blob/8ee17151e0013cb5de682a78dcf8c7e0795f6ba2/integrations/skill/README.md#install) for transcript discovery, redaction, Cloudflare Access login, and uploads from Claude Code and Codex.
 
 ## Request
 

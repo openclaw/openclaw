@@ -207,20 +207,25 @@ export async function captureDiagnosticCpuProfile(
       },
       sanitize: async (profile, packageRoot, measurement) => {
         assertProfile(profile.samples !== undefined && profile.timeDeltas !== undefined);
-        if (!batch && profile.nodes.length <= MAX_NODES && profile.samples.length <= MAX_SAMPLES) {
-          const inline = sanitizeCpuProfileResult(profile, packageRoot, measurement);
-          if (boundedJsonUtf8Bytes(inline, DIAGNOSTIC_PROFILE_MAX_BYTES).complete) {
-            return inline;
-          }
+        const inline =
+          !batch && profile.nodes.length <= MAX_NODES && profile.samples.length <= MAX_SAMPLES
+            ? sanitizeCpuProfileResult(profile, packageRoot, measurement)
+            : undefined;
+        if (inline && boundedJsonUtf8Bytes(inline, DIAGNOSTIC_PROFILE_MAX_BYTES).complete) {
+          return inline;
         }
         const file = artifact ?? (await reserveFile());
-        let redactedNodeCount = 0;
+        let redactedNodeCount = inline?.redactedNodeCount ?? 0;
         function* parts() {
           yield `{"startTime":${profile.startTime},"endTime":${profile.endTime},"nodes":[`;
           for (const [index, node] of profile.nodes.entries()) {
-            const sanitized = sanitizeNode(node, packageRoot);
-            redactedNodeCount += Number(sanitized.redacted);
-            yield `${index ? "," : ""}${JSON.stringify(sanitized.node)}`;
+            let fileNode = inline?.profile.nodes[index];
+            if (!fileNode) {
+              const sanitized = sanitizeNode(node, packageRoot);
+              redactedNodeCount += Number(sanitized.redacted);
+              fileNode = sanitized.node;
+            }
+            yield `${index ? "," : ""}${JSON.stringify(fileNode)}`;
           }
           yield "]";
           for (const field of ["samples", "timeDeltas"] as const) {

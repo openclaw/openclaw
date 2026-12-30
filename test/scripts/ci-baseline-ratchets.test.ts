@@ -42,6 +42,7 @@ it("keeps large database checks apart while two slots drain all checks", async (
     ["check:env-var-count", "--base", "exact-base", "--no-merge-base"],
     ["check:updater-size", "--base", "exact-base", "--no-merge-base"],
     ["check:lint-disables"],
+    ["check:source-comments", "--base", "exact-base", "--no-merge-base"],
     ["check:assertion-safety", "--base", "exact-base", "--no-merge-base"],
     ["check:session-identity-ratchet", "--base", "exact-base", "--no-merge-base"],
     ["check:provider-branching-ratchet", "--base", "exact-base", "--no-merge-base"],

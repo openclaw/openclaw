@@ -4,6 +4,7 @@ export { resolveResponsesOutputIdentityRetry } from "../transports/openai-respon
 export { projectDiagnosticValue, type DiagnosticProjectionPolicy } from "./credential-redaction.js";
 export {
   configureProviderErrorRedactor,
+  configureProviderMessageClassifier,
   LOCAL_SERVICE_ERROR_CODE,
   type ProviderErrorRedactor,
 } from "./provider-error.js";

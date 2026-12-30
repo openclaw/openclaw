@@ -166,7 +166,6 @@ export type CronRunDiagnostics = NonNullable<CronRunLogWireEntry["diagnostics"]>
 
 type MissingCreatorChannel = {
   kind: "missing-creator-channel";
-  requiresGatewayAuthorization: boolean;
 };
 
 export type CronRunErrorClassification =
@@ -189,6 +188,7 @@ export type CronFailureNotificationDetail =
       code: CronTriggerFailureCode;
     }
   | { kind: "human-owner-unavailable"; catalogUnavailable: boolean }
+  | { kind: "sender-not-owner" }
   | { kind: "agent-stall"; classification: string }
   | { kind: "token-budget"; tokenBudget: number };
 
@@ -431,19 +431,23 @@ export type CronToolsAllowProvenance =
         }
     ));
 
+export type CronAccessSource = {
+  kind: "gateway" | "openclaw-id";
+  lineage?: import("../gateway/openclaw-id/schedule-lineage.js").ScheduleLineage;
+  watcher?: "owner" | CronAuthenticatedChannelRequester;
+  ownerScript?: true;
+  unsigned?: true;
+};
+
 export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {
   openClawIdSuspension?: import("../gateway/openclaw-id/schedule-lineage.js").ScheduleLineage & {
     wasEnabled: boolean;
   };
-  requiresOperatorSource?: true;
-  pluginCommand?: PluginCommandSchedule;
-  operatorSource?: {
-    source: import("../gateway/operator-run-recovery-source.codec.js").RestartRecoveryOperatorSource;
-    executionRevision: string;
-    directGatewayCapture?: boolean;
-  };
+  scopeLimit?: string[];
+  accessSource?: CronAccessSource;
+  guestLimit?: import("../agents/participation-ceiling.js").BoundParticipationCeiling;
   ownerTransferPending?: true;
-  useTransferredOwnerAccount?: true;
+  pluginCommand?: PluginCommandSchedule;
   inferenceBinding?: import("./inference-binding.js").CronInferenceBinding;
   systemEventAccount?: "session";
   sourceConversation?: {
@@ -451,7 +455,6 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
     sessionId: string;
     lifecycleRevision?: string;
   };
-  streamOperatorSource?: import("./stream-operator-source.js").CronStreamOperatorSource;
   streamSandbox?: CronStreamSandboxTarget;
   skillLibrarySelections?: SessionEntry["skillLibrarySelections"];
   createdActor?: SessionCreatedActor;
