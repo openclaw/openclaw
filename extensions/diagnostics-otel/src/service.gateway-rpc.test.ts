@@ -267,6 +267,42 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   }
 });
 
+test("falls back to the live run when the finished exec tool is evicted", async () => {
+  await startOtelService({ traces: true });
+  const run = { runId: "example-live", trace: createDiagnosticTraceContext() };
+  const tool = {
+    runId: run.runId,
+    toolName: "exec",
+    toolSource: "core" as const,
+    trace: createChildDiagnosticTraceContext(run.trace),
+  };
+  emit({ type: "run.started", ...run });
+  emit({ type: "tool.execution.started", ...tool });
+  emit({ type: "tool.execution.completed", ...tool, durationMs: 10 });
+  await waitForDiagnosticEventsDrained();
+  emitCompletedExec(tool.trace);
+  await waitForDiagnosticEventsDrained();
+  for (let i = 0; i < 1025; i++) {
+    const other = { runId: "other", trace: createDiagnosticTraceContext() };
+    emit({ type: "run.started", ...other });
+    emit({ type: "run.completed", ...other, ...completed });
+  }
+  await waitForDiagnosticEventsDrained();
+  emitCompletedExec(tool.trace);
+  await waitForDiagnosticEventsDrained();
+  emit({ type: "run.completed", ...run, ...completed });
+  await waitForDiagnosticEventsDrained();
+  const execs = finishedSpansNamed("openclaw.exec");
+  const live = finishedSpansNamed("openclaw.run").at(-1)!.spanContext();
+  const cached = finishedSpansNamed("openclaw.tool.execution")[0]!.spanContext();
+  expect(execs.map((s) => s.parentSpanContext?.spanId)).toEqual([cached.spanId, live.spanId]);
+  for (const s of execs) {
+    expect(s.spanContext().traceId).toBe(live.traceId);
+    expect(s.attributes["openclaw.exec.root"]).toBeUndefined();
+    expect(s.attributes["openclaw.parent_missing"]).toBeUndefined();
+  }
+});
+
 test("parents exec to its launching run or finished exec tool", async () => {
   await startOtelService({ traces: true });
   const run = { runId: "example", trace: createDiagnosticTraceContext() };
