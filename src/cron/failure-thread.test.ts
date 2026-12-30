@@ -34,7 +34,8 @@ describe("failure destination threads", () => {
       delivery: deliveryToJson(primary),
       failureAlert: mergeCronFailureAlert(undefined, patch.failureAlert),
     };
-    const reloaded = decodeCronJobConfig(JSON.parse(JSON.stringify(saved)));
+    const storedJson = JSON.stringify(saved);
+    const reloaded = decodeCronJobConfig(JSON.parse(storedJson));
     expect(alert(config, reloaded)).toMatchObject({
       ...route,
       mode: "announce",

@@ -169,7 +169,7 @@ describe("deferGatewayRestartUntilIdle timeout", () => {
   });
 
   it.each([true, false])("waits for transferred helper close (successful: %s)", async (ok) => {
-    const closed = createDeferred<void>();
+    const closed = createDeferred();
     deferConfigRestartUntilHandoffClose(closed.promise);
     forceAfterBudget({ emitRestart });
     await advanceRestart(6_000, 0);

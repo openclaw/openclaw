@@ -410,6 +410,7 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
                 payload.reasoning_effort === null &&
                 original &&
                 (payload === original ||
+                  // SAFETY: streamWithPayloadPolicy publishes its optional copy WeakMap under this symbol.
                   (options as typeof options & { [copies]?: WeakMap<object, object> })?.[
                     copies
                   ]?.get(original) === payload);

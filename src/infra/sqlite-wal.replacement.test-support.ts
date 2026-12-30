@@ -109,7 +109,7 @@ if (role === "worker") {
     {
       path: databasePath,
       env: { ...process.env, OPENCLAW_STATE_DIR: path.dirname(databasePath) },
-      retireOnClose: true,
+      sealOnClose: true,
       singleStatement: true,
     },
   );

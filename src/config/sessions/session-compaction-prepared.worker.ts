@@ -308,7 +308,8 @@ export async function readPreparedSessionCompaction(
   );
   const metadata = {
     hasThinkingEntry: source.entries.some((entry) => entry.markers.thinkingLevel !== undefined),
-    modelSnapshot: snapshot.lastSnapshot ?? undefined,
+    modelSnapshot: source.entries.findLast((entry) => entry.markers.modelSnapshot !== undefined)
+      ?.markers.modelSnapshot,
     needsGoogleTurnOrderingMarker: replay.needsGoogleTurnOrderingMarker,
   };
   if (!replay.hasRealConversation) {

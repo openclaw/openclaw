@@ -341,7 +341,9 @@ async function runModelsStatusCommand(
         ]),
       );
       const resolveStatusModelRef = (raw: string | ModelRef | undefined) => {
-        if (typeof raw !== "string") return raw;
+        if (typeof raw !== "string") {
+          return raw;
+        }
         const modelRef = raw?.trim();
         if (!modelRef) {
           return undefined;

@@ -704,6 +704,7 @@ export function createGoogleVertexTransportStreamFn(): StreamFn {
 
 export function createGoogleInteractionsTransportStreamFn(): StreamFn {
   return (model, context, rawOptions) => {
+    // SAFETY: the retry wrapper adds an optional boolean flag to the standard stream options.
     const options = rawOptions as GoogleTransportOptions | undefined;
     const { eventStream, stream } = createWritableTransportEventStream();
     void (async () => {

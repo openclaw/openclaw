@@ -150,7 +150,7 @@ describe("exact detached compaction replay", () => {
     expect(actual.beforeHookMetrics).toEqual(
       (await prepareCompactionReplay([], config, messages)).beforeHookMetrics,
     );
-    expect(actual.facts.map((f) => !!f.normalized?.matchesReasoningRoute)).toEqual([
+    expect(actual.facts.map((f) => Boolean(f.normalized?.matchesReasoningRoute))).toEqual([
       true,
       false,
       false,

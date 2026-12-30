@@ -56,6 +56,7 @@ const AUTH_ENV = {
   REMOTE_AUDIO_API_KEY: undefined,
   OPENCLAW_AGENT_DIR: undefined,
 };
+const vertexSelection = { autoSelect: { audio: false } };
 const remoteProvider: ModelProviderConfig = {
   api: "openai-completions",
   baseUrl: "https://example.invalid/v1",
@@ -206,7 +207,7 @@ it("forwards media entry baseUrl to resolveAuth and honors autoSelect.audio: fal
         providerRegistry: buildProviderRegistry({
           "google-vertex": {
             id: "google-vertex",
-            ...{ autoSelect: { audio: false } },
+            ...vertexSelection,
             capabilities: ["audio"],
             resolveAuth: (ctx) => {
               observedBaseUrls.push(ctx.providerConfig?.baseUrl);
@@ -274,7 +275,7 @@ it("forwards media entry baseUrl to resolveAuth and honors autoSelect.audio: fal
         providerRegistry: buildProviderRegistry({
           "google-vertex": {
             id: "google-vertex",
-            ...{ autoSelect: { audio: false } },
+            ...vertexSelection,
             capabilities: ["audio"],
             defaultModels: { audio: "gemini-2.5-flash" },
             transcribeAudio: vertexTranscribe,

@@ -20,6 +20,7 @@ import {
 } from "./openclaw-state-db.js";
 import { personalCredentialPublication } from "./user-model-account-authority.js";
 import { isUserModelAuthProfileId, parseUserModelAuthProfileId } from "./user-model-account-id.js";
+import type { UserProfileAuthLink } from "./user-model-account-link-reads.js";
 import {
   invalidUserModelAccounts as invalidAccounts,
   readSelectedUserModelAccountRecords,
@@ -55,7 +56,7 @@ const profileSchema = z.strictObject({
 });
 type UserModelLinks = z.infer<typeof linksSchema>;
 
-export type UserProfileAuthLink = { provider: string; authProfileId: string; updatedAt: number };
+export type { UserProfileAuthLink } from "./user-model-account-link-reads.js";
 export type PersonalCatalogSelection = { profileId: string } | { requesterProfileId: string };
 export type PersonalCatalogProfiles = {
   links: UserProfileAuthLink[];

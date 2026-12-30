@@ -482,7 +482,9 @@ export async function configureOllamaNonInteractive(params: {
   if (models !== inventory) {
     const retained = new Set(modelNames);
     for (const name of discoveredModelsByName.keys()) {
-      if (!retained.has(name)) discoveredModelsByName.delete(name);
+      if (!retained.has(name)) {
+        discoveredModelsByName.delete(name);
+      }
     }
   }
   // Configured local models are advertised as available, so suggested models

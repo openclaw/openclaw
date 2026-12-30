@@ -323,6 +323,7 @@ export function createTelegramInboundBuffers({
     const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
     const key = buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId });
     const filterKey = Symbol.for("openclaw.internal.inbound.cancelKeyWhere");
+    // SAFETY: createInboundDebouncer installs the typed predicate under this symbol; older hosts omit it.
     const internal = inboundDebouncer as typeof inboundDebouncer & {
       [filterKey]?: (key: string, test: (entry: TelegramDebounceEntry) => boolean) => boolean;
     };

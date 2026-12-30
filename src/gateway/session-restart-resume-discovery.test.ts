@@ -41,7 +41,7 @@ it("retries each discovery worker independently without losing queued ID exclusi
   const stores = await run();
   expect([...stores![0]!.sessions.keys()]).toEqual(["marked", "orphan"]);
   expect(summaries).toHaveBeenCalledTimes(4);
-  expect(orphaned.mock.calls).toEqual(Array(4).fill([target, ["saved"]]));
+  expect(orphaned.mock.calls).toEqual(Array.from({ length: 4 }, () => [target, ["saved"]]));
   expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([250, 500, 1000, 250, 500, 1000]);
 });
 

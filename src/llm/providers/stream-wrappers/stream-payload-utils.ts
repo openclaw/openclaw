@@ -72,11 +72,10 @@ export function streamWithPayloadPolicy(
           if (result && typeof result === "object" && result !== payload) {
             // SAFETY: the replacement is an object; patches access named request fields.
             const replacement = result as Record<string, unknown>;
-            const input =
-              payload && typeof payload === "object"
-                ? (payload as Record<string, unknown>)
-                : undefined;
-            if (input) {
+            let input: Record<string, unknown> | undefined;
+            if (payload && typeof payload === "object") {
+              // SAFETY: the observer reads named fields on the original request object checked above.
+              input = payload as Record<string, unknown>;
               observer?.replaced(input, replacement);
             }
             const copied =
@@ -107,6 +106,7 @@ export function streamWithPayloadPolicy(
         (payload) => {
           // Payload hooks receive mutable request objects before the sender uses them.
           if (payload && typeof payload === "object") {
+            // SAFETY: the hook receives a mutable request object, checked above before patching named fields.
             const input = payload as Record<string, unknown>;
             patchPayload(input);
             observer?.issued(input);

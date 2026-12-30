@@ -3,8 +3,9 @@ import { executeExistingOpenClawStateRead } from "./openclaw-state-db-readonly.j
 import type { OpenClawStateDatabaseOptions } from "./openclaw-state-db.js";
 import { captureOpenClawStateReadWorkerContext } from "./openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
-import type { UserProfileAuthLink } from "./user-model-accounts.js";
 import { captureUserProfileModelAccountLinksAuthority } from "./user-profile-events.js";
+
+export type UserProfileAuthLink = { provider: string; authProfileId: string; updatedAt: number };
 
 type AuthLinkRead = {
   links: UserProfileAuthLink[];

@@ -152,7 +152,6 @@ async function createMediaFixture(
     config,
     mediaPath,
     queueContext,
-    mediaPath,
     log,
     send,
     systemWake,

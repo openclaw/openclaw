@@ -341,7 +341,7 @@ export function createCodexSessionCatalogControl(params: {
               agentId === undefined || "codexHome" in source
                 ? await homeResolver.forNode(agentId)
                 : (await homeResolver.forAgent(agentId)).find(
-                    (home) => home.sourceHomeId === source.sourceHomeId,
+                    (candidate) => candidate.sourceHomeId === source.sourceHomeId,
                   );
             if (
               !next ||

@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { notifyProviderStreamOpened } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import type { Api } from "openclaw/plugin-sdk/llm";
 import {
   createAssistantMessageEventStream,
+  type Api,
   type AssistantMessageEvent,
 } from "openclaw/plugin-sdk/llm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -171,7 +171,7 @@ describe("model diagnostic lifecycle", () => {
       const stream = wrap(
         (_model, _context, options) => {
           managed =
-            !!options &&
+            options !== undefined &&
             "openclawProviderRetryManaged" in options &&
             options.openclawProviderRetryManaged === true;
           return {

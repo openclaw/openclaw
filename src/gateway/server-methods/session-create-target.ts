@@ -23,7 +23,7 @@ export function resolveSessionCreateTarget(
   const catalogError = resolveSessionCreateCatalogSelectionError(p);
   if (catalogError) {
     respond(false, undefined, catalogError);
-    return;
+    return undefined;
   }
   const explicitlyRequestedKey = normalizeOptionalString(p.key);
   const explicitlyRequestedAgent = resolveSessionCreateAgentId(cfg, {
@@ -33,7 +33,7 @@ export function resolveSessionCreateTarget(
   });
   if (!explicitlyRequestedAgent.ok) {
     respond(false, undefined, explicitlyRequestedAgent.error);
-    return;
+    return undefined;
   }
   const catalogTarget = catalogId
     ? resolveRegisteredCatalogCreateTarget(catalogId, explicitlyRequestedAgent.agentId, cfg)
@@ -47,7 +47,7 @@ export function resolveSessionCreateTarget(
         catalogTarget.message,
       ),
     );
-    return;
+    return undefined;
   }
   const initialTurn = resolveSessionCreateInitialTurn(p);
   if (!initialTurn) {
@@ -56,13 +56,13 @@ export function resolveSessionCreateTarget(
       ErrorCodes.INVALID_REQUEST,
       "sessions.create attachments require usable content",
     );
-    return;
+    return undefined;
   }
 
   const repositoryCreation = resolveSessionRepositoryCreation(p, initialTurn.hasInitialTurn);
   if (!repositoryCreation.ok) {
     respond(false, undefined, repositoryCreation.error);
-    return;
+    return undefined;
   }
   const repository = repositoryCreation.value;
   return {

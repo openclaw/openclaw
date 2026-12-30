@@ -228,7 +228,7 @@ async function runTalkSpawnBoundaryCase(
       config: bound.cfg,
       context,
       sessionTarget,
-      authority: resolveTalkAgentConsultAuthority(client),
+      authority: resolveTalkAgentConsultAuthority(client.connect.scopes, client),
       runAuthority: retained,
       getVoiceSessionId: () => voiceSessionId,
       initialItems: [],

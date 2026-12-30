@@ -487,7 +487,7 @@ describe("minimax provider hooks", () => {
                   ? { low: 0, medium: 0, high: 0, max: 0 }
                   : undefined,
               onPayload: (value) => {
-                payload = JSON.parse(JSON.stringify(value));
+                payload = structuredClone(value);
                 throw new Error("stop before network");
               },
             },
