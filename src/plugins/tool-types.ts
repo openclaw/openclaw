@@ -126,6 +126,7 @@ export type OpenClawPluginToolOptions = {
   verifyRead?: (result: object) => boolean;
   workspaceAccess?: boolean | "execute";
   promptGuidance?: string;
+  nodeToolOffer?: { commands: readonly string[]; platform?: string };
 };
 
 export type OpenClawPluginHookOptions = {
