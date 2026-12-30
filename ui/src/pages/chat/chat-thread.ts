@@ -29,7 +29,6 @@ import { collectOwnedCanvasPreviews, stripOwnedCanvasShortcodes } from "./chat-t
 import type { ChatItemsFacts } from "./chat-thread-facts.ts";
 import type { TranscriptPart, TranscriptProjection } from "./chat-thread-incremental.ts";
 import { sameChatItemsStructuralInput, sameEntries } from "./chat-thread-input-match.ts";
-import type { ChatInputOrderState } from "./chat-thread-inputs.ts";
 import { sanitizeStreamText } from "./chat-thread-items.ts";
 import { carryMovedDisclosures } from "./chat-tool-activity-coalesce.ts";
 import { activityDisclosureCalls } from "./components/chat-activity-projection.ts";
@@ -85,7 +84,6 @@ type ToolCardExpansionState = {
 
 type ChatItemsProjection = "visible" | "unfiltered";
 type CachedChatProjections = Partial<Record<ChatItemsProjection, CachedChatItems>> & {
-  inputOrder: ChatInputOrderState;
   initialTurnId: BuildChatItemsProps["initialTurnId"];
 };
 const chatItemsByPane = new Map<string, Map<string, CachedChatProjections>>();
@@ -94,7 +92,6 @@ const chatItemsMetadata = new WeakMap<
   {
     generation: number;
     liveStreamIndex: number;
-    targets?: ChatInputOrderState["targets"];
     parts?: readonly TranscriptPart[];
   }
 >();
@@ -370,14 +367,10 @@ function updateCachedLiveStream(cached: CachedChatItems, input: BuildChatItemsPr
   return true;
 }
 
-function recordChatItemsGeneration(
-  cached: CachedChatItems,
-  targets?: ChatInputOrderState["targets"],
-) {
+function recordChatItemsGeneration(cached: CachedChatItems) {
   const live = cached.liveStream;
   chatItemsMetadata.set(cached.items, {
     generation: ++cached.generation,
-    targets,
     liveStreamIndex: live && !live.onset ? live.index : -1,
     parts: cached.parts,
   });
@@ -393,10 +386,6 @@ export function findLiveStreamIndex(items: readonly RenderChatItem[]): number {
 
 export function getTranscriptParts(items: readonly RenderChatItem[]) {
   return chatItemsMetadata.get(items)?.parts;
-}
-
-export function chatInputTargetRunId(items: readonly RenderChatItem[], key: string) {
-  return chatItemsMetadata.get(items)?.targets?.get(key);
 }
 
 export function getChatItemsGeneration(items: readonly RenderChatItem[]): number {
@@ -416,13 +405,11 @@ export function buildCachedChatItems(
     paneCache,
     input.sessionKey,
     (): CachedChatProjections => ({
-      inputOrder: { keys: [] },
       initialTurnId: input.initialTurnId,
     }),
   );
   if (projections.initialTurnId !== input.initialTurnId) {
     projections.initialTurnId = input.initialTurnId;
-    projections.inputOrder = { keys: [] };
     for (const cached of [projections.visible, projections.unfiltered]) {
       if (cached) {
         cached.input = null;
@@ -476,7 +463,6 @@ export function buildCachedChatItems(
             settled: cached.settled,
           },
           input,
-          projections.inputOrder,
           { same: sameChatItem, stabilize: stabilizeChatItems },
         )
       : null;
@@ -486,11 +472,7 @@ export function buildCachedChatItems(
     history: previous?.messages === input.messages ? cached.facts?.history : undefined,
   };
   const items =
-    updated?.items ??
-    stabilizeChatItems(
-      cached.items,
-      buildChatItems(input, projections.inputOrder, "transcript", facts),
-    );
+    updated?.items ?? stabilizeChatItems(cached.items, buildChatItems(input, "transcript", facts));
   cached.facts = updated?.facts ?? facts;
   cached.parts = updated?.parts;
   cached.settled = updated?.settled;
@@ -510,7 +492,7 @@ export function buildCachedChatItems(
           prefix: accumulatedStreamText(input.streamSegments, sanitizeStreamText),
           ownedCanvas: collectOwnedCanvasPreviews(items),
         };
-  recordChatItemsGeneration(cached, projections.inputOrder.targets);
+  recordChatItemsGeneration(cached);
   return items;
 }
 

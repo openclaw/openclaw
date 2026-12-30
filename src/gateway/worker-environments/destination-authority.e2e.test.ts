@@ -10,6 +10,10 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
+import {
+  gitPathShimJavaScriptPrelude,
+  resolveGitOutsideFixtures,
+} from "../../../test/scripts/git-path-shim.test-support.js";
 import { managedWorktrees } from "../../agents/worktrees/service.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -107,10 +111,15 @@ it.for(authorityCases)("enforces $contract", async ({ modes }, { signal }) => {
       const base = await captureWorkspaceManifest({ root: source, baseCommit });
       const remotes = state.path("remotes");
       await fs.mkdir(remotes);
+      const realGit = resolveGitOutsideFixtures(state.env);
       const gitBin = state.path("git-transport");
+      const ghBin = state.path("gh-transport");
+      const backendPath = `${ghBin}${path.delimiter}${state.env.PATH}`;
+      const transportPath = `${gitBin}${path.delimiter}${backendPath}`;
       await fs.mkdir(gitBin);
+      await fs.mkdir(ghBin);
       await fs.writeFile(
-        path.join(gitBin, "gh"),
+        path.join(ghBin, "gh"),
         `#!${process.execPath}
 if (process.argv[2] !== "auth") process.exit(2);
 if (process.argv[3] === "token") process.exit(1);
@@ -121,7 +130,7 @@ process.stdout.write('{"hosts":{}}');
       );
       await withEnvAsync(
         {
-          PATH: `${gitBin}${path.delimiter}${state.env.PATH}`,
+          PATH: transportPath,
           GIT_CONFIG_COUNT: "2",
           GIT_CONFIG_KEY_0: `url.file://${remotes}/.insteadOf`,
           GIT_CONFIG_VALUE_0: "https://github.com/openclaw/",
@@ -140,10 +149,10 @@ process.stdout.write('{"hosts":{}}');
               const placements = createWorkerSessionPlacementStore({ database });
               const store = await createWorkerEnvironmentStore({ database });
               const scheduler = createTestGatewayScheduler();
-              const realGit = (await exec("which", ["git"])).stdout.trim();
               await fs.writeFile(
                 path.join(gitBin, "git"),
                 `#!${process.execPath}
+${gitPathShimJavaScriptPrelude({ PATH: backendPath })}
 const { execFile } = require("node:child_process");
 const child = execFile(${JSON.stringify(realGit)}, [
   "-c", ${JSON.stringify(`url.file://${remotes}/.insteadOf=https://github.com/openclaw/`)},
@@ -159,7 +168,7 @@ process.stdin.pipe(child.stdin);
               );
               const node = new NodeWorkerWorkspaceRuntime({
                 root: state.path("node"),
-                env: { ...state.env, PATH: `${gitBin}${path.delimiter}${state.env.PATH}` },
+                env: { ...state.env, PATH: transportPath },
                 ephemeral: true,
               });
               ownedNode = node;

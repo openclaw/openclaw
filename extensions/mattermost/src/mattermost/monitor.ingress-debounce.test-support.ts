@@ -82,7 +82,12 @@ export function registerMattermostIngressDebounceTests(harness: {
     }),
   );
   const contexts = () => mockState.dispatchInboundMessage.mock.calls.map(([p]) => p.ctx);
-  function fixture(signal: AbortSignal, debounceMs = 1_000, liveConfig = false) {
+  function fixture(
+    signal: AbortSignal,
+    debounceMs = 1_000,
+    liveConfig = false,
+    mattermost: NonNullable<OpenClawConfig["channels"]>["mattermost"] = {},
+  ) {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     const stateDir = dirs.make("openclaw-mm-batch-");
     const queue = createChannelIngressQueueForTests<{
@@ -104,6 +109,7 @@ export function registerMattermostIngressDebounceTests(harness: {
           ...testConfig.channels?.mattermost,
           allowFrom: ["user-1"],
           groupAllowFrom: ["user-1", "user-2"],
+          ...mattermost,
         },
       },
     };
@@ -339,6 +345,18 @@ export function registerMattermostIngressDebounceTests(harness: {
       expect(await f.queue.listClaims()).toEqual([]);
     },
   );
+
+  it("starts an onchar turn when a prefixed post joins a plain post's batch", async ({
+    signal,
+  }) => {
+    await using f = fixture(signal, 1_000, false, { chatmode: "onchar" });
+    const provider = await f.start();
+    await f.post(provider, { id: "onchar-plain", message: "The deployment failed" });
+    await f.post(provider, { id: "onchar-prefixed", message: "> What went wrong?" });
+    await f.flush("onchar-prefixed");
+    expect(f.bodies()).toEqual(["The deployment failed\nWhat went wrong?"]);
+    await f.expectQueue();
+  });
 
   it("releases channel admission before reply completion", async ({ signal }) => {
     await using f = fixture(signal);

@@ -522,6 +522,19 @@ function busyRefusal() {
   });
 }
 
+it("lists a default steer behind a message written offline", async () => {
+  await saveOffline("anchor", "A");
+  const host = makeAnchoredHost({ "chat.send": () => new Promise(() => {}) });
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  Object.assign(host, { chatRunId: "active-run", chatFollowUpMode: "steer", chatMessage: "B" });
+
+  void handleSendChat(host);
+  await vi.waitFor(() => expect(host.chatQueue.map((item) => item.text)).toEqual(["A", "B"]));
+
+  expect(host.chatQueue[1]?.queueMode).toBeUndefined();
+  expect(host.chatQueue[1]?.waitingForInjection).toBeUndefined();
+});
+
 it("keeps a busy offline message waiting without an error and sends it once the session is idle", async () => {
   useFakeClock();
   const [input] = await saveOffline("anchor", "A");

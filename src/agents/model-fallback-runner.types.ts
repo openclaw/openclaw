@@ -41,5 +41,6 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   skipAuthProfileRuntime?: boolean;
   abortSignal?: AbortSignal;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  modelPolicy?: AdmittedRunOperatorAuthority["modelPolicy"];
   onCliSlotSuspension?: (suspension: SessionSuspensionParams) => void;
 } & ModelManifestNormalizationContext;
