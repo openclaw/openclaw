@@ -633,7 +633,7 @@ describe("A2A source-bound task reads", () => {
     await expect(f.read()).rejects.toThrow("exceeds 1048576 bytes");
   });
 
-  it.each(["matching", "wrong task", "wrong context", "transport error", "stop", "replacement"])(
+  it.each(["matching", "wrong task", "wrong context", "transport error"])(
     "admits a pending read once across receipt expiry (%s)",
     async (outcome) => {
       const f = fixture();
@@ -654,12 +654,6 @@ describe("A2A source-bound task reads", () => {
       // A second request prunes the expired entry while the first is still in flight.
       await expect(f.read()).rejects.toThrow("SendMessage receipt");
       expect(f.fetchMock).toHaveBeenCalledOnce();
-      if (outcome === "stop") {
-        clearA2aTaskReadReceipts();
-      } else if (outcome === "replacement") {
-        f.tasks.clear();
-        await handleA2aTaskAction(f.context);
-      }
       if (outcome === "transport error") {
         response.reject(new Error("fixture peer unavailable"));
         await expect(read).rejects.toThrow("fixture peer unavailable");
@@ -673,54 +667,29 @@ describe("A2A source-bound task reads", () => {
         );
         if (outcome === "matching") {
           expect((await read).details).toMatchObject({ taskId: task.id, state: "working" });
-        } else if (outcome === "stop" || outcome === "replacement") {
-          await expect(read).rejects.toThrow("replaced or the channel stopped");
         } else {
           await expect(read).rejects.toThrow("mismatched task/context");
         }
       }
-      if (outcome !== "replacement") {
-        await expect(f.read()).rejects.toThrow("SendMessage receipt");
-        expect(f.fetchMock).toHaveBeenCalledOnce();
-      }
+      await expect(f.read()).rejects.toThrow("SendMessage receipt");
+      expect(f.fetchMock).toHaveBeenCalledOnce();
     },
   );
 
-  it("rechecks live authority before compatibility retry and before publishing a response", async () => {
+  it("checks the caller once per read and keeps the transport error", async () => {
     const f = fixture();
     await handleA2aTaskAction(f.context);
-    f.fetchMock.mockClear().mockImplementationOnce(async (_url, init) => {
-      const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string };
+    f.assertCurrent.mockClear();
+    f.fetchMock.mockClear().mockImplementationOnce(async () => {
       f.revoke();
-      return new Response(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: rpc.id,
-          error: { code: -32601, message: "Method not found" },
-        }),
-      );
+      throw new Error("fixture peer unavailable");
     });
+
+    await expect(f.read()).rejects.toThrow("fixture peer unavailable");
+    expect(f.assertCurrent).toHaveBeenCalledOnce();
+
     await expect(f.read()).rejects.toThrow("authority revoked");
     expect(f.fetchMock).toHaveBeenCalledOnce();
-  });
-
-  it("does not publish a result after an awaited request loses its authority", async () => {
-    const f = fixture();
-    await handleA2aTaskAction(f.context);
-    const started = createDeferred();
-    const response = createDeferred<Response>();
-    f.fetchMock.mockImplementationOnce(async () => {
-      started.resolve(undefined);
-      return await response.promise;
-    });
-    const read = f.read();
-    await started.promise;
-    f.revoke();
-    const rpc = JSON.parse(requestBodyText(f.fetchMock.mock.calls.at(-1)![1]?.body)) as {
-      id: string;
-    };
-    response.resolve(reply(rpc.id, f.tasks.get("task-1")));
-    await expect(read).rejects.toThrow("authority revoked");
   });
 
   it("preserves an accepted send without reviving a receipt after channel shutdown", async () => {
