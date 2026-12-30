@@ -950,6 +950,50 @@ describe("session event target custody", () => {
     expect(loaded).toHaveBeenCalledWith("telegram");
   });
 
+  it("keeps private guidance for a second unmarked command started by an exec wake", async ({
+    receiptState: { env },
+    signal,
+    onTestFinished,
+  }) => {
+    const wake = async (target: Awaited<ReturnType<typeof captureTarget>>) => {
+      const index = dispatch.mock.calls.length;
+      dispatch.mockResolvedValueOnce({
+        queuedFinal: false,
+        counts: { tool: 0, block: 0, final: 0 },
+      });
+      const receipt = enqueueCompletion(target, {
+        execResultStored: true,
+        execDelivery: captureExecExitDelivery(target, route, false, false),
+      });
+      await withinTest(receipt.settled, signal);
+      const event = dispatch.mock.calls[index]?.[0].replyOptions?.internalEventExecution;
+      expect(event).toMatchObject({
+        deliver: false,
+        privateParentCompletion: true,
+        privateExecWake: "unmarked",
+      });
+      return event!;
+    };
+    const parent = await wake(await capturePrivateParent(env));
+    const runId = "second-private-command";
+    registerAgentRunContext(runId, {
+      ...eventScope,
+      privateParentCompletion: parent.privateParentCompletion,
+      sessionEventDelivery: parent.deliver,
+    });
+    onTestFinished(() => clearAgentRunContext(runId));
+    const second = await withGatewayToolCallerIdentity(
+      {
+        ...eventScope,
+        operationalRunInstance: createOperationalRunInstanceRef(runId),
+        receiptAuthority: () => true,
+      },
+      () => captureTarget("main", sessionKey, { env }),
+    );
+    await wake(second);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps private ancestry across recovered exits but never inherits the report request", async ({
     state: { env },
     onTestFinished,
