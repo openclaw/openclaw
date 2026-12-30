@@ -60,10 +60,11 @@ describe("system agent channel reads", () => {
   it("preserves an absolute documentation URL from channel metadata", async () => {
     useConfig(multiAgentConfig);
     vi.mocked(listChatChannels).mockReturnValue(
-      listChatChannels().map((channel) => ({
-        ...channel,
-        docsPath: "https://www.agentmail.to/docs/integrations/openclaw",
-      })),
+      listChatChannels().map((channel) =>
+        Object.assign({}, channel, {
+          docsPath: "https://www.agentmail.to/docs/integrations/openclaw",
+        }),
+      ),
     );
     const { runtime, lines } = createSystemAgentTestRuntime();
 
