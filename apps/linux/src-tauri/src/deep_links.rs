@@ -36,6 +36,17 @@ fn desktop_exec(path: &Path) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
+fn desktop_path(command: &str) -> Option<PathBuf> {
+    // Accept just Tauri's quoted command or our own round trip. A desktop
+    // ID can survive a user edit, including a change of program or flags.
+    let path = PathBuf::from(glib::shell_parse_argv(command).ok()?.into_iter().next()?);
+    if command != desktop_exec(&path)? && command != format!("\"{}\" %u", path.to_str()?) {
+        return None;
+    }
+    Some(path)
+}
+
+#[cfg(target_os = "linux")]
 fn generated_target(
     command: &str,
     registered: Option<&str>,
@@ -43,12 +54,7 @@ fn generated_target(
     product: &str,
     target: &Path,
 ) -> Option<PathBuf> {
-    // Accept just Tauri's quoted command or our own round trip. A desktop
-    // ID can survive a user edit, including a change of program or flags.
-    let path = PathBuf::from(glib::shell_parse_argv(command).ok()?.into_iter().next()?);
-    if command != desktop_exec(&path)? && command != format!("\"{}\" %u", path.to_str()?) {
-        return None;
-    }
+    let path = desktop_path(command)?;
     // An exact record survives a rename, even when the old name was
     // arbitrary. A changed command must qualify as a legacy launcher too.
     if registered == Some(command) {
@@ -108,15 +114,29 @@ fn can_repair_target(
     use crate::updater::calendar_release_key;
     use std::os::unix::fs::MetadataExt;
 
-    let other_copy = match std::fs::symlink_metadata(previous) {
-        Ok(old) => !std::fs::metadata(target)
-            .is_ok_and(|new| (old.dev(), old.ino()) == (new.dev(), new.ino())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => return false,
+    let competing_copy = |path: &Path| {
+        // A symlink can switch releases independently, even when it
+        // currently points to this binary or its target is offline.
+        if path
+            .ancestors()
+            .take_while(|p| !target.starts_with(p))
+            .any(Path::is_symlink)
+        {
+            return None;
+        }
+        match std::fs::symlink_metadata(path) {
+            Ok(old) => Some(
+                !std::fs::metadata(target)
+                    .is_ok_and(|new| (old.dev(), old.ino()) == (new.dev(), new.ino())),
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
+            Err(_) => None,
+        }
     };
     // The same desktop ID is used by both distributions. A portable image
     // on an unmounted drive remains a separate installation from the DEB.
     let recorded = entry.value("Desktop Entry", IMAGE_VERSION).ok();
+    let mut saved_path = None;
     // Only portable registrations store a version. Once we have a command
     // record, an offline native binary and a renamed image are distinct.
     if let Ok(original) = entry.string("Desktop Entry", REGISTERED_EXEC) {
@@ -127,27 +147,33 @@ fn can_repair_target(
             return false;
         };
         if command != original {
-            // Released Tauri rewrites Exec last, leaving our two fields
-            // intact. Only the recorded image may undo a proven downgrade.
-            // An in-place edit or a quoted offline wrapper stays selected.
+            // Released Tauri appends Exec after our records. Verify the
+            // older writer, then apply the normal move and upgrade checks
+            // to the saved image, which may itself have moved.
             let Some(current) = image_version.and_then(calendar_release_key) else {
                 return false;
             };
-            return desktop_exec(target).as_deref() == Some(original.as_str())
-                && command.as_str() == format!("\"{}\" %u", previous.display())
-                && entry
+            if command.as_str() != format!("\"{}\" %u", previous.display())
+                || !entry
                     .keys("Desktop Entry")
                     .is_ok_and(|keys| keys.last().is_some_and(|k| k.as_str() == "Exec"))
-                && recorded
-                    .as_deref()
+                || release_filename(previous, product)
                     .and_then(calendar_release_key)
-                    .is_some_and(|saved| saved <= current)
-                && release_filename(previous, product)
-                    .and_then(calendar_release_key)
-                    .is_some_and(|old| old < current)
-                && (!other_copy || is_release_image(previous));
+                    .is_none_or(|old| old >= current)
+                || competing_copy(previous).is_none_or(|live| live && !is_release_image(previous))
+            {
+                return false;
+            }
+            let Some(path) = desktop_path(&original) else {
+                return false;
+            };
+            saved_path = Some(path);
         }
     }
+    let previous = saved_path.as_deref().unwrap_or(previous);
+    let Some(other_copy) = competing_copy(previous) else {
+        return false;
+    };
     let image = recorded.is_some() || previous.extension() == Some(OsStr::new("AppImage"));
     let same_name = previous.file_name() == target.file_name();
     let Some(running) = image_version else {
@@ -574,18 +600,11 @@ pub(crate) fn register_linux(
         else {
             return Ok(());
         };
-        // A symlink anywhere in the part of Exec we'd replace can switch
-        // releases independently, even if it points to this very binary now.
-        let redirected = previous
-            .ancestors()
-            .take_while(|path| !target.starts_with(path))
-            .any(Path::is_symlink);
         // Both registrars hide the handler. A missing NoDisplay key
         // makes a launcher visible just like an explicit false value.
         if entry.value("Desktop Entry", "Name")?.as_str() != product
             || !entry.boolean("Desktop Entry", "NoDisplay").unwrap_or(false)
             || custom_launch(&entry)?
-            || redirected
             || !owns_entry(&generated, &file, Some(OsStr::new(command.as_str())))?
             || !can_repair_target(&entry, &previous, target, product, &mime, image_version)
         {
@@ -855,10 +874,21 @@ mod tests {
         let script = repair(&prior, current);
         std::fs::write(&prior, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
         let image = repair(&prior, current);
+        let saved = dir.join("OpenClaw.AppImage");
+        entry.set_string(
+            "Desktop Entry",
+            REGISTERED_EXEC,
+            &desktop_exec(&saved).unwrap(),
+        );
+        std::fs::write(&saved, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
+        let competing = repair(&prior, current);
+        std::fs::remove_file(&saved).unwrap();
+        let moved = repair(&prior, current);
         std::fs::remove_file(&prior).unwrap();
         std::fs::remove_dir(dir).unwrap();
-        assert!(!script && image);
-        entry.set_string("Desktop Entry", REGISTERED_EXEC, "/other/AppImage %u");
+        assert!(!script && image && !competing && moved);
+        assert!(repair(&prior, current));
+        entry.set_string("Desktop Entry", IMAGE_VERSION, "2026.12.24");
         assert!(!repair(&prior, current));
     }
 
