@@ -44,11 +44,37 @@ export function rethrowListingFailure(cause: unknown): never {
   throw cause;
 }
 
+// Dash omits the errno on cd failure. Diagnose the nearest existing
+// component without enumerating anything or copying guest paths into stderr.
+export const enterListingDirectory = `CDPATH= cd -P "$1" 2>/dev/null || {
+  status=$?
+  cursor=$1
+  while [ -n "$cursor" ]; do
+    if [ -e "$cursor" ]; then
+      if [ ! -d "$cursor" ]; then
+        echo ENOTDIR >&2
+      elif [ ! -x "$cursor" ]; then
+        echo EACCES >&2
+      elif [ "$cursor" != "$1" ]; then
+        echo ENOENT >&2
+      fi
+      break
+    fi
+    [ ! -L "$cursor" ] || break
+    case "$cursor" in
+      /) break ;;
+      /*) cursor=\${cursor%/*}; cursor=\${cursor:-/} ;;
+      *) break ;;
+    esac
+  done
+  exit "$status"
+}`;
+
 // Verify the physical cwd and enumerate "." in the same shell. A marker
 // preserves trailing newlines in the directory name across command substitution.
 const script = [
   "# openclaw-pinned-directory-listing",
-  'CDPATH= cd -P "$1" || exit 1',
+  enterListingDirectory,
   "opened=$(pwd -P && printf x) || exit 1",
   'if [ "${opened%??}" != "$2" ]; then echo "Directory changed after authorization" >&2; exit 1; fi',
   "command -v find >/dev/null 2>&1 || exit 127",
