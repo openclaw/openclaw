@@ -36,6 +36,7 @@ const makeMessage = (content: string, extra: Record<string, unknown> = {}) => ({
 async function seedHistory(
   messages: Record<string, unknown>[],
   entryOptions: { sessionStartedAt?: number; incognito?: true } = {},
+  messageId = (index: number) => `message-${index}`,
 ) {
   await captureRuntimeConfigAsyncReader()();
   const target = entryOptions.incognito
@@ -48,13 +49,13 @@ async function seedHistory(
       incognito: true,
     });
     for (const [index, message] of messages.entries()) {
-      await appendTranscriptMessage(target, { eventId: `message-${index}`, message });
+      await appendTranscriptMessage(target, { eventId: messageId(index), message });
     }
   } else {
     await seedHistorySession(scope.sessionId, entryOptions);
     await seedHistoryTranscript(
       scope,
-      messages.map((message, index) => [`message-${index}`, message]),
+      messages.map((message, index) => [messageId(index), message]),
     );
   }
   const context = await createHistoryReadContext();
@@ -426,6 +427,7 @@ it.each([false, true])(
   "keeps idle-reset cursor pages in their interval (incognito=%s)",
   async (incognito) => {
     await withHistoryState(async () => {
+      const keptId = "界".repeat(978);
       const { read, target } = await seedHistory(
         [
           makeMessage("Earlier question", { role: "user" }),
@@ -454,6 +456,7 @@ it.each([false, true])(
           makeMessage("Follow-up answer"),
         ],
         { incognito: incognito ? true : undefined },
+        (index) => (index === 2 ? keptId : `message-${index}`),
       );
       await appendPreparedTranscriptEvent(
         target,
@@ -463,7 +466,7 @@ it.each([false, true])(
           parentId: "message-7",
           timestamp: "2026-09-30T00:00:00.000Z",
           reason: "idle",
-          firstKeptEntryId: "message-2",
+          firstKeptEntryId: keptId,
         },
         () => {},
       );
@@ -475,7 +478,7 @@ it.each([false, true])(
       expect(messageIds(whole)).toEqual([
         "message-0",
         "message-1",
-        "message-2",
+        keptId,
         "message-3",
         "message-4",
         "message-5",
@@ -485,6 +488,8 @@ it.each([false, true])(
       ]);
       const first = await read({ messageId: "message-1", limit: 1 });
       const second = await read({ cursor: first.newerCursor, limit: 1 });
+      expect(second.newerCursor).toEqual(expect.any(String));
+      expect(String(second.newerCursor).length).toBeLessThanOrEqual(4096);
       const last = await read({ cursor: second.newerCursor, limit: 200 });
       expect([...messageIds(first), ...messageIds(second), ...messageIds(last)]).toEqual(
         messageIds(whole).slice(1),
@@ -493,11 +498,9 @@ it.each([false, true])(
       expect(messageIds(await read({ cursor: last.olderCursor, limit: 200 }))).toEqual([
         "message-0",
         "message-1",
-        "message-2",
+        keptId,
       ]);
-      expect(messageIds(await read({ messageId: "message-2", limit: 200 }))).toContain(
-        "fresh-message",
-      );
+      expect(messageIds(await read({ messageId: keptId, limit: 200 }))).toContain("fresh-message");
     });
   },
 );
