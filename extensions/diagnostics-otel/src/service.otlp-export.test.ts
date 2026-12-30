@@ -31,7 +31,10 @@ import {
   parseDiagnosticTraceparent,
   waitForDiagnosticEventsDrained,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
-import { runWithDiagnosticTraceContext } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  registerDiagnosticTracePropagationBridge,
+  runWithDiagnosticTraceContext,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
   createSubsystemLogger,
   resetLogger,
@@ -780,9 +783,18 @@ test("does not resample attempts after a fractional sampler drops their operatio
     "skill-diet",
   ] as const) {
     roots.mockReturnValueOnce({ decision: SamplingDecision.NOT_RECORD });
-    await runOtelBackgroundCompletion(purpose);
+    await runOtelBackgroundCompletion(purpose, undefined, true);
     await waitForDiagnosticEventsDrained();
   }
+  const caller = createDiagnosticTraceContext();
+  emit({ type: "run.started", ...runBase, trace: caller });
+  await waitForDiagnosticEventsDrained();
+  roots.mockReturnValueOnce({ decision: SamplingDecision.NOT_RECORD });
+  await runWithDiagnosticTraceContext(caller, () =>
+    runOtelBackgroundCompletion("skill-diet", undefined, true),
+  );
+  emit({ type: "run.completed", ...runBase, ...completed, trace: caller });
+  await waitForDiagnosticEventsDrained();
   roots.mockReturnValueOnce({ decision: SamplingDecision.NOT_RECORD });
   await runWithWorkshopTrace({}, "skill-workshop-review", async () => {
     const harness = {
@@ -794,19 +806,97 @@ test("does not resample attempts after a fractional sampler drops their operatio
     emit({ type: "harness.run.completed", ...harness, ...completed });
   });
   await waitForDiagnosticEventsDrained();
-  await runOtelBackgroundCompletion("skill-diet");
+  await runOtelBackgroundCompletion("skill-diet", undefined, true);
   await waitForDiagnosticEventsDrained();
   await service.stop?.(ctx);
-  expect.soft(roots).toHaveBeenCalledTimes(6);
+  expect.soft(roots).toHaveBeenCalledTimes(8);
   const spans = receiver.capturedSpans;
   expect(spans.map((span) => span.name).toSorted()).toEqual([
+    "openclaw.model.call",
+    "openclaw.model.call",
     "openclaw.model.usage",
     "openclaw.model.usage",
+    "openclaw.run",
     "openclaw.skill_diet.run",
   ]);
   const diet = spans.find((span) => span.name === "openclaw.skill_diet.run");
-  expect(spans.filter((span) => span.parentSpanId === diet?.spanId)).toHaveLength(2);
+  expect(spans.filter((span) => span.parentSpanId === diet?.spanId)).toHaveLength(4);
 });
+
+test.each(["gateway-first", "exporter-first"] as const)(
+  "preserves observer and recap parents across a %s upgrade",
+  async (order) => {
+    const receiver = startLocalOtlpReceiver();
+    const port = await receiver.listen();
+    onTestFinished(() => receiver.close());
+    releasePreloadedOtelGlobals();
+    let bridge: Parameters<typeof registerDiagnosticTracePropagationBridge>[0] | undefined;
+    const { service, ctx } = await startOtelService({
+      endpoint: "http://127.0.0.1:" + port,
+      traces: true,
+      configure(fixture) {
+        fixture.internalDiagnostics!.registerTracePropagationBridge = (registered) => {
+          bridge = registered;
+          return registerDiagnosticTracePropagationBridge({
+            ...registered,
+            ...(order === "gateway-first" ? { startBackgroundCompletion: undefined } : {}),
+          });
+        };
+      },
+    });
+    for (const purpose of ["session-observer", "session-activity-summary"] as const) {
+      if (order === "gateway-first") {
+        await runOtelBackgroundCompletion(purpose);
+      } else {
+        const operation = createDiagnosticTraceContext();
+        await runWithDiagnosticTraceContext(operation, async () => {
+          const finish = bridge?.startSessionObserver?.(operation, purpose);
+          for (const model of ["primary", "backup"]) {
+            emit({
+              type: "model.usage",
+              ...runBase,
+              purpose,
+              model,
+              usage: { input: 1, output: 1, total: 2 },
+              trace: createDiagnosticTraceContextFromActiveScope(),
+            });
+          }
+          finish?.(false);
+          await waitForDiagnosticEventsDrained();
+        });
+      }
+    }
+    await service.stop?.(ctx);
+    const spans = receiver.capturedSpans;
+    const parents = spans.filter((span) => !span.parentSpanId);
+    expect(parents.map((span) => span.name)).toEqual([
+      "openclaw.session_observer.run",
+      "openclaw.session_observer.run",
+    ]);
+    expect(spans).toHaveLength(6);
+    expect(new Set(parents.map((span) => span.traceId)).size).toBe(2);
+    for (const parent of parents) {
+      expect(spans.filter((span) => span.parentSpanId === parent.spanId)).toEqual([
+        expect.objectContaining({
+          name: "openclaw.model.usage",
+          traceId: parent.traceId,
+          attributes: expect.objectContaining({
+            "openclaw.purpose": parent.attributes["openclaw.purpose"],
+            "openclaw.model": "primary",
+          }),
+        }),
+        expect.objectContaining({
+          name: "openclaw.model.usage",
+          traceId: parent.traceId,
+          attributes: expect.objectContaining({
+            "openclaw.purpose": parent.attributes["openclaw.purpose"],
+            "openclaw.model": "backup",
+          }),
+        }),
+      ]);
+    }
+  },
+);
 
 test("exports background attempts under their run and cron delivery under its ended harness", async () => {
   const receiver = startLocalOtlpReceiver();

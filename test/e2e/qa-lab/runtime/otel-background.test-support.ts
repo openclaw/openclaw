@@ -1,4 +1,15 @@
+import {
+  createAiTransportHost,
+  createApiRegistry,
+  createLlmRuntime,
+  runWithAiTransportHost,
+} from "@openclaw/ai";
+import { expect } from "vitest";
+import { ensureCustomApiRegistered } from "../../../../src/agents/custom-api-registry.js";
+import { runHostPreparedIsolatedCompletion } from "../../../../src/agents/host-prepared-isolated-completion.js";
 import { observeIsolatedCompletionUsage } from "../../../../src/agents/isolated-completion-diagnostics.js";
+import { makeAgentAssistantMessage } from "../../../../src/agents/test-helpers/agent-message-fixtures.js";
+import { makeProviderModelFixture } from "../../../../src/agents/test-helpers/provider-model-fixture.js";
 import { runUtilityCompletion } from "../../../../src/agents/utility-completion.js";
 import {
   emitInternalDiagnosticEvent,
@@ -18,6 +29,8 @@ import {
 } from "../../../../src/infra/diagnostic-trace-propagation.js";
 import { deliverOutboundPayloadsCore } from "../../../../src/infra/outbound/deliver-core.js";
 import { createUnmodifiedPreparedOutboundBatch } from "../../../../src/infra/outbound/prepared-batch.js";
+import { bindModelLlmRuntime } from "../../../../src/llm/model-runtime-binding.js";
+import { createAssistantMessageEventStream } from "../../../../src/llm/utils/event-stream.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
@@ -41,8 +54,9 @@ export {
 export function runOtelBackgroundCompletion(
   purpose: "session-observer" | "session-activity-summary" | "conversation-label" | "skill-diet",
   beforeBackup?: () => Promise<void>,
+  hostPrepared = false,
 ) {
-  const run = () => runAttempts(purpose, beforeBackup);
+  const run = () => runAttempts(purpose, beforeBackup, hostPrepared);
   return purpose === "conversation-label" || purpose === "skill-diet"
     ? runWithBackgroundCompletionTrace(purpose, run)
     : run();
@@ -51,6 +65,7 @@ export function runOtelBackgroundCompletion(
 function runAttempts(
   purpose: Parameters<typeof runOtelBackgroundCompletion>[0],
   beforeBackup?: () => Promise<void>,
+  hostPrepared = false,
 ) {
   const config = {
     agents: {
@@ -74,6 +89,54 @@ function runAttempts(
     async ({ provider, model, purpose: attemptPurpose }) => {
       if (model === "backup") {
         await beforeBackup?.();
+      }
+      if (hostPrepared) {
+        const fixture = makeProviderModelFixture({
+          id: model,
+          provider,
+          api: "synthetic-completion",
+          baseUrl: "https://example.test",
+        });
+        const registry = createApiRegistry();
+        ensureCustomApiRegistered(registry, fixture.api, () => {
+          const stream = createAssistantMessageEventStream();
+          stream.push({
+            type: "done",
+            reason: "stop",
+            message: makeAgentAssistantMessage({
+              api: fixture.api,
+              provider,
+              model,
+              content: [{ type: "text", text: "done" }],
+            }),
+          });
+          return stream;
+        });
+        const completion = await runWithAiTransportHost(createAiTransportHost(), () =>
+          runHostPreparedIsolatedCompletion({
+            agentId: "main",
+            agentDir: ".",
+            workspaceDir: ".",
+            config,
+            provider,
+            modelId: model,
+            authorization: {
+              owner: "host",
+              model: bindModelLlmRuntime(fixture, createLlmRuntime(registry)),
+              auth: { mode: "api-key", source: "test" },
+            },
+            purpose: attemptPurpose,
+            systemPrompt: "",
+            prompt: "Synthetic task",
+            timeoutMs: 1000,
+          }),
+        );
+        expect(completion.assistant).toMatchObject({
+          provider,
+          model,
+          stopReason: "stop",
+          content: [{ type: "text", text: "done" }],
+        });
       }
       const result = {
         provider,

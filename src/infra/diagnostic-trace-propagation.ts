@@ -25,11 +25,8 @@ type PropagatedTraceContext = DiagnosticTraceContext & {
   readonly exportEligible?: boolean;
   readonly traceState?: string;
 };
-type BackgroundCompletionPurpose =
-  | "session-observer"
-  | "session-activity-summary"
-  | "conversation-label"
-  | "skill-diet";
+type ObserverPurpose = "session-observer" | "session-activity-summary";
+type BackgroundCompletionPurpose = ObserverPurpose | "conversation-label" | "skill-diet";
 type BackgroundOperation = BackgroundCompletionPurpose | "skill-workshop-review";
 
 export function isBackgroundCompletionPurpose(
@@ -50,6 +47,10 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
     owner: DiagnosticTraceContext,
   ) => EndMcpRequest | undefined;
   resolveTurnContext?: (trace: DiagnosticTraceContext) => DiagnosticTraceContext | undefined;
+  startSessionObserver?: (
+    trace: DiagnosticTraceContext,
+    purpose: ObserverPurpose,
+  ) => ((failed: boolean) => void) | undefined;
   startBackgroundCompletion?: (
     trace: DiagnosticTraceContext,
     purpose: BackgroundOperation,
@@ -142,10 +143,14 @@ export function runWithBackgroundCompletionTrace<T>(
   const trace = freezeDiagnosticTraceContext(createDiagnosticTraceContext());
   let end: ((failed: boolean) => void) | undefined;
   try {
-    const dispatch = purpose === "conversation-label" && dashboardTurn.getStore()?.dispatch;
-    end = dispatch
-      ? bridge?.startBackgroundCompletion?.(trace, purpose, dispatch)
-      : bridge?.startBackgroundCompletion?.(trace, purpose);
+    if (observer) {
+      end = bridge?.startSessionObserver?.(trace, purpose);
+    } else {
+      const dispatch = purpose === "conversation-label" && dashboardTurn.getStore()?.dispatch;
+      end = dispatch
+        ? bridge?.startBackgroundCompletion?.(trace, purpose, dispatch)
+        : bridge?.startBackgroundCompletion?.(trace, purpose);
+    }
   } catch {}
   if (!observer && !end) {
     return run();
