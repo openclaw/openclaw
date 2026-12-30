@@ -11,6 +11,11 @@ import {
 } from "../../test/helpers/promise.js";
 import { withWorkerPreload } from "../../test/helpers/runtime-preload.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createModelOwnershipFixture } from "../agents/embedded-agent-runner/run/model-setup.ownership.test-support.js";
+import { assertAgentHarnessRunAdmission } from "../agents/embedded-agent-runner/run/session-bootstrap.js";
+import * as harnessRuntime from "../agents/harness/runtime-plugin.js";
+import { createTestReplyOperation } from "../auto-reply/reply/reply-run-registry.test-helpers.js";
+import { bindReplyAdmissionRelease } from "../auto-reply/reply/reply-turn-admission-lifecycle.js";
 import { loadSessionEntryForAdmission } from "../config/sessions/session-accessor.sqlite-entry-admission.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry-replace.js";
 import { createSessionActorFactory } from "../config/sessions/session-actor-durable.js";
@@ -31,6 +36,7 @@ import {
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { resolveSqliteBrokerWorkerCount } from "../infra/worker-pool-sizing.js";
+import { waitForReplyRunSuccessorAdmission } from "../sessions/session-controller.wait.js";
 import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
 import { agentDatabaseLifecycle } from "./openclaw-agent-db-lifecycle.js";
 import {
@@ -409,12 +415,13 @@ it("recovers retained borrowers after native loss without replaying the failed o
   }
 });
 
-async function retainSessionReader(cleanup: AsyncDisposableStack) {
+async function retainSessionReader(cleanup: AsyncDisposableStack, native = false) {
   const env = makeEnv();
   const session = { agentId: "first", env, sessionKey: "agent:first:retained-admission" };
   replaceSessionEntrySync(session, {
     sessionId: "retained",
     lifecycleRevision: "original",
+    ...(native ? { agentHarnessId: "codex", modelSelectionLocked: true } : {}),
     updatedAt: 1,
   });
   const execution = capture(env);
@@ -481,6 +488,7 @@ it("keeps retained reads valid while a host open is pending", async ({ signal })
 it("waits for a queued writer to replace an already lost worker", async ({ signal }) => {
   await using cleanup = new AsyncDisposableStack();
   const { session, execution, claim, reader } = await retainSessionReader(cleanup);
+  const { databaseClaim } = await loadSessionEntryForAdmission(session);
   const worker = fault.ownerByGeneration.get(claim.authority.native);
   assert.isDefined(worker);
   await worker.terminate();
@@ -505,9 +513,41 @@ it("waits for a queued writer to replace an already lost worker", async ({ signa
       awaitGateBeforeSettlement(entered.promise, writer, "Recovery writer did not enter"),
       signal,
     );
+    const operation = createTestReplyOperation({
+      sessionKey: session.sessionKey,
+      sessionId: "retained",
+    });
+    bindReplyAdmissionRelease({
+      operation,
+      databaseClaim,
+      admission: undefined,
+      sessionKey: session.sessionKey,
+      sessionId: "retained",
+    });
+    cleanup.defer(async () => {
+      operation.complete();
+      await waitForReplyRunSuccessorAdmission(operation.key, null);
+    });
     const waiting = read();
+    const admission = assertAgentHarnessRunAdmission({
+      agentId: session.agentId,
+      sessionId: "retained",
+      sessionKey: session.sessionKey,
+      sessionTarget: {
+        agentId: session.agentId,
+        sessionKey: session.sessionKey,
+        sessionId: "retained",
+        storePath: reader.database.path,
+      },
+      replyOperation: operation,
+      runId: "ordered-admission",
+      prompt: "resume",
+      workspaceDir: path.dirname(reader.database.path),
+      timeoutMs: 30_000,
+    });
     release.resolve();
-    const [result, incarnation] = await Promise.all([writer, waiting]);
+    const [result, incarnation, admitted] = await Promise.all([writer, waiting, admission]);
+    expect(admitted?.entry).toMatchObject({ sessionId: "retained", lifecycleRevision: "original" });
     expect(result).toMatchObject({ entries: [] });
     const replacement = execution.capturePreparedGenerationClaim();
     expect(replacement?.identity).toBe(claim.identity);
@@ -517,6 +557,67 @@ it("waits for a queued writer to replace an already lost worker", async ({ signa
     release.resolve();
     await writer;
   }
+});
+
+it("rejects a native ownership lookup that outlives its worker and accepts a fresh read", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  let retire: (() => Promise<void>) | undefined;
+  const fixture = await createModelOwnershipFixture({}, undefined, async () => {
+    await retire?.();
+    return { model: "native", auth: "native" };
+  });
+  vi.spyOn(harnessRuntime, "ensureSelectedAgentHarnessPlugin").mockResolvedValue(undefined);
+  const { session, execution, claim: original, reader } = await retainSessionReader(cleanup, true);
+  const worker = fault.ownerByGeneration.get(original.authority.native);
+  assert.isDefined(worker);
+  const operation = createTestReplyOperation({
+    sessionKey: session.sessionKey,
+    sessionId: "retained",
+  });
+  const { databaseClaim } = await loadSessionEntryForAdmission(session);
+  bindReplyAdmissionRelease({
+    operation,
+    databaseClaim,
+    admission: undefined,
+    sessionKey: operation.key,
+    sessionId: operation.sessionId,
+  });
+  cleanup.defer(async () => {
+    operation.complete();
+    await waitForReplyRunSuccessorAdmission(operation.key, null);
+  });
+  Object.assign(fixture.runParams, {
+    agentId: session.agentId,
+    sessionKey: operation.key,
+    sessionId: operation.sessionId,
+    sessionTarget: {
+      agentId: session.agentId,
+      sessionKey: operation.key,
+      sessionId: operation.sessionId,
+      storePath: reader.database.path,
+    },
+    replyOperation: operation,
+  });
+  const setup = await fixture.resolve();
+  assert.isDefined(setup.nativeSessionRuntime);
+  retire = async () => {
+    retire = undefined;
+    await worker.terminate();
+    await readEntries(execution, session.sessionKey);
+    const successor = execution.captureGenerationClaim();
+    expect(successor.identity).toBe(original.identity);
+    expect(successor.incarnation).not.toBe(original.incarnation);
+  };
+  // Other ownership guards can reject the same lookup. Require the retired
+  // worker itself to invalidate the prepared facts.
+  await expect(setup.nativeSessionRuntime.assertCurrent()).rejects.toSatisfy(
+    (error: unknown) =>
+      error instanceof Error &&
+      error.name === "AgentHarnessPreflightError" &&
+      isSqliteWorkerError(error.cause, "unavailable"),
+  );
+  expect(retire).toBeUndefined();
+  await setup.nativeSessionRuntime.assertCurrent();
 });
 
 it("reopens a native generation lost between operations before dispatch", async () => {

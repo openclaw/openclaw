@@ -31,14 +31,16 @@ extension OpenClawChatViewModel {
         case let .health(ok):
             self.handleTransportHealth(ok)
         case .tick:
+            guard !self.healthOK else { return nil }
             let context = self.currentSessionSnapshot()
-            Task { await self.pollHealthIfNeeded(force: false, sessionSnapshot: context) }
+            return Task { await self.pollHealthIfNeeded(force: false, sessionSnapshot: context) }
         case .chatMetadataChanged, .modelSelectionChanged:
             if case .modelSelectionChanged = evt {
                 self.invalidateModelChoices(awaitingRefresh: true)
             }
             self.refreshSourceContext()
             self.refreshAgentsIfRequested()
+            self.knownSwarmSupport = nil
             let session = self.currentSessionSnapshot()
             let models = evt.refreshesModelCatalog(forAgentID: session.deliveryAgentID)
                 ? Task { [weak self] in await self?.fetchModels(sessionSnapshot: session) } : nil
@@ -101,6 +103,7 @@ extension OpenClawChatViewModel {
         #endif
         self.sourcePreviewState.invalidate()
         self.invalidateAgentCatalog(clear: true)
+        self.knownSwarmSupport = nil
         switch evt {
         case .routeChanged, .reconnected:
             #if os(iOS)

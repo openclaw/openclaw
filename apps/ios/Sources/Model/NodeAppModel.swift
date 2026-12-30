@@ -750,8 +750,6 @@ final class NodeAppModel {
     private var talkPermissionUpgradeReconnectGeneration: UInt64 = 0
     private var lastTalkPermissionReconnectAttemptAt: Date?
     private var operatorEventTask: Task<Void, Never>?
-    private let gatewayHealthMonitor = GatewayHealthMonitor()
-    private var gatewayHealthMonitorDisabled = false
     private let notificationCenter: NotificationCentering
     let voiceWake = VoiceWakeManager()
     let voiceNoteRecorder: OpenClawVoiceNoteRecorder
@@ -794,7 +792,6 @@ final class NodeAppModel {
     private var backgroundTalkKeptActive = false
     private var backgroundedAt: Date?
     @ObservationIgnored private var isEnteringForeground = false
-    @ObservationIgnored private var routeCheckedWhileEntering: GatewayNodeSessionRoute?
 
     private struct ForegroundGatewayRecovery {
         let routeGeneration: UInt64
@@ -810,6 +807,18 @@ final class NodeAppModel {
     @ObservationIgnored private var foregroundGatewayResumeCheckTask: Task<Void, Never>?
     @ObservationIgnored private var foregroundGatewayResumeGeneration: UInt64 = 0
     @ObservationIgnored private var gatewayRetrySleeps: [GatewaySessionRole: Task<Void, Never>] = [:]
+    @ObservationIgnored private var isBrandingStale = true
+    @ObservationIgnored private var isAgentListStale = true
+    /// Set on leaving the app, changing Gateway or starting a refresh.
+    /// Cleared once both reads applied in the foreground.
+    private(set) var isGatewayOverviewStale: Bool {
+        get { self.isBrandingStale || self.isAgentListStale }
+        set {
+            self.isBrandingStale = newValue
+            self.isAgentListStale = newValue
+        }
+    }
+
     private var lastSignificantLocationWakeAt: Date?
     private var watchChatStorageWarning: String?
     private var watchChatAdmissionWarning: String?
@@ -837,7 +846,6 @@ final class NodeAppModel {
         let gatewayKey: GatewayStableIdentifier.Key
         let generation: UInt64
         let routeGeneration: UInt64
-        let connectGeneration: UInt64
         let storageGeneration: Int
     }
 
@@ -1124,13 +1132,16 @@ final class NodeAppModel {
             self.chatSessionRoutingContract != nil
     }
 
+    var canStartNewChat: Bool {
+        self.isOperatorGatewayConnected || self.hasVerifiedChatOfflineRoutingIdentity
+    }
+
     private var chatSessionRoutingRestoreOwner: ChatSessionRoutingRestoreOwner? {
         guard let gatewayKey = GatewayStableIdentifier.key(self.chatTranscriptCacheGatewayID) else { return nil }
         return ChatSessionRoutingRestoreOwner(
             gatewayKey: gatewayKey,
             generation: self.chatSessionRoutingRestoreGeneration,
             routeGeneration: self.gatewayRouteGeneration,
-            connectGeneration: self.gatewayConnectGeneration,
             storageGeneration: self.chatTranscriptCacheGeneration)
     }
 
@@ -1790,6 +1801,7 @@ final class NodeAppModel {
         switch phase {
         case .background:
             self.isBackgrounded = true
+            self.isGatewayOverviewStale = true
             // iOS may terminate a suspended app; do not leave typing behind the save pause.
             self.chatPresentation.viewModel?.flushComposerDraftText()
             // This durable reason outlives asynchronous PTT/Talk teardown. A
@@ -1800,7 +1812,6 @@ final class NodeAppModel {
             for cancel in self.foregroundCaptureCancellations.values {
                 cancel()
             }
-            self.gatewayHealthMonitor.stop()
             self.backgroundedAt = Date()
             self.beginBackgroundConnectionGracePeriod()
             self.voiceNoteRecorder.interrupt()
@@ -1874,10 +1885,6 @@ final class NodeAppModel {
         }
         guard let recovery = self.currentForegroundRecovery else {
             self.pendingForegroundRecovery = nil
-            if self.operatorConnected {
-                self.startGatewayHealthMonitor(reusingHealthyProbeFor: self.routeCheckedWhileEntering)
-            }
-            self.routeCheckedWhileEntering = nil
             return
         }
         self.foregroundGatewayResumeGeneration &+= 1
@@ -1889,15 +1896,8 @@ final class NodeAppModel {
                     (!self.isBackgrounded || self.isEnteringForeground) &&
                     !Task.isCancelled && self.currentForegroundRecovery != nil
             }
-            var healthyRoute: GatewayNodeSessionRoute?
             defer {
                 if self.foregroundGatewayResumeGeneration == generation {
-                    if self.pendingForegroundRecovery?.routeGeneration == self.gatewayRouteGeneration,
-                       self.operatorConnected
-                    {
-                        self.startGatewayHealthMonitor(reusingHealthyProbeFor: healthyRoute)
-                    }
-                    if self.isEnteringForeground { self.routeCheckedWhileEntering = healthyRoute }
                     self.pendingForegroundRecovery = nil
                     self.foregroundGatewayResumeCheckTask = nil
                 }
@@ -1914,10 +1914,7 @@ final class NodeAppModel {
                     paramsJSON: nil,
                     timeoutSeconds: Self.foregroundResumeHealthTimeoutSeconds,
                     ifCurrentRoute: probeRoute)
-                if let response {
-                    if Self.gatewayHealthPayloadIsOK(response) { healthyRoute = probeRoute }
-                    return
-                }
+                guard response == nil else { return }
                 unresponsiveRoute = probeRoute
             }
             let currentRoute = await self.operatorGateway.currentRoute()
@@ -2271,6 +2268,7 @@ final class NodeAppModel {
     private static let apnsDeviceTokenUserDefaultsKey = "push.apns.deviceTokenHex"
 
     private func refreshBrandingFromGateway(shouldApply: () -> Bool = { true }) async {
+        self.isBrandingStale = true
         do {
             guard let sourceGatewayID = self.chatTranscriptCacheGatewayID,
                   let sourceRoute = await operatorGateway.currentRoute(ifGatewayID: sourceGatewayID)
@@ -2293,6 +2291,7 @@ final class NodeAppModel {
             self.mainSessionBaseKey = mainKey
             self.gatewaySessionScope = scope
             self.gatewayAccentColorHex = profileAccentHex ?? accentHex
+            if !self.isBackgrounded { self.isBrandingStale = false }
             self.synchronizeTalkSessionKey()
         } catch {
             // Best-effort only.
@@ -2340,6 +2339,7 @@ final class NodeAppModel {
             self.gatewaySessionScope = decoded.scope.value as? String
             self.chatSessionRoutingGatewayKey = GatewayStableIdentifier.key(sourceGatewayID)
             self.applyMainSessionKey(decoded.mainkey)
+            if !self.isBackgrounded { self.isAgentListStale = false }
 
             self.retireSelectedAgentIfRemoved(from: decoded.agents)
             self.synchronizeTalkSessionKey()
@@ -2353,6 +2353,7 @@ final class NodeAppModel {
 
     func refreshGatewayOverviewIfConnected() async {
         guard self.operatorConnected else { return }
+        self.isGatewayOverviewStale = true
         let generation = self.foregroundGatewayResumeGeneration
         func isCurrent() -> Bool {
             self.foregroundGatewayResumeGeneration == generation && self.operatorConnected && !Task.isCancelled
@@ -2518,6 +2519,7 @@ final class NodeAppModel {
             {
                 return
             }
+            self.isAgentListStale = true
             await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
         case "users.prefs.changed":
             struct Changed: Decodable { let keys: [String] }
@@ -2905,45 +2907,6 @@ final class NodeAppModel {
             method: "talk.mode",
             paramsJSON: json,
             timeoutSeconds: 8)
-    }
-
-    private nonisolated static func gatewayHealthPayloadIsOK(_ data: Data) -> Bool {
-        (try? JSONDecoder().decode(OpenClawGatewayHealthOK.self, from: data).ok) == true
-    }
-
-    private func startGatewayHealthMonitor(reusingHealthyProbeFor route: GatewayNodeSessionRoute? = nil) {
-        self.gatewayHealthMonitorDisabled = false
-        let initialSuccessIsCurrent: (@Sendable () async -> Bool)?
-        if let route {
-            let gateway = self.operatorGateway
-            initialSuccessIsCurrent = { await gateway.currentRoute() == route }
-        } else {
-            initialSuccessIsCurrent = nil
-        }
-        self.gatewayHealthMonitor.start(
-            initialSuccessIsCurrent: initialSuccessIsCurrent,
-            check: { [weak self] in
-                guard let self else { return false }
-                if await self.gatewayHealthMonitorDisabled { return true }
-                do {
-                    let data = try await self.operatorGateway.request(
-                        method: "health",
-                        paramsJSON: nil,
-                        timeoutSeconds: 6)
-                    return Self.gatewayHealthPayloadIsOK(data)
-                } catch {
-                    if let gatewayError = error as? GatewayResponseError,
-                       gatewayError.isAuthorizationFailure
-                    {
-                        await self.setGatewayHealthMonitorDisabled(true)
-                        return true
-                    }
-                    return false
-                }
-            },
-            onFailure: { [weak self] _ in
-                await self?.disconnectGatewaySessionsForRetry()
-            })
     }
 
     func handleInvoke(
@@ -4282,7 +4245,6 @@ extension NodeAppModel {
         // the launch toggle and relay config while teardown was in flight.
         self.disableGatewayAutoReconnect()
         ShareGatewayRelaySettings.clearConfig()
-        self.gatewayHealthMonitor.stop()
         self.setGatewayConnectionProgress(nil)
         self.connectedGatewayID = nil
         self.connection = GatewayConnection()
@@ -4331,7 +4293,6 @@ extension NodeAppModel {
         self.operatorEventTask?.cancel()
         self.operatorEventTask = nil
         LiveActivityManager.shared.endActivity(reason: "manual_disconnect")
-        self.gatewayHealthMonitor.stop()
         self.setGatewayConnectionProgress(nil)
         self.connectedGatewayID = nil
         self.activeGatewayConnectConfig = nil
@@ -4392,7 +4353,6 @@ extension NodeAppModel {
         }
         self.nodeGatewayTask?.cancel()
         self.operatorGatewayTask?.cancel()
-        self.gatewayHealthMonitor.stop()
         self.connectedGatewayID = stableID
         self.talkMode.updateGatewayConnected(false)
         self.operatorEventTask?.cancel()
@@ -4408,6 +4368,7 @@ extension NodeAppModel {
         }
         self.gatewayAccentColorHex = nil
         self.gatewayAgents = []
+        self.isGatewayOverviewStale = true
         self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
         // Session keys are gateway-owned: transport reconnects keep the active chat,
         // while initial connects and target changes must not inherit another route.
@@ -5005,6 +4966,7 @@ extension NodeAppModel {
         if self.pendingCompletion != nil {
             Task { await self.openPendingCompletion() }
         }
+        self.isGatewayOverviewStale = true
         await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
         guard shouldContinue() else { return }
         await self.refreshAgentsFromGateway(shouldApply: shouldContinue)
@@ -5027,7 +4989,6 @@ extension NodeAppModel {
         Task { [weak self] in
             await self?.refreshWakeWordsFromGateway(shouldApply: shouldContinue)
         }
-        self.startGatewayHealthMonitor()
         await self.prepareShareGatewayDeviceAuth(stableID: stableID, shouldContinue: shouldContinue)
     }
 
@@ -5223,13 +5184,6 @@ extension NodeAppModel {
                                 // The Live Activity turns to "No updates since …" until the Gateway is back.
                             }
                             GatewayDiagnostics.log("operator gateway disconnected reason=\(reason)")
-                            await MainActor.run {
-                                guard self.isCurrentGatewayRoute(
-                                    generation: routeGeneration,
-                                    stableID: stableID)
-                                else { return }
-                                self.gatewayHealthMonitor.stop()
-                            }
                         },
                         onInvoke: { req in
                             // Operator session should not handle node.invoke requests.
@@ -5845,7 +5799,6 @@ extension NodeAppModel {
         self.operatorGatewayTask = nil
         self.operatorEventTask?.cancel()
         self.operatorEventTask = nil
-        self.gatewayHealthMonitor.stop()
         LiveActivityManager.shared.endActivity(
             reason: screenshot ? "screenshot_fixture" : "apple_review_demo")
 
@@ -10323,7 +10276,6 @@ extension NodeAppModel {
         else { return false }
         self.apply(.dropped, to: .operator, route: (routeGeneration, gatewayStableID))
         self.talkMode.updateGatewayConnected(false)
-        self.gatewayHealthMonitor.stop()
 
         let sessionBox = cfg.webSocketSessionBox()
         self.startOperatorGatewayLoop(
@@ -10470,7 +10422,7 @@ extension NodeAppModel {
     private func refreshWakeWordsFromGateway(
         shouldApply: @escaping @MainActor @Sendable () -> Bool = { true }) async
     {
-        guard shouldApply(), !self.gatewayHealthMonitorDisabled else { return }
+        guard shouldApply() else { return }
         do {
             let data = try await operatorGateway.request(
                 method: "voicewake.get",
@@ -10480,19 +10432,8 @@ extension NodeAppModel {
             guard shouldApply() else { return }
             VoiceWakePreferences.saveTriggerWords(triggers)
         } catch {
-            guard shouldApply() else { return }
-            if let gatewayError = error as? GatewayResponseError,
-               gatewayError.isAuthorizationFailure
-            {
-                self.setGatewayHealthMonitorDisabled(true)
-                return
-            }
             // Best-effort only.
         }
-    }
-
-    private func setGatewayHealthMonitorDisabled(_ disabled: Bool) {
-        self.gatewayHealthMonitorDisabled = disabled
     }
 
     func sendVoiceTranscript(text: String, sessionKey: String?) async throws {

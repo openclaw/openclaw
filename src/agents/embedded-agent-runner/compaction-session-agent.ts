@@ -205,6 +205,7 @@ export function startCompactionDiagnosticStream(
   timeoutMs: number,
   onProgress: () => void,
   transport: string | undefined,
+  headersTimeoutMs: number | undefined,
 ) {
   const { params, diagnosticCompactionRunId: runId } = runtime;
   const operation = getCurrentSessionControllerOwner();
@@ -237,6 +238,7 @@ export function startCompactionDiagnosticStream(
       api: runtime.effectiveModel.api,
       transport,
       requestTimeoutMs: timeoutMs,
+      headersTimeoutMs,
       contextTokenBudget: runtime.contextTokenBudget,
       trace: runtime.compactionModelCallTrace,
       contentCapture: resolveDiagnosticModelContentCapturePolicy(params.config),

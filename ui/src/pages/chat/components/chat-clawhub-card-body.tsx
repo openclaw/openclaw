@@ -256,16 +256,16 @@ export function ChatClawHubCardBody(
       (async (): Promise<StatusRead> => {
         try {
           const result = await (async (): Promise<CardStatus> => {
+            if (!canRead) {
+              return {
+                ...card,
+                installed: false,
+                canInstall: false,
+                restricted: true,
+                disabled: false,
+              };
+            }
             if (card.kind === "plugin") {
-              if (!canRead) {
-                return {
-                  ...card,
-                  installed: false,
-                  canInstall: false,
-                  restricted: true,
-                  disabled: false,
-                };
-              }
               const detail = await loadPluginDiscoveryDetail(client, card.id, signal);
               const { plugin } = detail;
               signal.throwIfAborted();

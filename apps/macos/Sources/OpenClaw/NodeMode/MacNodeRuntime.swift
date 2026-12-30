@@ -14,6 +14,7 @@ actor MacNodeRuntime {
     private let nodeHostWorker: (any MacNodeHostWorking)?
     private let makeMainActorServices: @Sendable () async -> any MacNodeRuntimeMainActorServices
     private let desktopAvailability: MacDesktopAvailabilityCoordinator?
+    private let windowObservationDirectory: URL?
     // Injectable so tests pin the gate instead of racing on process-global UserDefaults.
     private let computerControlEnabled: @Sendable () -> Bool
     private let computerControlProvider: @Sendable () -> ComputerControlProvider
@@ -36,6 +37,7 @@ actor MacNodeRuntime {
         nodeHostWorker: (any MacNodeHostWorking)? = nil,
         cameraPTZ: any CameraPTZServicing = CameraPTZService(),
         desktopAvailability: MacDesktopAvailabilityCoordinator? = nil,
+        windowObservationDirectory: URL? = nil,
         makeMainActorServices: @escaping @Sendable () async -> any MacNodeRuntimeMainActorServices = {
             await MainActor.run { LiveMacNodeRuntimeMainActorServices() }
         },
@@ -60,6 +62,7 @@ actor MacNodeRuntime {
         self.cameraPTZ = cameraPTZ
         self.makeMainActorServices = makeMainActorServices
         self.desktopAvailability = desktopAvailability
+        self.windowObservationDirectory = windowObservationDirectory
         self.computerControlEnabled = computerControlEnabled
         self.computerControlProvider = computerControlProvider
         self.canvasHostedSurfaceResolver = MacNodeCanvasHostedSurfaceResolver(
@@ -815,9 +818,9 @@ extension MacNodeRuntime {
 
     func shutdown() async {
         await self.codexThreadCatalogClient.shutdown()
-        // Terminal stop settles computer actions through releaseHeldComputerInput
-        // first, so no window observation can still write a capture.
-        WindowObservationArtifacts.removeAll(in: WindowObservationArtifacts.processDirectory)
+        if let windowObservationDirectory {
+            WindowObservationArtifacts.removeAll(in: windowObservationDirectory)
+        }
     }
 }
 

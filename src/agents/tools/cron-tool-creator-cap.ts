@@ -27,7 +27,7 @@ type CronCreatorCapCaptureOptions = {
 type CronJobUpdatePatchPlan =
   | { kind: "ready"; patch: Record<string, unknown> }
   | { kind: "needs-current-job" }
-  | { kind: "needs-creator-authority" };
+  | { kind: "needs-creator-authority"; toolScope?: "visible" };
 
 const NATIVE_CRON_CREATOR_CAPABILITIES: ReadonlySet<string> = new Set([
   "read",
@@ -240,9 +240,6 @@ function explicitFiniteToolsNeedResolution(
   payload: Record<string, unknown> | undefined,
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined,
 ): boolean {
-  if (classifyExplicitToolsAllow(payload) !== "finite") {
-    return false;
-  }
   const toolsAllow = payload?.toolsAllow;
   if (!Array.isArray(toolsAllow)) {
     return false;
@@ -392,6 +389,7 @@ export function planCronJobUpdatePatch(params: {
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined;
   currentJob?: Record<string, unknown>;
   creatorAuthorityComplete?: boolean;
+  refreshCreatorAuthority?: boolean;
   creatorHoldsRuntimeAuthority?: boolean;
 }): CronJobUpdatePatchPlan {
   const patch = { ...params.patch };
@@ -423,11 +421,16 @@ export function planCronJobUpdatePatch(params: {
   ) {
     return { kind: "ready", patch };
   }
-  if (
-    params.creatorAuthorityComplete === false &&
-    explicitFiniteToolsNeedResolution(payload, params.creatorToolAllowlist)
-  ) {
-    return { kind: "needs-creator-authority" };
+  const needsAdditionalTools =
+    explicitToolsAllow === "finite" &&
+    explicitFiniteToolsNeedResolution(payload, params.creatorToolAllowlist);
+  if (params.creatorAuthorityComplete === false && explicitToolsAllow === "finite") {
+    if (needsAdditionalTools) {
+      return { kind: "needs-creator-authority" };
+    }
+    if (params.refreshCreatorAuthority) {
+      return { kind: "needs-creator-authority", toolScope: "visible" };
+    }
   }
   if (
     params.creatorToolAllowlist &&
@@ -471,9 +474,7 @@ export function planCronJobUpdatePatch(params: {
       (existingPayloadRecord.toolsAllow.includes("*") &&
         (payloadKind === "script" || startsToolTrigger)));
   const needsResolvedAuthority =
-    explicitToolsAllow === "resolved" ||
-    reusesDefaultAuthority ||
-    explicitFiniteToolsNeedResolution(payload, params.creatorToolAllowlist);
+    explicitToolsAllow === "resolved" || reusesDefaultAuthority || needsAdditionalTools;
   if (needsResolvedAuthority && params.creatorAuthorityComplete === false) {
     return { kind: "needs-creator-authority" };
   }

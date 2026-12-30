@@ -165,13 +165,14 @@ async function prepareNativeSessionRuntime(
           snapshotFields: [],
         },
         assertCallerCurrent,
-        (read) => ({
+        (read, _assertCurrent, assertGenerationCurrent) => ({
+          assertGenerationCurrent,
           entry: read.entries.find((row) => row.sessionKey === admission.sessionKey)?.entry,
           assertNativeCurrent: captureSessionEntryNativeMutationWitness([reader.database]),
         }),
       );
       return await consume(prepared.entry, () => {
-        reader.assertCurrent();
+        prepared.assertGenerationCurrent();
         prepared.assertNativeCurrent();
       });
     }

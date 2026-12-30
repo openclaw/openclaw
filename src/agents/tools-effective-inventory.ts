@@ -400,6 +400,7 @@ export async function resolveEffectiveToolInventory(
       {
         ...params,
         conversationCapabilityProfile: capabilityProfile,
+        onMessageToolAvailability: diagnostics.onMessageToolAvailability,
         githubPublicationPreview: true,
         githubPublicationConfigurationAware:
           !params.agentRuntime || params.agentRuntime === "openclaw" ? true : undefined,

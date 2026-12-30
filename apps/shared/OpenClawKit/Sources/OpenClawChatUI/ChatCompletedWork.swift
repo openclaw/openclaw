@@ -108,7 +108,6 @@ extension ChatTranscriptRow {
         }
 
         return turns.enumerated().flatMap { index, turn -> [Self] in
-            let isFenced = ownership.fenced[index]
             // A handoff's closing line describes the whole request, not one run's work. Only OpenAI
             // models mark what they say between tool calls, so only their turns fold; every other
             // model's text stays where it was said (web isOpenAIWorkSegment, chat-turn-presentation.ts:219-243).
@@ -138,18 +137,20 @@ extension ChatTranscriptRow {
                         untaggedRunID: untaggedRunID,
                         onNarratedStretch: onNarratedStretch)
                 }
-                if isFenced, !liveTurns.contains(index), turn.last?.workMessage?.isFinalReply == true,
-                   terminalReplies[index] != nil || turn
-                       .contains(where: { $0.workMessage?.resumesProjectedTurn == true })
-                {
-                    // A nested turn outside an OpenAI work fold may still have consecutive, linked operations.
-                    return Self.coalescingActivityRuns(turn)
-                }
+                // Text saved beside tool calls keeps its own row; the calls group with the work after it
+                // (web coalesceToolActivityMessages, chat-tool-activity-coalesce.ts).
+                return Self.coalescingActivityRuns(turn.flatMap { row -> [Self] in
+                    guard case let .message(message) = row, !row.startsTurn,
+                          message.content.contains(where: { $0.isToolCall || $0.isToolResult })
+                    else { return [row] }
+                    return message.workPresentationParts.map(Self.message)
+                })
+                #else
+                return Self.coalescingActivityRuns(turn, finished: !liveTurns.contains(index))
                 #endif
-                return isFenced ? turn : Self.coalescingActivityRuns(turn, finished: !liveTurns.contains(index))
             }
             let continuationID = continuations[index].flatMap { turns[$0].first?.id }
-            if isFenced {
+            if ownership.fenced[index] {
                 return Self.foldingNestedWork(
                     in: turn,
                     finalIndex: finalIndexes[index],
@@ -184,11 +185,12 @@ extension ChatTranscriptRow {
         #if os(iOS)
         var parentCalls = Set<String>()
         var groupingLaunches = false
+        // Once finished, a nested call groups by its run: the dispatcher that made it has no row of its own.
         func isActivity(_ message: OpenClawChatMessage) -> Bool {
             message.isActivityRow || (message.isNestedToolActivity &&
                 (runID(message).map(liveToolRunIDs.contains) == true ||
-                    (message.workRunID != nil && message.content
-                        .contains { $0.parentToolCallId.map(parentCalls.contains) == true })))
+                    (message.workRunID != nil && (finished || message.content
+                            .contains { $0.parentToolCallId.map(parentCalls.contains) == true }))))
         }
         #else
         func isActivity(_ message: OpenClawChatMessage) -> Bool {

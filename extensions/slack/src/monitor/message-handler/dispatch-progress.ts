@@ -12,9 +12,11 @@ import {
   type ChannelProgressDraftLine,
   type LivePreviewDeliveryResult,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import type {
   GetReplyOptions,
   ReplyDispatchKind,
+  ReplyDispatchRuntimeInfo,
   ReplyPayload,
 } from "openclaw/plugin-sdk/reply-runtime";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
@@ -43,6 +45,7 @@ import {
   isSlackProgressTitleText,
   resolveNativeProgressNarration,
 } from "./dispatch-progress-render.js";
+import { createSlackRetainedProgress } from "./dispatch-progress-retained.js";
 import { createSlackNativeStreamOrder } from "./dispatch-progress-stream-order.js";
 import { createSlackNativeProgressStream } from "./dispatch-progress-stream.js";
 import type { SlackDispatchSetup } from "./dispatch-setup.js";
@@ -597,6 +600,90 @@ export function createSlackProgressRuntime(runtimeParams: {
     delivery.streamFailed = false;
   };
 
+  const adoptProgressDraft = async (
+    payload: ReplyPayload,
+    info: Pick<
+      ReplyDispatchRuntimeInfo,
+      "kind" | "adoptProgressDraft" | "onPlatformSendDispatch" | "assertPlatformSendAuthorized"
+    >,
+  ): Promise<boolean> => {
+    const adopt = info.adoptProgressDraft;
+    if (
+      !adopt ||
+      !draftStream ||
+      !isProgressMode ||
+      info.kind !== "final" ||
+      payload.isError ||
+      payload.interactive !== undefined ||
+      payload.presentation !== undefined ||
+      payload.channelData !== undefined ||
+      resolveSendableOutboundReplyParts(payload).hasMedia
+    ) {
+      return false;
+    }
+    await info.onPlatformSendDispatch?.();
+    info.assertPlatformSendAuthorized?.();
+    await progressDraft.start();
+    const native = useNativeProgressStreaming && !delivery.streamFailed;
+    if (native) {
+      await nativeUpdates.flush();
+      await cancelNativeUpdates();
+      await drainNativeProgressBeforeClose();
+    } else {
+      await draftStream.flush();
+    }
+    const session = native ? delivery.streamSession : null;
+    const nativeMessageId = session?.streamer.ts;
+    if (native && (!session?.delivered || !nativeMessageId || session.stoppedBySlack)) {
+      return false;
+    }
+    info.assertPlatformSendAuthorized?.();
+    const retained = draftStream.retainMessage(
+      nativeMessageId ? { channelId: message.channel, messageId: nativeMessageId } : undefined,
+    );
+    if (!retained) {
+      return false;
+    }
+    if (session) {
+      const { landed } = await delivery.finishStream(
+        buildNativeProgressCompletionChunks("waiting"),
+        true,
+      );
+      if (!session.stoppedBySlack) {
+        progressDraft.cancel();
+        nativeStream.completionSent = true;
+        delivery.usedReplyThreadTs ??= session.threadTs;
+        delivery.streamSession = null;
+        delivery.nativeProgressStreamStartPromise = null;
+      }
+      if (!landed) {
+        retained.release();
+        return false;
+      }
+    }
+    const retainedDraft = createSlackRetainedProgress({
+      entry: account.config,
+      seed: progressSeed,
+      compact: compactProgress && !native,
+      card: progressCard,
+      message: retained,
+      initialSnapshot: withCommentaryNotes(progressDraft.getSnapshot()),
+    });
+    if (!adopt(retainedDraft)) {
+      try {
+        await retained.remove();
+      } catch (error) {
+        logVerbose(`slack: declined progress cleanup failed (${formatSlackError(error)})`);
+      } finally {
+        retained.release();
+      }
+      return false;
+    }
+    progressDraft.cancel();
+    delivery.observedReplyDelivery = true;
+    return true;
+  };
+
   const pushPlanProgress = async (
     steps?: AgentPlanStep[],
     explanation?: string,
@@ -729,6 +816,7 @@ export function createSlackProgressRuntime(runtimeParams: {
     : undefined;
 
   return {
+    adoptProgressDraft,
     draftStream,
     previewLifecycle,
     useDraftProgressCard,

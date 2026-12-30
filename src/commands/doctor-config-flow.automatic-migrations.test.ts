@@ -438,9 +438,39 @@ it("normalizes retired metadata and Code Mode config for an unmarked npm updater
     expect(await fs.readFile(`${configPath}.bak`, "utf8")).toBe(original);
   }));
 
+it("repairs root metadata and preserves the included gateway during ordinary Doctor", () =>
+  withMigrationHome(
+    async (home) => {
+      const include = { $include: "gateway.json" };
+      const { configPath, original } = await writeFixture(home, {
+        meta: { lastTouchedAt: "2026-03-31T00:00:00.000Z", lastTouchedVersion: "2026.3.31" },
+        gateway: include,
+        plugins: { enabled: false },
+      });
+      const includePath = path.join(path.dirname(configPath), include.$include);
+      const includedBytes = Buffer.from('{ "mode": "local" }\n');
+      await fs.writeFile(includePath, includedBytes);
+
+      await runDoctor(configPath);
+
+      const saved = await readConfigFileSnapshot();
+      expect(saved.parsed).not.toHaveProperty("meta.lastTouchedAt");
+      expect(saved.parsed).toHaveProperty("meta.lastTouchedVersion", "2026.3.31");
+      expect(saved.parsed).toHaveProperty("gateway", include);
+      expect(saved.valid).toBe(true);
+      expect(saved.sourceConfig.gateway).toEqual({ mode: "local" });
+      expect(await fs.readFile(includePath)).toEqual(includedBytes);
+      expect(await fs.readFile(`${configPath}.bak`)).toEqual(Buffer.from(original));
+    },
+    {
+      OPENCLAW_CONFIG_READONLY: undefined,
+      OPENCLAW_NIX_MODE: undefined,
+      OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: undefined,
+    },
+  ));
+
 it.each<[string, NodeJS.ProcessEnv?]>([
   ["legacy", { OPENCLAW_UPDATE_IN_PROGRESS: "legacy" }],
-  ["include"],
   ["invalid"],
   ["future"],
   ["readonly", { OPENCLAW_CONFIG_READONLY: "1" }],
@@ -454,7 +484,6 @@ it.each<[string, NodeJS.ProcessEnv?]>([
   withMigrationHome(
     async (home) => {
       const legacy = kind === "legacy";
-      const include = kind === "include";
       const canonical = { source: "path" as const, installPath: path.join(home, "canonical") };
       if (legacy) {
         await seedInstalledPluginIndex(
@@ -471,15 +500,12 @@ it.each<[string, NodeJS.ProcessEnv?]>([
           lastTouchedVersion: legacy ? "2026.2.15" : kind === "future" ? "9999.1.1" : "2026.3.31",
           ...(kind === "invalid" ? { unknownSetting: true } : {}),
         },
-        gateway: include ? { $include: "gateway.json" } : { mode: "local" },
+        gateway: { mode: "local" },
         plugins:
           kind === "missing-plugin"
             ? { load: { paths: [path.join(home, "missing-plugin")] } }
             : { enabled: false },
       });
-      if (include) {
-        await fs.writeFile(path.join(path.dirname(configPath), "gateway.json"), '{"mode":"local"}');
-      }
       const original = await fs.readFile(configPath, "utf8");
 
       await runDoctor(configPath, legacy || undefined);

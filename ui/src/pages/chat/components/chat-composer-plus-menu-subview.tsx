@@ -192,7 +192,7 @@ function sessionToolSettings(menu: ChatComposerPlusMenuContentProps): MenuEntry[
       ),
     );
   }
-  if (savedSkills.length > 0 && menu.skills === null) {
+  if (savedSkills.length > 0 && menu.skills === null && !menu.skillsRestricted) {
     settings.push({
       kind: "content",
       id: "skill-settings-status",

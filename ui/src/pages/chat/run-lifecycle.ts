@@ -21,7 +21,7 @@ import {
 } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { isSessionAwaitingResult, isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionCapability, SessionRunTerminal } from "../../lib/sessions/index.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import {
@@ -269,6 +269,18 @@ function hasSessionRun(host: SessionRunHost, includeSubagents: boolean): boolean
 
 export function hasDirectSessionRun(host: SessionRunHost): boolean {
   return hasSessionRun(host, false);
+}
+
+export function hasOpenSessionTurn(host: SessionRunHost): boolean {
+  const key = normalizeDefaultMainSessionAliasForUi(host.sessionKey);
+  return (
+    hasDirectSessionRun(host) ||
+    host.sessionsResult?.sessions.some(
+      (session) =>
+        isSessionAwaitingResult(session) &&
+        normalizeDefaultMainSessionAliasForUi(session.key) === key,
+    ) === true
+  );
 }
 
 export function hasAbortableSessionRun(host: SessionRunHost): boolean {

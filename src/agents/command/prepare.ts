@@ -11,7 +11,7 @@ import { assertAgentInitializationCompleteInWorker } from "../../config/sessions
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prepareSessionDelegatedOperatorAuthority } from "../../gateway/session-delegated-operator-source.js";
-import { createAbortError } from "../../infra/abort-signal.js";
+import { createAbortError, racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { resolveAgentExplicitRecipientSession } from "../../infra/outbound/agent-delivery.js";
 import { buildOutboundSessionContext } from "../../infra/outbound/session-context.js";
@@ -447,10 +447,14 @@ export async function prepareAgentCommandExecution(
             }
             return prepared ? { record: prepared.worktree, context: prepared.context } : undefined;
           })
-        : await resolveWorktreeForPath({
-            sessionEntry: sessionEntryRaw,
-            candidatePaths: [resolvedCwd ?? workspaceDir, workspaceDir],
-          });
+        : await racePromiseWithAbortSignal(
+            () =>
+              resolveWorktreeForPath({
+                sessionEntry: sessionEntryRaw,
+                candidatePaths: [resolvedCwd ?? workspaceDir, workspaceDir],
+              }),
+            commandOpts.abortSignal,
+          );
     const runLease = worktreeSource
       ? await acquireWorktreeRunLease(worktreeSource.record.id, { source: worktreeSource })
       : undefined;

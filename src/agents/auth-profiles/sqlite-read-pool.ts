@@ -132,6 +132,9 @@ export function acquireAuthProfileReadDatabase(
     return { status: "missing" };
   }
   const inspection = isArtifactPreservingStateRead("agent", resolvedPath);
+  if (inspection && isMissingDatabasePath(resolvedPath)) {
+    return { status: "missing" };
+  }
   const cached = inspection ? undefined : authProfileReadDatabases.get(resolvedPath);
   if (
     cached?.ready &&

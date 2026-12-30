@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS_ROUTE, isSettingsTakeover } from "../app-navigation.ts";
-import { isSessionRouteId, routeIdFromPath } from "../app-route-paths.ts";
+import { isSessionRouteId, routeIdFromPath, sameRouteLocation } from "../app-route-paths.ts";
 import {
   applyCommandPaletteTargetEvent,
   COMMAND_PALETTE_OPEN_EVENT,
@@ -10,7 +10,7 @@ import {
   type CommandPaletteTargetDetail,
 } from "../components/command-palette-contract.ts";
 import type { ExecApprovalFocusOrigin } from "../components/exec-approval-solid.tsx";
-import { tabbableElements } from "../components/focus-navigation.ts";
+import { activeElement, tabbableElements } from "../components/focus-navigation.ts";
 import { registryFor } from "../components/overlay-registry.ts";
 import {
   BROWSER_PANEL_TOGGLE_EVENT,
@@ -62,9 +62,14 @@ import {
   SHELL_APPROVALS_OPEN_EVENT,
   type LazyShellEvent,
 } from "./lazy-shell-action.ts";
-import { observeNavigationLayout, isMobileNavLayout } from "./mobile-nav-layout.ts";
+import {
+  observeNavigationLayout,
+  isMobileNavLayout,
+  usesBrowserDrawer,
+} from "./mobile-nav-layout.ts";
 import {
   isNativeEmbedHost,
+  isNativeMobileHost,
   NATIVE_HISTORY_STATE_EVENT,
   readNativeHistoryState,
   type NativeHistoryState,
@@ -123,6 +128,7 @@ export class ShellChromeOwner {
   private listeners: (() => void)[] | undefined;
   private readonly navDrawerSwipe: NavDrawerSwipeLoader;
   private contentWidth: number | undefined;
+  private navDrawerFocusFrame: number | undefined;
   constructor(private readonly host: ShellChromeHost) {
     this.palette = new ShellCommandPaletteOwner(host, {
       request: (event) => this.requestShellComponent("palette", event),
@@ -149,6 +155,55 @@ export class ShellChromeOwner {
       listen(window, "drop", this.handleUnhandledFileDrag),
       observeNavigationLayout(this.handleWindowResize),
     ];
+    const navigation = window.navigation;
+    if (navigation) {
+      // WebKit advances its history cursor before canceling same-document Back.
+      // Remove after a WebKit HistoryController cursor-restore fix passes the
+      // unguarded canceled-Back/Forward/draft regression.
+      const canCancelBack = navigator.vendor !== "Apple Computer, Inc.";
+      this.listeners.push(
+        listen(navigation, "navigate", (event) => {
+          if (event.defaultPrevented) {
+            return;
+          }
+          const current = navigation.currentEntry;
+          const canonical = host.context?.canonicalHistoryWrite;
+          // Canonical URL cleanup continues the selected destination; unrelated navigation
+          // retires its pending focus.
+          const continuesNavigation =
+            canonical &&
+            event.navigationType === "replace" &&
+            event.destination.sameDocument &&
+            current?.url &&
+            sameRouteLocation(new URL(current.url), canonical.source) &&
+            sameRouteLocation(new URL(event.destination.url), canonical.destination);
+          if (!continuesNavigation) {
+            this.cancelNavDrawerFocus();
+          }
+          if (
+            event.navigationType !== "traverse" ||
+            !event.destination.sameDocument ||
+            !current ||
+            event.destination.index === current.index ||
+            !host.navDrawerOpen ||
+            !usesBrowserDrawer(isMobileNavLayout()) ||
+            isNativeMobileHost()
+          ) {
+            return;
+          }
+          const restoreFocus =
+            event.destination.index < current.index &&
+            event.userInitiated &&
+            event.cancelable &&
+            canCancelBack;
+          // Cancel browser Back before history commits; app-owned returns must still run.
+          if (restoreFocus) {
+            event.preventDefault();
+          }
+          host.closeNavDrawer({ restoreFocus });
+        }),
+      );
+    }
     for (const type of [CHAT_HISTORY_RECOVERY_CHANGED_EVENT, CHAT_PANE_LIFECYCLE_CHANGED_EVENT]) {
       this.listeners.push(listen(host.element, type, () => host.invalidate()));
     }
@@ -184,6 +239,7 @@ export class ShellChromeOwner {
   }
 
   disconnect(): void {
+    this.cancelNavDrawerFocus();
     this.commandPaletteLoading.clear();
     const listenerOwner = this.listeners;
     this.listeners?.forEach((stop) => stop());
@@ -214,6 +270,7 @@ export class ShellChromeOwner {
       return;
     }
     if (isMobileNavLayout()) {
+      this.cancelNavDrawerFocus();
       this.navDrawerSwipe.load();
       if (host.navDrawerOpen) {
         host.closeNavDrawer({ restoreFocus: true });
@@ -273,8 +330,17 @@ export class ShellChromeOwner {
       target?.isConnected && target.checkVisibility() ? target : this.host.contentElement,
     );
 
+  private cancelNavDrawerFocus(): void {
+    if (this.navDrawerFocusFrame !== undefined) {
+      cancelAnimationFrame(this.navDrawerFocusFrame);
+      this.navDrawerFocusFrame = undefined;
+    }
+  }
+
   readonly closeNavDrawer = (options: NavDrawerCloseOptions = {}): void => {
+    this.cancelNavDrawerFocus();
     const host = this.host;
+    const focusBeforeClose = activeElement(host.element);
     const { navDrawerOpen: drawerWasOpen, navDrawerTrigger: trigger } = host;
     if (drawerWasOpen) {
       this.dismissSidebarTransientMenus();
@@ -287,7 +353,19 @@ export class ShellChromeOwner {
       this.finishNavigationMotion();
     }
     if (drawerWasOpen && options.restoreFocus) {
-      requestAnimationFrame(() => this.restoreFocusTo(trigger));
+      // Inertness settles on render; only this close may return focus afterward.
+      // A later navigation, reopen, disconnect or user focus supersedes it.
+      this.navDrawerFocusFrame = requestAnimationFrame(() => {
+        this.navDrawerFocusFrame = undefined;
+        const focused = activeElement(host.element);
+        if (
+          host.isConnected &&
+          !host.navDrawerOpen &&
+          (focused === focusBeforeClose || focused === document.body)
+        ) {
+          this.restoreFocusTo(options.restoreFocus === "content" ? host.contentElement : trigger);
+        }
+      });
     }
   };
 

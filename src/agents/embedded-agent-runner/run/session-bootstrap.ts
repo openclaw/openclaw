@@ -15,7 +15,7 @@ import {
 import { applySessionEntryOperation } from "../../../config/sessions/session-accessor.sqlite-entry.js";
 import { resolveSqliteSessionKey } from "../../../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import type { SessionTranscriptRuntimeScope } from "../../../config/sessions/session-accessor.types.js";
-import { assertSessionEntryCohortScope } from "../../../config/sessions/session-entry-cohort-scope.js";
+import { assertOrderedSessionEntryTarget } from "../../../config/sessions/session-entry-cohort-scope.js";
 import { prepareSessionEntryPresenceRead } from "../../../config/sessions/session-entry-presence-read.js";
 import {
   readSessionEntryInWorker,
@@ -483,7 +483,7 @@ export async function assertAgentHarnessRunAdmission(
   };
   const reader = getReplyOperationSessionReader(params.replyOperation);
   if (reader) {
-    const key = assertSessionEntryCohortScope(reader, scope);
+    const key = assertOrderedSessionEntryTarget(reader, scope);
     const runtimeTarget =
       runtimeScope?.agentId === admissionAgentId &&
       runtimeScope.sessionKey.trim() === sessionKey &&

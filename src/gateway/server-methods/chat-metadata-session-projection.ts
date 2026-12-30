@@ -78,6 +78,7 @@ export function readPreparedChatMetadata(
     accountSelection:
       readAccountSelection?.() ??
       resolveChatAccountSelection({
+        cfg: config,
         authStore: agent.authStore,
         sessionEntry: readParams.sessionEntry,
       }),

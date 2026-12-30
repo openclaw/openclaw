@@ -72,6 +72,31 @@ function createPlugin(id: string): ChannelPlugin {
   return { id } as ChannelPlugin;
 }
 
+function mockBundledCatalog(id: string, pluginId = id) {
+  const entry = createCatalogEntry({ id, pluginId, origin: "bundled" });
+  mocks.listChannelPluginCatalogEntries.mockReturnValue([entry]);
+  return entry;
+}
+
+function mockUnloadedTelegram() {
+  const entry = mockBundledCatalog("telegram");
+  mocks.loadChannelSetupPluginRegistrySnapshotForChannel.mockReturnValue({
+    channels: [],
+    channelSetups: [],
+  });
+  return entry;
+}
+
+function directoryRequest(rawChannel: string) {
+  return {
+    cfg: { plugins: { enabled: true } },
+    runtime: {} as never,
+    rawChannel,
+    allowInstall: true,
+    supports: (plugin) => Boolean(plugin.directory),
+  } satisfies Parameters<typeof resolveInstallableChannelPlugin>[0];
+}
+
 describe("resolveInstallableChannelPlugin", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -244,9 +269,7 @@ describe("resolveInstallableChannelPlugin", () => {
       gateway: { logoutAccount: async () => runtimeStore.getRuntime() },
     };
     mocks.getChannelPlugin.mockReturnValue(plugin);
-    mocks.listChannelPluginCatalogEntries.mockReturnValue([
-      createCatalogEntry({ id: "telegram", pluginId: "telegram", origin: "bundled" }),
-    ]);
+    mockBundledCatalog("telegram");
     mocks.loadChannelSetupPluginRegistrySnapshotForChannel.mockImplementation(() => {
       runtimeStore.setRuntime({ cleared: true, loggedOut: true });
       return { channels: [{ plugin }], channelSetups: [] };
@@ -273,23 +296,12 @@ describe("resolveInstallableChannelPlugin", () => {
   });
 
   it("returns an existing plugin that lacks the requested capability without reinstalling", async () => {
-    const catalogEntry = createCatalogEntry({
-      id: "openclaw-weixin",
-      pluginId: "@tencent-weixin/openclaw-weixin",
-      origin: "bundled",
-    });
+    mockBundledCatalog("openclaw-weixin", "@tencent-weixin/openclaw-weixin");
     const installedPlugin = createPlugin("openclaw-weixin");
 
-    mocks.listChannelPluginCatalogEntries.mockReturnValue([catalogEntry]);
     mocks.getLoadedChannelPlugin.mockReturnValue(installedPlugin);
 
-    const result = await resolveInstallableChannelPlugin({
-      cfg: { plugins: { enabled: true } },
-      runtime: {} as never,
-      rawChannel: "openclaw-weixin",
-      allowInstall: true,
-      supports: (plugin) => Boolean(plugin.directory),
-    });
+    const result = await resolveInstallableChannelPlugin(directoryRequest("openclaw-weixin"));
 
     expect(result.plugin).toBe(installedPlugin);
     expect(result.pluginInstalled).toBe(false);
@@ -297,26 +309,15 @@ describe("resolveInstallableChannelPlugin", () => {
   });
 
   it("returns a scoped installed plugin that lacks the requested capability without reinstalling", async () => {
-    const catalogEntry = createCatalogEntry({
-      id: "openclaw-weixin",
-      pluginId: "@tencent-weixin/openclaw-weixin",
-      origin: "bundled",
-    });
+    mockBundledCatalog("openclaw-weixin", "@tencent-weixin/openclaw-weixin");
     const scopedPlugin = createPlugin("openclaw-weixin");
 
-    mocks.listChannelPluginCatalogEntries.mockReturnValue([catalogEntry]);
     mocks.loadChannelSetupPluginRegistrySnapshotForChannel.mockReturnValue({
       channels: [{ plugin: scopedPlugin }],
       channelSetups: [],
     });
 
-    const result = await resolveInstallableChannelPlugin({
-      cfg: { plugins: { enabled: true } },
-      runtime: {} as never,
-      rawChannel: "openclaw-weixin",
-      allowInstall: true,
-      supports: (plugin) => Boolean(plugin.directory),
-    });
+    const result = await resolveInstallableChannelPlugin(directoryRequest("openclaw-weixin"));
 
     expect(result.plugin).toBe(scopedPlugin);
     expect(result.pluginInstalled).toBe(false);
@@ -324,14 +325,9 @@ describe("resolveInstallableChannelPlugin", () => {
   });
 
   it("still offers install when only a setup fallback lacks the requested capability", async () => {
-    const catalogEntry = createCatalogEntry({
-      id: "demo-directory",
-      pluginId: "@demo/directory",
-      origin: "bundled",
-    });
+    const catalogEntry = mockBundledCatalog("demo-directory", "@demo/directory");
     const setupOnlyPlugin = createPlugin("demo-directory");
 
-    mocks.listChannelPluginCatalogEntries.mockReturnValue([catalogEntry]);
     mocks.loadChannelSetupPluginRegistrySnapshotForChannel.mockReturnValue({
       channels: [],
       channelSetups: [{ plugin: setupOnlyPlugin }],
@@ -343,13 +339,7 @@ describe("resolveInstallableChannelPlugin", () => {
       status: "installed",
     });
 
-    const result = await resolveInstallableChannelPlugin({
-      cfg: { plugins: { enabled: true } },
-      runtime: {} as never,
-      rawChannel: "demo-directory",
-      allowInstall: true,
-      supports: (plugin) => Boolean(plugin.directory),
-    });
+    const result = await resolveInstallableChannelPlugin(directoryRequest("demo-directory"));
 
     expect(mocks.ensureChannelSetupPluginInstalled).toHaveBeenCalledTimes(1);
     const installRequest = mockCall(mocks.ensureChannelSetupPluginInstalled)[0] as {
@@ -364,25 +354,11 @@ describe("resolveInstallableChannelPlugin", () => {
   });
 
   it("skips installation in JSON output mode even on an interactive terminal", async () => {
-    const catalogEntry = createCatalogEntry({
-      id: "telegram",
-      pluginId: "telegram",
-      origin: "bundled",
-    });
-    mocks.getLoadedChannelPlugin.mockReturnValue(undefined);
-    mocks.listChannelPluginCatalogEntries.mockReturnValue([catalogEntry]);
-    mocks.loadChannelSetupPluginRegistrySnapshotForChannel.mockReturnValue({
-      channels: [],
-      channelSetups: [],
-    });
+    const catalogEntry = mockUnloadedTelegram();
 
     const result = await resolveInstallableChannelPlugin({
-      cfg: { plugins: { enabled: true } },
-      runtime: {} as never,
-      rawChannel: "telegram",
-      allowInstall: true,
+      ...directoryRequest("telegram"),
       json: true,
-      supports: (plugin) => Boolean(plugin.directory),
     });
 
     expect(mocks.ensureChannelSetupPluginInstalled).not.toHaveBeenCalled();
@@ -394,25 +370,9 @@ describe("resolveInstallableChannelPlugin", () => {
 
   it("skips installation without an interactive terminal", async () => {
     mocks.isTerminalInteractive.mockReturnValue(false);
-    const catalogEntry = createCatalogEntry({
-      id: "telegram",
-      pluginId: "telegram",
-      origin: "bundled",
-    });
-    mocks.getLoadedChannelPlugin.mockReturnValue(undefined);
-    mocks.listChannelPluginCatalogEntries.mockReturnValue([catalogEntry]);
-    mocks.loadChannelSetupPluginRegistrySnapshotForChannel.mockReturnValue({
-      channels: [],
-      channelSetups: [],
-    });
+    const catalogEntry = mockUnloadedTelegram();
 
-    const result = await resolveInstallableChannelPlugin({
-      cfg: { plugins: { enabled: true } },
-      runtime: {} as never,
-      rawChannel: "telegram",
-      allowInstall: true,
-      supports: (plugin) => Boolean(plugin.directory),
-    });
+    const result = await resolveInstallableChannelPlugin(directoryRequest("telegram"));
 
     expect(mocks.ensureChannelSetupPluginInstalled).not.toHaveBeenCalled();
     expect(result.catalogEntry).toBe(catalogEntry);
@@ -423,11 +383,10 @@ describe("resolveInstallableChannelPlugin", () => {
     "preserves the installation result and workspace when installed=%s",
     async (installed) => {
       const cfg = { plugins: { enabled: true } };
-      const entry = createCatalogEntry({ id: "demo", pluginId: "demo", origin: "bundled" });
       const plugin = createPlugin("demo");
       const pluginId = installed ? "installed-demo" : "demo";
       const nextCfg = installed ? { plugins: { allow: [pluginId] } } : cfg;
-      mocks.listChannelPluginCatalogEntries.mockReturnValue([entry]);
+      const entry = mockBundledCatalog("demo");
       mocks.loadChannelSetupPluginRegistrySnapshotForChannel.mockImplementation(
         ({ cfg: loadedCfg }) => ({
           channels: installed && loadedCfg === nextCfg ? [{ plugin }] : [],

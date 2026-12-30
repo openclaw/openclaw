@@ -176,7 +176,8 @@ export function createAdmittedSessionEntryCohortReader(params: {
           if (!cached) {
             retainSessionEntryReadFacts(database, captured, read, before);
           }
-          const value = consume(read, assertCurrent);
+          const { generation } = currentRead();
+          const value = consume(read, assertCurrent, () => generation.assertCurrent());
           if (isPromiseLike(value)) {
             void Promise.resolve(value).catch(() => {});
             throw new Error("Session cohort consumers must remain synchronous");

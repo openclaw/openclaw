@@ -11,6 +11,10 @@ export function matchSessionEntryCohortScope(
   input: SessionAccessScope,
 ) {
   reader.assertCurrent();
+  return matchTarget(reader, input);
+}
+
+function matchTarget(reader: SessionEntryCohortReader, input: SessionAccessScope) {
   const key = resolveSqliteSessionKey(input.sessionKey, reader.logicalAgentId);
   const storePath = input.storePath ? path.resolve(input.storePath) : undefined;
   if (
@@ -31,7 +35,16 @@ export function assertSessionEntryCohortScope(
   reader: SessionEntryCohortReader,
   input: SessionAccessScope,
 ) {
-  const key = matchSessionEntryCohortScope(reader, input);
+  reader.assertCurrent();
+  return assertOrderedSessionEntryTarget(reader, input);
+}
+
+// Only for withRead callers. The worker is pinned after the ordered reservation.
+export function assertOrderedSessionEntryTarget(
+  reader: SessionEntryCohortReader,
+  input: SessionAccessScope,
+) {
+  const key = matchTarget(reader, input);
   if (key === undefined) {
     throw new Error("Session read differs from its original admitted target");
   }
