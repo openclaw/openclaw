@@ -651,6 +651,10 @@ fn declared_backup(
                 if count > 4096 {
                     return Ok(true);
                 }
+                // The shell globs for both *.desktop and */ omit dotfiles.
+                if item.file_name().as_encoded_bytes().starts_with(b".") {
+                    continue;
+                }
                 let path = item.path();
                 if path.is_dir() {
                     directories.push(path);
@@ -678,16 +682,29 @@ fn declared_backup(
                     return Ok(true);
                 }
                 remaining -= bytes.len() as u64;
-                if String::from_utf8_lossy(&bytes).lines().any(|line| {
-                    line.split_once('=').is_some_and(|(key, value)| {
-                        // The cacheless grep includes the delimiter. A
-                        // final bare value cannot deliver until indexed.
-                        key.trim() == "MimeType"
-                            && value
-                                .split_inclusive(';')
-                                .any(|ty| ty.trim_start() == token)
+                // The cacheless grep includes the delimiter. A final
+                // bare value cannot deliver until indexed.
+                if !String::from_utf8_lossy(&bytes).contains(&token) {
+                    continue;
+                }
+                let entry = KeyFile::new();
+                entry
+                    .load_from_bytes(&glib::Bytes::from(bytes.as_slice()), KeyFileFlags::NONE)
+                    .map_err(std::io::Error::other)?;
+                let group = "Desktop Entry";
+                // A missing command can return. A declaration without
+                // any launch mechanism cannot receive a URL.
+                let launchable = entry
+                    .value(group, "Exec")
+                    .is_ok_and(|s| !s.trim().is_empty())
+                    || entry.boolean(group, "DBusActivatable").unwrap_or(false);
+                if launchable
+                    && entry.value(group, "MimeType").is_ok_and(|types| {
+                        types
+                            .split_inclusive(';')
+                            .any(|ty| ty.trim_start() == token)
                     })
-                }) {
+                {
                     return Ok(true);
                 }
             }
@@ -1881,12 +1898,20 @@ mod tests {
         let declaration = format!("[Desktop Entry]\nType=Application\nName=Backup\nExec=/missing %u\nMimeType=text/plain;{mime};\n");
         std::fs::write(vendor.join("primary.desktop"), &declaration).unwrap();
         std::fs::write(vendor.join("backup.desktop.old"), &declaration).unwrap();
+        std::fs::write(vendor.join(".old.desktop"), &declaration).unwrap();
+        std::fs::create_dir(vendor.join(".backup")).unwrap();
+        std::fs::write(vendor.join(".backup/old.desktop"), &declaration).unwrap();
         let backup = vendor.join("backup.desktop");
         std::fs::write(&backup, declaration.replace(mime, &format!("{mime}-aot"))).unwrap();
         std::os::unix::fs::symlink(&applications, vendor.join("loop")).unwrap();
         assert!(!inspect());
         std::fs::write(&backup, declaration.replace(&format!("{mime};"), mime)).unwrap();
         assert!(!inspect());
+        let no_command = declaration.replace("Exec=/missing %u\n", "");
+        std::fs::write(&backup, &no_command).unwrap();
+        assert!(!inspect());
+        std::fs::write(&backup, format!("{no_command}DBusActivatable=true\n")).unwrap();
+        assert!(inspect());
         std::fs::write(&backup, &declaration).unwrap();
         assert!(inspect());
         std::fs::File::create(&backup)
