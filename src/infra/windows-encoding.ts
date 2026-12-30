@@ -95,7 +95,6 @@ function resolveWindowsSystemEncoding(): string | null {
   if (cachedWindowsSystemEncoding !== undefined) {
     return cachedWindowsSystemEncoding;
   }
-  // A bare name depends on PATH; a failed probe would cache UTF-8 replacement decoding.
   cachedWindowsSystemEncoding = probeWindowsEncoding(
     () => getWindowsPowerShellExePath(),
     ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Text.Encoding]::Default.CodePage"],
