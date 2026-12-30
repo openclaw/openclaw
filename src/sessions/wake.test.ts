@@ -724,8 +724,8 @@ test("a restart leaves every result for the next start", async () => {
 test.each([
   { ending: "a restart", kept: ["a", "b"], ended: [] },
   { ending: "a Stop", kept: [], ended: ["a", "b"] },
-  { ending: "an admitted Stop after restart", kept: ["other"], ended: ["a"] },
-  { ending: "a refused Stop after restart", kept: ["a", "b", "other"], ended: [] },
+  { ending: "an admitted Stop after restart", kept: ["other"], ended: ["a", "later"] },
+  { ending: "a refused Stop after restart", kept: ["a", "b", "other", "later"], ended: [] },
 ])("$ending while permission is checked keeps $kept", async ({ ending, kept, ended }) => {
   const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
   const admit = async () => {
@@ -744,6 +744,7 @@ test.each([
     ending === "an admitted Stop after restart" || ending === "a refused Stop after restart";
   if (delayed) {
     owed("other");
+    owed("later", { request, admit });
   }
   await vi.advanceTimersByTimeAsync(10_000);
   if (delayed) {
