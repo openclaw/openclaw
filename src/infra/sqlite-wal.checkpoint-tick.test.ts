@@ -1,8 +1,12 @@
+import fs from "node:fs";
+import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { createEnteredGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import * as sqliteLibrary from "./bun-sqlite-library.js";
 import {
   sqliteMaintenanceFixture,
@@ -11,6 +15,7 @@ import {
 import * as walTick from "./sqlite-wal-tick.js";
 import {
   cancelSqliteWalWriteAdmission,
+  registerDeferredSqliteWalWriteAdmission,
   registerSqliteWalWorkerMaintenance,
 } from "./sqlite-wal-write-admission.js";
 import {
@@ -103,10 +108,160 @@ describe("sqlite WAL checkpoint tick", () => {
     },
   );
 
-  it.each([false, true])(
-    "recycles on the writer only if PASSIVE is current (new save: %s)",
-    async (save) => {
+  it("keeps a deferred agent write moving while a scheduled PASSIVE copy is outstanding", async () => {
+    const clock = sqliteSchedulerClock();
+    const databasePath = resources.file();
+    const db = resources.open(databasePath, {}, true);
+    const maintenance = configureStateSqliteConnectionPragmas(db, {
+      databasePath,
+      autoCheckpointPages: 0,
+    });
+    resources.retain(maintenance.stop);
+    const flush = registerDeferredSqliteWalWriteAdmission(db, () =>
+      readDatabasePathIdentitySync(databasePath),
+    );
+    const assertCurrent = vi.fn();
+    const { counts } = resources.count(db, "inline", /wal_checkpoint/iu);
+    const copy = createEnteredGate();
+    const run = walTick.runWalTick;
+    const worker = vi.spyOn(walTick, "runWalTick").mockImplementationOnce(async (...args) => {
+      await copy.wait();
+      return run(...args);
+    });
+    db.exec("CREATE TABLE events(value TEXT); INSERT INTO events VALUES ('one')");
+    const tick = Promise.resolve(clock.advanceBy(10_000));
+    try {
+      expect(worker).not.toHaveBeenCalled();
+      const scan = process.platform === "linux" ? vi.spyOn(fs, "readdirSync") : undefined;
+      flush(assertCurrent);
+      expect(assertCurrent).toHaveBeenCalledOnce();
+      if (scan) {
+        expect(scan).toHaveBeenCalledWith("/proc/self/fd");
+        expect(assertCurrent).toHaveBeenCalledBefore(scan);
+        scan.mockRestore();
+      }
+      expect(counts.inline).toBe(0);
+      await copy.waitForEntry(tick, "The worker never received the deferred checkpoint");
+      db.exec("INSERT INTO events VALUES ('two')");
+      flush(assertCurrent);
+      expect(db.prepare("SELECT value FROM events ORDER BY rowid").all()).toEqual([
+        { value: "one" },
+        { value: "two" },
+      ]);
+    } finally {
+      copy.release();
+    }
+    await tick;
+    expect(worker).toHaveBeenCalledOnce();
+    expect(counts.inline).toBe(0);
+    expect(maintenance.health?.state).toBe("complete");
+    expect(maintenance.health?.checkpointedFrames).toBeGreaterThan(0);
+  });
+
+  it.runIf(process.platform === "linux").each(["dispatch", "recycle", "superseded"])(
+    "keeps the full pass eligible after a blocked sidecar check (%s)",
+    async (phase) => {
       const clock = sqliteSchedulerClock();
+      const databasePath = resources.file();
+      const db = resources.open(databasePath, {}, true);
+      const maintenance = configureStateSqliteConnectionPragmas(db, {
+        databasePath,
+        checkpointIntervalMs: 11_000,
+        checkpointMode: "PASSIVE",
+      });
+      resources.retain(maintenance.stop);
+      const flush = registerDeferredSqliteWalWriteAdmission(db, () =>
+        readDatabasePathIdentitySync(databasePath),
+      );
+      db.exec("CREATE TABLE events(value TEXT)");
+      const tick = Promise.resolve(clock.advanceBy(10_000));
+      const counter = trackSqliteStatementExecutions(db, ["passive", "recycle"], (sql) => {
+        if (/wal_checkpoint.*PASSIVE/iu.test(sql)) {
+          return "passive";
+        }
+        return /wal_checkpoint.*TRUNCATE/iu.test(sql) ? "recycle" : null;
+      });
+      resources.retain(counter.restore);
+      const { counts } = counter;
+      const admitted = vi.fn();
+      const started = createTestCheckpoint();
+      const run = walTick.runWalTick;
+      const worker = vi.spyOn(walTick, "runWalTick").mockImplementationOnce(async (...args) => {
+        const result = expectDefined(await run(...args), "worker checkpoint");
+        result.checkpoint.health.walBytes = EMERGENCY_SQLITE_WAL_BYTES;
+        started.resolve();
+        return result;
+      });
+      if (phase !== "dispatch") {
+        flush(admitted);
+        await started.waitBefore(tick, "The permitted checkpoint was not dispatched");
+        await nextTurn();
+      }
+      const previous = phase === "dispatch" ? 0 : 1;
+      const inspection = createDeferredCore<string[]>();
+      const directoryFs: { readdir(pathname: fs.PathLike): Promise<string[]> } = fs.promises;
+      const read = vi.spyOn(directoryFs, "readdir").mockReturnValueOnce(inspection.promise);
+      const full = clock.advanceBy(1_000);
+      try {
+        expect(read).toHaveBeenCalledWith("/proc/self/fd");
+        const check = vi.spyOn(fs, "readdirSync").mockImplementationOnce(() => {
+          throw Object.assign(new Error("descriptor lookup failed"), { code: "EMFILE" });
+        });
+        flush(admitted);
+        expect(admitted).toHaveBeenCalledTimes(previous + 1);
+        expect(check).toHaveBeenCalledWith("/proc/self/fd");
+        expect(worker).toHaveBeenCalledTimes(previous);
+        expect(counts.recycle).toBe(0);
+      } finally {
+        inspection.resolve([]);
+        await full;
+      }
+      await nextTurn();
+      if (phase === "superseded") {
+        expect(maintenance.checkpoint()).toBe(true);
+      } else if (phase === "recycle") {
+        // The full pass must still detect a WAL that needs recycling.
+        const stat = fs.statSync.bind(fs);
+        vi.spyOn(fs, "statSync").mockImplementation(((path: fs.PathLike, ...rest: unknown[]) => {
+          if (!rest.length && String(path) === `${databasePath}-wal`) {
+            return { size: EMERGENCY_SQLITE_WAL_BYTES } as fs.Stats;
+          }
+          return (stat as (...args: unknown[]) => fs.Stats)(path, ...rest);
+        }) as typeof fs.statSync);
+      }
+      const previousChecks = counts.passive;
+      flush(admitted);
+      expect(admitted).toHaveBeenCalledTimes(previous + 2);
+      if (phase === "dispatch") {
+        await started.waitBefore(tick, "The permitted checkpoint was not dispatched");
+      } else {
+        // One lease must be enough to run the queued full pass, even if
+        // another checkpoint superseded the original copy during the scan.
+        expect(counts.passive).toBe(previousChecks + 1);
+        expect(counts.recycle).toBe(phase === "recycle" ? 1 : 0);
+      }
+      expect(worker).toHaveBeenCalledOnce();
+      await maintenance.stop();
+      await tick;
+    },
+  );
+
+  it.each([
+    { deferred: false, save: false, close: false, copy: "fast" },
+    { deferred: false, save: true, close: false, copy: "fast" },
+    { deferred: true, save: false, close: false, copy: "fast" },
+    { deferred: true, save: true, close: false, copy: "fast" },
+    { deferred: true, save: false, close: true, copy: "fast" },
+    { deferred: true, save: false, close: false, copy: "slow" },
+    { deferred: true, save: false, close: false, copy: "emergency" },
+  ])(
+    "recycles only a current PASSIVE copy on the writer (deferred: $deferred, save: $save, close: $close, copy: $copy)",
+    async ({ deferred, save, close, copy }) => {
+      const deferRecycle = copy === "slow";
+      const clock = sqliteSchedulerClock();
+      if (copy === "emergency") {
+        vi.spyOn(performance, "now").mockImplementation(() => clock.clock.monotonicNow());
+      }
       const databasePath = resources.file();
       const db = resources.open(databasePath, {}, true);
       const maintenance = configureStateSqliteConnectionPragmas(
@@ -115,26 +270,69 @@ describe("sqlite WAL checkpoint tick", () => {
           databasePath,
           busyTimeoutMs: 5_000,
         },
-        readDatabasePathIdentitySync(databasePath),
+        deferred ? undefined : readDatabasePathIdentitySync(databasePath),
       );
       resources.retain(maintenance.stop);
+      const flush = deferred
+        ? registerDeferredSqliteWalWriteAdmission(db, () =>
+            readDatabasePathIdentitySync(databasePath),
+          )
+        : undefined;
+      const copied = createTestCheckpoint();
       db.exec("CREATE TABLE events(value TEXT); INSERT INTO events VALUES ('one')");
       const run = walTick.runWalTick;
       vi.spyOn(walTick, "runWalTick").mockImplementationOnce(async (...args) => {
         const result = expectDefined(await run(...args), "worker checkpoint");
-        result.checkpoint.health.walBytes = EMERGENCY_SQLITE_WAL_BYTES;
-        if (save) {
+        result.checkpoint.health.walBytes = deferRecycle
+          ? 96 * 1024 * 1024
+          : EMERGENCY_SQLITE_WAL_BYTES;
+        if (copy !== "fast") {
+          result.elapsedMs = 3_000;
+        }
+        copied.resolve();
+        if (!flush && save) {
           db.exec("INSERT INTO events VALUES ('two')");
         }
         return result;
       });
       const { counts } = resources.count(db, "recycle", /wal_checkpoint.*TRUNCATE/iu);
-      await clock.advanceBy(10_000);
-      expect(counts.recycle).toBe(save ? 0 : 1);
-      expect(maintenance.health?.state).toBe("complete");
+      const tick = Promise.resolve(clock.advanceBy(10_000));
+      if (flush) {
+        const assertCurrent = vi.fn();
+        flush(assertCurrent);
+        await copied.waitBefore(tick, "The deferred copy did not run");
+        await nextTurn();
+        expect(counts.recycle).toBe(0);
+        if (copy === "emergency") {
+          // Let the PASSIVE backoff expire before another writer lease arrives.
+          await clock.advanceBy(65_000);
+        }
+        if (deferRecycle) {
+          expect(maintenance.health?.state).toBe("complete");
+          await tick;
+          expect(clock.wakes.at(-1)?.delayMs).toBeGreaterThan(10_000);
+        }
+        if (save) {
+          db.exec("INSERT INTO events VALUES ('two')");
+        }
+        if (close) {
+          await maintenance.stop();
+        }
+        flush(assertCurrent);
+        expect(assertCurrent).toHaveBeenCalledTimes(close || deferRecycle ? 1 : 2);
+      }
+      await tick;
+      expect(counts.recycle).toBe(save || close || deferRecycle ? 0 : 1);
+      if (!close) {
+        expect(maintenance.health?.state).toBe("complete");
+      }
+      if (copy === "emergency") {
+        db.exec("INSERT INTO events VALUES ('two')");
+        expect(clock.wakes.at(-1)?.delayMs).toBe(10_000);
+      }
       expect(db.prepare("PRAGMA busy_timeout").get()?.timeout).toBe(5_000);
       expect(db.prepare("SELECT value FROM events ORDER BY rowid").all()).toEqual(
-        save ? [{ value: "one" }, { value: "two" }] : [{ value: "one" }],
+        save || copy === "emergency" ? [{ value: "one" }, { value: "two" }] : [{ value: "one" }],
       );
     },
   );

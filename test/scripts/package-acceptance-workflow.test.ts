@@ -2772,7 +2772,11 @@ exec ${shellEscape(bash)} "$@"
           "cache-mode": "off",
         });
       }
-      expect(install).toContain("pnpm install --frozen-lockfile --prefer-offline --ignore-scripts");
+      expect(install).toContain(
+        file === FULL_RELEASE_VALIDATION_WORKFLOW
+          ? "pnpm install --filter openclaw... --fail-if-no-match --frozen-lockfile --prefer-offline --ignore-scripts"
+          : "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
+      );
       const root = tempDirs.make("frozen-parser-prerequisite-");
       writeExecutable(join(root, "pnpm"), "#!/bin/sh\nexit 79\n");
       const result = spawnSync(
@@ -5881,10 +5885,9 @@ esac
       const summary = readFileSync(summaryPath, "utf8");
       expect(summary).toContain("### Pending publications");
       expect(summary).toContain("### Failed publications");
-      expect(summary).toContain(
-        "bun '<PINNED_CLAWHUB_CHECKOUT>/packages/clawhub/src/cli.ts' --no-input package recover 'attempt_recover' --manual-override-reason '<EDIT_RECOVERY_REASON>' --wait --wait-timeout 1800 --json",
-      );
-      expect(summary).not.toContain("package recover 'attempt_blocked'");
+      expect(summary).toContain("attempt_recover");
+      expect(summary).toContain("pnpm release:clawhub-recovery");
+      expect(summary).not.toContain("package recover");
       expect(summary).toContain("new version or ask the ClawHub operator to discard");
       expect(summary).toContain("Locate the bound attempt");
       expect(result.stdout.match(/::warning::/gu)).toHaveLength(4);
@@ -8376,14 +8379,25 @@ if (mode === "ranges" && (!fileChecked || !directoryChecked)) throw new Error("r
     const install = workflowStep(harness.runs, "Install trusted release harness dependencies");
     const script = `pnpm() { echo "$@"; }\n${install.run}`;
     const firstHop = "update-first-hop-compat-2026.11.7";
-    for (const lanes of [firstHop, `${firstHop} release-update-survivor`, ""]) {
+    const filtered = [
+      firstHop,
+      "upgrade-survivor",
+      "release-update-survivor",
+      "published-upgrade-survivor",
+    ];
+    for (const lanes of [
+      ...filtered,
+      `${firstHop} release-update-survivor`,
+      "other-survivor",
+      "",
+    ]) {
       const args = execFileSync("bash", ["-eu", "-c", script], {
         encoding: "utf8",
         env: { PATH: process.env.PATH, DOCKER_E2E_LANES: lanes },
       });
       expect(args.trim()).toBe(
         "install --frozen-lockfile --prefer-offline --ignore-scripts" +
-          (lanes === firstHop ? " --filter openclaw..." : ""),
+          (filtered.includes(lanes) ? " --filter openclaw..." : ""),
       );
     }
 

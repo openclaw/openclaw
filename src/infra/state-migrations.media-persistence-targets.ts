@@ -159,8 +159,10 @@ export function discoverAgentDatabaseMigrationTargets(params: {
   ];
   const activeStateDir = resolveStateDir(params.env);
   const agentsDir = path.join(activeStateDir, "agents");
+  const configured = params.configuredAgentDatabaseTargets.map((target) => target.agentId);
   try {
-    for (const sessionsDir of resolveAgentSessionDirsFromAgentsDirSync(agentsDir)) {
+    const dirs = resolveAgentSessionDirsFromAgentsDirSync(agentsDir, undefined, configured);
+    for (const sessionsDir of dirs) {
       const agentDir = path.dirname(sessionsDir);
       const databaseDir = path.join(agentDir, "agent");
       const agentId = normalizeAgentId(path.basename(agentDir));

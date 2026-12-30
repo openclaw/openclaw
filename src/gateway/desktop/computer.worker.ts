@@ -172,7 +172,7 @@ async function runComputerHost(): Promise<void> {
         });
         if (checkOnly) {
           const { checkGatewayComputerReadiness } = await import("./computer-readiness.js");
-          let checkLogin = loginProbe?.check;
+          let checkLogin = loginProbe?.check.bind(loginProbe);
           if (process.platform === "linux") {
             const { desktopLogin, linuxLoginCheck } = await import("./native-computer-launch.js");
             checkLogin = linuxLoginCheck(desktopLogin(), process.env);

@@ -72,7 +72,7 @@ Bodies are limited to 1 MiB and must arrive within 30 seconds. Gmail has a large
 | `404`  | No hook at that path.                                                                                                   |
 | `405`  | Wrong method. Use `POST`.                                                                                               |
 | `408`  | The body took too long to arrive.                                                                                       |
-| `409`  | The target session changed or cannot accept work.                                                                       |
+| `409`  | The hook configuration changed, or the target session changed or cannot accept work.                                    |
 | `413`  | The body is too large.                                                                                                  |
 | `429`  | Too many failed sign-ins. Wait for `Retry-After`.                                                                       |
 | `500`  | A mapping or transform failed. Check the Gateway log.                                                                   |

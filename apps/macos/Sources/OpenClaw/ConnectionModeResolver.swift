@@ -23,19 +23,8 @@ enum ConnectionModeResolver {
             return EffectiveConnectionMode(mode: .unconfigured, source: .deferredPrimary)
         }
 
-        let gateway = root["gateway"] as? [String: Any]
-        let configModeRaw = (gateway?["mode"] as? String) ?? ""
-        let configMode = configModeRaw
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-
-        switch configMode {
-        case "local":
-            return EffectiveConnectionMode(mode: .local, source: .configMode)
-        case "remote":
-            return EffectiveConnectionMode(mode: .remote, source: .configMode)
-        default:
-            break
+        if let mode = self.configuredMode(root: root, defaults: defaults) {
+            return mode
         }
 
         if GatewayRemoteConfig.resolveUrlString(root: root) != nil {
@@ -49,6 +38,60 @@ enum ConnectionModeResolver {
 
         let seen = defaults.bool(forKey: "openclaw.onboardingSeen")
         return EffectiveConnectionMode(mode: seen ? .local : .unconfigured, source: .onboarding)
+    }
+
+    static func fileMode(_ gateway: [String: Any]?) -> String? {
+        (gateway?["mode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    static func configuredMode(
+        root: [String: Any],
+        defaults: UserDefaults = AppDefaults.standard) -> EffectiveConnectionMode?
+    {
+        let gateway = root["gateway"] as? [String: Any]
+        switch self.fileMode(gateway) {
+        case "local":
+            if let selected = defaults.string(forKey: remotePrimaryFingerprintKey),
+               selected == self.remoteFingerprint(root)
+            {
+                return EffectiveConnectionMode(mode: .remote, source: .userDefaults)
+            }
+            if let cleared = defaults.data(forKey: remotePrimaryFingerprintKey),
+               cleared == self.gatewayRoutingFingerprint(root)
+            {
+                return EffectiveConnectionMode(mode: .unconfigured, source: .userDefaults)
+            }
+            return EffectiveConnectionMode(mode: .local, source: .configMode)
+        case "remote":
+            return EffectiveConnectionMode(mode: .remote, source: .configMode)
+        default:
+            return nil
+        }
+    }
+
+    static func recordPrimary(_ mode: AppState.ConnectionMode, root: [String: Any]) {
+        let gateway = root["gateway"] as? [String: Any]
+        let defaults = AppDefaults.standard
+        guard self.fileMode(gateway) == "local", mode != .local else {
+            defaults.removeObject(forKey: remotePrimaryFingerprintKey)
+            return
+        }
+        if mode == .remote {
+            defaults.set(self.remoteFingerprint(root), forKey: remotePrimaryFingerprintKey)
+        } else {
+            defaults.set(self.gatewayRoutingFingerprint(root), forKey: remotePrimaryFingerprintKey)
+        }
+    }
+
+    private static func remoteFingerprint(_ root: [String: Any]) -> String? {
+        let gateway = root["gateway"] as? [String: Any]
+        guard let remote = gateway?["remote"] as? [String: Any] else { return nil }
+        return GatewayDiscoveryPreferences.routeBinding(
+            connectionMode: .remote,
+            remoteTransport: GatewayRemoteConfig.resolveTransport(root: root),
+            remoteURL: GatewayRemoteConfig.resolveUrlString(root: root) ?? "",
+            remoteTarget: remote["sshTarget"] as? String ?? "",
+            root: root)
     }
 
     /// "Set up later" is recorded in the app's own defaults, never in `openclaw.json`: the file's

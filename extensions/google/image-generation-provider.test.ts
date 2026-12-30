@@ -72,6 +72,14 @@ beforeEach(() => {
   });
 });
 
+it("names an untyped JPEG from its bytes", async () => {
+  installGoogleFetchMock(googleImagePayload([{ inlineData: { data: "/9j/2w==" } }]));
+  expect((await generateImage()).images[0]).toMatchObject({
+    mimeType: "image/jpeg",
+    fileName: "image-1.jpg",
+  });
+});
+
 afterEach(() => {
   ssrfMock?.mockRestore();
   ssrfMock = undefined;

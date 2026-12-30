@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { mapResponsesTerminalUsage } from "./openai-responses-terminal-usage.js";
+import {
+  applyResponsesCacheWritePricing,
+  mapResponsesTerminalUsage,
+} from "./openai-responses-terminal-usage.js";
 
 describe("mapResponsesTerminalUsage", () => {
   it("keeps totalTokens at the bucket sum when clamping outgrows the reported total", () => {
@@ -104,4 +107,37 @@ describe("mapResponsesTerminalUsage", () => {
       { state: "available", promptTokens: 30, totalTokens: 30 },
     );
   });
+});
+
+describe("applyResponsesCacheWritePricing", () => {
+  it.each([
+    [{ ttl_12h_tokens: 4000 }, "30m", 0.02],
+    [{ ttl_30m_tokens: null, ttl_12h_tokens: 4000 }, "30m", 0.02],
+    [{ ttl_30m_tokens: 4000 }, "12h", 0.01],
+    [{ ttl_30m_tokens: 4000, ttl_12h_tokens: null }, "12h", 0.01],
+    [{}, "12h", 0.02],
+    [{ ttl_30m_tokens: null, ttl_12h_tokens: null }, "12h", 0.02],
+    [{ ttl_12h_tokens: 1000 }, "30m", 0.01],
+    [{ ttl_12h_tokens: 4000, ttl_30m_tokens: -1 }, "30m", 0.01],
+    [{ ttl_30m_tokens: 4000, ttl_12h_tokens: Number.NaN }, "12h", 0.02],
+  ] as const)(
+    "prices coherent single-bucket details and keeps fallback %#",
+    (details, ttl, want) => {
+      const usage = {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 4000,
+        totalTokens: 4000,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0.01, total: 0.01 },
+      };
+      applyResponsesCacheWritePricing(
+        usage,
+        { input_tokens_details: { cache_write_tokens: 4000, cache_write_tokens_details: details } },
+        ttl,
+      );
+      expect(usage.cost.cacheWrite).toBeCloseTo(want, 12);
+      expect(usage.cost.total).toBeCloseTo(want, 12);
+    },
+  );
 });
