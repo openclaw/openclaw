@@ -76,14 +76,14 @@ enum ExecInlineCommandParser {
         return index
     }
 
-    static func hasPosixLoginStartup(_ argv: [String], flags: Set<String>) -> Bool {
+    static func posixLoginStartup(_ argv: [String], flags: Set<String>) -> (applies: Bool, script: String?) {
         let shell = ExecShellMultiplexer.normalizedExecutable(argv.first ?? "")
         var login = false
         var interactive = false
-        var script = false
+        var scriptIndex: Int?
         let match = self.findMatch(argv, flags: flags, allowCombinedC: true) { token, index in
             if token == "--" || token == "-" || (!token.hasPrefix("-") && !token.hasPrefix("+")) {
-                script = true
+                scriptIndex = index + (token == "--" || token == "-" ? 1 : 0)
                 return
             }
             var switches = token
@@ -99,12 +99,13 @@ enum ExecInlineCommandParser {
                     named = token.hasPrefix("+") && named.hasPrefix("no") ? "--" + named.dropFirst(2)
                         : token.hasPrefix("-") ? "--" + named : ""
                 }
-                if !value.isEmpty, index + 1 < argv.count { script = true }
+                if !value.isEmpty, index + 1 < argv.count { scriptIndex = index + 1 }
             }
             login = login || named == "--login" || self.isPosixShortOption(switches, containing: "l")
             interactive = interactive || named == "--interactive" || self.isPosixShortOption(switches, containing: "i")
         }
-        return (script || match != nil) && login && !interactive
+        let script = scriptIndex.flatMap { argv.indices.contains($0) ? argv[$0] : nil }
+        return ((scriptIndex != nil || match != nil) && login && !interactive, match == nil ? script : nil)
     }
 
     static func hasPosixInteractiveStartupBeforeInlineCommand(

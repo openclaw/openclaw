@@ -213,7 +213,13 @@ describe("application approval overlays", () => {
       await flushMicrotasks();
       const initial = {
         ...approval("login", 1),
-        request: { command: "echo ok", warningText: LOGIN_APPROVAL_WARNING, cwd: "/work" },
+        request: {
+          command: "echo ok",
+          warningText: LOGIN_APPROVAL_WARNING,
+          host: "node",
+          nodeId: "node-lab-east",
+          cwd: "/work",
+        },
       };
       harness.emitEvent("exec.approval.requested", initial);
       const displayed = overlays.snapshot.approvalQueue[0]!;

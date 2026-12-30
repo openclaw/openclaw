@@ -223,8 +223,8 @@ enum ExecLoginApproval {
         guard let launcher = argv.first,
               ExecShellMultiplexer.posixShellNames.contains(ExecShellMultiplexer.normalizedExecutable(launcher))
         else { return false }
-        return ExecInlineCommandParser.hasPosixLoginStartup(
-            argv, flags: ExecShellWrapperParser.posixInlineFlags)
+        return ExecInlineCommandParser.posixLoginStartup(
+            argv, flags: ExecShellWrapperParser.posixInlineFlags).applies
     }
 
     static func launchers(command: [String], cwd: String, env: [String: String]) -> [ExecCommandResolution]? {
@@ -263,6 +263,12 @@ enum ExecLoginApproval {
         return manager.isWritableFile(atPath: path) || owner?.uint32Value == getuid()
     }
 
+    private static func fileDigest(_ url: URL) -> String? {
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              let data = try? Data(contentsOf: url) else { return nil }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
     static func operation(
         command: [String],
         launchers: [ExecCommandResolution],
@@ -279,11 +285,21 @@ enum ExecLoginApproval {
             let url = URL(fileURLWithPath: real)
             var hash: Any = NSNull()
             if self.writable(real) || self.writable(url.deletingLastPathComponent().path) {
-                guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-                      let data = try? Data(contentsOf: url) else { return nil }
-                hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                guard let digest = self.fileDigest(url) else { return nil }
+                hash = digest
             }
             identities.append([path, real, hash])
+        }
+        if !self.applies(to: command), let inner = launchers.last?.argv,
+           let script = ExecInlineCommandParser.posixLoginStartup(
+               inner, flags: ExecShellWrapperParser.posixInlineFlags).script
+        {
+            let outer = ExecEnvInvocationUnwrapper.unwrapDispatchWrappersForResolution(command)
+            let path = (script as NSString).isAbsolutePath ? script : (cwd as NSString).appendingPathComponent(script)
+            guard let index = launchers.firstIndex(where: { $0.argv == outer }),
+                  let real = ExecCommandResolution.existingApprovalPath(path),
+                  let hash = self.fileDigest(URL(fileURLWithPath: real)) else { return nil }
+            identities.insert([NSNull(), real, hash], at: index + 1)
         }
         let entries = (env ?? [:]).sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
             .map { [$0.key, $0.value] }

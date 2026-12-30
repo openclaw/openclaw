@@ -885,6 +885,14 @@ describe("sidebar attention refresh ownership", () => {
           command: `echo "first  line
 ${"detail".repeat(60)}  end"`,
           warningText: LOGIN_APPROVAL_WARNING,
+          host: "node",
+          nodeId: "node-lab-east",
+          scope: {
+            kind: "standing-grant",
+            automation: "Nightly report",
+            command: "echo masked",
+            expiresInDays: 7,
+          },
         },
       };
       try {
@@ -894,6 +902,9 @@ ${"detail".repeat(60)}  end"`,
         const selector = '[data-approval-id="login"] .sidebar-approval-row__action--allow-once';
         await waitForFast(() => expect(element.querySelector(selector)).not.toBeNull());
         expect(element.textContent).toContain(LOGIN_APPROVAL_WARNING);
+        expect(element.textContent).toContain("node-lab-east");
+        expect(element.textContent).toContain("Nightly report");
+        expect(element.textContent).not.toContain("echo masked");
         const shown = element.querySelector(".sidebar-approval-row__command");
         expect(shown?.textContent).toContain(offer.request.command);
         expect(getComputedStyle(shown!).whiteSpace).toBe("pre-wrap");
@@ -901,7 +912,7 @@ ${"detail".repeat(60)}  end"`,
           if (replace) {
             harness.emitEvent("exec.approval.requested", {
               ...offer,
-              request: { ...offer.request, command: "echo changed" },
+              request: { ...offer.request, nodeId: "node-lab-west" },
             });
           }
           return decide(...args);
@@ -910,7 +921,7 @@ ${"detail".repeat(60)}  end"`,
         await action.mock.results[0]!.value;
         if (replace) {
           expect(request).not.toHaveBeenCalledWith("approval.resolve", expect.anything());
-          expect(overlays.snapshot.approvalQueue[0]?.request.command).toBe("echo changed");
+          expect(overlays.snapshot.approvalQueue[0]?.request.nodeId).toBe("node-lab-west");
         } else {
           expect(request).toHaveBeenCalledWith("approval.resolve", {
             id: "login",

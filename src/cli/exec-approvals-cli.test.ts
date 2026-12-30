@@ -990,6 +990,14 @@ describe("exec approvals login rule management", () => {
         const ambiguous = [allowed, { ...other, loginStartup: { binding } }];
         snapshot.file.agents.main.allowlist = ambiguous;
         await expect(runApprovalsCommand([...choose, "--revoke"])).rejects.toThrow("__exit__:1");
+        expect(runtimeErrors.join(" ")).toContain("loginStartup");
+        expect(runtimeErrors.join(" ")).toContain(
+          "approvals set --node NODE --file approvals.json",
+        );
+        await runApprovalsCommand([...review, "--json"]);
+        expect(writtenJson().preview).toContain("approvals get");
+        expect(writtenJson().preview).toContain("approvals set");
+        expect(writtenJson().preview).not.toContain("--revoke");
         expect(writes).toHaveLength(1);
         snapshot.file.agents.main.allowlist = [other, allowed];
         await runApprovalsCommand([...choose, "--revoke"]);

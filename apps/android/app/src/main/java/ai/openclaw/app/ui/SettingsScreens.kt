@@ -15,6 +15,9 @@ import ai.openclaw.app.GatewayCronJobDetailState
 import ai.openclaw.app.GatewayCronJobSummary
 import ai.openclaw.app.GatewayExecApprovalNotice
 import ai.openclaw.app.GatewayExecApprovalSummary
+import ai.openclaw.app.localDecisions
+import ai.openclaw.app.missingLoginTarget
+import ai.openclaw.app.reviewsLogin
 import ai.openclaw.app.GatewaySummaryState
 import ai.openclaw.app.GatewayTalkSetupReadiness
 import ai.openclaw.app.GatewayTalkSetupState
@@ -2839,9 +2842,6 @@ internal data class SettingsMetric(
   val copyable: Boolean = false,
 )
 
-private val GatewayExecApprovalSummary.localDecisions: List<String>
-  get() = allowedDecisions.filterNot { it in externalResolutionDecisions }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ChatExecApprovalCard(
@@ -2854,6 +2854,9 @@ internal fun ChatExecApprovalCard(
   val actions = approval.localDecisions
   val enabled = approval.resolvingDecision == null
   val decisions: @Composable (Boolean) -> Unit = { inSheet ->
+    if (inSheet || approval.reviewsLogin()) {
+      Text(execApprovalSource(approval), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+    }
     ExecApprovalContext(approval)
     FlowRow(
       modifier = Modifier.fillMaxWidth(),
@@ -2907,7 +2910,6 @@ internal fun ChatExecApprovalCard(
           approval.expiresAtMs?.let { ApprovalCountdown(it, compact = false) }
         }
         ExecApprovalCommandReview(command)
-        Text(execApprovalSource(approval), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
         decisions(true)
       }
     }
@@ -2980,7 +2982,13 @@ private fun ExecApprovalCard(
         Text(approval.commandText.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text)
       }
       ExecApprovalContext(approval)
-      Text(text = execApprovalMetadata(approval), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+      Text(
+        text = execApprovalMetadata(approval),
+        style = ClawTheme.type.caption,
+        color = ClawTheme.colors.textMuted,
+        maxLines = if (approval.reviewsLogin()) Int.MAX_VALUE else 2,
+        overflow = TextOverflow.Ellipsis,
+      )
       Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         execApprovalActions(approval.localDecisions).forEach { action ->
           if (action.decision == "allow-once") {
@@ -3287,11 +3295,12 @@ private fun approvalSubtitle(
 }
 
 private fun execApprovalSource(approval: GatewayExecApprovalSummary): String {
+  if (approval.missingLoginTarget) return nativeString("Destination unavailable. Review this request in the Control UI.")
   val target =
     when (approval.host) {
       "node" -> {
         approval.nodeId?.let {
-          val nodeId = it.take(8)
+          val nodeId = if (approval.reviewsLogin()) it else it.take(8)
           nativeString("Node \${nodeId}", nodeId)
         } ?: nativeString("Node")
       }

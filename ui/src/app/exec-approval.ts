@@ -301,6 +301,17 @@ export function requiresLoginReview(kind: string, warningText: string | null | u
   return kind === "exec" && warningText?.startsWith(LOGIN_APPROVAL_WARNING) === true;
 }
 
+export function missingLoginTarget(
+  kind: string,
+  request: Pick<ExecApprovalRequestPayload, "host" | "nodeId" | "warningText">,
+) {
+  return (
+    requiresLoginReview(kind, request.warningText) &&
+    request.host !== "gateway" &&
+    !(request.host === "node" && request.nodeId?.trim())
+  );
+}
+
 export function reviewedLoginOperation(
   kind: string,
   decision: string,
@@ -342,6 +353,7 @@ export async function resolveApprovalRequest(
         reviewedLoginOperation(presented.kind, decision, presented.request.warningText)
           .reviewedOperation)) &&
     (!presented ||
+      missingLoginTarget(approval.kind, approval.request) ||
       approval.expiresAtMs <= Date.now() ||
       loginOffer(presented) !== loginOffer(approval))
   ) {

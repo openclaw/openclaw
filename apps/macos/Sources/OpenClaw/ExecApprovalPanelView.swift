@@ -18,12 +18,18 @@ struct ExecApprovalPanelView: View {
             VStack(alignment: .leading, spacing: 18) {
                 if let warning = self.request.warningText, !warning.isEmpty {
                     ScrollView {
+                        if let details = self.request.loginDetails {
+                            Text(verbatim: details.summary)
+                                .font(.callout.weight(.semibold))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         Text(ExecApprovalCommandDisplaySanitizer.sanitize(warning))
                             .font(.callout)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .frame(minHeight: 56, maxHeight: 72)
+                    .frame(minHeight: 56, maxHeight: self.request.loginDetails == nil ? 72 : 132)
                 }
                 self.commandCard
                 self.context

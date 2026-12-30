@@ -99,6 +99,11 @@ struct StatusApprovalCard: View {
                 }
             }
 
+            if let details = self.request.loginDetails {
+                Text(verbatim: details.summary)
+                    .font(.caption.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let warning = self.request.warningText, !warning.isEmpty {
                 Text(ExecApprovalCommandDisplaySanitizer.sanitize(warning))
                     .font(.caption)

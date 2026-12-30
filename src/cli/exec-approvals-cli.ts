@@ -1331,11 +1331,21 @@ export function registerExecApprovalsCli(program: Command) {
           const matches = allowlistEntries.filter(
             (entry) => entry.pattern === pattern && !entry.source,
           );
+          const revokeRule = (id?: string) => {
+            const node = id ? shellEscape(nodeId) : "NODE";
+            const rule = id
+              ? `rule ${JSON.stringify(id)} for agent ${JSON.stringify(agentKey)}`
+              : "the intended agent's rule";
+            return `Run openclaw approvals get --node ${node} --json. Save only .file as approvals.json. Remove only loginStartup from ${rule}. Review the policy, then run openclaw approvals set --node ${node} --file approvals.json.`;
+          };
           if (opts.revoke) {
             const selected =
               matches.length > 1 ? matches.filter((entry) => entry.loginStartup) : matches;
+            if (selected.length > 1) {
+              throw new Error(`Several rules have login permission. ${revokeRule()}`);
+            }
             const entry = selected[0];
-            if (selected.length !== 1 || !entry?.id) {
+            if (!entry?.id) {
               throw new Error("Specify one existing executable rule from approvals get.");
             }
             delete entry.loginStartup;
@@ -1413,7 +1423,9 @@ export function registerExecApprovalsCli(program: Command) {
             `Rule ${pattern} accepts ${entry.argPattern ? "arguments matching " + JSON.stringify(entry.argPattern) : "any arguments"}. Use the same executable spelling and single spaces. Words may contain letters A-Z and a-z, digits and _./@%:,+=- only. Quotes, expansions and command chains need separate review.`,
             `The same login shell can run qualifying commands without asking, including unattended. Explicit overrides must match this setup (${Object.keys(env).join(", ") || "none"}).`,
             "Startup files and helpers the agent can edit may change the directory, environment, code and arguments, including what runs instead.",
-            `Revoke with openclaw approvals allowlist login ${shellEscape(pattern)} --node ${shellEscape(nodeId)} --agent ${shellEscape(agentKey)} --revoke`,
+            matches.some((other) => other !== entry && other.loginStartup)
+              ? revokeRule(entry.id)
+              : `Revoke with openclaw approvals allowlist login ${shellEscape(pattern)} --node ${shellEscape(nodeId)} --agent ${shellEscape(agentKey)} --revoke`,
           ]
             .map((line) => escapeApprovalReviewJson(JSON.stringify(line).slice(1, -1)))
             .join("\n");

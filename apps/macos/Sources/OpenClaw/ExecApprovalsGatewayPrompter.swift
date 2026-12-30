@@ -157,7 +157,7 @@ final class ExecApprovalsGatewayPrompter {
             }
             var params = ["id": AnyCodable(request.id), "decision": AnyCodable(decision.rawValue)]
             if kind == .exec, decision != .deny,
-               request.request.warningText?.hasPrefix(ExecLoginReview.warning) == true
+               request.request.loginDetails != nil
             {
                 params["reviewedOperation"] = AnyCodable("dynamic-login")
             }

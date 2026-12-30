@@ -29,7 +29,12 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
     private(set) var kind: ApprovalKind = .exec
     private(set) var preview: String
     private(set) var warningText: String?
-    private(set) var allowedDecisions: [ExecApprovalDecision]
+    private(set) var loginDetails: ExecLoginDetails?
+    private var decisions: [ExecApprovalDecision]
+    var allowedDecisions: [ExecApprovalDecision] {
+        self.loginDetails?.available(self.decisions) ?? self.decisions
+    }
+
     private let publicationID = UUID()
     fileprivate var serverLease: GatewayConnection.ServerLease?
 
@@ -58,6 +63,13 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
         self.sessionKey = try request.decodeIfPresent(String.self, forKey: .sessionKey)
         self.agentID = try request.decodeIfPresent(String.self, forKey: .agentId)
         self.warningText = try request.decodeIfPresent(String.self, forKey: .warningText)
+        if self.warningText?.hasPrefix(ExecLoginReview.warning) == true {
+            self.loginDetails = try ExecLoginDetails(
+                warning: self.warningText,
+                host: request.decodeIfPresent(String.self, forKey: .host),
+                nodeId: request.decodeIfPresent(String.self, forKey: .nodeId),
+                scope: request.decodeIfPresent(ApprovalScope.self, forKey: .scope))
+        }
         let command = try request.decodeIfPresent(String.self, forKey: .command)
         let title = try request.decodeIfPresent(String.self, forKey: .title)
         let description = try request.decodeIfPresent(String.self, forKey: .description)
@@ -67,7 +79,7 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
         }
         self.preview = Self.safePreview([command, title, description].compactMap(\.self))
         let decisions = (try? request.decode([String].self, forKey: .allowedDecisions)) ?? []
-        self.allowedDecisions = request.contains(.allowedDecisions)
+        self.decisions = request.contains(.allowedDecisions)
             ? decisions.compactMap(ExecApprovalDecision.init(rawValue:)).filter { $0 != .allowAlways }
             : [.allowOnce, .deny]
     }
@@ -77,7 +89,7 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
         owned.kind = kind
         owned.serverLease = lease
         // Plugin approval policy belongs to its own approval surface, never the exec menu.
-        if kind == .plugin { owned.allowedDecisions = [] }
+        if kind == .plugin { owned.decisions = [] }
         return owned
     }
 
@@ -89,6 +101,11 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
         switch (self.kind, pending.presentation) {
         case let (.exec, .exec(presentation)):
             result.warningText = presentation.warningtext?.value as? String
+            result.loginDetails = ExecLoginDetails(
+                warning: result.warningText,
+                host: presentation.host?.value as? String,
+                nodeId: presentation.nodeid?.value as? String,
+                scope: presentation.scope)
             text = [presentation.commandtext]
             decisions = presentation.alloweddecisions.map(\.rawValue)
         case let (.plugin, .plugin(presentation)):
@@ -102,7 +119,7 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
         }
         // Presentation is a safe projection; source routing and age stay with the original request.
         result.preview = Self.safePreview(text)
-        result.allowedDecisions = self.allowedDecisions.filter { decisions.contains($0.rawValue) }
+        result.decisions = self.decisions.filter { decisions.contains($0.rawValue) }
         return result
     }
 
@@ -120,7 +137,7 @@ struct ExecApprovalQueueItem: Decodable, Identifiable {
     }
 
     private enum RequestCodingKeys: String, CodingKey {
-        case command, title, description, sessionKey, agentId, allowedDecisions, warningText
+        case command, title, description, sessionKey, agentId, allowedDecisions, warningText, host, nodeId, scope
     }
 }
 
@@ -304,7 +321,7 @@ final class ExecApprovalQueueStore {
         let method: GatewayConnection.Method
         switch request.kind {
         case .exec:
-            if decision != .deny, request.warningText?.hasPrefix(ExecLoginReview.warning) == true {
+            if decision != .deny, request.loginDetails != nil {
                 params["reviewedOperation"] = AnyCodable("dynamic-login")
             }
             method = .execApprovalResolve

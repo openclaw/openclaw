@@ -8762,7 +8762,8 @@ class NodeRuntime internal constructor(
             mutableExecApprovalInbox.update { inbox -> inbox.copy(approvals = inbox.approvals.map { if (it.id == id) it.copy(errorText = execApprovalResolveFailureMessage()) else it }) }
             return@synchronized
           }
-          if (decision !in selected.allowedDecisions || decision in selected.externalResolutionDecisions || selected.isExpiredExecApproval()) return@synchronized
+          if (decision !in selected.localDecisions || selected.isExpiredExecApproval()) return@synchronized
+          if (decision != "deny" && selected.reviewsLogin() && reviewed == null) return@synchronized
           if (selected.kind != GatewayApprovalKind.Exec && methodsSnapshot.approvalRpcFamily != GatewayApprovalRpcFamily.Canonical) return@synchronized
           if (pendingExecApprovalWrites.containsKey(id)) return@synchronized
           val pendingWrite =

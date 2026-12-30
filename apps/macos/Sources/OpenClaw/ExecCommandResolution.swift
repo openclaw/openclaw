@@ -31,12 +31,12 @@ struct ExecCommandResolution {
 
     static func canonicalApprovalCwd(_ cwd: String?) -> String {
         // Policy hashes also accept missing paths; execution requires the fallible snapshot below.
-        self.existingApprovalCwd(cwd) ?? URL(fileURLWithPath: cwd ?? FileManager.default.currentDirectoryPath)
+        self.existingApprovalPath(cwd) ?? URL(fileURLWithPath: cwd ?? FileManager.default.currentDirectoryPath)
             .standardizedFileURL.path
     }
 
-    private static func existingApprovalCwd(_ cwd: String?) -> String? {
-        let requestedPath = cwd ?? FileManager.default.currentDirectoryPath
+    static func existingApprovalPath(_ path: String?) -> String? {
+        let requestedPath = path ?? FileManager.default.currentDirectoryPath
         // Foundation can fold /private/tmp back to the /tmp symlink. Identity needs POSIX realpath.
         guard !requestedPath.utf8.contains(0), let resolved = realpath(requestedPath, nil) else { return nil }
         defer { free(resolved) }
@@ -44,7 +44,7 @@ struct ExecCommandResolution {
     }
 
     static func captureApprovalCwdSnapshot(_ cwd: String?) -> ExecApprovalCwdSnapshot? {
-        guard let canonicalPath = self.existingApprovalCwd(cwd),
+        guard let canonicalPath = self.existingApprovalPath(cwd),
               let attributes = try? FileManager.default.attributesOfItem(atPath: canonicalPath),
               attributes[.type] as? FileAttributeType == .typeDirectory,
               let device = attributes[.systemNumber] as? NSNumber,

@@ -259,12 +259,19 @@ class GatewayExecApprovalRuntimeTest {
   @Test
   fun onlyTheCurrentDisclosedLoginOfferCanBeAcknowledged() =
     runBlocking {
-      val gateway = createGateway(approvals = listOf(approvalSummary().copy(warningText = LOGIN_REVIEW_WARNING)))
+      val login = approvalSummary().copy(host = "node", nodeId = "node-lab-east", warningText = LOGIN_REVIEW_WARNING)
+      assertEquals(listOf("deny"), login.copy(nodeId = null).localDecisions)
+      assertEquals(listOf("deny"), login.copy(host = null).localDecisions)
+      assertEquals(login.allowedDecisions, login.copy(host = "gateway", nodeId = null).localDecisions)
+      assertEquals(login.allowedDecisions, login.copy(nodeId = null, warningText = null).localDecisions)
+      val gateway = createGateway(approvals = listOf(login))
       val runtime = gateway.runtime
       val offer = runtime.execApprovalInbox.value.approvals.single()
       gateway.respond = { request ->
         if (request.method == "approval.resolve") unifiedResolve(applied = true, status = "allowed", decision = "allow-once") else null
       }
+      runtime.resolveExecApproval(offer.id, "allow-once")
+      runtime.resolveExecApproval(offer.id, "allow-once", offer.copy(nodeId = "node-lab-west"))
       runtime.resolveExecApproval(offer.id, "allow-once", offer.copy(warningText = "A separate warning"))
       runtime.resolveExecApproval(offer.id, "allow-once", offer)
       waitUntil { runtime.execApprovalInbox.value.approvals.isEmpty() }

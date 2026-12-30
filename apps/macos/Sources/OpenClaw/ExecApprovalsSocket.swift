@@ -1,9 +1,49 @@
 import Darwin
 import Foundation
 import OpenClawKit
+import OpenClawProtocol
 import OSLog
 
 let execApprovalsSocketTimeoutMs = 15000
+
+struct ExecLoginDetails {
+    let target: String?
+    let summary: String
+
+    init?(warning: String?, host: String?, nodeId: String?, scope: ApprovalScope?) {
+        guard warning?.hasPrefix(ExecLoginReview.warning) == true else { return nil }
+        switch host {
+        case "node":
+            self.target = ExecApprovalsPromptPresenter.sanitizedContextValue(nodeId).map {
+                String(format: String(localized: "Node %@"), $0)
+            }
+        case "gateway":
+            self.target = String(localized: "Gateway")
+        default:
+            self.target = nil
+        }
+        var text = self.target ?? String(localized: "Destination unavailable. Review this request in the Control UI.")
+        if case let .standingGrant(grant) = scope {
+            let name = ExecApprovalCommandDisplaySanitizer.sanitize(grant.automation)
+            let duration = if let days = grant.expiresindays {
+                String(
+                    format: String(localized: "Always allow runs this command for “%@” without asking for %lld days."),
+                    name,
+                    Int64(days))
+            } else {
+                String(
+                    format: String(localized: "Always allow runs this command for “%@” without asking until revoked."),
+                    name)
+            }
+            text += "\n" + duration
+        }
+        self.summary = text
+    }
+
+    func available(_ decisions: [ExecApprovalDecision]) -> [ExecApprovalDecision] {
+        self.target == nil ? decisions.filter { $0 == .deny } : decisions
+    }
+}
 
 struct ExecApprovalPromptRequest: Codable {
     var command: String
@@ -16,6 +56,12 @@ struct ExecApprovalPromptRequest: Codable {
     var sessionKey: String?
     var allowedDecisions: [ExecApprovalDecision]?
     var warningText: String?
+    var nodeId: String?
+    var scope: ApprovalScope?
+
+    var loginDetails: ExecLoginDetails? {
+        ExecLoginDetails(warning: self.warningText, host: self.host, nodeId: self.nodeId, scope: self.scope)
+    }
 
     static func allowedDecisions(
         forAsk ask: String?,
@@ -43,6 +89,10 @@ extension ExecApprovalPromptRequest {
         self.resolvedPath = try container.decodeIfPresent(String.self, forKey: .resolvedPath)
         self.sessionKey = try container.decodeIfPresent(String.self, forKey: .sessionKey)
         self.warningText = try container.decodeIfPresent(String.self, forKey: .warningText)
+        self.nodeId = try container.decodeIfPresent(String.self, forKey: .nodeId)
+        if self.warningText?.hasPrefix(ExecLoginReview.warning) == true {
+            self.scope = try container.decodeIfPresent(ApprovalScope.self, forKey: .scope)
+        }
         let decodedDecisions = (try? container.decodeIfPresent(
             [DecodedExecApprovalDecision].self,
             forKey: .allowedDecisions)) ?? []

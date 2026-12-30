@@ -1298,6 +1298,39 @@ describe("executeNodeHostCommand", () => {
     );
   });
 
+  it.each([false, true])(
+    "retains the login allowlist on timeout (detached=%s)",
+    async (detached) => {
+      const command = "/bin/echo ok";
+      const loginOperation = "a".repeat(64);
+      const plan = nodePlan(["/bin/sh", "-lc", command], '/bin/sh -lc "/bin/echo ok"', command);
+      preparedMock.mockReturnValue({
+        plan: { ...plan, loginOperation },
+        execPolicy: { security: "full", ask: "off" },
+      });
+      setHostPolicy("allowlist", "always", "allowlist");
+      approvalDecisionMock.mockResolvedValue(null);
+      nodeApprovalsMock.mockReturnValue(
+        createNodeApprovals(
+          [{ pattern: "=command:login:v1:" + loginOperation, source: "allow-always" }],
+          fullNodePolicy,
+        ),
+      );
+      await runNode({
+        command,
+        security: "allowlist",
+        ask: "always",
+        approvalFollowupMode: detached ? "agent" : undefined,
+      });
+      await vi.waitFor(() =>
+        expect(getRunParams()).toMatchObject({
+          approvalSource: "ask-fallback",
+          requireLoginAllowlist: true,
+        }),
+      );
+    },
+  );
+
   it("uses the Node's whole login match without a local payload match", async () => {
     const command = "/bin/echo ok";
     const plan = nodePlan(["/bin/sh", "-lc", command], '/bin/sh -lc "/bin/echo ok"', command);

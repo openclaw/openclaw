@@ -219,6 +219,12 @@ internal const val LOGIN_REVIEW_WARNING =
 internal fun GatewayExecApprovalSummary.reviewsLogin(): Boolean =
   kind == GatewayApprovalKind.Exec && warningText?.startsWith(LOGIN_REVIEW_WARNING) == true
 
+internal val GatewayExecApprovalSummary.missingLoginTarget: Boolean
+  get() = reviewsLogin() && host != "gateway" && !(host == "node" && !nodeId.isNullOrBlank())
+
+internal val GatewayExecApprovalSummary.localDecisions: List<String>
+  get() = allowedDecisions.filterNot { it in externalResolutionDecisions || (it != "deny" && missingLoginTarget) }
+
 internal fun buildGatewayExecApprovalResolveParams(
   id: String,
   decision: String,

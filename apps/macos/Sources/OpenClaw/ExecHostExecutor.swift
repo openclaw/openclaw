@@ -45,10 +45,13 @@ enum ExecHostExecutor {
             context.allowlistResolutions + [ExecCommandResolution.resolve(
                 command: validatedRequest.command, cwd: effectiveCwd, env: context.env)].compactMap(\.self))
         let approvalSource = validatedRequest.approvalSource
+        let security = ExecHostRequestEvaluator.effectiveSecurity(context: context, approvalSource: approvalSource)
+        let independent = security == .full && context.ask == .off &&
+            approvalSource == nil && request.approvalDecision == nil && request.loginOperation == nil
         let login = context.requiresLoginReview
         let forwarded = request.approvalDecision == .allowOnce || request.approvalDecision == .allowAlways
         if (request.loginOperation != nil && request.loginOperation != context.loginOperation) ||
-            (login && (approvalSource == .autoReview || (forwarded && request.loginOperation == nil) ||
+            (login && !independent && (approvalSource == .autoReview || (forwarded && request.loginOperation == nil) ||
                     context.loginOperation == nil || executableSnapshots.isEmpty))
         {
             return self.errorResponse(
@@ -56,9 +59,6 @@ enum ExecHostExecutor {
                 message: "SYSTEM_RUN_DENIED: review this login operation on an updated node.",
                 reason: "approval-required")
         }
-        let security = ExecHostRequestEvaluator.effectiveSecurity(
-            context: context,
-            approvalSource: approvalSource)
         var explicitlyApproved = approvalSource == .autoReview ||
             request.approvalDecision == .allowOnce ||
             request.approvalDecision == .allowAlways
@@ -87,7 +87,8 @@ enum ExecHostExecutor {
                     allowedDecisions: ExecApprovalPromptRequest.allowedDecisions(
                         forAsk: context.ask.rawValue,
                         allowAlwaysEligible: context.canPersistAllowAlways),
-                    warningText: login ? ExecLoginReview.warning : nil),
+                    warningText: login ? ExecLoginReview.warning : nil,
+                    nodeId: request.nodeId ?? String(localized: "This Mac")),
                 timeoutMs: execApprovalsSocketTimeoutMs)
             else {
                 return self.errorResponse(

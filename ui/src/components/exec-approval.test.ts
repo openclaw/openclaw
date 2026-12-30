@@ -99,7 +99,12 @@ describe("openclaw-exec-approval", () => {
     "passes the displayed login offer through the %s decision",
     async (action) => {
       const shown = createExecRequest({
-        request: { command: "echo shown", warningText: LOGIN_APPROVAL_WARNING },
+        request: {
+          command: "echo shown",
+          host: "node",
+          nodeId: "node-lab-east",
+          warningText: LOGIN_APPROVAL_WARNING,
+        },
       });
       const { modal, onDecision } = await renderOpenedApproval(shown);
       const decide = () =>
@@ -107,6 +112,7 @@ describe("openclaw-exec-approval", () => {
           ? modal.dispatchEvent(chord("Enter"))
           : query('.exec-approval-actions button[aria-label="Allow once"]')!.click();
       expect(modal.textContent).toContain(LOGIN_APPROVAL_WARNING);
+      expect(modal.textContent).toContain("node-lab-east");
       decide();
       expect(onDecision).toHaveBeenLastCalledWith(shown, "allow-once");
       const changed = { ...shown, request: { ...shown.request, command: "echo changed" } };

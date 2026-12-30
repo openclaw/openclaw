@@ -151,10 +151,12 @@ enum ExecApprovalsPromptPresenter {
     }
 
     nonisolated static func allowedPromptDecisions(_ request: ExecApprovalPromptRequest) -> [ExecApprovalDecision] {
-        if let allowedDecisions = request.allowedDecisions, !allowedDecisions.isEmpty {
-            return allowedDecisions
+        let decisions = if let allowed = request.allowedDecisions, !allowed.isEmpty {
+            allowed
+        } else {
+            ExecApprovalPromptRequest.allowedDecisions(forAsk: request.ask)
         }
-        return ExecApprovalPromptRequest.allowedDecisions(forAsk: request.ask)
+        return request.loginDetails?.available(decisions) ?? decisions
     }
 
     static func buildPanel(
@@ -170,7 +172,8 @@ enum ExecApprovalsPromptPresenter {
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: [.font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)])
         let decisions = self.allowedPromptDecisions(request)
-        let warningHeight: CGFloat = request.warningText?.isEmpty == false ? 90 : 0
+        let warningHeight: CGFloat = request
+            .loginDetails != nil ? 150 : (request.warningText?.isEmpty == false ? 90 : 0)
         let chromeHeight: CGFloat = 320 + (decisions.contains(.allowAlways) ? 30 : 0) + warningHeight
         let commandHeight = min(240, max(56, ceil(commandBounds.height) + 28))
         let size = NSSize(width: width, height: min(chromeHeight + commandHeight, screenSize.height - 80))

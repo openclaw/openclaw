@@ -302,6 +302,15 @@ async function reviewNodeHostCommand(
     }
   };
 
+  const requireLoginAllowlist = (
+    authority: NodeGatewayDispatchAuthority,
+    fallback?: NodeGatewayPolicyCheckpoint,
+  ) =>
+    login &&
+    (authority === "ask-fallback"
+      ? fallback?.askFallback === "allowlist"
+      : authority === "current-policy" && effectiveSecurity === "allowlist");
+
   let inlineApprovedByAsk = false;
   let inlineApprovalDecision: "allow-once" | "allow-always" | null = null;
   let inlineApprovalSource: "ask-fallback" | undefined;
@@ -566,10 +575,11 @@ async function reviewNodeHostCommand(
           }
 
           try {
+            const authority = approvalSource ?? "human-approval";
             await assertCurrentNodeGatewayPolicyAllowsDispatch({
               machine: target.machine,
               request: params,
-              authority: approvalSource ? "ask-fallback" : "human-approval",
+              authority,
               fallbackPolicy: currentFallback ?? undefined,
             });
             if (params.signal?.aborted) {
@@ -587,6 +597,10 @@ async function reviewNodeHostCommand(
                     target,
                     prepared,
                     request: params,
+                    requireLoginAllowlist: requireLoginAllowlist(
+                      authority,
+                      currentFallback ?? undefined,
+                    ),
                     approved: approvalSource ? undefined : approvedByAsk,
                     approvalDecision: approvalSource
                       ? null
@@ -707,11 +721,7 @@ async function reviewNodeHostCommand(
         target,
         prepared,
         request: params,
-        requireLoginAllowlist:
-          login &&
-          effectiveSecurity === "allowlist" &&
-          !inlineApprovedByAsk &&
-          !inlineApprovalSource,
+        requireLoginAllowlist: requireLoginAllowlist(inlineDispatchAuthority, inlineFallbackPolicy),
         approved: inlineApprovalSource ? undefined : inlineApprovedByAsk,
         approvalDecision: inlineApprovalSource ? null : inlineApprovalDecision,
         approvalSource: inlineApprovalSource,

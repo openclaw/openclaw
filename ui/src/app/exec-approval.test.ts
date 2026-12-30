@@ -62,9 +62,13 @@ function createGatewayError(message: string, details?: unknown): Error {
 it("acknowledges only a complete login disclosure on the affirmative exec action", async () => {
   const request = vi.fn<RequestFn>().mockResolvedValue({});
   const entry = createExecApproval({
-    request: { command: "echo ok", warningText: LOGIN_APPROVAL_WARNING },
+    request: { command: "echo ok", host: "gateway", warningText: LOGIN_APPROVAL_WARNING },
   });
   await expect(resolveApprovalRequest({ request }, entry, "allow-once")).rejects.toThrow(
+    "approval changed",
+  );
+  const missing = { ...entry, request: { ...entry.request, host: "node" } };
+  await expect(resolveApprovalRequest({ request }, missing, "allow-once", missing)).rejects.toThrow(
     "approval changed",
   );
   const stale = { ...entry, request: { ...entry.request, warningText: "Other warning" } };
@@ -83,7 +87,7 @@ it("acknowledges only a complete login disclosure on the affirmative exec action
     reviewedOperation: "dynamic-login",
   });
   request.mockClear();
-  await resolveApprovalRequest({ request }, entry, "deny");
+  await resolveApprovalRequest({ request }, missing, "deny");
   await resolveApprovalRequest({ request }, { ...entry, kind: "plugin" }, "allow-once");
   entry.request.warningText = "Review the whole login operation.";
   await resolveApprovalRequest({ request }, entry, "allow-always");

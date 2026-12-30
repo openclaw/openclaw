@@ -24,6 +24,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import {
   loadSystemAgentApprovalEvidence,
+  missingLoginTarget,
   reviewedLoginOperation,
 } from "../../app/exec-approval.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
@@ -315,6 +316,16 @@ function createApprovalPage(
         previousApproval.presentation.proposalHash === result.approval.presentation.proposalHash;
       state.requestError = null;
       state.canDecide = result.canDecide;
+      const { presentation } = result.approval;
+      if (
+        result.approval.status === "pending" &&
+        presentation.kind === "exec" &&
+        missingLoginTarget(presentation.kind, presentation)
+      ) {
+        presentation.allowedDecisions = presentation.allowedDecisions.filter(
+          (item) => item === "deny",
+        );
+      }
       state.approval = result.approval;
       if (!sameSystemAgentProposal) {
         state.systemAgentEvidence = null;

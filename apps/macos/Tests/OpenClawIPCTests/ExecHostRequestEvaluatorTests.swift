@@ -57,6 +57,49 @@ struct ExecHostRequestEvaluatorTests {
         #expect(operation(command) != operation(["/bin/sh", "-lc", "/bin/echo", "ok"]))
     }
 
+    @Test func `login queue and prompt use the same destination and standing scope`() throws {
+        let decoder = JSONDecoder()
+        for node in ["node-lab-east", "node-lab-west", ""] {
+            let request = """
+            {"command":"echo shown","host":"node","nodeId":"\(node)","warningText":"\(ExecLoginReview.warning)",
+             "scope":{"kind":"standing-grant","command":"hidden","automation":"Nightly report","expiresInDays":7},
+             "allowedDecisions":["allow-once","allow-always","deny"]}
+            """
+            let prompt = try decoder.decode(ExecApprovalPromptRequest.self, from: Data(request.utf8))
+            let envelope = """
+            {"id":"request","createdAtMs":1,"expiresAtMs":2,"request":\(request)}
+            """
+            let item = try decoder.decode(ExecApprovalQueueItem.self, from: Data(envelope.utf8))
+            let summary = try #require(item.loginDetails?.summary)
+            #expect(prompt.loginDetails?.summary == summary)
+            #expect(!summary.contains("hidden"))
+            if !node.isEmpty {
+                #expect(summary.contains(node))
+                #expect(summary.contains("Nightly report"))
+                #expect(summary.contains("7"))
+            }
+            let choices = ExecApprovalsPromptPresenter.allowedPromptDecisions(prompt)
+            #expect(choices == (node.isEmpty ? [.deny] : [.allowOnce, .allowAlways, .deny]))
+            #expect(item.allowedDecisions == (node.isEmpty ? [.deny] : [.allowOnce, .deny]))
+        }
+    }
+
+    @Test func `nested login approval binds the reviewed script until spawn`() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("echo first".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let command = ["/bin/sh", "-c", "/bin/bash -l -- '\(file.path)'"]
+        let launchers = try #require(ExecLoginApproval.launchers(command: command, cwd: "/", env: [:]))
+        func operation() -> String? {
+            ExecLoginApproval.operation(
+                command: command, launchers: launchers, cwd: "/", env: nil, agentId: "main", nodeId: "node-1")
+        }
+        let reviewed = try #require(operation())
+        #expect(operation() == reviewed)
+        try Data("echo second".utf8).write(to: file)
+        #expect(operation() != reviewed)
+    }
+
     @Test func `host policy rejects permanent approvals but permits one-time execution`() {
         let context = Self.makeContext(
             security: .allowlist,

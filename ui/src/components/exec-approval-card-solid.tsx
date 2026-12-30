@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { For, Show, createMemo, createSignal, createUniqueId, onSettled } from "solid-js";
 import type { GatewaySessionRow } from "../api/types.ts";
 import {
+  approvalHostLabel,
   approvalReviewPath,
   compactApprovalCommand,
   formatApprovalDecisionShortcut,
@@ -12,6 +13,7 @@ import {
 } from "../app/approval-presentation.ts";
 import {
   canDecideApproval,
+  missingLoginTarget,
   requiresLoginReview,
   type ExecApprovalDecision,
   type ExecApprovalRequest,
@@ -167,6 +169,9 @@ function decisionClass(decision: ExecApprovalDecision) {
 export function resolveApprovalDecisions(
   active: ExecApprovalRequest,
 ): readonly ExecApprovalDecision[] {
+  if (missingLoginTarget(active.kind, active.request)) {
+    return (active.request.allowedDecisions ?? ["deny"]).filter((decision) => decision === "deny");
+  }
   if (active.request.allowedDecisions?.length) {
     return active.request.allowedDecisions;
   }
@@ -179,6 +184,31 @@ export function approvalTitle(active: ExecApprovalRequest): string {
   return active.kind === "exec"
     ? (active.request.streamProposal?.name ?? t("execApproval.execApprovalNeeded"))
     : (active.pluginTitle ?? t("execApproval.pluginApprovalNeeded"));
+}
+
+function LoginTarget(props: { approval: ExecApprovalRequest }) {
+  const application = useOptionalApplication();
+  const request = () => props.approval.request;
+  return (
+    <Show when={requiresLoginReview(props.approval.kind, request().warningText)}>
+      <div class="exec-approval-scope" style={{ "overflow-wrap": "anywhere" }}>
+        <Show
+          when={!missingLoginTarget(props.approval.kind, request())}
+          fallback={
+            <a href={approvalReviewPath(props.approval, application?.basePath)}>
+              {t("execApproval.details")}
+            </a>
+          }
+        >
+          {approvalHostLabel(request().host)}
+          <Show when={request().host === "node"}>
+            {" "}
+            <bdi class="mono">{request().nodeId}</bdi>
+          </Show>
+        </Show>
+      </div>
+    </Show>
+  );
 }
 
 export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
@@ -265,6 +295,7 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
             <span aria-hidden="true">$ </span>
             {command()}
           </div>
+          <LoginTarget approval={approval()} />
           <Show when={approval().request.scope}>
             {(scope) => (
               <div class="exec-approval-scope">{summarizeApprovalScopeLabel(scope())}</div>
@@ -577,6 +608,7 @@ function ExecApprovalCardContent(
         )}
       </Show>
       <div class="exec-approval-notes">
+        <LoginTarget approval={active()} />
         {active().kind === "exec" && active().request.warningText ? (
           <div class="exec-approval-warning" role="note">
             {active().request.warningText}
@@ -584,7 +616,8 @@ function ExecApprovalCardContent(
         ) : null}
         {active().kind === "exec" &&
         active().request.scope &&
-        active().request.scope!.kind !== "standing-grant" ? (
+        (active().request.scope!.kind !== "standing-grant" ||
+          requiresLoginReview(active().kind, active().request.warningText)) ? (
           <div class="exec-approval-scope">
             {summarizeApprovalScopeLabel(active().request.scope!)}
           </div>
