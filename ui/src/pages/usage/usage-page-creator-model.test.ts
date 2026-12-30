@@ -83,6 +83,48 @@ async function pick(element: Element, label: string) {
   await waitForSolid(() => expect(trigger.getAttribute("aria-expanded")).toBe("false"));
 }
 
+it("offers the picker to a solo creator without repeating the report totals", async () => {
+  const solo = [
+    session("Alex", [
+      ["first", 81],
+      ["second", 40, "other"],
+    ]),
+  ];
+  const { page } = await loadUsagePage(async (method: string, params?: Params) =>
+    method === "sessions.usage" ? report(params, solo) : { providers: [] },
+  );
+  expect(page.querySelector(selector)).not.toBeNull();
+  expect(cells(page.element)).toEqual([]);
+  await pick(page.element, "shared, All providers");
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["81"]));
+  await pick(page.element, "All models and providers");
+  expect(cells(page.element)).toEqual([]);
+});
+
+it("retains the expanded creators while a text query hides the old analytics", async () => {
+  const many = Array.from({ length: 9 }, (_, i) => session("Person" + i, [["first", i + 1]]));
+  const held = Promise.withResolvers<ReturnType<typeof report>>();
+  const { page } = await loadUsagePage(async (method: string, params?: Params) =>
+    method !== "sessions.usage"
+      ? { providers: [] }
+      : params?.query
+        ? held.promise
+        : report(params, many),
+  );
+  const more = page.querySelector<HTMLDetailsElement>(".usage-creators-more")!;
+  more.open = true;
+  page.read().callbacks.filters.onQueryDraftChange("model:shared");
+  page.read().callbacks.filters.onApplyQuery();
+  await page.updateComplete;
+  expect(more.isConnected).toBe(true);
+  expect(more.closest("[hidden][inert]")).not.toBeNull();
+  held.resolve(report({ query: "model:shared" }, many));
+  await settleUsagePage(page);
+  expect(page.querySelector(".usage-creators-more")).toBe(more);
+  expect(more.open).toBe(true);
+  expect(more.closest("[hidden]")).toBeNull();
+});
+
 it("keeps exact provider/model token rankings local to Started by and restores all columns without a read", async () => {
   const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
   const request = vi.fn(async (method: string, params?: Params) =>
@@ -138,7 +180,7 @@ it("clears old rows and lets the active scope settle once across picker, creator
       return { providers: [] };
     }
     if (params?.startDate === "2026-03-01") {
-      return dateRead.promise;
+      return params.creatorModel ? report(params, []) : dateRead.promise;
     }
     if (params?.creatorModel?.provider === "first") {
       return held.promise;
@@ -158,8 +200,11 @@ it("clears old rows and lets the active scope settle once across picker, creator
   const beforeCreator = usageCalls(request).length;
   page.querySelector<HTMLButtonElement>(".usage-creator-select")!.click();
   await waitForSolid(() => expect(cells(page.element)).toEqual(["95"]));
-  expect(usageCalls(request)).toHaveLength(beforeCreator + 1);
-  expect(usageCalls(request).at(-1)?.[1]).toMatchObject({
+  const creatorReads = usageCalls(request).slice(beforeCreator);
+  expect(creatorReads).toHaveLength(2);
+  expect(creatorReads[0]?.[1]).toMatchObject({ creatorKey: "Jordan" });
+  expect(creatorReads[0]?.[1]).not.toHaveProperty("creatorModel");
+  expect(creatorReads[1]?.[1]).toMatchObject({
     creatorKey: "Jordan",
     creatorModel: { provider: "second", model: "shared" },
   });
@@ -172,9 +217,16 @@ it("clears old rows and lets the active scope settle once across picker, creator
   expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain(
     "No tokens recorded",
   );
-  expect(usageCalls(request)).toHaveLength(beforeCreator + 2);
+  const dateReads = usageCalls(request).slice(beforeCreator + creatorReads.length);
+  expect(dateReads).toHaveLength(2);
+  expect(dateReads[0]?.[1]).not.toHaveProperty("creatorModel");
+  expect(dateReads[1]?.[1]).toMatchObject({
+    startDate: "2026-03-01",
+    creatorModel: { provider: "second", model: "shared" },
+  });
+  const beforeClear = usageCalls(request).length;
   await pick(page.element, "All models and providers");
-  expect(usageCalls(request)).toHaveLength(beforeCreator + 2);
+  expect(usageCalls(request)).toHaveLength(beforeClear);
 });
 
 it("reports a failed breakdown locally and recovers on the regular refresh", async () => {
@@ -211,7 +263,11 @@ it("reports a failed breakdown locally and recovers on the regular refresh", asy
   overviewRows = [...rows, session("Taylor", [["second", 10]])];
   await page.refresh();
   expect(usageCalls(request)).toHaveLength(beforeRefresh + 2);
-  expect(usageCalls(request).at(-1)?.[1]).not.toHaveProperty("creatorModel");
+  expect(usageCalls(request)[beforeRefresh]?.[1]).not.toHaveProperty("creatorModel");
+  expect(usageCalls(request).at(-1)?.[1]?.creatorModel).toEqual({
+    model: "shared",
+    provider: "first",
+  });
   expect(page.read().data.error).toBeNull();
   expect(page.read().data.totals?.totalTokens).toBe(121 + 106 + 10);
   expect(page.read().data.sessions).toHaveLength(3);

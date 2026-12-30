@@ -66,9 +66,6 @@ export function createCreatorModelScope(
     return true;
   }
   return {
-    get model() {
-      return model;
-    },
     cancel: request.cancel,
     select(next: CreatorModel | undefined) {
       if (sameCreatorModel(model, next)) {
@@ -81,13 +78,9 @@ export function createCreatorModelScope(
         notify();
       }
     },
-    acceptOverview(
-      query: SessionUsageQuery,
-      requested: CreatorModel | undefined,
-      result: SessionsUsageResult,
-    ) {
-      accept(query, result);
-      if (model && !sameCreatorModel(requested, model)) {
+    refresh() {
+      if (model) {
+        report = undefined;
         load();
       }
     },

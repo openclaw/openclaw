@@ -290,42 +290,50 @@ export function UsageCreators(props: UsageCreatorsProps) {
     </table>
   );
 
+  const showTable = () =>
+    Boolean(props.modelScope) || props.groups.length > 1 || props.selectedKey !== null;
+  const showPicker = () =>
+    Boolean(props.modelScope) || (props.groups.length > 0 && props.models.length > 1);
   return (
-    <Show when={props.modelScope || groups().length > 1 || props.selectedKey !== null}>
+    <Show when={showTable() || showPicker()}>
       <SettingsSection
         title={t("usage.creators.title")}
         description={t("usage.creators.description")}
-        actions={<CreatorModelPicker {...props} />}
+        actions={showPicker() ? <CreatorModelPicker {...props} /> : undefined}
       >
-        <div class="usage-panel usage-creators">
-          <Show when={props.modelScope?.partial}>
-            <p class="muted" role="status">
-              {t("usage.partialShort")}
-            </p>
-          </Show>
-          <Show
-            when={!props.modelScope || groups().length}
-            fallback={
-              !props.modelScope?.partial && (
-                <p class="muted" role="status">
-                  {props.modelScope?.rows
-                    ? t("usage.creators.modelEmpty")
-                    : props.modelScope?.loading
-                      ? t("usage.loading.badge")
-                      : t("usage.creators.modelUnavailable")}
-                </p>
-              )
-            }
-          >
-            <CreatorTable rows={groups().slice(0, 8)} />
-          </Show>
-          {groups().length > 8 ? (
-            <details class="usage-creators-more">
-              <summary>{t("usage.creators.more", { count: String(groups().length - 8) })}</summary>
-              <CreatorTable rows={groups().slice(8)} />
-            </details>
-          ) : undefined}
-        </div>
+        <Show when={showTable()}>
+          <div class="usage-panel usage-creators">
+            <Show when={props.modelScope?.partial}>
+              <p class="muted" role="status">
+                {t("usage.partialShort")}
+              </p>
+            </Show>
+            <Show
+              when={!props.modelScope || groups().length}
+              fallback={
+                !props.modelScope?.partial && (
+                  <p class="muted" role="status">
+                    {props.modelScope?.rows
+                      ? t("usage.creators.modelEmpty")
+                      : props.modelScope?.loading
+                        ? t("usage.loading.badge")
+                        : t("usage.creators.modelUnavailable")}
+                  </p>
+                )
+              }
+            >
+              <CreatorTable rows={groups().slice(0, 8)} />
+            </Show>
+            {groups().length > 8 ? (
+              <details class="usage-creators-more">
+                <summary>
+                  {t("usage.creators.more", { count: String(groups().length - 8) })}
+                </summary>
+                <CreatorTable rows={groups().slice(8)} />
+              </details>
+            ) : undefined}
+          </div>
+        </Show>
       </SettingsSection>
     </Show>
   );
