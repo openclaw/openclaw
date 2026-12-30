@@ -16,6 +16,7 @@ import type {
   ExecSecurity,
 } from "./exec-approvals-core.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
+import { requiresExecApprovalRenewal } from "./exec-command-resolution.js";
 import { resolveHomeRelativePath } from "./home-dir.js";
 
 const execSecuritySchema = z.enum(["allowlist", "full", "deny"]);
@@ -308,7 +309,11 @@ function mergeLegacyAgent(
     if (!patternKey) {
       return;
     }
-    const key = `${patternKey}\x00${entry.argPattern?.trim() ?? ""}`;
+    const key = JSON.stringify([
+      patternKey,
+      entry.argPattern?.trim() ?? "",
+      requiresExecApprovalRenewal(entry),
+    ]);
     if (seen.has(key)) {
       return;
     }

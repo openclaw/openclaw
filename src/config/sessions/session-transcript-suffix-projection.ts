@@ -6,6 +6,7 @@ import {
   readTranscriptStorageRows,
 } from "./session-accessor.sqlite-read.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
+import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import type { SessionTranscriptIndexProjection } from "./session-transcript-index.js";
 import {
   extractTranscriptIndexEntry,
@@ -71,9 +72,7 @@ export function prepareFullTranscriptSuffixMutation(
     expectedRows.length !== expectedJson.length ||
     expectedRows.some((row, index) => row.eventJson !== expectedJson[index])
   ) {
-    throw new Error(
-      `SQLite transcript changed while preparing suffix removal for ${resolved.sessionId}`,
-    );
+    throw new SqliteTranscriptMutationConflictError(resolved.sessionId);
   }
 
   const nextJson = next.map((event) => JSON.stringify(event));

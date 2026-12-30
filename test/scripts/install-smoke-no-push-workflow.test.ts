@@ -812,7 +812,9 @@ it("packages candidate code only in an isolated image and verifies the sealed pa
   expect(download.run).toContain(
     '"https://codeload.github.com/${TARGET_REPOSITORY}/tar.gz/${TARGET_SHA}"',
   );
-  expect(step(producer, "Build pinned candidate packaging harness").run).toContain("--load");
+  assertText(step(producer, "Build pinned candidate packaging harness").run).contains(
+    `--load\n--target candidate-packager`,
+  );
   const packageStep = step(producer, "Package candidate only inside pinned harness");
   assertText(packageStep.run).contains(`--user node
 --cap-drop ALL
@@ -824,6 +826,7 @@ install -d -m 0750 "$payload_dir"
 --user "$(id -u):$(id -g)"`);
   expect(seal.run).not.toContain('chmod 0777 "$payload_dir"');
   assertText(seal.run).contains(`install-smoke-candidate-payload.mts seal
+--archive-reader /usr/local/bin/install-smoke-archive-reader
 --harness-sha`);
   for (const consumerName of ["installer_smoke_update", "installer_smoke_nonroot"]) {
     const consumer = job(consumerName);

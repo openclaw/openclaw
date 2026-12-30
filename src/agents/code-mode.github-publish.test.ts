@@ -73,7 +73,6 @@ it.each(["node", "quickjs"] as const)(
       surface.tools.find((tool) => tool.name === "exec"),
       "exec",
     );
-    let result: unknown;
     const execution = withGatewayToolCallerIdentity(
       { agentId: "main", sessionKey: harness.sessionKey },
       () =>
@@ -81,9 +80,7 @@ it.each(["node", "quickjs"] as const)(
           code: "try { return await github_publish({}); } catch (error) { return error.message; }",
           awaitResults: true,
         }),
-    ).then((value) => {
-      result = resultDetails(value);
-    });
+    );
     try {
       await gate.entered;
       await vi.waitFor(() =>
@@ -94,10 +91,7 @@ it.each(["node", "quickjs"] as const)(
         ).toHaveLength(1),
       );
       await vi.advanceTimersByTimeAsync(600_001);
-      await vi.waitFor(() =>
-        expect(result, JSON.stringify(result)).toMatchObject({ status: "completed" }),
-      );
-      expect(result).toMatchObject({
+      expect(resultDetails(await execution)).toMatchObject({
         status: "completed",
         value: expect.stringContaining("gateway request timeout for sessions.github.publish"),
       });

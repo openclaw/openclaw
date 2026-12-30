@@ -914,7 +914,12 @@ suite.define(() => {
       await pagesMenu.waitFor({ state: "visible" });
       await page.keyboard.press("Escape");
       await pagesMenu.waitFor({ state: "hidden" });
-      await expectPluginLoading(page);
+      expect(await heading(page, "three").isVisible()).toBe(true);
+      type Proof = { nativePluginProof: { host?: unknown; beforeReconnect?: unknown } };
+      await page.evaluate(() => {
+        const { nativePluginProof } = window as unknown as Proof;
+        nativePluginProof.beforeReconnect = nativePluginProof.host;
+      });
       await gateway.resolveDeferred("connect");
       const reconnected = await gateway.waitForRequest("plugins.controlUi.report", {
         after: reported,
@@ -922,9 +927,13 @@ suite.define(() => {
       expect(reconnected.params).toMatchObject({
         reports: [{ pluginId, revision: "three", status: "activated" }],
       });
+      await page.waitForFunction(() => {
+        const { nativePluginProof } = window as unknown as Proof;
+        return nativePluginProof.host !== nativePluginProof.beforeReconnect;
+      });
       await heading(page, "three").waitFor();
-      retiredSelections.connection = await readComposerSelection();
-      expect(retiredSelections).toEqual({ registration: "", removal: "", connection: "" });
+      expect(await readComposerSelection()).toBe(composerView);
+      expect(retiredSelections).toEqual({ registration: "", removal: "" });
     });
   });
 

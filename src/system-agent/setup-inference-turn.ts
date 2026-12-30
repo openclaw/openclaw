@@ -12,6 +12,7 @@ import {
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { CONNECTION_CHECK_PROMPT } from "../agents/connection-check.js";
 import type { AgentExecutionAuthBinding } from "../agents/execution-auth-binding.js";
+import { hasLongWindowRateLimitEvidence } from "../agents/failover/retry-evidence.js";
 import {
   requiresAgentHarnessPluginSelection,
   resolveAgentHarnessOwnerPluginIds,
@@ -118,9 +119,11 @@ export async function runSetupInferenceTurn(params: {
       error:
         status === "timeout"
           ? "The setup response check timed out. Retry setup, or choose another model or runtime. No default model was changed."
-          : status === "rate_limit"
-            ? "The model check failed because the provider is busy or limiting requests. Wait a few minutes, then try again."
-            : error,
+          : status === "rate_limit" && hasLongWindowRateLimitEvidence(error)
+            ? "The model check failed because your usage limit with this provider is used up. Try again after it resets, add credits with the provider, or connect another one."
+            : status === "rate_limit"
+              ? "The model check failed because the provider is busy or limiting requests. Wait a few minutes, then try again."
+              : error,
     };
   };
   const preparedRunAdmission = prepareSystemAgentRunAdmission(

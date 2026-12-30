@@ -8,7 +8,10 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
-import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import {
+  assertOperatorAccessProgramAllowed,
+  createOperationalRunInstanceRef,
+} from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { withAgentDeletion } from "../../agents/agent-lifecycle-registry.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
@@ -1063,6 +1066,29 @@ describe("session event target custody", () => {
     }
   });
 
+  it("stops retrying a saved command result when the role refuses the session access program", async ({
+    receiptState: { env },
+  }) => {
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "guest",
+      scopes: ["operator.write"],
+      rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents: "*" },
+    });
+    const target = await captureTarget("main", sessionKey, { env, operatorAuthority });
+    dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+      assertOperatorAccessProgramAllowed(replyOptions?.operatorAuthority, "daybreak_blue");
+      throw new Error("Expected the access check to refuse the turn");
+    });
+
+    const receipt = enqueueCompletion(target, { execResultStored: true });
+    await expectStopped(receipt, "failed", "Choose Standard");
+    await expect(receipt.settled).resolves.toMatchObject({
+      admissionDeferred: false,
+      retryable: false,
+    });
+    expect(peekSystemEventEntries(sessionKey)).toEqual([]);
+  });
+
   it("keeps declined private exec output with its retry owner, not the next turn", async ({
     state: { env },
   }) => {
@@ -1085,6 +1111,9 @@ describe("session event target custody", () => {
         },
       });
       await expectStopped(receipt, "failed");
+      if (options?.execResultStored) {
+        await expect(receipt.settled).resolves.toMatchObject({ retryable: true });
+      }
       const nextInput = await drainFormattedSystemEvents({
         ...eventScope,
         cfg: {},

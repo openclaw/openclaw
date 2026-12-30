@@ -115,6 +115,16 @@ export type NodeBootstrapDependencyTarget = {
   prefix: string;
 };
 
+export function includesNodeBootstrapTarget(
+  targets: readonly { platform: string; arch: string }[],
+  target: { platform: string; arch?: string },
+): boolean {
+  return targets.some(
+    ({ platform, arch }) =>
+      platform === target.platform && (target.arch === undefined || arch === target.arch),
+  );
+}
+
 export async function collectNodeBootstrapDependencyTargets(
   packageRoot: string,
   sourcePackage: NodePackageManifest,

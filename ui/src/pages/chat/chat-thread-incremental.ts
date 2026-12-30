@@ -2,7 +2,6 @@ import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
 import { buildChatItems, type BuildChatItemsProps } from "./chat-thread-build.ts";
 import type { ChatItemsFacts } from "./chat-thread-facts.ts";
 import { sameChatItemsStructuralInput } from "./chat-thread-input-match.ts";
-import type { ChatInputOrderState } from "./chat-thread-inputs.ts";
 import { transcriptMessageSourceKey } from "./chat-thread-items.ts";
 import {
   personPrompt,
@@ -34,7 +33,6 @@ type SettledTurns = {
   prompt: unknown;
   lead: readonly RenderChatItem[];
   history: unknown[];
-  order: string[];
   completions: ReadonlySet<string>;
   seed?: ChatItemsFacts["seed"];
 };
@@ -111,7 +109,6 @@ const readSettings = (input: BuildChatItemsProps) => ({
 function prependPage(
   previous: Previous,
   input: BuildChatItemsProps,
-  order: ChatInputOrderState,
   { same, stabilize }: Matching,
 ): (TranscriptProjection & { parts: readonly TranscriptPart[] }) | null {
   const { items, facts } = previous;
@@ -119,7 +116,6 @@ function prependPage(
   const page = prependOlderChatItems(
     { messages: previous.input.messages, items, facts },
     input,
-    order,
     same,
   );
   if (!page) {
@@ -142,7 +138,6 @@ function settlePage(
   settled: SettledTurns,
   previous: Previous,
   input: BuildChatItemsProps,
-  order: ChatInputOrderState,
   matching: Matching,
 ): { settled: SettledTurns; facts: PrependFacts } | null {
   const { paneId, sessionKey } = input;
@@ -156,11 +151,9 @@ function settlePage(
     stream: null,
     streamStartedAt: null,
   };
-  const live = order.keys.length - settled.order.length;
   const history = previous.facts.history ?? [];
   const settledHistory = history.slice(0, Math.max(0, history.indexOf(settled.prompt)));
   const context = settledHistory.length - settled.history.length;
-  const pageOrder = { ...order };
   const page = prependPage(
     {
       input: { ...idle, messages: previous.input.messages.slice(0, settled.split) },
@@ -169,7 +162,6 @@ function settlePage(
       facts: { ...previous.facts, history: settledHistory, sourceKeys: undefined },
     },
     { ...idle, messages: input.messages.slice(0, added + settled.split) },
-    pageOrder,
     matching,
   );
   if (!page) {
@@ -183,7 +175,6 @@ function settlePage(
       window: settled.window + added,
       split: settled.split + added,
       history: page.facts.history!.slice(0, page.facts.history!.length - context),
-      order: pageOrder.keys.slice(0, pageOrder.keys.length - live),
     },
   };
 }
@@ -207,7 +198,6 @@ function build(
   input: BuildChatItemsProps,
   from: number,
   people: Iterable<string>,
-  order: ChatInputOrderState,
   seed: ChatItemsFacts["seed"],
 ) {
   const facts: ChatItemsFacts = { firsts: new Map(), indexedDividers: [], seed };
@@ -217,7 +207,6 @@ function build(
       messages: input.messages.slice(from),
       replyPeople: [...(input.replyPeople ?? []), ...people],
     },
-    order,
     "transcript",
     facts,
   );
@@ -236,25 +225,19 @@ function staysRecent(
     input.reasoning,
     input.compactionStatus,
     input.liveContextHandoff,
+    input.liveContinuation,
     input.subagentWait,
     ...input.streamSegments,
     ...(input.guardianNotices ?? []),
     ...(input.questionPrompts ?? []),
     ...(input.pendingInputs ?? []),
-    ...(input.queue ?? []).flatMap(({ sendRunId, displayTargetRunId }) => [
-      { runId: sendRunId },
-      { runId: displayTargetRunId },
-    ]),
+    ...(input.queue ?? []).map(({ sendRunId }) => ({ runId: sendRunId })),
     { runId: input.soleActiveRunId },
   ].flatMap((owner) => (owner?.runId ? [`run:${owner.runId}`] : []));
   return !claimed(parts, new Set([...owners, ...live.flatMap(messageClaims)]));
 }
 
-function settle(
-  previous: Previous,
-  order: ChatInputOrderState,
-  sameItem: SameChatItem,
-): SettledTurns | undefined {
+function settle(previous: Previous, sameItem: SameChatItem): SettledTurns | undefined {
   const { input, items, facts } = previous;
   const { messages } = input;
   const { history } = facts;
@@ -297,7 +280,7 @@ function settle(
     return undefined;
   }
   for (const seed of [undefined, facts.end]) {
-    const window = build(input, lead.message, facts.people ?? [], { ...order }, seed);
+    const window = build(input, lead.message, facts.people ?? [], seed);
     const start = promptIndex(window.items, first.value);
     const settledHistory = history.length - (window.facts.history?.length ?? 0);
     if (
@@ -309,22 +292,18 @@ function settle(
         .slice(start)
         .every((item, index) => sameSeamItem(items[first.item + index]!, item, sameItem))
     ) {
-      const orderStart = order.keys.indexOf(personPrompt(items[lead.item])!.key);
       const [parts] = splitParts(previous, first.item, first.message);
-      return orderStart < 0
-        ? undefined
-        : {
-            runId: input.runId,
-            parts,
-            window: lead.message,
-            split: first.message,
-            prompt: first.value,
-            lead: window.items.slice(0, start),
-            history: history.slice(0, settledHistory),
-            order: order.keys.slice(0, orderStart),
-            completions: new Set(window.facts.completionIds),
-            seed,
-          };
+      return {
+        runId: input.runId,
+        parts,
+        window: lead.message,
+        split: first.message,
+        prompt: first.value,
+        lead: window.items.slice(0, start),
+        history: history.slice(0, settledHistory),
+        completions: new Set(window.facts.completionIds),
+        seed,
+      };
     }
   }
   return undefined;
@@ -334,7 +313,6 @@ function settle(
 export function updateChatItems(
   previous: Previous,
   input: BuildChatItemsProps,
-  order: ChatInputOrderState,
   matching: Matching,
 ): TranscriptProjection | null {
   const { input: before } = previous;
@@ -343,7 +321,7 @@ export function updateChatItems(
   const older =
     added > 0 && added < input.messages.length && input.messages[added] === before.messages[0];
   if (older && sameChatItemsStructuralInput(before, { ...input, messages: before.messages })) {
-    const page = prependPage(previous, input, order, matching);
+    const page = prependPage(previous, input, matching);
     if (page) {
       return page;
     }
@@ -357,11 +335,9 @@ export function updateChatItems(
     return null;
   }
   let settled =
-    previous.settled?.runId === input.runId
-      ? previous.settled
-      : settle(previous, order, matching.same);
+    previous.settled?.runId === input.runId ? previous.settled : settle(previous, matching.same);
   if (settled && older) {
-    const page = settlePage(settled, previous, input, order, matching);
+    const page = settlePage(settled, previous, input, matching);
     settled = page?.settled;
     facts = page?.facts ?? facts;
   }
@@ -380,14 +356,7 @@ export function updateChatItems(
   if (!staysRecent(input, parts, split)) {
     return null;
   }
-  const nextOrder = { ...order };
-  const { items, facts: latest } = build(
-    input,
-    settled.window,
-    facts.people ?? [],
-    nextOrder,
-    settled.seed,
-  );
+  const { items, facts: latest } = build(input, settled.window, facts.people ?? [], settled.seed);
   const start = promptIndex(items, settled.prompt);
   if (
     start < 0 ||
@@ -399,9 +368,6 @@ export function updateChatItems(
   ) {
     return null;
   }
-  order.keys = [...settled.order, ...nextOrder.keys];
-  order.targets = nextOrder.targets;
-  order.unresolved = nextOrder.unresolved;
   const head = joinItems(parts);
   const tail = matching.stabilize(
     previous.items.slice(previous.items.indexOf(head.at(-1)!) + 1),

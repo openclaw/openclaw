@@ -1,7 +1,7 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
 import { pathExists } from "../infra/fs-safe.js";
 import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
@@ -33,8 +33,9 @@ function formatNpxCliCommand(
   version: string,
   args: string,
   env: NodeJS.ProcessEnv = process.env,
+  format: typeof formatCliCommand = formatCliCommand,
 ): string {
-  const command = formatCliCommand(args ? `openclaw ${args}` : "openclaw", env);
+  const command = format(args ? `openclaw ${args}` : "openclaw", env);
   return `npx ${command.replace(/^openclaw\b/u, `openclaw@${version}`)}`;
 }
 
@@ -43,6 +44,13 @@ export async function formatUserCliCommand(args = ""): Promise<string> {
     return formatNpxCliCommand(VERSION, args);
   }
   return formatCliCommand(args ? `openclaw ${args}` : "openclaw");
+}
+
+export async function formatUserRecoveryCliCommand(args = ""): Promise<string> {
+  if (await isDisposableEntrypoint(process.argv[1] ?? "")) {
+    return formatNpxCliCommand(VERSION, args, process.env, formatRecoveryCommand);
+  }
+  return formatRecoveryCommand(args ? `openclaw ${args}` : "openclaw");
 }
 
 export class DurableServiceCliError extends Error {

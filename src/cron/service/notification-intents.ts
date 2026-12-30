@@ -84,6 +84,7 @@ export function resolveCronNotificationQueueOwner(
 
 export type CronFailureAlertRoute = {
   target?: CronDelivery["target"];
+  listedOwnerOnly?: true;
   directPolicy?: CronDelivery["directPolicy"];
   channel: CronMessageChannel;
   to?: string;
@@ -136,6 +137,8 @@ export function resolveCronFailureAlertSessionRoute(
   }
   return { sessionKey };
 }
+
+export type FailureAlertTargetMatches = Record<string, "conversation" | "recipient" | null>;
 
 export type ResolvedFailureAlert = CronFailureAlertRoute & {
   after: number;

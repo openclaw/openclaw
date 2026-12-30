@@ -4841,6 +4841,37 @@ struct ChatViewModelTests {
         #expect(vm.messages.count { $0.content.first?.text == "same reply" } == 2)
     }
 
+    @Test @MainActor func `opening history says what woke a reply whose text arrived first`() async throws {
+        let historyGate = AsyncGate()
+        let historyCalls = AsyncCounter()
+        let start = OpenClawAgentEventPayload(
+            runId: "run-live",
+            seq: 1,
+            stream: "lifecycle",
+            ts: 1000,
+            data: ["phase": AnyCodable("start"), "continuation": AnyCodable(["source": "exec"])])
+        let (_, vm) = await makeViewModel(
+            historyResponses: [historyPayload(
+                messages: [userText("current", at: 1)],
+                inFlightRun: OpenClawChatInFlightRun(runId: "run-live", text: "live", events: [start]))],
+            requestHistoryHook: { _ in
+                _ = await historyCalls.increment()
+                await historyGate.wait()
+            })
+
+        vm.load()
+        await historyCalls.wait { $0 >= 1 }
+        await vm.handleTransportEvent(
+            deltaChatEvent(runId: "run-live", sessionKey: "main", message: assistantText("live partial", at: 1)))?.value
+        let pendingOwner = try #require(vm.pendingRunOwnerTasks["run-live"])
+        pendingOwner.cancel()
+        await pendingOwner.value
+        await historyGate.open()
+        await vm.bootstrapTask?.value
+        #expect(vm.liveWake?.source == "exec")
+        #expect(vm.streamingAssistantText == "live partial")
+    }
+
     @Test @MainActor func `global chat delta adopts only selected agent run`() async throws {
         let bareGlobalMatches = await MainActor.run {
             (
