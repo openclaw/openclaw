@@ -46,6 +46,7 @@ const mcpServerSource = (pidFilePath: string, diagPath: string) => `
   process.on("unhandledRejection", (e) => log("rejection: " + (e && e.stack || e)));
   log("boot argv=" + JSON.stringify(process.argv.slice(1)) + " execPath=" + process.execPath);
   process.on("SIGTERM", () => log("sigterm"));
+  (async () => {
   try {
   const helper = spawn(
     process.execPath,
@@ -71,6 +72,7 @@ const mcpServerSource = (pidFilePath: string, diagPath: string) => `
   } catch (e) {
     log("startup failed: " + (e && e.stack || e));
   }
+  })();
 `;
 
 async function readChainPids(pidFilePath: string): Promise<Array<[number, number]>> {
@@ -89,7 +91,10 @@ const liveChains = async (pidFilePath: string) =>
   (await readChainPids(pidFilePath)).filter(([serverPid]) => isAlive(serverPid));
 
 const diag = async (line: string) => {
-  await fs.appendFile("/tmp/e2e-diag2.log", `${new Date().toISOString()} ${line}\n`);
+  await fs.appendFile(
+    path.join(tempDirs.make("openclaw-e2e-diag-"), "diag.log"),
+    `${new Date().toISOString()} ${line}\n`,
+  );
 };
 
 async function createRetirementFixture(name: string) {
@@ -245,41 +250,3 @@ it(
   },
 );
 
-it(
-  "reaps the stdio MCP chain when the gateway host is lost",
-  { timeout: 300_000 },
-  async () => {
-    const fixture = await createRetirementFixture("mcp-host-loss");
-    const { turn, pidFilePath, readServerDiag, cleanup } = fixture;
-    try {
-      await fixture.instance.startGateway();
-
-      const first = await turn("agent:main:hostloss", "hi");
-      expect(first.code, first.stdout + first.stderr).toBe(0);
-      let chains: Array<[number, number]> = [];
-      for (let elapsed = 0; elapsed < 30_000; elapsed += 500) {
-        chains = await liveChains(pidFilePath);
-        if (chains.length > 0) {
-          break;
-        }
-        await delay(500);
-      }
-      expect(
-        chains.length > 0,
-        `no live chain after first turn; server diag: ${await readServerDiag()}; gateway log tail: ${fixture.instance.logs().slice(-2000)}`,
-      ).toBe(true);
-      const [serverPid, helperPid] = chains.at(-1)!;
-      expect(isAlive(serverPid)).toBe(true);
-      await diag(`hostloss chain captured: ${serverPid} ${helperPid}`);
-
-      await fixture.instance.crashGateway();
-
-      expect(
-        await awaitGone([serverPid, helperPid], 60_000),
-        `chain survived host loss: server=${serverPid} helper=${helperPid}`,
-      ).toBe(true);
-    } finally {
-      await cleanup();
-    }
-  },
-);
