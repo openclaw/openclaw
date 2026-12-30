@@ -47,15 +47,8 @@ function addressed(response: ToolResponse, ids: readonly string[]): ToolResponse
   return ids.map((id, index) => (index === 0 ? { ...response, id } : silentResponse(response, id)));
 }
 
-function answersCall(
-  answer: GoogleLiveAnsweredCall,
-  name: string,
-  args: unknown,
-  connection: object | null,
-): boolean {
-  return (
-    answer.connection === connection && answer.name === name && isDeepStrictEqual(answer.args, args)
-  );
+function isSameCall(call: { name: string; args: unknown }, name: string, args: unknown): boolean {
+  return call.name === name && isDeepStrictEqual(call.args, args);
 }
 
 function isReplayable(response: ToolResponse): boolean {
@@ -86,10 +79,7 @@ export class GoogleLivePendingCalls {
     const nowMs = Date.now();
     const working = [...this.calls.values()].filter(
       (candidate) =>
-        candidate.name === name &&
-        candidate.working !== undefined &&
-        !candidate.closed &&
-        isDeepStrictEqual(candidate.args, args),
+        candidate.working !== undefined && !candidate.closed && isSameCall(candidate, name, args),
     );
     const call = working.length === 1 ? working[0] : undefined;
     if (call?.working && nowMs - call.working.atMs <= REPEATED_CALL_JOIN_WINDOW_MS) {
@@ -99,7 +89,7 @@ export class GoogleLivePendingCalls {
         return true;
       } catch {}
     }
-    if (working.length === 0 && this.repeatAnswer(callId, name, args, connection, nowMs)) {
+    if (this.repeatAnswer(callId, name, args, connection, nowMs)) {
       return true;
     }
     this.calls.set(callId, { name, args, ids: [callId], connection, turn });
@@ -120,8 +110,8 @@ export class GoogleLivePendingCalls {
     this.answered = this.answered.filter(
       (candidate) => nowMs - candidate.sentAtMs <= ANSWERED_CALL_REPEAT_WINDOW_MS,
     );
-    const answer = this.answered.find((candidate) =>
-      answersCall(candidate, name, args, connection),
+    const answer = this.answered.find(
+      (candidate) => candidate.connection === connection && isSameCall(candidate, name, args),
     );
     if (!answer) {
       return false;
@@ -149,13 +139,13 @@ export class GoogleLivePendingCalls {
     const { name, args, connection, ids } = call;
     const repeatable = call.working !== undefined && !call.closed;
     call.closed = true;
-    this.answered = this.answered.filter((answer) => !answersCall(answer, name, args, connection));
     if (!this.send(addressed(response, ids), hostCallId)) {
       call.answerQueued = true;
       return;
     }
     this.calls.delete(hostCallId);
-    if (repeatable && connection && isReplayable(response)) {
+    const isLast = ![...this.calls.values()].some((other) => isSameCall(other, name, args));
+    if (repeatable && isLast && connection && isReplayable(response)) {
       this.answered.push({ name, args, response, sentAtMs: Date.now(), connection, ids });
     }
   }

@@ -356,6 +356,7 @@ describe("Google Live repeated consult call", () => {
     sendToolResponse.mockClear();
     results.final("first");
 
+    expect(sendToolResponse).toHaveBeenCalledOnce();
     expect(answers()).toEqual([
       ["first", "WHEN_IDLE", ANSWER],
       ["repeated", "SILENT", ANSWER],
@@ -678,19 +679,30 @@ describe("Google Live consult call repeated after its answer", () => {
     ]);
   });
 
-  it("does not repeat an older answer when a newer one for the same question failed to send", async () => {
-    const results = await connectBridge();
-    callConsult("first", ASKED);
-    callConsult("second", ASKED);
-    results.working("first");
-    results.working("second");
-    results.final("first");
-    failNextSend();
-    expect(() => results.final("second", "Eight.")).toThrow("socket closed");
-    callConsult("third", ASKED);
+  it.each([
+    [
+      "its answer failed to send",
+      (results: Results): void => {
+        failNextSend();
+        expect(() => results.final("second", "Eight.")).toThrow("socket closed");
+      },
+    ],
+    ["the provider cancelled it", () => receive({ toolCallCancellation: { ids: ["second"] } })],
+  ] as const)(
+    "does not repeat an older answer after a newer consult when %s",
+    async (_case, end) => {
+      const results = await connectBridge();
+      callConsult("first", ASKED);
+      callConsult("second", ASKED);
+      results.working("first");
+      results.working("second");
+      results.final("first");
+      end(results);
+      callConsult("third", ASKED);
 
-    expect(results.started()).toEqual(["first", "second", "third"]);
-  });
+      expect(results.started()).toEqual(["first", "second", "third"]);
+    },
+  );
 
   it("runs a consult of its own for another question or another tool", async () => {
     const results = await connectAnswered();
