@@ -150,14 +150,19 @@ extension OpenClawSnapshotUITests {
         self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-image-review-tools-fixture"])
         let app = try XCTUnwrap(self.app)
         XCTAssertTrue(app.staticTexts["All three images are ready."].waitForExistence(timeout: 8))
-        let groups = app.buttons.matching(identifier: "chat-tool-group")
+        let worked = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "chat-completed-work-", "Worked")).firstMatch
+        XCTAssertTrue(worked.exists)
+        worked.tap()
+        let groups = app.buttons.matching(NSPredicate(format: "label == %@", "Ran 5 commands"))
+        XCTAssertTrue(groups.firstMatch.waitForExistence(timeout: 4))
         XCTAssertEqual(groups.count, 1)
         self.attachScreenshot(named: "finished-group-transcript")
         groups.firstMatch.tap()
         for index in 0..<5 {
-            XCTAssertTrue(app.buttons["chat-tool-step-image-check-\(index)"].waitForExistence(timeout: 3))
+            XCTAssertTrue(app.buttons["chat-tool-activity-image-check-\(index)"].waitForExistence(timeout: 3))
         }
-        self.attachScreenshot(named: "finished-group-sheet")
+        self.attachScreenshot(named: "finished-group-open")
     }
 
     /// Victor's iPhone, Nov 26: a running Claude CLI turn left its first command alone under the input and

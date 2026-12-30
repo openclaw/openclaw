@@ -1039,6 +1039,10 @@ actor LocalFixtureChatStore {
         entry.goal = self.goal
         entry.visibility = .shared
         entry.sharingRole = .owner
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-goal-running-fixture") {
+            entry.hasActiveRun = self.activeRunID != nil
+            entry.activeRunIds = self.activeRunID.map { [$0] }
+        }
         var sessions = [entry]
         if let key = self.sentComposerDraftKey, key != entry.key {
             sessions.append(OpenClawChatSessionEntry(
