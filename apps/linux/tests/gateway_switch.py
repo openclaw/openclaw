@@ -1113,6 +1113,8 @@ class GatewaySwitchFixture(GatewayFixture):
                 if self.chrome.command(*opener, "openclaw://dashboard") != "router openclaw://dashboard":
                     raise RuntimeError("The portable image displaced the saved router")
             listed = cache.read_bytes()
+            backup.write_text(backup_entry)
+            system_cache.write_text(f"[MIME Cache]\n{mime}={backup.name};\n")
             generated.unlink()
             app = restart_for_registration(inner)
             expect_handler(router.name)
@@ -1127,8 +1129,6 @@ class GatewaySwitchFixture(GatewayFixture):
             # user cache slot at its old path when the image moves.
             listed = f"[MIME Cache]\n{mime}={generated.name};\n".encode()
             cache.write_bytes(listed)
-            backup.write_text(backup_entry)
-            system_cache.write_text(f"[MIME Cache]\n{mime}={backup.name};\n")
             menu.write_text(f"[Default Applications]\n{mime}={backup.name};\n")
             outer = outer.rename(outer.with_name("Moved.AppImage"))
             os.environ["APPIMAGE"] = str(outer)
@@ -1160,6 +1160,11 @@ class GatewaySwitchFixture(GatewayFixture):
             # GIO opens a quoted router, but generic XDG reaches the
             # image. Repair the command without changing either route.
             router.write_text(direct.replace("/usr/bin/echo", '"/usr/bin/echo"'))
+            generated.write_text(legacy_entry.replace(str(previous), str(outer)))
+            app = restart_for_registration(inner)
+            adopted = generated.read_text()
+            if "X-OpenClaw-Exec=" not in adopted or f"MimeType={mime}" not in adopted.splitlines():
+                raise RuntimeError("Adopting the named fallback changed its cacheless visibility")
             outer = outer.rename(outer.with_name("Secondary.AppImage"))
             os.environ["APPIMAGE"] = str(outer)
             app = restart_for_registration(inner)
@@ -1173,7 +1178,7 @@ class GatewaySwitchFixture(GatewayFixture):
             backup.unlink()
             system_cache.unlink()
             self.chrome.command("xdg-mime", "default", generated.name, mime)
-            expect_current_handler(outer)
+            expect_current_handler(outer, declaration=mime)
             if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
                 raise RuntimeError("Selecting the portable image did not deliver the link")
             # Generic xdg-utils skip Tauri's quoted command and use the
@@ -1212,6 +1217,11 @@ class GatewaySwitchFixture(GatewayFixture):
             app = restart_for_registration(inner)
             if not set(private.splitlines()).issubset(generated.read_text().splitlines()):
                 raise RuntimeError("Adoption changed the withdrawn launcher's command or types")
+            # During a move the lower defaults can disagree. The XFCE
+            # selection still owns the command, never the shared index.
+            backup.write_text(backup_entry.replace("/usr/bin/echo", '"/usr/bin/echo"'))
+            shared_choice = f"[Default Applications]\n{mime}={backup.name};\n".encode()
+            preferences.write_bytes(shared_choice)
             outer = outer.rename(outer.with_name("Relocated.AppImage"))
             os.environ["APPIMAGE"] = str(outer)
             app = restart_for_registration(inner)
@@ -1219,6 +1229,13 @@ class GatewaySwitchFixture(GatewayFixture):
             del os.environ["XDG_CURRENT_DESKTOP"]
             if desktop.read_bytes() != single_default or lower.read_bytes() != saved_router or cache.exists():
                 raise RuntimeError("An XFCE-only move changed shared routing")
+            shared_delivery = self.chrome.command("gio", "open", "openclaw://dashboard")
+            if preferences.read_bytes() != shared_choice or shared_delivery != "backup openclaw://dashboard":
+                raise RuntimeError("An XFCE-only move displaced the shared GIO choice")
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("An XFCE-only move displaced the lower XDG router")
+            preferences.unlink()
+            backup.unlink()
             if self.chrome.command("gio", "open", "openclaw://dashboard") != "router openclaw://dashboard":
                 raise RuntimeError("The desktop-only AppImage replaced the shared router")
             desktop.unlink()

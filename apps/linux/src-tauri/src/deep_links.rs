@@ -663,9 +663,9 @@ fn saved_registration(
         )
     };
     let indexed = user_cache.iter().any(|id| id == generated);
-    // A withdrawal can finish writing the launcher before clearing its
-    // index slot. Reviving that declaration would change discovery order.
-    let existing_slot = indexed && advertises;
+    // XDG still tries a missing launcher's slot. A surviving file without
+    // the declaration instead records a withdrawal, even before reindexing.
+    let existing_slot = indexed && (!installed || advertises);
     let backup = |id: &str| !id.is_empty() && id != gio && id != generated;
     // A new user entry precedes system backups. Without an index,
     // generic xdg-mime also scans the applications' own declarations.
@@ -1132,8 +1132,9 @@ pub(crate) fn register_linux(
         _ => false,
     };
     let offer = appimage.is_some() && shared_router;
-    let preserve_discovery = keep && !offer;
-    let record_only = preserve_discovery && current_id.as_deref() == Some(generated.as_str());
+    // The bare type in a legacy index is invisible to cacheless XDG.
+    // Repairing that slot must not opt it into another discovery path.
+    let preserve_discovery = keep && (!offer || (cached && advertises));
     let removed = matches!(action, Registration::Removed { .. });
     let recover_xdg = matches!(action, Registration::RecoverXdg);
     // MIME Applications §2 permits per-desktop defaults but reserves
@@ -1250,13 +1251,13 @@ pub(crate) fn register_linux(
             // A saved desktop choice can still launch a withdrawn image.
             // Retain its command record across a move without restoring
             // the shared association or changing the other desktop's route.
-            if !(defer || (record_only && withdrawn && types.is_empty())) {
+            if !(defer || (preserve_discovery && withdrawn && types.is_empty())) {
                 return Ok(());
             }
         }
-        // GIO can select the legacy image while XDG skips its quoted Exec
-        // and honors a lower router. Record an in-place upgrade without
-        // changing either resolver's command, declaration or cache.
+        // Neither resolver has to select a backup during its upgrade.
+        // Record a verified in-place launch without rewriting its Exec.
+        let mut record_only = false;
         let repair = stock
             && (!preserve_discovery || appimage.is_some())
             && !custom_launch(&entry)?
@@ -1266,16 +1267,14 @@ pub(crate) fn register_linux(
                 else {
                     return false;
                 };
-                // XDG and GIO can use different backups. A move of an
-                // advertised, recorded image only needs a command repair,
-                // even when offering a new association would change routes.
+                // A move can leave both resolvers pointing at other apps.
+                // Trust the recorded command, independent of discovery.
                 if keep {
+                    record_only = preserve_discovery && previous == target;
                     let eligible = match registered.as_deref() {
-                        _ if record_only => previous == target,
-                        None => offer && previous == target,
+                        None => previous == target,
                         Some(saved) if matches_record(command, &previous, saved) => {
-                            (offer && previous == target)
-                                || ((offer || advertises) && !previous.exists())
+                            previous == target || !previous.exists()
                         }
                         Some(saved) => {
                             // Tauri appends the package command on rollback.
