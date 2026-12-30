@@ -587,6 +587,33 @@ fn literal_default(file: &Path, mime: &str, id: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
+fn menu_conflict(mime: &str, conflicts: impl Fn(&str) -> bool) -> std::io::Result<bool> {
+    // A user cache can mask a system default even in a session with a
+    // different XDG_MENU_PREFIX. Scan menu files only before changing discovery.
+    for dir in application_directories().filter(|dir| dir.is_dir()) {
+        for item in std::fs::read_dir(dir)? {
+            let item = item?;
+            let name = item.file_name();
+            if name == "defaults.list" || !name.as_encoded_bytes().ends_with(b"defaults.list") {
+                continue;
+            }
+            let menu = KeyFile::new();
+            if !item.file_type()?.is_file()
+                || menu
+                    .load_from_file(item.path(), KeyFileFlags::NONE)
+                    .is_err()
+                || menu
+                    .string_list(DEFAULTS, mime)
+                    .is_ok_and(|ids| ids.iter().any(|id| conflicts(id.as_str())))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(target_os = "linux")]
 fn saved_registration(
     mime: &str,
     generated: &str,
@@ -689,10 +716,9 @@ fn saved_registration(
             let Some((first, rest)) = ids.split_first() else {
                 continue;
             };
-            // A desktop choice can also be a shared backup. Preserve its
-            // slot even if the shared primary is online in this session.
-            let shared = !higher_default
-                && name == "mimeapps.list"
+            // A backup in a lower shared list still needs its existing slot.
+            // Only the higher list can authorize moving it ahead of another.
+            let shared = name == "mimeapps.list"
                 && matches!(
                     selected,
                     Some(Registration::Selected {
@@ -786,7 +812,9 @@ fn saved_registration(
                     && no_xdg
                     && !higher_default
                     && name == "mimeapps.list"
-                    && (gio.is_empty() || gio == generated)
+                    // GIO can fall through to a cached router while the
+                    // command is offline. Preserve any earlier saved choice.
+                    && !ids.iter().take_while(|id| id.as_str() != generated).any(|id| active(id))
                     && (user_cache.is_empty() || (stale_index && leader == xdg)),
                 promote_quoted: !higher_default
                     && name == "mimeapps.list"
@@ -805,31 +833,6 @@ fn saved_registration(
         // directories cannot remove this association.
         if legacy.is_some() {
             check_association = false;
-            // A shared user cache outranks system defaults even for other
-            // XDG_MENU_PREFIX values. Check menu backups only before an offer.
-            if matches!(selected, Some(Registration::Offer { .. })) && dir.is_dir() {
-                for item in std::fs::read_dir(&dir)? {
-                    let item = item?;
-                    let name = item.file_name();
-                    if name == "defaults.list"
-                        || !name.as_encoded_bytes().ends_with(b"defaults.list")
-                    {
-                        continue;
-                    }
-                    let menu = KeyFile::new();
-                    if !item.file_type()?.is_file()
-                        || menu
-                            .load_from_file(item.path(), KeyFileFlags::NONE)
-                            .is_err()
-                        || menu
-                            .string_list(DEFAULTS, mime)
-                            .is_ok_and(|ids| ids.iter().any(|id| backup(id.as_str())))
-                    {
-                        selected = Some(Registration::Keep);
-                        break;
-                    }
-                }
-            }
         }
         if settled(&selected) && others.is_empty() && !check_association {
             break;
@@ -851,8 +854,25 @@ fn saved_registration(
     }
     // A saved selection already outranks the cache. Restoring its command
     // must not promote it in other desktops that share the same index.
-    if let Some(action) = selected {
+    let other = |id: &str| !id.is_empty() && id != generated;
+    if let Some(mut action) = selected {
+        match &mut action {
+            Registration::Offer { .. } if menu_conflict(mime, backup)? => {
+                return Ok(Registration::Keep);
+            }
+            Registration::Selected {
+                shared_fallback, ..
+            } if *shared_fallback && user_cache.is_empty() => {
+                *shared_fallback = !menu_conflict(mime, other)?;
+            }
+            _ => {}
+        }
         return Ok(action);
+    }
+    // A menu can still name an offline command returned by XDG. Creating
+    // a user entry would take over even after the command comes back.
+    if (user_cache.is_empty() || stale_index) && menu_conflict(mime, other)? {
+        return Ok(Registration::Keep);
     }
     // Repair an indexed fallback behind offline choices. A custom or
     // shadowed package ID can belong to another app on a missing drive.
@@ -1182,13 +1202,16 @@ pub(crate) fn register_linux(
                 if offer {
                     let eligible = match registered.as_deref() {
                         None => previous == target,
+                        Some(saved) if matches_record(command, &previous, saved) => {
+                            // Refresh the version on an in-place upgrade too.
+                            previous == target || !previous.exists()
+                        }
                         Some(saved) => {
                             // Tauri appends the package command on rollback.
                             // Recover only the same recorded image after removal.
-                            !previous.exists()
-                                && (matches_record(command, &previous, saved)
-                                    || (previous == Path::new(PACKAGED_EXECUTABLE)
-                                        && exec.as_deref() == Some(saved)))
+                            previous == Path::new(PACKAGED_EXECUTABLE)
+                                && !previous.exists()
+                                && exec.as_deref() == Some(saved)
                         }
                     };
                     if !eligible {

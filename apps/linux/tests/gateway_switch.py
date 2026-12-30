@@ -867,15 +867,23 @@ class GatewaySwitchFixture(GatewayFixture):
         for user_index in (False, True):
             cache.unlink(missing_ok=True)
             if user_index:
+                implicit = applications / "next.desktop"
+                implicit.write_text(
+                    f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo other %u\nMimeType={mime};\n"
+                )
                 cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;next.desktop;{generated.name};\n")
             generated.write_text(old_entry)
             preferences.write_bytes(fallback)
+            if user_index:
+                expect_handler(implicit.name)
             app = restart_for_registration()
             expect_current_handler()
             if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
                 raise RuntimeError("A stale index masked the returning backup on first launch")
-            if user_index and f"{mime}={generated.name};deleted.desktop;next.desktop;" not in cache.read_text().splitlines():
-                raise RuntimeError("Repairing a named backup changed unrelated cache order")
+            if user_index:
+                if f"{mime}={generated.name};deleted.desktop;next.desktop;" not in cache.read_text().splitlines():
+                    raise RuntimeError("Repairing a named backup changed unrelated cache order")
+                implicit.unlink()
             preferences.unlink()
         system_cache.unlink()
 
@@ -947,13 +955,27 @@ class GatewaySwitchFixture(GatewayFixture):
                         raise RuntimeError("A fresh image displaced the system backup during a router outage")
                 offline.rename(system_router)
                 defaults.unlink()
+            preferences.unlink()
+            # A menu default still belongs to the user while its
+            # application is offline, even when it leads the system cache.
+            os.environ["XDG_MENU_PREFIX"] = "kde-"
+            menu = alternate / "kde-defaults.list"
+            menu.write_text(f"[Default Applications]\n{mime}={backup.name};\n")
+            system_cache.write_text(f"[MIME Cache]\n{mime}={backup.name};\n")
+            offline = backup.rename(backup.with_suffix(".offline"))
+            app = restart_for_registration(inner)
+            offline.rename(backup)
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "backup openclaw://dashboard":
+                raise RuntimeError("A user cache masked the returning menu default")
+            if generated.exists() or cache.exists():
+                raise RuntimeError("A menu choice became a stale cache hit")
+            menu.unlink()
             if saved_prefix is None:
                 del os.environ["XDG_MENU_PREFIX"]
             else:
                 os.environ["XDG_MENU_PREFIX"] = saved_prefix
             system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
             backup.unlink()
-            preferences.unlink()
             # XFCE sees a saved router. Other desktops reach the same
             # system router only by skipping a missing user command.
             desktop = preferences.with_name("xfce-mimeapps.list")
@@ -1167,24 +1189,33 @@ class GatewaySwitchFixture(GatewayFixture):
         # A generic backup selected independently in XFCE needs its
         # existing slot on older xdg-utils, even on the first repair.
         primary = applications / "missing.desktop"
-        for online in (False, True):
-            if online:
+        for case in ("offline", "online", "lower"):
+            if case == "online":
                 primary.write_bytes(system_router.read_bytes())
-            preferences.write_bytes(fallback)
+            saved = fallback
+            if case == "lower":
+                saved = f"[Default Applications]\n{mime}=earlier.desktop;\n".encode()
+                lower = applications / "mimeapps.list"
+                lower.write_bytes(fallback)
+            preferences.write_bytes(saved)
             generated.write_text(old_entry)
             cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
             os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
             app = restart_for_registration()
             expect_current_handler()
             del os.environ["XDG_CURRENT_DESKTOP"]
-            if online:
+            if case == "online":
                 expect_handler(primary.name)
                 primary.unlink()
             expect_current_handler()
             if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
                 raise RuntimeError("XFCE startup removed the shared backup")
-            if desktop.read_bytes() != single_default or preferences.read_bytes() != fallback:
+            if desktop.read_bytes() != single_default or preferences.read_bytes() != saved:
                 raise RuntimeError("The shared backup changed a saved selection")
+            if case == "lower":
+                if lower.read_bytes() != fallback:
+                    raise RuntimeError("Desktop startup changed the lower preference")
+                lower.unlink()
             cache.unlink()
             preferences.unlink()
         for status in ("empty", "stale", "removed", "lower"):
