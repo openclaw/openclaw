@@ -69,24 +69,37 @@ describe.skipIf(!hasBrowserLayout)("meeting transcript responsive reader", () =>
     const restore = captureI18nStateForTesting();
     try {
       await browser.send("Emulation.setLocaleOverride", { locale: "en_US" });
+      const newYork = "America/New_York";
+      const kuwait = "Asia/Kuwait";
+      const refresh = () =>
+        updateView({ ...props, list: { sessions: [meetingEntry], nextCursor: null } });
+      await browser.send("Emulation.setTimezoneOverride", { timezoneId: newYork });
       await i18n.setLocale("en");
-      flush();
+      refresh();
       const link = query(".meetings-day a");
       link.focus();
       expect(document.activeElement).toBe(link);
+
+      await browser.send("Emulation.setTimezoneOverride", { timezoneId: kuwait });
       await i18n.setLocale("de");
       flush();
       const start = new Date(meetingEntry.startedAt);
       expect(query(".meetings-day h2").textContent).toBe(
-        start.toLocaleDateString("de", { year: "numeric", month: "long", day: "numeric" }),
+        start.toLocaleDateString("de", {
+          year: "numeric",
+          month: "long",
+          day: "numeric",
+          timeZone: newYork,
+        }),
       );
       expect(query(".meetings-day time").textContent).toBe(
-        start.toLocaleTimeString("de", { hour: "2-digit", minute: "2-digit" }),
+        start.toLocaleTimeString("de", { hour: "2-digit", minute: "2-digit", timeZone: newYork }),
       );
       expect(document.activeElement).toBe(link);
-      for (const timezoneId of ["Asia/Kuwait", "America/New_York"]) {
+
+      for (const timezoneId of [newYork, kuwait, newYork]) {
         await browser.send("Emulation.setTimezoneOverride", { timezoneId });
-        updateView({ ...props, list: { sessions: [meetingEntry], nextCursor: null } });
+        refresh();
         expect(query(".meetings-day time").textContent).toBe(
           start.toLocaleTimeString("de", { hour: "2-digit", minute: "2-digit" }),
         );

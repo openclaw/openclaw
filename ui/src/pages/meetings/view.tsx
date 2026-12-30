@@ -1,3 +1,4 @@
+/// <reference lib="esnext.temporal" />
 import type { TranscriptSessionSummary } from "@openclaw/gateway-protocol";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import type { JSX } from "@solidjs/web";
@@ -233,24 +234,28 @@ function MeetingRow(
 
 function Library(props: TranscriptsViewProps) {
   const sessions = createProjection(() => props.list?.sessions ?? [], [], { key: "selector" });
-  const timeZone = createMemo(
+  const localTimeZone = createMemo(
     () => {
       void props.list;
-      return new Intl.DateTimeFormat().resolvedOptions().timeZone;
+      return typeof Temporal !== "undefined"
+        ? Temporal.Now.timeZoneId()
+        : new Intl.DateTimeFormat().resolvedOptions().timeZone;
     },
     { lazy: true },
   );
   const formats = createMemo(
     () => {
       const locale = getLocale();
-      void timeZone();
+      const timeZone = localTimeZone();
       return {
         day: new Intl.DateTimeFormat(locale, {
+          timeZone,
           year: "numeric",
           month: "long",
           day: "numeric",
         }),
         time: new Intl.DateTimeFormat(locale, {
+          timeZone,
           hour: "2-digit",
           minute: "2-digit",
         }),
@@ -259,7 +264,7 @@ function Library(props: TranscriptsViewProps) {
     { lazy: true },
   );
   const days = createMemo(() => {
-    void timeZone();
+    void localTimeZone();
     const groups = Map.groupBy(sessions, (entry) => new Date(entry.startedAt).setHours(0, 0, 0, 0));
     return Array.from(groups, ([day, entries]) => ({
       day,
