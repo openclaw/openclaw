@@ -370,6 +370,8 @@ suite.define(() => {
     ui.withSessionPage(suite, async (page) => {
       const receiptKey = "agent:main:receipts";
       const nestedKey = "agent:main:nested-pr";
+      const nestedParentKey = "agent:main:nested-parent";
+      const leafKey = "agent:main:leaf";
       const parents = Array.from({ length: 5 }, (_, i) => `agent:main:level${i}`);
       const gateway = await showPullRequests(
         page,
@@ -381,10 +383,17 @@ suite.define(() => {
           ...parents.map((key, i) =>
             sessionRow(key, `Level ${i}`, Date.now() - i - 3, {
               spawnedBy: parents[i - 1],
-              childSessionCount: 1,
-              childSessions: [parents[i + 1] ?? nestedKey],
+              childSessionCount: i === parents.length - 1 ? 2 : 1,
+              childSessions: parents[i + 1] ? [parents[i + 1]] : [nestedKey, nestedParentKey],
             }),
           ),
+          sessionRow(nestedParentKey, "Nested parent", Date.now() - 9, {
+            lastMessagePreview: "Published changes",
+            spawnedBy: parents.at(-1),
+            childSessionCount: 1,
+            childSessions: [leafKey],
+          }),
+          sessionRow(leafKey, "Leaf", Date.now() - 10, { spawnedBy: nestedParentKey }),
           sessionRow(nestedKey, "Nested session title", Date.now() - 8, {
             spawnedBy: parents.at(-1),
             lastMessagePreview: "Published changes",
@@ -530,13 +539,17 @@ suite.define(() => {
         }
       }
       await page.mouse.move(900, 400);
-      const nested = page.locator(`[data-session-key="${nestedKey}"]`);
-      await ui.visible(nested.locator('[data-viewer-count="3"]'));
-      await seedPullRequestSummary(page, nestedKey, "open");
-      await ui.expectCount(nested.locator("[data-pull-request-state='open']"), 1);
-      const text = await ui.bounds(nested.locator(".sidebar-recent-session__text"));
-      const title = await ui.bounds(nested.locator(".sidebar-recent-session__name"));
-      expect(title.width).toBeGreaterThan(0);
-      expect(title.width).toBeCloseTo(text.width, 1);
+      await ui.visible(page.locator(`[data-child-session-toggle="${nestedParentKey}"]`));
+      await ui.visible(page.locator(`[data-session-key="${nestedKey}"] [data-viewer-count="3"]`));
+      for (const key of [nestedKey, nestedParentKey]) {
+        const nested = page.locator(`[data-session-key="${key}"]`);
+        await ui.expectCount(nested.locator(".sidebar-recent-session__preview"), 1);
+        await seedPullRequestSummary(page, key, "open");
+        await ui.expectCount(nested.locator("[data-pull-request-state='open']"), 1);
+        const text = await ui.bounds(nested.locator(".sidebar-recent-session__text"));
+        const title = await ui.bounds(nested.locator(".sidebar-recent-session__name"));
+        expect(title.width).toBeGreaterThan(0);
+        expect(title.width).toBeCloseTo(text.width, 1);
+      }
     }));
 });

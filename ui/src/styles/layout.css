@@ -3989,7 +3989,8 @@ html.openclaw-native-web-chrome
 
 .sidebar-recent-session:not(
     .sidebar-recent-session--single-line,
-    :where(.sidebar-recent-session--child:has(.viewer-facepile))
+    .sidebar-recent-session--child,
+    :has(.session-row-trail)
   )
   .sidebar-recent-session__text:has(.session-row-badge--pull-request) {
   display: grid;
@@ -4026,7 +4027,7 @@ html.openclaw-native-web-chrome
       grid-area: 1 / 1 / 2 / -1;
     }
 
-    .sidebar-recent-session__details-endcap {
+    .sidebar-recent-session__text .sidebar-recent-session__details-endcap {
       grid-row: 2;
     }
   }
