@@ -183,8 +183,21 @@ function parseQuotaResetSeconds(value: string): number | undefined {
 
 const RETRY_AFTER_HEADER_DIAGNOSTIC = "provider_retry_after_header";
 
+function readStandardRetryAfter(source: unknown): string | null {
+  try {
+    // SAFETY: Headers rejects any value that is not a header collection, which the catch handles.
+    return new Headers(ownDataValue(source, "headers") as HeadersInit | undefined).get(
+      "retry-after",
+    );
+  } catch {
+    return null;
+  }
+}
+
 export function recordRetryAfterHeader(message: AssistantMessage, error: unknown): void {
-  const seconds = parseRetryAfterErrorTiming(error)?.explicitSeconds;
+  const value =
+    readStandardRetryAfter(error) ?? readStandardRetryAfter(ownDataValue(error, "response"));
+  const seconds = parseRetryAfterHeadersSeconds({ "retry-after": value });
   if (seconds !== undefined && Number.isFinite(seconds)) {
     message.diagnostics = [
       ...(message.diagnostics ?? []),

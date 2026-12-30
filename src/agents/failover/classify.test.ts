@@ -45,7 +45,17 @@ const restarting = {
 };
 function classifyRecorded(
   error: Record<string, unknown>,
-  { status = 503, headline = String(error.message), retryAfter = true, errorBody = "" } = {},
+  {
+    status = 503,
+    headline = String(error.message),
+    headers = { "retry-after": "15" },
+    errorBody = "",
+  }: {
+    status?: number;
+    headline?: string;
+    headers?: Record<string, string>;
+    errorBody?: string;
+  } = {},
 ) {
   const output = makeAssistantMessageFixture({ provider: "synthetic" });
   assignTransportErrorDetails(output, {
@@ -53,7 +63,7 @@ function classifyRecorded(
     message: `${status} ${headline}`,
     error,
     ...(errorBody && { errorBody }),
-    ...(retryAfter && { headers: new Headers({ "retry-after": "15" }) }),
+    headers: new Headers(headers),
   });
   const signal = buildAssistantFailoverSignal(output);
   const classification = classifyFailoverSignal(signal, noPlugin);
@@ -177,6 +187,10 @@ describe("failover classification", () => {
     "You are not allowed to sample from this model",
     "The request could not be completed",
     "Fix the request and retry",
+    "The `speed` parameter can't be used with this model. Remove it and retry in 15 seconds.",
+    "Request rejected; try again in 20 seconds",
+    "The `speed` parameter can't be used with this model. Remove it and try again later.",
+    "Request rejected. Retry-After: 15 seconds",
     "Remove the option, then try again",
   ];
   it.each(rejections)("sends once when no temporary outage is described: %s", (message) => {
@@ -194,11 +208,9 @@ describe("failover classification", () => {
     "The model is unavailable right now",
     "The model server is starting up",
     "The provider is at capacity",
-    "The request failed; try again later",
-    "The request failed; try again in 20 seconds",
   ])("retries a named outage by its Retry-After header: %s", (message) => {
     expect(classifyRecorded({ ...restarting, message })).toEqual(outageRetry);
-    expect(classifyRecorded({ ...restarting, message }, { retryAfter: false })).toEqual(terminal);
+    expect(classifyRecorded({ ...restarting, message }, { headers: {} })).toEqual(terminal);
   });
 
   const nested = { code: validation.code };
@@ -230,6 +242,14 @@ describe("failover classification", () => {
     ["HTTP 400", {}, { status: 400 }],
   ])("keeps a described outage terminal with %s", (_name, fields, options) => {
     expect(classifyRecorded({ ...restarting, ...fields }, options)).toEqual(terminal);
+  });
+
+  it("admits and paces a named outage by the standard Retry-After header only", () => {
+    const vendor = { "retry-after-ms": "120000" };
+    expect(classifyRecorded(restarting, { headers: vendor })).toEqual(terminal);
+    expect(classifyRecorded(restarting, { headers: { "retry-after": "15", ...vendor } })).toEqual(
+      outageRetry,
+    );
   });
 
   it("ignores a null param beside a named outage", () => {
