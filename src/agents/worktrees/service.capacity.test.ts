@@ -208,12 +208,15 @@ describe("ManagedWorktreeService capacity", () => {
         env,
         getConfig: () => ({ worktreeAcceleration: false, worktreeRoot: dataRoot }),
       });
-      const isData = (value: unknown) => String(value).startsWith(dataRoot);
+      const isData = (value: unknown) =>
+        value === dataRoot || String(value).startsWith(dataRoot + path.sep);
       const stat = fsSync.statSync;
+      // Simulate only the destination mount; state sidecars need their real parent identity.
+      const destinationDevice = stat(repo).dev === 1 ? 2 : 1;
       vi.spyOn(fsSync, "statSync").mockImplementation((...args) => {
         const result = stat(...args);
-        if (result?.isDirectory()) {
-          result.dev = isData(args[0]) ? 2 : 1;
+        if (result?.isDirectory() && isData(args[0])) {
+          result.dev = destinationDevice;
         }
         return result;
       });
