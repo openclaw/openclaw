@@ -14,6 +14,90 @@ private func wallpaperKeysJSON(_ keys: [String]) -> String {
     keys.map { "\"\($0)\"" }.joined(separator: ",")
 }
 
+/// The saved preference a fake Gateway reports. Mutable so a test can change
+/// it mid-connection the way the Dashboard does live; `raw` replaces the whole
+/// `users.background.get` reply when set.
+private final class WallpaperSource: @unchecked Sendable {
+    var json: String
+    var raw: String?
+    init(_ json: String) {
+        self.json = json
+    }
+}
+
+/// Holds one image read open so a test can change the preference while it is
+/// in flight, then let it finish and prove the stale result is discarded.
+private final class WallpaperReadGate: @unchecked Sendable {
+    private struct State {
+        var entered = false
+        var enteredWaiters: [CheckedContinuation<Void, Never>] = []
+        var released = false
+        var releaseData: Data?
+        var releaseContinuation: CheckedContinuation<Data?, Never>?
+        var callCount = 0
+    }
+
+    private let lock = NSLock()
+    private var state = State()
+
+    /// Scoped access from synchronous code only: `lock()`/`unlock()` are
+    /// unavailable in async contexts, so async callers go through this.
+    private func withLock<T>(_ body: (inout State) -> T) -> T {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        return body(&self.state)
+    }
+
+    var callCount: Int {
+        self.withLock { $0.callCount }
+    }
+
+    func call() async -> Data? {
+        let waiters = self.withLock { state -> [CheckedContinuation<Void, Never>] in
+            state.callCount += 1
+            state.entered = true
+            let waiters = state.enteredWaiters
+            state.enteredWaiters = []
+            return waiters
+        }
+        waiters.forEach { $0.resume() }
+        return await withCheckedContinuation { continuation in
+            // Atomic: either the gate already released (resume now with its
+            // data) or this read parks until release(_:).
+            let parked = self.withLock { state -> Bool in
+                if state.released { return false }
+                state.releaseContinuation = continuation
+                return true
+            }
+            if !parked {
+                continuation.resume(returning: self.withLock { $0.releaseData })
+            }
+        }
+    }
+
+    func waitUntilEntered() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let parked = self.withLock { state -> Bool in
+                if state.entered { return false }
+                state.enteredWaiters.append(continuation)
+                return true
+            }
+            if !parked { continuation.resume() }
+        }
+    }
+
+    func release(_ data: Data?) {
+        let parked = self.withLock { state -> CheckedContinuation<Data?, Never>? in
+            state.released = true
+            state.releaseData = data
+            let parked = state.releaseContinuation
+            state.releaseContinuation = nil
+            return parked
+        }
+        parked?.resume(returning: data)
+    }
+}
+
 @MainActor
 struct ChatWallpaperSyncTests {
     /// Fake operator Gateway: identity via `users.self`, then the background
@@ -24,6 +108,15 @@ struct ChatWallpaperSyncTests {
         gatewayID: String,
         profileID: String,
         sourceJSON: String) async throws -> GatewayTestWebSocketTask
+    {
+        try await self.connect(model, gatewayID: gatewayID, profileID: profileID, source: WallpaperSource(sourceJSON))
+    }
+
+    private func connect(
+        _ model: NodeAppModel,
+        gatewayID: String,
+        profileID: String,
+        source: WallpaperSource) async throws -> GatewayTestWebSocketTask
     {
         let socket = GatewayTestWebSocketTask(sendHook: { socket, message, index in
             guard index > 0 else { return }
@@ -44,9 +137,13 @@ struct ChatWallpaperSyncTests {
             case "users.prefs.get":
                 ##"{"status":"ok","entries":{"ui.accent":"#445566"}}"##
             case "users.background.get":
-                """
-                {"status":"ok","asset":{"assetId":"asset-1","width":1,"height":1,"mime":"image/jpeg","byteLength":\(wallpaperJPEG.count)},"preference":{"source":\(sourceJSON),"presentation":"faded","showOnNewSession":true,"showInSessions":false,"visibility":0.8}}
-                """
+                if let raw = source.raw {
+                    raw
+                } else {
+                    """
+                    {"status":"ok","asset":{"assetId":"asset-1","width":1,"height":1,"mime":"image/jpeg","byteLength":\(wallpaperJPEG.count)},"preference":{"source":\(source.json),"presentation":"faded","showOnNewSession":true,"showInSessions":false,"visibility":0.8}}
+                    """
+                }
             default:
                 "{}"
             }
@@ -79,13 +176,17 @@ struct ChatWallpaperSyncTests {
         return socket
     }
 
-    private func firePreferenceEvent(_ model: NodeAppModel, keys: [String]) async throws {
+    /// Fires `users.prefs.changed` and returns the owned refresh task, so a
+    /// test can hold a stale read open before awaiting its settlement.
+    @discardableResult
+    private func firePreferenceEvent(_ model: NodeAppModel, keys: [String]) async throws -> Task<Void, Never>? {
         let frame = try JSONDecoder().decode(
             EventFrame.self,
             from: Data(
                 #"{"type":"event","event":"users.prefs.changed","payload":{"keys":[\#(wallpaperKeysJSON(keys))]}}"#
                     .utf8))
         await model.handleOperatorGatewayServerEvent(frame)
+        return model.chatWallpaperRefreshTask
     }
 
     @Test func `wallpaper lands scoped and honors the placement toggles`() async throws {
@@ -104,6 +205,7 @@ struct ChatWallpaperSyncTests {
             sourceJSON: #"{"kind":"custom","assetId":"asset-1"}"#)
 
         try await self.firePreferenceEvent(model, keys: ["ui.background"])
+        await model.awaitProfileWallpaperRefresh()
         let resolution = model.chatWallpaper
         #expect(resolution?.profileID == "alice")
         #expect(resolution?.gatewayID == "manual|wallpaper-test.invalid|80")
@@ -133,6 +235,7 @@ struct ChatWallpaperSyncTests {
             model, gatewayID: gatewayID, profileID: "alice",
             sourceJSON: #"{"kind":"custom","assetId":"asset-1"}"#)
         try await self.firePreferenceEvent(model, keys: ["ui.background"])
+        await model.awaitProfileWallpaperRefresh()
         #expect(model.chatWallpaper?.profileID == "alice")
         await model.operatorSession.disconnect()
 
@@ -142,6 +245,7 @@ struct ChatWallpaperSyncTests {
             model, gatewayID: gatewayID, profileID: "bob",
             sourceJSON: #"{"kind":"none"}"#)
         try await self.firePreferenceEvent(model, keys: ["ui.background"])
+        await model.awaitProfileWallpaperRefresh()
         #expect(model.chatWallpaper == nil)
         #expect(model.chatWallpaperPresentation(isNewChatDraft: true) == nil)
         #expect(model.chatWallpaperPresentation(isNewChatDraft: false) == nil)
@@ -156,6 +260,7 @@ struct ChatWallpaperSyncTests {
             profileID: "alice",
             sourceJSON: #"{"kind":"custom","assetId":"asset-1"}"#)
         try await self.firePreferenceEvent(model, keys: ["ui.background"])
+        await model.awaitProfileWallpaperRefresh()
         #expect(model.chatWallpaper != nil)
         await model.operatorSession.disconnect()
 
@@ -167,6 +272,75 @@ struct ChatWallpaperSyncTests {
             profileID: "alice",
             sourceJSON: #"{"kind":"none"}"#)
         try await self.firePreferenceEvent(model, keys: ["ui.background"])
+        await model.awaitProfileWallpaperRefresh()
+        #expect(model.chatWallpaper == nil)
+        await model.operatorSession.disconnect()
+    }
+
+    @Test func `a superseded image read cannot undo a live change to none`() async throws {
+        let model = NodeAppModel()
+        let gatewayID = "manual|wallpaper-supersede-test.invalid|80"
+        model.connectedGatewayID = gatewayID
+        let source = WallpaperSource(#"{"kind":"custom","assetId":"asset-1"}"#)
+        let gate = WallpaperReadGate()
+        model.chatWallpaperImageFetcher = { _ in await gate.call() }
+        _ = try await self.connect(model, gatewayID: gatewayID, profileID: "alice", source: source)
+
+        // First live refresh: the snapshot names asset-1 and its read parks inside the fetch.
+        let stale = try await self.firePreferenceEvent(model, keys: ["ui.background"])
+        await gate.waitUntilEntered()
+        #expect(model.chatWallpaper == nil)
+
+        // The Dashboard switches the profile to None while that read is still parked.
+        source.json = #"{"kind":"none"}"#
+        try await self.firePreferenceEvent(model, keys: ["ui.background"])
+        await model.awaitProfileWallpaperRefresh()
+        #expect(model.chatWallpaper == nil)
+
+        // Let the older read finish successfully: it must not restore the artwork.
+        gate.release(wallpaperJPEG)
+        await stale?.value
+        #expect(model.chatWallpaper == nil)
+        #expect(model.chatWallpaperPresentation(isNewChatDraft: true) == nil)
+        #expect(gate.callCount == 1)
+        await model.operatorSession.disconnect()
+    }
+
+    @Test func `a failed image read clears previously visible artwork`() async throws {
+        let model = NodeAppModel()
+        let gatewayID = "manual|wallpaper-read-fail-test.invalid|80"
+        model.connectedGatewayID = gatewayID
+        let source = WallpaperSource(#"{"kind":"custom","assetId":"asset-1"}"#)
+        // asset-1 reads fine; asset-2 does not.
+        model.chatWallpaperImageFetcher = { assetId in assetId == "asset-1" ? wallpaperJPEG : nil }
+        _ = try await self.connect(model, gatewayID: gatewayID, profileID: "alice", source: source)
+        try await self.firePreferenceEvent(model, keys: ["ui.background"])
+        await model.awaitProfileWallpaperRefresh()
+        #expect(model.chatWallpaper != nil)
+
+        // The profile now names asset-2 and its read fails: asset-1 must not linger.
+        source.json = #"{"kind":"custom","assetId":"asset-2"}"#
+        try await self.firePreferenceEvent(model, keys: ["ui.background"])
+        await model.awaitProfileWallpaperRefresh()
+        #expect(model.chatWallpaper == nil)
+        #expect(model.chatWallpaperPresentation(isNewChatDraft: true) == nil)
+        await model.operatorSession.disconnect()
+    }
+
+    @Test func `an undecodable snapshot clears previously visible artwork`() async throws {
+        let model = self.makeModelWithServedBytes()
+        let gatewayID = "manual|wallpaper-snapshot-fail-test.invalid|80"
+        model.connectedGatewayID = gatewayID
+        let source = WallpaperSource(#"{"kind":"custom","assetId":"asset-1"}"#)
+        _ = try await self.connect(model, gatewayID: gatewayID, profileID: "alice", source: source)
+        try await self.firePreferenceEvent(model, keys: ["ui.background"])
+        await model.awaitProfileWallpaperRefresh()
+        #expect(model.chatWallpaper != nil)
+
+        // The Gateway answers with a non-ok status: no artwork can be derived.
+        source.raw = #"{"status":"conflict"}"#
+        try await self.firePreferenceEvent(model, keys: ["ui.background"])
+        await model.awaitProfileWallpaperRefresh()
         #expect(model.chatWallpaper == nil)
         await model.operatorSession.disconnect()
     }

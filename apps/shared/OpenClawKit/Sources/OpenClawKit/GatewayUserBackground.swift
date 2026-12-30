@@ -53,12 +53,26 @@ public enum GatewayUserBackground {
         }
     }
 
-    /// One decoded `users.background.get` reply. `imageData` is present only
-    /// when the request carried a matching `assetId`.
+    /// One decoded `users.background.get` reply. The snapshot carries
+    /// preference metadata only; image bytes come from the private Control UI
+    /// image mount, never from this reply.
     public struct Snapshot: Equatable, Sendable {
         public let preference: Preference?
-        public let assetId: String?
-        public let imageData: Data?
+
+        /// A log-safe description: the source kind and placement only. A custom
+        /// source's `assetId` is a private profile identifier and must never
+        /// reach diagnostics.
+        public var diagnosticSummary: String {
+            guard let preference = self.preference else { return "source=unreadable" }
+            let kind = switch preference.source {
+            case .none: "none"
+            case .theme: "theme"
+            case .custom: "custom"
+            }
+            let presentation = preference.presentation.map { "\($0)" } ?? "default"
+            return "source=\(kind) presentation=\(presentation)"
+                + " newSession=\(preference.showOnNewSession) sessions=\(preference.showInSessions)"
+        }
     }
 
     /// Decodes a `users.background.get` reply. `no_durable_identity`,
@@ -68,10 +82,7 @@ public enum GatewayUserBackground {
               json["status"] as? String == "ok"
         else { return nil }
         let preference = (json["preference"] as? [String: Any]).flatMap(self.decodePreference)
-        var assetId: String?
-        if case let .custom(id) = preference?.source { assetId = id }
-        let imageData = (json["imageBase64"] as? String).flatMap { Data(base64Encoded: $0) }
-        return Snapshot(preference: preference, assetId: assetId, imageData: imageData)
+        return Snapshot(preference: preference)
     }
 
     /// Decodes the `ui.background` preference object. Unknown shapes return nil

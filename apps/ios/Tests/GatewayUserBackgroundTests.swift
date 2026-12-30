@@ -8,7 +8,7 @@ struct GatewayUserBackgroundTests {
         (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
     }
 
-    @Test func `custom snapshot decodes preference asset and bytes`() {
+    @Test func `custom snapshot decodes the preference and ignores inline bytes`() {
         let data = self.snapshotJSON([
             "status": "ok",
             "asset": ["assetId": "asset-1", "width": 1280, "height": 720, "mime": "image/jpeg", "byteLength": 4],
@@ -19,6 +19,8 @@ struct GatewayUserBackgroundTests {
                 "showInSessions": false,
                 "visibility": 0.7,
             ],
+            // Bytes ride the private image mount, never the snapshot; an inline
+            // copy on the wire is ignored rather than decoded.
             "imageBase64": Data([1, 2, 3, 4]).base64EncodedString(),
         ])
         let snapshot = GatewayUserBackground.decodeSnapshot(data)
@@ -28,8 +30,27 @@ struct GatewayUserBackgroundTests {
         #expect(preference?.showOnNewSession == true)
         #expect(preference?.showInSessions == false)
         #expect(preference?.visibility == 0.7)
-        #expect(snapshot?.assetId == "asset-1")
-        #expect(snapshot?.imageData == Data([1, 2, 3, 4]))
+    }
+
+    @Test func `diagnostic summary names the source kind and never the asset id`() {
+        let custom = GatewayUserBackground.Snapshot(preference: .init(
+            source: .custom(assetId: "private-asset-7f3a"),
+            presentation: .faded,
+            showOnNewSession: true,
+            showInSessions: false,
+            visibility: 1))
+        #expect(!custom.diagnosticSummary.contains("private-asset-7f3a"))
+        #expect(custom.diagnosticSummary == "source=custom presentation=faded newSession=true sessions=false")
+
+        let none = GatewayUserBackground.Snapshot(preference: .init(
+            source: .none, presentation: nil, showOnNewSession: true, showInSessions: true, visibility: 0.5))
+        #expect(none.diagnosticSummary == "source=none presentation=default newSession=true sessions=true")
+
+        let theme = GatewayUserBackground.Snapshot(preference: .init(
+            source: .theme, presentation: .fullBleed, showOnNewSession: false, showInSessions: true, visibility: 0.5))
+        #expect(theme.diagnosticSummary == "source=theme presentation=fullBleed newSession=false sessions=true")
+
+        #expect(GatewayUserBackground.Snapshot(preference: nil).diagnosticSummary == "source=unreadable")
     }
 
     @Test func `non-ok and malformed payloads decode to nil`() {
