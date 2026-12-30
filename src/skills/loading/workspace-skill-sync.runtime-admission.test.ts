@@ -15,6 +15,7 @@ import { hasErrnoCode } from "../../infra/errno.js";
 import * as packageRoots from "../../infra/openclaw-root.js";
 import { SANDBOX_NODE_ASSETS } from "../../shared/sandbox-node-runtime.js";
 import { recordExplicitSkillSelectionFileHost } from "../discovery/skill-command-provenance.js";
+import { prepareSkillBundle, readSkillBundleTree } from "../library/bundle.js";
 import { bumpSkillsSnapshotVersion } from "../runtime/refresh-state.js";
 import * as refresh from "../runtime/refresh.js";
 import {
@@ -329,11 +330,58 @@ it.each(["node", "bun"] as const)(
     });
     const [usage] = await f.sync();
     expect(await fs.readFile(usage!.readPath, "utf8")).toContain(
-      `run JavaScript helpers with \`'/opt/custom runtime/bin/${family}'${family === "bun" ? " --no-install" : ""}\``,
+      `run JavaScript helpers with \`'/opt/custom runtime/bin/${family}'${family === "bun" ? " --no-env-file --no-install" : ""}\``,
     );
     expect(usage!.sourceRevision).toBe(sourceRevision);
   },
 );
+
+it("defers an older Bun projection until it can publish the corrected invocation", async () => {
+  const f = await createFixture();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "bun",
+    executable: "/usr/bin/bun",
+  });
+  const [published] = await f.sync();
+  const directory = path.dirname(published!.readPath);
+  const oldInstructions = (await fs.readFile(published!.readPath, "utf8")).replace(
+    "'/usr/bin/bun' --no-env-file --no-install",
+    "'/usr/bin/bun' --no-install",
+  );
+  await fs.writeFile(published!.readPath, oldInstructions);
+  const oldRevision = prepareSkillBundle(await readSkillBundleTree(directory)).revision;
+  const skills = path.dirname(directory);
+  const manifestPath = path.join(skills, ".openclaw-sync.json");
+  const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+  const generation = manifest.runtime.generations[0];
+  generation.destination = generation.destination.replace(generation.revision, oldRevision);
+  generation.revision = oldRevision;
+  manifest.destinations[generation.identity] = generation.destination;
+  const oldDirectory = path.join(skills, generation.destination);
+  await fs.rename(directory, oldDirectory);
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+  await fs.rm(path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
+  expect(await f.sync()).toEqual([]);
+  expect(f.pending).toHaveBeenCalled();
+  f.selection.backend = {
+    id: "docker",
+    runtimeId: "resumed",
+    runtimeLabel: "fixture",
+    workdir: "/workspace",
+    buildExecSpec: vi.fn(),
+    runShellCommand: vi.fn(),
+  };
+  f.admission.mockClear();
+  expect(await f.sync()).toEqual([]);
+  expect(f.admission).not.toHaveBeenCalled();
+  await f.publish();
+  const [corrected] = await f.sync();
+  expect(await fs.readFile(corrected!.readPath, "utf8")).toContain(" --no-env-file --no-install");
+  expect(await fs.readFile(path.join(oldDirectory, "SKILL.md"), "utf8")).toBe(oldInstructions);
+});
 
 it.each(["missing", "changed"] as const)(
   "does not admit a runtime for an unverified %s source",
