@@ -6,6 +6,7 @@ import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
 import { getInternalToolExecutionPreparer } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { resolveInternalSessionEffectsIdentity } from "../../../config/sessions/internal-session-key.js";
+import * as diagnostics from "../../../logging/code-mode-diagnostic.js";
 import { readNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
 import { createFixtureSkillEntry } from "../../../skills/test-support/test-helpers.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.js";
@@ -109,7 +110,8 @@ it("keeps draft-review skill reads gated without changing source bytes", async (
   expect(await fs.readFile(transcriptFile, "utf8")).toBe(transcript);
   expect(await fs.readFile(storeFile, "utf8")).toBe(store);
 });
-it("denies Code Mode skill listing outside the execution allowlist", async () => {
+it.each(["read", "skill_workshop"])("gates skills.list with only %s", async (allowed) => {
+  using failure = vi.spyOn(diagnostics, "logCodeModeFailure");
   enableSkills();
   hoisted.createOpenClawCodingToolsMock.mockImplementation((options) =>
     createInstalledSkillTools(options?.installedSkills ?? []),
@@ -124,15 +126,19 @@ it("denies Code Mode skill listing outside the execution allowlist", async () =>
       });
     },
     disableTools: false,
-    toolExecutionAllow: ["read"],
+    toolExecutionAllow: [allowed],
     config: { tools: { codeMode: true } },
   });
   expect(result).toMatchObject({
     details: {
-      status: "failed",
-      error: expect.stringContaining(formatToolExecutionGatedMessage("skills_search", ["read"])),
+      status: "completed",
+      value: {
+        gated: true,
+        message: formatToolExecutionGatedMessage("skills_search", [allowed]),
+      },
     },
   });
+  expect(failure).not.toHaveBeenCalled();
 });
 it("gates catalog-hidden tools during review while skill_workshop stays callable", async () => {
   const sessionManager = SessionManager.inMemory();
