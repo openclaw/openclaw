@@ -346,6 +346,15 @@ describe("reply directive resolution", () => {
       rawModelProfile: "anthropic:work",
       cleaned: task,
     });
+    const literal = await resolveModelDirective({
+      body: "/model anthropic/fable,review,@team please check this",
+      cfg,
+    });
+    expect(continued(literal.result).directives).toMatchObject({
+      rawModelDirective: "anthropic/fable,review",
+      rawModelProfile: undefined,
+      cleaned: ",@team please check this",
+    });
     const other = await resolveModelDirective({
       body: "/model other/fable,review@example.org",
       cfg,
@@ -359,9 +368,12 @@ describe("reply directive resolution", () => {
 
   it.each([
     ["/model anthropic/claude-opus-4-6", ",review@example.org"],
+    ["/model anthropic/claude-opus-4-6", ",@review please check this"],
+    ["/model fable", "，@小周 请核对"],
+    ["/think high/model fable", "、@review --runtime default"],
     ["/model fable", "，请联系qa+ops@example.org"],
     ["/think high/model fable", ";a@b.example,c@d.example"],
-  ])("passes the original email task to the agent after %s", async (prefix, task) => {
+  ])("passes the original task to the agent after %s", async (prefix, task) => {
     const { result, sessionCtx } = await resolveModelDirective({ body: prefix + task });
     const turn = continued(result);
     expect(turn.directives.hasModelDirective).toBe(true);

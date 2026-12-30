@@ -29,7 +29,7 @@ import { isAuthorizedTextSlashCommandTurn } from "../command-turn-context.js";
 import { normalizeCommandBody, resolveCommandTargetRange } from "../commands-registry-normalize.js";
 import { listReservedChatSlashCommandNames } from "../commands-registry.data.js";
 import { shouldHandleTextCommands } from "../commands-text-routing.js";
-import { hasNumericProfileSuffix } from "../model.js";
+import { hasNumericProfileSuffix, INVALID_QUOTED_MODEL } from "../model.js";
 import { markCommandReplyForDelivery } from "../reply-payload.js";
 import type {
   FinalizedRuntimeMsgContext,
@@ -266,31 +266,35 @@ export async function resolveReplyDirectives(params: {
       ? { kind: commandTurn.kind === "native" ? "native" : "text", name: explicitDirectiveCommand }
       : undefined;
   let preparedModelCatalog = params.preparedModelCatalog;
-  const isConfiguredModel = (raw: string) => {
-    const slash = raw.indexOf("/");
-    const candidateProvider = slash < 0 ? defaultProvider : raw.slice(0, slash).toLowerCase();
-    const candidateModel = raw.slice(slash + 1);
-    const key = candidateProvider + "/" + candidateModel;
-    return Boolean(
-      agentEntry?.models?.[key] ||
-      agentEntry?.modelPolicy?.allow?.includes(key) ||
-      cfg.agents?.defaults?.modelPolicy?.allow?.includes(key) ||
-      cfg.agents?.defaults?.models?.[key] ||
-      cfg.models?.providers?.[candidateProvider]?.models?.some(
-        (entry) => entry.id === candidateModel,
-      ) ||
-      preparedModelCatalog?.entries.some(
-        (entry) => entry.provider === candidateProvider && entry.id === candidateModel,
-      ),
-    );
-  };
+  function* modelIds(requestedProvider = defaultProvider) {
+    for (const keys of [
+      Object.keys(agentEntry?.models ?? {}),
+      agentEntry?.modelPolicy?.allow,
+      cfg.agents?.defaults?.modelPolicy?.allow,
+      Object.keys(cfg.agents?.defaults?.models ?? {}),
+    ]) {
+      for (const key of keys ?? []) {
+        if (key.startsWith(requestedProvider + "/")) {
+          yield key.slice(requestedProvider.length + 1);
+        }
+      }
+    }
+    for (const entry of cfg.models?.providers?.[requestedProvider]?.models ?? []) {
+      yield entry.id;
+    }
+    for (const entry of preparedModelCatalog?.entries ?? []) {
+      if (entry.provider === requestedProvider) {
+        yield entry.id;
+      }
+    }
+  }
   let isKnownInlineModel: ((raw: string) => boolean) | undefined;
   const parseDirectives = (text: string, onRemove?: DirectiveRemoval) =>
     startsWithSlash
       ? parseInlineSessionDirectives(text, {
           modelAliases: configuredAliases,
           modelAliasIndex: params.aliasIndex,
-          isConfiguredModel,
+          modelIds,
           isKnownInlineModel,
           allowStatusDirective: canInterpretMessageDirectives,
           command: routingCommand,
@@ -301,7 +305,7 @@ export async function resolveReplyDirectives(params: {
     canInterpretMessageDirectives ? stripInlineStatus(text, onRemove).cleaned : text;
   let directives = parseDirectives(directiveCommandText);
   if (
-    directives.invalidModelProfile &&
+    (directives.invalidModelProfile || directives.invalidQuotedModel) &&
     (canInterpretMessageDirectives || routingCommand?.kind === "native")
   ) {
     typing.cleanup();
@@ -310,7 +314,9 @@ export async function resolveReplyDirectives(params: {
       kind: "reply" as const,
       reply: markCommandReplyForDelivery({
         isError: true,
-        text: "Invalid quoted profile for /model. Fix the account quoting and retry, or omit the account suffix.",
+        text: directives.invalidQuotedModel
+          ? INVALID_QUOTED_MODEL
+          : "Invalid quoted profile for /model. Fix the account quoting and retry, or omit the account suffix.",
       }),
     };
   }

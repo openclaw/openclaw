@@ -53,6 +53,14 @@ describe("extractModelDirective", () => {
 
   it.each([
     ["openai/gpt-5.4", ",review@example.org"],
+    ["openai/gpt-5.4", ",@review please check this"],
+    ["数学", "，@小周 复核"],
+    ["mock/数学!!", "、@review,cc@example.org"],
+    ["math", ";@review --runtime default"],
+    ["math", ",@review@example.org today"],
+    ["local/fast@variant/vision", "！@review"],
+    ["local/fast@20260101", "…@name"],
+    ["local/fast@q4_K_M", "?@name"],
     ["数学", "，请联系team+qa@example.org"],
     ["数学!", "…给小白:a@b.co"],
     ["mock/数学!!", "、review@example.org -s --runtime"],
@@ -84,6 +92,10 @@ describe("extractModelDirective", () => {
     ["math", "lab:team,review@example.org"],
     ["math!", "user@example.org"],
     ["math,review", "lab:work"],
+    ["openai/gpt-5.4,preview", '"openai:work"'],
+    ["openai/gpt-5.4,preview", "openai:work"],
+    ["math,preview", '"team / ops"'],
+    ["数学，预览", '"团队 /status"'],
     ["math,review", '"team / ops"'],
     ["lab/math,review", "lab:work"],
   ])("keeps an account on the full reference %s@%s", (model, account) => {
@@ -105,12 +117,22 @@ describe("extractModelDirective", () => {
     const command = String.raw`/model "google/\N" summarize this`;
     expect(extractModelDirective(command)).toMatchObject({
       hasDirective: true,
-      rawProfile: "",
+      invalidQuotedModel: true,
       cleaned: command,
     });
     const task = "Explain " + command;
     expect(extractModelDirective(task)).toMatchObject({ hasDirective: false, cleaned: task });
   });
+
+  it.each(['@"unfinished', '@""', '@"work"x', '@"bad\\q"'])(
+    "rejects a broken quoted account on a longer model without dispatching its suffix: %s",
+    (suffix) => {
+      const body = "/model lab/math,preview" + suffix + " -s";
+      const parsed = extractModelDirective(body, { aliases: ["math"] });
+      expect(parsed.cleaned).toBe(body);
+      expect(parsed.invalidQuotedProfile || parsed.rawProfile === "").toBe(true);
+    },
+  );
 
   it.each(["数学!", "math?!", "İ!", "ریاضی‌دان！", "数学!@q4_K_M", "数学!@20260101"])(
     "binds the entire model before the account and scope for %s",

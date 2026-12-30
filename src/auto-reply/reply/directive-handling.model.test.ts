@@ -1161,6 +1161,7 @@ describe("/model chat UX", () => {
   it.each([
     String.raw`"google/\N"`,
     String.raw`"google/\N"@"google:work"`,
+    'openai/gpt-4o,preview@"openai:work" -s',
     `gpt-4o@${OPENAI_DATE_PROFILE_ID} /model -s`,
     `-s /model gpt-4o@${OPENAI_DATE_PROFILE_ID}`,
   ])("rejects malformed or competing model selections before the task: %s", async (selector) => {
@@ -1173,6 +1174,11 @@ describe("/model chat UX", () => {
       sessionEntry,
     });
     expect(result).toMatchObject({ kind: "reply", reply: { isError: true } });
+    if (selector.startsWith('"')) {
+      expect(result).toMatchObject({
+        reply: { text: expect.stringMatching(/quoted model.*retry/i) },
+      });
+    }
     expect(sessionEntry).toEqual(initial);
     expect(queueMocks.refreshQueuedFollowupSession).not.toHaveBeenCalled();
   });

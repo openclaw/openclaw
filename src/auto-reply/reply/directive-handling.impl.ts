@@ -38,6 +38,7 @@ import { readSessionInputProfileId } from "../../sessions/session-participant-in
 import { formatFastModeConfirmation } from "../../shared/fast-mode.js";
 import { sameModelRoute } from "../../shared/model-key.js";
 import { resolveActiveFallbackModel } from "../../status/fallback-notice-state.js";
+import { INVALID_QUOTED_MODEL } from "../model.js";
 import { prepareThinkingPolicy } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
 import {
@@ -159,6 +160,9 @@ export async function handleDirectiveOnly(
     : allowedModelCatalog.length > 0
       ? allowedModelCatalog
       : undefined;
+  if (directives.invalidQuotedModel) {
+    return rejectModelTransaction(INVALID_QUOTED_MODEL);
+  }
   const accountOnly =
     directives.hasModelDirective &&
     !directives.rawModelDirective &&
