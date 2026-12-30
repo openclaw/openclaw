@@ -40,7 +40,9 @@ describe("shared Wiki CLI read diagnostics", () => {
     for (const scenario of [
       "refused",
       "open failure",
-      "search failure",
+      "no provider",
+      "empty provider error",
+      "blank provider error",
       "information",
       "empty",
     ] as const) {
@@ -51,13 +53,22 @@ describe("shared Wiki CLI read diagnostics", () => {
       openProvider.mockReset();
       if (scenario === "open failure") {
         openProvider.mockRejectedValue(new Error(reason));
+      } else if (
+        ["no provider", "empty provider error", "blank provider error"].includes(scenario)
+      ) {
+        openProvider.mockResolvedValue({
+          provider: null,
+          error:
+            scenario === "empty provider error"
+              ? ""
+              : scenario === "blank provider error"
+                ? "   "
+                : undefined,
+        });
       } else {
         openProvider.mockResolvedValue({
           provider: {
             search: async () => {
-              if (scenario === "search failure") {
-                throw new Error(reason);
-              }
               return {
                 hits: [],
                 ...(scenario === "refused"
@@ -99,13 +110,18 @@ describe("shared Wiki CLI read diagnostics", () => {
         if (json) {
           expect(Array.isArray(JSON.parse(output))).toBe(true);
         }
-        if (["refused", "open failure", "search failure"].includes(scenario)) {
+        if (["refused", "open failure"].includes(scenario)) {
           expect(diagnostics).toContain(reason);
+        } else if (
+          ["no provider", "empty provider error", "blank provider error"].includes(scenario)
+        ) {
+          expect(diagnostics).toContain("Shared memory could not be searched");
+          expect(diagnostics).toContain("--corpus wiki");
         } else {
           expect(diagnostics).not.toContain("No record matched");
           expect(diagnostics).not.toContain(reason);
         }
-        expect(process.exitCode ?? 0).toBe(scenario === "search failure" ? 1 : 0);
+        expect(process.exitCode ?? 0).toBe(0);
       } finally {
         stdout.mockRestore();
         stderr.mockRestore();
@@ -113,6 +129,37 @@ describe("shared Wiki CLI read diagnostics", () => {
       }
     }
   });
+});
+
+it.each([false, true])("redacts unavailable-provider diagnostics (json=%s)", async (json) => {
+  const vault = await createVault({
+    initialize: true,
+    config: { search: { backend: "shared", corpus: "all" } },
+  });
+  const key = "sk-abcdefghijklmnopqrstuv";
+  const bearer = "fixture-bearer-abcdefghijklmnopqrstuvwxyz";
+  openProvider.mockResolvedValue({
+    provider: null,
+    error: `Shared backend unavailable. api_key=${key}; Authorization: Bearer ${bearer}`,
+  });
+  let diagnostics = "";
+  vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    diagnostics += String(chunk);
+    return true;
+  });
+  const program = new Command().exitOverride();
+  registerWikiCli(program, {
+    config: vault.config,
+    getAppConfig: () => ({ agents: { ownership: "explicit", entries: { main: {} } } }),
+  });
+  await program.parseAsync(
+    ["wiki", "search", "quartz", "--agent", "main", ...(json ? ["--json"] : [])],
+    { from: "user" },
+  );
+  expect(diagnostics).toContain("Shared backend unavailable");
+  expect(diagnostics).not.toContain(key);
+  expect(diagnostics).not.toContain(bearer);
 });
 
 it.each(["caller", "context", "backend", "retired"] as const)(

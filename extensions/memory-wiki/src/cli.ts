@@ -2,6 +2,7 @@ import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import type { Command } from "commander";
 import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { readRegularFile } from "openclaw/plugin-sdk/file-access-runtime";
 import { callGatewayFromCli } from "openclaw/plugin-sdk/gateway-runtime";
 import { resolveDefaultAgentId } from "openclaw/plugin-sdk/memory-host-core";
@@ -689,9 +690,8 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
         searchBackend: opts.backend,
         searchCorpus: opts.corpus,
         mode: opts.mode,
-        onUnavailable: (message, failed) => {
-          process.stderr.write(terminalText`${message}\n`);
-          process.exitCode = failed ? 1 : process.exitCode;
+        onUnavailable: (message) => {
+          process.stderr.write(terminalText`${formatErrorMessage(message)}\n`);
         },
       });
       writeOutput(formatJsonOrText(results, opts.json, renderWikiSearchResults));
