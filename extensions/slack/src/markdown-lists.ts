@@ -140,6 +140,14 @@ function resolveProseBareLinks(
   const resolved: MarkdownLinkSpan[] = [];
   for (const match of ir.text.slice(proseStart, proseEnd).matchAll(SLACK_INLINE_TOKEN)) {
     const start = proseStart + match.index;
+    const tokenEnd = start + match[0].length;
+    if (
+      ir.styles.some(
+        (span) => isCodeStyle(span.style) && span.start <= start && span.end >= tokenEnd,
+      )
+    ) {
+      continue;
+    }
     if (match[1] && !isAllowedSlackAngleToken(match[0]) && /:\/\/|www\.|@/iu.test(match[1])) {
       return undefined;
     }
@@ -334,7 +342,7 @@ export function renderSlackMarkdownTextBlock(
 ): KnownBlock[] | undefined {
   const text = renderSlackProse(ir, 0, ir.text.length, renderMrkdwn);
   return text && text.length <= SLACK_SECTION_TEXT_MAX
-    ? [{ type: "section", text: { type: "mrkdwn", text, verbatim: true } }]
+    ? [{ type: "section", text: { type: "mrkdwn", text, verbatim: true }, expand: true }]
     : undefined;
 }
 

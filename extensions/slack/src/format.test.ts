@@ -709,15 +709,17 @@ describe("Slack Markdown message lists", () => {
   });
 
   it("streams nested numbered lists as formatted text with their numbers", () => {
-    const markdown = "See https://example.com/a @here\n\n- Release\n  1. Stage\n  2. Deploy";
+    const markdown =
+      "See https://example.com/a @here\n\n- Release\n  1. Run `ssh <user@host>`\n  2. Deploy";
     expect(markdownToSlackStreamBlocks(markdown)).toEqual([
       {
         type: "section",
         text: {
           type: "mrkdwn",
-          text: "See <https://example.com/a|https://example.com/a> @here\n\n• Release\n  1. Stage\n  2. Deploy",
+          text: "See <https://example.com/a|https://example.com/a> @here\n\n• Release\n  1. Run `ssh &lt;user@host&gt;`\n  2. Deploy",
           verbatim: true,
         },
+        expand: true,
       },
     ]);
     expect(markdownToSlackStreamBlocks(`# Plan\n\n${markdown}`)).toBeUndefined();
