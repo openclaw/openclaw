@@ -1381,7 +1381,7 @@ test("keeps Serve backgrounds scoped to the verified profile", async () => {
 
         const other = "other@example.com";
         testTailscaleWhois.value = { login: other, name: "Other reader" };
-        expect((await read()).status).toBe(401);
+        expect((await read()).status).toBe(404);
         const admin = await tailscale(other, { prePairDevice: false, scopes: ["operator.admin"] });
         expectScopes(admin.connected, ["operator.admin"]);
         const foreign = await fetch(url, {
@@ -1416,10 +1416,38 @@ test("keeps a native device-token reconnect within its device and identity grant
   await configureTailscale();
   let deviceToken: string | undefined;
   let profileId: string | undefined;
+  const photo = readFileSync(
+    new URL("../../test/fixtures/media/roof-camera-sky.jpg", import.meta.url),
+  );
+  const sent = await saveMediaBuffer(photo, "image/jpeg");
+  const media = `/assistant-media?source=${encodeURIComponent(`media://inbound/${sent.id}`)}`;
+  const thumbnail = `${media}&variant=thumbnail&width=480`;
+  const nativeRead = (
+    server: GatewayServer,
+    route: string,
+    headerLogin = login,
+    extra: Record<string, string> = {},
+  ) => {
+    const { host, port } = tailscaleEndpoint(server);
+    return fetch(`http://${host}:${port}/__openclaw__${route}`, {
+      headers: {
+        ...extra,
+        authorization: `Bearer ${deviceToken}`,
+        "x-forwarded-for": "100.64.0.1",
+        "x-forwarded-proto": "https",
+        "x-forwarded-host": "gateway.tailnet.ts.net",
+        "tailscale-user-login": headerLogin,
+      },
+    });
+  };
   await withIdentityServer(async ({ server }) => {
     const { ws, connected } = await connectNative(server, { prePairDevice: true });
     profileId = await verifiedProfile(ws, connected);
     deviceToken = responseAuth(connected)?.deviceToken;
+
+    testTailscaleWhois.value = null;
+    expect((await nativeRead(server, thumbnail)).status).toBe(200);
+    testTailscaleWhois.value = { login, name: "Native Person" };
   });
   if (!deviceToken) {
     throw new Error("expected a Gateway-issued device token");
@@ -1439,36 +1467,20 @@ test("keeps a native device-token reconnect within its device and identity grant
     expect(responseAuth(connected)?.scopes).toContain("operator.admin");
     expect((await rpcReq(ws, "exec.approvals.get", {})).ok).toBe(true);
 
-    const photo = readFileSync(
-      new URL("../../test/fixtures/media/roof-camera-sky.jpg", import.meta.url),
-    );
     const upload = await rpcReq<{ asset: { assetId: string } }>(ws, "users.background.upload", {
       expectedAssetId: null,
       expectedPreference: null,
       imageBase64: photo.toString("base64"),
     });
-    const sent = await saveMediaBuffer(photo, "image/jpeg");
     const assetId = expectDefined(upload.payload?.asset.assetId, "saved background");
-    const { host, port } = tailscaleEndpoint(server);
-    const origin = `http://${host}:${port}/__openclaw__`;
-    const nativeRead = (route: string, headerLogin = login, extra: Record<string, string> = {}) =>
-      fetch(origin + route, {
-        headers: {
-          ...extra,
-          authorization: `Bearer ${deviceToken}`,
-          "x-forwarded-for": "100.64.0.1",
-          "x-forwarded-proto": "https",
-          "x-forwarded-host": "gateway.tailnet.ts.net",
-          "tailscale-user-login": headerLogin,
-        },
-      });
+    const read = (route: string, headerLogin = login, extra: Record<string, string> = {}) =>
+      nativeRead(server, route, headerLogin, extra);
     const background = `/users/background/${assetId}`;
-    const media = `/assistant-media?source=${encodeURIComponent(`media://inbound/${sent.id}`)}`;
-    expect((await nativeRead(background)).status).toBe(200);
-    const thumbnail = await nativeRead(`${media}&variant=thumbnail&width=480`);
-    expect(thumbnail.status).toBe(200);
-    expect(thumbnail.headers.get("content-type")).toMatch(/^image\//);
-    const meta = await nativeRead(`${media}&meta=1`);
+    expect((await read(background)).status).toBe(200);
+    const image = await read(thumbnail);
+    expect(image.status).toBe(200);
+    expect(image.headers.get("content-type")).toMatch(/^image\//);
+    const meta = await read(`${media}&meta=1`);
     expect(meta.status).toBe(200);
     const metadata = (await meta.json()) as { available?: boolean; mediaTicket?: string };
     expect(metadata.available).toBe(true);
@@ -1476,19 +1488,20 @@ test("keeps a native device-token reconnect within its device and identity grant
     const browserHeaders: Record<string, string>[] = [
       { origin: "https://untrusted.example.test" },
       { "sec-fetch-site": "cross-site" },
+      { origin: BROWSER_ORIGIN, "sec-fetch-site": "cross-site" },
     ];
     for (const browser of browserHeaders) {
-      expect((await nativeRead(background, login, browser)).status).toBe(401);
+      expect((await read(background, login, browser)).status).toBe(401);
     }
 
     testTailscaleWhois.value = { login: "other@example.com", name: "Other" };
-    expect((await nativeRead(background, "other@example.com")).status).toBe(401);
+    expect((await read(background, "other@example.com")).status).toBe(401);
     testTailscaleWhois.value = { login, name: "Native Person" };
 
     ws.close();
     expect(await waitForWsClose(ws, 1_000)).toBe(true);
-    expect((await nativeRead(background)).status).toBe(401);
-    expect((await nativeRead(media)).status).toBe(401);
+    expect((await read(background)).status).toBe(401);
+    expect((await read(media)).status).toBe(401);
   });
   await expectUnchangedPairing(identity.deviceId, ["operator.read"]);
 });

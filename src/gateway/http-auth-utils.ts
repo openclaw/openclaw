@@ -1,5 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -306,26 +309,27 @@ async function checkHttpOperatorCredentials(
           ingressAttribution.kind === "tailscale-serve"
         ) {
           const login = params.resolveDeviceLogin?.(verified.identity);
-          if (login) {
-            const identity = await ingressAttribution.verifyIdentity();
-            const nativeOriginFailure = authorizeHttpBrowserOrigin({
+          const fetchSite = normalizeLowercaseStringOrEmpty(browserOriginPolicy.fetchSite);
+          const browserAllowed =
+            (!fetchSite || fetchSite === "same-origin") &&
+            !authorizeHttpBrowserOrigin({
               authSurface: "http",
               browserOriginPolicy,
               isLocalClient: false,
               reason: "origin_not_allowed",
-              requireSameOriginFetchWithoutOrigin: browserOriginPolicy.fetchSite !== undefined,
               allowWildcardOrigin: false,
             });
-            nativeAppLogin = nativeOriginFailure
-              ? nativeOriginFailure
-              : identity && matchesVerifiedIdentity(login, identity.login)
-                ? {
-                    ok: true,
-                    method: "device-token",
-                    user: identity.login,
-                    tailscaleIdentity: identity,
-                  }
-                : { ok: false, reason: "device_token_mismatch" };
+          const identity =
+            login && browserAllowed ? await ingressAttribution.verifyIdentity() : undefined;
+          if (login && identity) {
+            nativeAppLogin = matchesVerifiedIdentity(login, identity.login)
+              ? {
+                  ok: true,
+                  method: "device-token",
+                  user: identity.login,
+                  tailscaleIdentity: identity,
+                }
+              : { ok: false, reason: "device_token_mismatch" };
           }
         }
         if (verified && nativeAppLogin?.ok === false) {
