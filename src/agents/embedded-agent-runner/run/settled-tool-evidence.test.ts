@@ -333,6 +333,38 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
     },
   );
 
+  it.each([
+    ["same response", { responseId: "one" }, { responseId: "one" }, true],
+    ["late response ID", { turnId: "turn" }, { turnId: "turn", responseId: "one" }, true],
+    ["new response", { responseId: "one" }, { responseId: "two" }, false],
+    ["unidentified fragment", {}, {}, false],
+    [
+      "new batch",
+      { responseId: "one" },
+      { responseId: "one", content: toolAssistant(["shared", "write"]).content },
+      false,
+    ],
+  ] as const)(
+    "checks a late write result after a streamed fragment (%s)",
+    (_, first, tail, settled) => {
+      const issued = textAssistant(undefined, {
+        ...first,
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", name: "write", id: "shared", arguments: {}, async: true }],
+      });
+      const attempt = makeAttempt({
+        itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+        lastAssistant: issued,
+        messagesSnapshot: [
+          issued,
+          textAssistant(undefined, tail),
+          makeTextToolResult("shared", "write", "Saved", false, 1),
+        ],
+      });
+      expect(resolveSettledToolBatchEvidence(attempt).allToolsProvenSettled).toBe(settled);
+    },
+  );
+
   it("does not use a settled prior-turn batch to authorize idle-timeout finalization", () => {
     const instruction = continuation(makeSettledIdleWriteAttempt({ stalePriorTurn: true }), {
       timedOut: true,

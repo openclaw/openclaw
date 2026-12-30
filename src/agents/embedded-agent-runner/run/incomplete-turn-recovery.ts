@@ -323,6 +323,24 @@ function readSettledToolCalls(
   });
 }
 
+function isClosingToolFragment(
+  issued: EmbeddedRunAttemptResult["currentAttemptAssistant"],
+  fragment: NonNullable<EmbeddedRunAttemptResult["currentAttemptAssistant"]>,
+): boolean {
+  if (
+    !issued?.content.some((block) => block?.type === "toolCall" && block.async) ||
+    readSettledToolCalls(fragment).length > 0
+  ) {
+    return false;
+  }
+  const responseId = issued.responseId?.trim();
+  if (responseId && fragment.responseId?.trim()) {
+    return responseId === fragment.responseId.trim();
+  }
+  const turnId = issued.turnId?.trim();
+  return Boolean(turnId && turnId === fragment.turnId?.trim());
+}
+
 /** Runtime notice that resumes a transcript cut off at the provider's output limit. */
 export function buildOutputLimitNoticeText(toolCallId: string | undefined): string {
   return (
@@ -437,7 +455,7 @@ export function resolveSettledToolBatchEvidence(
     const message = snapshot[i];
     if (
       !message ||
-      message.role === "assistant" ||
+      (message.role === "assistant" && !isClosingToolFragment(assistant, message)) ||
       (message.role === "user" && !(run && isSteeredInputForRun(message, run)))
     ) {
       break;
