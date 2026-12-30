@@ -79,6 +79,39 @@ struct ChatMathBlockViewTests {
         }
     }
 
+    @Test func `display math stays on one line in a slightly narrow frame`() async throws {
+        _ = NSApplication.shared
+        let host = NSHostingView(rootView: ChatMarkdownRenderer(
+            text: #"""
+            $$
+            e \le 0.001 \quad\text{and}\quad p_{99} < 250\,ms
+            $$
+            """#,
+            context: .assistant,
+            variant: .standard,
+            textColor: .primary))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(800))
+        host.layoutSubtreeIfNeeded()
+
+        let label = try #require(Self.mathLabel(in: host))
+        let typesetSize = label.fittingSize
+        label.frame.size = CGSize(width: typesetSize.width - 1, height: typesetSize.height)
+        label.needsLayout = true
+        label.layoutSubtreeIfNeeded()
+        let laidOut = try #require(label.displayList)
+        #expect(
+            laidOut.ascent + laidOut.descent <= typesetSize.height + 0.5,
+            "laid out \(laidOut.ascent + laidOut.descent) in \(typesetSize)")
+    }
+
     private static func mathLabel(in view: NSView) -> MTMathUILabel? {
         if let label = view as? MTMathUILabel { return label }
         return view.subviews.lazy.compactMap { Self.mathLabel(in: $0) }.first

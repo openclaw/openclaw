@@ -390,13 +390,11 @@ extension ChatMathPlatformView {
         view.displayErrorInline = false
         view.labelMode = .display
         view.textAlignment = .center
-        #if os(iOS)
         // Never wrap: a frame rounded a fraction narrower than the equation would push its last term
         // onto a second line that the one-line frame clips. The scroll view pans wide equations.
         if view.preferredMaxLayoutWidth != 100_000 {
             view.preferredMaxLayoutWidth = 100_000
         }
-        #endif
         view.fontSize = self.fontSize
         view.textColor = MTColor(self.textColor)
         if view.latex != self.latex {
