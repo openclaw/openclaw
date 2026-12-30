@@ -100,7 +100,8 @@ export function replyBlockSeparator(
   if (!open) {
     if (
       isMarkdownFenceOpener(state.pendingFenceFragment) &&
-      (!isMarkdownFenceOpener(state.pendingFenceFragment + line) || /\S[ \t]+\S/.test(line))
+      (!isMarkdownFenceOpener(state.pendingFenceFragment + line) ||
+        !/^[\w.+#~-]*[ \t]*\r?$/.test(line))
     ) {
       return "\n";
     }
@@ -345,6 +346,7 @@ export function joinSelectedReplyBlocks<T>(
   content: readonly unknown[],
   selected: readonly T[],
   text: (block: T) => string,
+  enforceFinalTag = false,
 ) {
   const groups: string[] = [];
   let parts: string[] = [];
@@ -355,7 +357,12 @@ export function joinSelectedReplyBlocks<T>(
       parts.push(text(next));
       index++;
     } else if (parts.length) {
-      groups.push(joinReplyBlocks(parts));
+      const group = joinReplyBlocks(parts);
+      groups.push(
+        enforceFinalTag && index < selected.length && group.includes("<")
+          ? splitTrailingBlockTagFragment(group, buildCodeSpanIndex(group).isInside).text
+          : group,
+      );
       parts = [];
     }
   }

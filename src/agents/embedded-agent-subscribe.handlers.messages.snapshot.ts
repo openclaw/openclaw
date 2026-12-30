@@ -75,6 +75,9 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
       const previousIndex = parts.at(-1)?.index;
       const contiguous =
         previousIndex === undefined || index === undefined || index === previousIndex + 1;
+      if (!contiguous && ctx.params.enforceFinalTag) {
+        state.pendingTagFragment = undefined;
+      }
       const separator = !contiguous
         ? "\n"
         : protocol.sourceText

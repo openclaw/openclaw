@@ -127,6 +127,17 @@ export function scanLegacyBracketToolCallBlocks(
 ): LegacyBracketBlockScan {
   let result = "";
   let cursor = 0;
+  const xml: Array<{ start: number; end: number }> = [];
+  if (text.includes("<") && LEGACY_BRACKET_TOOL_BLOCK_QUICK_RE.test(text)) {
+    stripToolCallXmlTagsInternal(
+      text,
+      { stripFunctionCallsXmlPayloads: true },
+      false,
+      () => codeRegions,
+      undefined,
+      (start, end) => xml.push({ start, end }),
+    );
+  }
   const pendingStart = text.lastIndexOf("[");
   const pendingTail =
     pendingStart > text.lastIndexOf("]")
@@ -141,9 +152,8 @@ export function scanLegacyBracketToolCallBlocks(
     if (
       openStart < cursor ||
       isInsideCode(openStart, codeRegions) ||
-      INTERNAL_TRACE_LINE_RE.test(
-        text.slice(text.lastIndexOf("\n", openStart) + 1, openStart).trim(),
-      )
+      isInsideCode(openStart, xml) ||
+      isInAssistantTraceLine(text, openStart)
     ) {
       continue;
     }
@@ -166,6 +176,8 @@ export function scanLegacyBracketToolCallBlocks(
     const payload = text.slice(payloadStart, closeMatch?.index);
     const isToolPayload = isResult
       ? /^\s*[{[]/.test(payload) ||
+        (payload.trimStart().startsWith('"') &&
+          consumeJsonish(payload, 0) === payload.trimEnd().length) ||
         /\b(?:tool|result|output|content)\s*=>/i.test(payload) ||
         /\b(?:tool|result|output|content)\s*:/i.test(payload)
       : /\btool\s*=>\s*["'][A-Za-z_][A-Za-z0-9_.:-]{0,119}["']/i.test(payload) &&

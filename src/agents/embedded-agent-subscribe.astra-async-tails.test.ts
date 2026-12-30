@@ -1359,6 +1359,30 @@ it.each<{
   { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
   { text: "NO_REPLY", recover: false, delivered: [] },
   {
+    text: '[TOOL_RESULT] "<final>internal output</final>" [/TOOL_RESULT]',
+    recover: true,
+    delivered: [answer],
+  },
+  {
+    text: ["```", "console.log(42);\n```"],
+    enforce: false,
+    recover: false,
+    delivered: ["```\nconsole.log(42);\n```"],
+  },
+  ...splitAtEveryBoundary("<final>").map(([left, right]) => ({
+    text: [
+      left,
+      {
+        type: "text" as const,
+        text: "Checking.",
+        textSignature: JSON.stringify({ v: 1, id: "gap", phase: "commentary" }),
+      },
+      right + "Done</final>",
+    ],
+    recover: true,
+    delivered: [answer],
+  })),
+  {
     text: [
       "<fin",
       {
@@ -1712,6 +1736,7 @@ it.each<{
       "<final>Counter B.</final>",
     ],
     "Tool result: <think>\n<final>Counter B.</final>",
+    '<tool_call>{"query":"[TOOL_RESULT] output: pending"}</tool_call><final>Counter B.</final>[TOOL_RESULT] output: ok [/TOOL_RESULT]',
     '[Tool Result for ID lookup]\n{"output":"<final>~~~text"}\n<final>Counter B.</final>',
     "[TOOL_RESULT] output: <tool_call>{} [/TOOL_RESULT]\n<final>Counter B.</final>\n<tool_call>{}</tool_call>",
     "Tool result: <tool_call>{}\n<final>Counter B.</final>\n<tool_call>{}</tool_call>",

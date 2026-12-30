@@ -63,7 +63,7 @@ export function resolvePostToolAnswer(
     }
     answer.push(block);
   }
-  const source = joinSelectedReplyBlocks(content, answer, (block) => block.text);
+  const source = joinSelectedReplyBlocks(content, answer, (block) => block.text, enforceFinalTag);
   const reply = resolveReplyDisposition(source, enforceFinalTag);
   if (reply.disposition === "visible") {
     return {
