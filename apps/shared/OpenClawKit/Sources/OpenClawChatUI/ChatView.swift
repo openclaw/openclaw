@@ -1804,9 +1804,10 @@ extension OpenClawChatView {
               asked || self.scroll.pinnedHistory == nil && self.scroll.isAtLiveEdge,
               let joined = self.viewModel.transcriptMessages.last(where: { left.contains($0.id) })
         else { return }
-        if asked {
-            self.scroll.releaseHistory()
-            self.scroll.hasNewerContentBelow = false
+        // Far from the end the new row is not laid out, so nothing would bring it into view.
+        if asked, self.scroll.pinnedHistory != nil || !self.scroll.isAtLiveEdge {
+            self.jumpToLatest()
+            return
         }
         self.scroll.readingPosition.turnSent(
             joined.presentationID,
@@ -1816,19 +1817,23 @@ extension OpenClawChatView {
     }
     #endif
 
+    private func jumpToLatest() {
+        self.scroll.followTarget = .latest
+        self.scroll.hasNewerContentBelow = false
+        #if os(iOS)
+        self.scroll.releaseHistory()
+        self.scroll.isUserScrolling = false
+        self.scroll.readingPosition.jumpToLatest()
+        #else
+        self.moveScrollPosition(to: self.scrollerBottomID)
+        #endif
+    }
+
     private var jumpToLatestButton: some View {
         Button {
             self.isSearchPresented = false
             self.searchMessageID = nil
-            self.scroll.followTarget = .latest
-            self.scroll.hasNewerContentBelow = false
-            #if os(iOS)
-            self.scroll.releaseHistory()
-            self.scroll.isUserScrolling = false
-            self.scroll.readingPosition.jumpToLatest()
-            #else
-            self.moveScrollPosition(to: self.scrollerBottomID)
-            #endif
+            self.jumpToLatest()
         } label: {
             ChatJumpToLatestLabel()
         }
