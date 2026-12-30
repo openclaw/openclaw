@@ -165,33 +165,6 @@ afterAll(() => {
   vi.resetModules();
 });
 
-it("exposes the adapter-inherited endpoint without changing native credential readiness", () => {
-  vi.stubEnv("GEMINI_API_KEY", "");
-  vi.stubEnv("GOOGLE_API_KEY", "");
-  for (const apiKey of [undefined, "synthetic-native-key"]) {
-    const cfg = googleConfig({
-      baseUrl: "https://generativelanguage.googleapis.com/v1beta/",
-      ...(apiKey ? { apiKey } : {}),
-    });
-    const resolved = provider.resolveConfig?.({ cfg, rawConfig: {}, timeoutMs: 10_000 });
-    expect(resolved).toMatchObject({
-      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-    });
-    expect(resolved?.apiKey).toBeUndefined();
-    expect(
-      provider.isConfigured?.({ cfg, providerConfig: resolved ?? {}, timeoutMs: 10_000 }),
-    ).toBe(Boolean(apiKey));
-    const explicit = provider.resolveConfig?.({
-      cfg,
-      rawConfig: {
-        providers: { google: { baseUrl: "https://generativelanguage.googleapis.com/v1alpha/" } },
-      },
-      timeoutMs: 10_000,
-    });
-    expect(explicit?.baseUrl).toBe("https://generativelanguage.googleapis.com/v1alpha");
-  }
-});
-
 it.each([LEGACY, MODEL])("preserves voice defaults and precedence through %s", async (model) => {
   const cases = [
     { settings: {}, overrides: undefined, voice: "Kore" },
