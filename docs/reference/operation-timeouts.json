@@ -257,7 +257,7 @@
     {"surface":"flag","key":"waitfordownload --timeout-ms","unit":"ms","fallback":"runtime-dependent","locations":["extensions/browser/src/cli/browser-cli-actions-input/register.ts:328"]},
     {"surface":"flag","key":"wizard --timeout","unit":"s","fallback":"set by caller or enclosing policy","locations":["src/cli/update-cli.ts:559"]},
     {"surface":"operation","key":"conversation-label","unit":"ms","fallback":15000,"locations":["src/auto-reply/reply/conversation-label-generator.ts:304"]},
-    {"surface":"operation","key":"gateway.chat-history-wait","unit":"ms","fallback":3000,"locations":["src/gateway/server-methods/chat-send-admission.ts:596"]},
+    {"surface":"operation","key":"gateway.chat-history-wait","unit":"ms","fallback":3000,"locations":["src/gateway/server-methods/chat-send-admission.ts:599"]},
     {"surface":"operation","key":"gateway.cron-add-naming","unit":"ms","fallback":5000,"locations":["src/gateway/server-methods/cron-add.ts:250"]},
     {"surface":"operation","key":"gateway.discussion-title-wait","unit":"ms","fallback":10000,"locations":["src/gateway/server-methods/session-discussion.ts:115"]},
     {"surface":"operation","key":"infra.native-broker-idle","unit":"ms","fallback":60000,"locations":["src/infra/worker-native-lifecycle.ts:394"]},
