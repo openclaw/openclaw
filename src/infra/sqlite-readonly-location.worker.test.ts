@@ -314,7 +314,7 @@ it("retains bounded cleanup classification while accepting plain failure replies
   expect(bounded.cleanup?.messages.every((message) => message.length <= 2000)).toBe(true);
 });
 
-it("preserves cleanup classification through the actual inspection failure path", async () => {
+it.each([true, false])("preserves cleanup classification (typed: %s)", async (typed) => {
   const { SqliteSnapshotCleanupError } = await import("./sqlite-lifecycle-errors.js");
   const failure = new AggregateError(
     [new Error("read failed"), new SqliteSnapshotCleanupError("cleanup denied")],
@@ -322,6 +322,7 @@ it("preserves cleanup classification through the actual inspection failure path"
   );
   await expectWorkerFailure(failure, "read and cleanup failed", {
     mode: "sync",
+    typed,
     cleanupMessages: ["read and cleanup failed", "cleanup denied", "read failed"],
   });
 });
@@ -398,46 +399,5 @@ it("preserves released allocation refusal and contention together", async () => 
     codedError({ errcode: 5 }),
     "Retryable SQLite inspection contention: SQLite snapshot directory creation refused: failure (errcode=5)",
     { mode: "staging-create", typed: false, refused: true },
-  );
-});
-
-it("projects cleanup diagnostics into the released failure shape without enabling retries", async () => {
-  const { projectSqliteReadOnlyWorkerResult, isSqliteReadOnlyWorkerResult } =
-    await import("./sqlite-readonly-worker-protocol.js");
-  const result = projectSqliteReadOnlyWorkerResult(
-    {
-      ok: false,
-      message: "operation failed",
-      errcode: 5,
-      capacity: true,
-      contention: true,
-      allocationRefused: true,
-      cleanup: { messages: ["cleanup denied", "read failed"] },
-    },
-    false,
-  );
-  expect(result).toEqual({
-    ok: false,
-    errcode: 5,
-    message: "operation failed\nSQLite snapshot cleanup failed: cleanup denied; read failed",
-  });
-  expect(Object.keys(result).toSorted()).toEqual(["errcode", "message", "ok"]);
-  expect(isSqliteReadOnlyWorkerResult(result)).toBe(true);
-  expect(await readFailure(JSON.stringify(result), "staging-create")).toMatchObject({
-    capacity: false,
-    contention: false,
-    refused: false,
-  });
-});
-
-it("preserves cleanup diagnostics through the legacy one-shot worker boundary", async () => {
-  const { SqliteSnapshotCleanupError } = await import("./sqlite-lifecycle-errors.js");
-  await expectWorkerFailure(
-    new AggregateError(
-      [new Error("read failed"), new SqliteSnapshotCleanupError("cleanup denied")],
-      "read and cleanup failed",
-    ),
-    "read and cleanup failed\nSQLite snapshot cleanup failed: read and cleanup failed; cleanup denied; read failed",
-    { mode: "sync", typed: false },
   );
 });

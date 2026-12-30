@@ -82,17 +82,12 @@ export function projectSqliteReadOnlyWorkerResult(
   if (result.ok || typedFailures) {
     return result;
   }
-  const { capacity, contention, allocationRefused, cleanup, ...failure } = result;
+  const { capacity, contention, allocationRefused, ...failure } = result;
   const prefix =
     (capacity ? "SQLite snapshot capacity unavailable: " : "") +
     (contention ? "Retryable SQLite inspection contention: " : "") +
     (allocationRefused ? "SQLite snapshot directory creation refused: " : "");
-  return {
-    ...failure,
-    message: cleanup
-      ? `${failure.message}\nSQLite snapshot cleanup failed: ${cleanup.messages.join("; ")}`
-      : `${prefix}${failure.message}`,
-  };
+  return failure.cleanup ? failure : { ...failure, message: prefix + failure.message };
 }
 
 export class SqliteReadOnlyInspectionContentionError extends Error {}

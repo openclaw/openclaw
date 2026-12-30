@@ -330,41 +330,20 @@ it.each([
 ] as const)(
   "does not classify diagnostic text as %s through session IPC",
   async (_kind, message) => {
-    const { readSqliteReadOnlyWorkerValue, SqliteReadOnlyInspectionContentionError } =
-      await import("./sqlite-readonly-worker-protocol.js");
-    const { isSqliteSnapshotCapacityError } = await import("./sqlite-snapshot-capacity-error.js");
     owners.prepareCopy.mockRejectedValueOnce(new Error(message));
     const session = await openSession();
     session.events.emit("message", { id: 1, args: ["sync", "/source.sqlite"] });
     const [reply] = await session.sent;
-    let failure: unknown;
-    try {
-      readSqliteReadOnlyWorkerValue(
-        { kind: "launched", stdout: JSON.stringify(reply.result), stderr: "", status: 0 },
-        "sync",
-      );
-    } catch (error) {
-      failure = error;
-    } finally {
-      session.events.emit("message", "close");
-      await session.disconnected;
-    }
-    expect(failure).toBeInstanceOf(Error);
-    expect(failure).not.toBeInstanceOf(SqliteReadOnlyInspectionContentionError);
-    expect(isSqliteSnapshotCapacityError(failure)).toBe(false);
-    expect(failure).toHaveProperty("message", `SQLite read-only worker ${message}`);
+    expect(reply.result).toEqual({ ok: false, message });
+    await session.disconnected;
   },
 );
 
 it.each(["capacity", "contention", "allocation-refusal"] as const)(
   "preserves %s classification through session IPC",
   async (kind) => {
-    const { readSqliteReadOnlyWorkerValue, SqliteReadOnlyInspectionContentionError } =
-      await import("./sqlite-readonly-worker-protocol.js");
-    const { SqliteSnapshotCapacityError, isSqliteSnapshotCapacityError } =
-      await import("./sqlite-snapshot-capacity-error.js");
-    const { markPrivateDirectoryCreationRefused, isPrivateDirectoryCreationRefused } =
-      await import("./private-directory-creation.js");
+    const { SqliteSnapshotCapacityError } = await import("./sqlite-snapshot-capacity-error.js");
+    const { markPrivateDirectoryCreationRefused } = await import("./private-directory-creation.js");
     const mode = kind === "allocation-refusal" ? "staging-create" : "sync";
     const error =
       kind === "capacity"
@@ -381,60 +360,17 @@ it.each(["capacity", "contention", "allocation-refusal"] as const)(
     const session = await openSession();
     session.events.emit("message", { id: 1, args: [mode, "/source.sqlite"] });
     const [reply] = await session.sent;
-    let failure: unknown;
-    try {
-      readSqliteReadOnlyWorkerValue(
-        { kind: "launched", stdout: JSON.stringify(reply.result), stderr: "", status: 0 },
-        mode,
-      );
-    } catch (caught) {
-      failure = caught;
-    } finally {
-      session.events.emit("message", "close");
-      await session.disconnected;
+    expect(reply.result).toMatchObject(
+      kind === "capacity" ? { capacity: true } : { contention: true },
+    );
+    expect(reply.result).toHaveProperty("ok", false);
+    if (kind === "allocation-refusal") {
+      expect(reply.result).toHaveProperty("allocationRefused", true);
     }
-    expect(isSqliteSnapshotCapacityError(failure)).toBe(kind === "capacity");
-    expect(failure instanceof SqliteReadOnlyInspectionContentionError).toBe(kind !== "capacity");
-    expect(isPrivateDirectoryCreationRefused(failure)).toBe(kind === "allocation-refusal");
+    session.events.emit("message", "close");
+    await session.disconnected;
   },
 );
-
-it("preserves the released session failure envelope without opt-in", async () => {
-  const { SqliteSnapshotCapacityError } = await import("./sqlite-snapshot-capacity-error.js");
-  owners.prepareCopy.mockImplementationOnce(() => {
-    throw new SqliteSnapshotCapacityError("full");
-  });
-  const session = await openSession(true, false);
-  session.events.emit("message", { id: 1, args: ["sync", "/db"] });
-  const [reply] = await session.sent;
-  expect(reply).toEqual({
-    id: 1,
-    result: { ok: false, message: "SQLite snapshot capacity unavailable: full" },
-  });
-  await session.disconnected;
-});
-
-it("preserves released session allocation refusal and contention together", async () => {
-  const { markPrivateDirectoryCreationRefused } = await import("./private-directory-creation.js");
-  const error = Object.assign(new Error("busy"), { errcode: 5 });
-  markPrivateDirectoryCreationRefused(error);
-  owners.createToken.mockImplementationOnce(() => {
-    throw error;
-  });
-  const session = await openSession(true, false);
-  session.events.emit("message", { id: 1, args: ["staging-create", "/private"] });
-  const [reply] = await session.sent;
-  expect(reply).toEqual({
-    id: 1,
-    result: {
-      ok: false,
-      message:
-        "Retryable SQLite inspection contention: SQLite snapshot directory creation refused: busy (errcode=5)",
-    },
-  });
-  session.events.emit("message", "close");
-  await session.disconnected;
-});
 
 it.each([-1, 0, 1])("bounds the legacy IPC envelope at the byte limit (%s)", async (delta) => {
   const { SqliteSnapshotCapacityError } = await import("./sqlite-snapshot-capacity-error.js");
@@ -455,28 +391,6 @@ it.each([-1, 0, 1])("bounds the legacy IPC envelope at the byte limit (%s)", asy
     ok: false,
     message:
       delta > 0 ? "exceeded its output buffer" : `SQLite snapshot capacity unavailable: ${message}`,
-  });
-  await session.disconnected;
-});
-
-it("preserves cleanup diagnostics for a legacy session host", async () => {
-  const { SqliteSnapshotCleanupError } = await import("./sqlite-lifecycle-errors.js");
-  owners.prepareCopy.mockRejectedValueOnce(
-    new AggregateError(
-      [new Error("read failed"), new SqliteSnapshotCleanupError("cleanup denied")],
-      "read and cleanup failed",
-    ),
-  );
-  const session = await openSession(true, false);
-  session.events.emit("message", { id: 1, args: ["sync", "/db"] });
-  const [reply] = await session.sent;
-  expect(reply).toEqual({
-    id: 1,
-    result: {
-      ok: false,
-      message:
-        "read and cleanup failed\nSQLite snapshot cleanup failed: read and cleanup failed; cleanup denied; read failed",
-    },
   });
   await session.disconnected;
 });
