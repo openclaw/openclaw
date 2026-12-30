@@ -844,7 +844,7 @@ function passiveQueueTiming(
 const queuedToolArrivals = new WeakMap<object, ToolArrival[]>();
 
 function queueToolTiming(group: object, source: object, start: number, end: number) {
-  const timing = assistantEventTimes.get(source);
+  const timing = resolveAssistantTiming(source);
   if (!timing) {
     return;
   }

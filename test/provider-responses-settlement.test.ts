@@ -1890,9 +1890,11 @@ it.each(
   ["sdk", "runner"].flatMap((wrapper) =>
     [false, true].flatMap((timingEnabled) =>
       ([false, true, "late", "unset", "prequeued"] as const).flatMap((reader) =>
-        (reader || timingEnabled
-          ? ["plain"]
-          : ["plain", "held first", "held last", "live first", "buffered first"]
+        (reader === "unset" && timingEnabled
+          ? ["plain", "layered"]
+          : reader || timingEnabled
+            ? ["plain"]
+            : ["plain", "held first", "held last", "live first", "buffered first"]
         ).map((delivery) => ({ wrapper, timingEnabled, reader, delivery })),
       ),
     ),
@@ -1942,11 +1944,34 @@ it.each(
     source.push({ type: "text_delta", contentIndex: 0, delta: marker });
     const observed = timingEnabled || reader === true || reader === "late";
     const independent = observed && !timingEnabled;
-    const mixed = delivery !== "plain";
+    const layered = delivery === "layered";
+    const mixed = delivery !== "plain" && !layered;
     const whitespace = independent || reader === "prequeued" || delivery.startsWith("held");
     const bufferedFirst = delivery === "held first" || delivery === "buffered first";
     const fragments = whitespace ? ["  ", '{"path":"here"}'] : ['{"path":', '"here"}'];
     for (const [i, delta] of fragments.entries()) {
+      if (layered && !i) {
+        const raw = createAssistantMessageEventStream();
+        const inner = await wrapStreamFnPromoteStandaloneTextToolCalls(
+          () => raw,
+          new Set(["read"]),
+        )(openRouterModel, { messages: [] });
+        raw.push({ type: "text_delta", contentIndex: 0, delta: marker }, start + 10);
+        raw.push(
+          { type: "toolcall_delta", contentIndex: 1, partial: message, delta: "  " },
+          start + 20,
+        );
+        raw.push({ type: "toolcall_delta", contentIndex: 1, partial: message, delta }, start + 40);
+        raw.push({ type: "done", reason: "toolUse", message }, start + 50);
+        for await (const event of inner) {
+          if (event.type === "toolcall_delta") {
+            const copy = { ...event, contentIndex: 1, partial: message };
+            copyAssistantEventTimes(event, copy);
+            source.push(copy);
+          }
+        }
+        continue;
+      }
       clock.mockReturnValue(start + (i === 0 ? 40 : 70));
       source.push(
         {
@@ -1969,6 +1994,7 @@ it.each(
         received.push({
           delta: event.delta,
           buffered: Boolean(event.buffered),
+          first: times && times.first - start,
           timed: times !== undefined,
           arrivals: times?.toolArrivals?.map((part) => [part.timing.first - start, part.visible]),
         });
@@ -1977,8 +2003,9 @@ it.each(
     expect((await stream.result()).content).toEqual([tool]);
     expect(received).toEqual([
       {
-        delta: whitespace ? '  {"path":"here"}' : '{"path":"here"}',
+        delta: whitespace || layered ? '  {"path":"here"}' : '{"path":"here"}',
         buffered: delivery === "held last" || delivery === "buffered first",
+        first: observed ? (whitespace ? 70 : 40) : undefined,
         timed: observed,
         arrivals: observed
           ? [
