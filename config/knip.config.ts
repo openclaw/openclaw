@@ -301,6 +301,7 @@ const repositoryScriptEntries = [
   "test/helpers/macos-mlx-settings-producer.ts!",
   "scripts/check-composite-action-input-interpolation.mjs!",
   "scripts/check-control-ui-performance.mts!",
+  "scripts/check-source-comments.mts!",
   "scripts/check-control-ui-setting-ids.mts!",
   "scripts/check-configurable-timeouts.mts!",
   "scripts/generate-operation-timeout-catalog.mts!",
