@@ -119,6 +119,7 @@ it("adds worktrees from a managed Btrfs template", (context) =>
     git(repo, "config", "includeIf.onbranch:external.path", condition);
     expect(agentGit("worktree", "add", "-b", "external", "../external", second).status).toBe(0);
     expect(await fs.readFile(path.join(root, "external", "kept"), "utf8")).toBe("kept\r\n");
+    git(repo, "config", "--unset", "includeIf.onbranch:external.path");
 
     const shim = path.join(root, "bin", "git");
     const add = '"$0" worktree add --detach "$@"';
