@@ -1463,7 +1463,6 @@
   overscroll-behavior-inline: contain;
 }
 
-
 .chat-text :where(.markdown-diagram-viewport .markdown-inline-image-button) {
   margin-top: 0;
 }
