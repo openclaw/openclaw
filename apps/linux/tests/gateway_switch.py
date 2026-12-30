@@ -385,26 +385,48 @@ class GatewaySwitchFixture(GatewayFixture):
         receiver.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/link-received"\n')
         receiver.chmod(0o700)
         received = Path.home() / "link-received"
+
+        def restart_with_receiver(handler_id, *, offline=False):
+            selected = preferences.read_bytes()
+            saved = generated.read_bytes()
+            expect_handler(handler_id)
+            unavailable = receiver.with_suffix(".offline")
+            if offline:
+                receiver.rename(unavailable)
+            app = restart()
+            wait("Studio Gateway", "heading")
+            wait("Selected: Studio Gateway")
+            if offline:
+                unavailable.rename(receiver)
+            if preferences.read_bytes() != selected or generated.read_bytes() != saved:
+                raise RuntimeError(f"Restart displaced the selected command for {handler_id}")
+            self.chrome.command("gio", "open", "openclaw://dashboard")
+            self.chrome.until(lambda: received.exists() and received.read_text() == "openclaw://dashboard\n",
+                              f"URL delivered to the selected command for {handler_id}")
+            received.unlink()
+            return app
+
         for stale in (launcher, generated):
             working = alternate / stale.name
             working.write_text(
                 f"[Desktop Entry]\nType=Application\nName=Link Router\nExec={receiver.name} %u\nMimeType={mime};\n"
             )
-            selected = f"[Default Applications]\n{mime}={stale.name};\n".encode()
-            preferences.write_bytes(selected)
-            expect_handler(stale.name)
-            app = restart()
-            wait("Studio Gateway", "heading")
-            wait("Selected: Studio Gateway")
-            if preferences.read_bytes() != selected or generated.read_text() != old_entry:
-                raise RuntimeError(f"Restart displaced the working copy of {stale.name}")
-            self.chrome.command("gio", "open", "openclaw://dashboard")
-            self.chrome.until(lambda: received.exists() and received.read_text() == "openclaw://dashboard\n",
-                              f"URL delivered to the working copy of {stale.name}")
-            received.unlink()
+            preferences.write_text(f"[Default Applications]\n{mime}={stale.name};\n")
+            app = restart_with_receiver(stale.name)
+            app = restart_with_receiver(stale.name, offline=True)
             working.unlink()
-        (installed / binary.name).symlink_to(binary)
         record("restart preserves working launchers shadowed by stale copies of the same ID")
+
+        # A user can edit the generated entry to launch a wrapper with the
+        # original executable's name. Its file identity is different.
+        wrapper = installed / binary.name
+        receiver.rename(wrapper)
+        generated.write_text(old_entry.replace(f'"{previous}"', str(wrapper)))
+        preferences.write_bytes(single_default)
+        app = restart_with_receiver(generated.name)
+        wrapper.unlink()
+        wrapper.symlink_to(binary)
+        record("restart keeps a user wrapper with the same executable name")
 
         def stale_registration():
             os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"

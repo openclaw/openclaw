@@ -49,10 +49,12 @@ fn generated_target(
         return None;
     }
     let name = path.file_name()?;
-    if name == binary || name == product || Some(name) == target.file_name() {
+    if (name == binary || name == product || Some(name) == target.file_name())
+        && same_or_missing(&path, target)
+    {
         return Some(path);
     }
-    // Recognize the product and versioned release names across upgrades.
+    // Shipped AppImages may both exist during a version upgrade.
     let image = name.to_str()?.strip_suffix(".AppImage")?;
     if image == product {
         return Some(path);
@@ -66,9 +68,25 @@ fn generated_target(
 }
 
 #[cfg(target_os = "linux")]
-fn has_desktop_id(dir: &Path, id: &str) -> std::io::Result<bool> {
+fn same_or_missing(previous: &Path, target: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    // A live wrapper can have our exact executable name. Leave it alone,
+    // including dangling symlinks, without reading or executing the target.
+    if previous == target {
+        return true;
+    }
+    match std::fs::symlink_metadata(previous) {
+        Ok(old) => std::fs::metadata(target)
+            .is_ok_and(|new| (old.dev(), old.ino()) == (new.dev(), new.ino())),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn has_other_entry(dir: &Path, id: &str, candidate: &Path) -> std::io::Result<bool> {
     let file = dir.join(id);
-    if file.is_symlink() || file.try_exists()? {
+    if file != candidate && (file.is_symlink() || file.try_exists()?) {
         return Ok(true);
     }
     // A hyphen in an XDG desktop ID can be a path separator. Check only
@@ -79,7 +97,7 @@ fn has_desktop_id(dir: &Path, id: &str) -> std::io::Result<bool> {
             continue;
         }
         let subdir = dir.join(prefix);
-        if subdir.is_dir() && has_desktop_id(&subdir, &id[index + 1..])? {
+        if subdir.is_dir() && has_other_entry(&subdir, &id[index + 1..], candidate)? {
             return Ok(true);
         }
     }
@@ -98,14 +116,19 @@ enum Registration {
 const DEFAULTS: &str = "Default Applications";
 
 #[cfg(target_os = "linux")]
+fn application_directories() -> impl Iterator<Item = PathBuf> {
+    std::iter::once(glib::user_data_dir())
+        .chain(glib::system_data_dirs())
+        .map(|dir| dir.join("applications"))
+}
+
+#[cfg(target_os = "linux")]
 fn mime_directories() -> impl Iterator<Item = (PathBuf, Option<&'static str>)> {
     let configs = std::iter::once(glib::user_config_dir())
         .chain(glib::system_config_dirs())
         .map(|dir| (dir, None));
     // GIO still uses applications/defaults.list on upgraded desktops.
-    let data = std::iter::once(glib::user_data_dir())
-        .chain(glib::system_data_dirs())
-        .map(|dir| (dir.join("applications"), Some("defaults.list")));
+    let data = application_directories().map(|dir| (dir, Some("defaults.list")));
     configs.chain(data)
 }
 
@@ -251,33 +274,38 @@ pub(crate) fn register_linux(
     }
     // GIO skips entries with missing executables. A working launcher in a
     // later data directory can have the same ID as the stale file we read.
-    let matches_if_selected = |id: &str, command: &OsStr| {
-        current_id.as_deref() != Some(id)
-            || current
-                .as_ref()
-                .and_then(|info| info.commandline())
-                .is_some_and(|resolved| resolved.as_os_str() == command)
+    let owns_entry = |id: &str, path: &Path, command: Option<&OsStr>| -> std::io::Result<bool> {
+        if current_id.as_deref() == Some(id) {
+            let resolved = current.as_ref().and_then(|info| info.commandline());
+            return Ok(command.is_some() && resolved.as_deref().map(Path::as_os_str) == command);
+        }
+        // If both commands are offline, the saved ID alone cannot tell us
+        // which one should resume handling links when it returns.
+        for dir in application_directories() {
+            if has_other_entry(&dir, id, path)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     };
     // A remaining package entry can still win xdg-mime after the program
     // leaves PATH. Verify its command on disk, even when GIO skips it.
-    let has_bare_launcher = {
-        let entry = KeyFile::new();
+    let entry = KeyFile::new();
+    let has_bare_launcher = if let Ok(path) = entry.load_from_data_dirs(
+        Path::new("applications").join(&launcher),
+        KeyFileFlags::NONE,
+    ) {
         entry
-            .load_from_data_dirs(
-                Path::new("applications").join(&launcher),
-                KeyFileFlags::NONE,
-            )
-            .is_ok()
-            && entry
-                .value("Desktop Entry", "Name")
-                .is_ok_and(|value| value.as_str() == product)
+            .value("Desktop Entry", "Name")
+            .is_ok_and(|value| value.as_str() == product)
             && entry
                 .value("Desktop Entry", "Exec")
                 .is_ok_and(|command| OsStr::new(command.as_str()) == name)
-            && matches_if_selected(&launcher, name)
             && !entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
+            && owns_entry(&launcher, &path, Some(name))?
+    } else {
+        false
     };
-    let active = current_id.as_deref() == Some(generated.as_str());
     let bare = has_bare_launcher.then_some(launcher.as_str());
 
     // Inspect the entry Tauri would rewrite even if GIO skipped it because
@@ -314,22 +342,15 @@ pub(crate) fn register_linux(
         let command = entry.string("Desktop Entry", "Exec")?;
         if entry.value("Desktop Entry", "Name")?.as_str() != product
             || entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
-            || !matches_if_selected(&generated, OsStr::new(command.as_str()))
+            || !owns_entry(&generated, &file, Some(OsStr::new(command.as_str())))?
             || generated_target(&command, name, product, target).is_none()
         {
             return Ok(());
         }
         command.as_str() != exec
     } else {
-        if active || has_desktop_id(&applications, &generated)? {
+        if !owns_entry(&generated, &file, None)? {
             return Ok(());
-        }
-        // A user entry would shadow a system router with the same ID even
-        // if GIO currently skips it because its executable is unavailable.
-        for dir in glib::system_data_dirs() {
-            if has_desktop_id(&dir.join("applications"), &generated)? {
-                return Ok(());
-            }
         }
         std::fs::create_dir_all(&applications)?;
         entry.set_string("Desktop Entry", "Type", "Application");
@@ -509,19 +530,22 @@ mod tests {
     fn generated_targets_exclude_custom_commands_under_the_same_desktop_id() {
         let binary = OsStr::new("openclaw-desktop");
         let current = Path::new("/apps/My custom name");
-        for target in [
-            "/opt/openclaw-desktop",
-            "/opt/OpenClaw",
-            "/opt/OpenClaw-2026.12.23-amd64.AppImage",
-            "/opt/OpenClaw-2026.12.23-1-arm64.AppImage",
-            "/opt/OpenClaw_2026.12.23-beta.1_amd64.AppImage",
-            "/opt/Previous install/OpenClaw.AppImage",
-            "/opt/My custom name",
+        // A real install in /opt must not turn a missing-target case into a live one.
+        let missing = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        for name in [
+            "openclaw-desktop",
+            "OpenClaw",
+            "OpenClaw-2026.12.23-amd64.AppImage",
+            "OpenClaw-2026.12.23-1-arm64.AppImage",
+            "OpenClaw_2026.12.23-beta.1_amd64.AppImage",
+            "Previous install/OpenClaw.AppImage",
+            "My custom name",
         ] {
-            let command = format!("\"{target}\" %u");
+            let target = missing.join(name);
+            let command = format!("\"{}\" %u", target.display());
             assert_eq!(
-                generated_target(&command, binary, "OpenClaw", current).as_deref(),
-                Some(Path::new(target))
+                generated_target(&command, binary, "OpenClaw", current),
+                Some(target)
             );
         }
         for command in [
