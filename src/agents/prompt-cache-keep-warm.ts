@@ -83,9 +83,9 @@ import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run
 import { isLikelyContextOverflowError } from "./failover/context-overflow.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import {
-  hasConfiguredHandoffCap,
   nextRequestView,
   resolveHandoffMaxBytes,
+  sendsWholeHistoryOnSwitch,
 } from "./harness/context-handoff.js";
 import { AgentHarnessModelRequestPolicyError } from "./harness/errors.js";
 import {
@@ -561,7 +561,7 @@ async function readPlan(
           bytesPerToken,
         }),
       recorded: messages,
-      wholeOnSwitch: !hasConfiguredHandoffCap(cfg),
+      wholeOnSwitch: sendsWholeHistoryOnSwitch(cfg),
       now: Date.now(),
       cacheLifetimeMs: (history) =>
         resolveReplayCacheLifetimeMs({

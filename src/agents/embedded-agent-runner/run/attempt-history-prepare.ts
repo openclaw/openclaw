@@ -35,6 +35,7 @@ import {
   readModelSwitch,
   resolveHandoffMaxBytes,
   selectSwitchView,
+  sendsWholeHistoryOnSwitch,
 } from "../../harness/context-handoff.js";
 import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
@@ -591,7 +592,7 @@ export async function prepareEmbeddedAttemptHistory(
           : undefined;
       let entryIds: Map<unknown, string> | undefined;
       const transcriptMaxBytes = resolveMaxActiveTranscriptBytes(attempt.config);
-      const wholeOnSwitch = !hasConfiguredHandoffCap(attempt.config);
+      const wholeOnSwitch = sendsWholeHistoryOnSwitch(attempt.config);
       const cacheLifetimeMs = (history: readonly AgentMessage[]) =>
         resolveReplayCacheLifetimeMs({
           model: attempt.model,

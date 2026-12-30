@@ -170,6 +170,11 @@ export function hasConfiguredHandoffCap(config: OpenClawConfig | undefined): boo
   return Boolean(limits?.maxBytes || limits?.windowShare);
 }
 
+/** Without an operator's limit, a switch sends the whole history instead of a shortened view. */
+export function sendsWholeHistoryOnSwitch(config: OpenClawConfig | undefined): boolean {
+  return !hasConfiguredHandoffCap(config) && resolveMaxActiveTranscriptBytes(config) === undefined;
+}
+
 export function resolveHandoffMaxBytes(params: {
   contextTokens?: number;
   config?: OpenClawConfig;

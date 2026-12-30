@@ -296,7 +296,16 @@ You can change the model during a run with `/model`, `session_status(model=...)`
 
 ### History after a switch
 
-When another model takes over a conversation, OpenClaw sends a shortened view of long history. Short history is sent whole. The full transcript stays in the session.
+When another model takes over a conversation, it gets the whole history, up to about 200,000 tokens. If the history is longer or doesn't fit the new model:
+
+- **You switched models:** the previous model writes a summary when you send your next message. Switching back before that costs nothing.
+- **A fallback took over:** it uses a summary that is already there. Otherwise it gets the whole history if that fits, or summarizes it first.
+
+The full transcript stays in the session.
+
+### Shortened history
+
+Claude CLI, Codex, and ACP agents get a shortened view when they start a native session after a switch. Other agents get it after a switch only when you set one of these limits:
 
 | Key                                                   | Default                                                                                      | Meaning                                                                                                  |
 | ----------------------------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
@@ -311,7 +320,7 @@ When another model takes over a conversation, OpenClaw sends a shortened view of
 
 The Control UI shows a **Context handoff** divider and, when known, both prompt sizes (for example `182.4k → 24.1k tokens`).
 
-Claude CLI, Codex, and ACP agents get this view when starting a native session. Other CLI backends and custom context engines handle history themselves. See also [Idle summary](/reference/prompt-caching#idle-summary).
+Other CLI backends and custom context engines handle history themselves. See also [Idle summary](/reference/prompt-caching#idle-summary).
 
 ## User-visible fallback notices
 
