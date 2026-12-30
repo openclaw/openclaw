@@ -240,7 +240,9 @@ describe("OpenAI realtime voice response control", () => {
     expect(responseCreates[1]).toEqual(expectedResponseCreateEvent());
     expect(responseCreates[1]?.event_id).not.toBe(firstResponseCreate);
     expect(sentOfType(socket, "session.update")).toHaveLength(sessionUpdateCount);
-    expect(onError).toHaveBeenCalledWith(new Error("bad response request"));
+    expect(onError).toHaveBeenCalledWith(
+      Object.assign(new Error("bad response request"), { providerFailure: {} }),
+    );
     emitServerEvent(socket, { type: "response.done" });
 
     expectTurnDetection(socket);

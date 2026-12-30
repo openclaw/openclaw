@@ -209,8 +209,8 @@ Register each capability inside `register(api)` alongside your existing
     - `onToolCall` consumers may return a promise; errors go to `onError`.
     - Report a provider failure through `onError`, or by rejecting `connect`. A plain `Error` is enough. The Gateway relay
       logs its category, never its message.
-    - When the provider itself reported the error, set `providerFailure: { type, code }` on it. Both fields are optional.
-      The Gateway log then names the provider as the source.
+    - When the provider itself reported the error, set `providerFailure: { type, code }` on it. The Gateway log then names
+      the provider as the source. Both fields are optional: set `providerFailure: {}` when the provider sent neither.
       Pass only identifiers from a fixed list that you recognize, such as `invalid_request_error`, and replace others with a
       constant such as `unrecognized`. Never pass model or route names, credentials, IDs, or provider text.
     - `close` may return `void` or a `Promise<void>` that settles after cleanup. Stop audio, tool, and delegation admission

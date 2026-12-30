@@ -103,15 +103,20 @@ describe("realtime relay provider failure record", () => {
     },
   );
 
-  it("does not blame the provider for a failure it did not report", async () => {
-    const { warn } = await failRelay({
-      phase: "stream",
-      opaque: true,
-      error: new Error(`${PRIVATE_MODEL} There is no active OpenClaw run to steer.`),
-    });
+  it.each([
+    ["provider", "the provider reported without identifiers", providerError({})],
+    [
+      "session",
+      "nobody attributed",
+      new Error(`${PRIVATE_MODEL} There is no active run to steer.`),
+    ],
+  ])("names the %s for a failure that %s", async (source, _case, error) => {
+    const { warn } = await failRelay({ phase: "stream", opaque: true, error });
 
     expect(warn.mock.calls).toEqual([
-      ["talk relay: realtime bridge failed (provider=openai, phase=stream, category=unclassified)"],
+      [
+        `talk relay: realtime ${source} failed (provider=openai, phase=stream, category=unclassified)`,
+      ],
     ]);
   });
 

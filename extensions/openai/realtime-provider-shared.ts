@@ -66,12 +66,9 @@ export function createRealtimeProviderError(
   const record = asOptionalRecord(error);
   const type = projectRealtimeErrorIdentifier(record?.type);
   const code = projectRealtimeErrorIdentifier(record?.code);
-  return Object.assign(
-    new Error(message),
-    type || code
-      ? { providerFailure: { ...(type ? { type } : {}), ...(code ? { code } : {}) } }
-      : {},
-  );
+  return Object.assign(new Error(message), {
+    providerFailure: { ...(type ? { type } : {}), ...(code ? { code } : {}) },
+  });
 }
 
 export function resolveOpenAIProviderConfigRecord(

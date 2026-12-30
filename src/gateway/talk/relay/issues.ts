@@ -65,7 +65,7 @@ function describeTalkRealtimeRelayProviderFailure(
       fields.push(`${key}=${value}`);
     }
   }
-  const source = failure ? "provider" : "bridge";
+  const source = failure ? "provider" : "session";
   return `talk relay: realtime ${source} failed (${fields.join(", ")})`;
 }
 

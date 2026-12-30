@@ -66,6 +66,7 @@ type OpenAIQuicksilverDelegationControllerOptions = {
   logger: Pick<PluginLogger, "debug" | "warn">;
   model: string;
   onError?: (error: Error) => void;
+  ownerLogsProviderErrors?: boolean;
   onFatalError: (error: Error) => void;
   onSessionStarted?: (expiresAt: number | undefined) => void;
   onSessionClosed?: (
@@ -235,7 +236,9 @@ export class OpenAIQuicksilverDelegationController {
         event,
         projectOpenAIQuicksilverErrorMessage("provider"),
       );
-      this.options.logger.warn(error.message);
+      if (!this.options.ownerLogsProviderErrors) {
+        this.options.logger.warn(error.message);
+      }
       if (event.fatalAuth) {
         this.options.onFatalError(error);
       } else {

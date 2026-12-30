@@ -395,7 +395,7 @@ describe("OpenAI realtime voice bridge events", () => {
         "Unable to verify usage availability.",
         { type: "service_unavailable_error", code: "usage_check_failed" },
       ],
-      ["no identifiers", undefined],
+      ["no identifiers", {}],
       ["unknown identifiers", { type: "unrecognized", code: "unrecognized" }],
     ]);
   });

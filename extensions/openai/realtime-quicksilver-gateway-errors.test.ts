@@ -165,25 +165,32 @@ describe("OpenAI Quicksilver gateway bridge lifecycle", () => {
     expect(harness.onError.mock.calls[0]?.[0]).not.toHaveProperty("providerFailure");
   });
 
-  it.each([
-    ["keeps the session", "usage_check_failed", "usage_check_failed"],
-    ["ends the session", "invalid_api_key", "invalid_api_key"],
-    ["names a private model", OPAQUE_MODEL, "unrecognized"],
-  ])("projects the provider identifiers when an error event %s", async (_outcome, code, logged) => {
+  it.each<[string, { code?: string }, { code?: string }]>([
+    ["keeps the session", { code: "usage_check_failed" }, { code: "usage_check_failed" }],
+    ["ends the session", { code: "invalid_api_key" }, { code: "invalid_api_key" }],
+    ["names a private model", { code: OPAQUE_MODEL }, { code: "unrecognized" }],
+    ["has no identifiers", {}, {}],
+  ])("reports a provider error that %s to the owner only", async (_case, sent, reported) => {
     const harness = createDirectBridge();
     await harness.bridge.connect();
 
-    emitSideband(harness.getSocket(), {
-      type: "error",
-      error: { type: "service_unavailable_error", code, message: rejection },
-    });
+    emitSideband(harness.getSocket(), { type: "error", error: { ...sent, message: rejection } });
 
     expect(harness.onError).toHaveBeenCalledOnce();
-    expect(harness.onError.mock.calls[0]?.[0]).toMatchObject({
-      message: code === "invalid_api_key" ? relayError.message : "OpenAI GPT-Live provider error",
-      providerFailure: { type: "service_unavailable_error", code: logged },
-    });
-    expect(harness.onClose).toHaveBeenCalledTimes(code === "invalid_api_key" ? 1 : 0);
+    const error = harness.onError.mock.calls[0]?.[0];
+    expect(error.message).toBe("OpenAI GPT-Live provider error");
+    expect(error.providerFailure).toEqual(reported);
+    expect(harness.logger.warn).not.toHaveBeenCalled();
+    expect(harness.onClose).toHaveBeenCalledTimes(sent.code === "invalid_api_key" ? 1 : 0);
     expectNoPrivateDetail(harness);
+  });
+
+  it("logs a provider error itself when no owner receives it", async () => {
+    const harness = createDirectBridge({ onError: undefined });
+    await harness.bridge.connect();
+
+    emitSideband(harness.getSocket(), { type: "error", error: { message: rejection } });
+
+    expect(harness.logger.warn.mock.calls).toEqual([["OpenAI GPT-Live provider error"]]);
   });
 });
