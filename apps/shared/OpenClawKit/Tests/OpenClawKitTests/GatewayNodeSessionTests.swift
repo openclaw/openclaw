@@ -1588,6 +1588,7 @@ struct GatewayNodeSessionTests {
             task.sendPing { _ in held.finishPongs() }
             return true
         }
+        #expect(held.snapshotPingCount() == 1)
         await #expect(throws: URLError(.timedOut)) {
             try await WebSocketTaskBox(task: PingWebSocketTask(.omitted)).sendPing(timeout: .zero) { false }
         }
