@@ -76,25 +76,33 @@ it("waits for another CLI's transient schema lease before a read-only state read
   expect(wait).toHaveBeenCalledOnce();
 });
 
-it("waits for a schema lease while preparing a CLI worker read", async () => {
-  const { options, databasePath } = await seedClosedState();
-  const ownerPath = publishForeignOwner(databasePath, "schema");
-  const check = openClawStateDatabaseCache.assertOpenClawStateDatabaseOpenAllowed;
-  vi.spyOn(
-    openClawStateDatabaseCache,
-    "assertOpenClawStateDatabaseOpenAllowed",
-  ).mockImplementationOnce((...args) => {
-    try {
-      check(...args);
-    } finally {
-      fs.rmSync(ownerPath);
+it.each(["main", "worker"] as const)(
+  "waits for a schema lease while preparing a CLI %s read",
+  async (threadKind) => {
+    const { options, databasePath } = await seedClosedState();
+    if (threadKind === "worker") {
+      thread.isMainThread = false;
+      vi.mocked(databaseProcess.getDatabaseProcessRole).mockReturnValue(undefined);
+      vi.spyOn(databaseProcess, "isOneShotCliWorker").mockReturnValue(true);
     }
-  });
+    const ownerPath = publishForeignOwner(databasePath, "schema");
+    const check = openClawStateDatabaseCache.assertOpenClawStateDatabaseOpenAllowed;
+    vi.spyOn(
+      openClawStateDatabaseCache,
+      "assertOpenClawStateDatabaseOpenAllowed",
+    ).mockImplementationOnce((...args) => {
+      try {
+        check(...args);
+      } finally {
+        fs.rmSync(ownerPath);
+      }
+    });
 
-  await expect(readConfigMachineStateAsync("fixture.mode", options)).resolves.toEqual({
-    mode: "seeded",
-  });
-});
+    await expect(readConfigMachineStateAsync("fixture.mode", options)).resolves.toEqual({
+      mode: "seeded",
+    });
+  },
+);
 
 it.each(["main", "worker"] as const)(
   "does not block gateway %s reads on a schema lease",

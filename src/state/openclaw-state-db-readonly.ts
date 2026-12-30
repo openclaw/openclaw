@@ -1,11 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { lstatSync } from "node:fs";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
-import {
-  getDatabaseProcessRole,
-  isOneShotCliWorker,
-  withEngineStoreAdmission,
-} from "../infra/database-engine/admission-scope.js";
+import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { withStateDatabaseColdAdmission } from "../infra/gateway-state-owner.js";
 import { SqliteCoordinatorError } from "../infra/sqlite-lifecycle-errors.js";
@@ -23,6 +19,7 @@ import {
   artifactPreservingReads,
   isLiveStateRead,
   isArtifactPreservingStateRead,
+  isOneShotCliStateRead,
   withArtifactPreservingStateReads,
 } from "./artifact-preserving-state-reads.js";
 import {
@@ -372,8 +369,7 @@ function withFreshOpenClawStateDatabaseReadOnly<T>(
   const env = options.env ?? process.env;
   const admit = () =>
     openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(pathname, env);
-  const role = getDatabaseProcessRole();
-  if (role === "cli-oneshot" || (role === undefined && isOneShotCliWorker())) {
+  if (isOneShotCliStateRead()) {
     withStateDatabaseColdAdmission(
       { databasePath: pathname, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
       admit,
