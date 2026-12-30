@@ -560,15 +560,23 @@ export async function runEmbeddedAttemptPromptPhase(
     publishDispatchState(state);
 
     if (!state.skipPromptSubmission) {
+      const readCurrentSpeed = () =>
+        typeof attempt.fastMode === "function" ? attempt.fastMode() : attempt.fastMode;
+      let lastRequestSpeed: ReturnType<typeof readCurrentSpeed>;
+      const readRequestSpeed = () => lastRequestSpeed ?? readCurrentSpeed();
       const beforeBoundaryCompaction = useRequestBoundary
         ? buildAttemptMemoryCheckpoint(
             attempt,
             promptContext.contextTokenBudget,
             runAbortController.signal,
+            readRequestSpeed,
           )
         : undefined;
       await submitEmbeddedAttemptPrompt({
         beforePrompt: prepareNotice,
+        onForegroundRequest: () => {
+          lastRequestSpeed = readCurrentSpeed();
+        },
         ...(promptBuildAppendContext ? { appendContext: promptBuildAppendContext } : {}),
         attempt,
         registration: preparedStreamRuntime.stream.registration,
@@ -745,6 +753,7 @@ export async function runEmbeddedAttemptPromptPhase(
           {
             provider: attempt.provider,
             model: attempt.modelId,
+            fastMode: readRequestSpeed(),
             ...readAttemptAccount(attempt),
           },
           Date.now(),
