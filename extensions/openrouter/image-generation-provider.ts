@@ -18,7 +18,7 @@ import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-co
 import { resolveOpenRouterGenerationRequestContext } from "./generation-request-context.js";
 import { normalizeOpenRouterBaseUrl } from "./provider-catalog.js";
 
-const DEFAULT_MODEL = "google/gemini-3.1-flash-image-preview";
+const DEFAULT_MODEL = "google/gemini-3.1-flash-image";
 const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_IMAGE_RESULTS = 4;
 // Chat responses for Gemini image models carry an encrypted reasoning blob next to each image,
