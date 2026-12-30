@@ -591,7 +591,6 @@ describe("Telegram send recovery conformance over HTTP", () => {
       if (outcome === "blank" || outcome === "rejected") {
         expect(observed).not.toHaveBeenCalled();
       } else {
-        // The record carries Telegram's returned message: its topic is the cache's thread proof.
         const message = expect.objectContaining({ message_id: 1 });
         expect(observed).toHaveBeenCalledExactlyOnceWith(
           outcome === "rewrite"

@@ -581,7 +581,6 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
     });
   });
 
-  // Native-quote finals also go through deliverReplies, since the durable send path declines quotes.
   it.each([
     { scope: "forum", chatId: -1001, reply: "block" },
     { scope: "dm", chatId: 123, reply: "block" },
@@ -652,7 +651,6 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
           messageId: String(messageId),
         });
         expect(node?.body).toBe(text);
-        // Reaction updates carry no topic; the reaction handler recovers it with this lookup.
         expect(resolveProviderObservedTelegramThreadSpec(node)).toEqual({ scope, id: 77 });
       });
     },
