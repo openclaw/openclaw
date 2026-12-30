@@ -95,7 +95,7 @@ import {
 } from "./model-selection-config.js";
 import { findNormalizedProviderValue } from "./model-selection-normalize.js";
 import { MODEL_WITHOUT_TOOLS_SURFACE } from "./model-tool-support.js";
-import type { ServedAccount } from "./prompt-cache-keep-warm-candidates.js";
+import type { ServedAccount, ServedRoute } from "./prompt-cache-keep-warm-candidates.js";
 import { resolveSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import type { SessionForkRequester, SessionForkTurn } from "./session-fork-requester.js";
 import {
@@ -159,6 +159,7 @@ type SessionForkRunParams = SessionForkTurnInput & {
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
   onlyAccount?: ServedAccount;
+  fastMode?: ServedRoute["fastMode"];
   toolRefusalNote?: string;
   abortSignal?: AbortSignal;
   assertCallerCurrent?: () => void;
@@ -1113,7 +1114,7 @@ async function runSessionForkInner(
       },
       ...(params.maxTokens !== undefined ? { streamParams: { maxTokens: params.maxTokens } } : {}),
       thinkLevel: normalizeThinkLevel(entry?.thinkingLevel),
-      fastMode: fastModeState.requestMode,
+      fastMode: params.fastMode ?? fastModeState.requestMode,
       fastModeAutoOnSeconds: fastModeState.fastAutoOnSeconds,
       timeoutMs: params.timeoutMs,
       disableTrajectory: true,
