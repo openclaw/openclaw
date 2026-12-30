@@ -130,6 +130,46 @@ struct ChatSideChatTests {
         #expect(!visit.survivesParentChange(from: home, to: next))
     }
 
+    @Test(arguments: ["empty", "pending", "failed"])
+    @MainActor func `a created Side Chat keeps new and explains the roster state`(state: String) async throws {
+        let app = NodeAppModel()
+        app.connectedGatewayID = "side-new-" + UUID().uuidString
+        try #require(app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil))
+        let key = "agent:bravo:dashboard:child"
+        let visit = ChatSideChatVisit(key: key, appModel: app, incognito: false)
+        let side = visit.model
+        defer {
+            side.detachTransport()
+            app.voiceWake.stop()
+        }
+        let expected: String
+        switch state {
+        case "empty":
+            app.gatewayAgents = [AgentSummary(id: "bravo")]
+            app.gatewayAgents = []
+            expected = "No agents available. Ask your administrator for access."
+        case "failed":
+            await app.refreshGatewayOverviewIfConnected()
+            try #require(app.showsGatewayAgentRosterRetry)
+            expected = "Couldn’t load agents. Open the sidebar and retry."
+        default:
+            try #require(app.isVerifyingChatRoster)
+            expected = "Agents are loading. Wait a moment and try again."
+        }
+        side.input = "/new"
+        try #require(visit.isComposerSendEnabled && side.canSend)
+        await side.send()?.value
+        #expect(app.toasts.current?.toast.text == expected)
+        #expect(side.input == "/new")
+        #expect(side.sessionKey == key)
+        #expect(!side.isNewChatDraft)
+        app.gatewayAgents = [AgentSummary(id: "charlie")]
+        await side.send()?.value
+        #expect(side.isNewChatDraft)
+        #expect(ChatSideChatVisit.agentID(for: side) == "charlie")
+        #expect(side.input.isEmpty)
+    }
+
     @Test func `side chat immediately follows new chat for a saved chat only`() {
         let saved = ChatActionsMenu.sections(
             isMainChat: false,

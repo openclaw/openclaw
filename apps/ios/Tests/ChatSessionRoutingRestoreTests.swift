@@ -441,6 +441,73 @@ struct ChatSessionRoutingRestoreTests {
         #expect(!app.allowsChatSubmission(in: chat))
     }
 
+    @Test(arguments: ["agent:alpha:main", "agent:alpha:dashboard:invited", "main"])
+    @MainActor func `a roster refresh retires the preference but keeps qualified focus`(key: String) async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let owner = app.chatPresentation
+        let gate = RoutingRestoreGate()
+        defer {
+            gate.release()
+            GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: fixture.gatewayID, agentId: nil)
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: fixture.gatewayID, sessionKey: nil)
+            owner.viewModel?.detachTransport()
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        try await fixture.connectRoster(gate: gate)
+        await app.refreshGatewayOverviewIfConnected()
+        app.setSelectedAgentId("alpha")
+        app.openChat(sessionKey: key)
+        owner.sync(appModel: app, restoring: [])
+        let previous = try #require(owner.viewModel)
+        let qualified = key != "main"
+        try #require(GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: fixture.gatewayID) == "alpha")
+        try #require(GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: fixture.gatewayID) == key)
+        await app.refreshSidebarAgentRoster()
+        owner.sync(appModel: app)
+        let chat = try #require(owner.viewModel)
+        #expect(app.selectedAgentId == nil)
+        #expect(GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: fixture.gatewayID) == nil)
+        #expect(app.mainSessionKey == "agent:bravo:main")
+        #expect(chat.sessionKey == (qualified ? key : app.mainSessionKey))
+        #expect(app.canReturnToMain(from: chat) == (key == "agent:alpha:main"))
+        #expect(app.allowsChatSubmission(in: chat) == (key != "agent:alpha:main"))
+        if qualified {
+            #expect(chat === previous)
+            #expect(GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: fixture.gatewayID) == key)
+        }
+        await app.operatorSession.disconnect()
+    }
+
+    @Test @MainActor func `retiring the cold launch choice keeps dormant focus without opening it`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let gate = RoutingRestoreGate()
+        let saved = "agent:alpha:dashboard:invited"
+        defer {
+            gate.release()
+            GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: fixture.gatewayID, agentId: nil)
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: fixture.gatewayID, sessionKey: nil)
+            app.chatPresentation.viewModel?.detachTransport()
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        try await fixture.connectRoster(gate: gate)
+        await app.refreshGatewayOverviewIfConnected()
+        app.setSelectedAgentId("alpha")
+        // Cold launch restores the selection, not the separate in-app Gateway switch target.
+        GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: fixture.gatewayID, sessionKey: saved)
+        try #require(app.chatSessionKey == "agent:alpha:main")
+        await app.refreshSidebarAgentRoster()
+        #expect(app.selectedAgentId == nil)
+        #expect(app.chatSessionKey == "agent:bravo:main")
+        #expect(GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: fixture.gatewayID) == saved)
+        await app.operatorSession.disconnect()
+    }
+
     @Test @MainActor func `restored Main follows an allowed Home but qualified links stay explicit`() async throws {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model

@@ -141,7 +141,7 @@ struct ChatSideChatVisit: Identifiable {
             guard let target = agents.first(where: { $0.id == current })?.id ??
                 agents.first(where: { $0.id == appModel.activeAgentID })?.id
             else {
-                appModel.toasts.post(.failure(String(localized: "Couldn’t start a new chat. Try again.")))
+                IOSChatViewModelOwner.reportNewChatFailure(in: model, appModel: appModel)
                 return false
             }
             return model.startNewChatDraft(fallbackAgentID: target, focusComposer: focusComposer)

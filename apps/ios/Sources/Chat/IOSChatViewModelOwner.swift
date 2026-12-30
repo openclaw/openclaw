@@ -113,6 +113,11 @@ final class IOSChatViewModelOwner {
         {
             return true
         }
+        self.reportNewChatFailure(in: chat, appModel: appModel)
+        return false
+    }
+
+    static func reportNewChatFailure(in chat: OpenClawChatViewModel?, appModel: NodeAppModel) {
         let message = if chat?.isAttachmentOwnerPinned == true {
             String(
                 localized: "Remove attachments or wait for delivery to resolve before starting a new chat.")
@@ -126,7 +131,6 @@ final class IOSChatViewModelOwner {
             String(localized: "Couldn’t start a new chat. Try again.")
         }
         appModel.toasts.post(.failure(message))
-        return false
     }
 
     func sync(appModel: NodeAppModel, restoring transcript: [OpenClawChatMessage]? = nil) {

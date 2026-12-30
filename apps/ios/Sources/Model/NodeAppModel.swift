@@ -2466,9 +2466,13 @@ final class NodeAppModel {
         guard !selected.isEmpty,
               !agents.contains(where: { $0.id == selected && $0.isSelectableAgent })
         else { return }
-        let focused = self.focusedChatSessionKey.flatMap { OpenClawChatSessionKey.agentID(from: $0) } ??
-            self.focusedRowAgentID
-        let preservesFocus = (focused != nil && focused != selected) ||
+        let qualified = self.focusedChatSessionKey.flatMap { OpenClawChatSessionKey.agentID(from: $0) }
+        let focused = qualified ?? self.focusedRowAgentID
+        // A roster refresh is not navigation. Cold launch may have no active focus while
+        // a qualified conversation is still saved for the next in-app Gateway switch.
+        let keepsRoute = self.operatorConnected && self.hasCurrentAgentRoster &&
+            (qualified != nil || self.focusedChatSessionKey == nil)
+        let preservesFocus = keepsRoute || (focused != nil && focused != selected) ||
             self.chatPresentation.viewModel?.isNewChatDraft == true
         self.setSelectedAgentId(nil, preservingFocusedChatSession: preservesFocus)
     }
