@@ -778,6 +778,159 @@ describe("CLI prepared live output", () => {
     ]);
   });
 
+  it("propagates hasRichContent from CLI message-tool sends into cron final-report collection", async () => {
+    const { resolveSourceDeliveryOutcome } =
+      await import("../../infra/outbound/source-delivery-plan.js");
+    const { collectFinalCronMessageToolTargets } =
+      await import("../../cron/isolated-agent/run-delivery-trace.js");
+    const plan = {
+      owner: "message_tool" as const,
+      reason: "cron_announce" as const,
+      target: { channel: "telegram", accountId: "default", to: "42" },
+      normalFinal: "private" as const,
+      messageTool: {
+        enabled: true,
+        force: false,
+        requireExplicitTarget: true,
+        requireExplicitTargetEvidence: true,
+        finalByDefault: true,
+      },
+      fallback: { directDelivery: true, skipWhenMessageToolSentToTarget: true },
+    };
+    const resolvedDelivery = {
+      ok: true as const,
+      mode: "explicit" as const,
+      channel: "telegram",
+      accountId: "default",
+      to: "42",
+    };
+
+    const runCliSend = (runId: string, sends: Array<Record<string, unknown>>) => {
+      const context = buildContext(runId);
+      const tracking = createCliToolTracking(context);
+      tracking.beginGatewayCapture(runId, () => {});
+      const { handlers } = eventFixture(context, tracking);
+      try {
+        for (const [index, args] of sends.entries()) {
+          const callId = `msg-${index + 1}`;
+          handlers.emitParsedToolUseStart({
+            toolCallId: callId,
+            name: "mcp__openclaw__message",
+            args,
+            kind: "mcp_tool_use",
+          });
+          const capture = expectDefined(
+            markMcpLoopbackToolCallStarted({ captureKey: runId, toolName: "message", args }),
+            "Expected loopback capture",
+          );
+          recordMcpLoopbackToolCallResult({
+            captureHandle: capture,
+            toolName: "message",
+            args,
+            outcome: "completed",
+            result: {
+              content: [{ type: "text", text: '{"ok":true}' }],
+              details: {
+                accountId: "default",
+                messageDelivery: {
+                  status: "settled",
+                  partialDelivery: false,
+                  createdThreadIds: [],
+                },
+              },
+            },
+          });
+          markMcpLoopbackToolCallFinished(capture);
+          handlers.emitParsedToolResult({
+            toolCallId: callId,
+            name: "mcp__openclaw__message",
+            isError: false,
+            result: '{"ok":true}',
+          });
+        }
+        return tracking.withExecutionEvidence({ text: "NO_REPLY" });
+      } finally {
+        tracking.finalizeCapture(() => {});
+      }
+    };
+
+    const plainArgs = {
+      action: "send",
+      channel: "telegram",
+      accountId: "default",
+      target: "42",
+      message: "HEARTBEAT_OK",
+    };
+    const richArgs = {
+      ...plainArgs,
+      presentation: {
+        blocks: [
+          {
+            type: "buttons",
+            buttons: [
+              {
+                label: "Open report",
+                action: { type: "url", url: "https://claw.example/report" },
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    const plainOutput = runCliSend("cli-plain-heartbeat", [plainArgs]);
+    expect(plainOutput.messagingToolSentTargets).toEqual([
+      expect.objectContaining({
+        provider: "telegram",
+        accountId: "default",
+        to: "42",
+        text: "HEARTBEAT_OK",
+      }),
+    ]);
+    expect(plainOutput.messagingToolSentTargets?.[0]?.hasRichContent).toBeUndefined();
+    expect(
+      collectFinalCronMessageToolTargets({
+        sourceDeliveryOutcome: resolveSourceDeliveryOutcome(plan, {
+          didSendViaMessageTool: true,
+          messageToolSentTargets: plainOutput.messagingToolSentTargets,
+        }),
+        resolvedDelivery,
+      }),
+    ).toEqual([]);
+
+    const richOutput = runCliSend("cli-rich-heartbeat-button", [richArgs]);
+    expect(richOutput.messagingToolSentTargets).toEqual([
+      expect.objectContaining({
+        provider: "telegram",
+        accountId: "default",
+        to: "42",
+        text: "HEARTBEAT_OK",
+        hasRichContent: true,
+      }),
+    ]);
+    expect(
+      collectFinalCronMessageToolTargets({
+        sourceDeliveryOutcome: resolveSourceDeliveryOutcome(plan, {
+          didSendViaMessageTool: true,
+          messageToolSentTargets: richOutput.messagingToolSentTargets,
+        }),
+        resolvedDelivery,
+      }),
+    ).toEqual([{ channel: "telegram", accountId: "default", to: "42" }]);
+
+    const mixedOutput = runCliSend("cli-plain-then-rich-heartbeat", [plainArgs, richArgs]);
+    expect(mixedOutput.messagingToolSentTargets).toHaveLength(2);
+    expect(
+      collectFinalCronMessageToolTargets({
+        sourceDeliveryOutcome: resolveSourceDeliveryOutcome(plan, {
+          didSendViaMessageTool: true,
+          messageToolSentTargets: mixedOutput.messagingToolSentTargets,
+        }),
+        resolvedDelivery,
+      }),
+    ).toEqual([{ channel: "telegram", accountId: "default", to: "42" }]);
+  });
+
   it("withholds possible controls before releasing the full leading-line suffix", () => {
     const token = "no_reply";
     const { handlers, events } = eventFixture(buildContext("cli-control-prefix"));

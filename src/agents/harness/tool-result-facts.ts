@@ -195,6 +195,7 @@ export function recordAgentHarnessMessagingDelivery(
     ...route,
     ...sentText,
     ...(mediaUrls.length ? { mediaUrls } : {}),
+    ...(params.hasRichContent ? { hasRichContent: true as const } : {}),
     ...finality,
   };
   facts.messagingToolSentTargets.push(record);
@@ -238,6 +239,7 @@ type AgentHarnessMessagingDeliveryParams = {
   target?: MessagingToolSend;
   text?: string;
   mediaUrls?: string[];
+  hasRichContent?: true;
   sourceReplyFinal?: boolean;
   progress?: boolean;
 };

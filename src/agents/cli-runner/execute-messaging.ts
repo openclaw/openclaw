@@ -13,6 +13,7 @@ import { visibleMessagingToolEvidence } from "../embedded-agent-messaging-eviden
 import { extractMessagingToolSend } from "../embedded-agent-messaging-extraction.js";
 import { isMessagingToolTargetEvidenceAction } from "../embedded-agent-messaging.js";
 import type { MessagingToolSend } from "../embedded-agent-messaging.types.js";
+import { hasMessagingRichContent } from "../embedded-agent-subscribe.handlers.tools.results.js";
 import {
   collectMessagingMediaUrlsFromRecord,
   collectMessagingMediaUrlsFromToolResult,
@@ -65,6 +66,7 @@ export function recordCliMessagingTarget(
       isProgressSend(send),
       currentMessagingToolText(send),
       send.mediaUrls,
+      send.hasRichContent,
       [...(copySentMediaDigests(send)[sentMediaDigestsKey] ?? [])],
     ]),
   );
@@ -83,7 +85,7 @@ export function recordCliMessagingTarget(
 export function extractCliMessagingContent(
   args: Record<string, unknown>,
   result: unknown,
-): Pick<MessagingToolSend, "text" | "mediaUrls"> {
+): Pick<MessagingToolSend, "text" | "mediaUrls" | "hasRichContent"> {
   const text = ["message", "SendMessage", "content", "text", "caption"]
     .map((key) => args[key])
     .find((value): value is string => typeof value === "string" && value.trim().length > 0);
@@ -91,9 +93,11 @@ export function extractCliMessagingContent(
     ...collectMessagingMediaUrlsFromRecord(args),
     ...collectMessagingMediaUrlsFromToolResult(result),
   ].filter((url, index, all) => all.indexOf(url) === index);
+  const hasRichContent = hasMessagingRichContent(args);
   return {
     ...projectMessagingToolText(text, readDeliveredMessageText(result)),
     ...(mediaUrls.length > 0 ? { mediaUrls } : {}),
+    ...(hasRichContent ? { hasRichContent: true as const } : {}),
   };
 }
 

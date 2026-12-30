@@ -56,6 +56,7 @@ import {
 } from "../embedded-agent-messaging-extraction.js";
 import { isMessagingTool, isMessagingToolDeliveryAction } from "../embedded-agent-messaging.js";
 import { applyEmbeddedToolGrant } from "../embedded-agent-runner/run/attempt-tool-grant.js";
+import { hasMessagingRichContent } from "../embedded-agent-subscribe.handlers.tools.results.js";
 import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
 import type { OpenClawSharedToolsOptions } from "../openclaw-tools.types.js";
 import { intersectRuntimeToolGrants } from "../tool-policy-match.js";
@@ -597,6 +598,9 @@ function recordMessagingResult(
       !isError && !partialDelivery && args.dryRun !== true
         ? collectAgentHarnessMessagingMediaUrls(args)
         : [],
+    ...(classified.isMessagingSend && hasMessagingRichContent(args)
+      ? { hasRichContent: true as const }
+      : {}),
   });
   return currentSourceReply && !progress && sourceReplyFinal === true;
 }

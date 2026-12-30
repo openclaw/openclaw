@@ -329,6 +329,7 @@ export function hasMessagingRichContent(record: Record<string, unknown>): boolea
     presentation: record.presentation,
     interactive: record.interactive,
     channelData: record.channelData,
+    location: record.location,
   };
   try {
     parseJsonMessageParam(payload, "presentation");
