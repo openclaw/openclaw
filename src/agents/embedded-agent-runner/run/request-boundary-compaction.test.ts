@@ -2834,11 +2834,67 @@ describe("warm text compaction at the request boundary", () => {
     expect(checkpoint).not.toHaveBeenCalled();
     expect(compact).not.toHaveBeenCalled();
     await expect(send(6_988)).resolves.toBeUndefined();
-    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, true);
     expect(compact).toHaveBeenCalledOnce();
     expect(checkpoint.mock.invocationCallOrder[0]).toBeLessThan(
       compact.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it("keeps memory notes off the chat's prompt once the request is over the window", async () => {
+    const f = await fixture({ history: SessionManager.inMemory() });
+    vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    const checkpoint = vi.fn(async () => "flushed");
+    const messages = [{ role: "user" as const, content: "over the limit", timestamp: 1 }];
+    await createRequestBoundaryCompaction({
+      session: f.session,
+      runId: "over-window-memory-flush",
+      contextTokenBudget: 8_000,
+      reserveTokens: 2_000,
+      isToolBoundarySafe: () => true,
+      timeoutMs: 30_000,
+      beforeBoundaryCompaction: checkpoint,
+      assertActive: () => {},
+      withTranscriptWrite: <T>(write: () => Promise<T>) => write(),
+      onCompacted: () => {},
+    })(
+      f.session.agent.streamFn,
+      { ...model, contextWindow: 8_000 },
+      { messages },
+      { maxTokens: 512 },
+      { requestIndex: 1, messageCount: messages.length, contextTokens: 9_000 },
+    ).catch(() => undefined);
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, false);
+  });
+
+  it.each([
+    { room: "a smaller provider window", limit: { contextWindow: 7_500, maxTokens: 512 } },
+    { room: "no room for a reply", limit: { contextWindow: 8_000, maxTokens: 1_500 } },
+  ])("keeps memory notes off the chat's prompt with $room", async ({ limit }) => {
+    const f = await fixture({ history: SessionManager.inMemory() });
+    vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    const checkpoint = vi.fn(async () => "flushed");
+    const messages = [{ role: "user" as const, content: "near the limit", timestamp: 1 }];
+    await createRequestBoundaryCompaction({
+      session: f.session,
+      runId: "small-window-memory-flush",
+      contextTokenBudget: 8_000,
+      reserveTokens: 2_000,
+      resolveOutputTokens: () => limit,
+      isToolBoundarySafe: () => true,
+      timeoutMs: 30_000,
+      beforeBoundaryCompaction: checkpoint,
+      assertActive: () => {},
+      withTranscriptWrite: <T>(write: () => Promise<T>) => write(),
+      onCompacted: () => {},
+    })(
+      f.session.agent.streamFn,
+      { ...model, contextWindow: 8_000 },
+      { messages },
+      { maxTokens: 512 },
+      { requestIndex: 1, messageCount: messages.length, contextTokens: 7_600 },
+    ).catch(() => undefined);
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, false);
   });
 
   it("warns and still compacts when the memory checkpoint fails", async () => {
@@ -3552,6 +3608,24 @@ describe("idle summary held by keep-warm", () => {
     expect(requests).toHaveLength(0);
   });
 
+  it("keeps a plugin's cancel when the request is rebuilt without its held summary", async () => {
+    const before = vi.fn().mockReturnValueOnce({ cancel: true });
+    const f = await idleSession({
+      extension(api) {
+        api.on("session_before_compact", before);
+      },
+    });
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(before).toHaveBeenCalledOnce();
+    await expect(f.prepareRequest(7_000)).resolves.toBeUndefined();
+    expect(before).toHaveBeenCalledOnce();
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+    expect(requests).toHaveLength(0);
+  });
+
   it("asks a plugin once when it cancels the compaction that applies a held summary", async () => {
     const before = vi.fn().mockReturnValueOnce({ cancel: true });
     const f = await idleSession({
@@ -3576,7 +3650,7 @@ describe("idle summary held by keep-warm", () => {
     });
     expectDefined(heldFor(f.manager), "held summary").notesDue = true;
     await expect(f.prepareRequest(7_000)).rejects.toThrow();
-    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(previous);
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(previous, true);
     expect(compactionEntries(f.manager)).toHaveLength(1);
   });
 

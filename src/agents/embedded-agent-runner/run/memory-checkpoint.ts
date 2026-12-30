@@ -1,4 +1,5 @@
 import type { UserTurnTranscriptAdmissionReceipt } from "../../../sessions/user-turn-transcript.types.js";
+import type { ServedAccount, ServedRoute } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentRuntimePlan } from "../../runtime-plan/types.js";
 import { log } from "../logger.js";
 import { outsideExecutionCapacity } from "./execution-capacity.js";
@@ -11,11 +12,10 @@ export type MemoryCheckpointContext = {
   authProfileIdSource: "auto" | "user";
   contextTokenBudget: number;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
-  onlyRoute?: boolean;
+  onlyAccount?: ServedAccount;
+  reuseChatPrompt?: boolean;
   signal?: AbortSignal;
 };
-
-export type MemoryCheckpointRoute = { provider: string; model: string; authProfileId?: string };
 
 export function combineMemoryCheckpointSignal(
   turnSignal: AbortSignal | undefined,
@@ -41,15 +41,16 @@ export function buildAttemptMemoryCheckpoint(
   },
   contextTokenBudget: number,
   attemptSignal?: AbortSignal,
-): ((route?: MemoryCheckpointRoute) => Promise<string>) | undefined {
+): ((route?: ServedRoute, reuseChatPrompt?: boolean) => Promise<string>) | undefined {
   const checkpoint = attempt.beforeRecoveryCompaction;
   if (!checkpoint) {
     return undefined;
   }
   const forwardedAuthProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
-  return async (route) =>
+  return async (route, reuseChatPrompt) =>
     await checkpoint({
       sessionId: attempt.sessionId,
+      ...(reuseChatPrompt ? { reuseChatPrompt } : {}),
       ...(route
         ? {
             provider: route.provider,
@@ -58,7 +59,7 @@ export function buildAttemptMemoryCheckpoint(
             authProfileIdSource: route.authProfileId ? "user" : "auto",
             contextTokenBudget: Number.POSITIVE_INFINITY,
             preflightAdmission: attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),
-            onlyRoute: true,
+            onlyAccount: { authProfileId: route.authProfileId, keyHash: route.keyHash },
           }
         : {
             provider: attempt.provider,

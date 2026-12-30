@@ -327,6 +327,7 @@ describe("authenticated WebSocket request trace dispatch", () => {
     ["sessions.dispatch", { key: "demo", target: { kind: "profile", profileId: "demo" } }, true],
     ["sessions.move", { key: "demo", target: { kind: "gateway" } }, true],
     ["sessions.reclaim", { key: "demo" }, true],
+    ["environments.adoptSuggestedProfile", { id: "demo" }, true],
     ["sessions.compact", { key: "agent:main:main" }, true],
     ["sessions.compact", { key: "agent:main:main", maxLines: 20 }, false],
     ["skills.install", { name: "example", installId: "local" }, true],

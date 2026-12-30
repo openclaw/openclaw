@@ -178,7 +178,7 @@ export function decodeResponseBytes(res: Response, bytes: Uint8Array, truncated 
 export async function readResponseBytes(
   res: Response,
   options?: { maxBytes?: number },
-): Promise<{ bytes: Uint8Array; truncated: boolean; bytesRead: number }> {
+): Promise<{ bytes: Uint8Array; truncated: boolean; bytesRead: number; interrupted: boolean }> {
   const maxBytesRaw = asPositiveFiniteNumber(options?.maxBytes);
   const maxBytes = maxBytesRaw === undefined ? undefined : Math.floor(maxBytesRaw);
 
@@ -187,6 +187,7 @@ export async function readResponseBytes(
     const reader = body.getReader();
     let bytesRead = 0;
     let truncated = false;
+    let interrupted = false;
     const parts: Uint8Array[] = [];
 
     try {
@@ -202,6 +203,7 @@ export async function readResponseBytes(
       truncated = result.truncated;
     } catch {
       truncated = true;
+      interrupted = true;
     } finally {
       if (truncated) {
         void reader.cancel().catch(() => undefined);
@@ -215,11 +217,11 @@ export async function readResponseBytes(
       parts.length === 1 && parts[0]?.byteLength === bytesRead
         ? parts[0]
         : Buffer.concat(parts, bytesRead);
-    return { bytes, truncated, bytesRead };
+    return { bytes, truncated, bytesRead, interrupted };
   }
 
   if (maxBytes) {
-    return { bytes: new Uint8Array(), truncated: false, bytesRead: 0 };
+    return { bytes: new Uint8Array(), truncated: false, bytesRead: 0, interrupted: false };
   }
 
   const bytes = new Uint8Array(await res.arrayBuffer());
@@ -227,6 +229,7 @@ export async function readResponseBytes(
     bytes,
     truncated: false,
     bytesRead: bytes.byteLength,
+    interrupted: false,
   };
 }
 

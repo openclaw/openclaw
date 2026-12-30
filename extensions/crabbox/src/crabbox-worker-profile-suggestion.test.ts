@@ -1,6 +1,7 @@
 import { withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import * as binaryDiscovery from "./crabbox-binary.js";
+import * as managedBinary from "./crabbox-managed-binary.js";
 import * as processRunner from "./crabbox-process.js";
 import { createCrabboxProfileSuggestionsDiscovery } from "./crabbox-worker-profile-suggestion.js";
 import { parseCrabboxProfile } from "./crabbox-worker-profile.js";
@@ -116,6 +117,7 @@ function fixture(config: unknown = coordinatorConfig) {
   vi.spyOn(binaryDiscovery, "findCrabboxBinary").mockReturnValue(
     config === null ? undefined : "/fixture/crabbox",
   );
+  vi.spyOn(managedBinary, "findManagedCrabboxBinary").mockResolvedValue(undefined);
   const listing = createCrabboxProfileSuggestionsDiscovery({ warn });
   const discover: typeof listing = async (params) => {
     let suggestions = await listing(params);
@@ -155,6 +157,7 @@ it("suggests every brokered backend with readiness and machine choices", async (
       provider: "crabbox",
       install: "bundle",
       suspendAfter: "45m",
+      readyWorkers: 0,
       settings: {
         provider: "aws",
         target: "linux",
@@ -220,13 +223,16 @@ it("hides covered backends and avoids configured profile ids", async () => {
 });
 
 it.each([
-  [undefined, 30_000],
-  [750, 750],
-  [75_000, 75_000],
-  [0, 30_000],
+  [undefined, undefined, 30_000],
+  [750, undefined, 750],
+  [75_000, undefined, 75_000],
+  [0, undefined, 30_000],
+  [75_000, 750, 750],
+  [750, 75_000, 75_000],
+  [750, 30_000, 30_000],
 ] as const)(
-  "uses the current backend readiness limit on refresh (setting: %s)",
-  async (setting, expected) => {
+  "uses the current backend readiness limit on refresh (setting: %s, caller: %s)",
+  async (setting, checkTimeoutMs, expected) => {
     const { listing, runCommand } = fixture();
     const params = { profiles: {}, id: "aws" };
     await listing({ ...params, refresh: true });
@@ -234,7 +240,7 @@ it.each([
     await withEnvAsync(
       {
         OPENCLAW_TIMEOUTS: JSON.stringify({
-          "plugin.crabbox.backend-readiness": setting,
+          "gateway.cloud-backend-check": setting,
           "plugin.crabbox.console.doctor": 2_000,
           "plugin.crabbox.config-show": 3_000,
           "plugin.crabbox.machine-catalog": 4_000,
@@ -242,7 +248,7 @@ it.each([
         }),
       },
       async () => {
-        await listing({ ...params, refresh: true });
+        await listing({ ...params, refresh: true, checkTimeoutMs });
         await listing(params);
       },
     );
@@ -266,7 +272,8 @@ it("reports a stalled readiness check without hiding the backend", async () => {
   expect(await discover({ profiles: {} })).toEqual([
     expect.objectContaining({
       id: "hetzner",
-      unavailableReason: "Crabbox did not finish checking this backend. Refresh to try again.",
+      unavailableReason:
+        "Crabbox did not finish checking this backend. Refresh in a minute to try again.",
     }),
   ]);
 });
@@ -284,6 +291,53 @@ it("retries failed or empty discovery and caches the catalog once it loads", asy
   expect(providerCalls()).toBe(loaded);
   await discover({ profiles: {}, refresh: true });
   expect(providerCalls()).toBe(loaded + 1);
+});
+
+it("lists a backend added to Crabbox later and survives a failed reload", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const { discover, runCommand } = fixture();
+  const original = runCommand.getMockImplementation()!;
+  let listed = [backend("aws")];
+  runCommand.mockImplementation(async (argv, options) =>
+    argv[1] === "providers"
+      ? commandResult({ stdout: JSON.stringify(listed) })
+      : original(argv, options),
+  );
+  const ids = async () => (await discover({ profiles: {} })).map(({ id }) => id);
+  expect(await ids()).toEqual(["aws"]);
+  listed = [backend("aws"), backend("hetzner")];
+  now.mockReturnValue(1_000 + 60_000);
+  expect(await ids()).toEqual(["aws", "hetzner"]);
+  now.mockReturnValue(1_000 + 120_000);
+  runCommand.mockRejectedValueOnce(new Error("CLI unavailable"));
+  expect(await ids()).toEqual(["aws", "hetzner"]);
+});
+
+it("rechecks a ready backend in the background without hiding it", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const { discover, listing, runCommand } = fixture(directConfig(["hetzner"]));
+  await discover({ profiles: {} });
+  const original = runCommand.getMockImplementation()!;
+  runCommand.mockImplementation(async (argv, options) =>
+    argv[1] === "doctor"
+      ? commandResult({
+          stdout: JSON.stringify({
+            ok: false,
+            checks: [{ status: "failed", check: "provider", message: "token expired" }],
+          }),
+          code: 1,
+        })
+      : original(argv, options),
+  );
+  now.mockReturnValue(1_000 + 5 * 60_000);
+  const [during] = await listing({ profiles: {} });
+  expect(during).toMatchObject({ id: "hetzner" });
+  expect(during).not.toHaveProperty("checking");
+  expect(during).not.toHaveProperty("unavailableReason");
+  await vi.waitFor(async () => {
+    const [after] = await listing({ profiles: {} });
+    expect(after?.unavailableReason).toBe("token expired");
+  });
 });
 
 it("retries discovery that found nothing usable, such as before sign-in", async () => {
@@ -507,4 +561,25 @@ it("waits for fresh checks when adoption refreshes every backend", async () => {
   const suggestions = await listing({ profiles: {}, refresh: true });
   expect(suggestions.some(({ checking }) => checking)).toBe(false);
   expect(suggestions.find(({ id }) => id === "aws")).not.toHaveProperty("unavailableReason");
+});
+
+it("uses the Crabbox that OpenClaw installed when none is on PATH", async () => {
+  const { discover, runCommand } = fixture();
+  vi.mocked(binaryDiscovery.findCrabboxBinary).mockReturnValue(undefined);
+  vi.mocked(managedBinary.findManagedCrabboxBinary).mockResolvedValue({
+    binary: "/managed/crabbox",
+    version: "1.0.0",
+  });
+  expect((await discover({ profiles: {} })).map(({ id }) => id)).toContain("aws");
+  expect(new Set(runCommand.mock.calls.map(([argv]) => argv[0]))).toEqual(
+    new Set(["/managed/crabbox"]),
+  );
+});
+
+it("applies the configured limit to each backend check", async () => {
+  const { discover, runCommand } = fixture();
+  await discover({ profiles: {}, checkTimeoutMs: 90_000 });
+  const checks = runCommand.mock.calls.filter(([argv]) => argv[1] === "doctor");
+  expect(checks.length).toBeGreaterThan(0);
+  expect(checks.every(([, options]) => options?.timeoutMs === 90_000)).toBe(true);
 });

@@ -31,6 +31,7 @@ import { buildAssistantMessage } from "../../stream-message-shared.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
 import { getProviderPromptState } from "../provider-prompt-state.js";
+import { readAttemptAccount } from "../session-fork-request.js";
 import {
   persistToolResultProjections,
   persistSessionSystemPrompt,
@@ -739,13 +740,12 @@ export async function runEmbeddedAttemptPromptPhase(
         trajectoryRecorder,
       });
       if (useRequestBoundary && attempt.sessionKey && !attempt.sessionForkRequest) {
-        const authProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
         noteServedRoute(
           promptCacheKeepWarmCandidateKey(sessionAgentId, attempt.sessionKey),
           {
             provider: attempt.provider,
             model: attempt.modelId,
-            ...(authProfileId ? { authProfileId } : {}),
+            ...readAttemptAccount(attempt),
           },
           Date.now(),
         );

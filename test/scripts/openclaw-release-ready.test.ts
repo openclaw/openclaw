@@ -46,6 +46,10 @@ import {
 const REPOSITORY = "openclaw/openclaw";
 const SOURCE_SHA = "a".repeat(40);
 const TOOLING_SHA = "b".repeat(40);
+const WINDOWS_INSTALLER_DIGESTS = JSON.stringify({
+  "OpenClawCompanion-Setup-x64.exe": `sha256:${"d".repeat(64)}`,
+  "OpenClawCompanion-Setup-arm64.exe": `sha256:${"e".repeat(64)}`,
+});
 const TOOLING = {
   ref: `release-publish/${TOOLING_SHA.slice(0, 12)}-123`,
   fullRef: `refs/tags/release-publish/${TOOLING_SHA.slice(0, 12)}-123`,
@@ -305,12 +309,17 @@ function releaseWorkflow(name: "prepare" | "promote" | "publish") {
 
 function writeFixtureFile(root: string, file: string, content: string) {
   const path = join(root, file);
-  mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, content);
   return path;
 }
 
-function mockReadiness(scripts: string, ready = readyRelease()) {
+function writeExecutable(root: string, file: string, content: string) {
+  const path = writeFixtureFile(root, file, content);
+  chmodSync(path, 0o755);
+  return path;
+}
+
+function mockReadiness(scripts: string, ready: ReturnType<typeof readyRelease>) {
   writeFixtureFile(
     scripts,
     "lib/actions-artifact-archive.mjs",
@@ -324,33 +333,29 @@ function mockReadiness(scripts: string, ready = readyRelease()) {
   );
 }
 
-function bridgeFixture(releaseRunAttempt = 1, conclusion = "success") {
+function releaseHarness(ready = readyRelease()) {
   const root = tempDirs.make("openclaw-release-ready-");
   const harness = join(root, ".release-harness");
   const scripts = join(harness, "scripts");
-  mkdirSync(scripts, { recursive: true });
-  copyFileSync(
-    resolve("scripts/openclaw-release-ready.mjs"),
-    join(scripts, "openclaw-release-ready.mjs"),
-  );
-  writeFixtureFile(
-    scripts,
+  mkdirSync(join(scripts, "lib"), { recursive: true });
+  mkdirSync(join(harness, ".github/workflows"), { recursive: true });
+  const workflow = ".github/workflows/plugin-npm-release.yml";
+  copyFileSync(workflow, join(harness, workflow));
+  for (const file of ["openclaw-release-ready.mjs", "release-ci-summary.mjs"]) {
+    copyFileSync(resolve("scripts", file), join(scripts, file));
+  }
+  for (const file of [
     "validate-full-release-validation-evidence.mjs",
-    `export * from ${JSON.stringify(pathToFileURL(resolve("scripts/validate-full-release-validation-evidence.mjs")).href)};\n`,
-  );
-  copyFileSync(resolve("scripts/release-ci-summary.mjs"), join(scripts, "release-ci-summary.mjs"));
-  for (const name of ["actions-artifact-archive", "record-shared", "release-version"]) {
+    "lib/record-shared.mjs",
+    "lib/release-version.mjs",
+  ]) {
     writeFixtureFile(
       scripts,
-      `lib/${name}.mjs`,
-      `export * from ${JSON.stringify(pathToFileURL(resolve(`scripts/lib/${name}.mjs`)).href)};\n`,
+      file,
+      `export * from ${JSON.stringify(pathToFileURL(resolve("scripts", file)).href)};\n`,
     );
   }
-  writeFixtureFile(
-    harness,
-    ".github/workflows/plugin-npm-release.yml",
-    readFileSync(".github/workflows/plugin-npm-release.yml", "utf8"),
-  );
+  mockReadiness(scripts, ready);
   writeFixtureFile(
     scripts,
     "fixture-trace.mjs",
@@ -426,30 +431,6 @@ function bridgeFixture(releaseRunAttempt = 1, conclusion = "success") {
   }
   writeFixtureFile(
     scripts,
-    "release-tooling-identity.mjs",
-    `
-    import { trace } from './fixture-trace.mjs';
-    export function verifyReleaseToolingIdentity() { return { route: 'protected-tag', ...${JSON.stringify(TOOLING)} }; }
-    export function runReleaseToolingGh(args) {
-      trace('gh', { args });
-      if (args[1]?.startsWith('repos/${REPOSITORY}/commits/')) return JSON.stringify({ sha: '${SOURCE_SHA}' });
-      if (args[1]?.startsWith('repos/${REPOSITORY}/actions/runs/700/artifacts?')) return JSON.stringify({ total_count: 1, artifacts: [{
-        id: 710, name: 'openclaw-release-postpublish-evidence-' + (process.env.FIXTURE_RELEASE_TAG ?? 'v2026.9.2-beta.1'),
-        digest: 'sha256:${"c".repeat(64)}', size_in_bytes: 100, expired: false,
-        workflow_run: { id: 700, head_sha: '${TOOLING_SHA}' }
-      }] });
-      if (args.length !== 2 || args[0] !== 'api' || args[1] !== 'repos/${REPOSITORY}/actions/runs/700') {
-        throw new Error('unexpected GitHub operation: ' + JSON.stringify(args));
-      }
-      return JSON.stringify({ id: 700, run_attempt: ${releaseRunAttempt}, repository: { full_name: '${REPOSITORY}' },
-        path: '.github/workflows/openclaw-release-publish.yml', event: 'workflow_dispatch',
-        head_branch: ${JSON.stringify(TOOLING.ref)}, head_sha: '${TOOLING_SHA}', status: 'completed', conclusion: ${JSON.stringify(conclusion)} });
-    }
-  `,
-  );
-  mockReadiness(scripts);
-  writeFixtureFile(
-    scripts,
     "clawhub-postpublish.mjs",
     `
     export async function verifyClawHubPostpublish() {
@@ -506,7 +487,35 @@ function bridgeFixture(releaseRunAttempt = 1, conclusion = "success") {
   };
 }
 
-type BridgeFixture = ReturnType<typeof bridgeFixture>;
+function bridgeFixture(releaseRunAttempt = 1, conclusion = "success") {
+  const fixture = releaseHarness();
+  writeFixtureFile(
+    fixture.scripts,
+    "release-tooling-identity.mjs",
+    `
+    import { trace } from './fixture-trace.mjs';
+    export function verifyReleaseToolingIdentity() { return { route: 'protected-tag', ...${JSON.stringify(TOOLING)} }; }
+    export function runReleaseToolingGh(args) {
+      trace('gh', { args });
+      if (args[1]?.startsWith('repos/${REPOSITORY}/commits/')) return JSON.stringify({ sha: '${SOURCE_SHA}' });
+      if (args[1]?.startsWith('repos/${REPOSITORY}/actions/runs/700/artifacts?')) return JSON.stringify({ total_count: 1, artifacts: [{
+        id: 710, name: 'openclaw-release-postpublish-evidence-' + (process.env.FIXTURE_RELEASE_TAG ?? 'v2026.9.2-beta.1'),
+        digest: 'sha256:${"c".repeat(64)}', size_in_bytes: 100, expired: false,
+        workflow_run: { id: 700, head_sha: '${TOOLING_SHA}' }
+      }] });
+      if (args.length !== 2 || args[0] !== 'api' || args[1] !== 'repos/${REPOSITORY}/actions/runs/700') {
+        throw new Error('unexpected GitHub operation: ' + JSON.stringify(args));
+      }
+      return JSON.stringify({ id: 700, run_attempt: ${releaseRunAttempt}, repository: { full_name: '${REPOSITORY}' },
+        path: '.github/workflows/openclaw-release-publish.yml', event: 'workflow_dispatch',
+        head_branch: ${JSON.stringify(TOOLING.ref)}, head_sha: '${TOOLING_SHA}', status: 'completed', conclusion: ${JSON.stringify(conclusion)} });
+    }
+  `,
+  );
+  return fixture;
+}
+
+type BridgeFixture = ReturnType<typeof releaseHarness>;
 
 function runReady(
   fixture: BridgeFixture,
@@ -789,10 +798,9 @@ describe("release readiness executable handoff", () => {
   );
 });
 
-function finalizationFixture(overrides: Record<string, unknown> = {}) {
-  const fixture = bridgeFixture();
-  const signedTagObjectSha = "d".repeat(40);
-  mkdirSync(join(fixture.scripts, "lib"), { recursive: true });
+function workflowFixture(overrides: Record<string, unknown>, ready = readyRelease()) {
+  const fixture = releaseHarness(ready);
+  mkdirSync(join(fixture.root, "bin"));
   for (const file of [
     "lib/release-publish-children.sh",
     "release-tooling-identity.mjs",
@@ -820,7 +828,7 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
       ...overrides,
     }),
   );
-  const gh = writeFixtureFile(
+  const gh = writeExecutable(
     fixture.root,
     "bin/gh",
     `#!${process.execPath}
@@ -970,8 +978,7 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
     }
   `,
   );
-  chmodSync(gh, 0o755);
-  const unzip = writeFixtureFile(
+  writeExecutable(
     fixture.root,
     "bin/unzip",
     `#!${process.execPath}
@@ -991,8 +998,22 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
     }
   `,
   );
-  chmodSync(unzip, 0o755);
-  const git = writeFixtureFile(
+  const env = {
+    ...fixture.env,
+    PATH: `${dirname(gh)}:${fixture.env.PATH}`,
+    OPENCLAW_GH_BIN: gh,
+    FIXTURE_GITHUB_STATE: statePath,
+  };
+  return { ...fixture, env };
+}
+
+function finalizationFixture(
+  overrides: Record<string, unknown> = {},
+  initialReady = readyRelease(),
+) {
+  const fixture = workflowFixture(overrides, initialReady);
+  const signedTagObjectSha = "d".repeat(40);
+  writeExecutable(
     fixture.root,
     "bin/git",
     `#!${process.execPath}
@@ -1006,16 +1027,9 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
     console.log(state.sourceSha + '\\trefs/tags/' + process.env.FIXTURE_RELEASE_TAG + '^{}');
   `,
   );
-  chmodSync(git, 0o755);
-  const env = {
-    ...fixture.env,
-    PATH: `${dirname(gh)}:${fixture.env.PATH}`,
-    OPENCLAW_GH_BIN: gh,
-    FIXTURE_GITHUB_STATE: statePath,
-  };
+  const { env } = fixture;
   return {
     ...fixture,
-    env,
     run(
       owner: "button" | "parent",
       tag: string,
@@ -1025,9 +1039,9 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
       const ready = readyRelease();
       if (owner === "button") {
         ready.inputs = validateReleaseButtonInputs(inputs({ tag, npm_dist_tag: channel }));
-      }
-      if (!request) {
-        mockReadiness(fixture.scripts, ready);
+        if (!request) {
+          mockReadiness(fixture.scripts, ready);
+        }
       }
       const workflow = releaseWorkflow(owner === "button" ? "promote" : "publish");
       const job = workflow.jobs[owner === "button" ? "finalize" : "finalize_github_release"];
@@ -1054,7 +1068,7 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
       });
     },
     state: (): { writes: number; isDraft: boolean; isPrerelease: boolean; isLatest: boolean } =>
-      JSON.parse(readFileSync(statePath, "utf8")),
+      JSON.parse(readFileSync(env.FIXTURE_GITHUB_STATE, "utf8")),
   };
 }
 
@@ -1467,9 +1481,10 @@ async function preparationEvidence(
     };
     responses[`actions/runs/${child.runId}`] = childRun;
     responses[`actions/runs/${child.runId}/attempts/1`] = childRun;
+    const jobsForChild = childJobs(child.key);
     responses[`actions/runs/${child.runId}/attempts/1/jobs`] = {
-      total_count: childJobs(child.key).length,
-      jobs: childJobs(child.key),
+      total_count: jobsForChild.length,
+      jobs: jobsForChild,
     };
     const jobId = 910 + index;
     jobs.push({ ...baseJob, id: jobId, name: child.parentJobName, steps: [] });
@@ -1576,7 +1591,7 @@ async function preparationFixture(
       workflow_run: { id: producer.runId, head_sha: TOOLING_SHA },
     };
   });
-  const fixture = finalizationFixture({ preparationArtifacts, ...overrides });
+  const fixture = workflowFixture({ preparationArtifacts, ...overrides });
   const windowsNodeTag = inputOverrides.windows_node_tag;
   const windowsNodeInstallerDigests = inputOverrides.windows_node_installer_digests;
   if (
@@ -1597,11 +1612,11 @@ async function preparationFixture(
     typeof overrides.frvContext === "string" ? overrides.frvContext : undefined,
     overrides.frvCore !== false,
   );
-  const statePath = join(fixture.root, "github-state.json");
+  const statePath = fixture.env.FIXTURE_GITHUB_STATE;
   const state = JSON.parse(readFileSync(statePath, "utf8"));
   Object.assign(state, { frv: evidence });
   writeFileSync(statePath, JSON.stringify(state));
-  const git = writeFixtureFile(
+  writeExecutable(
     fixture.root,
     "bin/git",
     `#!${process.execPath}
@@ -1611,7 +1626,6 @@ async function preparationFixture(
     console.log(JSON.stringify({ version: ${JSON.stringify(selectedInputs.tag.slice(1))} }));
   `,
   );
-  chmodSync(git, 0o755);
   const workflow = releaseWorkflow("prepare");
   const step = workflow.jobs.prepare.steps.find(
     (entry: { id?: string }) => entry.id === "dispatch",
@@ -1670,8 +1684,7 @@ async function preparationFixture(
 }
 
 function publicationFixture(overrides: Record<string, unknown> = {}, ready = readyRelease()) {
-  const fixture = finalizationFixture(overrides);
-  mockReadiness(fixture.scripts, ready);
+  const fixture = finalizationFixture(overrides, ready);
   const workflow = releaseWorkflow("promote");
   const step = workflow.jobs.publish.steps.find(
     (entry: { id?: string }) => entry.id === "dispatch",
@@ -1873,10 +1886,7 @@ describe("release preparation recovery", () => {
     tag: "v2026.9.2",
     npm_dist_tag: "beta",
     windows_node_tag: "v1.2.3",
-    windows_node_installer_digests: JSON.stringify({
-      "OpenClawCompanion-Setup-x64.exe": `sha256:${"d".repeat(64)}`,
-      "OpenClawCompanion-Setup-arm64.exe": `sha256:${"e".repeat(64)}`,
-    }),
+    windows_node_installer_digests: WINDOWS_INSTALLER_DIGESTS,
   };
   it.each(["valid", "invalid-json", "invalid-digest", "route-mismatch"] as const)(
     "authenticates the actual Windows preparation operands: %s",
@@ -2155,10 +2165,7 @@ process.exitCode = 1;
           npm_dist_tag: "beta",
           plugin_sdk_api_acknowledgement: "12345678",
           windows_node_tag: "v1.2.3",
-          windows_node_installer_digests: JSON.stringify({
-            "OpenClawCompanion-Setup-x64.exe": `sha256:${"d".repeat(64)}`,
-            "OpenClawCompanion-Setup-arm64.exe": `sha256:${"e".repeat(64)}`,
-          }),
+          windows_node_installer_digests: WINDOWS_INSTALLER_DIGESTS,
           ...(sealedResumeRunId ? { openclaw_npm_resume_run_id: sealedResumeRunId } : {}),
         }),
       );
@@ -2366,21 +2373,15 @@ describe("prepared Windows handoff", () => {
   ] as const)(
     "uses the frozen optional selection after activation: %s",
     (_label, tag, channel, activation, selected, digests, dispatchFailure, scheduled) => {
-      const fixture = finalizationFixture({ windowsDispatchFailure: dispatchFailure });
       const ready = readyRelease();
       ready.inputs = {
         ...ready.inputs,
         tag,
         npm_dist_tag: channel,
         windows_node_tag: selected ? "v1.2.3" : "",
-        windows_node_installer_digests: digests
-          ? JSON.stringify({
-              "OpenClawCompanion-Setup-x64.exe": `sha256:${"d".repeat(64)}`,
-              "OpenClawCompanion-Setup-arm64.exe": `sha256:${"e".repeat(64)}`,
-            })
-          : "",
+        windows_node_installer_digests: digests ? WINDOWS_INSTALLER_DIGESTS : "",
       };
-      mockReadiness(fixture.scripts, ready);
+      const fixture = workflowFixture({ windowsDispatchFailure: dispatchFailure }, ready);
       const request = publicationRequest(ready);
       const workflow = releaseWorkflow("promote");
       const job = workflow.jobs.publish_windows;
@@ -2401,7 +2402,7 @@ describe("prepared Windows handoff", () => {
       if (!admitted) {
         return;
       }
-      const git = writeFixtureFile(
+      writeExecutable(
         fixture.root,
         "bin/git",
         `#!${process.execPath}
@@ -2410,18 +2411,7 @@ describe("prepared Windows handoff", () => {
         console.log('${SOURCE_SHA}\\trefs/tags/${tag}');
         `,
       );
-      chmodSync(git, 0o755);
-      const sleep = writeFixtureFile(
-        fixture.root,
-        "bin/sleep",
-        '#!/bin/sh\n[ "$#" -eq 1 ] && [ "$1" = 5 ]\n',
-      );
-      chmodSync(sleep, 0o755);
-      mkdirSync(join(fixture.scripts, "lib"), { recursive: true });
-      copyFileSync(
-        resolve("scripts/lib/release-publish-children.sh"),
-        join(fixture.scripts, "lib/release-publish-children.sh"),
-      );
+      writeExecutable(fixture.root, "bin/sleep", '#!/bin/sh\n[ "$#" -eq 1 ] && [ "$1" = 5 ]\n');
       const step = job.steps.find(
         (entry: { name?: string }) => entry.name === "Dispatch detached Windows promotion",
       );

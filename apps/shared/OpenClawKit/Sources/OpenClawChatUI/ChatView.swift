@@ -1474,7 +1474,8 @@ extension OpenClawChatView {
                 ChatForwardedAttributionLine(
                     source: source,
                     sharingChanges: self.viewModel.forwardedSharingChanges,
-                    showsAssistantAvatar: isAssistant && self.showsAssistantAvatars)
+                    showsAssistantAvatar: isAssistant && self.showsAssistantAvatars &&
+                        inputs.forwarded[msg.presentationID] == nil)
             }
             #endif
             ChatReplyAttributionLine(
