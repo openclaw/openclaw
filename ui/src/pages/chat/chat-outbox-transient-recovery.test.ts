@@ -281,6 +281,114 @@ describe("transient outbox delivery recovery", () => {
     },
   );
 
+  it.each(["exact", "suffix", "unrelated", "sibling", "stale"] as const)(
+    "checks the active history path before waking a follow-up (%s)",
+    async (scenario) => {
+      const send = vi.fn(started).mockRejectedValueOnce(
+        gatewayRequestError("UNAVAILABLE", "Chat history is rebuilding. Try again shortly.", {
+          retryable: true,
+          retryAfterMs: 250,
+          details: { method: "chat.send" },
+        }),
+      );
+      const host = makeChatHost({
+        currentSessionId: "original",
+        chatDisplayedLeafEntryId: "budget-leaf",
+        chatMessage: "Question",
+        requestHandlers: { "chat.send": send },
+      });
+      await handleSendChat(host);
+      const held = host.chatQueue[0]!;
+      expect(held.sendState).toBe("held");
+      const runId = held.sendRunId!;
+      reloadChatDocumentStorage([]);
+      let settled = false;
+      const history = (params: unknown) => {
+        const ids = requireRecord(params, "history").inputRunIds;
+        const idle = idleChatHistory();
+        const anchor = {
+          role: "assistant",
+          content: "Prior",
+          __openclaw: { id: settled && scenario === "sibling" ? "other" : "budget-leaf", seq: 1 },
+        };
+        return {
+          ...idle,
+          sessionId: "original",
+          sessionInfo: {
+            ...idle.sessionInfo,
+            sessionId: "original",
+            activeLeafEntryId: settled ? "reply-leaf" : "budget-leaf",
+            activeRunIds: [],
+            lastRunId: settled ? runId : undefined,
+          },
+          messages: settled
+            ? [
+                anchor,
+                {
+                  role: "user",
+                  content: "Question",
+                  __openclaw: {
+                    id: "confirmed-clip",
+                    seq: 2,
+                    idempotencyKey: scenario === "exact" ? runId : runId + ":user",
+                  },
+                },
+                {
+                  role: "assistant",
+                  content: "Answer",
+                  stopReason: "stop",
+                  __openclaw: {
+                    id: "reply-leaf",
+                    seq: 3,
+                    runId: scenario === "unrelated" ? "different" : runId,
+                  },
+                },
+              ]
+            : [anchor],
+          inputReceipts:
+            settled && Array.isArray(ids) && ids.includes(runId)
+              ? [
+                  {
+                    runId,
+                    state: "consumed",
+                    consumedByEventId: scenario === "stale" ? "other" : "confirmed-clip",
+                  },
+                ]
+              : [],
+        };
+      };
+      const restored = makeChatHost({
+        currentSessionId: "original",
+        chatDisplayedLeafEntryId: "budget-leaf",
+        requestHandlers: { "chat.history": history, "chat.send": send },
+      });
+      onTestFinished(chatOutboxOwner(restored).subscribe(restored));
+      await resumeStoredChatOutboxes(restored);
+      const check = () => retryQueuedChatMessage(restored, held.id, { source: "user" });
+      await check();
+      restored.chatMessage = "Next question";
+      await handleSendChat(restored);
+      const next = restored.chatQueue[1]!;
+      expect(next.sendState).toBe("waiting-idle");
+      settled = true;
+      await check();
+      expect(restored.chatDisplayedLeafEntryId).toBe("reply-leaf");
+      if (scenario === "exact" || scenario === "suffix") {
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(send.mock.calls[1]?.[0]).toMatchObject({
+          message: "Next question",
+          idempotencyKey: next.sendRunId,
+          sessionId: "original",
+          expectedLeafEntryId: "reply-leaf",
+        });
+        expectDrained(restored);
+      } else {
+        expect(send).toHaveBeenCalledOnce();
+        expect(restored.chatQueue.some((row) => row.id === next.id)).toBe(true);
+      }
+    },
+  );
+
   it.each(["text", "audio"])(
     "checks delivery rather than replaying guarded %s after a rebuild refusal",
     async (kind) => {
