@@ -160,7 +160,7 @@ it("describes a PostgreSQL backup at the withdrawn v43 as v42 without the two dr
   expect(count(withdrawn)).toBe(Number(count(current)) - 2);
 });
 
-it("takes a database at the withdrawn v43 back to v42 on a normal open, also after a refused commit", async () => {
+it("takes a database at the withdrawn v43 back to v42 on a normal or managed node open, also after a refused commit", async () => {
   const options = { env: { OPENCLAW_STATE_DIR: directories.make("state-withdrawn-v43-") } };
   const pathname = resolveOpenClawStateSqlitePath(options.env);
   mkdirSync(path.dirname(pathname), { recursive: true });
@@ -212,20 +212,26 @@ it("takes a database at the withdrawn v43 back to v42 on a normal open, also aft
     expect(markers(db)).toEqual(withdrawn);
     expect(rows(db)).toEqual(before);
   }
-  await withExistingOpenClawStateSchema({ path: pathname }, async () => {
-    const { db } = openOpenClawStateDatabase({ path: pathname });
-    expect(markers(db)).toEqual({ user: 43, meta: 43, content: 43, index: undefined });
+  const repaired = {
+    user: 42,
+    meta: 42,
+    content: 42,
+    index: expect.stringContaining("meeting_transcript_sessions(session_id, started_at DESC)"),
+  };
+  const managed = resolveOpenClawStateSqlitePath({
+    OPENCLAW_STATE_DIR: directories.make("state-withdrawn-managed-"),
+  });
+  mkdirSync(path.dirname(managed), { recursive: true });
+  copyFileSync(pathname, managed);
+  await withExistingOpenClawStateSchema({ path: managed }, async () => {
+    const { db } = openOpenClawStateDatabase({ path: managed });
+    expect(markers(db)).toEqual(repaired);
     expect(rows(db)).toEqual(before);
     await closeOpenClawStateDatabaseAsync();
   });
   try {
     const { db } = openOpenClawStateDatabase(options);
-    expect(markers(db)).toEqual({
-      user: 42,
-      meta: 42,
-      content: 42,
-      index: expect.stringContaining("meeting_transcript_sessions(session_id, started_at DESC)"),
-    });
+    expect(markers(db)).toEqual(repaired);
     expect(rows(db)).toEqual(before);
   } finally {
     await closeOpenClawStateDatabaseAsync();
