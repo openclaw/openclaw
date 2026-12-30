@@ -42,6 +42,7 @@ async function withAdminTool(
     | "creatorToolAllowlistCaptureRef"
     | "currentDeliveryContext"
     | "currentChatType"
+    | "repairsAutomation"
   > = {},
 ) {
   const runId = "admin-management-tool-run";

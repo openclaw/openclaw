@@ -43,7 +43,9 @@ export async function admitCronHostRun(params: {
     return undefined;
   }
   const needsOwnerSender =
-    requester.kind === "channel" && requester.profileId === GATEWAY_OWNER_PROFILE_ID;
+    requester.kind === "channel" &&
+    (requester.profileId === GATEWAY_OWNER_PROFILE_ID ||
+      (params.watcher === true && !params.sandboxed));
   try {
     if (!context) {
       throw new GatewayOperatorAccessUnavailableError();

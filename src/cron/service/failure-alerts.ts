@@ -1158,7 +1158,9 @@ function maybeEmitFailureAlert(
   ) {
     return;
   }
-  const repairPending = prior?.signature?.split("~")[0] === REPAIR_SIGNATURE;
+  const repairPending = [REPAIR_SIGNATURE, OWNER_TOLD_SIGNATURE].includes(
+    prior?.signature?.split("~")[0] ?? "",
+  );
   const needsOwnerAction = isSignInFailure(params.errorReason) || missingCreatorChannel;
   const repair =
     ownerConversation &&

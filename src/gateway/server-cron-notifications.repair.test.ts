@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { makeCronJob } from "../cron/delivery.test-helpers.js";
 
 const mocks = vi.hoisted(() => ({
   enqueueSessionEventForHost: vi.fn(),
@@ -38,7 +39,7 @@ async function runRepairAndCaptureBudget(opts: { elapsed: number; wall: number }
     cancel: () => true,
   });
   const context = {
-    cron: { getJob: () => ({ id: "job-1" }) },
+    cron: { getJob: () => makeCronJob({}) },
   } as unknown as GatewayRequestContext;
 
   const repair = createGatewayCronFailureRepair({}, () => context);
@@ -94,13 +95,7 @@ it.each([
   { delivered: true, changed: true, told: 0 },
   { delivered: false, changed: false, told: 0 },
 ])("reports whether the repair left it to the owner", async ({ delivered, changed, told }) => {
-  const job = (message: string) => ({
-    id: "job-1",
-    name: "Report",
-    schedule: { kind: "every", everyMs: 60_000 },
-    payload: { kind: "agentTurn", message },
-    state: {},
-  });
+  const job = (message: string) => makeCronJob({ payload: { kind: "agentTurn", message } });
   let current = job("Old format");
   mocks.enqueueSessionEventForHost.mockReturnValue({
     accepted: Promise.resolve({ ok: true }),
@@ -133,7 +128,7 @@ it("hands the notice back when the owner turn failed before replying", async () 
     settled: Promise.resolve({ status: "failed", executionStarted: true, delivered: false }),
     cancel: () => true,
   });
-  const context = { cron: { getJob: () => ({ id: "job-1" }) } } as unknown as GatewayRequestContext;
+  const context = { cron: { getJob: () => makeCronJob({}) } } as unknown as GatewayRequestContext;
   const repair = createGatewayCronFailureRepair({}, () => context);
   const onAccepted = vi.fn();
   await expect(

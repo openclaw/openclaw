@@ -105,6 +105,7 @@ it("checks an exit watch's owner at each start and stops with the owner's work",
           expect(refusal).toHaveBeenCalledWith(
             expect.anything(),
             expect.objectContaining({ lastError: expect.stringContaining("requires a sandbox") }),
+            false,
           ),
         );
         expect(fake.runs).toHaveLength(1);

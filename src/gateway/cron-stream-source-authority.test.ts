@@ -12,6 +12,7 @@ import {
   stageActivePluginRegistry,
 } from "../plugins/runtime.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
+import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
   ensureCanonicalUserProfileForEmail,
@@ -161,6 +162,69 @@ it("keeps a started native stream and refuses its next process once the owner mu
     },
   );
 });
+
+it.each(["saved now", "saved by an older version"])(
+  "starts a chat owner's stream only with owner access (%s)",
+  async (version) => {
+    await withOpenClawTestState(
+      { scenario: "minimal", prepareProfileCatalog: true },
+      async ({ stateDir }) => {
+        const profile = await ensureCanonicalUserProfileForEmail("linked@example.test");
+        const sender = { channel: "telegram", accountId: "default", senderId: "42" };
+        linkUserChannelIdentity(profile.id, {
+          channelId: sender.channel,
+          accountId: sender.accountId,
+          senderId: sender.senderId,
+        });
+        let cfg: OpenClawConfig = {};
+        const allow = (ownerAllowFrom: string[], scope: string) => {
+          cfg = {
+            commands: { ownerAllowFrom },
+            gateway: {
+              auth: {
+                mode: "trusted-proxy",
+                identityScopes: { "linked@example.test": [scope] },
+                trustedProxy: {
+                  userHeader: "x-forwarded-user",
+                  allowUsers: ["linked@example.test"],
+                },
+              },
+            },
+          } as OpenClawConfig;
+        };
+        const context = createContext([], () => cfg);
+        context.resolveGatewayContext = () => context;
+        const cron = createCron(path.join(stateDir, "cron", "jobs.json"));
+        context.cron = cron;
+        const channelRequester = { version: 1 as const, ...sender };
+        const old = version !== "saved now";
+        const created = await cron.add(job(), {
+          saver: { profileId: profile.id, ...(old ? {} : { channelRequester }) },
+        });
+        const stored = old
+          ? { ...created, accessSource: { kind: "gateway" as const, watcher: channelRequester } }
+          : created;
+        const starts = async () => {
+          const fixture = createCronStreamWatcherFixture({ resolveGatewayContext: () => context });
+          await fixture.watchers.start(stored);
+          const count = fixture.fake.spawn.mock.calls.length;
+          await fixture.watchers.stopAll("shutdown");
+          return count;
+        };
+        try {
+          allow(["telegram:42"], "operator.write");
+          expect(await starts()).toBe(1);
+          allow(["telegram:7"], "operator.write");
+          expect(await starts()).toBe(0);
+          allow(["telegram:7"], "operator.admin");
+          expect(await starts()).toBe(1);
+        } finally {
+          cron.stop();
+        }
+      },
+    );
+  },
+);
 
 it("starts a stream at the next start once its missing owner is there", async () => {
   await withOpenClawTestState(

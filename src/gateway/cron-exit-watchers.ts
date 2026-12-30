@@ -197,7 +197,8 @@ export function createCronExitWatchers(
         return;
       }
       try {
-        const updated = await settleOwnerCallback(owner.updateWatcherState(slot.job, patch, senderNotOwner),
+        const updated = await settleOwnerCallback(
+          owner.updateWatcherState(slot.job, patch, senderNotOwner),
         );
         if (owns() && updated && isWatchableExitJob(updated, handlers.getDefaultAgentId?.())) {
           slot.job = updated;
