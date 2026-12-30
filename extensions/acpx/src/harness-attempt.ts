@@ -778,7 +778,7 @@ export async function runAcpHarnessAttempt(params: {
   let loopback: ToolLoopback | undefined;
   let excludedTools: readonly string[] | undefined;
   let lastToolError: EmbeddedRunAttemptResult["lastToolError"];
-  let paused = false;
+  let textBeforePause: "current" | "fallback" | undefined;
   let repliedAfterPause = false;
   const closeLoopback = () => {
     const owned = loopback;
@@ -993,7 +993,7 @@ export async function runAcpHarnessAttempt(params: {
         ...(contained && { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS }),
         ...(excludedTools && { excludedTools }),
         onPause: () => {
-          paused = true;
+          textBeforePause = "current";
         },
       });
       assertActive();
@@ -1954,21 +1954,29 @@ export async function runAcpHarnessAttempt(params: {
               await input.onAssistantMessageStart?.();
               assertActive();
             }
+            const startsAfterPause = textBeforePause === "current" && Boolean(event.text.trim());
             const messageBoundary =
-              event.messageId && segmentMessageId
+              startsAfterPause ||
+              (event.messageId && segmentMessageId
                 ? event.messageId !== segmentMessageId
-                : undefined;
+                : undefined);
             const sameIdentifiedSegment = Boolean(segmentText && messageBoundary === false);
             if (segmentText && (messageBoundary ?? fallbackBoundary)) {
               finishSegment();
               preserveSegmentSpacing =
                 antigravity && messageBoundary === undefined && !toolBoundaryPending;
             }
-            if (toolBoundaryPending && (!antigravity || event.messageId || event.text.trim())) {
+            if (
+              startsAfterPause ||
+              (toolBoundaryPending && (!antigravity || event.messageId || event.text.trim()))
+            ) {
               toolBoundaryPending = false;
               if (!sameIdentifiedSegment) {
                 preToolEmitted = false;
                 if (text.trim()) {
+                  if (textBeforePause === "fallback") {
+                    textBeforePause = undefined;
+                  }
                   preToolFallbackText = text;
                   text = "";
                   requestTextStart = 0;
@@ -1976,10 +1984,12 @@ export async function runAcpHarnessAttempt(params: {
                 }
               }
             }
+            if (startsAfterPause) {
+              textBeforePause = "fallback";
+            }
             fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
             if (event.text.trim()) {
-              repliedAfterPause ||= paused;
               segmentFirstAt = segmentFirstAt < 0 ? toolStarts : segmentFirstAt;
               segmentLastAt = toolStarts;
             }
@@ -2163,6 +2173,7 @@ export async function runAcpHarnessAttempt(params: {
       if (!text && preToolFallbackText) {
         text = preToolFallbackText;
         pendingNewAssistantStream = false;
+        textBeforePause &&= "current";
       }
       if (antigravity) {
         text = stripAgyCompletionMarker(text);
@@ -2172,6 +2183,8 @@ export async function runAcpHarnessAttempt(params: {
       } else {
         await publishText(text);
       }
+      repliedAfterPause =
+        textBeforePause !== "current" && Boolean(text.trim()) && text !== SILENT_REPLY_TOKEN;
     }
     await drainPartialReply();
     if (approvalFailure) {

@@ -1225,28 +1225,42 @@ it("reports the message tool's delivery facts in the attempt result", async () =
   expect(result).not.toHaveProperty("toolCallCount");
 });
 
+const PAUSED_ANSWER = "The dev server is up at http://localhost:5173.";
 it.each([
+  { label: "keeps an answer followed by another tool call", text: PAUSED_ANSWER, reply: true },
   {
-    label: "keeps an answer followed by another tool call",
-    before: "Checking the build.",
-    text: "The dev server is up at http://localhost:5173.",
-    lastTool: "completed",
-    keepsReply: true,
+    label: "splits a message that spans the pause",
+    text: PAUSED_ANSWER,
+    messageId: "one",
+    reply: true,
+  },
+  { label: "leaves text before the pause as narration", text: "" },
+  {
+    label: "ignores a completion marker after the pause",
+    text: "<!-- GOAL_COMPLETE -->",
+    antigravity: true,
   },
   {
-    label: "leaves text before the pause as narration",
-    before: "Checking the build.",
-    text: "",
-    lastTool: "completed",
+    label: "keeps an answer before a later completion marker",
+    text: PAUSED_ANSWER,
+    last: "<!-- GOAL_COMPLETE -->",
+    antigravity: true,
+    reply: true,
   },
+  { label: "stays silent when asked to", text: "NO_REPLY", expected: "NO_REPLY" },
   { label: "adds no failure text to a silent pause", before: "", text: "", lastTool: "failed" },
 ])("announces a paused run once, never cancels it and $label", async (testCase) => {
-  const { before, text, lastTool, keepsReply } = testCase;
+  const { before = "Checking the build.", text, lastTool = "completed", messageId } = testCase;
+  const expected = testCase.expected ?? (testCase.reply ? text : before);
   toolsMock.close.mockResolvedValue({
     ...(await loopback().close()),
     yieldDetected: true,
     yieldAcknowledgment: "Waiting for the build.",
   });
+  const runtime = toolsRuntime();
+  if (testCase.antigravity) {
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+  }
   const onAgentEvent = vi.fn();
   const starts = () =>
     onAgentEvent.mock.calls.filter(
@@ -1258,7 +1272,7 @@ it.each([
     await onPromptStarted?.({ authoritative: true });
     expect(starts()).toBe(1);
     await onPromptStarted?.({ authoritative: true });
-    await onOutputEvent?.({ type: "text_delta", text: before });
+    await onOutputEvent?.({ type: "text_delta", text: before, messageId });
     toolsMock.open.mock.calls[0]?.[0].onPause();
     await onOutputEvent?.({
       type: "tool_call",
@@ -1266,18 +1280,19 @@ it.each([
       status: "completed",
       text: "",
     });
-    await onOutputEvent?.({ type: "text_delta", text });
+    await onOutputEvent?.({ type: "text_delta", text, messageId });
     await onOutputEvent?.({ type: "tool_call", toolCallId: "last", status: lastTool, text: "" });
+    await onOutputEvent?.({ type: "text_delta", text: testCase.last ?? "" });
     return { sawOutput: true, terminalStatus: "completed" };
   });
-  const result = await runToolsTurn(makeInput({ onAgentEvent }));
+  const result = await runToolsTurn(makeInput({ onAgentEvent }), runtime);
   expect(result).toMatchObject({
     terminal: { kind: "ok" },
-    assistantTexts: text || before ? [text || before] : [],
+    assistantTexts: expected ? [expected] : [],
     yieldDetected: true,
     yieldAcknowledgment: "Waiting for the build.",
   });
-  expect(result.yieldKeepsReply).toBe(keepsReply);
+  expect(result.yieldKeepsReply).toBe(testCase.reply);
   expect(promptSignal?.aborted).toBe(false);
   expect(starts()).toBe(1);
 });
