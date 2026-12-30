@@ -38,6 +38,20 @@ export type ProcessEventResult =
       waiterResolved: boolean;
     };
 
+function inboundCapacityReached(ctx: CallManagerContext): boolean {
+  const limit = ctx.config.maxConcurrentInboundCalls;
+  if (limit === undefined || ctx.activeCalls.size < limit) {
+    return false;
+  }
+  let count = 0;
+  for (const call of ctx.activeCalls.values()) {
+    if (call.direction === "inbound" && ++count >= limit) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isCallAdmitted(
   config: CallManagerContext["config"],
   call: { direction?: CallRecord["direction"]; from?: string; isCallback: boolean },
@@ -247,17 +261,22 @@ async function processEventInQueue(
   if (!call && providerCallId && event.direction) {
     const callback =
       event.direction === "inbound" ? await findRecentOutboundCallback(ctx, event.from) : undefined;
-    if (
-      !isCallAdmitted(ctx.config, {
-        direction: event.direction,
-        from: event.from,
-        isCallback: callback !== undefined,
-      })
-    ) {
+    const allowed = isCallAdmitted(ctx.config, {
+      direction: event.direction,
+      from: event.from,
+      isCallback: callback !== undefined,
+    });
+    const full =
+      allowed &&
+      event.direction === "inbound" &&
+      event.type !== "call.ended" &&
+      !(event.type === "call.error" && !event.retryable) &&
+      inboundCapacityReached(ctx);
+    if (!allowed || full) {
       const pid = providerCallId;
       if (!ctx.provider) {
         log.warn(
-          `Inbound call rejected by policy but no provider to hang up (providerCallId: ${pid}, caller=${redactIdentifier(event.from)}); call will time out on provider side.`,
+          `Inbound call rejected by ${full ? "capacity" : "policy"} but no provider to hang up (providerCallId: ${pid}, caller=${redactIdentifier(event.from)}); call will time out on provider side.`,
         );
         return { kind: "ignored" };
       }
@@ -281,7 +300,7 @@ async function processEventInQueue(
           endReason: "hangup-bot",
           transcript: [],
           processedEventIds: [dedupeKey],
-          metadata: { rejectionReason: "inbound-policy" },
+          metadata: { rejectionReason: full ? "inbound-capacity" : "inbound-policy" },
         },
         ctx.stateRuntime,
       );
@@ -290,7 +309,7 @@ async function processEventInQueue(
       }
       rememberManagerReplayKey(ctx.rejectedProviderCallIds, pid);
       rememberManagerReplayKey(ctx.processedEventIds, dedupeKey);
-      log.info(`Rejecting inbound call by policy: ${pid}`);
+      log.info(`Rejecting inbound call by ${full ? "capacity" : "policy"}: ${pid}`);
       ctx.trackCallWork(
         ctx.provider
           .hangupCall({

@@ -122,6 +122,7 @@ Top-level keys under `plugins.entries.voice-call.config` not shown above:
 | `silenceTimeoutMs`              | `800`        | End-of-speech silence detection for the classic (non-realtime) flow.                                                            |
 | `transcriptTimeoutMs`           | `180000`     | Max wait for a caller transcript before giving up on a turn.                                                                    |
 | `ringTimeoutMs`                 | `30000`      | Ring timeout for outbound calls.                                                                                                |
+| `maxConcurrentInboundCalls`     | Unset        | Hang up new inbound calls (including callbacks) at this many active inbound calls. No limit by default.                         |
 | `maxConcurrentCalls`            | `1`          | Outbound calls beyond this limit are rejected.                                                                                  |
 | `outbound.notifyHangupDelaySec` | `3`          | Seconds to wait after TTS before auto-hangup in notify mode.                                                                    |
 | `skipSignatureVerification`     | `false`      | Local testing only; never enable in production.                                                                                 |

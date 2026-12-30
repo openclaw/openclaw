@@ -260,6 +260,7 @@ const VoiceCallConfigSchema = z
 
     ringTimeoutMs: z.number().int().positive().default(30000),
 
+    maxConcurrentInboundCalls: z.number().int().positive().optional(),
     maxConcurrentCalls: z.number().int().positive().default(1),
 
     serve: VoiceCallServeConfigSchema.default(VoiceCallServeConfigSchema.parse({})),

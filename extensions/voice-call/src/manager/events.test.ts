@@ -701,6 +701,36 @@ describe("processEvent (functional inbound calls)", () => {
     },
   );
 
+  it("serializes inbound capacity and keeps a refused call terminal after a slot opens", async () => {
+    const { ctx, hangupCalls } = createRejectingInboundContext();
+    ctx.config = inboundConfig({ maxConcurrentInboundCalls: 1 });
+    const first = inboundEvent("first", "one");
+    await Promise.all([processEvent(ctx, first), processEvent(ctx, inboundEvent("second", "two"))]);
+    expect(ctx.activeCalls.size).toBe(1);
+    expect(requireFirstActiveCall(ctx).providerCallId).toBe("one");
+    expect(hangupCalls).toMatchObject([{ providerCallId: "two" }]);
+    await processEvent(ctx, { ...first, id: "end", type: "call.ended", reason: "completed" });
+    await processEvent(ctx, inboundEvent("retry", "two"));
+    expect(ctx.activeCalls.size).toBe(0);
+    await processEvent(ctx, inboundEvent("third", "three"));
+    expect(requireFirstActiveCall(ctx).providerCallId).toBe("three");
+    expect(hangupCalls).toHaveLength(1);
+  });
+
+  it("does not charge outbound calls against inbound capacity", async () => {
+    const ctx = createContext({ config: inboundConfig({ maxConcurrentInboundCalls: 1 }) });
+    registerCall(ctx, { callId: "outgoing", direction: "outbound" });
+    await processEvent(ctx, inboundEvent("first", "one"));
+    expect(ctx.activeCalls.size).toBe(2);
+  });
+
+  it("keeps concurrent inbound calls enabled when only the outbound limit is set", async () => {
+    const ctx = createContext({ config: inboundConfig({ maxConcurrentCalls: 1 }) });
+    await processEvent(ctx, inboundEvent("first", "one"));
+    await processEvent(ctx, inboundEvent("second", "two"));
+    expect(ctx.activeCalls.size).toBe(2);
+  });
+
   it.each(["created", "rejected"] as const)(
     "does not publish %s inbound calls before SQLite persistence succeeds",
     async (kind) => {
