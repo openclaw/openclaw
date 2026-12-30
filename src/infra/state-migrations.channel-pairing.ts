@@ -192,13 +192,7 @@ function parseAllowFromFilename(
   }
   const [channel, otherChannel] = knownChannelIds.filter((id) => stem.startsWith(`${id}-`));
   return channel && !otherChannel && stem === `${channel}-${DEFAULT_ACCOUNT_ID}`
-    ? {
-        target: {
-          channel: channel as PairingChannel,
-          accountId: DEFAULT_ACCOUNT_ID,
-          inferred: true,
-        },
-      }
+    ? { target: { channel, accountId: DEFAULT_ACCOUNT_ID, inferred: true } }
     : { target: null, reason: "removed" };
 }
 
