@@ -21,6 +21,7 @@ import {
   createSessionSqliteMigrationRun,
   readSessionSqliteMigrationManifest,
   resolveSessionSqliteMigrationRunsDir,
+  type SessionSqliteMigrationMove,
   writeSessionSqliteMigrationManifest,
 } from "../infra/session-sqlite-migration-manifest.js";
 import { resolveUpdateCaptureRoot } from "../infra/update-capture-paths.js";
@@ -161,14 +162,34 @@ function acquireCurrentGateway() {
     },
   });
 }
+function removeMigrationProof(fixture: RecoveryFixture, kind: SessionSqliteMigrationMove["kind"]) {
+  const { target, manifestPath, manifest } = fixture;
+  for (const move of [...target.plannedMoves, ...target.completedMoves]) {
+    if (move.kind === kind) {
+      delete move.artifact;
+    }
+  }
+  writeSessionSqliteMigrationManifest({ manifestPath, manifest });
+}
+function currentMoves(fixture: RecoveryFixture) {
+  return readSessionSqliteMigrationManifest(fixture.manifestPath)!.targets[0]!.completedMoves;
+}
 function hasPendingClaim(fixture: RecoveryFixture) {
+  const moves = currentMoves(fixture);
   return fixture.target.completedMoves.some((move) => {
-    const disposal = readSessionSqliteMigrationManifest(
-      fixture.manifestPath,
-    )!.targets[0]!.completedMoves.find((current) => current.archivePath === move.archivePath)
-      ?.artifact?.disposal;
+    const current = moves.find((entry) => entry.archivePath === move.archivePath);
+    const disposal = current?.artifact?.disposal;
     return disposal?.state === "pending-disposal" && fs.existsSync(disposal.claimPath);
   });
+}
+function retainedOriginal(move: SessionSqliteMigrationMove) {
+  const disposal = move.artifact!.disposal;
+  if (fs.existsSync(move.archivePath)) {
+    return move.archivePath;
+  }
+  return disposal.state === "pending-disposal" && fs.existsSync(disposal.claimPath)
+    ? disposal.claimPath
+    : undefined;
 }
 function originalBytes(fixture: RecoveryFixture, kind?: "protected" | "retirable") {
   return new Map(
@@ -543,16 +564,9 @@ it("stops owned retirement when its recovery destination file is replaced", asyn
     });
     expect(replaced).toBe(true);
     expect(result?.advisory?.message).toContain("Recovery destination database changed");
+    const moves = currentMoves(fixture);
     for (const [file, contents] of originals) {
-      const move = readSessionSqliteMigrationManifest(
-        fixture.manifestPath,
-      )!.targets[0]!.completedMoves.find((current) => current.archivePath === file)!;
-      const disposal = move.artifact!.disposal;
-      const retained = fs.existsSync(file)
-        ? file
-        : disposal.state === "pending-disposal" && fs.existsSync(disposal.claimPath)
-          ? disposal.claimPath
-          : undefined;
+      const retained = retainedOriginal(moves.find((move) => move.archivePath === file)!);
       expect(retained, file).toBeDefined();
       expectBytesEqual(fs.readFileSync(retained!), contents, file);
     }
@@ -571,18 +585,10 @@ it.each(["before-first-effect", "claim-publication", "first-unlink"] as const)(
     await closeOpenClawStateDatabaseAsync();
     const originalOwner = acquireCurrentGateway();
     let successor: ReturnType<typeof acquireCurrentGateway> | undefined;
-    const moves = () =>
-      readSessionSqliteMigrationManifest(fixture.manifestPath)!.targets[0]!.completedMoves.filter(
-        (move) => originals.has(move.archivePath),
-      );
+    const moves = () => currentMoves(fixture).filter((move) => originals.has(move.archivePath));
     const remaining = () =>
       moves().flatMap((move) => {
-        const disposal = move.artifact!.disposal;
-        const retained = fs.existsSync(move.archivePath)
-          ? move.archivePath
-          : disposal.state === "pending-disposal" && fs.existsSync(disposal.claimPath)
-            ? disposal.claimPath
-            : undefined;
+        const retained = retainedOriginal(move);
         return retained ? [{ original: move.archivePath, retained }] : [];
       });
     try {
@@ -681,15 +687,7 @@ it.each(["legacy-store", "transcript"] as const)(
   async (unverifiedKind) => {
     const fixture = await recoveryFixture();
     const originals = originalBytes(fixture);
-    for (const move of [...fixture.target.plannedMoves, ...fixture.target.completedMoves]) {
-      if (move.kind === unverifiedKind) {
-        delete move.artifact;
-      }
-    }
-    writeSessionSqliteMigrationManifest({
-      manifestPath: fixture.manifestPath,
-      manifest: fixture.manifest,
-    });
+    removeMigrationProof(fixture, unverifiedKind);
     const runId = start(now + 60_000);
     await complete(runId, now + 61_000);
     expectOriginals(originals);
@@ -771,15 +769,7 @@ it.each([true, false])(
     fixture.target.completedMoves = fixture.target.completedMoves.filter(
       (move) => move.kind !== "transcript",
     );
-    for (const move of [...fixture.target.plannedMoves, ...fixture.target.completedMoves]) {
-      if (move.kind === "legacy-store") {
-        delete move.artifact;
-      }
-    }
-    writeSessionSqliteMigrationManifest({
-      manifestPath: fixture.manifestPath,
-      manifest: fixture.manifest,
-    });
+    removeMigrationProof(fixture, "legacy-store");
     const { backup } = await migrationOriginal();
     const { directory: oldCapture } = capturedRun(now - 120_000, "succeeded");
     const second = start(now + 60_000);

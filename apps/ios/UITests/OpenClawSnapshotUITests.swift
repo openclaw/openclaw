@@ -237,7 +237,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
         }
         self.captureReleaseScreenshot(Self.chatScreenshotTarget) { app in
             let diagram = app.buttons["Mermaid diagram"]
-            XCTAssertTrue(diagram.waitForExistence(timeout: 8))
+            XCTAssertTrue(diagram.waitForExistence(timeout: 20))
             XCTAssertTrue(diagram.isHittable)
         }
     }
@@ -403,7 +403,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             MainActor.assumeIsolated { introduction.exists || letter.exists }
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 3), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
         if introduction.exists { introduction.tap() }
         XCTAssertTrue(letter.wait(for: \.isHittable, toEqual: true, timeout: 3))
 

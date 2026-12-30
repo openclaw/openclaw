@@ -1,6 +1,7 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
+import { keepSqliteWorkersWarm } from "../../../../test/setup-removed-databases.js";
 import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
@@ -20,6 +21,7 @@ import { normalizeCompactionRecoveryTranscriptTail } from "./attempt-transcript-
 import { canContinueFromMessage } from "./compaction-timeout.js";
 
 type Caller = "recovery" | "yield";
+keepSqliteWorkersWarm();
 
 const callers = ["recovery", "yield"] as const;
 const window = { maxBytes: 64_000, maxEvents: 20 };
@@ -238,7 +240,7 @@ it.each(
       const before = await loadTranscriptEvents(chat.target);
       const view = readView(sessionManager);
       await expect(startCleanup(caller, sessionManager, [user, failed]).done).rejects.toThrow(
-        "transcript changed while preparing suffix removal",
+        "Transcript changed while preparing rewrite",
       );
       expect(await loadTranscriptEvents(chat.target)).toEqual(before);
       expect(readView(sessionManager)).toEqual(view);
@@ -263,7 +265,7 @@ it.each(callers)(
       const before = await loadTranscriptEvents(chat.target);
       const view = readView(sessionManager);
       await expect(startCleanup(caller, sessionManager, [long, failed]).done).rejects.toThrow(
-        "transcript changed while preparing suffix removal",
+        "Transcript changed while preparing rewrite",
       );
       expect(await loadTranscriptEvents(chat.target)).toEqual(before);
       expect(JSON.stringify(before)).toContain("steered-run");

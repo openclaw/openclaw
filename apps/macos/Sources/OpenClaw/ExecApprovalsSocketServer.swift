@@ -87,7 +87,7 @@ final class ExecApprovalsSocketServer: @unchecked Sendable {
                 return
             }
 
-            if type == "exec" {
+            if type == "exec" || type == "exec-approval-format" {
                 let request = try JSONDecoder().decode(ExecHostSocketRequest.self, from: data)
                 let response = await self.handleExecRequest(request)
                 try Task.checkCancellation()
@@ -143,9 +143,17 @@ final class ExecApprovalsSocketServer: @unchecked Sendable {
         if !timingSafeHexStringEquals(expected, request.hmac) {
             return invalidRequest("invalid auth", reason: "hmac")
         }
-        guard let requestData = request.requestJson.data(using: .utf8),
-              let payload = try? JSONDecoder().decode(ExecHostRequest.self, from: requestData)
-        else {
+        let requestData = Data(request.requestJson.utf8)
+        if request.type == "exec-approval-format" {
+            let format = try? JSONDecoder().decode(String.self, from: requestData)
+            return ExecHostResponse(
+                type: "exec-approval-format-res",
+                id: request.id,
+                ok: format == ExecCommandResolution.cwdBoundArgPatternPrefix,
+                payload: nil,
+                error: nil)
+        }
+        guard let payload = try? JSONDecoder().decode(ExecHostRequest.self, from: requestData) else {
             return invalidRequest("invalid payload", reason: "json")
         }
         let response = await self.onExec(payload)

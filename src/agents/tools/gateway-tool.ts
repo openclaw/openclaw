@@ -10,6 +10,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
+import { isScheduledOwnerChecked } from "../../cron/execution-context-registry.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
 import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import { ADMIN_SCOPE, READ_SCOPE } from "../../gateway/operator-scopes.js";
@@ -258,7 +259,10 @@ export function createGatewayTool(options?: {
         throw new ToolInputError(`Action not available: ${action}`);
       }
       if (action === "users.getRole" || action === "users.setRole") {
-        if (!readOperatorToolRunAuthority()) {
+        if (
+          !readOperatorToolRunAuthority() &&
+          !isScheduledOwnerChecked(getGatewayToolCallerIdentity())
+        ) {
           throw new ToolInputError("Profile roles require an authenticated Gateway operator.");
         }
         const localGateway = { resolveGatewayContext: getInProcessGatewayToolContext, signal };

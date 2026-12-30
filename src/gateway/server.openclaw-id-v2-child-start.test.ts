@@ -115,9 +115,8 @@ it("starts a child session from a v2 browser turn until its grant ends", async (
             const receipt = findSubagentSpawnReceipt(result);
             expect(receipt, JSON.stringify(result.at(-1))).toBeDefined();
             await withinTest(childStarted.promise, signal);
-            // A later restore of this saved source runs outside scheduled admission.
             expect(getSubagentRunByRunId(receipt!.runId)?.requesterOperatorSource?.kind).toBe(
-              scenario === "scheduled" ? "unavailable" : "gateway",
+              scenario === "scheduled" ? undefined : "gateway",
             );
           } finally {
             await disconnectGatewayClient(client);
@@ -136,7 +135,7 @@ it("starts a child session from a v2 browser turn until its grant ends", async (
   }
 });
 
-it("saves a v2 member's automation source without scopes in a session it creates", async ({
+it("gives a session created by a v2 member's automation to that member without a saved source", async ({
   signal,
 }) => {
   const browser = createV2Browser(https.Server.prototype, {
@@ -208,10 +207,7 @@ it("saves a v2 member's automation source without scopes in a session it creates
           await withinTest(childStarted.promise, signal);
           const entry = await readSessionEntryReadOnlyInWorker({ agentId: "main", sessionKey });
           expect(entry?.owner?.actor).toMatchObject({ type: "human", id: profileId });
-          expect(entry?.operatorSources?.[profileId]).toMatchObject({
-            scopes: [],
-            openclawIdPrincipal: { kind: "member", accountId: "acct_member" },
-          });
+          expect(entry?.operatorSources).toBeUndefined();
         } finally {
           await disconnectGatewayClient(client);
           await browser.close();

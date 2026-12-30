@@ -162,6 +162,7 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
   readonly navigation: ApplicationNavigationPreferences;
   readonly theme: ApplicationTheme;
   readonly nativeChatDrafts: NativeChatDrafts;
+  newSessionFocus?: { composerSearch: string } | (() => void);
   readonly nativeConversation?: NativeConversationBridge | null;
   readonly nativeDeviceSettings: NativeDeviceSettingsCapability | null;
   /** Present once the native gateway reporter module starts. */

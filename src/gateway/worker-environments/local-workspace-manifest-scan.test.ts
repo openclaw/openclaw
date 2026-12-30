@@ -46,6 +46,14 @@ afterEach(() => {
   syncBuiltinESMExports();
 });
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const oldDigest = hash("old");
+const oldFile = (entryPath: string) => ({
+  path: entryPath,
+  type: "file" as const,
+  mode: 0o644,
+  size: 3,
+  sha256: oldDigest,
+});
 
 it("reads only the scanned side's fingerprints during checkpoint prehash", () => {
   using db = new DatabaseSync(":memory:");
@@ -75,20 +83,14 @@ it("reads only the scanned side's fingerprints during checkpoint prehash", () =>
 
 it("scans selected paths to the same result in any order", async () => {
   using db = new DatabaseSync(":memory:");
-  const root = await fs.realpath(dirs.make("workspace-scan-order-"));
+  const root = dirs.make("workspace-scan-order-");
   const directories = ["a", "a/b", "a/b/c", "d", "e"];
   const files = [...directories, ""].flatMap((directory) =>
     ["x", "y", "z"].map((name) => (directory ? `${directory}/${name}.txt` : `${name}.txt`)),
   );
   const nodes = [
     ...directories.map((entryPath) => ({ path: entryPath, type: "directory" as const })),
-    ...files.map((entryPath) => ({
-      path: entryPath,
-      type: "file" as const,
-      mode: 0o644,
-      size: 3,
-      sha256: hash("old"),
-    })),
+    ...files.map(oldFile),
   ];
   for (const directory of directories) {
     await fs.mkdir(path.join(root, directory), { recursive: true });
@@ -197,36 +199,19 @@ it.each(["edit", "delete one-child root", "delete two-sided root"])(
   "keeps a complete incremental pack graph through acceptance and GC after %s",
   async (operation) => {
     using db = new DatabaseSync(":memory:");
-    const root = await fs.realpath(dirs.make("workspace-incremental-scan-"));
+    const root = dirs.make("workspace-incremental-scan-");
     const files = Array.from(
       { length: operation === "delete one-child root" ? 2 : 64 },
-      (_, index) => ({
-        path: `edited/deep/file-${String(index).padStart(4, "0")}.txt`,
-        type: "file" as const,
-        mode: 0o644,
-        size: 3,
-        sha256: hash("old"),
-      }),
+      (_, index) => oldFile(`edited/deep/file-${String(index).padStart(4, "0")}.txt`),
     );
     const siblings = Array.from({ length: 64 }, (_, index) => `sibling-${index}`);
     const directories = ["edited", "edited/deep", "untouched", ...siblings];
     const nodes = [
       ...directories.map((entryPath) => ({ path: entryPath, type: "directory" as const })),
       ...files,
-      ...siblings.map((directory) => ({
-        path: `${directory}/kept.txt`,
-        type: "file" as const,
-        mode: 0o644,
-        size: 3,
-        sha256: hash("old"),
-      })),
-      ...["a", "b"].map((name) => ({
-        path: `untouched/${name}.txt`,
-        type: "file" as const,
-        mode: 0o644,
-        size: 3,
-        sha256: hash("old"),
-      })),
+      ...siblings.map((directory) => oldFile(`${directory}/kept.txt`)),
+      oldFile("untouched/a.txt"),
+      oldFile("untouched/b.txt"),
     ];
     await Promise.all(
       directories.map((entryPath) => fs.mkdir(path.join(root, entryPath), { recursive: true })),
@@ -370,14 +355,15 @@ async function repairFixture(
   historicalPaths: readonly string[] = [],
   disposablePaths: readonly string[] = [],
 ) {
-  const root = await fs.realpath(dirs.make("workspace-baseline-repair-"));
+  const root = dirs.make("workspace-baseline-repair-");
   const projection = path.join(root, "projection");
   const canonical = path.join(root, "canonical");
   const files = ["nested/file.txt", ...historicalPaths];
   const baselineFile = { type: "file" as const, mode: 0o644, size: 8, sha256: hash("baseline") };
   const directories = new Set(files.flatMap((file) => [...workspacePathAncestors(file)]));
+  const diskFiles = new Set([...files, ...disposablePaths]);
   for (const directory of [projection, canonical]) {
-    for (const file of new Set([...files, ...disposablePaths])) {
+    for (const file of diskFiles) {
       await fs.mkdir(path.dirname(path.join(directory, file)), { recursive: true });
       await fs.writeFile(path.join(directory, file), "baseline");
     }

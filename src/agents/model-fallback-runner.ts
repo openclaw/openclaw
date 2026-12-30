@@ -2,10 +2,7 @@ import { emitFailoverEvent } from "../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
-import {
-  assertAdmittedRunOperatorAuthority,
-  assertOperatorModelAllowed,
-} from "./admitted-run-context.js";
+import { assertAdmittedRunOperatorAuthority, assertModelPolicy } from "./admitted-run-context.js";
 import { externalCliDiscoveryScoped } from "./auth-profiles/external-cli-discovery.js";
 import { hasQuotaReserves, QUOTA_RESERVE_ERROR_CODE } from "./auth-profiles/quota-reserve.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./auth-profiles/source-check.js";
@@ -14,7 +11,7 @@ import {
   coerceToFailoverError,
   describeFailoverError,
   isFailoverError,
-  isNonProviderRuntimeCoordinationError,
+  resolveModelFallbackError,
 } from "./failover-error.js";
 import { shouldPreserveTransientCooldownProbeSlot } from "./failover-policy.js";
 import { MODEL_MEMORY_FAILURE_NOTICE } from "./failover/assistant-request-failure-copy.js";
@@ -120,9 +117,10 @@ async function runWithModelFallbackInternal<T>(
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
   }
-  const plan = planModelFallback(params, operatorAuthority?.modelPolicy);
-  if (operatorAuthority?.modelPolicy && plan.candidates.length === 0) {
-    assertOperatorModelAllowed(operatorAuthority, undefined);
+  const modelPolicy = operatorAuthority?.modelPolicy ?? params.modelPolicy;
+  const plan = planModelFallback(params, modelPolicy);
+  if (plan.candidates.length === 0) {
+    assertModelPolicy(modelPolicy, undefined);
   }
   using stickyFallback = plan.stickyFallback;
   stickyFallback?.logAttempt();
@@ -231,7 +229,7 @@ async function runWithModelFallbackInternal<T>(
       continue;
     }
     const candidateRef = { provider: candidate.provider, model: candidate.model };
-    if (operatorAuthority?.modelPolicy?.allows(candidateRef) === false) {
+    if (modelPolicy?.allows(candidateRef) === false) {
       continue;
     }
     const nextCandidateIndex = resolveNextFallbackCandidateIndex({
@@ -419,7 +417,7 @@ async function runWithModelFallbackInternal<T>(
 
     let modelAllowed: boolean;
     try {
-      modelAllowed = operatorAuthority?.modelPolicy?.allows(candidateRef) !== false;
+      modelAllowed = modelPolicy?.allows(candidateRef) !== false;
     } catch (error) {
       if (probeReservation) {
         releaseProbeAttempt(probeReservation);
@@ -553,11 +551,16 @@ async function runWithModelFallbackInternal<T>(
       continue;
     }
     const transcriptStop = isTranscriptNotContinuableError(err);
-    if (isNonProviderRuntimeCoordinationError(err) || transcriptStop) {
+    const resolution = resolveModelFallbackError(err);
+    if (resolution.kind === "coordination" || transcriptStop) {
       logModelFallbackChainStopped({
         reason: transcriptStop ? "transcript_not_continuable" : "local_runtime_coordination",
         ...failoverContext,
         error: err,
+        pluginGenerationFailure:
+          resolution.kind === "coordination" && !transcriptStop
+            ? resolution.pluginGenerationFailure
+            : undefined,
       });
       throw err;
     }
@@ -711,8 +714,8 @@ async function runWithModelFallbackInternal<T>(
   if (isAgentHarnessPreflightError(lastError)) {
     throw lastError;
   }
-  if (operatorAuthority?.modelPolicy && attempts.length === 0) {
-    assertOperatorModelAllowed(operatorAuthority, undefined);
+  if (attempts.length === 0) {
+    assertModelPolicy(modelPolicy, undefined);
   }
   const scope = { cfg: params.cfg, agentDir: params.agentDir, agentId: params.agentId };
   return throwFallbackFailureSummary({

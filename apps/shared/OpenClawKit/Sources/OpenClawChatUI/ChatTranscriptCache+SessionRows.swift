@@ -80,6 +80,7 @@ extension OpenClawChatSQLiteTranscriptCache {
         row.lifecycleRevision = nil
         #endif
         row.lastRunId = nil
+        row.backgroundProcessCount = nil
         row.yieldWaitReasons = nil
         row.lastMessagePreview = nil
         row.icon = nil

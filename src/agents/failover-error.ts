@@ -41,7 +41,11 @@ import {
 } from "./harness/errors.js";
 import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
-import { PreparedModelRuntimeOwnerNotPublishedError } from "./prepared-model-runtime.errors.js";
+import {
+  PreparedModelRuntimeOwnerNotPublishedError,
+  PreparedModelRuntimePluginGenerationSupersededError,
+  type PreparedPluginGenerationFailure,
+} from "./prepared-model-runtime-admission-errors.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
   isSessionPlacementSettlementClosedError,
@@ -324,10 +328,29 @@ function hasRuntimeCoordinationFailure(err: unknown): boolean {
   );
 }
 
-function hasPreparedModelRuntimeOwnerNotPublished(err: unknown): boolean {
-  return collectErrorGraphCandidates(err, resolveNestedErrors).some(
-    (candidate) => candidate instanceof PreparedModelRuntimeOwnerNotPublishedError,
-  );
+function resolvePreparedModelRuntimeFailure(
+  err: unknown,
+): ModelFallbackErrorResolution | undefined {
+  const candidates = collectErrorGraphCandidates(err, resolveNestedErrors);
+  if (
+    !candidates.some((candidate) => candidate instanceof PreparedModelRuntimeOwnerNotPublishedError)
+  ) {
+    return undefined;
+  }
+  const stop = { kind: "coordination", error: err } as const;
+  try {
+    const failure = candidates.find(
+      (candidate) => candidate instanceof PreparedModelRuntimePluginGenerationSupersededError,
+    )?.pluginGenerationFailure;
+    if (
+      failure === "owner_missing" ||
+      failure === "refresh_required" ||
+      failure === "generation_mismatch"
+    ) {
+      return { ...stop, pluginGenerationFailure: failure };
+    }
+  } catch {}
+  return stop;
 }
 
 function hasDirectProviderFailureIdentity(err: unknown): boolean {
@@ -609,7 +632,11 @@ type FailoverErrorContext = {
 type ModelFallbackErrorResolution =
   | { kind: "failover"; error: FailoverError }
   | { kind: "terminal"; error: unknown }
-  | { kind: "coordination"; error: unknown }
+  | {
+      kind: "coordination";
+      error: unknown;
+      pluginGenerationFailure?: PreparedPluginGenerationFailure;
+    }
   | { kind: "unknown"; error: unknown };
 
 export function coerceToFailoverError(
@@ -715,8 +742,9 @@ export function resolveModelFallbackError(
   ) {
     return { kind: "coordination", error: err };
   }
-  if (hasPreparedModelRuntimeOwnerNotPublished(err)) {
-    return { kind: "coordination", error: err };
+  const publicationFailure = resolvePreparedModelRuntimeFailure(err);
+  if (publicationFailure) {
+    return publicationFailure;
   }
   if (hasRuntimeCoordinationFailure(err) || findLocalWorkerTaskFailure(err)) {
     return { kind: "coordination", error: err };

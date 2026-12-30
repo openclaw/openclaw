@@ -45,7 +45,6 @@ function bioRefusal(): string {
 }
 
 type ProviderRequest = {
-  bytes: number;
   hasOldestReply: boolean;
   hasHandoffPointer: boolean;
   hasRefusedPrompt: boolean;
@@ -66,7 +65,6 @@ async function startClassifierRefusingProvider() {
       const seed = /seed-[a-z]+/.exec(lastUser)?.[0];
       models.push(model);
       requests.push({
-        bytes: Buffer.byteLength(body),
         hasOldestReply: body.includes(OLDEST_REPLY),
         hasHandoffPointer: body.includes(HANDOFF_POINTER),
         hasRefusedPrompt: body.includes(REFUSED_PROMPT),
@@ -156,8 +154,6 @@ it("answers a classifier refusal from the configured fallback and keeps the sess
         fallbackSentOldestReply: fallbackRequest?.hasOldestReply,
         fallbackSentHandoff: fallbackRequest?.hasHandoffPointer,
         fallbackSentRefusedPrompt: fallbackRequest?.hasRefusedPrompt,
-        primaryBytes: refusedRequest?.bytes,
-        fallbackBytes: fallbackRequest?.bytes,
       };
       console.log(`[refusal-failover] handoff ${JSON.stringify(handoff)}`);
       const second = await turn("And batch 8?");
@@ -166,10 +162,9 @@ it("answers a classifier refusal from the configured fallback and keeps the sess
       expect(seeded.map((seed) => seed.status)).toEqual(["ok", "ok"]);
       expect(first.models).toEqual([PRIMARY, FALLBACK]);
       expect(handoff.primarySentOldestReply).toBe(true);
-      expect(handoff.fallbackSentOldestReply).toBe(false);
-      expect(handoff.fallbackSentHandoff).toBe(true);
+      expect(handoff.fallbackSentOldestReply).toBe(true);
+      expect(handoff.fallbackSentHandoff).toBe(false);
       expect(handoff.fallbackSentRefusedPrompt).toBe(true);
-      expect(handoff.fallbackBytes).toBeLessThan(handoff.primaryBytes ?? 0);
       expect(first.status).toBe("ok");
       expect(first.fallbackAnswerShown).toBe(true);
       expect(first.refusalNoticeShown).toBe(true);

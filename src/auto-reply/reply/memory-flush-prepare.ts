@@ -5,6 +5,7 @@ import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-
 import { filterToolsByMessageProvider } from "../../agents/agent-tools.message-provider-policy.js";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
+import type { ServedAccount } from "../../agents/prompt-cache-keep-warm-candidates.js";
 import type { SandboxToolPolicy } from "../../agents/sandbox/types.js";
 import { createSessionMaintenanceFollowup } from "../../agents/session-maintenance/run.js";
 import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/session-manager-view-types.js";
@@ -45,6 +46,8 @@ export async function prepareMemoryFlushAttempt(params: {
   storePath?: string;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   recoveryContextTokenBudget?: number;
+  onlyAccount?: ServedAccount;
+  reuseChatPrompt?: boolean;
   sandboxToolPolicy?: SandboxToolPolicy;
   flushRunId: string;
   compactionCount: number;
@@ -74,8 +77,11 @@ export async function prepareMemoryFlushAttempt(params: {
     model: selection.model,
     auth: followupRun.run,
   }).run;
-  if (params.recoveryContextTokenBudget !== undefined) {
+  if (params.recoveryContextTokenBudget !== undefined && !params.reuseChatPrompt) {
     maintenanceRun.sessionUserProfileId = undefined;
+  }
+  if (params.onlyAccount) {
+    maintenanceRun.modelSelectionLocked = true;
   }
   const context = buildEmbeddedRunContext({
     run: maintenanceRun,
@@ -237,7 +243,11 @@ export async function prepareMemoryFlushAttempt(params: {
       memorySession: {
         ...memorySession,
         ...(params.recoveryContextTokenBudget !== undefined
-          ? { disableCompactionRecovery: true as const }
+          ? {
+              disableCompactionRecovery: true as const,
+              reuseChatPrompt: params.reuseChatPrompt,
+              onlyAccount: params.onlyAccount,
+            }
           : {}),
       },
       memoryAudience: delegated?.audience,

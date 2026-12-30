@@ -1,4 +1,9 @@
+<<<<<<< HEAD
 517bd191aaca8cb9066da84fa21027eec6ca15958acd688fe5a13cb124f1e090  config-baseline.json
 68ed2491ed207a762c7a54e64f46b29035afb6e1a90e8bbccb2fbfa1641ca407  config-baseline.core.json
+=======
+e876153279e746ebdbcafa61714f4fe74dfc29947599d4331f4ce0fb3b62a5ea  config-baseline.json
+0f069f28d396bcee646f87f11eef48e27ad21d4303d835daffbf48b15dd02c83  config-baseline.core.json
+>>>>>>> origin/main
 5ada2d3005ea3a96f5b767a5e2f1655b7d1dc5c3d930d31bbfdc83260186f40f  config-baseline.channel.json
 942138891cbe85801bfa5097df8332b2b68be5c04a25cce7b6959007dfe102b0  config-baseline.plugin.json

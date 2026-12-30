@@ -201,10 +201,12 @@ export function ModelSetupSignIn(props: {
         providerLabel={props.providerLabel}
         waiting={props.waiting && !expired()}
       />
-      <h2 class="wizard-sign-in__title">
-        {t(code() ? "modelSetup.wizard.deviceCodeTitle" : "modelSetup.wizard.signInTitle")}
-      </h2>
-      <p class="wizard-sign-in__lead">{lead()}</p>
+      <Show when={!expired()}>
+        <h2 class="wizard-sign-in__title">
+          {t(code() ? "modelSetup.wizard.deviceCodeTitle" : "modelSetup.wizard.signInTitle")}
+        </h2>
+        <p class="wizard-sign-in__lead">{lead()}</p>
+      </Show>
       <span class="sr-only" role="status" aria-live="polite">
         {status()}
       </span>
@@ -291,7 +293,7 @@ export function ModelSetupSignIn(props: {
             : t("modelSetup.wizard.expiresSoon")}
         </p>
       </Show>
-      <Show when={code()}>
+      <Show when={!expired() && code()}>
         <p class="wizard-sign-in__note">{t("modelSetup.wizard.deviceCodeWarning")}</p>
       </Show>
     </div>

@@ -250,6 +250,7 @@ Safeguards skip read receipts, suppress native self-mention triggers, and add an
 
 - **Quoted replies** add a block from `[Replying to <sender> id:<stanzaId>]` to `[/Replying]`. `ReplyToId`, `ReplyToBody`, and `ReplyToSender` are set when available. Quoted downloadable media is exposed as `MediaPath`/`MediaType`.
 - **Media-only messages** become `<media:image>`, `<media:video>`, `<media:audio>`, `<media:document>`, or `<media:sticker>`.
+- **Forwarded messages** are marked as forwarded for the agent. WhatsApp does not say who wrote them. Slash commands inside forwarded text do not run.
 - **Locations** render as coordinates. Location labels, contact cards, and ad details appear as fenced untrusted metadata.
 - **Read receipts** are sent for accepted messages. Turn them off with `channels.whatsapp.sendReadReceipts: false` or `channels.whatsapp.accounts.<id>.sendReadReceipts`.
 
@@ -288,7 +289,7 @@ With `followup` queueing, pending questions survive a graceful Gateway restart. 
 | `"all"`     | Quote every outbound reply chunk                               |
 | `"batched"` | Quote queued batched replies; leave immediate replies unquoted |
 
-If the original message is no longer cached, the reply sends unquoted.
+If the original message is not cached when the reply prepares its quote, the reply sends unquoted. Normal cache expiry does not discard a quote already prepared for that send. For direct messages, OpenClaw omits a deleted quote if it processes the deletion before handing the reply to WhatsApp. A reply already handed off cannot be changed.
 
 ## Reactions and typing
 
@@ -334,7 +335,7 @@ WhatsApp shows a typing indicator while an automatic turn runs, unless typing is
 - **Inheritance:** named accounts resolve settings from the account, then `accounts.default`, then the channel root. The default account's `authDir`, `enabled`, `name`, and `selfChatMode` are not inherited.
 - **Credentials:** stored in `~/.openclaw/credentials/whatsapp/<accountId>/creds.json` (backup: `creds.json.bak`) unless you set `authDir`.
 - **Legacy credentials:** `openclaw doctor --fix` moves default auth from `~/.openclaw/credentials/` into the account directory and keeps `.migrated` backups. If current and legacy credentials differ, Doctor warns and changes neither.
-- **Logout:** `openclaw channels logout --channel whatsapp [--account <id>]` stops the listener and clears its auth state. `openclaw channels remove --channel whatsapp` stops the listener, then disables or deletes the config. Credential directories outside the managed account tree are left in place.
+- **Logout:** `openclaw channels logout --channel whatsapp [--account <id>]` stops the listener and clears its auth state. Logout clears nothing if a nonblank `--account` matches no configured account and can't form an account ID. `openclaw channels remove --channel whatsapp` stops the listener, then disables or deletes the config. Credential directories outside the managed account tree are left in place.
 
 ## Tools, actions, and config writes
 

@@ -400,6 +400,18 @@ describe("channel-auth", () => {
     );
   });
 
+  it("reports a refused local logout without claiming auth will be cleared", async () => {
+    unreachableGateway();
+    mocks.logoutAccount.mockRejectedValue(new Error("No account is configured."));
+
+    await expect(
+      runChannelLogout({ channel: "whatsapp", account: "客服" }, runtime),
+    ).rejects.toThrow("No account is configured.");
+    expect(runtime.log).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("so trying local logout instead"),
+    );
+  });
+
   it("does not report completion or clear local auth when remote logout fails", async () => {
     mocks.loadConfig.mockReturnValue({ gateway: { mode: "remote" }, channels: { whatsapp: {} } });
     mocks.callGateway.mockRejectedValue(new Error("remote gateway unreachable"));
