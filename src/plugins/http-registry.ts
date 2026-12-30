@@ -24,6 +24,7 @@ import { requireActivePluginRegistry } from "./runtime.js";
 
 type PluginHttpRouteRegistrationLease = Pick<PluginRuntimeCapabilityLease, "isActive" | "retain">;
 type LegacyListener = NonNullable<PluginHttpRouteRegistration["legacyListeners"]>[number];
+type LegacyListenerOptions = Omit<LegacyListener, "rawTargets">;
 type RouteOwner = {
   entry: PluginHttpRouteRegistration;
   registry: PluginRegistry;
@@ -119,21 +120,26 @@ export function createPluginHttpRouteHandoff(): PluginHttpRouteHandoff {
   };
 }
 
-function updateLegacyListeners(owner: RouteOwner): void {
-  const handoffs = new Map<string, LegacyListener>(
-    [...owner.handoffs.values()]
-      .flat()
-      .map(
-        (endpoint) => [`${endpoint.host ?? "<unspecified>"}:${endpoint.port}`, endpoint] as const,
-      ),
-  );
-  const listeners = new Map(handoffs);
-  for (const endpoint of owner.holders.values()) {
-    if (endpoint) {
-      const key = `${endpoint.host ?? "<unspecified>"}:${endpoint.port}`;
-      listeners.set(key, endpoint);
-      handoffs.delete(key);
+function indexLegacyListeners(endpoints: Iterable<LegacyListener | undefined>) {
+  const listeners = new Map<string, LegacyListenerOptions & { rawTargets: string[] }>();
+  for (const endpoint of endpoints) {
+    if (!endpoint) {
+      continue;
     }
+    const key = `${endpoint.host ?? "<unspecified>"}:${endpoint.port}`;
+    const rawTargets = listeners.get(key)?.rawTargets ?? [];
+    rawTargets.push(...(endpoint.rawTargets ?? []));
+    listeners.set(key, { ...endpoint, rawTargets });
+  }
+  return listeners;
+}
+
+function updateLegacyListeners(owner: RouteOwner): void {
+  const handoffs = indexLegacyListeners([...owner.handoffs.values()].flat());
+  const listeners = new Map(handoffs);
+  for (const [key, endpoint] of indexLegacyListeners(owner.holders.values())) {
+    listeners.set(key, endpoint);
+    handoffs.delete(key);
   }
   if (listeners.size) {
     owner.entry.legacyListeners = [...listeners.values()];
@@ -249,7 +255,7 @@ export function registerPluginHttpRoute(params: {
   replaceExisting?: boolean;
   reuseExistingSameOwner?: boolean;
   throwOnFailure?: boolean;
-  legacyListener?: LegacyListener;
+  legacyListener?: LegacyListenerOptions;
   pluginId?: string;
   source?: string;
   accountId?: string;
@@ -316,7 +322,14 @@ export function registerPluginHttpRoute(params: {
         `owned by ${authOverlap.pluginId ?? "unknown-plugin"} (${authOverlap.source ?? "unknown-source"})`,
     );
   }
-  const listener = params.legacyListener;
+  const listener = params.legacyListener && {
+    ...params.legacyListener,
+    rawTargets: [
+      normalizeOptionalString(params.path) ??
+        normalizeOptionalString(params.fallbackPath) ??
+        normalizedPath,
+    ],
+  };
   if (listener) {
     for (const route of routes) {
       if (params.replaceExisting && canonicalMatches.includes(route)) {
@@ -367,7 +380,7 @@ export function registerPluginHttpRoute(params: {
         return retainPluginHttpRoute({
           entry: existing,
           leases: scope?.leases ?? [],
-          legacyListener: params.legacyListener,
+          legacyListener: listener,
         });
       }
       const conflictingOwner = mismatchedOwner ?? existing;
@@ -413,6 +426,6 @@ export function registerPluginHttpRoute(params: {
   return retainPluginHttpRoute({
     entry,
     leases: scope?.leases ?? [],
-    legacyListener: params.legacyListener,
+    legacyListener: listener,
   });
 }

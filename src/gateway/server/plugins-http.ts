@@ -11,6 +11,7 @@ import {
   getWebhookLegacyListener,
   isLegacyPluginRouteHandoff,
   markPluginHttpRequestClientIp,
+  matchesLegacyTraceTarget,
   permitsLegacyPluginRoute,
 } from "../../plugins/http-legacy-listener.js";
 import {
@@ -41,7 +42,11 @@ import {
   hasCurrentRemoteControlUiIngress,
 } from "../ingress-attribution.js";
 import { hasCurrentGatewayOperatorAccess } from "../operator-access-policy.js";
-import { setGatewayHttpRoute, setGatewayPluginRoute } from "../server-http-trace.js";
+import {
+  isGatewayHttpTraced,
+  setGatewayHttpRoute,
+  setGatewayPluginRoute,
+} from "../server-http-trace.js";
 import type { GatewayRequestContext, GatewayRequestOptions } from "../server-methods/types.js";
 import type { RemoteControlUiIngressContext } from "./client-identity-types.js";
 import {
@@ -273,14 +278,6 @@ export type PluginHttpUpgradeHandler = (
   dispatchContext?: PluginRouteDispatchContext,
 ) => Promise<boolean>;
 
-function matchesLegacyTraceTarget(target: string, route: PluginHttpRouteRegistration): boolean {
-  return (
-    target === route.path ||
-    (route.match === "prefix" &&
-      target.startsWith(route.path.endsWith("/") ? route.path : route.path + "/"))
-  );
-}
-
 export function createGatewayPluginRequestHandler(params: {
   registry: PluginRegistry;
   getRouteRegistry?: () => PluginRegistry;
@@ -296,7 +293,7 @@ export function createGatewayPluginRequestHandler(params: {
       return false;
     }
 
-    const legacyRequest = getWebhookLegacyListener(req) !== undefined;
+    const legacyRequest = getWebhookLegacyListener(req);
     const originalTarget = req.url ?? "";
     const pathContext = legacyRequest
       ? resolvePluginRoutePathContext(
@@ -319,7 +316,6 @@ export function createGatewayPluginRequestHandler(params: {
               grant.match === route.match,
           )),
     );
-    const pathMatchCount = matchedRoutes.length;
     if (legacyRequest) {
       for (const route of routes) {
         if (permitsLegacyPluginRoute(req, route) && !matchedRoutes.includes(route)) {
@@ -388,7 +384,7 @@ export function createGatewayPluginRequestHandler(params: {
       }
     }
 
-    for (const [index, route] of matchedRoutes.entries()) {
+    for (const route of matchedRoutes) {
       if (
         controlUiPluginGrant &&
         route.auth === "gateway" &&
@@ -421,7 +417,8 @@ export function createGatewayPluginRequestHandler(params: {
         };
         if (
           !legacyRequest ||
-          (index < pathMatchCount && matchesLegacyTraceTarget(originalTarget, route))
+          (isGatewayHttpTraced(res) &&
+            matchesLegacyTraceTarget(legacyRequest, originalTarget, route))
         ) {
           setGatewayPluginRoute(res, route.match);
         }

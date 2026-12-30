@@ -89,6 +89,7 @@ export type PluginHttpRouteRegistration = {
   legacyListeners?: readonly {
     port: number;
     host?: string;
+    rawTargets?: readonly string[];
     health?: { path: string; contentType?: string };
     timeouts?: { headers: number; request: number; socket: number };
   }[];

@@ -305,7 +305,7 @@ describe("legacy channel webhook ports", () => {
     expect(httpServers).toEqual([gatewayServer]);
   });
 
-  it("labels original target matches but not aliases or port fallback during delivery and restart", async () => {
+  const observeRouteLabels = () => {
     const ends = vi.fn();
     cleanups.push(
       registerDiagnosticTracePropagationBridge({
@@ -314,6 +314,11 @@ describe("legacy channel webhook ports", () => {
           ends(status, route.template),
       }),
     );
+    return ends;
+  };
+
+  it("labels original target matches but not aliases or port fallback during delivery and restart", async () => {
+    const ends = observeRouteLabels();
     const lease = createPluginRuntimeCapabilityLease("webhook-owner");
     withPluginHttpRouteRegistry(registry, () => register(), lease);
     register({ path: "/declined", handler: () => false });
@@ -354,13 +359,45 @@ describe("legacy channel webhook ports", () => {
     }
   });
 
+  it("keeps each live legacy target when registrations share a route and port", async () => {
+    const ends = observeRouteLabels();
+    const targets = new Set(["/webhook", "/WEBHOOK"]);
+    register({
+      handler: (req, res) => {
+        res.writeHead(targets.has(req.url ?? "") ? 200 : 404).end();
+      },
+    });
+    const remove = register({ path: "/WEBHOOK" });
+    await listening();
+    for (const target of targets) {
+      await expectReply(send(1, target), { status: 200 });
+    }
+    remove();
+    targets.delete("/WEBHOOK");
+    await expectReply(send(1, "/WEBHOOK"), { status: 404 });
+    expect(ends.mock.calls).toEqual([
+      [200, "/{pluginRoute}"],
+      [200, "/{pluginRoute}"],
+      [404, undefined],
+    ]);
+  });
+
   it("delivers absolute-form callback targets unchanged to their legacy handler", async () => {
+    const ends = observeRouteLabels();
     const path = "http://callbacks.example/webhook?tenant=one";
     register({ path });
     await listening();
     await expectReply(send(1, path, { method: "POST" }));
-    for (const rejected of ["/webhook?tenant=one", "http://["]) {
+    expect.soft(ends.mock.calls).toEqual([[200, "/{pluginRoute}"]]);
+    for (const rejected of [
+      "/webhook?tenant=one",
+      "/" + path,
+      "http://callbacks.example/webhook?tenant=two",
+      "http://[",
+    ]) {
+      ends.mockClear();
       await expectReply(send(1, rejected, { method: "POST" }), { status: 404, body: "" });
+      expect.soft(ends.mock.calls, rejected).toEqual([[404, undefined]]);
     }
   });
 
