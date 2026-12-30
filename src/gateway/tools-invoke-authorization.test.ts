@@ -637,6 +637,17 @@ it.each([
               },
             );
             callerCurrent = !revokeCaller;
+            runtime.cfg = {
+              ...runtime.cfg,
+              gateway: {
+                roles: {
+                  default: "guest",
+                  definitions: {
+                    guest: { sessions: { others: "none" }, agents: [], scopes: ["operator.write"] },
+                  },
+                },
+              },
+            };
             return {
               content: [{ type: "text", text: "private tool result" }],
               details: {
