@@ -1,5 +1,9 @@
 import { readProviderMessageVerdict as readVerdict } from "../../../packages/ai/src/utils/provider-failure.js";
-import { formatTransportErrorCopy } from "../../shared/assistant-error-format.js";
+import { isTransientNetworkError } from "../../infra/retryable-network-errors.js";
+import {
+  formatTransportErrorCopy,
+  isKnownTransportErrorCode,
+} from "../../shared/assistant-error-format.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import {
   classifyRateLimitWindow,
@@ -8,24 +12,30 @@ import {
 } from "./retry-evidence.js";
 import type { FailoverSignal, ProviderMessageVerdict } from "./signal.js";
 
-export function decideDroppedConnection(
-  signal: Pick<FailoverSignal, "status" | "code" | "errorType"> & { message: string },
-): ProviderMessageVerdict | undefined {
-  const { code, errorType } = signal;
-  const status =
-    signal.status ?? extractFailoverHttpStatus(signal.message, { includeLabeledStatus: true });
-  if (status !== undefined || classifyFailoverSignalCore({ code, errorType })) {
-    return undefined;
-  }
-  const message = [code, errorType, signal.message].filter(Boolean).join(" ");
-  const transportCopy = formatTransportErrorCopy(signal.message);
-  const classification = classifyFailoverSignalCore({ message });
+function classifyTimeout(signal: FailoverSignal) {
+  const classification = classifyFailoverSignalCore(signal);
+  return classification?.kind === "reason" && classification.reason === "timeout"
+    ? classification
+    : undefined;
+}
+
+export function decideDroppedConnection(signal: {
+  message: string;
+  codes: readonly string[];
+}): ProviderMessageVerdict | undefined {
+  const { message, codes } = signal;
+  const transportCopy = formatTransportErrorCopy([message, ...codes].join(" "));
+  const classification = classifyTimeout({ message, code: codes[0] });
   if (
     !transportCopy ||
-    classification?.kind !== "reason" ||
-    classification.reason !== "timeout" ||
+    !classification ||
+    !codes.every((code) => isKnownTransportErrorCode(code) && classifyTimeout({ code })) ||
+    extractFailoverHttpStatus(message, { includeLabeledStatus: true }) !== undefined ||
     classifyRateLimitWindow(message).kind !== "unknown" ||
-    !shouldRetryFailoverSignal({ classification, signal: { message } })
+    !(
+      isTransientNetworkError({ message }) ||
+      shouldRetryFailoverSignal({ classification, signal: { message, code: codes[0] } })
+    )
   ) {
     return undefined;
   }

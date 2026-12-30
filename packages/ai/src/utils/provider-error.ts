@@ -47,9 +47,7 @@ export function configureProviderErrorRedactor(redactor: ProviderErrorRedactor |
 
 export type ProviderMessageClassifier = (signal: {
   message: string;
-  status?: number;
-  code?: string;
-  errorType?: string;
+  codes: readonly string[];
 }) => object | undefined;
 let providerMessageClassifier: ProviderMessageClassifier | undefined;
 export function configureProviderMessageClassifier(
@@ -60,56 +58,96 @@ export function configureProviderMessageClassifier(
   return previous;
 }
 
+const ERROR_CONTAINER_KEYS = new Set([
+  "body",
+  "cause",
+  "data",
+  "error",
+  "errorBody",
+  "payload",
+  "response",
+]);
+const REQUEST_ID_KEYS = new Set([
+  "requestID",
+  "requestId",
+  "request_id",
+  "responseId",
+  "response_id",
+]);
+
+// Accept an error only if its message is all it says about the failure. Any
+// field not known to be neutral could name another cause, so it rejects.
+function readMessageOnlyErrorCodes(error: unknown, message: string): string[] | undefined {
+  const codes: string[] = [];
+  const seen = new Set<unknown>();
+  const visit = (value: unknown): boolean => {
+    if (typeof value === "string") {
+      return value.trim() === message;
+    }
+    const record = asOptionalRecord(value);
+    if (!record || seen.has(record) || seen.size >= 8) {
+      return false;
+    }
+    seen.add(record);
+    const prototype: unknown = Object.getPrototypeOf(record);
+    if (prototype !== null && prototype !== Object.prototype && prototype !== Error.prototype) {
+      return false;
+    }
+    return Reflect.ownKeys(record).every((key) => {
+      if (typeof key === "symbol") {
+        return false;
+      }
+      const field = record[key];
+      if (field === undefined || field === null || (key === "stack" && record instanceof Error)) {
+        return true;
+      }
+      if (ERROR_CONTAINER_KEYS.has(key)) {
+        return visit(field);
+      }
+      if (key === "message") {
+        return typeof field === "string" && field.trim() === message;
+      }
+      if (key === "type" || key === "errorType") {
+        return field === "api_error" || field === "error";
+      }
+      if (key === "code" || key === "errorCode") {
+        const code = readProviderErrorField(record, key);
+        return code !== undefined && codes.push(code) > 0;
+      }
+      return REQUEST_ID_KEYS.has(key) && typeof field === "string";
+    });
+  };
+  return visit(error) ? codes : undefined;
+}
+
 // Redaction can replace a whole message that only resembles JSON, along with
 // the words that name the cause. The host then reads it with just credentials
 // and media removed, and keeps a verdict instead of the text.
 function classifyRedactedMessage(error: unknown, projection: ProviderErrorProjection) {
-  if (!providerMessageClassifier || projection.stopReason !== "error") {
+  if (
+    !providerMessageClassifier ||
+    projection.stopReason !== "error" ||
+    !isRedactedDiagnosticJson(projection.errorMessage)
+  ) {
     return undefined;
   }
   try {
     const record = asOptionalRecord(error);
-    const response = asOptionalRecord(record?.response);
-    const nested =
-      asOptionalRecord(record?.error) ??
-      asOptionalRecord(response?.error) ??
-      asOptionalRecord(asOptionalRecord(record?.payload)?.error);
     const original = (
-      (typeof error === "string" ? error : undefined) ??
-      readProviderErrorField(record, "message") ??
-      readProviderErrorField(nested, "message")
+      typeof error === "string"
+        ? error
+        : (readProviderErrorField(record, "message") ??
+          readProviderErrorField(asOptionalRecord(record?.error), "message"))
     )?.trim();
-    if (
-      !original ||
-      original.length > 4096 ||
-      !isRedactedDiagnosticJson(redactDiagnosticText(original))
-    ) {
+    if (!original || original.length > 4096 || original.includes("{")) {
       return undefined;
     }
-    const status = [
-      record?.status,
-      record?.statusCode,
-      response?.status,
-      response?.statusCode,
-    ].find((value): value is number => typeof value === "number" && Number.isFinite(value));
-    const prefix = status === undefined ? "" : `${status}: `;
-    if (
-      !projection.errorMessage.startsWith(prefix) ||
-      !isRedactedDiagnosticJson(projection.errorMessage.slice(prefix.length))
-    ) {
-      return undefined;
-    }
+    const codes = readMessageOnlyErrorCodes(error, original);
     const scrubbed = projectDiagnosticValue(original, { unbounded: true });
     const message = providerErrorRedactor?.(scrubbed) ?? scrubbed;
-    if (typeof message !== "string") {
-      return undefined;
-    }
-    return providerMessageClassifier({
-      message,
-      status,
-      code: projection.errorCode,
-      errorType: projection.errorType,
-    });
+    return codes && typeof message === "string"
+      ? providerMessageClassifier({ message, codes })
+      : undefined;
   } catch {
     return undefined;
   }

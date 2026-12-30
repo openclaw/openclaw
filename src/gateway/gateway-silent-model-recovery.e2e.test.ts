@@ -51,7 +51,7 @@ type Scenario = {
   pausedProgramThenDrop?: boolean;
   primaryUnreachable?: boolean;
   overloadWaitsSeconds?: readonly number[];
-  droppedConnections?: { message: string; count: number };
+  droppedConnections?: { message: string; count: number; status?: number };
 };
 
 function anthropicStream(events: Array<{ type: string } & Record<string, unknown>>): string {
@@ -194,7 +194,10 @@ async function startSuite() {
                         type: "message_start",
                         message: { id: "msg_reset", usage: { input_tokens: 3, output_tokens: 8 } },
                       },
-                      { type: "error", error: { type: "api_error", message: drops.message } },
+                      {
+                        type: "error",
+                        error: { type: "api_error", message: drops.message, status: drops.status },
+                      },
                     ]),
               );
               return;
@@ -932,16 +935,17 @@ it(
 );
 
 it.each([
+  { name: "a masked reset with a rejected sign-in", message: BRACKETED_RESET, status: 401 },
   { name: "a malformed error with no known cause", message: '{"unexpected": [1, 2' },
   {
     name: "a masked rate limit",
     message: "[2001:db8::10] Rate limit reached. Try again in 4 seconds",
   },
-])("does not retry $name", { timeout: TURN_TIMEOUT_MS + 30_000 }, async ({ message }) => {
+])("does not retry $name", { timeout: TURN_TIMEOUT_MS + 30_000 }, async ({ message, status }) => {
   const outcome = await runSilentTurn({
     route: "chat",
     backup: "answers",
-    droppedConnections: { message, count: 100 },
+    droppedConnections: { message, status, count: 100 },
   });
   expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY]);
   expect(outcome.effects).toEqual(["ran"]);

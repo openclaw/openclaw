@@ -207,8 +207,29 @@ it("recognizes only a dropped connection in a redacted provider message, without
     transportCopy: expect.stringContaining("Lost the connection to the AI service."),
   };
   expect(decide(new Error(reset))).toEqual(dropped);
-  expect(decide({ error: { type: "api_error", message: reset } })).toEqual(dropped);
+  const streamError = (message: string, fields: object = {}) =>
+    Object.assign(new Error(message), { error: { type: "api_error", message, ...fields } });
+  const readReset = "read ECONNRESET [2001:db8::10]:443";
+  for (const recovered of [
+    streamError(reset),
+    streamError(reset, { request_id: "req_synthetic", code: null }),
+    streamError(readReset),
+    Object.assign(new Error(readReset), { code: "ECONNRESET" }),
+    new Error(readReset, { cause: { code: "ECONNRESET", message: readReset } }),
+  ]) {
+    expect(decide(recovered), inspect(recovered)).toEqual(dropped);
+  }
   for (const unchanged of [
+    streamError(reset, { status: 401 }),
+    streamError(reset, { type: "authentication_error" }),
+    streamError(reset, { error: { type: "authentication_error" } }),
+    streamError(reset, { details: { reason: "account_disabled" } }),
+    streamError(reset, { code: "invalid_api_key" }),
+    streamError(reset, { code: "CERT_HAS_EXPIRED" }),
+    Object.assign(streamError(reset), { response: { status: 401 } }),
+    new Error(reset, { cause: { status: 401 } }),
+    new Error(reset, { cause: new Error("Account disabled") }),
+    new Error(`${reset} {"status":401}`),
     { status: 401, message: `Incorrect API key provided. api_key: ${secret}` },
     { status: 429, message: reset },
     { error: { type: "api_error", message: `401: ${reset}` } },
@@ -226,7 +247,7 @@ it("recognizes only a dropped connection in a redacted provider message, without
     new Error("[2001:db8::10] connection reset by peer. Try again in 320 seconds"),
     new Error(`${reset} ${"diagnostic ".repeat(400)}Try again in 320 seconds`),
   ]) {
-    expect(decide(unchanged)).toBeUndefined();
+    expect(decide(unchanged), inspect(unchanged)).toBeUndefined();
   }
   expect(decide(new Error(reset), AbortSignal.abort())).toBeUndefined();
 });
