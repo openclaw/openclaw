@@ -852,30 +852,6 @@ describe("server-channels auto restart", () => {
     expect(startAccount).toHaveBeenCalledTimes(2);
   });
 
-  it("forgets a manual stop for an unlisted account once the channel restarts without it", async () => {
-    const startAccount = vi.fn(stayRunning);
-    let accountIds = [DEFAULT_ACCOUNT_ID, "paused"];
-    const manager = setupChannel({ startAccount, listAccountIds: () => accountIds });
-    const reload = () =>
-      manager.startChannel("discord", undefined, {
-        reason: "config-reload",
-        preserveManualStop: true,
-      });
-
-    await manager.stopChannel("discord", "paused");
-    await manager.stopChannel("discord", "unlisted");
-    await reload();
-    expect(manager.isManuallyStopped("discord", "unlisted")).toBe(false);
-    expect(manager.isManuallyStopped("discord", "paused")).toBe(true);
-
-    accountIds = [DEFAULT_ACCOUNT_ID, "paused", "unlisted"];
-    await reload();
-    expect(startAccount.mock.calls.map(([context]) => context.accountId)).toEqual([
-      DEFAULT_ACCOUNT_ID,
-      "unlisted",
-    ]);
-  });
-
   it("bounds idle-stop account preparation and fences teardown after its timeout", async () => {
     const preparing = createDeferred();
     const release = createDeferred();

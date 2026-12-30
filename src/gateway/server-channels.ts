@@ -328,13 +328,6 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
       manuallyStopped.delete(key);
       recoveryStopTimedOut.delete(key);
     }
-    const keyPrefix = restartKey(channelId, "");
-    for (const key of manuallyStopped) {
-      const id = key.slice(keyPrefix.length);
-      if (key.startsWith(keyPrefix) && !activeAccountIds.has(id) && !store.runtimes.has(id)) {
-        manuallyStopped.delete(key);
-      }
-    }
   };
 
   const pruneInactiveChannelAccountState = (activeChannelIds: ReadonlySet<ChannelId>): void => {
