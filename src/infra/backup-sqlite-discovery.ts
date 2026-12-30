@@ -39,30 +39,34 @@ export function classifyBackupSqliteSource(
   sourcePath: string,
   inventory: BackupResourceInventory,
   hasSqliteHeader: (databasePath: string) => boolean,
+  raw?: { path: Buffer; parent: string; identity: BigIntStats },
 ): "excluded" | "sqlite" | "opaque" | "opaque-skip" | undefined {
   const resolved = path.resolve(sourcePath);
-  if (!isInBackupSqliteScope(resolved, inventory)) {
+  if (!isInBackupSqliteScope(resolved, inventory, raw?.parent)) {
     return undefined;
   }
   const databasePath = stripSqliteSidecarSuffix(resolved);
   const nameTrusted = databasePath.endsWith(".sqlite");
-  if (!inventory.isIncludedByOwner(resolved)) {
+  if (!inventory.isIncludedByOwner(raw?.parent ?? resolved)) {
     return nameTrusted ? "excluded" : undefined;
   }
   const transient = isTransientSqliteBackupPath(resolved);
-  if (!transient && !nameTrusted && !hasSqliteHeader(databasePath)) {
+  if (!transient && !nameTrusted && (raw || !hasSqliteHeader(databasePath))) {
     return undefined;
   }
   if (transient) {
     return "excluded";
   }
-  if (!inventory.isIncluded(resolved)) {
+  if (!inventory.isIncluded(raw ?? resolved)) {
     return nameTrusted ? "excluded" : undefined;
   }
-  if (isAppleDoubleMetadataFile(resolved)) {
+  if ((!raw || raw.identity.isFile()) && isAppleDoubleMetadataFile(resolved, raw)) {
     return "excluded";
   }
-  const source = inventory.resolveSqliteSource(databasePath);
+  if (raw && (databasePath !== resolved || !raw.identity.isSymbolicLink())) {
+    return undefined;
+  }
+  const source = inventory.resolveSqliteSource(raw ?? databasePath);
   if (source?.role === "unresolvable-link") {
     return resolved === databasePath ? "opaque-skip" : "opaque";
   }

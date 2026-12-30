@@ -314,11 +314,68 @@ describe("backup traversal", () => {
         await fs.mkdir(target.toString());
         await fs.symlink(target, state.statePath("private-link"));
         await fs.symlink(target.toString(), state.statePath("ordinary-link"));
+        const rawLink = rawName(state.stateDir);
+        await fs.symlink(target, rawLink);
+        await fs.writeFile(rawLink.toString(), "keep");
 
         const result = await createVerifiedBackup(state);
         const entries = await listArchiveEntryDetails(result.archivePath);
         expect(entries.some((entry) => entry.path.endsWith("/private-link"))).toBe(false);
         expect(entries.some((entry) => entry.path.endsWith("/ordinary-link"))).toBe(true);
+        expect(entries.some((entry) => entry.path.endsWith("/caf\uFFFD"))).toBe(true);
+      });
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "excludes the unmarked non-UTF-8 target of the configured capture root",
+    async () => {
+      await withBackupFixture({}, async (state) => {
+        const target = rawName(state.stateDir);
+        await fs.mkdir(target);
+        await fs.writeFile(rawName(state.stateDir, "/private.txt"), "private");
+        await fs.symlink(target, `${state.stateDir}.update-captures`);
+        await fs.writeFile(target.toString(), "keep");
+
+        const result = await createVerifiedBackup(state);
+        const entries = await listArchiveEntryDetails(result.archivePath);
+        expect(entries.some((entry) => entry.path.endsWith("/private.txt"))).toBe(false);
+        expect(entries.some((entry) => entry.path.endsWith("/caf\uFFFD"))).toBe(true);
+      });
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "skips an unmanaged non-UTF-8 SQLite link loop but keeps its UTF-8 sibling",
+    async () => {
+      await withBackupFixture({}, async (state) => {
+        const loop = rawName(state.stateDir, ".sqlite");
+        await fs.symlink(loop, loop);
+        await fs.writeFile(loop.toString(), "keep");
+
+        const result = await createVerifiedBackup(state);
+        expect(result.warnings).toContainEqual(
+          expect.stringMatching(
+            /Skipped unresolvable opaque SQLite link: .*636166e92e73716c697465/u,
+          ),
+        );
+        const entries = await listArchiveEntryDetails(result.archivePath);
+        expect(entries.some((entry) => entry.path.endsWith("/caf\uFFFD.sqlite"))).toBe(true);
+      });
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "does not skip an included non-UTF-8 SQLite link because its UTF-8 sibling loops",
+    async () => {
+      await withBackupFixture({}, async (state) => {
+        const link = rawName(state.stateDir, ".sqlite");
+        await fs.symlink(link.toString(), link.toString());
+        await fs.writeFile(state.statePath("keep.txt"), "keep");
+        await fs.symlink("keep.txt", link);
+
+        await expect(createVerifiedBackup(state)).rejects.toThrow(/invalid UTF-8.*636166e9/u);
+        await expectAbsent(state.path("backup.tar.gz"));
       });
     },
   );

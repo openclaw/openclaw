@@ -11,7 +11,7 @@ import {
 
 const MARKER_BYTES = Buffer.from(UPDATE_CAPTURE_PRIVACY_MARKER_CONTENT);
 
-export function hasUpdateCapturePrivacyMarker(directory: string | Buffer): boolean {
+function hasPrivacyMarker(directory: string | Buffer): boolean {
   const markerPath =
     typeof directory === "string"
       ? path.join(directory, UPDATE_CAPTURE_PRIVACY_MARKER)
@@ -78,19 +78,20 @@ export function resolveUpdateCaptureRoot(stateDir: string): string {
   return `${path.resolve(stateDir)}${CAPTURE_SUFFIX}`;
 }
 
-// POSIX link targets are bytes. Use one code unit per byte for path operations so
-// separators and ".." still work, without mistaking a malformed name for U+FFFD.
-const linkEncoding = process.platform === "win32" ? "utf8" : "latin1";
+const pathKeyEncoding = process.platform === "win32" ? "utf8" : "latin1";
 const nonAscii = /[^\p{ASCII}]/u;
 
-function capturePathKey(value: string): string {
-  return linkEncoding === "latin1" && nonAscii.test(value)
+function capturePathKey(value: string | Buffer): string {
+  if (Buffer.isBuffer(value)) {
+    return value.toString(pathKeyEncoding);
+  }
+  return pathKeyEncoding === "latin1" && nonAscii.test(value)
     ? Buffer.from(value).toString("latin1")
     : value;
 }
 
 function captureDiskPath(key: string): string | Buffer {
-  if (linkEncoding === "utf8" || !nonAscii.test(key)) {
+  if (pathKeyEncoding === "utf8" || !nonAscii.test(key)) {
     return key;
   }
   const bytes = Buffer.from(key, "latin1");
@@ -139,7 +140,7 @@ function resolveCapturePath(
           return undefined;
         }
         activeLinks.add(entry);
-        const link = fs.readlinkSync(diskPath, { encoding: linkEncoding });
+        const link = fs.readlinkSync(diskPath, { encoding: pathKeyEncoding });
         const targetEntries = new Map<string, boolean>();
         const target = resolve(
           path.isAbsolute(link) ? link : current.path + path.sep + link,
@@ -179,7 +180,7 @@ function isPairedCapturePath(directory: string): boolean {
   );
 }
 
-export function isUpdateCapturePath(sourcePath: string, stateDir: string): boolean {
+export function isUpdateCapturePath(sourcePath: string | Buffer, stateDir: string): boolean {
   const entries = new Map<string, boolean>();
   resolveCapturePath(capturePathKey(sourcePath), entries);
   const captureRoot = capturePathKey(resolveUpdateCaptureRoot(stateDir));
@@ -187,7 +188,7 @@ export function isUpdateCapturePath(sourcePath: string, stateDir: string): boole
   let captured = false;
   for (const [entryPath, realDirectory] of entries) {
     if (realDirectory) {
-      captured = hasUpdateCapturePrivacyMarker(captureDiskPath(entryPath)) || captured;
+      captured = hasPrivacyMarker(captureDiskPath(entryPath)) || captured;
     }
     captured =
       entryPath === captureRoot ||

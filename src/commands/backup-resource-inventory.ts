@@ -50,13 +50,15 @@ export type BackupSqliteSnapshotFact = Readonly<
   )
 >;
 
+type BackupSourcePath = string | { parent: string; path: Buffer };
+
 type BackupResourcePolicy = Readonly<{
   stateDir: string;
   agentRoots: readonly BackupAgentRoot[];
   regenerableRoots: readonly BackupRegenerableRoot[];
   isIncludedByOwner: (sourcePath: string) => boolean;
-  isIncluded: (sourcePath: string) => boolean;
-  isTraversable: (sourcePath: string) => boolean;
+  isIncluded: (sourcePath: BackupSourcePath) => boolean;
+  isTraversable: (sourcePath: BackupSourcePath) => boolean;
   isPackageContent: (sourcePath: string, rawParent?: string) => boolean;
   isVolatile: (sourcePath: string, rawParent?: string) => boolean;
 }>;
@@ -73,7 +75,7 @@ export type BackupResourceInventory = BackupResourcePolicy &
     coreDatabases: readonly BackupCoreDatabase[];
     coreDatabaseSourcePaths: readonly string[];
     resolveSqliteSource: (
-      sourcePath: string,
+      sourcePath: BackupSourcePath,
       identity?: BigIntStats,
     ) => BackupCoreDatabase | { role: "plugin" } | { role: "unresolvable-link" } | undefined;
   }>;
@@ -303,11 +305,19 @@ function createBackupPathPolicy({
         isPathInside(protectedPath, candidate) && isPathInside(exclusion, protectedPath),
     );
   };
-  const isIncluded = (sourcePath: string): boolean => {
+  const isIncluded = (sourcePath: BackupSourcePath): boolean => {
+    if (typeof sourcePath !== "string") {
+      return (
+        isIncludedByOwner(sourcePath.parent) && !isUpdateCapturePath(sourcePath.path, stateDir)
+      );
+    }
     const candidate = path.resolve(sourcePath);
     return !isUpdateCapturePath(candidate, stateDir) && isIncludedByOwner(candidate);
   };
-  const isTraversable = (sourcePath: string): boolean => {
+  const isTraversable = (sourcePath: BackupSourcePath): boolean => {
+    if (typeof sourcePath !== "string") {
+      return isIncluded(sourcePath);
+    }
     const candidate = path.resolve(sourcePath);
     if (isUpdateCapturePath(candidate, stateDir)) {
       return false;
@@ -415,13 +425,19 @@ export function sealBackupResourceInventory(
     sourcePath,
     identity,
   ) => {
-    const candidate = path.resolve(normalizeWindowsNamespaceAlias(sourcePath));
-    const exact = ownersByPath.get(candidate);
+    const candidate =
+      typeof sourcePath === "string"
+        ? path.resolve(normalizeWindowsNamespaceAlias(sourcePath))
+        : sourcePath.parent;
+    const exact = typeof sourcePath === "string" ? ownersByPath.get(candidate) : undefined;
     let current = identity;
     let unresolvableLink = false;
     if (!exact && !current) {
       try {
-        current = statSync(candidate, { bigint: true, throwIfNoEntry: false });
+        current = statSync(typeof sourcePath === "string" ? candidate : sourcePath.path, {
+          bigint: true,
+          throwIfNoEntry: false,
+        });
       } catch (error) {
         if (!hasErrnoCode(error, "ELOOP")) {
           throw error;

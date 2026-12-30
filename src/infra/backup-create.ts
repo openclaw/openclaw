@@ -83,12 +83,15 @@ import { listDatabaseEngineStores } from "./database-engine/registry.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { safeStat } from "./path-existence.js";
 import { withSessionColdBackupCustody } from "./session-cold-backup-custody.js";
-import { isAppleDoubleMetadataFile } from "./sqlite-files.js";
 import { probeSqliteDatabaseHeaders } from "./sqlite-header-probe.js";
 import { assertDeferredSqliteContent } from "./sqlite-snapshot-file.js";
-import { hasUpdateCapturePrivacyMarker, isUpdateCapturePath } from "./update-capture-paths.js";
+import { isUpdateCapturePath } from "./update-capture-paths.js";
 
 const loadTarRuntime = createLazyRuntimeModule(() => import("tar/raw"));
+
+function backupEntryDisplayPath(sourcePath: string, raw?: RawBackupEntry): string {
+  return raw ? `[filename hex: ${raw.hex}] ${sourcePath}` : sourcePath;
+}
 
 export type BackupCreateOptions = {
   signal?: AbortSignal;
@@ -534,12 +537,11 @@ async function createBackupArchiveAttempt(
       reason: "volatile" | "vanished",
       raw?: RawBackupEntry,
     ) => {
-      // Different filenames can decode to the same absolute path. Keep the bytes in the key.
       const key = raw ? raw.path.toString("hex") : sourcePath;
       skippedEntries.set(key, {
         kind: "entry",
         sourcePath,
-        displayPath: raw ? `[filename hex: ${raw.hex}] ${sourcePath}` : sourcePath,
+        displayPath: backupEntryDisplayPath(sourcePath, raw),
         ...(raw ? { filenameHex: raw.hex } : {}),
         reason,
       });
@@ -564,42 +566,28 @@ async function createBackupArchiveAttempt(
       entryStat: BigIntStats,
       raw?: RawBackupEntry,
     ): boolean => {
-      if (raw) {
-        if (entryStat.isDirectory() && hasUpdateCapturePrivacyMarker(raw.path)) {
-          return false;
-        }
-        if (!onlyConfig && isInBackupSqliteScope(entryPath, inventory, raw.parent)) {
-          if (isTransientSqliteBackupPath(entryPath)) {
-            return false;
-          }
-          if (
-            entryStat.isFile() &&
-            isAppleDoubleMetadataFile(entryPath, { path: raw.path, identity: entryStat })
-          ) {
-            return false;
-          }
-        }
-        return true;
-      }
       const resolvedEntryPath = path.resolve(entryPath);
       const inventoryPath = sourcePathRemaps.get(resolvedEntryPath) ?? resolvedEntryPath;
       if (
         entryStat.isSymbolicLink() &&
         !onlyConfig &&
         isTransientSqliteBackupPath(resolvedEntryPath) &&
-        isInBackupSqliteScope(resolvedEntryPath, inventory)
+        isInBackupSqliteScope(resolvedEntryPath, inventory, raw?.parent)
       ) {
         return false;
       }
-      if (checkConfiguredCaptureRoot && isUpdateCapturePath(inventoryPath, plan.stateDir)) {
+      if (
+        checkConfiguredCaptureRoot &&
+        isUpdateCapturePath(raw?.path ?? inventoryPath, plan.stateDir)
+      ) {
         return false;
       }
       const isDirectory = entryStat.isDirectory();
       if (
         !onlyConfig &&
         !(isDirectory || entryStat.isSymbolicLink()
-          ? inventory.isTraversable(inventoryPath)
-          : inventory.isIncluded(inventoryPath))
+          ? inventory.isTraversable(raw ?? inventoryPath)
+          : inventory.isIncluded(raw ?? inventoryPath))
       ) {
         return false;
       }
@@ -611,7 +599,7 @@ async function createBackupArchiveAttempt(
           `Local-companion checkpoints cannot contain PostgreSQL export directories: ${entryPath}. Move the export outside the backup sources and retry.`,
         );
       }
-      if (isPathInside(gatewayLockDir, resolvedEntryPath)) {
+      if (isPathInside(gatewayLockDir, raw?.parent ?? resolvedEntryPath)) {
         return false;
       }
       if (
@@ -632,13 +620,17 @@ async function createBackupArchiveAttempt(
               ) ??
               ((databasePath !== resolvedEntryPath || entryStat.isFile()) &&
                 probeSqliteDatabaseHeaders([databasePath]).get(databasePath) === true),
+            raw && { path: raw.path, parent: raw.parent, identity: entryStat },
           );
       if (sqliteSourceKind === "opaque-skip") {
-        opaqueSqliteSourcePaths.set(resolvedEntryPath, "skipped");
+        opaqueSqliteSourcePaths.set(backupEntryDisplayPath(resolvedEntryPath, raw), "skipped");
         return false;
       }
       if (sqliteSourceKind === "excluded") {
         return false;
+      }
+      if (raw) {
+        return true;
       }
       if (sqliteSourceKind === "sqlite" && (entryStat.isFile() || entryStat.isSymbolicLink())) {
         throw new BackupSqliteSourceAppearedError(stripSqliteSidecarSuffix(resolvedEntryPath));
@@ -685,7 +677,7 @@ async function createBackupArchiveAttempt(
                     return true;
                   }
                   if (raw) {
-                    return !inventory.isIncluded(raw.parent);
+                    return !inventory.isIncludedByOwner(raw.parent);
                   }
                   return (
                     skippedStateSourcePaths.has(sourcePath) ||
