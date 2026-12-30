@@ -4336,6 +4336,11 @@ describe("qa mock openai server", () => {
       findToolCall(await respondOpenAi(server, onlyId, options), "read");
       const fieldOnly = retained(`Read code: ${oldCode}. Session: ${newCode}`, firstReport);
       findToolCall(await respondOpenAi(server, fieldOnly, options), "read");
+      const traceOnly = retained(
+        `Previous read code ${oldCode}. The trace ID was ${newCode}.`,
+        firstReport,
+      );
+      findToolCall(await respondOpenAi(server, traceOnly, options), "read");
       const withRunId = `${primary} Run ID: ${newCode}.`;
       const runOnly = retained(withRunId);
       findToolCall(await respondOpenAi(server, runOnly, options), "read");

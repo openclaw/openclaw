@@ -162,7 +162,7 @@ function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }, preferL
   const codes: string[] = [];
   const labeled: string[] = [];
   for (const [match, label, field] of turn.text.matchAll(
-    /\b(?:read code|(?:re)?read (?:returned|produced|yielded)):?\s+[`*]*([a-f0-9]+(?:-[a-f0-9]+)+)\b|(?:\b(id\b\s*[:=]?|[\w.-]+\s*[:=])\s*[`*]*)?\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b/giu,
+    /\b(?:read code|(?:re)?read (?:returned|produced|yielded)):?\s+[`*]*([a-f0-9]+(?:-[a-f0-9]+)+)\b|(?:\b(id\b(?:\s+(?:is|was)\b)?\s*[:=]?|[\w.-]+\s*[:=])\s*[`*]*)?\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b/giu,
   )) {
     if (preferLabeled && label) {
       labeled.push(label);
