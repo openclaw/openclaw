@@ -25,6 +25,7 @@ import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-c
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { SerializedGatewayFrame } from "../serialized-json.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
+import { createBroadcastPeer } from "../server-broadcast.test-support.js";
 import { createGatewayConnectionState } from "../server-connection-state.js";
 import { createLifecycleEventBroadcastHandler } from "../server-session-lifecycle-events.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
@@ -439,7 +440,8 @@ it("shares row buffers but preserves each subscriber's input notification cadenc
     // 1. emitSessionsChanged (session-change-event.ts:239)
     const first = "00000000-0000-4000-8000-000000000001";
     const second = "00000000-0000-4000-8000-000000000002";
-    emitSessionsChanged(context, { sessionKey, reason: "send", inputIds: [first] });
+    const sent = { reason: "send", inputIds: [first] };
+    emitSessionsChanged(context, { sessionKey, ...sent });
     await flushPendingSessionsChangedEvents(context);
     expect(deliveredA).toHaveLength(1);
     expect(deliveredB).toHaveLength(1);
@@ -473,49 +475,50 @@ it("shares row buffers but preserves each subscriber's input notification cadenc
       sessionEventSubscribers: { getAll: () => connIds },
       getSessionRowProjection: () => projection,
     });
-    await Promise.all(
-      [first, second, first].map((id) =>
-        lifecycle({ sessionKey, agentId: "main", reason: "agent.input.queued", inputIds: [id] }),
-      ),
-    );
+    const queued = { sessionKey, agentId: "main", reason: "agent.input.queued" };
+    await Promise.all([first, second, first].map((id) => lifecycle({ ...queued, inputIds: [id] })));
     const decode = (frame: (typeof deliveredA)[number]) => JSON.parse(frame.toString());
     const payloadsOf = (frames: typeof deliveredA) => frames.map((frame) => decode(frame).payload);
     for (const frames of [deliveredA, deliveredB]) {
       const payloads = payloadsOf(frames);
       expect(payloads).toMatchObject([
-        { reason: "send", inputIds: [first] },
+        sent,
         { reason: "patch" },
-        { reason: "agent.input.queued", inputIds: [first, second] },
+        { ...queued, inputIds: [first, second] },
       ]);
       expect(payloads[1]).not.toHaveProperty("inputIds");
       expect(payloads[1]).not.toHaveProperty("inputIdsIncomplete");
     }
     vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: false }));
+    const denied = createBroadcastPeer("denied", true, { ...clientA.connect, scopes: [] });
+    connection.clients.add(denied.client);
+    connIds.add(denied.client.connId);
+    const currentSessionId = "reuse-session";
     const patch = { sessionKey, reason: "patch" };
     const settled = { sessionKey, reason: "agent.input.settled" };
-    for (const inputIds of [undefined, [first]]) {
+    const incomplete = { reason: "send", inputIdsIncomplete: true };
+    const burst = async (inputIds?: string[], ...later: (typeof patch)[]) => {
       deliveredA.length = 0;
       deliveredB.length = 0;
-      const history = Promise.withResolvers<unknown>();
-      const host = makeChatPageHost({
-        sessionKey,
-        currentSessionId: "reuse-session",
-        requestHandlers: { "chat.history": history.promise },
-      });
       emitSessionsChanged(context, patch);
-      emitSessionsChanged(context, { sessionKey, reason: "send", inputIds });
+      emitSessionsChanged(context, { sessionKey, agentId: "main", reason: "send", inputIds });
       emitSessionsChanged(context, settled, { accessChanged: false, rowScope: "runtime" });
+      later.forEach((change) => emitSessionsChanged(context, change));
       await flushPendingSessionsChangedEvents(context);
+    };
+    for (const inputIds of [undefined, [first]]) {
+      const history = Promise.withResolvers<unknown>();
+      const requestHandlers = { "chat.history": history.promise };
+      const host = makeChatPageHost({ sessionKey, currentSessionId, requestHandlers });
+      await burst(inputIds);
       for (const frame of deliveredB) {
         handlePageGatewayEvent(host, decode(frame), () => false);
       }
       const load = getChatHistoryLoadState(host);
-      history.resolve({ sessionId: "reuse-session", messages: [] });
+      history.resolve({ sessionId: currentSessionId, messages: [] });
       expect.soft(payloadsOf(deliveredB)).toMatchObject([patch, settled]);
-      const staged = inputIds ? { inputIds: [first] } : { inputIdsIncomplete: true };
-      expect
-        .soft(payloadsOf(deliveredA))
-        .toMatchObject([patch, { reason: "send", ...staged }, settled]);
+      const staged = inputIds ? sent : incomplete;
+      expect.soft(payloadsOf(deliveredA)).toMatchObject([patch, staged, settled]);
       if (load.phase === "in-flight") {
         expect.soft(load.refresh).toBeUndefined();
         await (load.refresh?.promise ?? load.promise);
@@ -523,6 +526,22 @@ it("shares row buffers but preserves each subscriber's input notification cadenc
       expect.soft(getChatHistoryLoadState(host).phase).toBe("committed");
       expect.soft(requestCalls(host.request, "chat.history")).toHaveLength(1);
     }
+    await burst([first], patch);
+    expect.soft(payloadsOf(deliveredB)).toMatchObject([patch, patch]);
+    expect.soft(payloadsOf(deliveredA)).toMatchObject([patch, sent, patch]);
+    const update = { reason: "update", agentId: "main", ts: expect.any(Number) };
+    const notice = { ...incomplete, sessionKey, agentId: "main", ts: expect.any(Number) };
+    for (const failed of [true, false]) {
+      using _ = failed
+        ? vi
+            .spyOn(projection, "withPreparedExactRows")
+            .mockRejectedValue(new Error("Row unavailable"))
+        : vi.spyOn(projection, "describe").mockReturnValue(undefined);
+      await burst([first]);
+      expect.soft(payloadsOf(deliveredB)).toEqual(failed ? [update, update] : []);
+      expect.soft(payloadsOf(deliveredA)).toEqual(failed ? [update, notice, update] : [notice]);
+    }
+    expect(denied.frames).toEqual([]);
   } finally {
     vi.unstubAllGlobals();
     clearRuntimeConfigSnapshot();

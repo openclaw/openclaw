@@ -37,7 +37,7 @@ import {
   resolveSessionSubscriptionKeys,
 } from "../session-subscription-keys.js";
 import { resolveVisibleActiveSessionRunState } from "./session-active-runs.js";
-import type { GatewayRequestContext } from "./types.js";
+import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 type SessionChangedPayload = SessionEventInputs & {
   sessionKey?: string;
@@ -92,6 +92,7 @@ const SESSIONS_CHANGED_MAX_WAIT_MS = 500;
 const log = createSubsystemLogger("gateway/session-events");
 const sessionChangeOwners = new WeakMap<object, SessionChangeOwner>();
 const pendingSessionChanges = new Set<PendingSessionChange>();
+const lacksInputEcho = (client: GatewayClient) => !client.connect.caps?.includes(CHAT_INPUT_ECHO);
 
 function ownerFor(context: object): SessionChangeOwner {
   let owner = sessionChangeOwners.get(context);
@@ -175,7 +176,7 @@ function broadcastSessionsChanged(
   mode: "caller-prepared" | "snapshot-or-invalidate" | "invalidate",
   read?: SessionRowReadView,
 ): void {
-  if (scope === null || (echoOnly && !read)) {
+  if (scope === null || (echoOnly && !payload.sessionKey)) {
     return;
   }
   const connIds = context.getSessionEventSubscriberConnIds();
@@ -206,6 +207,17 @@ function broadcastSessionsChanged(
     return;
   }
   const broadcastInvalidation = () => {
+    if (echoOnly) {
+      const { sessionKey, reason, ts } = eventPayload;
+      const notice = { sessionKey, agentId: eventAgentId, reason, ts, inputIdsIncomplete: true };
+      return context.broadcastToConnIds("sessions.changed", notice, connIds, {
+        ...routingOptions,
+        ...resolvePrivateSessionEventBroadcastScope(sessionKey, scope),
+        dropIfSlow: false,
+        prepareSessionProjection: () => (client) =>
+          lacksInputEcho(client) ? undefined : { payload: notice },
+      });
+    }
     if (payload.sessionKey) {
       context.broadcastToConnIds(
         "sessions.changed",
@@ -238,7 +250,7 @@ function broadcastSessionsChanged(
       routingOptions,
     );
   };
-  if (mode === "invalidate") {
+  if (mode === "invalidate" || (echoOnly && !read)) {
     broadcastInvalidation();
     return;
   }
@@ -258,9 +270,7 @@ function broadcastSessionsChanged(
       ? {
           prepareSessionProjection: prepareSessionEventProjection(projection, read, {
             reuseEnvelope: true,
-            skipRosterFrame: echoOnly
-              ? (client) => !client.connect.caps?.includes(CHAT_INPUT_ECHO)
-              : undefined,
+            skipRosterFrame: echoOnly ? lacksInputEcho : undefined,
           }),
         }
       : {}),
@@ -291,6 +301,9 @@ function broadcastSessionsChanged(
     log.warn("Session change preparation failed", { error: formatErrorMessageWithCode(error) });
     broadcastInvalidation();
     return;
+  }
+  if (echoOnly && !preparedRow) {
+    return broadcastInvalidation();
   }
   const sessionRow = matchesChangedSession(payload, currentRow?.sessionId) ? currentRow : null;
   const staleInputs =
@@ -358,13 +371,9 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
   const invalidate = (currentOwner = false) =>
     broadcastSessionsChanged(
       context,
-      {
-        ...change,
-        payload:
-          incognito && !currentOwner
-            ? { reason: "update", catalogChanged: payload.catalogChanged }
-            : payload,
-      },
+      incognito && !currentOwner
+        ? { ...change, payload: { reason: "update", catalogChanged: payload.catalogChanged } }
+        : change,
       "invalidate",
     );
   if (
@@ -437,9 +446,6 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
       if (!next) {
         break;
       }
-      next.echoOnly =
-        next.payload.reason === "send" &&
-        pending.trailing.some(({ payload }) => payload.reason === "agent.input.settled");
       await publishSessionChange(pending.context, next);
     }
   };
@@ -563,6 +569,12 @@ export function emitSessionsChanged(
     pending.catalogChanged ||= payload.catalogChanged === true;
     if (pending.catalogChanged) {
       payload.catalogChanged = true;
+    }
+    if (payload.reason === "agent.input.settled") {
+      const staged = pending.trailing.find((item) => item.payload.reason === "send");
+      if (staged) {
+        staged.echoOnly = true;
+      }
     }
     const index = pending.trailing.findIndex((item) =>
       inputs ? item.payload.reason === payload.reason : !item.inputs,
