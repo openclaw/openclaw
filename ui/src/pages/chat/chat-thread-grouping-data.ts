@@ -506,7 +506,8 @@ function groupChatItemSegment(
       ["reply", "final_answer"].includes(
         preparation.assistantMessageKind(item.message, visibleContent),
       ) &&
-      replyOutcome(currentGroup.messages.at(-1)?.message) !== replyOutcome(item.message);
+      (replyOutcome(item.message) === "unknown" ||
+        replyOutcome(currentGroup.messages.at(-1)?.message) !== replyOutcome(item.message));
 
     const next = preparedItems[index + 1];
     const nextMessage = next?.kind === "message" ? next : undefined;

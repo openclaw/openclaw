@@ -413,6 +413,29 @@ it.each([
   expect(folded).not.toContain("oversized-row");
 });
 
+it("keeps the fold when the first of two adjacent capped replies recovers as the answer", () => {
+  const capped = (id: string, timestamp: number) =>
+    message("assistant", omitted, timestamp, {
+      ...provider,
+      runId: "done-run",
+      __openclaw: { id, truncated: true, reason: "oversized" },
+    });
+  const items = collapse(
+    [
+      message("user", "Read the notes.", 1),
+      ...completedRead.slice(0, 2),
+      capped("first-capped", 4),
+      capped("second-capped", 5),
+    ],
+    (row) =>
+      JSON.stringify(row).includes('"first-capped"')
+        ? { role: "assistant", content: [fullAnswer], stopReason: "stop" }
+        : undefined,
+  );
+
+  expect(JSON.stringify(items.find((item) => item.kind === "work-group"))).toContain("read-notes");
+});
+
 it.each([
   ["a tool step", { stopReason: "toolUse" }],
   ["commentary", { phase: "commentary" }],
