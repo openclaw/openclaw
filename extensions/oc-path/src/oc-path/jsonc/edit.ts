@@ -242,6 +242,31 @@ function commentsBeforeLineEnd(
   }
 }
 
+function separatorGroupEnd(
+  raw: string,
+  from: number,
+): { lineEnd: number; detached: boolean } | undefined {
+  const comments = new Map(commentRanges(raw, from));
+  let lineEnd = commentsBeforeLineEnd(raw, from, comments);
+  if (lineEnd === undefined) {
+    return undefined;
+  }
+  for (;;) {
+    let next: number = lineEnd;
+    while (/[ \t\r\n]/.test(raw[next] ?? "")) {
+      next += 1;
+    }
+    if (BLANK_LINE.test(raw.slice(lineEnd, next))) {
+      return { lineEnd, detached: true };
+    }
+    const continuation = commentsBeforeLineEnd(raw, next, comments);
+    if (continuation === undefined || continuation === next) {
+      return { lineEnd, detached: false };
+    }
+    lineEnd = continuation;
+  }
+}
+
 function insertEntryOnOwnLine(
   raw: string,
   container: JsoncParserNode,
@@ -272,7 +297,14 @@ function insertEntryOnOwnLine(
     if (previous && !separator) {
       return undefined;
     }
-    if (previous && separator?.nextGroup !== undefined) {
+    if (
+      previous &&
+      separator?.nextGroup !== undefined &&
+      !(
+        !/[\r\n]/.test(raw.slice(separator.nextGroup, separator.index)) &&
+        separatorGroupEnd(raw, separator.index + 1)?.detached
+      )
+    ) {
       const groupLine = lineStartBefore(raw, separator.nextGroup);
       if (!/^[ \t]*$/.test(raw.slice(groupLine, separator.nextGroup))) {
         return undefined;
@@ -284,28 +316,11 @@ function insertEntryOnOwnLine(
       while (raw[nextComment] === " " || raw[nextComment] === "\t") {
         nextComment += 1;
       }
-      const groupComments = new Map(commentRanges(raw, nextComment));
-      let lineEnd = commentsBeforeLineEnd(raw, nextComment, groupComments);
-      let detached = false;
-      while (lineEnd !== undefined) {
-        let next = lineEnd;
-        while (/[ \t\r\n]/.test(raw[next] ?? "")) {
-          next += 1;
-        }
-        if (BLANK_LINE.test(raw.slice(lineEnd, next))) {
-          detached = true;
-          break;
-        }
-        const continuation = commentsBeforeLineEnd(raw, next, groupComments);
-        if (continuation === undefined || continuation === next) {
-          break;
-        }
-        lineEnd = continuation;
-      }
-      if (lineEnd === undefined) {
+      const group = separatorGroupEnd(raw, nextComment);
+      if (group === undefined) {
         return undefined;
       }
-      if (!detached) {
+      if (!group.detached) {
         return `${raw.slice(0, separator.index + 1)}${eol}${indent}${entry},${eol}${indent}${raw.slice(nextComment)}`;
       }
     }

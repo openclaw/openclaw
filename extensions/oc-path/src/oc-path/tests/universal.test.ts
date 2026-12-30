@@ -554,6 +554,42 @@ describe("setOcPath", () => {
       ["    1", "    , // Remaining entries", "    /* are optional */", "", "    2"],
       ["    1", "    , // Remaining entries", "    /* are optional */", "", "    3,", "    2"],
     ],
+    [
+      "a block that starts before the comma",
+      [
+        "    1",
+        "    /* Remaining entries are optional */, // In priority order",
+        "",
+        "    // Default fallback",
+        "    2",
+      ],
+      [
+        "    1",
+        "    /* Remaining entries are optional */, // In priority order",
+        "",
+        "    3,",
+        "    // Default fallback",
+        "    2",
+      ],
+    ],
+    [
+      "only a block before the comma",
+      [
+        "    1",
+        "    /* Remaining entries are optional */,",
+        "",
+        "    // Default fallback",
+        "    2",
+      ],
+      [
+        "    1",
+        "    /* Remaining entries are optional */,",
+        "",
+        "    3,",
+        "    // Default fallback",
+        "    2",
+      ],
+    ],
   ] as const)(
     "keeps a separator-line comment detached by a blank line on the separator with %s",
     (_kind, body, expected) => {
