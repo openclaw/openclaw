@@ -131,8 +131,8 @@ function checkGitSourceOverlap(
   if (inside(source)) {
     return true;
   }
-  // Preserve POSIX bytes while checking Git storage. Match the strict directory
-  // walker's bounds; inspect a linked namespace only after checking its path.
+  // Preserve POSIX bytes while checking Git storage. Bound directory and link
+  // traversal; inspect a linked namespace only after checking its path.
   const usesTargetStorage = (dir: string): boolean | "unresolved-storage" => {
     try {
       for (const name of ["packed-refs", "shallow"]) {
@@ -195,12 +195,15 @@ function checkGitSourceOverlap(
         const directory = fsSync.opendirSync(native(resolved), { encoding });
         try {
           for (let child = directory.readSync(); child; child = directory.readSync()) {
+            // Regular files cannot redirect traversal. A large loose-object
+            // store should consume only the budget for directories and links.
+            if (!child.isDirectory() && !child.isSymbolicLink()) {
+              continue;
+            }
             if (--remaining < 0) {
               return "unresolved-storage";
             }
-            if (child.isDirectory() || child.isSymbolicLink()) {
-              pending.push({ entry: path.join(resolved, child.name), depth: next.depth + 1 });
-            }
+            pending.push({ entry: path.join(resolved, child.name), depth: next.depth + 1 });
           }
         } finally {
           directory.closeSync();
