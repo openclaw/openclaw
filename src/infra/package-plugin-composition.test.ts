@@ -30,40 +30,40 @@ describe("selected plugin package composition", () => {
       {
         name: "openclaw",
         version: "2026.10.6",
-        dependencies: { "chrome-devtools-mcp": "1.12.0" },
-        bundleDependencies: ["chrome-devtools-mcp"],
+        dependencies: { "core-dependency": "1.12.0" },
+        bundleDependencies: ["core-dependency"],
       },
       [
         {
-          id: "openai",
+          id: "media",
           packageJson: {
-            name: "@openclaw/openai-provider",
+            name: "media-plugin",
             version: "2026.10.6",
-            dependencies: { "@shinyoshiaki/binary-data": "0.6.1", werift: "0.25.0" },
-            bundleDependencies: ["@shinyoshiaki/binary-data"],
+            dependencies: { "@fixture/stream-codec": "0.6.1", transport: "1.0.0" },
+            bundleDependencies: ["@fixture/stream-codec"],
           },
         },
         {
-          id: "qa-lab",
+          id: "recorder",
           packageJson: {
-            name: "@openclaw/qa-lab",
+            name: "recorder-plugin",
             version: "2026.10.6",
-            dependencies: { "@openclaw/crabline": "0.1.31" },
-            bundledDependencies: ["@openclaw/crabline"],
+            dependencies: { "@fixture/recording": "0.1.31" },
+            bundledDependencies: ["@fixture/recording"],
           },
         },
       ],
     );
     expect(result.bundleDependencies).toEqual([
-      "@openclaw/crabline",
-      "@shinyoshiaki/binary-data",
-      "chrome-devtools-mcp",
+      "@fixture/recording",
+      "@fixture/stream-codec",
+      "core-dependency",
     ]);
     expect(result.dependencies).toEqual({
-      "chrome-devtools-mcp": "1.12.0",
-      "@shinyoshiaki/binary-data": "0.6.1",
-      werift: "0.25.0",
-      "@openclaw/crabline": "0.1.31",
+      "core-dependency": "1.12.0",
+      "@fixture/stream-codec": "0.6.1",
+      transport: "1.0.0",
+      "@fixture/recording": "0.1.31",
     });
   });
 });

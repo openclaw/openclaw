@@ -140,7 +140,12 @@ export async function runEmbeddedFallbackCandidate(
           params.provider,
           params,
         ),
-        beforeRecoveryCompaction: async (recovery) => {
+        beforeRecoveryCompaction: async ({
+          preflightAdmission,
+          onlyRoute,
+          reuseChatPrompt,
+          ...recovery
+        }) => {
           if (turn.recoveryMemoryFlushFailed) {
             return "skipped: already failed this turn";
           }
@@ -163,6 +168,9 @@ export async function runEmbeddedFallbackCandidate(
               run: { ...candidateRun, ...recovery },
             },
             recoveryContextTokenBudget: recovery.contextTokenBudget,
+            preflightAdmission,
+            onlyRoute,
+            reuseChatPrompt,
             defaultModel: recovery.model,
             resolvedVerboseLevel: turn.resolvedVerboseLevel,
             sessionEntry: entry,
