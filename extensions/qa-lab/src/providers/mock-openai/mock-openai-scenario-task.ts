@@ -174,13 +174,23 @@ function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }) {
 }
 
 function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
-  const codes: string[] = [];
+  let firstAnswer: string[] = [];
   const receipts: string[] = [];
   for (const turn of history) {
-    if (turn.role === "assistant" && !("leadsToolCall" in turn && turn.leadsToolCall)) {
-      for (const code of modelSwitchAnswerCodes(turn).reverse()) {
-        codes.push(code);
+    if (turn.role === "user") {
+      if (turn.text.includes("QA_MODEL_SWITCH.md") || /tool continuity check/i.test(turn.text)) {
+        break;
       }
+      if (!classifyScenarioContinuation(turn.text)) {
+        firstAnswer = [];
+        receipts.length = 0;
+      }
+    } else if (turn.role === "assistant" && !("leadsToolCall" in turn && turn.leadsToolCall)) {
+      const answer = modelSwitchAnswerCodes(turn);
+      if (answer.length) {
+        firstAnswer = answer.reverse();
+      }
+    } else if (turn.role === "toolResult") {
     } else if (turn.role === "toolResult") {
       for (const match of [...turn.text.matchAll(/Read code: ([a-f0-9-]+)/gu)].toReversed()) {
         if (match[1]) {
@@ -189,7 +199,7 @@ function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
       }
     }
   }
-  return codes.length ? codes : receipts;
+  return firstAnswer.length ? firstAnswer : receipts;
 }
 
 export function resolveActiveScenarioTask(

@@ -412,10 +412,13 @@ function requestedReadPath(
   if (fixture) {
     return fixture.requestPath;
   }
+  if (/tool continuity check/i.test(prompt)) {
+    return readTargetFromPrompt(prompt);
+  }
   if (/(worked, failed, blocked|worked\/failed\/blocked|source and docs)/i.test(prompt)) {
     return sourceDiscoveryReadPathForProvider(provider);
   }
-  return /tool continuity check|\b(read|inspect|repo|docs|scenario|kickoff)\b/i.test(prompt)
+  return /\b(read|inspect|repo|docs|scenario|kickoff)\b/i.test(prompt)
     ? readTargetFromPrompt(prompt)
     : undefined;
 }

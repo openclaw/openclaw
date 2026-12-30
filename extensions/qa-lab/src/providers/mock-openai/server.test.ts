@@ -4276,19 +4276,21 @@ describe("qa mock openai server", () => {
       const options = { model: "gpt-5.6-luna-alt", tools: [READ_TOOL] };
       const first = "Read QA_MODEL_SWITCH.md first.";
       const primary = "Understand the repo. Read code: aaaaaaaa-1111.";
-      const alternate = "Tool continuity check: reread QA_MODEL_SWITCH.md and give both codes.";
+      const alternate =
+        "Tool continuity check: reread QA_MODEL_SWITCH.md and give both codes with the mission from source and docs.";
       const resume = "Continue after compaction.";
       const final = (text: string) => ({
         role: "assistant",
         phase: "final_answer",
         content: [{ type: "output_text", text }],
       });
+      const unrelated = "Run ID: a539bdd8-6b89-424d-927a-666756f7c120.";
       const retained = (answer: string, prior = primary) =>
         mode === "wire"
-          ? userInputs(first, final(prior), alternate, final(answer), resume)
+          ? userInputs(first, final(prior), final(unrelated), alternate, final(answer), resume)
           : userInputs(
               project(
-                `[user]\n${first}\n\n[assistant]\n${prior}\n\n[user]\n${alternate}\n\n[assistant]\n${answer}`,
+                `[user]\n${first}\n\n[assistant]\n${prior}\n\n[assistant]\n${unrelated}\n\n[user]\n${alternate}\n\n[assistant]\n${answer}`,
                 resume,
               ),
             );
@@ -4299,6 +4301,7 @@ describe("qa mock openai server", () => {
       const answer = await openAiReply(server, [...stale, call, receipt], options);
       expect(answer).toContain("aaaaaaaa-1111");
       expect(answer).toContain("bbbbbbbb-2222");
+      expect(answer).not.toContain("a539bdd8-6b89-424d-927a-666756f7c120");
       expectNoTool(await respondOpenAi(server, retained(answer), options));
       const both = retained(`${primary}\nRead code: bbbbbbbb-2222`);
       expectNoTool(await respondOpenAi(server, both, options));
