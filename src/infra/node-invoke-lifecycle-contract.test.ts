@@ -29,6 +29,23 @@ const fixture: typeof fixtureData = JSON.parse(
   ),
 );
 
+const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+function tracedInvocation(payload: unknown) {
+  const caller = createDiagnosticTraceContext();
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: (scope, purpose) =>
+        scope.spanId === caller.spanId && purpose === "node"
+          ? createDiagnosticTraceContext({ traceparent })
+          : undefined,
+    }),
+  );
+  return runWithDiagnosticTraceContext(caller, () =>
+    serializeNodeEvent("node.invoke.request", payload),
+  );
+}
+
 describe("node invocation lifecycle contract", () => {
   it("delivers a full-size invocation even when its trace parent cannot fit", () => {
     const event = "node.invoke.request";
@@ -36,27 +53,14 @@ describe("node invocation lifecycle contract", () => {
     const padding =
       MAX_PAYLOAD_BYTES - Buffer.byteLength(JSON.stringify({ type: "event", event, payload }));
     payload.paramsJSON = JSON.stringify("é" + "x".repeat(padding));
-    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-    const serialized = serializeNodeEvent(event, { ...payload, traceparent });
+    const serialized = tracedInvocation(payload);
     expect(Buffer.byteLength(serialized)).toBe(MAX_PAYLOAD_BYTES);
     expect(JSON.parse(serialized).payload).toEqual(payload);
   });
 
   it("returns the exported caller on progress and result frames, not in command parameters", async () => {
-    const caller = createDiagnosticTraceContext();
-    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-    onTestFinished(
-      registerDiagnosticTracePropagationBridge({
-        resolveTraceContext: (scope, purpose) =>
-          scope.spanId === caller.spanId && purpose === "node"
-            ? createDiagnosticTraceContext({ traceparent })
-            : undefined,
-      }),
-    );
-    const request = runWithDiagnosticTraceContext(caller, () =>
-      buildNodeInvokeRequest(fixture.request.canonical),
-    );
-    const frame = coerceNodeInvokePayload(request)!;
+    const request = buildNodeInvokeRequest(fixture.request.canonical);
+    const frame = coerceNodeInvokePayload(JSON.parse(tracedInvocation(request)).payload)!;
     const frames: RequestFrame[] = [];
     const pending = new GatewayPendingRequests({ createRequestId: () => "reply" });
     const sender = {

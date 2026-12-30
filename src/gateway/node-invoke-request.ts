@@ -16,7 +16,6 @@ export function buildNodeInvokeRequest(params: {
   idempotencyKey?: string;
   sessionKey?: string;
 }) {
-  const traceparent = captureNodeInvokeTraceparent();
   return {
     id: params.id,
     nodeId: params.nodeId,
@@ -25,7 +24,6 @@ export function buildNodeInvokeRequest(params: {
     timeoutMs: params.timeoutMs,
     idempotencyKey: params.idempotencyKey,
     sessionKey: normalizeOptionalString(params.sessionKey),
-    ...(traceparent ? { traceparent } : {}),
   };
 }
 
@@ -41,18 +39,12 @@ export function prepareNodeInvokeRequest(params: Parameters<typeof buildNodeInvo
 }
 
 export function serializeNodeEvent(event: string, payload: unknown): string {
-  const frame = JSON.stringify({ type: "event", event, payload });
-  if (
-    event === "node.invoke.request" &&
-    isRecord(payload) &&
-    typeof payload.traceparent === "string" &&
-    Buffer.byteLength(frame) > MAX_PAYLOAD_BYTES
-  ) {
-    return JSON.stringify({
-      type: "event",
-      event,
-      payload: { ...payload, traceparent: undefined },
-    });
+  const traceparent = event === "node.invoke.request" ? captureNodeInvokeTraceparent() : undefined;
+  if (traceparent && isRecord(payload)) {
+    const traced = JSON.stringify({ type: "event", event, payload: { ...payload, traceparent } });
+    if (Buffer.byteLength(traced) <= MAX_PAYLOAD_BYTES) {
+      return traced;
+    }
   }
-  return frame;
+  return JSON.stringify({ type: "event", event, payload });
 }
