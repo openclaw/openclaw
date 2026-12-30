@@ -4754,7 +4754,47 @@ describe("qa mock openai server", () => {
     }
   });
 
-  it.each(["wire", "projection", "answer only"])(
+  it.each(["wire", "projection"])(
+    "requires a linked read for a bare model-switch code on %s",
+    async (mode) => {
+      const server = await startMockServer();
+      const options = { tools: [READ_TOOL] };
+      const primary = "Read QA_MODEL_SWITCH.md first.";
+      const label = "Read code: bbbbbbbb-2222";
+      const retained = (request: string, id?: string) => {
+        const result = id ? "\n\n[toolResult]\ntool result: " + id + " (read)\n" + label : "";
+        return mode === "wire"
+          ? userInputs(
+              primary,
+              ...(id ? [toolResult(id, label)] : []),
+              {
+                role: "assistant",
+                phase: "final_answer",
+                content: [{ type: "output_text", text: label }],
+              },
+              request,
+            )
+          : userInputs(
+              project("[user]\n" + primary + result + "\n\n[assistant]\n" + label, request),
+            );
+      };
+      const resume = "Continue after compaction.";
+      const read = findToolCall(await respondOpenAi(server, retained(resume), options), "read");
+      expect(callArgs(read)).toEqual({ path: "QA_MODEL_SWITCH.md" });
+      expectNoTool(await respondOpenAi(server, retained(resume, callIdOf(read, "read")), options));
+      const followup = retained(
+        "Tool continuity check: reread QA_MODEL_SWITCH.md and give both codes.",
+      );
+      const alternate = { ...options, model: "gpt-5.6-luna-alt" };
+      const call = findToolCall(await respondOpenAi(server, followup, alternate), "read");
+      const current = toolResult(callIdOf(call, "read"), "Read code: cccccccc-3333");
+      const result = await openAiReply(server, [...followup, call, current], alternate);
+      expect(result).toContain("bbbbbbbb-2222");
+      expect(result).toContain("cccccccc-3333");
+    },
+  );
+
+  it.each(["wire", "projection"])(
     "resumes a completed model-switch read without repeating it and recalls the answer on %s",
     async (mode) => {
       const server = await startMockServer();
@@ -4779,12 +4819,7 @@ describe("qa mock openai server", () => {
               },
               request,
             )
-          : userInputs(
-              project(
-                `[user]\n${primary}\n\n[assistant]\n${mode === "projection" ? answer : label}`,
-                request,
-              ),
-            );
+          : userInputs(project(`[user]\n${primary}\n\n[assistant]\n${answer}`, request));
 
       expectNoTool(await respondOpenAi(server, next("Continue after compaction."), options));
       const alternate = { ...options, model: "gpt-5.6-luna-alt" };
@@ -5076,6 +5111,14 @@ describe("qa mock openai server", () => {
           expect(outputText(response)).toBe(ok ? "" : "The previous reply could not be delivered.");
         }
       }
+      const partialReceipt = {
+        ok: false,
+        error: "Second delivery failed",
+        deliveryStatus: "partial_failed",
+        sentBeforeError: true,
+      };
+      const partialReply =
+        "The previous reply was partially delivered. Check the conversation before retrying.";
       for (const scenario of [
         { native: false, wait: false, status: "failed" },
         { native: false, wait: true, status: "suppressed" },
@@ -5084,6 +5127,8 @@ describe("qa mock openai server", () => {
         { native: true, wait: false, status: "failed" },
         { native: true, wait: true, status: "terminated" },
         { native: true, wait: false, status: "completed" },
+        { native: false, wait: true, status: "partial" },
+        { native: true, wait: false, status: "partial" },
       ]) {
         const { native, wait, status } = scenario;
         const session = {
@@ -5110,18 +5155,25 @@ describe("qa mock openai server", () => {
           : undefined;
         const ok = status === "completed";
         const suppressed = status === "suppressed";
-        const receipt = suppressed ? { status } : { ok };
+        const partiallySent = status === "partial";
+        const receipt = partiallySent ? partialReceipt : suppressed ? { status } : { ok };
         const output = native
           ? [
               textBlock(
-                `Script ${suppressed ? "completed" : status}\nWall time 0.1 seconds\nOutput:\n`,
+                `Script ${partiallySent || suppressed ? "completed" : status}\nWall time 0.1 seconds\nOutput:\n`,
               ),
-              textBlock(ok || suppressed ? JSON.stringify(receipt) : "delivery unavailable"),
+              textBlock(
+                ok || suppressed || partiallySent
+                  ? JSON.stringify(receipt)
+                  : "delivery unavailable",
+              ),
             ]
           : completedResult(receipt);
         const response = await respondTo(output, pollId);
         expectNoTool(response);
-        expect(outputText(response)).toBe(ok ? "" : "The previous reply could not be delivered.");
+        expect(outputText(response)).toBe(
+          ok ? "" : partiallySent ? partialReply : "The previous reply could not be delivered.",
+        );
       }
       expect(await openAiReply(server, result('{"ok":true}'), options)).toBe("");
       for (const status of ["delivery_queued", "review_pending"]) {
@@ -5134,12 +5186,25 @@ describe("qa mock openai server", () => {
         { ok: false },
         { status: "suppressed" },
         { ok: true, payload: { status: "suppressed" } },
-        { status: "partial_failed" },
-        { ok: true, payload: { sentBeforeError: true } },
       ]) {
         const response = await respondOpenAi(server, result(JSON.stringify(receipt)), options);
         expectNoTool(response);
         expect(outputText(response)).toBe("The previous reply could not be delivered.");
+      }
+      for (const receipt of [
+        { status: "partial_failed" },
+        { ok: true, payload: { sentBeforeError: true } },
+        partialReceipt,
+      ]) {
+        const output = JSON.stringify(receipt);
+        for (const input of [
+          result(output),
+          [...retry(answer), delivered, { ...toolResult("dispatch", output), is_error: true }],
+        ]) {
+          const response = await respondOpenAi(server, input, options);
+          expectNoTool(response);
+          expect(outputText(response)).toBe(partialReply);
+        }
       }
       findToolCall(
         await respondOpenAi(server, [...result('{"ok":true}'), makeUserInput(first)], {
@@ -5168,7 +5233,12 @@ describe("qa mock openai server", () => {
         content: [{ type: "output_text", text }],
       });
       const unrelated = "Run ID: a539bdd8-6b89-424d-927a-666756f7c120.";
-      const retained = (answer: string, prior = primary, proof?: { id: string; code: string }) => {
+      const retained = (
+        answer: string,
+        prior = primary,
+        proof?: { id: string; code: string },
+        request = resume,
+      ) => {
         const read = proof ? "Read code: " + proof.code : "";
         const projected = proof ? `\n\n[toolResult]\ntool result: ${proof.id} (read)\n${read}` : "";
         return mode === "wire"
@@ -5179,12 +5249,12 @@ describe("qa mock openai server", () => {
               alternate,
               ...(proof ? [toolResult(proof.id, read)] : []),
               final(answer),
-              resume,
+              request,
             )
           : userInputs(
               project(
                 `[user]\n${first}\n\n[assistant]\n${prior}\n\n[assistant]\n${unrelated}\n\n[user]\n${alternate}${projected}\n\n[assistant]\n${answer}`,
-                resume,
+                request,
               ),
             );
       };
@@ -5240,6 +5310,30 @@ describe("qa mock openai server", () => {
         findToolCall(mismatch, "read");
       }
       expectNoTool(await linked(mixed));
+      const issuedRead = findToolCall(
+        await respondOpenAi(server, retained("checking", firstReport), options),
+        "read",
+      );
+      const proof = { id: callIdOf(issuedRead, "read"), code: newCode };
+      const quote = (quoted: string) =>
+        `[System] Your previous reply was not delivered because you did not call message(action=send). Your reply text was: "${quoted}". If the user should see a reply, send it now with message(action=send). If no reply is needed, answer exactly NO_REPLY.`;
+      const sending = { ...options, tools: [MESSAGE_TOOL] };
+      for (const incompleteRetry of [
+        retained(mixed, firstReport, proof, quote(answer)),
+        retained(mixed, firstReport, undefined, quote(mixed)),
+        retained(mixed, firstReport, { ...proof, code: "cccccccc-3333" }, quote(mixed)),
+      ]) {
+        const skipped = await respondOpenAi(server, incompleteRetry, sending);
+        expectNoTool(skipped);
+        expect(outputText(skipped)).toBe("");
+      }
+      const input = retained(mixed, firstReport, proof, quote(mixed));
+      const delivery = findToolCall(await respondOpenAi(server, input, sending), "message");
+      expect(callArgs(delivery)).toEqual({ action: "send", message: mixed });
+      const sent = toolResult(callIdOf(delivery, "message"), '{"ok":true}');
+      const settled = await respondOpenAi(server, [...input, delivery, sent], sending);
+      expectNoTool(settled);
+      expect(outputText(settled)).toBe("");
       expectNoTool(
         await linked(
           `Handoff complete, previous read code \`${oldCode}\`, new read code \`${newCode}\`.`,

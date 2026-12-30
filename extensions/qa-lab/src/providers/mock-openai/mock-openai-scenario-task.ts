@@ -244,10 +244,7 @@ function completedModelSwitchRead(
         (receipt.task.handoff === handoff && receipt.task.priorReadCodes?.[0] === previous[0]))
     );
   }
-  return (
-    answer === buildModelSwitchAnswer(handoff, required, code) ||
-    (!handoff && answer === `Read code: ${code}`)
-  );
+  return answer === buildModelSwitchAnswer(handoff, required, code);
 }
 
 function priorModelSwitchAnswerCodes(turn: { text: string; phase?: unknown }) {
@@ -444,9 +441,7 @@ export function resolveActiveScenarioTask(
         const readDelivery =
           answered &&
           answer &&
-          (previous
-            ? completedModelSwitchRead(answer, previous, handoff, undefined)
-            : isReadReport(answer)) &&
+          (previous !== undefined || isReadReport(answer)) &&
           retryPrompt ===
             `[System] Your previous reply was not delivered because you did not call message(action=send). Your reply text was: "${answer}". If the user should see a reply, send it now with message(action=send). If no reply is needed, answer exactly NO_REPLY.`
             ? answer
