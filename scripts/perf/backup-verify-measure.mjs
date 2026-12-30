@@ -69,8 +69,6 @@ async function measureSnapshot(sourcePath, mode) {
             }
             evictLinuxFilePageCache(files[0]);
             if (mode === "pressure") {
-              // The check blocks the JS thread. A separate reader can drop clean pages from
-              // this one disposable image until closing stdin signals the end of the check.
               const child = spawn(
                 "python3",
                 [
@@ -142,8 +140,6 @@ if not requests:
 }
 
 function threadIo() {
-  // Read once so we can remove the start probe itself from the next sample.
-  // Linux charges the call and returned bytes after generating the counters.
   const buffer = Buffer.alloc(1024);
   try {
     const fd = fs.openSync("/proc/thread-self/io", "r");
@@ -170,9 +166,7 @@ function threadIo() {
     ) {
       return { ...counters, bytes };
     }
-  } catch {
-    // Thread accounting can be disabled or inaccessible even on Linux.
-  }
+  } catch {}
   return undefined;
 }
 

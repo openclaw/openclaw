@@ -6114,6 +6114,21 @@ Thread counts exclude the measurement probe but include reads by the code under
 test. Missing thread counters produce null I/O fields. The OS can ignore eviction
 requests, so check the measured disk bytes.
 
+SQLite [maps the start of each file](https://www.sqlite.org/mmap.html).
+When index lookups keep fetching pages beyond it, the second check can
+trade some of that mapping for more space in the page cache. Compare
+`readers` with the measured bytes from the first check. The cache can grow
+only on Linux with Node.js when both images exceed 256 MiB, the first check
+reads at least twice the source size from disk, and OpenClaw sees at least
+1 GiB available with no reported memory limit. A process limit can constrain
+the heap even when a container has free memory. Bun keeps the original settings
+because it can report the host's free memory inside a container.
+
+SQLite blocks the JavaScript thread during the check, so a separate process
+requests eviction until the check ends. Linux records a read of the thread
+counters after returning their values. The benchmark subtracts the initial
+probe's one read and its byte count from each sample.
+
 ### Session usage request work
 
 `sessions-usage-measure.ts` sends `sessions.usage` through an isolated Gateway and

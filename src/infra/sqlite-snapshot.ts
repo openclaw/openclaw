@@ -66,8 +66,6 @@ const SNAPSHOT_MMAP_BYTES = 256 * 1024 ** 2;
 
 function hasSnapshotCacheHeadroom(): boolean {
   const { availableBytes, limitBytes } = readProcessMemory();
-  // Cgroup availability does not measure remaining heap under a tighter process
-  // limit. Only grow the pager for an unbounded report (Infinity or UINT64_MAX).
   return limitBytes > Number.MAX_SAFE_INTEGER && (availableBytes ?? 0) >= 1024 ** 3;
 }
 
@@ -75,8 +73,6 @@ export function configureSqliteSnapshotReadCache(
   database: DatabaseSync,
   publication?: { sourceBytes: number; sourceDiskReadBytes: number; publishedBytes: number },
 ): void {
-  // mmap covers only the file prefix. If the first check fetched at least twice the
-  // image from disk, favor reusable index pages and leave room for pager overhead.
   const repeatedReads =
     publication &&
     publication.sourceBytes > SNAPSHOT_MMAP_BYTES &&
@@ -617,8 +613,6 @@ async function verifyAndPublishSqliteSnapshot(
   const stagedPath = privateSourcePath;
   let outputPath = stagedPath;
   let sourceBytes = 0;
-  // Linux Bun reports host memory, which can exceed a container's headroom.
-  // Keep its default reader so the larger pager cannot exhaust a lower limit.
   const measureReads =
     process.platform === "linux" &&
     !process.versions.bun &&
