@@ -20,6 +20,7 @@ import {
 import { withSqlitePostCommitPublications } from "../sqlite-post-commit.js";
 import { currentSqliteOperationTiming } from "../sqlite-reader-lifecycle.js";
 import { SqliteWorkerError } from "../sqlite-worker-contract.js";
+import { currentSqliteWorkerOperationAdmission } from "../sqlite-worker-operation-settlement.js";
 import { recordWorkerMessage } from "../worker-message-metrics.js";
 import {
   createPostgresBridge,
@@ -248,6 +249,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       [],
     );
     recordWorkerMessage("sqlite_request", "to_worker");
+    let waitsUntilNotice = 2;
     for (
       let observed = Atomics.load(bridge.control, 0);
       observed !== id;
@@ -262,7 +264,22 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         Atomics.notify(bridge.service, 1);
         throw this.loseConnection();
       }
-      Atomics.wait(bridge.control, 0, observed, Math.min(remaining, 50));
+      const result = Atomics.wait(bridge.control, 0, observed, Math.min(remaining, 50));
+      if (
+        result === "timed-out" &&
+        --waitsUntilNotice === 0 &&
+        request.operation === "query" &&
+        this.isTransaction &&
+        Atomics.load(bridge.control, 0) !== id
+      ) {
+        // The same statement can move from a table wait to a transaction lock.
+        // A notice only asks admission to check PostgreSQL, never to grant a writer.
+        waitsUntilNotice = 10;
+        const scope = currentSqliteWorkerOperationAdmission.getStore();
+        if (scope?.active) {
+          scope.port.postMessage({ kind: "postgres-wait", control: bridge.control, observed }, []);
+        }
+      }
     }
     const reply: BridgeReply | undefined = receiveMessageOnPort(bridge.port)?.message;
     if (reply) {

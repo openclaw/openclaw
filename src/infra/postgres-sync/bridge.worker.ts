@@ -214,7 +214,8 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       text:
         "SELECT set_config('search_path', $1, false), " +
         "CASE WHEN current_setting('application_name') = $2 " +
-        "THEN set_config('application_name', $3, false) END AS generated_name" +
+        "THEN set_config('application_name', $3, false) END AS generated_name, " +
+        "pg_backend_pid() AS backend_pid" +
         (initial
           ? ", set_config('lock_timeout', $4, false), set_config('statement_timeout', $5, false)"
           : ""),
@@ -226,7 +227,9 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       ],
       query_timeout: TRANSPORT_TIMEOUT_MS,
     };
-    const result = await client.query<{ generated_name: string | null }>(settings);
+    const result = await client.query<{ generated_name: string | null; backend_pid: number }>(
+      settings,
+    );
     if (initial && data.readOnly) {
       const readOnly = {
         text: "SET default_transaction_read_only = on",
@@ -236,12 +239,18 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     }
     generatedName = result.rows[0]?.generated_name ?? null;
     schema = namespace;
+    if (control.length > 2) {
+      Atomics.store(control, 2, result.rows[0]?.backend_pid ?? 0);
+    }
     store = identity.family;
   }
 
   async function connect(namespace: string) {
     if (client) {
       await client.end().catch(() => {});
+    }
+    if (control.length > 2) {
+      Atomics.store(control, 2, 0);
     }
     connectionError = undefined;
     ({ client, startupName } = createNamedPostgresClient(pg.Client, {

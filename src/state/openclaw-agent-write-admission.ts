@@ -25,6 +25,7 @@ import {
   resolveDatabasePathKeyAsync,
   type DatabasePathIdentity,
 } from "../infra/sqlite-worker-identity.js";
+import { resolveWorkerComputeLimit } from "../infra/worker-pool-sizing.js";
 import {
   withSqliteWorkerReservationObservation,
   type SqliteWorkerReservationObservation,
@@ -89,12 +90,61 @@ function acquireAgentDatabaseWriter<T, Prepared>(
   return pending.then(({ operation }) => operation);
 }
 
+function checkWriterContention() {
+  const { waiting, available, stalls } = admission;
+  if (
+    admission.checkingLocks ||
+    !available.length ||
+    admission.runningSessions !== 2 ||
+    !waiting.some((entry) => entry.required === undefined)
+  ) {
+    return;
+  }
+  const pair = [...stalls.entries()];
+  if (pair.length !== 2) {
+    return;
+  }
+  const [left, a] = pair[0]!;
+  const [right, b] = pair[1]!;
+  const first = a();
+  const second = b();
+  if (!first || !second || first === second) {
+    return;
+  }
+  const live = () =>
+    stalls.get(left) === a && stalls.get(right) === b && a() === first && b() === second;
+  const connection = getDatabaseEngineInput("agent")?.connection;
+  if (!connection) {
+    return;
+  }
+  admission.checkingLocks = true;
+  void (async () => {
+    try {
+      const { confirmTransactionWaits } =
+        await import("../infra/postgres-sync/transaction-waits.js");
+      if (!live() || !(await confirmTransactionWaits(connection, first, second))) {
+        return;
+      }
+      const next = waiting.findIndex((entry) => entry.required === undefined);
+      if (next >= 0 && available.length && admission.runningSessions === 2 && live()) {
+        waiting.splice(next, 1)[0]!.grant(available.shift()!);
+      }
+    } finally {
+      admission.checkingLocks = false;
+      if (!live()) {
+        checkWriterContention();
+      }
+    }
+  })().catch(() => {});
+}
+
 async function withAvailableWriter<T>(
   storePath: string,
   run: () => T | Promise<T>,
   signal?: AbortSignal,
   selection?: PostgresWriterSelection,
   chatKey?: string,
+  sessionOperation = false,
 ): Promise<T> {
   signal?.throwIfAborted();
   const { writer } = admission;
@@ -109,30 +159,42 @@ async function withAvailableWriter<T>(
     }
     return run();
   }
-  const { available, waiting } = captureSqliteWorkerClosePolicy()
+  const shared = captureSqliteWorkerClosePolicy();
+  const { available, waiting } = shared
     ? admission
     : (admission.queues.get(storePath)!.postgresWriters ??= {
         available: [...postgresWriterIndices],
         waiting: [],
       });
+  const small = shared && resolveWorkerComputeLimit() === 1;
+  const controlled = small && sessionOperation;
   const preferred =
     (typeof selection === "function" ? selection() : undefined) ??
-    (chatKey ? fnv1aUtf16(chatKey) % postgresWriterIndices.length : undefined);
+    (!small && chatKey ? fnv1aUtf16(chatKey) % postgresWriterIndices.length : undefined);
+  const saturated = () => admission.runningSessions >= 2;
+  function claim(index: number) {
+    if (controlled) {
+      admission.runningSessions++;
+    }
+    return index;
+  }
   const position =
     required !== undefined
       ? available.indexOf(required)
-      : preferred === undefined
-        ? 0
-        : Math.max(0, available.indexOf(preferred));
+      : small && saturated()
+        ? -1
+        : preferred === undefined
+          ? 0
+          : Math.max(0, available.indexOf(preferred));
   const index =
     position >= 0 && position < available.length
-      ? available.splice(position, 1)[0]!
+      ? claim(available.splice(position, 1)[0]!)
       : await new Promise<number>((resolve, reject) => {
           const entry = {
             required,
             grant(value: number) {
               listener?.[Symbol.dispose]();
-              resolve(value);
+              resolve(claim(value));
             },
           };
           const listener =
@@ -149,10 +211,26 @@ async function withAvailableWriter<T>(
               }
             });
           waiting.push(entry);
+          if (small) {
+            checkWriterContention();
+          }
         });
   const ownsWriter = captureStoreWriterOwnership();
   let active = true;
   const reservation = {
+    onPostgresWait: controlled
+      ? (pending: () => number | undefined) => {
+          const pid = pending();
+          if (!active || !pid) {
+            return;
+          }
+          // Repeated notices for the same pending query must not invalidate an in-flight check.
+          if (admission.stalls.get(index)?.() !== pid) {
+            admission.stalls.set(index, pending);
+          }
+          checkWriterContention();
+        }
+      : undefined,
     index,
     get active() {
       return active && ownsWriter();
@@ -163,13 +241,20 @@ async function withAvailableWriter<T>(
     return await writer.run(reservation, run);
   } finally {
     active = false;
-    const next = waiting.findIndex(
-      (entry) => entry.required === undefined || entry.required === index,
+    if (controlled) {
+      admission.runningSessions--;
+      admission.stalls.delete(index);
+    }
+    const next = waiting.findIndex((entry) =>
+      entry.required === undefined ? !small || !saturated() : entry.required === index,
     );
     if (next >= 0) {
       waiting.splice(next, 1)[0]!.grant(index);
     } else {
       available.unshift(index);
+      if (small) {
+        checkWriterContention();
+      }
     }
   }
 }
@@ -178,9 +263,15 @@ export type PostgresWriterSelection = number | (() => number | undefined);
 
 type AdmissionScope =
   | "store"
-  | { chatKeys: readonly string[]; postgresWriter?: PostgresWriterSelection }
+  | {
+      chatKeys: readonly string[];
+      postgresWriter?: PostgresWriterSelection;
+    }
   | { resource: "preparation" | "usage-cache" };
-type ScopedDatabase = OpenClawAgentDatabaseOptions & { admissionScope?: AdmissionScope };
+type ScopedDatabase = OpenClawAgentDatabaseOptions & {
+  admissionScope?: AdmissionScope;
+  sessionOperation?: boolean;
+};
 
 function admissionKeys(scope: AdmissionScope = "store") {
   if (scope === "store" || !getDatabaseEngineInput("agent")) {
@@ -421,7 +512,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
   signal?: AbortSignal,
   caller?: DirectReservationCaller,
   concurrentBoardReads?: "transcript-only",
-  worker = false,
+  worker: boolean | "session" = false,
   preparedIdentity?: DatabasePathIdentity,
   keys?: string[],
   readWriter?: PostgresWriterSelection | "history",
@@ -546,6 +637,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
                     signal,
                     readWriter,
                     keys?.[0]?.startsWith("session:") ? keys[0] : undefined,
+                    worker === "session",
                   )
                 : await dispatch();
             } finally {
@@ -658,7 +750,7 @@ export async function runOpenClawAgentWorkerWrite<T>(
         signal,
         undefined,
         concurrentBoardReads,
-        true,
+        options.sessionOperation ? "session" : true,
         undefined,
         keys,
         options.admissionScope &&

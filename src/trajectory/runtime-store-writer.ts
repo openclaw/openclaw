@@ -441,7 +441,7 @@ async function appendPostgresTrajectoryRuntimeEvents(
     },
   };
   try {
-    await runOpenClawAgentWorkerWrite(options, async () => {
+    await runOpenClawAgentWorkerWrite({ ...options, sessionOperation: true }, async () => {
       const written = await execution.runExisting(source, async (worker) => {
         const fileIdentity = execution.fileIdentity;
         const windowFacts = fileIdentity

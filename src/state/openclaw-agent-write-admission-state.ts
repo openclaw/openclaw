@@ -35,9 +35,18 @@ export const agentDatabaseWriteAdmissionState = resolveGlobalSingleton(
       }
     >;
     acquisition?: Promise<void>;
-    writer: AsyncLocalStorage<{ index: number; active: boolean }>;
+    runningSessions: number;
+    checkingLocks?: boolean;
+    stalls: Map<number, () => number | undefined>;
+    writer: AsyncLocalStorage<{
+      index: number;
+      active: boolean;
+      onPostgresWait?: (pending: () => number | undefined) => void;
+    }>;
   } => ({
     queues: new Map(),
+    runningSessions: 0,
+    stalls: new Map(),
     writer: new AsyncLocalStorage(),
     available: [...postgresWriterIndices],
     waiting: [],

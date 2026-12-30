@@ -449,7 +449,7 @@ async function createOpenClawAgentSqliteWorkerStore<Operations extends SqliteWor
       let writeStartedAt: number | undefined;
       try {
         const publicationValue = await runOpenClawAgentWorkerWrite(
-          options,
+          { ...options, sessionOperation: true },
           async () => {
             if (worker.observeWriteExecution) {
               writeStartedAt = performance.now();

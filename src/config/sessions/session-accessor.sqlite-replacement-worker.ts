@@ -249,9 +249,11 @@ export async function withSessionEntryWorker<T>(
   };
   let preparation: ReturnType<SessionEntryWorkerPreparation> | undefined;
   let outcome: Result<T, unknown>;
-  const reservation = chatKeys
-    ? { ...options, admissionScope: { chatKeys, postgresWriter } }
-    : options;
+  const reservation = {
+    ...options,
+    sessionOperation: true,
+    ...(chatKeys ? { admissionScope: { chatKeys, postgresWriter } } : {}),
+  };
   try {
     if (operationMode === "write" && prepare) {
       const opened = await runOpenClawAgentWorkerWrite(

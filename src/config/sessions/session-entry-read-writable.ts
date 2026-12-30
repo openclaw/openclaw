@@ -92,7 +92,11 @@ export async function readSessionEntryInWorker(
       let entry: SessionEntry | undefined;
       let readTarget: SessionEntryTargetPatchScope | undefined;
       try {
-        const reservation = { ...options, admissionScope: { chatKeys: [sessionKey] } };
+        const reservation = {
+          ...options,
+          sessionOperation: true,
+          admissionScope: { chatKeys: [sessionKey] },
+        };
         entry = await runOpenClawAgentWorkerWrite(reservation, async () => {
           await owner.refreshBeforeDispatch(() => execution.assertCurrent());
           execution.assertCurrent();
