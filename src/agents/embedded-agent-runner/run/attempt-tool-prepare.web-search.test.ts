@@ -182,8 +182,6 @@ it.each(["completion", "permission change"] as const)(
       await run.settle(fixture.result);
       return { signal, reasonAtAbort, run: new WeakRef(run) };
     })();
-    // A collection can finish a marking cycle that saw the run before settlement.
-    // If it survived, check again in a fresh turn while still holding the signal.
     await collectForRetentionCheck("retiring-run", 1);
     if (retained.run.deref() !== undefined) {
       await expectCollected(retained.run);
