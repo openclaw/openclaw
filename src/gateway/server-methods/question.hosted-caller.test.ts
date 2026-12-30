@@ -397,10 +397,14 @@ it("limits a System parent to ordinary questions from its own live run", async (
       createSecretStoreWriteService({ reloadSecrets: async () => ({ warningCount: 0 }) }),
       scheduler,
     );
+    let beforeSelection: (() => void) | undefined;
     const registry = createGatewayMethodRegistry(
       Object.entries(handlers).map(([name, handler]) => ({
         name,
-        handler,
+        handler: (options: GatewayRequestHandlerOptions) => {
+          beforeSelection?.();
+          return handler(options);
+        },
         scope: "operator.questions" as const,
         owner: { kind: "core" as const, area: "questions" },
       })),
@@ -433,7 +437,12 @@ it("limits a System parent to ordinary questions from its own live run", async (
           runId: "resumed",
           status: "pending",
         });
+        const waiter = vi.spyOn(manager, "waitAnswer");
         const waiting = call("question.waitAnswer", { id });
+        if (target === key) {
+          await vi.waitFor(() => expect(waiter).toHaveBeenCalledOnce());
+        }
+        waiter.mockRestore();
         manager.resolve(String(id), { answers: { destination: ["Home"] } });
         await expect(waiting).resolves.toMatchObject({
           status: "answered",
@@ -446,6 +455,7 @@ it("limits a System parent to ordinary questions from its own live run", async (
       const denied = "Session-scoped access requires a verified user profile.";
       for (const sensitive of [
         { isSecret: true },
+        { desktop: {} },
         { secretStore: { name: "EXAMPLE", kind: "secret" } },
       ]) {
         await expect(
@@ -466,13 +476,13 @@ it("limits a System parent to ordinary questions from its own live run", async (
         requesterRun: createOperationalRunInstanceRef("resumed"),
         timeoutMs: 10_000,
       });
-      for (const id of [undefined, "", " ", other.id]) {
+      const unowned = manager.request({ ...request, timeoutMs: 10_000 });
+      for (const id of [undefined, "", " ", 1, "unknown", other.id, unowned.id]) {
         await expect(call("question.waitAnswer", { id })).rejects.toThrow(denied);
+        await expect(call("question.resolve", { id, cancel: true })).rejects.toThrow(denied);
       }
       await expect(call("question.list", {})).rejects.toThrow(denied);
-      await expect(call("question.resolve", { id: other.id, cancel: true })).rejects.toThrow(
-        denied,
-      );
+      await expect(call("question.get", { id: own.id })).rejects.toThrow(denied);
       expect(manager.isPending(other)).toBe(true);
       await expect(
         withPluginRuntimeGatewayRequestScope(
@@ -483,6 +493,18 @@ it("limits a System parent to ordinary questions from its own live run", async (
             ),
         ),
       ).rejects.toThrow(/missing scope/);
+      for (const method of ["question.waitAnswer", "question.resolve"]) {
+        const id = String((await call("question.request", request)).id);
+        manager.cancel(id);
+        beforeSelection = () => {
+          beforeSelection = undefined;
+          manager.reset();
+          manager.request({ ...request, id, timeoutMs: 10_000 });
+        };
+        const params = method === "question.resolve" ? { id, cancel: true } : { id, timeoutMs: 1 };
+        await expect(call(method, params)).rejects.toThrow(/not found/);
+        expect(manager.get(id)?.status).toBe("pending");
+      }
       client.connect.scopes = ["operator.read"];
       await expect(call("question.request", request)).rejects.toThrow(/missing scope/);
       client.connect.scopes = ["operator.write"];

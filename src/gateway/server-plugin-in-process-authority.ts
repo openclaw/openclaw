@@ -496,13 +496,14 @@ export function resolveInProcessGatewayDispatch(
   const delegatedToolPolicyHandoffId = options?.delegatedToolPolicyHandoff
     ? registerSubagentCompletionToolHandoff(options.delegatedToolPolicyHandoff)
     : undefined;
-  const scopedSystemScopes = resolveSystemScopeCeiling(
+  const systemCeiling = resolveSystemScopeCeiling(
     method,
     options,
     scope?.client,
     caller,
     !operatorRunAuthority && method.startsWith("question.") ? { params, context } : undefined,
   );
+  const scopedSystemScopes = systemCeiling?.scopes;
   const selectedScopes =
     selection && operatorRunAuthority && caller?.operatorAuthority
       ? intersectOperatorScopes(operatorRunAuthority.scopes, caller.operatorAuthority.scopes)
@@ -611,6 +612,12 @@ export function resolveInProcessGatewayDispatch(
     ...(options?.sessionCreation ? { sessionCreation: options.sessionCreation } : {}),
     scopes: requestScopes,
   });
+  if (systemCeiling?.question) {
+    baseSyntheticClient.internal = {
+      ...baseSyntheticClient.internal,
+      systemQuestion: systemCeiling.question,
+    };
+  }
   if (method === "chat.history") {
     baseSyntheticClient.connect.caps = [GATEWAY_CLIENT_CAPS.CHAT_HISTORY_QUEUE_OBSERVATION];
   }

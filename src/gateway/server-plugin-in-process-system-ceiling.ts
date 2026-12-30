@@ -3,6 +3,7 @@ import type { getGatewayToolCallerIdentity } from "../agents/tools/gateway-calle
 import { readInProcessAgentRuntimeIdentity } from "./in-process-agent-runtime-identity.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
 import { QUESTIONS_SCOPE, WRITE_SCOPE } from "./operator-scopes.js";
+import type { QuestionObservation } from "./question-manager.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import type { DispatchGatewayMethodInProcessOptions } from "./server-plugin-in-process-dispatch.types.js";
 
@@ -12,7 +13,7 @@ export function resolveSystemScopeCeiling(
   client: GatewayClient | null | undefined,
   caller: ReturnType<typeof getGatewayToolCallerIdentity>,
   systemQuestion?: { params: unknown; context: GatewayRequestContext },
-): string[] | undefined {
+): { scopes: string[]; question?: QuestionObservation } | undefined {
   if (
     options?.syntheticScopeMode === undefined ||
     resolveGatewayOperatorRoleActor(client)?.kind !== "system"
@@ -40,7 +41,7 @@ export function resolveSystemScopeCeiling(
         Array.isArray(params.questions) &&
         params.questions.every((q) => isRecord(q) && !q.isSecret && !q.secretStore && !q.desktop)
       ) {
-        return [QUESTIONS_SCOPE];
+        return { scopes: [QUESTIONS_SCOPE] };
       }
     } else if (
       typeof params.id === "string" &&
@@ -53,7 +54,7 @@ export function resolveSystemScopeCeiling(
         question.requesterRun?.instanceId === run.instanceId &&
         question.requesterRun.runId === run.runId
       ) {
-        return [QUESTIONS_SCOPE];
+        return { scopes: [QUESTIONS_SCOPE], question };
       }
     }
   }
@@ -61,5 +62,5 @@ export function resolveSystemScopeCeiling(
     options.syntheticScopeMode === "minimum" &&
     caller?.operationalRunInstance !== undefined &&
     (method === "exec.approval.request" || method === "exec.approval.waitDecision");
-  return ownRunExecApproval ? undefined : (client?.connect.scopes ?? []);
+  return ownRunExecApproval ? undefined : { scopes: client?.connect.scopes ?? [] };
 }

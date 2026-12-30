@@ -124,11 +124,12 @@ export function createQuestionHandlers(
   ) => {
     readGatewayRequestMutationAuthority(options).assertCurrent();
     const question = canSelectQuestion(manager, id, options.client) ? manager.get(id) : null;
-    if (!question) {
+    const bound = options.client?.internal?.systemQuestion;
+    if (!question || (bound && bound.record !== question)) {
       options.respond(false, undefined, questionNotFound(id));
       return undefined;
     }
-    const observation = manager.observe(id, question);
+    const observation = bound ?? manager.observe(id, question);
     const authorize = prepareQuestionAuthorization(options, observation, id, access);
     return {
       question,
