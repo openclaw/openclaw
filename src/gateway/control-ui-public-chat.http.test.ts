@@ -330,19 +330,28 @@ describe("canonical anonymous HTTP entry", () => {
     expect(hidden.getBody()).toContain("Log in");
     expect(hidden.getBody()).not.toContain("Public launch notes");
   });
-  it("keeps a failed unavailable-page compression from labeling a plain retry as gzip", async () => {
+  it("keeps the canonical login page when its compression fails", async () => {
     reader.mockResolvedValue(null);
     const encoder = vi
       .spyOn(controlUiStatic, "cachedCompressedControlUiHtml")
       .mockRejectedValueOnce(new Error("compression failed"));
     try {
-      const retry = await request(server(), route, { "accept-encoding": "gzip" });
-      expect(retry.res.statusCode).toBe(503);
-      expect(retry.setHeader).not.toHaveBeenCalledWith("Content-Encoding", "gzip");
-      expect(retry.getBody()).toContain("Please retry");
+      const instance = server();
+      const failed = await request(instance, route, { "accept-encoding": "gzip" });
+      expect(encoder).toHaveBeenCalledOnce();
+      expect(failed.res.statusCode).toBe(404);
+      expect(failed.setHeader).not.toHaveBeenCalledWith("Content-Encoding", expect.anything());
+      expect(failed.getBody()).toContain("Log in");
+      expect(failed.getBody()).toBe((await request(instance)).getBody());
     } finally {
       encoder.mockRestore();
     }
+  });
+  it("serves the live chat as identity when no encoding matches", async () => {
+    const response = await request(server(), route, { "accept-encoding": "*;q=0" });
+    expect(response.res.statusCode).toBe(200);
+    expect(response.setHeader).not.toHaveBeenCalledWith("Content-Encoding", expect.anything());
+    expect(response.getBody()).toContain("Published answer");
   });
   it("revalidates publication before conditional reuse", async () => {
     const instance = server();

@@ -602,11 +602,21 @@ describe("anonymous public session HTTP boundary", () => {
     expect(response.getBody()).not.toContain("The public viewer is ready.");
   });
 
-  it("rejects a public page when the client refuses all available encodings", async () => {
-    const response = await send(createPublicGateway(), { headers: { "accept-encoding": "*;q=0" } });
-    expect(response.res.statusCode).toBe(406);
+  it("keeps identity and conditional responses when no encoding matches", async () => {
+    const server = createPublicGateway();
+    const headers = { "accept-encoding": "*;q=0" };
+    const response = await send(server, { headers });
+    expect(response.res.statusCode).toBe(200);
     expect(responseHeader(response, "Vary")).toBe("Accept-Encoding");
-    expect(response.getBody()).not.toContain("The public viewer is ready.");
+    expect(responseHeader(response, "Content-Encoding")).toBeUndefined();
+    expect(response.getBody()).toContain("The public viewer is ready.");
+    const etag = responseHeader(response, "ETag");
+    expect(etag).toBeDefined();
+    const unchanged = await send(server, {
+      headers: { ...headers, "if-none-match": String(etag) },
+    });
+    expect(unchanged.res.statusCode).toBe(304);
+    expect(unchanged.getBody()).toBe("");
   });
 
   it("caps aggregate requests to one publication across clients", async () => {

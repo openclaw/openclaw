@@ -40,7 +40,6 @@ import { resolveControlUiShareOrigin } from "./control-ui-share.js";
 import {
   cachedCompressedControlUiHtml,
   resolveControlUiHtmlEncoding,
-  respondControlUiNotAcceptable,
 } from "./control-ui-static.js";
 import { matchesHttpIfNoneMatch } from "./http-conditional.js";
 import type { GatewayAttributedIngress } from "./ingress-attribution.js";
@@ -145,10 +144,8 @@ export async function servePublicSessionRepresentation(params: {
       }
       const encoding = resolveControlUiHtmlEncoding(req);
       const notModified = matchesHttpIfNoneMatch(req.headers["if-none-match"], etag);
-      const encoded =
-        !notModified && (encoding === "br" || encoding === "gzip")
-          ? await cachedCompressedControlUiHtml(body, encoding)
-          : body;
+      const compress = !notModified && (encoding === "br" || encoding === "gzip");
+      const encoded = compress ? await cachedCompressedControlUiHtml(body, encoding) : body;
       return withReadySessionRows(
         projection,
         () => [{ key: locator.sessionKey, agentId: locator.agentId }],
@@ -159,10 +156,6 @@ export async function servePublicSessionRepresentation(params: {
           if (!representation.isCurrent()) {
             return false as const;
           }
-          if (encoding === "not-acceptable") {
-            respondControlUiNotAcceptable(res);
-            return undefined;
-          }
           res.setHeader("Vary", "Accept-Encoding");
           res.setHeader("ETag", `W/${etag}`);
           if (notModified) {
@@ -171,7 +164,7 @@ export async function servePublicSessionRepresentation(params: {
           } else {
             res.statusCode = 200;
             res.setHeader("Content-Type", "text/html; charset=utf-8");
-            if (encoding !== "identity") {
+            if (compress) {
               res.setHeader("Content-Encoding", encoding);
             }
             res.setHeader("Content-Length", Buffer.byteLength(encoded));
@@ -295,7 +288,7 @@ export async function serveControlUiPublicChat(params: {
     try {
       encoded = await cachedCompressedControlUiHtml(body, encoding);
     } catch {
-      return unavailable(503);
+      return end(404, body);
     }
     res.setHeader("Content-Encoding", encoding);
     return end(404, encoded);
