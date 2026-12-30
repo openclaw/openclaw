@@ -205,7 +205,7 @@ struct ChatProTab: View {
             self.sideChatRequest = id
             let request = ChatSideChat.request(
                 target: target,
-                running: row.hasActiveRun == true || model.isSending || model.pendingRunCount > 0,
+                running: ChatSideChat.parentIsReplying(model),
                 incognito: row.isIncognitoSession)
             Task { @MainActor in
                 defer { if self.sideChatRequest == id { self.sideChatRequest = nil } }
@@ -248,7 +248,7 @@ struct ChatProTab: View {
                 return try await opening.open(turn) {
                     ChatSideChat.request(
                         target: target,
-                        running: model.activeSessionEntry()?.hasActiveRun == true || model.isSending,
+                        running: ChatSideChat.parentIsReplying(model),
                         incognito: false,
                         key: opening.key,
                         turn: turn)

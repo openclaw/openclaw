@@ -59,6 +59,13 @@ enum ChatSideChat {
         "agent:\(agentID):dashboard:\(UUID().uuidString.lowercased())"
     }
 
+    /// A reply is under way, so the fork takes the conversation through the last completed one. The composer frees
+    /// up once the Gateway accepts a message, before the session row shows its run; the pending run covers that gap.
+    @MainActor
+    static func parentIsReplying(_ parent: OpenClawChatViewModel) -> Bool {
+        parent.activeSessionEntry()?.hasActiveRun == true || parent.isSending || parent.pendingRunCount > 0
+    }
+
     /// Forks the parent into a side chat. With `turn`, the side chat is created under `key` with that first
     /// message in the same request.
     static func request(

@@ -63,6 +63,16 @@ struct ChatSideChatTests {
         #expect(request.params["incognito"] == nil)
     }
 
+    @Test @MainActor func `a parent whose accepted message has no run on its row yet is still replying`() {
+        let parent = OpenClawChatViewModel(
+            sessionKey: "agent:main:main", transport: IOSGatewayChatTransport(gateway: GatewayNodeSession()))
+        defer { parent.clearPendingRuns() }
+        #expect(!ChatSideChat.parentIsReplying(parent))
+        parent.pendingRuns.insert("accepted-run")
+        #expect(!parent.isSending)
+        #expect(ChatSideChat.parentIsReplying(parent))
+    }
+
     @Test func `the first message forks the parent in the same request`() {
         let key = ChatSideChat.draftKey(agentID: "design")
         let turn = OpenClawChatOpeningTurn(
