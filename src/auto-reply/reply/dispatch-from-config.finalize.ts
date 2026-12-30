@@ -86,7 +86,8 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   if (collaborativeSteeringRefused || queuedFollowup) {
     queueNotice = markReplyPayloadForSourceSuppressionDelivery({
       text: collaborativeSteeringRefused
-        ? COLLABORATIVE_STEERING_DISABLED_TEXT
+        ? (state.replyOperationRunState.collaborativeSteeringRefusalNotice ??
+          COLLABORATIVE_STEERING_DISABLED_TEXT)
         : stuckFollowup
           ? REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT
           : "Your message is queued for a new turn after the current turn finishes. It hasn’t changed the work already in progress.",

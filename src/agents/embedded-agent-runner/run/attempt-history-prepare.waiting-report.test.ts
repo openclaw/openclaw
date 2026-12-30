@@ -36,6 +36,8 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
 
 const REPORT = "failed: provider timeout";
 
+const LIMITED = { agents: { defaults: { contextHandoff: { windowShare: 0.08 } } } };
+
 type Target = { agentId: string; sessionId: string; sessionKey: string; storePath: string };
 
 async function prepareRequest(
@@ -43,6 +45,7 @@ async function prepareRequest(
   dir: string,
   params: { provider: string; window: number },
   question: string,
+  limits: Partial<typeof LIMITED> = LIMITED,
 ) {
   const userTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
     target: { ...target, sessionEntry: undefined },
@@ -70,12 +73,13 @@ async function prepareRequest(
         contextTokenBudget: params.window,
         replayCurrentTranscript: true,
         userTurnTranscriptRecorder,
-        config: { session: { store: target.storePath } },
+        config: { ...limits, session: { store: target.storePath } },
       },
       prepared: {
         systemPrompt: { systemPromptText: "System" },
         sessionRuntime: {
           agentSession: {
+            compactionEnabled: true,
             activeSession: {
               agent,
               get messages() {
@@ -210,11 +214,11 @@ const second = { provider: "second", window: 16_000 };
 const count = (text: string, part: string) => text.split(part).length - 1;
 
 it.each([
-  ["whole", 100],
-  ["shortened", 3_000],
-])("shows a new model nothing from before a reset (%s chat)", async (size, chars) => {
+  ["whole", {}],
+  ["shortened", LIMITED],
+])("shows a new model nothing from before a reset (%s chat)", async (size, limits) => {
   const { dir, target, say } = await openChatWithTurns();
-  await say("OLD GOAL", `OLD ANSWER ${"o".repeat(chars)}`);
+  await say("OLD GOAL", `OLD ANSWER ${"o".repeat(3_000)}`);
   await resetSessionEntryLifecycle({
     agentId: target.agentId,
     storePath: target.storePath,
@@ -225,9 +229,9 @@ it.each([
       return { ...currentEntry, updatedAt: currentEntry.updatedAt + 1 };
     },
   });
-  await say("NEW GOAL", `NEW ANSWER ${"n".repeat(chars)}`);
-  await say("NEW FOLLOW-UP", `LATER ANSWER ${"l".repeat(chars)}`);
-  const sent = JSON.stringify(await prepareRequest(target, dir, second, "Continue"));
+  await say("NEW GOAL", `NEW ANSWER ${"n".repeat(3_000)}`);
+  await say("NEW FOLLOW-UP", `LATER ANSWER ${"l".repeat(3_000)}`);
+  const sent = JSON.stringify(await prepareRequest(target, dir, second, "Continue", limits));
   expect(sent).not.toContain("OLD GOAL");
   expect(sent).not.toContain("OLD ANSWER");
   expect(count(sent, "NEW GOAL")).toBe(1);

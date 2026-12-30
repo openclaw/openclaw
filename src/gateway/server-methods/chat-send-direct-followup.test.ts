@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -35,9 +36,14 @@ import { clearSessionQueues } from "../../auto-reply/reply/queue/cleanup.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   listSessionPendingInputReceipts,
+  loadSessionEntry,
   loadTranscriptEvents,
   patchSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import {
+  getSessionActorStorageBinding,
+  type SelectedSessionActorStorageBinding,
+} from "../../config/sessions/session-actor-storage-binding.js";
 import { listSessionPendingInputs } from "../../config/sessions/session-pending-input-history.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import * as runAuthority from "../../infra/agent-run-registry.js";
@@ -236,6 +242,38 @@ it.for([
     clearFixtureQueues(fixture);
     await fixture.cleanup();
   }
+});
+
+it("still knows what an Incognito chat waits for after the sending request has ended", async () => {
+  await using fixture = await createFixture({ active: false, storage: "memory" });
+  fixture.params.queueMode = "followup";
+  fixture.params.idempotencyKey = "incognito-followup";
+  await initializeSessionReadContext(fixture.context);
+  const request = createDeferred<{
+    access: SelectedSessionActorStorageBinding;
+    awaitsResult: () => boolean | undefined;
+  }>();
+  dispatchInboundMessageMock.mockImplementation(async () => {
+    const { input } = expectDefined(
+      rpcSourceTesting.get(fixture.params.idempotencyKey),
+      "queued Incognito message",
+    );
+    const inRequest = AsyncLocalStorage.snapshot();
+    request.resolve({
+      access: expectDefined(getSessionActorStorageBinding(fixture.scope), "request storage"),
+      awaitsResult: () => inRequest(() => input.chatAwaitsResult?.()),
+    });
+    return {};
+  });
+
+  expect((await fixture.send()).mock.calls[0]?.[1]).toMatchObject({ status: "started" });
+  const { access, awaitsResult } = await request.promise;
+  expect(awaitsResult()).toBe(false);
+  await fixture.finishDispatch();
+  await vi.waitFor(() =>
+    expect(() => access.authority.assertCurrent()).toThrow("Chat session storage admission ended"),
+  );
+  expect(awaitsResult()).toBe(false);
 });
 
 it.for(["completed", "failed", "cancelled"] as const)(
@@ -826,6 +864,69 @@ it("preserves opt-in strict refusal and admits an explicit fresh followup", asyn
     clearFixtureQueues(fixture);
     await fixture.cleanup();
   }
+});
+
+it("pauses a saved Goal when strict collaborative steering refuses its objective", async ({
+  signal,
+}) => {
+  const { fixture, operation, config, injected } = await createHumanSteeringFixture(
+    "strict",
+    signal,
+  );
+  await using owned = fixture;
+  const queueUi = createBroadcastPeer("goal-queue-ui", true, { caps: ["chat-queue-status"] });
+  const audience = broadcastFor([queueUi]);
+  vi.mocked(owned.context.broadcast).mockImplementation(audience.broadcast);
+  const { queueMode: _queueMode, ...base } = owned.params;
+  const request = {
+    ...base,
+    idempotencyKey: "strict-steer-bob-goal",
+    message: "Verify the release checklist.",
+    intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() } as const,
+  };
+  const dispatchActual = await loadRealChatDispatch();
+  const dispatched = createDeferred<Awaited<ReturnType<typeof dispatchActual>>>();
+  dispatchInboundMessageMock.mockImplementationOnce((raw: unknown) =>
+    dispatchActual({ ...(raw as DispatchParams), cfg: config }).then(
+      (result) => {
+        dispatched.resolve(result);
+        return result;
+      },
+      (error: unknown) => {
+        dispatched.reject(error);
+        throw error;
+      },
+    ),
+  );
+  const ack = await owned.send(undefined, undefined, request);
+  expect(ack.mock.calls[0]?.[1]).toMatchObject({ status: "started" });
+  const outcome = await withinTest(dispatched.promise, signal);
+  await rpcSourceTesting.get(request.idempotencyKey)?.input.settlement.promise;
+  expect(loadSessionEntry(owned.scope)?.goal).toMatchObject({
+    status: "paused",
+    objective: request.message,
+    continuationTurns: 0,
+  });
+  expect(operation.result).toBeNull();
+  expect(injected).not.toHaveBeenCalled();
+  expect(outcome).toMatchObject({ collaborativeSteeringRefused: true });
+  expectChat(owned, request.idempotencyKey, "final", [
+    {
+      type: "text",
+      text: "The Goal was saved and paused. Its objective wasn’t sent because collaborative steering is disabled for someone else’s reply. Resume the Goal when the session is idle.",
+      openclawStatusNotice: true,
+    },
+  ]);
+  expect((await listSessionPendingInputs(owned.scope)).items).toEqual([
+    expect.objectContaining({
+      runId: request.idempotencyKey,
+      state: "cancelled",
+      endCause: "policy-refused",
+    }),
+  ]);
+  await owned.finishDispatch();
+  expect(runtime.execute).not.toHaveBeenCalled();
+  expect(loadSessionEntry(owned.scope)?.goal?.status).toBe("paused");
 });
 
 it.for([false, true])(

@@ -6,6 +6,7 @@ import {
   rejectedModelRequestError,
 } from "@openclaw/ai/internal/model-request-body";
 import {
+  isEmptyFailedReply,
   PersistentResponsesTurn,
   responsesPromptObserver,
   type ResponsesPromptObservation,
@@ -15,6 +16,8 @@ import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Model } from "openclaw/plugin-sdk/llm";
+import { isPlaceholderToolResult } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
@@ -177,6 +180,24 @@ function readYieldBeforeWake(previous: () => SessionEntry | undefined) {
     : undefined;
 }
 
+function isOpenClawRow(entry: SessionEntry) {
+  if (entry.type === "message") {
+    const message = entry.message;
+    return message.role === "custom"
+      ? message.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE ||
+          message.customType === "openclaw:shell-approval-outcome"
+      : message.role === "assistant" && isTranscriptArtifactProvider(message.provider);
+  }
+  return (
+    entry.type === "custom" ||
+    entry.type === "label" ||
+    entry.type === "session_info" ||
+    (entry.type === "custom_message" &&
+      (entry.customType === OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE ||
+        entry.customType === SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE))
+  );
+}
+
 function readCompactedToolHistory(branch: readonly SessionEntry[], responseId: string) {
   const boundary = branch.findLast(
     (entry) => entry.type === "compaction" || entry.type === "reset",
@@ -190,8 +211,15 @@ function readCompactedToolHistory(branch: readonly SessionEntry[], responseId: s
   }
   const first = branch
     .slice(start, branch.indexOf(boundary))
-    .find((entry) => entry.type === "message");
-  if (first?.message.role !== "assistant" || first.message.responseId !== responseId) {
+    .find(
+      (entry) =>
+        entry.type === "message" && !isOpenClawRow(entry) && !isEmptyFailedReply(entry.message),
+    );
+  if (
+    first?.type !== "message" ||
+    first.message.role !== "assistant" ||
+    first.message.responseId !== responseId
+  ) {
     return undefined;
   }
   const history = [];
@@ -199,20 +227,9 @@ function readCompactedToolHistory(branch: readonly SessionEntry[], responseId: s
   const previous = () => {
     while (cursor > 0) {
       const entry = branch[--cursor];
-      if (
-        entry?.type === "custom" ||
-        entry?.type === "label" ||
-        entry?.type === "session_info" ||
-        (entry?.type === "message" &&
-          entry.message.role === "custom" &&
-          entry.message.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE) ||
-        (entry?.type === "custom_message" &&
-          (entry.customType === OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE ||
-            entry.customType === SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE))
-      ) {
-        continue;
+      if (entry && !isOpenClawRow(entry)) {
+        return entry;
       }
-      return entry;
     }
     return undefined;
   };
@@ -223,7 +240,7 @@ function readCompactedToolHistory(branch: readonly SessionEntry[], responseId: s
     if (entry.type !== "message") {
       break;
     }
-    if (entry.message.role === "toolResult") {
+    if (entry.message.role === "toolResult" || isEmptyFailedReply(entry.message)) {
       continue;
     }
     if (entry.message.role === "user") {
@@ -616,7 +633,11 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
             model,
             context,
             options.sessionId,
-            (id) => readCompactedToolHistory(readBranch(), id),
+            {
+              readHistory: (id) => readCompactedToolHistory(readBranch(), id),
+              isPlaceholderResult: isPlaceholderToolResult,
+              isArtifactReply: (message) => isTranscriptArtifactProvider(message.provider),
+            },
             observedOptions,
           )
         : undefined;

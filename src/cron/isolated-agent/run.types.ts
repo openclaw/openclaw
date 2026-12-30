@@ -39,6 +39,7 @@ export type CronRunnerStartedInfo = {
 
 export type CronCompletedPromptRun = {
   runResult: EmbeddedAgentRunResult;
+  senderIsOwner?: boolean;
   fallbackAttempts?: readonly FallbackAttempt[];
   carriedExecDenial?: EmbeddedAgentRunResult["meta"]["failureSignal"];
   currentContextSnapshot?: CompactionAccountingFact["currentContextSnapshot"];

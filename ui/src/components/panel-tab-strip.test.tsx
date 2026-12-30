@@ -38,6 +38,7 @@ async function renderStrip(options: StripOptions = {}) {
     onSelect: vi.fn(),
     onClose: vi.fn(),
     onNew: vi.fn(),
+    ariaLabel: "Panels",
     newLabel: "New tab",
     ...options,
   };
