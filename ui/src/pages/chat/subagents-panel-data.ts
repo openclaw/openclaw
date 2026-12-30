@@ -1,12 +1,17 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { NativeSubagentsSnapshot } from "../../../../packages/gateway-protocol/src/index.js";
+import type {
+  NativeSubagentsSnapshot,
+  SubagentRecoveryAction,
+  SubagentRecoveryResult,
+} from "../../../../packages/gateway-protocol/src/index.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createStandaloneSidebarNarration } from "../../components/app-sidebar-session-narration.ts";
 import { readSidebarToolActivity } from "../../components/sidebar-tool-activity.ts";
 import { resolveToolDisplayIdentity } from "../../lib/chat/tool-display-identity.ts";
-import { formatUiError } from "../../lib/format-error.ts";
+import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { compactModelName } from "../../lib/model-compact-name.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
@@ -81,6 +86,22 @@ type SubagentsPanelInput = {
   mobile?: boolean;
 };
 
+type Recovery = {
+  request: {
+    key: string;
+    agentId: string;
+    parentKey: string;
+    sessionId: string;
+    lastRunId?: string;
+  };
+  version: string;
+  result?: SubagentRecoveryResult;
+  pending?: boolean;
+  notice?: "refused" | "uncertain";
+  reason?: string;
+  readError?: string;
+};
+
 type Metrics = SubagentActivitySnapshot & {
   history: "unread" | "ready" | "failed";
   countOnly?: Set<string>;
@@ -127,6 +148,9 @@ export class SubagentsPanelData {
   }
   loadingMore = false;
   readonly selection: SubagentsPanelSelection;
+  recovery?: Recovery;
+  private readonly recovering = new Map<string, Recovery>();
+  private interruptedRecovery?: Pick<Recovery, "request" | "result">;
   private readonly transferring = new Map<string, { row: GatewaySessionRow; parentKey: string }>();
   private hiddenPages?: { scope: SessionConnectionScope; depths: SubagentsPanelDepths };
 
@@ -157,7 +181,10 @@ export class SubagentsPanelData {
     private readonly context: ApplicationContext,
     private readonly changed: () => void,
   ) {
-    this.selection = new SubagentsPanelSelection(context.sessions, changed);
+    this.selection = new SubagentsPanelSelection(context.sessions, () => {
+      this.syncRecovery();
+      changed();
+    });
     this.narrationSource = {
       subscribeMessages: async (key, options) => {
         const generation = this.generation;
@@ -378,6 +405,7 @@ export class SubagentsPanelData {
   private applyList(snapshot: SubagentsPanelChildrenSnapshot): void {
     const previous = this.previousRows(snapshot);
     this.selection.accept(snapshot);
+    this.syncRecovery();
     this.nextPageViews = snapshot.nextPageViews;
     this.pageError = snapshot.pageError;
     this.loadingMore = snapshot.loadingMore;
@@ -445,6 +473,185 @@ export class SubagentsPanelData {
       this.syncNarration();
       this.readMetrics();
     }
+  }
+
+  private syncRecovery(force = false): void {
+    const selected = this.selection.target;
+    const row = this.selection.selectedSession;
+    const parentKey = this.input?.sessionKey;
+    if (
+      !selected ||
+      !row?.sessionId ||
+      !parentKey ||
+      row.key !== selected.key ||
+      resolveUiSessionRowAgentId(row, selected.agentId) !== selected.agentId ||
+      !this.current(this.generation)
+    ) {
+      this.recovery = undefined;
+      return;
+    }
+    const request = {
+      ...selected,
+      parentKey,
+      sessionId: row.sessionId,
+      ...(row.lastRunId ? { lastRunId: row.lastRunId } : {}),
+    };
+    const version = JSON.stringify([
+      request,
+      runIdentity(row),
+      row.lifecycleRevision,
+      row.subagentRunState,
+      row.hasActiveSubagentRun,
+      row.sharingRole,
+      row.yieldWaitReasons,
+    ]);
+    if (this.recovery?.version === version && (!force || this.recovery.pending)) {
+      return;
+    }
+    const pending = this.recovering.get(row.sessionId);
+    if (
+      pending &&
+      pending.request.key === selected.key &&
+      pending.request.agentId === selected.agentId &&
+      pending.request.parentKey === parentKey
+    ) {
+      this.recovery = pending.version === version ? pending : undefined;
+      return;
+    }
+    const interrupted = this.interruptedRecovery;
+    this.interruptedRecovery = undefined;
+    const previous = interrupted?.request;
+    const check =
+      previous?.sessionId === row.sessionId &&
+      previous.key === request.key &&
+      previous.agentId === request.agentId &&
+      previous.parentKey === request.parentKey
+        ? interrupted?.result?.target
+        : undefined;
+    this.recovery = {
+      request,
+      version,
+      notice: check ? "uncertain" : undefined,
+    };
+    void this.readRecovery(this.recovery, check);
+  }
+
+  private async readRecovery(
+    recovery: Recovery,
+    target?: SubagentRecoveryResult["target"],
+  ): Promise<void> {
+    const { scope, generation } = this;
+    if (!scope || !this.current(generation)) {
+      return;
+    }
+    try {
+      const result = await scope.client.request<SubagentRecoveryResult>(
+        "sessions.subagentRecovery",
+        {
+          ...recovery.request,
+          action: "inspect",
+          ...(target ? { target } : {}),
+        },
+      );
+      if (
+        result.status === "accepted" &&
+        target &&
+        result.target?.runId === target.runId &&
+        result.target.taskRunId === target.taskRunId &&
+        result.target.createdAt === target.createdAt &&
+        result.target.generation === target.generation
+      ) {
+        recovery.notice = undefined;
+        recovery.result = result;
+        return;
+      }
+      if (
+        result.target &&
+        recovery.request.lastRunId &&
+        recovery.request.lastRunId !== result.target.runId
+      ) {
+        recovery.notice = "refused";
+        return;
+      }
+      recovery.result = result;
+      recovery.reason = formatUiExternalText(result.reason);
+      if (result.status === "available" || result.reason) {
+        recovery.notice = undefined;
+      }
+    } catch (error) {
+      if (!(error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN")) {
+        recovery.readError = formatUiError(error);
+      }
+    } finally {
+      if (this.recovery === recovery && this.current(generation)) {
+        this.changed();
+      }
+    }
+  }
+
+  refreshRecovery(): void {
+    this.syncRecovery(true);
+    this.changed();
+  }
+
+  async recover(offer: SubagentRecoveryResult, action: SubagentRecoveryAction): Promise<void> {
+    const { recovery, scope, generation } = this;
+    if (
+      !scope ||
+      !this.current(generation) ||
+      !recovery ||
+      this.selection.selectedSession?.sessionId !== recovery.request.sessionId ||
+      this.recovering.has(recovery.request.sessionId) ||
+      recovery.pending ||
+      recovery.result !== offer ||
+      offer.status !== "available" ||
+      !offer.target ||
+      !offer.actions.includes(action)
+    ) {
+      return;
+    }
+    recovery.pending = true;
+    this.recovering.set(recovery.request.sessionId, recovery);
+    this.changed();
+    let response: SubagentRecoveryResult | undefined;
+    try {
+      response = await scope.client.request<SubagentRecoveryResult>("sessions.subagentRecovery", {
+        ...recovery.request,
+        action,
+        target: offer.target,
+      });
+    } catch (error) {
+      if (
+        error instanceof GatewayRequestError &&
+        ["FORBIDDEN", "INVALID_REQUEST"].includes(error.gatewayCode)
+      ) {
+        response = { status: "stale", actions: [], reason: formatUiError(error) };
+      }
+    } finally {
+      if (this.recovering.get(recovery.request.sessionId) === recovery) {
+        this.recovering.delete(recovery.request.sessionId);
+      }
+    }
+    if (this.recovery !== recovery || !this.current(generation)) {
+      if (
+        this.current(generation) &&
+        this.selection.selectedSession?.sessionId === recovery.request.sessionId
+      ) {
+        this.refreshRecovery();
+      }
+      return;
+    }
+    recovery.pending = false;
+    recovery.reason = formatUiExternalText(response?.reason);
+    if (response?.status === "accepted") {
+      recovery.result = response;
+      recovery.notice = undefined;
+    } else {
+      recovery.result = undefined;
+      recovery.notice = response ? "refused" : "uncertain";
+      void this.readRecovery(recovery, response ? undefined : offer.target);
+    }
+    this.changed();
   }
 
   private endMetricCoverage(metrics: Metrics): void {
@@ -621,6 +828,10 @@ export class SubagentsPanelData {
     if (event.event === "sessions.changed") {
       const info = readSessionChangedEvent(event.payload);
       this.selection.handleSessionChange(event.payload, info);
+      if (this.recovery && !this.selection.selectedSession) {
+        this.recovery = undefined;
+        this.changed();
+      }
       if (info && ["reset", "rewind", "branch-switch", "compact"].includes(info.reason ?? "")) {
         const row = this.sessions.find((candidate) =>
           areUiSessionKeysEquivalent(candidate.key, info.key),
@@ -858,6 +1069,13 @@ export class SubagentsPanelData {
   }
 
   private retire(hidden = false): void {
+    if (this.recovery?.pending) {
+      this.interruptedRecovery = this.recovery;
+    }
+    this.recovery = undefined;
+    if (!hidden) {
+      this.recovering.clear();
+    }
     if (
       hidden &&
       this.scope &&

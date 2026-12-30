@@ -32,6 +32,7 @@ export type PreparedAgentRunModelRuntime =
     };
 
 export type PreparedAgentRunDispatch = PreparedAgentRunModelRuntime & {
+  nativePreparationModel?: string;
   imageUnderstandingModel?: ActiveMediaModel;
   activeGatewayWorkAdmission: SessionEffectRef | undefined;
 

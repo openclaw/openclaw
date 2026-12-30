@@ -1,0 +1,35 @@
+import type { Static } from "typebox";
+import { Type } from "typebox";
+import { closedObject } from "./closed-object.js";
+import { NonEmptyString } from "./primitives.js";
+import { stringLiteralUnion } from "./string-literal-union.js";
+
+const recoveryAction = stringLiteralUnion(["resume", "retry", "takeover"]);
+export type SubagentRecoveryAction = Static<typeof recoveryAction>;
+
+const target = closedObject({
+  taskRunId: NonEmptyString,
+  runId: NonEmptyString,
+  generation: Type.Integer({ minimum: 1 }),
+  createdAt: Type.Integer({ minimum: 1 }),
+});
+const child = {
+  key: NonEmptyString,
+  agentId: NonEmptyString,
+  parentKey: NonEmptyString,
+  sessionId: NonEmptyString,
+  lastRunId: Type.Optional(NonEmptyString),
+};
+export const SubagentRecoveryParamsSchema = Type.Union([
+  closedObject({ ...child, action: Type.Literal("inspect"), target: Type.Optional(target) }),
+  closedObject({ ...child, action: recoveryAction, target }),
+]);
+export type SubagentRecoveryParams = Static<typeof SubagentRecoveryParamsSchema>;
+
+export const SubagentRecoveryResultSchema = closedObject({
+  status: stringLiteralUnion(["available", "inspect-only", "accepted", "stale"]),
+  actions: Type.Array(recoveryAction),
+  target: Type.Optional(target),
+  reason: Type.Optional(NonEmptyString),
+});
+export type SubagentRecoveryResult = Static<typeof SubagentRecoveryResultSchema>;

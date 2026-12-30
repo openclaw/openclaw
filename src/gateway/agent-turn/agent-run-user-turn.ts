@@ -52,6 +52,7 @@ import {
   type ChatImageContent,
   type OffloadedRef,
 } from "../chat-attachments.js";
+import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { captureOrdinaryOperatorRecoverySource } from "../operator-run-recovery-source.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
@@ -238,6 +239,16 @@ export async function prepareAgentRunUserTurn(params: {
     }
 
     const settleWakeReplay = params.settleWakeReplay;
+    const failedInput = readInProcessSubagentResume(params.client?.internal)?.recovery?.failedInput;
+    if (
+      failedInput &&
+      (params.suppressVisibleSessionEffects ||
+        params.requestedPromptPersistenceSuppression ||
+        failedInput.session_id !== params.admittedSessionId ||
+        !params.resolvedSessionKey)
+    ) {
+      throw new Error("The original task input no longer belongs to this session.");
+    }
     if (
       settleWakeReplay &&
       (!params.runId.startsWith("announce:") ||
@@ -383,7 +394,8 @@ export async function prepareAgentRunUserTurn(params: {
                 .join("\n")
             : effectiveTranscriptInputText,
         timestamp: Date.now(),
-        idempotencyKey: buildRunUserTurnIdempotencyKey(params.runId),
+        idempotencyKey:
+          failedInput?.idempotency_key ?? buildRunUserTurnIdempotencyKey(params.runId),
         ...senderFields,
         senderIsOwner: params.senderIsOwner,
         requesterOrigin,
@@ -420,14 +432,15 @@ export async function prepareAgentRunUserTurn(params: {
       });
       if (
         !(await recorder.stageApproved!({
-          runId: params.runId,
+          runId: failedInput?.run_id ?? params.runId,
           recoverySource:
             settleWakeReplay &&
             completionTarget?.sessionEntry &&
             !restartResumeSkipReason(completionTarget.sessionKey, completionTarget.sessionEntry)
               ? captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority)
               : undefined,
-          retryCancelled: trackRequesterCompletion,
+          retryCancelled: trackRequesterCompletion || failedInput !== undefined,
+          recoverQueuedInput: failedInput ? { ...failedInput, failedTask: true } : undefined,
           storageTarget: params.freshChildStorePath
             ? {
                 agentId: params.activeSessionAgentId,
@@ -447,7 +460,10 @@ export async function prepareAgentRunUserTurn(params: {
       ) {
         throw new Error("agent turn was not durably admitted");
       }
-      if (settleWakeReplay) {
+      if (failedInput && recorder.getPendingInputMessage?.()?.content !== message) {
+        throw new Error("The original task input changed before retry.");
+      }
+      if (settleWakeReplay || failedInput) {
         inputProvenance = normalizeInputProvenance(recorder.getPendingInputMessage?.()?.provenance);
       }
       requesterOrigin = readUserTurnRequesterOrigin(recorder) ?? requesterOrigin;

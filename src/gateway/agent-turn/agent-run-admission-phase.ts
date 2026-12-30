@@ -1,6 +1,7 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { AGENT_LANE_SUBAGENT } from "../../agents/lanes.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import { createPreparedModelCatalogProviderNormalizer } from "../../agents/model-catalog-provider-normalizer.js";
@@ -185,6 +186,22 @@ export async function prepareAgentRunDispatch(
     return undefined;
   }
   const { resolvedRuntime, providerFacts, modelSelection } = admission;
+  if (
+    parentResume?.recovery &&
+    (modelSelection.configuredAcpTarget ||
+      resolvedRuntime?.harness !== OPENCLAW_AGENT_RUNTIME_ID ||
+      resolvedRuntime.provider + "/" + resolvedRuntime.model !== parentResume.recovery.model)
+  ) {
+    params.io.emitAcceptance([
+      false,
+      undefined,
+      errorShape(
+        ErrorCodes.INVALID_REQUEST,
+        "The child model or runtime changed. Check the task before continuing.",
+      ),
+    ]);
+    return undefined;
+  }
   const { lifecycleStorePath } = modelSelection;
   let timeoutSeconds: number | undefined;
   let preparing = true;
@@ -473,8 +490,11 @@ export async function prepareAgentRunDispatch(
     const runtimePreparationAttempts =
       params.client?.internal?.syntheticClient === true &&
       !modelSelection.configuredAcpTarget &&
-      params.subagentCompletions?.length &&
-      parentHandoff
+      ((params.subagentCompletions?.length && parentHandoff) ||
+        (params.client.internal.agentRunTracking === "native_subagent" &&
+          params.request.lane === AGENT_LANE_SUBAGENT &&
+          !params.request.swarmCollector &&
+          isSubagentSessionKey(params.resolvedSessionKey)))
         ? 3
         : 1;
     for (let attempt = 1; ; attempt += 1) {
@@ -537,10 +557,11 @@ export async function prepareAgentRunDispatch(
         }
         break;
       } catch (err) {
-        if (
-          !(err instanceof PreparedModelRuntimePublicationSupersededError) ||
-          attempt >= runtimePreparationAttempts
-        ) {
+        if (!(err instanceof PreparedModelRuntimePublicationSupersededError)) {
+          throw err;
+        }
+        if (attempt >= runtimePreparationAttempts) {
+          parentResume?.recovery?.onPreparationExhausted();
           throw err;
         }
         const retryAdmission = revalidateAdmission();
@@ -829,6 +850,16 @@ export async function prepareAgentRunDispatch(
     }
     rejectPluginSubagentAdmission = undefined;
     return {
+      ...(params.client?.internal?.agentRunTracking === "native_subagent" &&
+      params.client.internal.syntheticClient &&
+      !parentResume &&
+      !params.request.deliver &&
+      !params.request.swarmCollector &&
+      !params.request.bootstrapContextMode &&
+      resolvedRuntime?.harness === OPENCLAW_AGENT_RUNTIME_ID &&
+      !modelSelection.configuredAcpTarget
+        ? { nativePreparationModel: resolvedRuntime.provider + "/" + resolvedRuntime.model }
+        : {}),
       activeGatewayWorkAdmission,
       activeRunAbort,
       ...(cronCreatorAuthority ? { cronCreatorAuthority } : {}),

@@ -1,0 +1,492 @@
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { Value } from "typebox/value";
+import {
+  ErrorCodes,
+  SubagentRecoveryParamsSchema,
+  type SubagentRecoveryParams,
+  type SubagentRecoveryResult,
+} from "../../../packages/gateway-protocol/src/index.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
+import { AGENT_LANE_SUBAGENT } from "../../agents/lanes.js";
+import { resolveSubagentChildAuthority } from "../../agents/subagents/registry/subagent-child-owner-match.js";
+import { getLatestLiveSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry-read.js";
+import {
+  handBackSubagentCheckpoint,
+  checkpointActions,
+  currentRecoveryPause,
+  isRecoverablePause,
+  isUndispatchedFailure,
+  readRecoveryCheckpoint,
+  recoveryTarget,
+  transitionRecoveryAttempt,
+} from "../../agents/subagents/registry/subagent-run-recovery-control.js";
+import { buildSubagentStandingInstructions } from "../../agents/subagents/spawn/subagent-system-prompt.js";
+import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
+import { readUnreadSubagentTask } from "../../config/sessions/session-pending-input-source.js";
+import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  hasSessionControllerQueuedWork,
+  isCompetingSessionControllerWorkActive,
+} from "../../sessions/session-controller.context.js";
+import { bindInProcessSubagentResume } from "../in-process-subagent-resume.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { runWithOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
+import { dispatchGatewayMethodInProcess } from "../server-plugin-in-process-dispatch.js";
+import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
+import { requireSessionRowProjection } from "../session-row-projection-access.js";
+import type { MaterializedRow } from "../session-row-projection-record.js";
+import { prepareSessionSystemTurnAuthority } from "../session-sharing-authorization-async.js";
+import { bindParentSubagentResume } from "../session-subagent-resume.js";
+import { readSessionTranscriptBoundedMessageTailPageAsync } from "../session-transcript-readers.js";
+import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
+import { resolveSessionWorkerPlacementContext } from "../session-worker-placement-context.js";
+import { respondError } from "./response.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
+import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
+
+const inspectOnly: SubagentRecoveryResult = { status: "inspect-only", actions: [] };
+const stale: SubagentRecoveryResult = {
+  status: "stale",
+  actions: [],
+  reason: "The task changed. Check the latest progress.",
+};
+
+async function recover(
+  options: GatewayRequestHandlerOptions,
+  input: SubagentRecoveryParams,
+): Promise<SubagentRecoveryResult> {
+  const { context } = options;
+  const { key, agentId, parentKey, sessionId, action } = input;
+  const refused = action === "inspect" ? inspectOnly : stale;
+  const request = readGatewayRequestMutationAuthority(options);
+  const parentAgentId = parseAgentSessionKey(parentKey)?.agentId;
+  if (
+    !parentAgentId ||
+    parseAgentSessionKey(key)?.agentId !== agentId ||
+    isIncognitoSessionKey(key) ||
+    isIncognitoSessionKey(parentKey) ||
+    key === parentKey ||
+    !options.client ||
+    options.client.internal?.syntheticClient
+  ) {
+    return refused;
+  }
+  const run = getLatestLiveSubagentRunByChildSessionKey(key, undefined, agentId);
+  if (
+    !run ||
+    run.requesterSessionKey !== parentKey ||
+    run.requesterAgentId !== parentAgentId ||
+    run.controllerSessionKey !== parentKey ||
+    !run.requesterStorePath ||
+    !run.controllerStorePath ||
+    !run.completionRequesterSessionId ||
+    !run.completionRequesterLifecycleRevision ||
+    !run.model
+  ) {
+    return refused;
+  }
+  const prior = run.recoveryAttempt;
+  const checking = action === "inspect" && input.target;
+  const accepted =
+    checking &&
+    checking.taskRunId === run.taskRunId &&
+    ((prior?.successorRunId === run.runId &&
+      prior.runId === checking.runId &&
+      prior.generation === checking.generation &&
+      prior.createdAt === checking.createdAt) ||
+      (run.recovery === "takeover" && isDeepStrictEqual(checking, recoveryTarget(run))));
+  if (
+    !accepted &&
+    ((input.lastRunId !== undefined && input.lastRunId !== run.runId) ||
+      !run.recovery ||
+      (!isRecoverablePause(run) && !isUndispatchedFailure(run)))
+  ) {
+    return refused;
+  }
+  const undispatched = isUndispatchedFailure(run);
+  const source = run.requesterOperatorSource;
+  if (!source || (source.kind !== "gateway" && source.kind !== "local-owner")) {
+    return refused;
+  }
+  const operator = await prepareGatewayOperatorRunAuthority({
+    ...options,
+    invocationAuthority: { assertCurrent: request.assertCurrent, signal: options.signal },
+  });
+  if (!operator) {
+    return refused;
+  }
+  using admissions = new DisposableStack();
+  admissions.defer(operator.release);
+  if (operator.authority.profileId !== source.snapshot.profileId) {
+    return refused;
+  }
+  const target = recoveryTarget(run);
+  if (!target || (action !== "inspect" && !isDeepStrictEqual(input.target, target))) {
+    return refused;
+  }
+  const projection = requireSessionRowProjection(context);
+  const queries = [
+    { key, agentId },
+    { key: parentKey, agentId: parentAgentId },
+  ] as const;
+  let dispatching: string | undefined;
+  const select = (
+    read: SessionRowReadView,
+    previous?: { parent: MaterializedRow; child: MaterializedRow },
+  ) => {
+    request.assertCurrent();
+    operator.authority.signal?.throwIfAborted();
+    options.sessionMutationAuthorization?.assertCurrent();
+    const child = read.describe(queries[0], previous?.child);
+    const parent = read.describe(queries[1], previous?.parent);
+    if (
+      !child ||
+      !parent ||
+      child.key !== key ||
+      parent.key !== parentKey ||
+      parent.storeTarget.storePath !== run.requesterStorePath ||
+      parent.storeTarget.storePath !== run.controllerStorePath ||
+      child.entry.sessionId !== sessionId ||
+      parent.entry.sessionId !== run.completionRequesterSessionId ||
+      parent.entry.lifecycleRevision !== run.completionRequesterLifecycleRevision ||
+      parent.entry.archivedAt !== undefined ||
+      child.entry.archivedAt !== undefined ||
+      child.entry.spawnedBy !== parentKey ||
+      resolveSubagentChildAuthority(run, child.entry).status !== "verified"
+    ) {
+      return undefined;
+    }
+    if (accepted) {
+      return { child, parent };
+    }
+    const identities = [key, sessionId];
+    if (
+      (!dispatching &&
+        (hasSessionControllerQueuedWork(child.storeTarget.storePath, identities, agentId) ||
+          isCompetingSessionControllerWorkActive(
+            child.storeTarget.storePath,
+            identities,
+            agentId,
+          ))) ||
+      (child.entry.activeWriterRunId &&
+        child.entry.activeWriterRunId !== run.runId &&
+        child.entry.activeWriterRunId !== dispatching) ||
+      (!undispatched &&
+        child.entry.lifecycleRunId !== run.runId &&
+        child.entry.lifecycleRunId !== dispatching) ||
+      (previous &&
+        !dispatching &&
+        child.databaseFactsRevision !== previous.child.databaseFactsRevision) ||
+      child.preparedAcpMeta ||
+      child.entry.pendingShellCalls ||
+      child.entry.abortedLastRun ||
+      child.entry.pendingWorktree ||
+      child.entry.pendingProjectGitUrl ||
+      (!undispatched &&
+        (child.entry.agentHarnessId !== OPENCLAW_AGENT_RUNTIME_ID ||
+          child.entry.modelProvider + "/" + child.entry.model !== run.model)) ||
+      (undispatched &&
+        (child.entry.providerOverride + "/" + child.entry.modelOverride !== run.model ||
+          child.entry.activeWriterRunId ||
+          (child.entry.lastRunId && child.entry.lastRunId !== run.runId))) ||
+      (previous &&
+        (child.storeTarget.storePath !== previous.child.storeTarget.storePath ||
+          parent.storeTarget.storePath !== previous.parent.storeTarget.storePath ||
+          child.entry.modelOverride !== previous.child.entry.modelOverride ||
+          child.entry.providerOverride !== previous.child.entry.providerOverride ||
+          child.entry.agentRuntimeOverride !== previous.child.entry.agentRuntimeOverride))
+    ) {
+      return undefined;
+    }
+    return { child, parent };
+  };
+  const rows = await withReadySessionRows(
+    projection,
+    () => queries,
+    (read) => select(read),
+  );
+  if (!rows) {
+    return refused;
+  }
+  if (accepted && checking) {
+    return { status: "accepted", actions: [], target: checking };
+  }
+  if (!run.recovery) {
+    return refused;
+  }
+  if (run.recovery === "resuming" || run.recovery === "retrying") {
+    return {
+      status: "inspect-only",
+      actions: [],
+      reason: "A recovery request is unconfirmed. Inspect the task before continuing.",
+    };
+  }
+  const { child, parent } = rows;
+  const placement =
+    await resolveSessionWorkerPlacementContext(
+      context,
+    ).workerSessionPlacementService?.prepareRuntimeRefresh?.(sessionId);
+  const owner = placement?.placement;
+  if (
+    !placement ||
+    placement.move ||
+    placement.pendingResult ||
+    (owner &&
+      (owner.state !== "local" ||
+        owner.generation !== 0 ||
+        owner.turnClaim ||
+        owner.workspaceResultConflict ||
+        owner.sessionId !== sessionId ||
+        owner.sessionKey !== key ||
+        owner.agentId !== agentId))
+  ) {
+    return refused;
+  }
+  const assertBound = () => {
+    if (!select(projection, rows)) {
+      throw new Error("The child or parent session changed.");
+    }
+    placement.assertCurrent();
+  };
+  const cfg = context.getRuntimeConfig();
+  const model = await resolveGatewaySessionTurnModelRef({
+    cfg,
+    agentId,
+    sessionKey: key,
+    entry: child.entry,
+  });
+  if (
+    !model ||
+    model.provider + "/" + model.model !== run.model ||
+    resolveEffectiveAgentRuntime({
+      cfg,
+      agentId,
+      sessionKey: key,
+      sessionEntry: child.entry,
+      provider: model.provider,
+      modelId: model.model,
+    }) !== OPENCLAW_AGENT_RUNTIME_ID
+  ) {
+    return refused;
+  }
+  const scope = { agentId, sessionKey: key, sessionId, storePath: child.storeTarget.storePath };
+  const failedTask = undispatched
+    ? await readUnreadSubagentTask(scope, run.runId, "failed")
+    : undefined;
+  if (undispatched && !failedTask) {
+    return refused;
+  }
+  const checkpoint = undispatched
+    ? { acknowledgment: undefined }
+    : readRecoveryCheckpoint(
+        run,
+        await readSessionTranscriptBoundedMessageTailPageAsync(
+          scope,
+          { offset: 0, maxBytes: 65536, maxMessages: 16 },
+          options.signal,
+        ),
+      );
+  if (!checkpoint) {
+    return refused;
+  }
+  const actions = checkpointActions(run, checkpoint.acknowledgment);
+  if (!actions.length || (action !== "inspect" && !actions.includes(action))) {
+    return refused;
+  }
+  const admit = (row: MaterializedRow) =>
+    prepareSessionSystemTurnAuthority({
+      context,
+      agentId: row.agentId,
+      sessionKey: row.key,
+      sessionId: row.entry.sessionId,
+      storePath: row.storeTarget.storePath,
+      operatorSource: source,
+      preserveRecordedSource: true,
+      assertCurrent: assertBound,
+    });
+  assertBound();
+  const requester = await admit(parent);
+  if (!requester) {
+    return refused;
+  }
+  let original: Awaited<ReturnType<typeof admit>>;
+  try {
+    original = await admit(child);
+    if (!original || original.authority.profileId !== requester.authority.profileId) {
+      return refused;
+    }
+    const assertCurrent = () => {
+      assertBound();
+      requester.assertCurrent?.();
+      requester.authority.signal?.throwIfAborted();
+      original?.assertCurrent?.();
+      original?.authority.signal?.throwIfAborted();
+    };
+    assertCurrent();
+    if (!currentRecoveryPause(run, run.recovery)) {
+      return refused;
+    }
+    const caller = {
+      agentId: parentAgentId,
+      sessionKey: parentKey,
+      senderPermissionMode: source.permissionCeiling,
+      assertCurrent,
+    };
+    const resume = bindParentSubagentResume({
+      cfg,
+      caller,
+      childSessionKey: key,
+      childSessionId: sessionId,
+      childLifecycleRevision: child.entry.lifecycleRevision,
+      undispatched,
+    });
+    if (
+      resume.previousRunId !== target.runId ||
+      resume.generation !== target.generation ||
+      resume.taskRunId !== target.taskRunId ||
+      resume.createdAt !== target.createdAt
+    ) {
+      return refused;
+    }
+    if (action === "inspect") {
+      return { status: "available", actions, target };
+    }
+    if (action === "takeover") {
+      if (!checkpoint.acknowledgment) {
+        return stale;
+      }
+      const handedBack = await handBackSubagentCheckpoint(
+        run,
+        checkpoint.acknowledgment,
+        assertCurrent,
+      );
+      return handedBack ? { status: "accepted", actions: [], target } : stale;
+    }
+    const state = action === "resume" ? "resuming" : "retrying";
+    const runId = randomUUID();
+    const attempt = {
+      runId: target.runId,
+      generation: target.generation,
+      createdAt: target.createdAt,
+      successorRunId: runId,
+      action,
+    };
+    await transitionRecoveryAttempt(run, run.recovery, state, assertCurrent, attempt);
+    const assertClaim = () => {
+      assertCurrent();
+      if (currentRecoveryPause(run, state)?.recoveryAttempt?.successorRunId !== runId) {
+        throw new Error("This recovery attempt no longer owns the paused task.");
+      }
+    };
+    let exhausted = false;
+    const { authority } = original;
+    const recovery = {
+      assertCurrent: assertClaim,
+      failedInput: failedTask?.row,
+      onPreparationExhausted: () => {
+        exhausted = true;
+      },
+      model: run.model,
+    };
+    try {
+      assertClaim();
+      dispatching = runId;
+      const receipt = await runWithOperatorToolGatewayAuthority(
+        {
+          operatorRunAuthority: authority,
+          authenticatedUserProfile: original.authenticatedUserProfile,
+          signal: authority.signal ?? AbortSignal.any([]),
+          scopes: authority.scopes,
+          assertCurrent,
+        },
+        () =>
+          dispatchGatewayMethodInProcess<{ runId: string; taskRunId?: string; status: string }>(
+            "agent",
+            {
+              agentId,
+              sessionKey: key,
+              expectedExistingSessionId: sessionId,
+              idempotencyKey: runId,
+              deliver: false,
+              disableMessageTool: true,
+              lane: AGENT_LANE_SUBAGENT,
+              timeout: run.runTimeoutSeconds,
+              ...(undispatched
+                ? {
+                    extraSystemPrompt: buildSubagentStandingInstructions({
+                      childDepth: child.entry.spawnDepth,
+                      maxSpawnDepth: cfg.agents?.defaults?.subagents?.maxSpawnDepth,
+                    }),
+                  }
+                : {}),
+              message:
+                failedTask?.text ??
+                "Continue from your recorded pause. Use completed results already in this conversation; do not repeat finished or uncertain actions. If input or approval is still needed, stop and report what is missing.",
+            },
+            bindInProcessSubagentResume(
+              {
+                forceSyntheticClient: true,
+                agentToolCaller: caller,
+                agentRunTracking: "native_subagent" as const,
+                resolveGatewayContext: context.resolveGatewayContext,
+                sessionMutationCommitGuard: assertCurrent,
+              },
+              { ...resume, recovery },
+            ),
+          ),
+      );
+      if (
+        receipt.status === "accepted" &&
+        receipt.taskRunId === target.taskRunId &&
+        receipt.runId === runId
+      ) {
+        return { status: "accepted", actions: [], target };
+      }
+    } catch (error) {
+      if (!exhausted) {
+        throw error;
+      }
+      await transitionRecoveryAttempt(
+        run,
+        state,
+        action === "resume" ? "retryable" : "exhausted",
+        assertCurrent,
+        attempt,
+      );
+      return {
+        status: "stale",
+        actions: [],
+        reason:
+          "The model runtime changed before the child started. Check the current recovery options.",
+      };
+    }
+    return stale;
+  } finally {
+    original?.release();
+    requester.release();
+  }
+}
+
+export const subagentRecoveryHandlers: GatewayRequestHandlers = {
+  "sessions.subagentRecovery": async (options) => {
+    if (!Value.Check(SubagentRecoveryParamsSchema, options.params)) {
+      respondError(
+        options.respond,
+        ErrorCodes.INVALID_REQUEST,
+        "Invalid subagent recovery request.",
+      );
+      return;
+    }
+    try {
+      const result = await recover(options, options.params);
+      options.respond(true, result);
+    } catch {
+      respondError(
+        options.respond,
+        ErrorCodes.UNAVAILABLE,
+        "Recovery could not be confirmed. Check the current task before continuing.",
+      );
+    }
+  },
+};

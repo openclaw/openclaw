@@ -589,6 +589,11 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             endedReason: undefined,
             pauseReason: undefined,
             waitForMessage: undefined,
+            recovery: undefined,
+            recoveryAttempt:
+              !preserveCompletedRun && source.recoveryAttempt?.successorRunId === nextRunId
+                ? source.recoveryAttempt
+                : undefined,
             endedHookEmittedAt: undefined,
             browserCleanupDispatchedAt: undefined,
             deleteCleanupDispatchedAt: undefined,

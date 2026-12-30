@@ -166,6 +166,7 @@ function mountRows(
     list?: (params: Record<string, unknown>) => unknown;
     abort?: () => unknown;
     history?: () => unknown;
+    recovery?: (params: Record<string, unknown>) => unknown;
   } = {},
 ) {
   return mountPanel((method, params) => {
@@ -195,6 +196,9 @@ function mountRows(
       return history(
         (entries.find((row) => row.key === values?.sessionKey) ?? entries.at(-1))?.sessionId,
       );
+    }
+    if (method === "sessions.subagentRecovery") {
+      return handlers.recovery?.(values ?? {}) ?? { status: "inspect-only", actions: [] };
     }
     return method === "sessions.abort" ? (handlers.abort?.() ?? {}) : {};
   }, mobile);
@@ -299,6 +303,98 @@ const openSelector = (mobile?: boolean) =>
     : mobile === false
       ? ".subagents-desktop__open"
       : ".chat-subagents__open";
+
+const recoveryTarget = { taskRunId: "task-one", runId: "run-two", generation: 2, createdAt: 123 };
+const recoveryButtons = ".chat-subagents__recovery button";
+
+it("does not offer an action for a successor ahead of the selected roster", async () => {
+  const selected = { ...finishedChild("selected", "failed"), lastRunId: "old-run" };
+  const recovery = vi.fn(() => ({
+    status: "available",
+    actions: ["retry"],
+    target: recoveryTarget,
+  }));
+  const f = mountRows(() => [selected], false, { recovery });
+  await f.waitForCount(openSelector(false), 1);
+  f.find(openSelector(false))!.click();
+  await f.waitForCount(".chat-subagents__recovery [role=status]", 1);
+  expect(recovery).toHaveBeenCalledWith(
+    expect.objectContaining({ action: "inspect", lastRunId: "old-run" }),
+  );
+  expect(f.find(recoveryButtons)).toBeNull();
+});
+
+it("reconciles a disconnected recovery without submitting it on the new connection", async () => {
+  const selected = { ...finishedChild("selected", "failed"), lastRunId: recoveryTarget.runId };
+  const held = createDeferred<unknown>();
+  onTestFinished(() => held.resolve({ status: "accepted", actions: [] }));
+  const actions: unknown[] = [];
+  const f = mountRows(() => [selected], false, {
+    recovery: ({ action }) => {
+      actions.push(action);
+      if (action === "retry") {
+        return held.promise;
+      }
+      return actions.length === 1
+        ? { status: "available", actions: ["retry"], target: recoveryTarget }
+        : { status: "inspect-only", actions: [] };
+    },
+  });
+  await f.waitForCount(openSelector(false), 1);
+  f.find(openSelector(false))!.click();
+  await f.waitForCount(recoveryButtons, 1);
+  f.find(recoveryButtons)!.click();
+  await waitForSolid(() => expect(f.find(recoveryButtons)?.disabled).toBe(true));
+  f.connection.publish({ phase: "reconnecting" });
+  f.connection.publish({ phase: "connected" });
+  await waitForSolid(() => expect(actions).toEqual(["inspect", "retry", "inspect"]));
+  held.resolve({ status: "accepted", actions: [] });
+  await waitForSolid(() => expect(f.panel.textContent).toContain("wasn’t repeated"));
+  expect(f.find(recoveryButtons)).toBeNull();
+  expect(actions).toEqual(["inspect", "retry", "inspect"]);
+});
+
+it.each([
+  { mobile: false, action: "resume", label: "Resume" },
+  { mobile: true, action: "retry", label: "Retry" },
+  { mobile: false, action: "takeover", label: "Parent takeover" },
+])(
+  "sends $action once for the inspected run (mobile: $mobile)",
+  async ({ mobile, action, label }) => {
+    const selected = finishedChild("selected", "failed");
+    const rows = [finishedChild("sibling"), selected];
+    const result = createDeferred<unknown>();
+    onTestFinished(() => result.resolve({ status: "accepted", actions: [] }));
+    const recovery = vi.fn((params: Record<string, unknown>) =>
+      params.action === "inspect"
+        ? { status: "available", actions: [action], target: recoveryTarget }
+        : result.promise,
+    );
+    const f = mountRows(() => rows, mobile, { recovery });
+    await f.waitForCount(openSelector(mobile), 2);
+    expect(recovery).not.toHaveBeenCalled();
+    f.find('[data-session-key="' + selected.key + '"] ' + openSelector(mobile))!.click();
+    await f.waitForCount(recoveryButtons, 1);
+    const button = f.find(recoveryButtons)!;
+    expect(button.textContent).toBe(label);
+    button.click();
+    button.click();
+    await waitForSolid(() => expect(button.disabled).toBe(true));
+    const request = {
+      key: selected.key,
+      agentId: "worker",
+      sessionId: "session-selected",
+      parentKey,
+    };
+    expect(recovery.mock.calls).toEqual([
+      [{ ...request, action: "inspect" }],
+      [{ ...request, action, target: recoveryTarget }],
+    ]);
+    result.resolve({ status: "accepted", actions: [] });
+    await f.waitForCount(recoveryButtons, 0);
+    expect(f.panel.textContent).toContain("Recovery request accepted");
+  },
+);
 
 it.each([false, true])(
   "shows each child's model in the %s roster without guessing",

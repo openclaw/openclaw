@@ -40,6 +40,7 @@ type SessionMutationTargetField =
   | "key"
   | "sidebarParentKey"
   | "parentSessionKey"
+  | "parentKey"
   | "requesterSessionKey"
   | "sessionKey";
 
@@ -96,6 +97,7 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["send", { fields: ["sessionKey"], runStart: true }],
   ["session.discussion.open", { fields: ["sessionKey"], required: true }],
   ["sessions.processes.stop", { fields: ["key"], required: true }],
+  ["sessions.subagentRecovery", { fields: ["key", "parentKey"], required: true, runStart: true }],
   ["sessions.abort", { queueTarget: "single", fields: ["key"], required: true }],
   ["sessions.assignOwner", { queueTarget: "single", fields: ["key"], required: true }],
   ["sessions.setInvolvement", { queueTarget: "single", fields: ["key"], readOnly: true }],

@@ -1,0 +1,94 @@
+import path from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useTempSessionsFixture } from "../../../config/sessions/test-helpers.js";
+import { closeOpenClawStateDatabaseForTest } from "../../../state/openclaw-state-db.js";
+import {
+  createSubagentStoreRunFixture,
+  loadSubagentRegistryFromSqlite,
+  saveSubagentRegistryToSqlite,
+} from "./subagent-registry-state.fixture.test-support.js";
+import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { checkpointActions } from "./subagent-run-recovery-control.js";
+import { markSubagentsStopping } from "./subagent-stop-mark.js";
+
+const fixture = useTempSessionsFixture("recovery-receipts-");
+beforeEach(() => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.resolve(fixture.sessionsDir(), "../../.."));
+});
+afterEach(() => {
+  closeOpenClawStateDatabaseForTest();
+  vi.unstubAllEnvs();
+});
+
+function failed(runId: string, changes: Partial<SubagentRunRecord> = {}) {
+  return createSubagentStoreRunFixture({
+    runId,
+    taskRunId: runId,
+    generation: 1,
+    childSessionKey: "agent:main:subagent:" + runId,
+    childSessionIdentity: { sessionId: "child-" + runId, lifecycleRevision: "revision" },
+    expectsCompletionMessage: false,
+    execution: { status: "terminal", endedAt: 200, outcome: { status: "error" } },
+    endedReason: "subagent-error",
+    delivery: { status: "not_required" },
+    completion: { required: false },
+    recovery: "undispatched",
+    ...changes,
+  });
+}
+
+it("retains one original task and an unconfirmed claim across repeated SQLite opens", () => {
+  const attempt = {
+    action: "retry" as const,
+    runId: "claimed",
+    createdAt: 100,
+    generation: 1,
+    successorRunId: "next",
+  };
+  const rows = [
+    failed("legacy", { recovery: undefined }),
+    failed("unconsumed"),
+    failed("claimed", { recovery: "retrying", recoveryAttempt: attempt }),
+    failed("exhausted", { recovery: "exhausted" }),
+    failed("cancelled", { endedReason: "subagent-killed" }),
+    failed("unverified", { childSessionIdentity: undefined }),
+    failed("timeout", {
+      execution: { status: "terminal", endedAt: 200, outcome: { status: "timeout" } },
+    }),
+    failed("superseded", { generation: 2 }),
+  ];
+  saveSubagentRegistryToSqlite(new Map(rows.map((row) => [row.runId, row])));
+  for (let pass = 0; pass < 2; pass++) {
+    closeOpenClawStateDatabaseForTest();
+    const restored = loadSubagentRegistryFromSqlite();
+    expect(restored.size).toBe(rows.length);
+    expect(restored.get("legacy")?.recovery).toBeUndefined();
+    expect(restored.get("claimed")?.recoveryAttempt).toEqual(attempt);
+    for (const row of restored.values()) {
+      expect(checkpointActions(row), row.runId).toEqual(
+        row.runId === "unconsumed" ? ["retry"] : [],
+      );
+    }
+  }
+});
+
+it("withdraws a pause while Stop owns the task, including after the pause notice was consumed", () => {
+  const paused = failed("pause", {
+    execution: { status: "terminal", endedAt: 200 },
+    endedReason: undefined,
+    expectsCompletionMessage: true,
+    pauseReason: "sessions_yield",
+    waitForMessage: true,
+    recovery: "checkpoint",
+    delivery: { status: "pending" },
+    requesterSettleWake: { status: "pending", attemptCount: 0, batchRunIds: ["pause"] },
+  });
+  expect(checkpointActions(paused, "Progress")).toEqual(["resume"]);
+  const stop = markSubagentsStopping([paused], { exactRunSelection: true });
+  try {
+    stop.accept();
+    expect(checkpointActions(paused, "Progress")).toEqual([]);
+  } finally {
+    stop.lift();
+  }
+});

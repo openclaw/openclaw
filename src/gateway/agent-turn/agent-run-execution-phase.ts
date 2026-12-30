@@ -14,6 +14,7 @@ import {
   createPreparedModelRuntimeSnapshotBorrow,
   withPreparedModelRuntimePluginGenerationScope,
 } from "../../agents/prepared-model-runtime-generation-scope.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import {
@@ -293,6 +294,25 @@ async function executeAgentRun(
         if (recordCompletion) {
           try {
             await completeUserTurnProcessing(prepared.userTurn.recorder, outcome);
+            if (
+              !dispatched &&
+              prepared.nativePreparationModel &&
+              err instanceof PreparedModelRuntimePublicationSupersededError &&
+              prepared.userTurn.recorder?.isPendingInputConsumed?.() === false &&
+              params.resolvedSessionKey &&
+              params.resolvedSessionId
+            ) {
+              const { recordUndispatchedChildFailure } =
+                await import("../../agents/subagents/registry/subagent-run-recovery-control.js");
+              await recordUndispatchedChildFailure({
+                runId: params.runId,
+                agentId: params.activeSessionAgentId,
+                sessionKey: params.resolvedSessionKey,
+                sessionId: params.resolvedSessionId,
+                model: prepared.nativePreparationModel,
+                assertCurrent: assertDispatchCurrent,
+              });
+            }
           } catch (completionError) {
             diagnostics.warning("input completion persistence failed")(completionError);
           }

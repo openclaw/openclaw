@@ -128,6 +128,7 @@ it.each<{
   preparation: string;
   sourceTool?: "subagent_announce" | "subagent_settle";
   hostCompletion?: boolean;
+  nativeChild?: boolean;
   superseded?: number;
   otherError?: boolean;
   releaseFails?: boolean;
@@ -137,6 +138,27 @@ it.each<{
   { preparation: "immediate", attempts: 1, accepted: true },
   { preparation: "deferred workspace", attempts: 1, accepted: true },
   { preparation: "superseded catalog", superseded: 1, attempts: 1, accepted: false },
+  {
+    preparation: "native child retry",
+    nativeChild: true,
+    superseded: 2,
+    attempts: 3,
+    accepted: true,
+  },
+  {
+    preparation: "exhausted child",
+    nativeChild: true,
+    superseded: 3,
+    attempts: 3,
+    accepted: false,
+  },
+  {
+    preparation: "unverified child failure",
+    nativeChild: true,
+    otherError: true,
+    attempts: 1,
+    accepted: false,
+  },
   {
     preparation: "announce retry",
     sourceTool: "subagent_announce",
@@ -191,6 +213,7 @@ it.each<{
     preparation,
     sourceTool,
     hostCompletion,
+    nativeChild,
     superseded = 0,
     otherError,
     releaseFails,
@@ -265,6 +288,7 @@ it.each<{
         message: "hi",
         sessionKey,
         idempotencyKey: runId,
+        ...(nativeChild ? { lane: "subagent" } : {}),
         ...(sourceTool
           ? {
               expectedExistingSessionId: "completion-parent-session",
@@ -288,17 +312,26 @@ it.each<{
         getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
         broadcastToConnIds,
       } as never,
-      client: sourceTool
-        ? {
-            connect: {
-              minProtocol: 1,
-              maxProtocol: 1,
-              client: { id: "gateway-client", version: "test", platform: "test", mode: "backend" },
-              scopes: ["operator.write"],
-            },
-            internal: { syntheticClient: true },
-          }
-        : null,
+      client:
+        sourceTool || nativeChild
+          ? {
+              connect: {
+                minProtocol: 1,
+                maxProtocol: 1,
+                client: {
+                  id: "gateway-client",
+                  version: "test",
+                  platform: "test",
+                  mode: "backend",
+                },
+                scopes: ["operator.write"],
+              },
+              internal: {
+                syntheticClient: true,
+                ...(nativeChild ? { agentRunTracking: "native_subagent" as const } : {}),
+              },
+            }
+          : null,
       isWebchatConnect: () => false,
       req: { id: "req-agent-create-event" } as never,
     });

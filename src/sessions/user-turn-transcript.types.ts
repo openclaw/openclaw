@@ -177,7 +177,7 @@ export type UserTurnTranscriptRecorder = {
     recoverQueuedInput?: Pick<
       import("../config/sessions/session-pending-input.types.js").SessionPendingInputRow,
       "input_id" | "request_hash" | "message_json"
-    >;
+    > & { failedTask?: true };
     retryCancelled?: boolean;
     storageTarget?: UserTurnPersistenceOptions["storageTarget"];
     lifecycleAdmission?: SessionInputLifecycleAdmission;

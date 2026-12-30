@@ -1,3 +1,4 @@
+import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { TrustedAgentToolCaller } from "./server-methods/types.js";
 
@@ -10,6 +11,12 @@ export type TrustedSubagentResume = Readonly<{
   taskRunId: string;
   generation: number | undefined;
   createdAt: number;
+  recovery?: {
+    model: string;
+    failedInput?: SessionPendingInputRow;
+    onPreparationExhausted(): void;
+    assertCurrent(): void;
+  };
 }>;
 
 const resumes = resolveGlobalSingleton<WeakMap<object, TrustedSubagentResume>>(

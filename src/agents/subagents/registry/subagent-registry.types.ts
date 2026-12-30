@@ -47,6 +47,7 @@ export type SubagentCompletionRequest = {
   terminalReply?: AgentRunTerminalReplySnapshot;
   restartResult?: "confirmed" | "unconfirmed";
   settleYielded?: true;
+  parentTakeover?: true;
 };
 
 export type ContextEngineSubagentEndedParams = {
@@ -151,6 +152,21 @@ export type SubagentRunRecord = Omit<
   requesterTurnRunId?: string;
   requesterTurnYielded?: true;
   waitForMessage?: true;
+  recovery?:
+    | "checkpoint"
+    | "undispatched"
+    | "resuming"
+    | "retryable"
+    | "retrying"
+    | "exhausted"
+    | "takeover";
+  recoveryAttempt?: {
+    runId: string;
+    createdAt: number;
+    generation: number;
+    successorRunId: string;
+    action: "resume" | "retry";
+  };
   retireAfterSettle?: true;
   requesterOrigin?: DeliveryContext;
   requesterOperatorSource?: QueuedOperatorRecoverySource;

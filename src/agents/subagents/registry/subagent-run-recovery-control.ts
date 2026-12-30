@@ -1,0 +1,349 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type {
+  SubagentRecoveryAction,
+  SubagentRecoveryResult,
+} from "../../../../packages/gateway-protocol/src/schema/subagent-recovery.js";
+import type { SessionTranscriptBoundedMessageTailPage } from "../../../config/sessions/session-accessor.sqlite-projection-read.js";
+import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
+import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
+import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
+import {
+  mutateSubagentRuns,
+  SubagentRegistryMutationRejectedError,
+} from "./subagent-registry-persistence.js";
+import { getLatestLiveSubagentRunByChildSessionKey } from "./subagent-registry-read.js";
+import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { isSubagentResumeStopped } from "./subagent-stop-mark.js";
+
+type Target = NonNullable<SubagentRecoveryResult["target"]>;
+
+export async function recordUndispatchedChildFailure(input: {
+  runId: string;
+  agentId: string;
+  sessionKey: string;
+  sessionId: string;
+  model: string;
+  assertCurrent: () => void;
+}) {
+  const run = getLatestLiveSubagentRunByChildSessionKey(input.sessionKey, undefined, input.agentId);
+  if (
+    !run ||
+    run.runId !== input.runId ||
+    run.taskRunId !== input.runId ||
+    run.generation !== 1 ||
+    run.model !== input.model ||
+    run.childSessionIdentity?.sessionId !== input.sessionId ||
+    run.expectsCompletionMessage !== false ||
+    run.cleanup !== "keep" ||
+    run.collect ||
+    run.attachmentId ||
+    run.outputSchema ||
+    run.subagentProfile ||
+    run.nativePluginOwner
+  ) {
+    return;
+  }
+  await mutateSubagentRuns(
+    [input.runId],
+    (rows) => {
+      const current = rows.get(input.runId);
+      if (
+        !current ||
+        !isSameSubagentRunOwner(current, run) ||
+        current.execution.status !== "running" ||
+        current.killIntent ||
+        current.killReconciliation ||
+        current.recovery ||
+        isSubagentResumeStopped(current)
+      ) {
+        return { value: undefined };
+      }
+      const next: SubagentRunRecord = { ...current, recovery: "undispatched" };
+      return { value: undefined, postimages: new Map([[input.runId, next]]) };
+    },
+    { assertCurrent: input.assertCurrent },
+  );
+}
+
+export function isUndispatchedFailure(run: SubagentRunRecord) {
+  return (
+    (run.recovery === "undispatched" || run.recovery === "retrying") &&
+    run.execution.status === "terminal" &&
+    run.execution.outcome?.status === "error" &&
+    run.endedReason === SUBAGENT_ENDED_REASON_ERROR &&
+    run.generation === 1 &&
+    run.taskRunId === run.runId &&
+    run.expectsCompletionMessage === false &&
+    run.cleanup === "keep" &&
+    run.delivery?.status === "not_required" &&
+    !run.killIntent &&
+    !run.killReconciliation &&
+    !run.watchdogStopped &&
+    !isSubagentResumeStopped(run) &&
+    !run.collect &&
+    !run.attachmentId &&
+    !run.outputSchema &&
+    !run.nativePluginOwner &&
+    !run.subagentProfile &&
+    !run.pauseReason &&
+    !run.suppressAnnounceReason &&
+    !run.suppressCompletionDelivery &&
+    !run.execution.suppressSessionEffects &&
+    !run.lateExecCompletion &&
+    !run.completion?.terminalReply &&
+    !run.requesterSettleWake &&
+    !run.delivery.requesterDelivery &&
+    resolveSubagentChildAuthority(run).status === "verified"
+  );
+}
+
+export async function handBackSubagentCheckpoint(
+  run: SubagentRunRecord,
+  acknowledgment: string,
+  assertCurrent: () => void,
+) {
+  const { completeSubagentRunWithRecovery } = await import("./subagent-registry.js");
+  let committed = false;
+  const current = () => {
+    if (committed) {
+      return true;
+    }
+    try {
+      assertCurrent();
+    } catch {
+      return false;
+    }
+    const paused = currentRecoveryPause(run, run.recovery);
+    return Boolean(paused && checkpointActions(paused, acknowledgment).includes("takeover"));
+  };
+  await completeSubagentRunWithRecovery(
+    {
+      runId: run.runId,
+      expectedEntry: run,
+      endedAt: run.execution.endedAt,
+      outcome: {
+        status: "error",
+        error: "Parent takeover requested at the child's checkpoint. The task is unfinished.",
+      },
+      reason: SUBAGENT_ENDED_REASON_ERROR,
+      settleYielded: true,
+      parentTakeover: true,
+      sendFarewell: false,
+      triggerCleanup: true,
+      completionSnapshot: {
+        resultText: acknowledgment,
+        capturedAt: run.execution.endedAt ?? Date.now(),
+      },
+      recoveryCurrent: {
+        isHostCurrent: current,
+        prepare: async () => current(),
+        onPublished: (published) => {
+          committed = published.recovery === "takeover";
+        },
+      },
+    },
+    "parent-takeover",
+  );
+  return committed;
+}
+
+export function readRecoveryCheckpoint(
+  run: SubagentRunRecord,
+  page: SessionTranscriptBoundedMessageTailPage,
+) {
+  if (page.omittedOversized || page.hasOversizedMessages || page.newestContiguousEventCount < 2) {
+    return undefined;
+  }
+  const result = asOptionalRecord(asOptionalRecord(page.events.at(-1)?.event)?.message);
+  const assistant = asOptionalRecord(asOptionalRecord(page.events.at(-2)?.event)?.message);
+  const details = asOptionalRecord(result?.details);
+  if (
+    !assistant ||
+    !result ||
+    assistant.role !== "assistant" ||
+    !Array.isArray(assistant.content) ||
+    asOptionalRecord(assistant["__openclaw"])?.runId !== run.runId ||
+    asOptionalRecord(result["__openclaw"])?.runId !== run.runId ||
+    typeof assistant.provider !== "string" ||
+    typeof assistant.model !== "string" ||
+    run.model !== [assistant.provider, assistant.model].join("/") ||
+    result.role !== "toolResult" ||
+    result.toolName !== "sessions_yield" ||
+    result.isError !== false ||
+    typeof result.toolCallId !== "string" ||
+    !result.toolCallId ||
+    details?.status !== "yielded" ||
+    details.note !== undefined ||
+    details.pendingChildren !== undefined
+  ) {
+    return undefined;
+  }
+  const calls = assistant.content.map(asOptionalRecord).filter((item) => item?.type === "toolCall");
+  const call = calls[0];
+  if (
+    calls.length !== 1 ||
+    !call ||
+    call.id !== result.toolCallId ||
+    call.name !== result.toolName ||
+    asOptionalRecord(call.arguments)?.waitFor !== "message"
+  ) {
+    return undefined;
+  }
+  const acknowledgment =
+    typeof details.acknowledgment === "string" ? details.acknowledgment.trim() : undefined;
+  if (acknowledgment !== asOptionalRecord(call.arguments)?.acknowledgment) {
+    return undefined;
+  }
+  return { acknowledgment };
+}
+
+export function recoveryTarget(run: SubagentRunRecord): Target | undefined {
+  const { runId, taskRunId, generation, createdAt } = run;
+  if (
+    !taskRunId ||
+    !generation ||
+    !Number.isSafeInteger(generation) ||
+    generation < 1 ||
+    !Number.isSafeInteger(createdAt) ||
+    createdAt < 1
+  ) {
+    return undefined;
+  }
+  return { runId, taskRunId, generation, createdAt };
+}
+
+export function isRecoverablePause(run: SubagentRunRecord) {
+  const wake = run.requesterSettleWake;
+  const delivery = run.delivery;
+  return Boolean(
+    run.waitForMessage &&
+    run.pauseReason === "sessions_yield" &&
+    run.execution.status === "terminal" &&
+    run.execution.endedAt &&
+    !run.execution.outcome &&
+    !run.execution.startedByPluginId &&
+    !run.execution.suppressSessionEffects &&
+    run.expectsCompletionMessage &&
+    !run.nativePluginOwner &&
+    !run.subagentProfile &&
+    !run.collect &&
+    !run.killIntent &&
+    !run.killReconciliation &&
+    !run.watchdogStopped &&
+    !run.endedReason &&
+    !run.cleanupHandled &&
+    !run.cleanupCompletedAt &&
+    !run.deleteCleanupDispatchedAt &&
+    !run.suppressAnnounceReason &&
+    !run.suppressCompletionDelivery &&
+    !run.wakeOnDescendantSettle &&
+    !run.lateExecCompletion &&
+    !run.completion?.terminalReply &&
+    !isSubagentResumeStopped(run) &&
+    resolveSubagentChildAuthority(run).status === "verified" &&
+    (!delivery ||
+      (delivery.status === "pending" &&
+        !delivery.requesterDelivery &&
+        !delivery.announcedAt &&
+        !delivery.deliveredAt &&
+        !delivery.enqueuedAt &&
+        !delivery.attemptCount)) &&
+    (!wake ||
+      (wake.status === "pending" &&
+        !wake.attemptCount &&
+        !wake.privateInput &&
+        wake.batchRunIds?.length === 1 &&
+        wake.batchRunIds[0] === run.runId)),
+  );
+}
+
+function hasLiveCompletionCustody(run: SubagentRunRecord) {
+  if (subagentRuns.isCompletionAuthorityRetired(run)) {
+    return false;
+  }
+  try {
+    return subagentRuns.runWithCompletionAuthority(run, (authority) => Boolean(authority));
+  } catch {
+    return false;
+  }
+}
+
+export function checkpointActions(
+  run: SubagentRunRecord,
+  acknowledgment?: string,
+): SubagentRecoveryAction[] {
+  if (isUndispatchedFailure(run) && run.recovery === "undispatched") {
+    return ["retry"];
+  }
+  if (!isRecoverablePause(run)) {
+    return [];
+  }
+  const actions: SubagentRecoveryAction[] = [];
+  if (run.recovery === "checkpoint") {
+    actions.push("resume");
+  } else if (run.recovery === "retryable") {
+    actions.push("retry");
+  } else if (run.recovery !== "exhausted") {
+    return [];
+  }
+  if (
+    acknowledgment &&
+    hasLiveCompletionCustody(run) &&
+    (!run.requesterSettleWake ||
+      run.requesterSettleWake.pauseNotice?.acknowledgment === acknowledgment)
+  ) {
+    actions.push("takeover");
+  }
+  return actions;
+}
+
+export function currentRecoveryPause(
+  expected: SubagentRunRecord,
+  state: SubagentRunRecord["recovery"],
+) {
+  const current = getCurrentSubagentRunOwner(subagentRuns, expected);
+  return current &&
+    current.recovery === state &&
+    (isRecoverablePause(current) || isUndispatchedFailure(current)) &&
+    isSameSubagentRunOwner(
+      current,
+      getLatestLiveSubagentRunByChildSessionKey(
+        current.childSessionKey,
+        undefined,
+        current.childAgentId,
+      ),
+    )
+    ? current
+    : undefined;
+}
+
+export async function transitionRecoveryAttempt(
+  expected: SubagentRunRecord,
+  from: NonNullable<SubagentRunRecord["recovery"]>,
+  to: NonNullable<SubagentRunRecord["recovery"]>,
+  assertCurrent: () => void,
+  attempt: NonNullable<SubagentRunRecord["recoveryAttempt"]>,
+) {
+  const guard = () => {
+    assertCurrent();
+    if (!currentRecoveryPause(expected, from)) {
+      throw new SubagentRegistryMutationRejectedError("The paused task has changed.");
+    }
+  };
+  await mutateSubagentRuns(
+    [expected.runId],
+    (rows) => {
+      guard();
+      const run = rows.get(expected.runId);
+      if (!run || run.recovery !== from || !isSameSubagentRunOwner(run, expected)) {
+        throw new SubagentRegistryMutationRejectedError("The paused task has changed.");
+      }
+      return {
+        value: undefined,
+        postimages: new Map([[run.runId, { ...run, recovery: to, recoveryAttempt: attempt }]]),
+      };
+    },
+    { runs: subagentRuns, assertCurrent: guard },
+  );
+}

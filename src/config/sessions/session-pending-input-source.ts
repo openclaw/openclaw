@@ -179,12 +179,42 @@ function readQueuedRunInput(scope: PendingInputScope, runId: string) {
   );
 }
 
-export async function readUnreadSubagentTask(scope: PendingInputScope, taskRunId: string) {
-  const row = await readQueuedRunInput(scope, taskRunId);
+export async function readUnreadSubagentTask(
+  scope: PendingInputScope,
+  taskRunId: string,
+  mode: "queued" | "failed" = "queued",
+) {
+  const row =
+    mode === "queued"
+      ? await readQueuedRunInput(scope, taskRunId)
+      : await readPendingInputSource(
+          scope,
+          taskRunId + ":user",
+          true,
+          true,
+          ({ current, pending, completion }) =>
+            current &&
+            !completion &&
+            pending?.run_id === taskRunId &&
+            pending.state === "cancelled" &&
+            pending.end_cause === "failed" &&
+            pending.consumed_event_id === null
+              ? pending
+              : undefined,
+        );
   if (!row) {
     return undefined;
   }
-  const { content, provenance } = parseSessionPendingInputMessage(row.message_json);
+  const message = parseSessionPendingInputMessage(row.message_json);
+  const { content, provenance } = message;
+  if (
+    mode === "failed" &&
+    (typeof content !== "string" ||
+      readMessageIdempotencyKey(message) !== row.idempotency_key ||
+      message["__openclaw"]?.media !== undefined)
+  ) {
+    return undefined;
+  }
   if (
     provenance?.sourceTool
       ? provenance.sourceTool !== "sessions_spawn"

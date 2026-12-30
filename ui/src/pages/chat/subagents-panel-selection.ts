@@ -57,6 +57,19 @@ export class SubagentsPanelSelection {
     return Boolean(this.snapshot?.hasCompleteRoster && !this.missingInspection);
   }
 
+  get selectedSession(): GatewaySessionRow | undefined {
+    if (!this.target || this.snapshot?.error) {
+      return undefined;
+    }
+    const check = this.missingInspection;
+    return (
+      this.placements.get(this.target.key)?.session ??
+      (check?.settled && !check.invalidated && check.anchor
+        ? (check.session ?? undefined)
+        : undefined)
+    );
+  }
+
   select(key: string | null, agentId?: string): void {
     const target = key
       ? {

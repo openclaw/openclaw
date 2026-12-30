@@ -14,6 +14,7 @@ import {
 import type { SubagentKillSession } from "../registry/subagent-control-session.js";
 import {
   clearDeliveryState,
+  consumeSubagentPauseNotice,
   ensureCompletionState,
   disarmDiscardedRun,
   isTerminalDiscardedSubagentRun,
@@ -202,6 +203,10 @@ function planTerminalCompletion(
   }
   const entry = structuredClone(currentEntry);
   const heldReply = getHeldSubagentReply(currentEntry);
+  if (completeParams.parentTakeover) {
+    consumeSubagentPauseNotice(entry);
+    entry.recovery = "takeover";
+  }
   let suppressSessionEffects =
     prepared.suppressSessionEffects || entry.execution.suppressSessionEffects === true;
   let replacedProvisionalKill = false;

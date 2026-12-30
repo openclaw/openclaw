@@ -156,7 +156,11 @@ export async function claimSubagentYieldInRuns(params: {
       if (entry.waitForMessage) {
         return { value: { messageWaitRegistered } };
       }
-      const next = { ...entry, waitForMessage: true as const };
+      const next: SubagentRunRecord = {
+        ...entry,
+        waitForMessage: true,
+        recovery: messageWaitRegistered ? "checkpoint" : undefined,
+      };
       if (messageWaitRegistered && !entry.requesterSettleWake?.pauseNotice) {
         next.requesterSettleWake = {
           ...resetRequesterSettleWakeRetry(entry.requesterSettleWake),

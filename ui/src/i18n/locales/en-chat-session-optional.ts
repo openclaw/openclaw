@@ -291,6 +291,16 @@ const catalog = {
       statusModified: "Modified",
     },
     subagentsPanel: {
+      recovery: {
+        resume: "Resume",
+        retry: "Retry",
+        takeover: "Parent takeover",
+        forChild: "{action}: {name}",
+        accepted: "Recovery request accepted.",
+        refused: "This run can’t be recovered.",
+        uncertain: "Couldn’t confirm recovery. The request wasn’t repeated.",
+        checkAgain: "Check again",
+      },
       nativeTitle: "Live subagents",
       nativeCoverage: "Current subagent activity. Saved history isn’t included.",
       nativeEmpty: "No live subagents yet.",

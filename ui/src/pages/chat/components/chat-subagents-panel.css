@@ -103,6 +103,22 @@
   overflow: hidden;
 }
 
+.chat-subagents__recovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: var(--control-ui-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.chat-subagents__recovery [role="alert"] {
+  color: var(--danger);
+}
+
 .chat-subagent-detail__header {
   flex-shrink: 0;
   padding: 9px 13px 13px;
@@ -148,6 +164,7 @@
 }
 
 @media (pointer: coarse) {
+  .chat-subagents__recovery button,
   .chat-subagents__open,
   .chat-subagents__finished-toggle,
   .chat-subagent-detail__back {

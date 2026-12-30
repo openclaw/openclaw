@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { Errored, Loading, Show, createMemo, createSignal, latest, onSettled } from "solid-js";
+import { Errored, For, Loading, Show, createMemo, createSignal, latest, onSettled } from "solid-js";
 import type { ChatInputRegion } from "../../../app/chat-input-owner.ts";
 import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -311,6 +311,77 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
           ? "chat.subagentsPanel.showMoreWorking"
           : "chat.subagentsPanel.showMoreFinished",
       );
+    const RecoveryControls = () => {
+      const offer = () => {
+        const result = data().recovery?.result;
+        return result?.status === "available" && result.target && result.actions.length
+          ? result
+          : undefined;
+      };
+      const message = () => {
+        const state = data().recovery;
+        if (state?.notice === "uncertain") {
+          return t("chat.subagentsPanel.recovery.uncertain");
+        }
+        if (state?.result?.status === "accepted") {
+          return t("chat.subagentsPanel.recovery.accepted");
+        }
+        return (
+          state?.reason ||
+          (state?.notice === "refused" && t("chat.subagentsPanel.recovery.refused"))
+        );
+      };
+      return (
+        <Show when={props.presented && (offer() || message() || data().recovery?.readError)}>
+          <div
+            class="chat-subagents__recovery"
+            aria-busy={data().recovery?.pending ? "true" : "false"}
+          >
+            <Show when={message()}>{(notice) => <span role="status">{notice()}</span>}</Show>
+            <Show when={data().recovery?.readError}>
+              {(error) => (
+                <>
+                  <span role="alert">{error()}</span>
+                  <button
+                    class="btn btn--sm"
+                    type="button"
+                    onClick={() => data().refreshRecovery()}
+                  >
+                    {t("chat.subagentsPanel.recovery.checkAgain")}
+                  </button>
+                </>
+              )}
+            </Show>
+            <Show when={offer()} keyed>
+              {(inspected) => (
+                <For each={inspected.actions}>
+                  {(action) => {
+                    const label = () => t(`chat.subagentsPanel.recovery.${action}`);
+                    return (
+                      <button
+                        class="btn btn--sm"
+                        type="button"
+                        aria-label={t("chat.subagentsPanel.recovery.forChild", {
+                          action: label(),
+                          name: resolveSessionDisplayName(
+                            data().recovery?.request.key ?? "",
+                            data().selection.selectedSession,
+                          ),
+                        })}
+                        disabled={data().recovery?.pending === true}
+                        onClick={() => void data().recover(inspected, action)}
+                      >
+                        {label()}
+                      </button>
+                    );
+                  }}
+                </For>
+              )}
+            </Show>
+          </div>
+        </Show>
+      );
+    };
     const PageNotice = (notice: { scrollPort?: () => HTMLElement | undefined }) => {
       let retryFocus: HTMLButtonElement | undefined;
       return (
@@ -623,27 +694,30 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
               return () => owner.inspect(null);
             });
             return (
-              <openclaw-chat-pane
-                class="chat-subagents__detail-pane"
-                prop:paneId={props.paneId}
-                prop:presentationId={identity}
-                prop:sessionKey={selected()!.key}
-                prop:agentId={selected()!.agentId}
-                prop:inputRegion={props.inputRegion}
-                prop:viewport={{ mergedChrome: props.mobile === true }}
-                prop:compact={true}
-                prop:active={false}
-                prop:presented={props.presented}
-                prop:subagentReader={{
-                  component: SubagentReaderHeader,
-                  onBack: () => setSelected(null),
-                }}
-                prop:onPaneSessionChange={(
-                  _paneId: string,
-                  key: string,
-                  options?: PaneSessionChangeOptions,
-                ) => props.onSessionSelect?.(key, options)}
-              />
+              <>
+                <openclaw-chat-pane
+                  class="chat-subagents__detail-pane"
+                  prop:paneId={props.paneId}
+                  prop:presentationId={identity}
+                  prop:sessionKey={selected()!.key}
+                  prop:agentId={selected()!.agentId}
+                  prop:inputRegion={props.inputRegion}
+                  prop:viewport={{ mergedChrome: props.mobile === true }}
+                  prop:compact={true}
+                  prop:active={false}
+                  prop:presented={props.presented}
+                  prop:subagentReader={{
+                    component: SubagentReaderHeader,
+                    onBack: () => setSelected(null),
+                  }}
+                  prop:onPaneSessionChange={(
+                    _paneId: string,
+                    key: string,
+                    options?: PaneSessionChangeOptions,
+                  ) => props.onSessionSelect?.(key, options)}
+                />
+                <RecoveryControls />
+              </>
             );
           }}
         </Show>
