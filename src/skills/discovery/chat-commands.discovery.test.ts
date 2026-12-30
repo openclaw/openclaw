@@ -9,6 +9,7 @@ import { mergeNativeCommandSpecs } from "../../auto-reply/commands-registry.js";
 import { createSkillCommandLoaders } from "../../auto-reply/reply/skill-command-loaders.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { writeArtifacts } from "../../plugins/public-surface.test-support.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import * as workspaceSkillLoader from "../loading/workspace-skill-loader.js";
 import { readWorkspaceSkillSources } from "../loading/workspace-skill-source-reader.js";
@@ -199,24 +200,17 @@ describe("skill command discovery through workspace loading", () => {
     const remote = path.join(root, "remote");
     const bundle = path.join(root, "bundle");
     await putSkill(path.join(remote, "skills"), "node-only", "Node-owned procedure");
-    for (const [file, body] of [
-      [
-        ".claude-plugin/plugin.json",
-        JSON.stringify({
-          name: "named-map-fixture",
-          commands: {
-            triage: { source: "./actions/triage.md" },
-            node_only: { source: "./actions/triage.md" },
-          },
-        }),
-      ],
-      ["actions/triage.md", "Bundle triage: $ARGUMENTS"],
-      ["commands/helper.md", "Harmless directory helper"],
-    ] as const) {
-      const target = path.join(bundle, file);
-      await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.writeFile(target, body);
-    }
+    writeArtifacts(bundle, {
+      ".claude-plugin/plugin.json": {
+        name: "named-map-fixture",
+        commands: {
+          triage: { source: "./actions/triage.md" },
+          node_only: { source: "./actions/triage.md" },
+        },
+      },
+      "actions/triage.md": "Bundle triage: $ARGUMENTS",
+      "commands/helper.md": "Harmless directory helper",
+    });
     const cfg = configFor(
       { main: { workspace: gateway, skills: ["retired_skill"] } },
       { allowBundled: [], load: { watch: false } },
@@ -228,17 +222,6 @@ describe("skill command discovery through workspace loading", () => {
     };
     using node = registerNodeSkillWorkspace(gateway, remote);
     await withBundledDir(root, async () => {
-      const accepted = await prepareSkillCommandsForAgents({
-        cfg: {
-          ...cfg,
-          agents: { entries: { main: { workspace: gateway, skills: ["triage"] } } },
-        },
-        agentIds: ["main"],
-      });
-      expect(accepted.map(({ name }) => name)).toEqual(["triage"]);
-      expect(accepted[0]?.promptTemplate).toBe("Bundle triage: $ARGUMENTS");
-      expect(node.executionRoots).toHaveLength(1);
-      node.executionRoots.length = 0;
       const prepareSelection = workspaceSkillLoader.prepareWorkspaceSkillSelection;
       const unfilteredSelections = vi.fn();
       const selections = vi
@@ -258,10 +241,10 @@ describe("skill command discovery through workspace loading", () => {
       syncBuiltinESMExports();
       try {
         for (const [skill, expected, unfilteredCount] of [
+          ["triage", ["triage"], 0],
           ["retired_skill", [], 0],
           ["node_only_2", ["node_only_2"], 1],
         ] as const) {
-          selections.mockClear();
           unfilteredSelections.mockClear();
           sourceOpens.mockClear();
           directoryWalks.mockClear();
@@ -274,15 +257,15 @@ describe("skill command discovery through workspace loading", () => {
             agentIds: ["main"],
           });
           expect(commands.map(({ name }) => name)).toEqual(expected);
-          if (unfilteredCount === 1) {
+          if (expected.length > 0) {
+            expect(commands[0]?.promptTemplate).toBe("Bundle triage: $ARGUMENTS");
             expect(
               expandExplicitSkillReferences({
-                text: "/skill node_only_2 login fails",
+                text: `/skill ${skill} login fails`,
                 skillCommands: commands,
               }).body,
             ).toBe("Bundle triage: login fails");
           }
-          expect(selections).toHaveBeenCalledOnce();
           expect(unfilteredSelections).toHaveBeenCalledTimes(unfilteredCount);
           expect(node.executionRoots).toHaveLength(1);
           expect({

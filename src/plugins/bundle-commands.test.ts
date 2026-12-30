@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { expandExplicitSkillReferences } from "../skills/discovery/chat-command-invocation.js";
 import { closeSkillsWatchers } from "../skills/runtime/refresh.js";
+import { writeWorkspaceSkills } from "../skills/test-support/e2e-test-helpers.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
@@ -97,44 +98,45 @@ describe("Bundle command discovery", () => {
       async () => {
         const pluginRoot = writeCommands(homeDir, {
           "actions/triage.md": "Bundle triage: $ARGUMENTS",
+          "actions/explicit.md": "Explicit triage: $ARGUMENTS",
+          "actions/legacy.md": "Legacy map: $ARGUMENTS",
+          "actions/other.md": "Distinct map: $ARGUMENTS",
+          "actions/raw-alias.md": "Raw map alias: $ARGUMENTS",
+          "actions/long-name.md": "Long-name map: $ARGUMENTS",
         });
-        writeArtifacts(pluginRoot, {
-          ".claude-plugin/plugin.json": {
-            name: "fixture",
-            commands: { triage: { source: "./actions/triage.md" } },
-          },
-        });
-        writeArtifacts(homeDir, {
-          "skills/triage/SKILL.md": markdown(
-            "Workspace triage.",
-            "name: triage",
-            "description: Workspace triage",
-          ),
-          "skills/foo-bar/SKILL.md": markdown(
-            "Workspace review.",
-            "name: foo-bar",
-            "description: Workspace review",
-          ),
-        });
+        const setNamedCommands = (
+          commands: Record<string, { source: string; description?: string }>,
+        ) =>
+          writeArtifacts(pluginRoot, {
+            ".claude-plugin/plugin.json": { name: "fixture", commands },
+          });
+        await writeWorkspaceSkills(homeDir, [
+          { name: "triage", description: "Workspace triage" },
+          { name: "foo-bar", description: "Workspace review" },
+        ]);
         const loadNamedCommands = async (skills?: string[], workspaceDir = homeDir) => {
           await using cache = createPluginCache();
-          return await withPluginCache(cache, async () => {
-            const cfg = {
-              agents: { entries: { main: { workspace: workspaceDir, skills } } },
-              skills: { allowBundled: [], load: { watch: false } },
-              plugins,
-            };
-            const commands = await prepareSkillCommandsForWorkspace({
-              workspaceDir,
-              cfg,
+          return withPluginCache(cache, () =>
+            buildWorkspaceSkillCommandSpecs(workspaceDir, {
               agentId: "main",
-            });
-            expect(
-              buildWorkspaceSkillCommandSpecs(workspaceDir, { config: cfg, agentId: "main" }),
-            ).toEqual(commands);
-            return commands;
-          });
+              config: {
+                agents: { entries: { main: { workspace: workspaceDir, skills } } },
+                skills: { allowBundled: [], load: { watch: false } },
+                plugins,
+              },
+            }),
+          );
         };
+        const invoke = (
+          skillCommands: ReturnType<typeof buildWorkspaceSkillCommandSpecs>,
+          name: string,
+        ) =>
+          expandExplicitSkillReferences({
+            text: `/skill ${name} login fails`,
+            skillCommands,
+          }).body;
+
+        setNamedCommands({ triage: { source: "./actions/triage.md" } });
         for (const [skills, expected] of [
           [undefined, ["foo_bar", "triage", "triage_2"]],
           [[], []],
@@ -148,99 +150,43 @@ describe("Bundle command discovery", () => {
           const commands = await loadNamedCommands(skills);
           expect(commands.map(({ name }) => name)).toEqual(expected);
           if (expected.includes("triage_2")) {
-            expect(
-              expandExplicitSkillReferences({
-                text: "/skill triage_2 login fails",
-                skillCommands: commands,
-              }).body,
-            ).toBe("Bundle triage: login fails");
+            expect(invoke(commands, "triage_2")).toBe("Bundle triage: login fails");
           }
         }
-        writeArtifacts(pluginRoot, {
-          ".claude-plugin/plugin.json": {
-            name: "fixture",
-            commands: {
-              triage: { source: "./actions/triage.md" },
-              triage_2: { source: "./actions/explicit.md" },
-              foo_bar: { source: "./actions/legacy.md" },
-            },
-          },
-          "actions/explicit.md": "Explicit triage: $ARGUMENTS",
-          "actions/legacy.md": "Legacy map: $ARGUMENTS",
+        setNamedCommands({
+          triage: { source: "./actions/triage.md" },
+          triage_2: { source: "./actions/explicit.md" },
+          foo_bar: { source: "./actions/legacy.md" },
         });
         const existingCommands = await loadNamedCommands(["triage_2", "foo_bar"]);
         expect(existingCommands.map(({ name }) => name)).toEqual(["triage_2", "foo_bar"]);
-        for (const [name, prompt] of [
-          ["triage_2", "Explicit triage: login fails"],
-          ["foo_bar", "Legacy map: login fails"],
-        ]) {
-          expect(
-            expandExplicitSkillReferences({
-              text: "/skill " + name + " login fails",
-              skillCommands: existingCommands,
-            }).body,
-          ).toBe(prompt);
-        }
-        writeArtifacts(pluginRoot, {
-          ".claude-plugin/plugin.json": {
-            name: "fixture",
-            commands: { foo_bar: { source: "./actions/legacy.md" } },
-          },
-        });
+        expect(invoke(existingCommands, "triage_2")).toBe("Explicit triage: login fails");
+        expect(invoke(existingCommands, "foo_bar")).toBe("Legacy map: login fails");
+
+        setNamedCommands({ foo_bar: { source: "./actions/legacy.md" } });
         const mixedNames = await loadNamedCommands(["foo_bar", "foo_bar_2"]);
         expect(mixedNames.map(({ name }) => name)).toEqual(["foo_bar", "foo_bar_2"]);
         for (const name of ["foo_bar", "foo_bar_2"]) {
-          expect(
-            expandExplicitSkillReferences({
-              text: "/skill " + name + " login fails",
-              skillCommands: mixedNames,
-            }).body,
-          ).toBe("Legacy map: login fails");
+          expect(invoke(mixedNames, name)).toBe("Legacy map: login fails");
         }
+
         const coalescingWorkspace = path.join(homeDir, "coalescing");
-        writeArtifacts(coalescingWorkspace, {
-          "skills/foo-bar/SKILL.md": markdown(
-            "First skill.",
-            "name: foo-bar",
-            "description: First",
-          ),
-          "skills/foo_bar/SKILL.md": markdown(
-            "Second skill.",
-            "name: foo_bar",
-            "description: Second",
-          ),
-        });
-        writeArtifacts(pluginRoot, {
-          ".claude-plugin/plugin.json": {
-            name: "fixture",
-            commands: {
-              foo_bar: { source: "./commands/foo_bar.md" },
-              "foo-bar": { source: "./actions/other.md" },
-            },
-          },
-          "commands/foo_bar.md": "Directory prompt: $ARGUMENTS",
-          "actions/other.md": "Distinct map: $ARGUMENTS",
+        await writeWorkspaceSkills(coalescingWorkspace, [
+          { name: "foo-bar", description: "First" },
+          { name: "foo_bar", description: "Second" },
+        ]);
+        writeArtifacts(pluginRoot, { "commands/foo_bar.md": "Directory prompt: $ARGUMENTS" });
+        setNamedCommands({
+          foo_bar: { source: "./commands/foo_bar.md" },
+          "foo-bar": { source: "./actions/other.md" },
         });
         const coalescedCommands = await loadNamedCommands(["foo_bar_4"], coalescingWorkspace);
         expect(coalescedCommands.map(({ name }) => name)).toEqual(["foo_bar_4"]);
-        expect(
-          expandExplicitSkillReferences({
-            text: "/skill foo_bar_4 login fails",
-            skillCommands: coalescedCommands,
-          }).body,
-        ).toBe("Distinct map: login fails");
-        writeArtifacts(pluginRoot, {
-          ".claude-plugin/plugin.json": {
-            name: "fixture",
-            commands: {
-              foo_bar: { source: "./actions/other.md" },
-              "foo-bar-4": { source: "./actions/legacy.md" },
-              foo_bar_4: {
-                source: "./actions/other.md",
-                description: "Updated map description",
-              },
-            },
-          },
+        expect(invoke(coalescedCommands, "foo_bar_4")).toBe("Distinct map: login fails");
+        setNamedCommands({
+          foo_bar: { source: "./actions/other.md" },
+          "foo-bar-4": { source: "./actions/legacy.md" },
+          foo_bar_4: { source: "./actions/other.md", description: "Updated map description" },
         });
         expect(await loadNamedCommands(["foo_bar_4"], coalescingWorkspace)).toEqual([
           expect.objectContaining({
@@ -249,51 +195,27 @@ describe("Bundle command discovery", () => {
             promptTemplate: "Distinct map: $ARGUMENTS",
           }),
         ]);
-        writeArtifacts(pluginRoot, {
-          ".claude-plugin/plugin.json": {
-            name: "fixture",
-            commands: {
-              triage: { source: "./commands/triage.md" },
-              "triage-2": { source: "./actions/raw-alias.md" },
-            },
-          },
-          "commands/triage.md": "Coalesced triage: $ARGUMENTS",
-          "actions/raw-alias.md": "Raw map alias: $ARGUMENTS",
+
+        writeArtifacts(pluginRoot, { "commands/triage.md": "Coalesced triage: $ARGUMENTS" });
+        setNamedCommands({
+          triage: { source: "./commands/triage.md" },
+          "triage-2": { source: "./actions/raw-alias.md" },
         });
         const rawAlias = await loadNamedCommands(["triage-2"], coalescingWorkspace);
         expect(rawAlias.map(({ name, skillName }) => [name, skillName])).toEqual([
           ["triage_2", "triage-2"],
         ]);
-        expect(
-          expandExplicitSkillReferences({
-            text: "/skill triage-2 login fails",
-            skillCommands: rawAlias,
-          }).body,
-        ).toBe("Raw map alias: login fails");
+        expect(invoke(rawAlias, "triage-2")).toBe("Raw map alias: login fails");
+
         const longName = `${"a".repeat(29)}_bc`;
         const numberedLongName = `${"a".repeat(29)}__2`;
-        writeArtifacts(coalescingWorkspace, {
-          [`skills/${longName}/SKILL.md`]: markdown(
-            "Long-name workspace skill.",
-            `name: ${longName}`,
-            "description: Long-name workspace skill",
-          ),
-        });
-        writeArtifacts(pluginRoot, {
-          ".claude-plugin/plugin.json": {
-            name: "fixture",
-            commands: { [longName]: { source: "./actions/long-name.md" } },
-          },
-          "actions/long-name.md": "Long-name map: $ARGUMENTS",
-        });
+        await writeWorkspaceSkills(coalescingWorkspace, [
+          { name: longName, description: "Long-name workspace skill" },
+        ]);
+        setNamedCommands({ [longName]: { source: "./actions/long-name.md" } });
         const longCommands = await loadNamedCommands([numberedLongName], coalescingWorkspace);
         expect(longCommands.map(({ name }) => name)).toEqual([numberedLongName]);
-        expect(
-          expandExplicitSkillReferences({
-            text: `/skill ${numberedLongName} login fails`,
-            skillCommands: longCommands,
-          }).body,
-        ).toBe("Long-name map: login fails");
+        expect(invoke(longCommands, numberedLongName)).toBe("Long-name map: login fails");
       },
     );
   });

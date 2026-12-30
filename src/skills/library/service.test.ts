@@ -7,6 +7,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { SKILL_LIBRARY_MAX_FILE_BYTES } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
+import { writeArtifacts } from "../../plugins/public-surface.test-support.js";
 import {
   closeOpenClawStateDatabaseAsync as closeDatabase,
   openOpenClawStateDatabase as openDatabase,
@@ -61,20 +62,13 @@ it("resolves /skill by the Skill Library import slug while keeping the generated
   const pin = expectDefined(pins[0], "selected library skill");
   const entries = loadSelection(pins, options);
   const bundle = path.join(stateDir, "bundle");
-  for (const [file, body] of [
-    [
-      ".claude-plugin/plugin.json",
-      JSON.stringify({
-        name: "slug-collision",
-        commands: { triage: { source: "./actions/triage.md" } },
-      }),
-    ],
-    ["actions/triage.md", "Bundle triage: $ARGUMENTS"],
-  ] as const) {
-    const target = path.join(bundle, file);
-    await fs.mkdir(path.dirname(target), { recursive: true });
-    await fs.writeFile(target, body);
-  }
+  writeArtifacts(bundle, {
+    ".claude-plugin/plugin.json": {
+      name: "slug-collision",
+      commands: { triage: { source: "./actions/triage.md" } },
+    },
+    "actions/triage.md": "Bundle triage: $ARGUMENTS",
+  });
   const commands = buildCommandSpecs(stateDir, {
     entries: [...entries, createFixtureSkillEntry("triage")],
     skillFilter: [pin.name, "triage_2"],
