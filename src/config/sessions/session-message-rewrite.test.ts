@@ -11,7 +11,10 @@ import {
   enrichAssistantTranscriptMediaForRun,
   publishAssistantTranscriptRewrite,
 } from "../../gateway/server-methods/chat-transcript-persistence.js";
-import { runWithSqliteBusyTimeout } from "../../infra/sqlite-busy-timeout.js";
+import {
+  readSqliteBusyTimeout,
+  runWithSqliteBusyTimeout,
+} from "../../infra/sqlite-busy-timeout.js";
 import { withSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import { runWithSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import { createSqliteWorkerTransferCollector } from "../../infra/sqlite-worker-transfer.js";
@@ -160,7 +163,13 @@ lockedAppend("refreshes a locked append without rereading its prefix (%s)", asyn
       blocker.exec("BEGIN IMMEDIATE");
     }
     const exec = db.exec.bind(db);
-    using execution = vi.spyOn(db, "exec").mockImplementation((query) => {
+    const initialTimeout = readSqliteBusyTimeout(db);
+    const beginTimeouts: number[] = [];
+    using execution = vi.spyOn(db, "exec");
+    execution.mockImplementation((query) => {
+      if (query === "BEGIN IMMEDIATE") {
+        beginTimeouts.push(readSqliteBusyTimeout(db));
+      }
       if (query === "COMMIT" && busyAt === "commit") {
         blocker.exec("BEGIN IMMEDIATE");
       }
@@ -175,8 +184,6 @@ lockedAppend("refreshes a locked append without rereading its prefix (%s)", asyn
       }
       exec(query);
     });
-    const attempts = () =>
-      execution.mock.calls.filter(([query]) => query === "BEGIN IMMEDIATE").length;
     try {
       const commit = () =>
         withSqliteWorkerOperationAdmission({ port: port1 }, () =>
@@ -184,12 +191,16 @@ lockedAppend("refreshes a locked append without rereading its prefix (%s)", asyn
         );
       if (busyAt === "commit" || busyAt === "persistent") {
         expect(commit).toThrow(expect.objectContaining({ errcode: 5 }));
-        expect(attempts()).toBe(busyAt === "commit" ? 1 : 2);
+        expect(beginTimeouts).toEqual(
+          busyAt === "commit" ? [initialTimeout] : [initialTimeout, 250],
+        );
+        expect(readSqliteBusyTimeout(db)).toBe(initialTimeout);
         expect(f.rows()).toEqual(before);
         return;
       }
       commit();
-      expect(attempts()).toBe(busyAt === "begin" ? 2 : 1);
+      expect(beginTimeouts).toEqual(busyAt === "begin" ? [initialTimeout, 250] : [initialTimeout]);
+      expect(readSqliteBusyTimeout(db)).toBe(initialTimeout);
       expect(sql.rowCounts.payload).toBe(before.length + 1);
       expect(committed?.snapshot).toEqual({
         kind: "current",

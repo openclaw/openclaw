@@ -1,7 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
-import { sqliteErrorCode, sqliteExtendedResultCode } from "../../infra/sqlite-error-diagnostics.js";
+import { runWithSqliteBusyTimeout } from "../../infra/sqlite-busy-timeout.js";
+import { retryBusyWorkerBegin } from "../../infra/sqlite-worker-admission-retry.js";
 import type { SqliteWorkerBackend } from "../../infra/sqlite-worker-contract.js";
 import {
   readSessionTranscriptRunId,
@@ -285,28 +286,14 @@ function writeLockedTranscript<T>(
   context: AgentWorkerOperationContext,
   write: (database: OpenClawAgentDatabase) => T,
 ): T {
-  let entered = false;
-  const attempt = () =>
-    context.writeTransaction("session.transcript.locked-write", "Locked transcript", (database) => {
-      entered = true;
-      return write(database);
-    });
-  try {
-    return attempt();
-  } catch (error) {
-    if (
-      entered ||
-      sqliteErrorCode(error) !== "ERR_SQLITE_ERROR" ||
-      sqliteExtendedResultCode(error) !== 5
-    ) {
-      throw error;
-    }
-    const { db } = context.open();
-    if (isPostgresSqlConnection(db) || !db.isOpen || db.isTransaction) {
-      throw error;
-    }
-    return attempt();
-  }
+  const database = context.open();
+  return retryBusyWorkerBegin(database, write, (operation, busyTimeoutMs) => {
+    const run = () =>
+      context.writeTransaction("session.transcript.locked-write", "Locked transcript", operation);
+    return busyTimeoutMs === undefined || isPostgresSqlConnection(database.db)
+      ? run()
+      : runWithSqliteBusyTimeout(database.db, busyTimeoutMs, run);
+  });
 }
 
 function commitLockedTranscript(
