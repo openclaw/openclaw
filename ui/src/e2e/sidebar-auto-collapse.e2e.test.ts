@@ -84,7 +84,7 @@ async function openChat(page: Page, sessionKey = SESSION_KEY) {
 
 function sideLayout(
   main: "conversation" | "workspace",
-  side: "conversation" | "workspace",
+  side: "conversation" | "workspace" | "dashboard",
   width: number,
 ): SidebarLayout {
   return {
@@ -760,6 +760,30 @@ suite.define(() => {
     );
   });
 
+  it.each([960, 991])("folds Sessions at %i px before the chat route arrives", async (width) => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width, height: HEIGHT } },
+      async ({ page }) => {
+        const held: string[] = [];
+        await page.route("**/assets/chat-route-entry-*.js", (route) => {
+          held.push(route.request().url());
+        });
+        await seedChatSettings(page, suite.server.baseUrl, {
+          sidebarSessionLayouts: { [SESSION_KEY]: conversationMain(430) },
+        });
+        await installMockGateway(page, {
+          sessionKey: SESSION_KEY,
+          awaitInitialRoster: false,
+          featureMethods: ["chat.metadata", "chat.startup", "chat.history", "chat.send"],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, SESSION_KEY));
+        await expect.poll(() => held.length).toBeGreaterThan(0);
+        await expectSidebar(page, "collapsed");
+        expect(await page.locator("openclaw-chat-pane").count()).toBe(0);
+      },
+    );
+  });
+
   it("fits a restored chat panel before its lazy region arrives", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 991, height: HEIGHT } },
@@ -793,6 +817,22 @@ suite.define(() => {
         await expectSidebar(page, "collapsed");
         await page.locator(".chat-pane__panels-toggle").first().click();
         await expectSidebar(page, "open");
+      },
+    );
+  });
+
+  it("releases the restored reservation when the pane has no side panel", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 991, height: HEIGHT } },
+      async ({ page }) => {
+        await seedChatSettings(page, suite.server.baseUrl, {
+          sidebarSessionLayouts: { [SESSION_KEY]: sideLayout("conversation", "dashboard", 430) },
+        });
+        await openChat(page);
+        await expectSidebar(page, "open");
+        expect(await page.locator("openclaw-chat-sidebar-region .side-panel__panel").count()).toBe(
+          0,
+        );
       },
     );
   });

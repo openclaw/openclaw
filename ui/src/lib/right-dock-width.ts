@@ -122,6 +122,13 @@ export function reserveRestoredPanel(reservation: ChatPanelReservation | null) {
   restoredChatPanel = reservation;
 }
 
+export function retireRestoredPanel() {
+  if (restoredChatPanel) {
+    restoredChatPanel = null;
+    chatPanelListeners.forEach((listener) => listener());
+  }
+}
+
 export function hasChatPanel() {
   return chatPanels.size > 0 || restoredChatPanel !== null;
 }
