@@ -340,8 +340,11 @@ export async function auditSystemdUnit(
     const upstream = managerControllers ?? [];
     const advice = [];
     if (missing.length) {
+      const impact = missing.includes("cpu")
+        ? "Agent exec cgroup placement is unavailable. Disk-heavy commands can compete with the Gateway."
+        : "Missing IO or memory alone does not disable CPU weighting.";
       advice.push(
-        `Agent exec isolation is unavailable (Gateway controllers missing: ${missing.join(", ")}). Disk-heavy commands can compete with the Gateway; shared sampled memory protection remains.`,
+        `Gateway controllers missing: ${missing.join(", ")}. ${impact} Shared sampled memory protection remains.`,
       );
     }
     if (upstream.length) {

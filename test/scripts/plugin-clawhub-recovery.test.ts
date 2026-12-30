@@ -37,6 +37,7 @@ function render(
     `globalThis.fetch = async (url, init) => {
     if (init?.method === "POST") throw new Error("Unexpected mutation");
     const name = decodeURIComponent(new URL(url).pathname.split("/")[4]);
+    if (url.endsWith(encodeURIComponent(name))) return Response.json({ package: { tags: { beta: "2026.9.7-beta.10" } } });
     if (name === "@openclaw/done") return Response.json({ name, version: ${JSON.stringify(releaseVersion)}, state: "published" });
     return Response.json({ name, version: ${JSON.stringify(releaseVersion)},
       ...${JSON.stringify(publicationState ?? { state: "failed", recoverable: true })},
@@ -64,6 +65,14 @@ function render(
 }
 
 describe("ClawHub staged publication recovery commands", () => {
+  it("does not print a manual recovery command for a superseded beta", () => {
+    const beta = "2026.9.7-beta.2";
+    const result = render([{ ...pending, version: beta }], "Recover sealed beta", beta);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("beta tag is newer");
+    expect(result.stdout).toBe("");
+  });
+
   it("rejects a version that could escape the generated comment", () => {
     const releaseVersion = "2026.9.7\necho injected";
     const result = render([{ ...pending, version: releaseVersion }], "Recovery", releaseVersion);
@@ -202,6 +211,108 @@ const transactions = {
 };
 
 describe("sealed ClawHub recovery manifest", () => {
+  function sealedBeta() {
+    const sealed = { ...pending, version: "2026.9.7-beta.2" };
+    const manifest = createClawHubRecoveryManifest(
+      { ...transactions, packages: [{ ...transactions.packages[0], version: sealed.version }] },
+      [sealed],
+    );
+    return { sealed, manifest };
+  }
+
+  it.each([
+    [999, 1],
+    [1_000, undefined],
+  ] as const)(
+    "bounds the public beta lookup after %i ms of recovery",
+    async (elapsed, remaining) => {
+      const { sealed, manifest } = sealedBeta();
+      using clock = vi.spyOn(Date, "now").mockReturnValue(0);
+      const delays = new Map<AbortSignal, number>();
+      using timeout = vi.spyOn(AbortSignal, "timeout");
+      timeout.mockImplementation((ms) => {
+        const signal = new AbortController().signal;
+        delays.set(signal, ms);
+        return signal;
+      });
+      const lookups: (number | undefined)[] = [];
+      await expect(
+        executeClawHubRecoveryManifest({
+          manifest,
+          reason: "Recover sealed beta",
+          token: "fixture-token",
+          timeoutMilliseconds: 1_000,
+          report: () => {},
+          fetchImpl: async (input, init) => {
+            expect(init?.method).toBe("GET");
+            const url = input instanceof Request ? input.url : input.toString();
+            if (url.endsWith("/publication")) {
+              clock.mockReturnValue(elapsed);
+              return Response.json({
+                name: sealed.name,
+                version: sealed.version,
+                state: "failed",
+                recoverable: true,
+                attemptId: sealed.attemptId,
+              });
+            }
+            expect(new Headers(init?.headers).has("authorization")).toBe(false);
+            lookups.push(init?.signal ? delays.get(init.signal) : undefined);
+            clock.mockReturnValue(1_000);
+            return Response.json({ package: { tags: {} } });
+          },
+        }),
+      ).rejects.toThrow("ClawHub recovery timed out");
+      expect(lookups).toEqual(remaining === undefined ? [] : [remaining]);
+    },
+  );
+
+  it.each([
+    ["2026.9.7-beta.10", false],
+    ["2026.9.8-beta.1", false],
+    ["unknown", false],
+    ["2026.9.7-beta.1", true],
+  ] as const)("checks the current beta tag %s before recovering", async (beta, allowed) => {
+    const { sealed, manifest } = sealedBeta();
+    const posts: string[] = [];
+    const recovery = executeClawHubRecoveryManifest({
+      manifest,
+      reason: "Recover sealed beta",
+      token: "fixture-token",
+      report: () => {},
+      fetchImpl: async (input, init) => {
+        const url = input instanceof Request ? input.url : input.toString();
+        if (init?.method === "POST") {
+          posts.push(url);
+          return Response.json({
+            ...sealed,
+            recoveredFromAttemptId: sealed.attemptId,
+            attemptId: "successor",
+            publicationStatus: "published",
+          });
+        }
+        if (url.endsWith("/publication")) {
+          return Response.json({
+            name: sealed.name,
+            version: sealed.version,
+            state: "failed",
+            recoverable: true,
+            attemptId: sealed.attemptId,
+          });
+        }
+        expect(url).toBe("https://clawhub.ai/api/v1/packages/%40openclaw%2Fexample");
+        return Response.json({ package: { tags: { beta, latest: "2026.10.1" } } });
+      },
+    });
+    if (allowed) {
+      await expect(recovery).resolves.toMatchObject({ complete: true });
+      expect(posts).toEqual(["https://clawhub.ai/api/v1/publish/attempts/attempt-1/recover"]);
+    } else {
+      await expect(recovery).rejects.toThrow("beta tag");
+      expect(posts).toEqual([]);
+    }
+  });
+
   it("persists an accepted successor when native recovery times out", () => {
     const directory = directories.make("clawhub-recovery-custody-");
     const manifest = createClawHubRecoveryManifest(transactions, [pending]);

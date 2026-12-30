@@ -78,6 +78,8 @@ openclaw update
 openclaw node start
 ```
 
+If `openclaw update` says that a newer OpenClaw release wrote the database, follow [these steps](/reference/database-schemas/integrity-and-recovery#the-gateway-refuses-to-start-with-a-newer-schema-version-error) instead, for a service or a node in a terminal.
+
 **Service added with `npx`.** A node can share the Gateway's copy of OpenClaw in the same profile and state directory. If the installer says they share a copy, it stops before replacing it.
 
 To update both, update the Gateway first. Then run the node command below with the same version.
