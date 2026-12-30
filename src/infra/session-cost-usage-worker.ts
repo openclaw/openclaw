@@ -1399,16 +1399,16 @@ export async function executeUsageCostWorker(
   await settleReadPacing();
   const missingTranscripts: string[] = [];
   const unreadableSelectors: string[] = [];
+  const lostArchives = new Map<string, string>();
   const remainingFiles: UsageCostPendingFile[] = [];
   if (operation.sessionFiles) {
     for (const [index, sessionFile] of operation.sessionFiles.entries()) {
       const file = selectedFiles[index];
-      if (
-        !file ||
-        (file.sourcePath !== sessionFile && disappearedDuringScan.has(file.sourcePath))
-      ) {
+      if (!file) {
         missingTranscripts.push(sessionFile);
-      } else if (remainingPaths.has(file.filePath)) {
+        continue;
+      }
+      if (remainingPaths.has(file.filePath)) {
         remainingFiles.push({
           sessionFile,
           rollupId: file.filePath,
@@ -1416,8 +1416,21 @@ export async function executeUsageCostWorker(
             ? { sourcePath: file.sourcePath }
             : {}),
         });
-      } else if (unreadableRollups.has(file.filePath)) {
+        continue;
+      }
+      const winner = filesByPath.get(file.filePath)!;
+      if (unreadableRollups.has(file.filePath)) {
         unreadableSelectors.push(sessionFile);
+      } else if (
+        winner.sourcePath !== sessionFile &&
+        disappearedDuringScan.has(winner.sourcePath)
+      ) {
+        missingTranscripts.push(sessionFile);
+      } else {
+        continue;
+      }
+      if (winner.kind === "jsonl" && winner.sourcePath !== sessionFile) {
+        lostArchives.set(sessionFile, winner.sourcePath);
       }
     }
   } else {
@@ -1433,6 +1446,7 @@ export async function executeUsageCostWorker(
     changed,
     ...(disappearedDuringScan.size ? { disappearedDuringScan: [...disappearedDuringScan] } : {}),
     ...(missingTranscripts.length ? { missingTranscripts } : {}),
+    ...(lostArchives.size ? { lostArchives } : {}),
     ...(unreadableSelectors.length ? { unreadableSelectors } : {}),
     ...(unreadable.size
       ? {

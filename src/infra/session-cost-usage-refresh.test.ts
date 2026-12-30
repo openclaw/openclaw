@@ -1371,42 +1371,68 @@ it("matches SQLite publications for SQL and packed overviews across scopes", asy
   );
 });
 
-test("reports an unreadable archive to its physical reader during a queued replacement", async ({
-  usage: {
-    files: [selected, physical],
-    refresh,
-    event,
-    request,
-    read,
-    dirty,
-  },
-}) => {
-  const first = event();
-  const replacement = event();
-  refresh
-    .mockImplementationOnce(async (batch) => {
-      await first.promise;
-      batch.onUnreadableTranscripts?.([physical], [selected]);
-      return "refreshed";
-    })
-    .mockImplementationOnce(async () => {
-      await replacement.promise;
-      return "refreshed";
+test.for(["published", "lost again", "unreadable"] as const)(
+  "follows the selected archive through a queued replacement (%s)",
+  async (
+    outcome,
+    {
+      usage: {
+        agentId,
+        files: [selected, physical],
+        refresh,
+        event,
+        request,
+        read,
+        dirty,
+      },
+    },
+  ) => {
+    const warm = await useRealRefresh();
+    await fs.writeFile(selected, usageLine("selected"));
+    await warm({ config, agentId, sessionFiles: [selected] });
+    const unreadable = outcome === "unreadable";
+    const first = event();
+    const replacement = event();
+    refresh
+      .mockImplementationOnce(async (batch) => {
+        await first.promise;
+        batch.onLostArchives?.(new Map([[selected, physical]]));
+        if (unreadable) {
+          batch.onUnreadableTranscripts?.([physical], [selected]);
+          return "refreshed";
+        }
+        batch.onMissingTranscripts?.([selected]);
+        throw new MissingUsageTranscriptsError([physical]);
+      })
+      .mockImplementationOnce(async (batch) => {
+        await replacement.promise;
+        if (outcome === "lost again") {
+          batch.onMissingTranscripts?.([physical]);
+        }
+        return "refreshed";
+      })
+      .mockResolvedValue("refreshed");
+    request({ sessionFiles: [selected] });
+    await tick(0, 1);
+    dirty(physical);
+    const bounded = read(physical, { maxPublicationWaitMs: 100 });
+    const logical = read(selected);
+    const settled = vi.fn();
+    void logical.then(settled, settled);
+    first.resolve();
+    await tick(1, 2);
+    expect(refresh.mock.calls[1]?.[0].sessionFiles).toEqual([physical]);
+    await tick(99, 2);
+    expect((await bounded).cacheStatus.status === "partial").toBe(unreadable);
+    expect(settled).not.toHaveBeenCalled();
+    replacement.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await logical).toMatchObject({
+      summaries: [{ totalTokens: 10, totalCost: 1 }],
+      cacheStatus: { status: outcome === "lost again" ? "partial" : "fresh" },
     });
-  request({ sessionFiles: [selected] });
-  await tick(0, 1);
-  dirty(physical);
-  const bounded = read(physical, { maxPublicationWaitMs: 100 });
-  const logical = read(selected);
-  first.resolve();
-  await tick(1, 2);
-  expect(refresh.mock.calls[1]?.[0].sessionFiles).toEqual([physical]);
-  await tick(99, 2);
-  expect((await bounded).cacheStatus.status).toBe("partial");
-  expect((await logical).cacheStatus.status).toBe("partial");
-  replacement.resolve();
-  await tick(1, 2);
-});
+  },
+);
 
 test("matches SQLite publication loss to the marker requested by the reader", async ({
   usage: { agentId, request, read, refresh, event },

@@ -123,6 +123,11 @@ class UsageCostPublication {
 type UsageCostRefreshWindow = { firstAt: number; lastAt: number };
 type UsageCostRefreshBatch = Map<string, UsageCostRefreshWindow | null | undefined>;
 
+type UsageCostPublicationLoss = {
+  unreadable?: Set<string>;
+  archives?: ReadonlyMap<string, string>;
+};
+
 type UsageCostRefreshState = {
   agentId: string;
   config?: OpenClawConfig;
@@ -135,7 +140,7 @@ type UsageCostRefreshState = {
   publishRequested?: boolean;
   completion?: ReturnType<typeof runQueuedUsageCostRefresh>;
   lossReaders: Set<
-    (files: string[], source: UsageCostRefreshState, unreadable?: ReadonlySet<string>) => void
+    (files: string[], source: UsageCostRefreshState, loss: UsageCostPublicationLoss) => void
   >;
   pendingSessionFiles: Map<string, UsageCostRefreshWindow | null>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
@@ -302,7 +307,9 @@ async function flushPendingUsageCostRefresh(
     return;
   }
   const key = prepared.location.databasePath;
-  const aliases = usagePublicationFiles(prepared.stores);
+  const storeAliases = usagePublicationFiles(prepared.stores);
+  const archives = new Map<string, string[]>();
+  const aliases = (file: string) => archives.get(file) ?? storeAliases(file);
   const selectors = sessionFiles && new Set(sessionFiles);
   const pending = new Map<UsageCostPublication, AbortSignal | undefined>();
   const lost = new Map<string, "missing" | "unreadable">();
@@ -329,8 +336,14 @@ async function flushPendingUsageCostRefresh(
   function recordLoss(
     files: string[],
     source: UsageCostRefreshState,
-    unreadable?: ReadonlySet<string>,
+    { unreadable, archives: failed }: UsageCostPublicationLoss,
   ) {
+    for (const [selector, winner] of failed ?? []) {
+      const group = [...new Set([...aliases(selector), ...aliases(winner)])];
+      for (const file of group) {
+        archives.set(file, group);
+      }
+    }
     for (const file of files) {
       for (const name of aliases(file)) {
         if ((!selectors || selectors.has(name)) && lost.get(name) !== "unreadable") {
@@ -374,7 +387,9 @@ async function flushPendingUsageCostRefresh(
             completion = new UsageCostPublication(state, file);
             state.readingSessionFiles.set(file, completion);
           }
-          completion.watchAliases(equivalents);
+          if (!archives.has(file)) {
+            completion.watchAliases(equivalents);
+          }
           if (!pending.has(completion)) {
             pending.set(completion, owner);
             completion.readers.add(reader);
@@ -1217,7 +1232,7 @@ async function runQueuedUsageCostRefresh(
           state.runningSessionFiles = fullRefreshRequested ? "all" : selected;
           const sessionFiles = [...selected.keys()];
           const missing: string[] = [];
-          let unreadable: Set<string> | undefined;
+          const loss: UsageCostPublicationLoss = {};
           const result = await refreshCostUsageCacheForAgent({
             config: state.config,
             agentId: state.agentId,
@@ -1231,12 +1246,15 @@ async function runQueuedUsageCostRefresh(
               missing.push(...files);
               state.fullRefreshRequested = true;
             },
+            onLostArchives: (archives) => {
+              loss.archives = archives;
+            },
             onUnreadableTranscripts: (files, selectors = files) => {
               if (files.length) {
                 rememberUnreadableUsageSources(state, files);
               }
-              unreadable = new Set([...files, ...selectors]);
-              missing.push(...unreadable);
+              loss.unreadable = new Set([...files, ...selectors]);
+              missing.push(...loss.unreadable);
             },
             onRemaining: (files) => {
               for (const { sessionFile, rollupId } of files) {
@@ -1278,7 +1296,7 @@ async function runQueuedUsageCostRefresh(
           }
           if (missing.length > 0) {
             for (const record of state.lossReaders) {
-              record(missing, state, unreadable);
+              record(missing, state, loss);
             }
             for (const file of missing) {
               if (!state.pendingSessionFiles.has(file)) {

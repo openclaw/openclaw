@@ -269,7 +269,14 @@ it.for(["full", "targeted"])("reports a transcript deleted after %s selection", 
       unreadableFiles: [{ sessionFile: corrupt }],
       disappearedDuringScan: [file],
       ...(requested
-        ? { missingTranscripts: [file + ".older"], unreadableSelectors: [alias, corrupt] }
+        ? {
+            missingTranscripts: [file + ".older"],
+            unreadableSelectors: [alias, corrupt],
+            lostArchives: new Map([
+              [file + ".older", file],
+              [alias, corrupt],
+            ]),
+          }
         : {}),
     });
   } finally {
