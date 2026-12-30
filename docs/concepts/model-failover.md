@@ -296,10 +296,10 @@ You can change the model during a run with `/model`, `session_status(model=...)`
 
 ### History after a switch
 
-When another model takes over, it gets the whole history, up to about 200,000 tokens. If the history is longer or doesn't fit:
+When another model takes over, it gets the whole history, up to about 200,000 tokens. If it's longer or doesn't fit:
 
-- **You switched models:** the previous model writes a summary when you send your next message.
-- **A fallback took over:** it uses a ready summary, else the whole history if that fits, else its own summary.
+- **You switched models:** the previous model summarizes it at your next message, while its cache is warm.
+- **Otherwise:** the new model uses a ready summary, else the whole history if that fits, else its own summary.
 
 ### Shortened history
 

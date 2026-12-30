@@ -12,6 +12,9 @@ export type MemoryCheckpointContext = {
   signal?: AbortSignal;
 };
 
+/** The model that writes the notes when it is not the one the attempt runs on. */
+export type MemoryCheckpointRoute = { provider: string; model: string; authProfileId?: string };
+
 export function combineMemoryCheckpointSignal(
   turnSignal: AbortSignal | undefined,
   attemptSignal: AbortSignal | undefined,
@@ -33,20 +36,30 @@ export function buildAttemptMemoryCheckpoint(
   },
   contextTokenBudget: number,
   attemptSignal?: AbortSignal,
-): (() => Promise<string>) | undefined {
+): ((route?: MemoryCheckpointRoute) => Promise<string>) | undefined {
   const checkpoint = attempt.beforeRecoveryCompaction;
   if (!checkpoint) {
     return undefined;
   }
   const forwardedAuthProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
-  return async () =>
+  return async (route) =>
     await checkpoint({
       sessionId: attempt.sessionId,
-      provider: attempt.provider,
-      model: attempt.modelId,
-      ...(forwardedAuthProfileId ? { authProfileId: forwardedAuthProfileId } : {}),
-      authProfileIdSource: attempt.runtimePlan?.auth.forwardedAuthProfileSource ?? "auto",
-      contextTokenBudget,
+      ...(route
+        ? {
+            provider: route.provider,
+            model: route.model,
+            authProfileId: route.authProfileId,
+            authProfileIdSource: route.authProfileId ? "user" : "auto",
+            contextTokenBudget: Number.POSITIVE_INFINITY,
+          }
+        : {
+            provider: attempt.provider,
+            model: attempt.modelId,
+            ...(forwardedAuthProfileId ? { authProfileId: forwardedAuthProfileId } : {}),
+            authProfileIdSource: attempt.runtimePlan?.auth.forwardedAuthProfileSource ?? "auto",
+            contextTokenBudget,
+          }),
       ...((attemptSignal ?? attempt.abortSignal)
         ? { signal: attemptSignal ?? attempt.abortSignal }
         : {}),

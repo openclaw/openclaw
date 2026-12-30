@@ -72,7 +72,7 @@ import { takePreparedSummary } from "../prepared-summary.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
 import { getProviderPromptState } from "../provider-prompt-state.js";
 import type { SummaryHandOff } from "./internal-params.js";
-import { runCompactionMemoryCheckpoint } from "./memory-checkpoint.js";
+import { type MemoryCheckpointRoute, runCompactionMemoryCheckpoint } from "./memory-checkpoint.js";
 import { fitOverWindowContext } from "./over-window-context.js";
 import {
   estimateProjectedRequestTokenPressure,
@@ -173,7 +173,7 @@ export function createRequestBoundaryCompaction(params: {
   onHistoryOmitted?: () => Promise<void>;
   onFallbackRequested?: (failure: FailoverError) => void;
   summaryHandOff?: SummaryHandOff;
-  beforeBoundaryCompaction?: () => Promise<string>;
+  beforeBoundaryCompaction?: (route?: MemoryCheckpointRoute) => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
     | "sessionId"
@@ -398,12 +398,12 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     };
     let memoryCheckpointed = false;
-    const runBoundaryMemoryCheckpoint = async () => {
+    const runBoundaryMemoryCheckpoint = async (route?: MemoryCheckpointRoute) => {
       const checkpoint = params.beforeBoundaryCompaction;
       if (checkpoint && !memoryCheckpointed) {
         memoryCheckpointed = true;
         await runCompactionMemoryCheckpoint({
-          checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => checkpoint()),
+          checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => checkpoint(route)),
           assertActive,
         });
       }
@@ -578,7 +578,10 @@ export function createRequestBoundaryCompaction(params: {
           promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle
         ) {
           if (idle.notesDue === true || (active && idle.notesDue)) {
-            await runBoundaryMemoryCheckpoint();
+            // The model that wrote the summary still has this history cached.
+            await runBoundaryMemoryCheckpoint(
+              previousRoute && params.modelSwitch?.previousAvailable ? idle.route : undefined,
+            );
           }
           heldSummaryTried = true;
           const unapplied = await compact(undefined, {
