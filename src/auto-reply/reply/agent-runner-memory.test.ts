@@ -444,7 +444,7 @@ describe("runMemoryFlushIfNeeded", () => {
         authProfileIdSource: "user",
       }),
       recoveryContextTokenBudget: Number.POSITIVE_INFINITY,
-      onlyRoute: true,
+      onlyAccount: { authProfileId: "anthropic:work" },
     });
     expect(result.outcome).toBe("completed");
     expect(runWithModelFallbackMock).toHaveBeenCalledExactlyOnceWith(
@@ -456,6 +456,41 @@ describe("runMemoryFlushIfNeeded", () => {
         allowAuthProfileFallback: false,
         modelSelectionLocked: true,
       }),
+    );
+  });
+
+  it.each([
+    { from: "a fast chat", entry: { fastMode: true }, run: {}, fastMode: true },
+    { from: "a standard chat", entry: { fastMode: false }, run: {}, fastMode: false },
+    { from: "the agent default", entry: {}, run: {}, fastMode: false },
+    {
+      from: "a message with its own speed",
+      entry: { fastMode: false },
+      run: { fastMode: "ultrafast", fastModeOverride: true },
+      fastMode: "ultrafast",
+    },
+  ] as const)("saves notes at the speed of $from", async ({ entry, run, fastMode }) => {
+    const storePath = path.join(rootDir, "sessions.json");
+    const sessionEntry = createFlushSessionEntry(entry);
+    await writeTestSessionStore(storePath, "main", sessionEntry);
+    const followupRun = createTestFollowupRun(run);
+    const { provider, model } = followupRun.run;
+    await runDefaultMemoryFlush(sessionEntry, {
+      storePath,
+      replyOperation: undefined,
+      followupRun,
+      cfg: {
+        agents: {
+          defaults: {
+            fastModeDefault: false,
+            models: { [`${provider}/${model}`]: { params: { fastMode: !fastMode } } },
+          },
+          entries: { main: {} },
+        },
+      },
+    });
+    expect(runEmbeddedAgentMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ fastMode }),
     );
   });
 
