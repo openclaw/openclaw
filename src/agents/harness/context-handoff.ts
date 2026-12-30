@@ -21,6 +21,7 @@ import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-his
 import { isOpenClawRuntimeContextCustomMessage } from "../internal-runtime-context.js";
 import { SESSIONS_YIELD_MARKER } from "../sessions-yield-context.js";
 import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
+import { markHandoffPrefix } from "./handoff-prefix.js";
 
 /** Share of the target window a handoff may fill. */
 const HANDOFF_WINDOW_SHARE = 0.08;
@@ -629,7 +630,7 @@ function selectHandoff<T>(input: {
   /** `handoffMaxBytes`. */
   maxBytes: number;
   pointer: HandoffPointer;
-}): { values: T[]; pointer?: string; omitted: number } {
+}): { values: T[]; pointer?: string; omitted: number; activeGoal?: string } {
   const { items, summary } = input;
   let pointer = input.pointer;
   const countOf = (item: HandoffItem<T>) => item.count ?? 1;
@@ -726,6 +727,7 @@ function selectHandoff<T>(input: {
   return {
     values,
     omitted,
+    activeGoal: pointer.activeGoal,
     pointer: !fitsPointer
       ? undefined
       : renderPointer(
@@ -1392,9 +1394,14 @@ export function selectSwitchView(params: {
   const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
   // Nothing records which prefix an earlier reply's usage measured (a held summary can be gone
   // since), so earlier replies' copies drop it and the request is priced from what it sends.
+  const packed = selection.values.flat();
+  const header = selection.pointer ? pointerMessage(selection.pointer) : undefined;
+  if (header) {
+    markHandoffPrefix(header, selection.activeGoal, packed.length + 1);
+  }
   const viewMessages = [
-    ...(selection.pointer ? [pointerMessage(selection.pointer)] : []),
-    ...selection.values.flat(),
+    ...(header ? [header] : []),
+    ...packed,
     ...messages.slice(historyEnd, pendingStart).map(withoutContextUsage),
     ...messages.slice(pendingStart),
   ];

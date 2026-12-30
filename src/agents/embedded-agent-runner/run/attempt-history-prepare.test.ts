@@ -501,6 +501,14 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
   expect(prewarm[0]).toEqual(foreground[0]);
   expect(prewarm.length).toBe(foreground.length);
   expect(heldGet).toHaveBeenCalledWith(expect.any(String), sourceTarget);
+  const entry = { sessionId: sourceTarget.sessionId, updatedAt: 1 };
+  const active = {
+    ...entry,
+    goal: buildCreatedSessionGoal(entry, { objective: "Revised plan" }, 1),
+  };
+  const warmed = await run(prewarmFork, { built: tools.capability }, active);
+  expect(JSON.stringify(warmed[0])).toContain("Revised plan");
+  expect(warmed[0]).toEqual((await run(source, tools, active))[0]);
   // A copied chat fork's turns bypass the view, so its prewarm does too.
   const copiedFork = {
     sessionId: "parent-session",
