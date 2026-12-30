@@ -312,15 +312,26 @@ export async function encodeControlUiHtmlBody(
   req: IncomingMessage,
   res: ServerResponse,
   body: string,
+  options?: { allowIdentityFallback?: boolean },
 ): Promise<ControlUiHtmlEncodingResult> {
   const encoding = resolveControlUiHtmlEncoding(req);
   if (encoding === "not-acceptable") {
-    return { kind: "not-acceptable" };
+    if (!options?.allowIdentityFallback) {
+      return { kind: "not-acceptable" };
+    }
+    return { kind: "encoded", encoding: "identity", body };
   }
   setControlUiEncodingHeaders(res, "index.html", encoding);
-  const encoded =
-    encoding === "identity" ? body : await cachedCompressedControlUiHtml(body, encoding);
-  return { kind: "encoded", encoding, body: encoded };
+  if (encoding === "identity") {
+    return { kind: "encoded", encoding, body };
+  }
+  try {
+    const encoded = await cachedCompressedControlUiHtml(body, encoding);
+    return { kind: "encoded", encoding, body: encoded };
+  } catch {
+    res.removeHeader("Content-Encoding");
+    return { kind: "encoded", encoding: "identity", body };
+  }
 }
 
 export async function sendControlUiHtmlBody(

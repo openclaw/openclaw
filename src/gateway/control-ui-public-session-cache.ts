@@ -13,7 +13,11 @@ export type PublicSessionRepresentation = {
 };
 
 export function publicSessionRepresentationEtag(body: string | Buffer): string {
-  return `W/"${createHash("sha256").update(body).digest("base64url")}"`;
+  return `"${createHash("sha256").update(body).digest("base64url")}"`;
+}
+
+export function weakEtag(etag: string): string {
+  return etag.startsWith("W/") ? etag : `W/${etag}`;
 }
 
 export type PublicSessionRepresentationKind = "transcript" | "card";

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import type { Server } from "node:http";
 import nodePath from "node:path";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import {
   buildPublicSessionPlayerAssetPath,
   buildControlUiPublicSessionSharePath,
@@ -635,17 +636,22 @@ describe("anonymous public session HTTP boundary", () => {
     expect(responseHeader(compressed, "Vary")).toBe("Accept-Encoding");
     const compressedEtag = responseHeader(compressed, "ETag");
     expect(compressedEtag).toMatch(/^W\/"/u);
-    expect(compressed.end).toHaveBeenLastCalledWith(expect.any(Buffer));
+    const compressedBody = compressed.end.mock.calls.at(-1)?.[0] as Buffer;
+    expect(Buffer.isBuffer(compressedBody)).toBe(true);
+    const compressedHtml = brotliDecompressSync(compressedBody).toString();
+    expect(compressedHtml).toContain("The public viewer is ready.");
     const plain = await send(server, { headers: { "accept-encoding": "identity" } });
     expect(plain.res.statusCode).toBe(200);
     expect(responseHeader(plain, "Content-Encoding")).toBeUndefined();
     expect(responseHeader(plain, "ETag")).toBe(compressedEtag);
-    expect(plain.getBody()).toContain("The public viewer is ready.");
+    expect(plain.getBody()).toBe(compressedHtml);
     const gzip = await send(server, { headers: { "accept-encoding": "gzip" } });
     expect(responseHeader(gzip, "Content-Encoding")).toBe("gzip");
+    expect(gunzipSync(gzip.end.mock.calls.at(-1)?.[0] as Buffer).toString()).toBe(compressedHtml);
     const rejected = await send(server, { headers: { "accept-encoding": "identity;q=0, *;q=0" } });
-    expect(rejected.res.statusCode).toBe(406);
-    expect(responseHeader(rejected, "Vary")).toBe("Accept-Encoding");
+    expect(rejected.res.statusCode).toBe(200);
+    expect(responseHeader(rejected, "Content-Encoding")).toBeUndefined();
+    expect(rejected.getBody()).toBe(compressedHtml);
     expect(reader).toHaveBeenCalledTimes(1);
     shareActive.mockReturnValue(false);
     const revoked = await send(server, {
