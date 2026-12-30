@@ -492,28 +492,34 @@ class GatewaySwitchFixture(GatewayFixture):
         if preferences.read_bytes() != single_default or attempted.exists():
             raise RuntimeError("Repair attempted a default write without a working query")
 
-        # GIO falls back to the generic preference until the move is repaired.
-        generated.write_text(old_entry)
-        backend = preferences.with_name("lxqt-mimeapps.list")
-        backend.write_bytes(single_default)
+        # The generic default should work on other desktops and during a move.
         generic = f"[Default Applications]\n{mime}={launcher.name};\n".encode()
         preferences.write_bytes(generic)
         write_launcher(f"{binary.name} %u")
-        os.environ["XDG_CURRENT_DESKTOP"] = "LXQt"
-        expect_handler(launcher.name)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
-        expect_current_handler()
-        if preferences.read_bytes() != generic or backend.read_bytes() != single_default or attempted.exists():
-            raise RuntimeError("Launcher repair changed a desktop or generic preference")
-        del os.environ["XDG_CURRENT_DESKTOP"]
-        expect_handler(launcher.name)
-        backend.unlink()
+        for session in ("LXQt", "XFCE"):
+            if session == "XFCE":
+                unavailable.unlink()
+            generated.write_text(old_entry)
+            backend = preferences.with_name(f"{session.lower()}-mimeapps.list")
+            backend.write_bytes(single_default)
+            os.environ["XDG_CURRENT_DESKTOP"] = session
+            expect_handler(launcher.name)
+            if session == "XFCE" and self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
+                raise RuntimeError("XDG did not fall through to the generic default")
+            app = restart()
+            wait("Studio Gateway", "heading")
+            wait("Selected: Studio Gateway")
+            expect_current_handler()
+            if session == "XFCE" and self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+                raise RuntimeError("XDG did not recover the desktop-specific first choice")
+            if preferences.read_bytes() != generic or backend.read_bytes() != single_default or attempted.exists():
+                raise RuntimeError("Launcher repair changed a desktop or generic preference")
+            del os.environ["XDG_CURRENT_DESKTOP"]
+            expect_handler(launcher.name)
+            backend.unlink()
         preferences.write_bytes(single_default)
         write_launcher(binary.name)
-        unavailable.unlink()
-        record("restart registers links without setting a default when the desktop query fails")
+        record("restart restores the desktop choice with a working or unavailable XDG query")
 
         # GIO can skip a stale Exec and use a working launcher with the same
         # desktop ID. Check actual delivery since the ID can stay unchanged.

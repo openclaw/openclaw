@@ -489,7 +489,6 @@ fn update_cached_handler(
     } else {
         cache.set_value(GROUP, mime, &ids);
     }
-    // Reject a concurrent replacement of an existing index.
     file.replace_contents(
         cache.to_data().as_bytes(),
         etag.as_deref(),
@@ -617,8 +616,6 @@ fn saved_registration(
                 }
                 continue;
             }
-            // A selected fallback needs the same cross-file check as a
-            // first choice. Repair neither over a working explicit default.
             let fallback = gio != first.as_str() && rest.iter().any(|id| id.as_str() == generated);
             if first.as_str() != generated && !fallback {
                 // The old package launcher drops URLs. Repair a lone generic
@@ -657,9 +654,10 @@ fn saved_registration(
             }
             selected = true;
             others.retain(|id| !ids.iter().any(|fallback| fallback.as_str() == *id));
-            // With no XDG result, GIO can fall through a missing first
-            // choice to the next file. Repair only the preferred launcher.
-            if xdg.is_empty() && first.as_str() == generated {
+            // XDG and GIO can both skip a missing desktop-specific first
+            // choice and report the generic default. That fallback has
+            // lower priority here but still applies on other desktops.
+            if first.as_str() == generated && (xdg.is_empty() || (!offline_choice && xdg == gio)) {
                 others.clear();
             }
         }
@@ -672,9 +670,6 @@ fn saved_registration(
             return Ok(repair);
         }
     }
-    // XDG can still open our missing command while GIO uses the next
-    // available app. Repair that entry in place only after ruling out
-    // a saved preference. No XDG result means no such evidence.
     let stale_target = installed && xdg == generated && gio != generated && !*installed_xdg;
     if !selected && (offline_choice || (!others.is_empty() && !stale_target)) {
         query?;
