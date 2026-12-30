@@ -1,8 +1,9 @@
-import type { AnyChunk, MessageMetadata } from "@slack/types";
+import type { AnyChunk, KnownBlock, MessageMetadata } from "@slack/types";
 import type { WebClient, WebClientOptions } from "@slack/web-api";
 import type { ChatStreamer } from "@slack/web-api/dist/chat-stream.js";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { SLACK_MAX_BLOCKS } from "./blocks-input.js";
 import { getSlackListenerWriteClient } from "./client.js";
 import { buildSlackMessageIdentityPayload } from "./post-message-identity.js";
 import type { SlackSendIdentity } from "./send.js";
@@ -15,6 +16,7 @@ export type SlackStreamSession = {
   stoppedBySlack?: boolean;
   delivered: boolean;
   pendingText: string;
+  streamedBlocks?: number;
 };
 
 type StartSlackStreamParams = {
@@ -23,6 +25,7 @@ type StartSlackStreamParams = {
   channel: string;
   threadTs: string;
   text?: string;
+  textBlocks?: KnownBlock[];
   chunks?: AnyChunk[];
   taskDisplayMode?: "plan" | "timeline";
   identity?: SlackSendIdentity;
@@ -33,6 +36,7 @@ type StartSlackStreamParams = {
 type AppendSlackStreamParams = {
   session: SlackStreamSession;
   text?: string;
+  textBlocks?: KnownBlock[];
   chunks?: AnyChunk[];
 };
 
@@ -117,8 +121,18 @@ export function markSlackStreamsStopped(
 export async function startSlackStream(
   params: StartSlackStreamParams,
 ): Promise<SlackStreamSession> {
-  const { client, channel, threadTs, text, chunks, taskDisplayMode, teamId, userId, identity } =
-    params;
+  const {
+    client,
+    channel,
+    threadTs,
+    text,
+    textBlocks,
+    chunks,
+    taskDisplayMode,
+    teamId,
+    userId,
+    identity,
+  } = params;
   const writeClient = getSlackListenerWriteClient({
     listenerClient: client,
     clientOptions: params.clientOptions,
@@ -150,12 +164,37 @@ export async function startSlackStream(
   state.sessions.add(session);
   stateBySession.set(session, state);
 
-  await appendSlackStream({ session, text, chunks });
+  await appendSlackStream({ session, text, textBlocks, chunks });
   return session;
 }
 
+async function appendSlackTextBlocks(
+  session: SlackStreamSession,
+  blocks: KnownBlock[],
+  chunks: AnyChunk[] | undefined,
+) {
+  const streamedBlocks = (session.streamedBlocks ?? 0) + blocks.length;
+  if (streamedBlocks > SLACK_MAX_BLOCKS) {
+    return undefined;
+  }
+  try {
+    const result = await session.streamer.append({
+      chunks: [...(chunks ?? []), { type: "blocks", blocks }],
+    });
+    session.streamedBlocks = streamedBlocks;
+    return result;
+  } catch (err) {
+    const code = extractSlackErrorCode(err);
+    if (applySlackStreamStop(session) || !code || !SLACK_REJECTED_BLOCKS_ERROR_CODES.has(code)) {
+      throw err;
+    }
+    logVerbose(`slack-stream: native list blocks rejected (${code}); streaming the text instead`);
+    return undefined;
+  }
+}
+
 export async function appendSlackStream(params: AppendSlackStreamParams): Promise<void> {
-  const { session, text, chunks } = params;
+  const { session, text, textBlocks, chunks } = params;
 
   if (applySlackStreamStop(session) || session.stopped) {
     return;
@@ -169,10 +208,15 @@ export async function appendSlackStream(params: AppendSlackStreamParams): Promis
     session.pendingText += text;
   }
   try {
-    const result = await session.streamer.append({
-      ...(text ? { markdown_text: text } : {}),
-      ...(chunks ? { chunks } : {}),
-    });
+    const blocksResult = textBlocks?.length
+      ? await appendSlackTextBlocks(session, textBlocks, chunks)
+      : undefined;
+    const result =
+      blocksResult ??
+      (await session.streamer.append({
+        ...(text ? { markdown_text: text } : {}),
+        ...(chunks ? { chunks } : {}),
+      }));
     if (result) {
       session.delivered = true;
       session.pendingText = "";
@@ -240,6 +284,17 @@ const BENIGN_SLACK_FINALIZE_ERROR_CODES = new Set<string>([
   "method_not_supported_for_channel_type",
   "channel_type_not_supported",
   "enterprise_is_restricted",
+]);
+
+const SLACK_REJECTED_BLOCKS_ERROR_CODES = new Set<string>([
+  ...BENIGN_SLACK_FINALIZE_ERROR_CODES,
+  "invalid_arguments",
+  "invalid_blocks",
+  "invalid_chunks",
+  "missing_scope",
+  "msg_blocks_too_long",
+  "msg_blocks_too_many",
+  "msg_too_long",
 ]);
 
 function throwSlackStreamFailure(session: SlackStreamSession, err: unknown): never {

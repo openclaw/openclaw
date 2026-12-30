@@ -221,7 +221,7 @@ async function dispatchSlackMessageWithSetup(
       if (
         info.kind !== "final" &&
         payload.isError !== true &&
-        delivery.isStreamingEligible(payload, { kind: info.kind })
+        delivery.isStreamingEligible(payload)
       ) {
         return await progress.appendNativeNarration(payload, info.kind);
       }

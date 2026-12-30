@@ -318,3 +318,79 @@ describe("stopSlackStream finalize error handling", () => {
     },
   );
 });
+
+describe("appendSlackStream list blocks", () => {
+  const text = "- Parent\n  - Child";
+  const textBlocks = [{ type: "divider" as const }];
+
+  async function openCard() {
+    const native = createNativeStreamClient();
+    const session = await startTextStream(native.client, "Working");
+    await appendSlackStream({ session, chunks: [{ type: "plan_update", title: "Completed" }] });
+    native.append.mockClear();
+    return { ...native, session };
+  }
+
+  it("adds the list blocks to the open message without repeating the text", async () => {
+    const { append, session } = await openCard();
+
+    await appendSlackStream({ session, text, textBlocks, chunks: [] });
+
+    expect(append).toHaveBeenCalledOnce();
+    expect(append).toHaveBeenCalledWith(
+      expect.objectContaining({ chunks: [{ type: "blocks", blocks: textBlocks }] }),
+    );
+    expect(session).toMatchObject({ delivered: true, pendingText: "", stopped: false });
+  });
+
+  it.each(["invalid_arguments", "invalid_blocks", "invalid_chunks", "msg_blocks_too_long"])(
+    "streams the complete text once in the same message after %s",
+    async (code) => {
+      const { append, session } = await openCard();
+      append.mockRejectedValueOnce(slackApiError(code));
+
+      await appendSlackStream({ session, text, textBlocks, chunks: [] });
+
+      expect(append).toHaveBeenCalledTimes(2);
+      expect(append).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ts: streamTs, chunks: [{ type: "markdown_text", text }] }),
+      );
+      expect(session).toMatchObject({ pendingText: "", stopped: false });
+    },
+  );
+
+  it.each([new Error("socket hang up"), slackApiError("internal_error")])(
+    "does not send the text again when the outcome is unknown (%s)",
+    async (error) => {
+      const { append, session } = await openCard();
+      append.mockRejectedValueOnce(error);
+
+      await expect(appendSlackStream({ session, text, textBlocks, chunks: [] })).rejects.toBe(
+        error,
+      );
+      expect(append).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps the text recoverable when Slack also refuses it", async () => {
+    const { append, session } = await openCard();
+    append.mockRejectedValue(slackApiError("user_not_found"));
+
+    await expect(appendSlackStream({ session, text, textBlocks, chunks: [] })).rejects.toThrow(
+      SlackStreamNotDeliveredError,
+    );
+    expect(session.pendingText).toBe(text);
+  });
+
+  it("streams text once the message would exceed Slack's block limit", async () => {
+    const { append, session } = await openCard();
+    const many = Array.from({ length: 30 }, () => textBlocks[0]!);
+
+    await appendSlackStream({ session, text: "first", textBlocks: many, chunks: [] });
+    await appendSlackStream({ session, text: "second", textBlocks: many, chunks: [] });
+
+    expect(append).toHaveBeenLastCalledWith(
+      expect.objectContaining({ chunks: [{ type: "markdown_text", text: "second" }] }),
+    );
+  });
+});

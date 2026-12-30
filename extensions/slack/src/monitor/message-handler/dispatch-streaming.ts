@@ -77,7 +77,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
   const startStream = async (
     params: Pick<
       Parameters<typeof startSlackStream>[0],
-      "threadTs" | "text" | "chunks" | "taskDisplayMode"
+      "threadTs" | "text" | "textBlocks" | "chunks" | "taskDisplayMode"
     >,
   ) => {
     const boundary = trackSlackDraftMessage({
@@ -472,10 +472,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     };
   };
 
-  const isStreamingEligible = (
-    payload: ReplyPayload,
-    options: { kind: ReplyDispatchKind; maxTextBytes?: number },
-  ) => {
+  const isStreamingEligible = (payload: ReplyPayload, options?: { maxTextBytes?: number }) => {
     const reply = resolveSendableOutboundReplyParts(payload);
     const renderPlan = resolveSlackReplyRenderPlan(payload, payload.text, markdownOptions);
     const plannedBlocks =
@@ -499,11 +496,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       !plannedBlocks?.length &&
       !resolveSlackReplyBlocks(payload)?.length &&
       reply.hasText &&
-      (!options.maxTextBytes ||
-        countSlackTextUtf8Bytes(reply.trimmedText) <= options.maxTextBytes) &&
-      (options.kind !== "final" ||
-        !markdownToSlackMessages(reply.trimmedText, Number.POSITIVE_INFINITY, markdownOptions)[0]
-          ?.blocks)
+      (!options?.maxTextBytes || countSlackTextUtf8Bytes(reply.trimmedText) <= options.maxTextBytes)
     );
   };
 
@@ -518,7 +511,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     if (state.streamSession?.stoppedBySlack) {
       return { visibleReplySent: false };
     }
-    if (!isStreamingEligible(params.payload, { kind: params.kind })) {
+    if (!isStreamingEligible(params.payload)) {
       return await deliverNormally({
         payload: params.payload,
         kind: params.kind,
@@ -549,6 +542,10 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     }
     const hookContent = resolveSendableOutboundReplyParts(params.payload).trimmedText;
     const text = params.streamText ?? hookContent;
+    const textBlocks =
+      params.kind === "final"
+        ? markdownToSlackMessages(text, Number.POSITIVE_INFINITY, markdownOptions)[0]?.blocks
+        : undefined;
     const deliveryKey = buildSlackEventDeliveryKey(
       { ...params, threadTs, textOverride: text },
       prepareSlackReply(params.payload, markdownOptions),
@@ -563,11 +560,17 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       if (session) {
         const streamText = `${params.appendSeparator === false ? "" : "\n"}${text}`;
         state.streamLedger.record({ text: streamText });
-        await appendSlackStream({ session, text: streamText, chunks: [] });
+        await appendSlackStream({
+          session,
+          text: streamText,
+          ...(textBlocks ? { textBlocks } : {}),
+          chunks: [],
+        });
       } else {
         session = await startStream({
           threadTs,
           text,
+          ...(textBlocks ? { textBlocks } : {}),
           chunks: [],
           ...(params.taskDisplayMode ? { taskDisplayMode: params.taskDisplayMode } : {}),
         });
@@ -648,7 +651,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     payload.isError !== true &&
     streamReady &&
     Boolean(state.streamSession || state.interruptedThreadTs) &&
-    isStreamingEligible(payload, { kind: "final", maxTextBytes: SLACK_EDIT_TEXT_MAX_BYTES });
+    isStreamingEligible(payload, { maxTextBytes: SLACK_EDIT_TEXT_MAX_BYTES });
 
   return Object.assign(state, {
     canFinishNativeFinal,

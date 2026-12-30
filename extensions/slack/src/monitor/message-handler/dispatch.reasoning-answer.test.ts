@@ -1,5 +1,6 @@
 import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { expect, it } from "vitest";
+import { markdownToSlackMessages } from "../../format.js";
 import {
   planUpdate,
   preamble as preambleEvent,
@@ -43,13 +44,21 @@ const toolStarts = (count: number, pad = "") =>
     toolStart({ command: `pnpm test --filter case-${index}${pad}` }, { itemId: `tool-${index}` }),
   );
 
-it("sends a final list through the block-capable sender in native progress mode", async () => {
-  const text = "- Parent\n  - Child";
-  await dispatchCardsScenario({ events: [], finalPayload: { text } });
+it.each(["1. Parent @here\n   - Child\n2. Next", "Before\n\n- Parent\n  - Child\n\nAfter"])(
+  "finishes list answer %j inside the live card as one message",
+  async (text) => {
+    await dispatchCardsScenario({ events: toolStarts(1), finalPayload: { text } });
 
-  expectDeliverReplyCall(0, text);
-  expect(collectNativeStreamTimeline().some(({ params }) => params.text === text)).toBe(false);
-});
+    expect(deliverRepliesMock).not.toHaveBeenCalled();
+    expect(startSlackStreamMock).toHaveBeenCalledOnce();
+    const answers = collectNativeStreamTimeline().filter(({ params }) => params.textBlocks);
+    expect(answers).toHaveLength(1);
+    expect(answers[0]?.params).toMatchObject({
+      text: `\n${text}`,
+      textBlocks: markdownToSlackMessages(text, Number.POSITIVE_INFINITY)[0]?.blocks,
+    });
+  },
+);
 
 it("keeps an intermediate list in the native stream ahead of the final answer", async () => {
   const text = "- Check staging";
