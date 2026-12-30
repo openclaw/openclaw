@@ -528,6 +528,7 @@ function groupChatItemSegment(
           currentGroup.senderSession?.sessionKey !== normalized.senderSession?.sessionKey ||
           currentGroup.senderSession?.label !== normalized.senderSession?.label ||
           currentGroup.senderSession?.agentId !== normalized.senderSession?.agentId ||
+          currentGroup.sender?.nativeDirectThreadId !== sender?.nativeDirectThreadId ||
           senderIdentityKey(currentGroup.sender) !== senderIdentityKey(sender) ||
           senderIdentityKey(currentGroup.suggestedBy) !== senderIdentityKey(suggestedBy)))
     ) {

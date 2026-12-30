@@ -93,6 +93,10 @@ export function resolveSmsAccount(
   return readSmsAccount(cfg, accountId, "strict").account;
 }
 
+export function resolveSmsAccountLabel(account: ResolvedSmsAccount): string {
+  return account.name ?? (account.fromNumber || account.messagingServiceSid || "SMS");
+}
+
 function readSmsAccount(
   cfg: OpenClawConfig,
   accountId: string | null | undefined,
@@ -165,7 +169,7 @@ export function inspectSmsAccount(cfg: OpenClawConfig, accountId?: string | null
   );
   return {
     accountId: account.accountId,
-    name: account.name ?? (account.fromNumber || account.messagingServiceSid || "SMS"),
+    name: resolveSmsAccountLabel(account),
     enabled: account.enabled,
     configured,
     tokenStatus,

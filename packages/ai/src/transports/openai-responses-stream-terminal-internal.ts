@@ -144,6 +144,9 @@ export function createResponsesTerminalController(params: {
     | "resolveResponseModel"
   >;
   outputs: ResponsesOutputTracker;
+  pendingTextItem: (
+    outputIndex: number | undefined,
+  ) => Pick<ResponseOutputMessage, "type" | "id"> | undefined;
   toolCalls: Pick<
     ReturnType<typeof createResponsesToolCallTracker<ResponsesToolCallState & { block: ToolCall }>>,
     "resolve" | "values" | "hasActive"
@@ -223,7 +226,7 @@ export function createResponsesTerminalController(params: {
       if (text.startsWith(previousText)) {
         const delta = text.slice(previousText.length);
         if (delta) {
-          stream.push({ type: "text_delta", contentIndex, delta });
+          stream.push({ type: "text_delta", contentIndex, delta, buffered: true });
         }
       }
     } else {
@@ -282,6 +285,7 @@ export function createResponsesTerminalController(params: {
     if (toolCall.async) {
       for (const index of pendingReasoning) {
         if (index < contentIndex) {
+          params.outputs.observeDeferredTool(contentIndex);
           deferredToolCompletions.push(completion);
           return;
         }
@@ -348,7 +352,11 @@ export function createResponsesTerminalController(params: {
           continue;
         }
         const rendered = renderResponsesMessageText(item.content ?? []);
+        const source = params.pendingTextItem(tracked ? tracked.outputIndex : terminalIndex);
         const appendedIndex = appendText(item, tracked?.contentIndex, rendered);
+        if (source) {
+          params.outputs.completeSnapshot(source, item, item.content ?? [], appendedIndex);
+        }
         if (appendedIndex !== undefined) {
           params.outputs.set(item, appendedIndex, terminalIndex, true, rendered.prose);
         }

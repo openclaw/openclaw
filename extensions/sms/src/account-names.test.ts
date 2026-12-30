@@ -8,7 +8,7 @@ describe("SMS account display names", () => {
     { scenario: "named account", accounts: [{ accountId: "alpha", name: "Alerts" }] },
     { scenario: "sibling account", accounts: [{ accountId: "beta", name: "Support" }] },
     { scenario: "inherited name", accounts: [{ accountId: "inherited", name: "Parent" }] },
-    { scenario: "configured default", accounts: [{ accountId: undefined, name: "Alerts" }] },
+    { scenario: "configured default", accounts: [{ accountId: undefined, name: "Support" }] },
     {
       scenario: "interleaved accounts",
       accounts: [
@@ -24,8 +24,12 @@ describe("SMS account display names", () => {
         channels: {
           sms: SmsConfigSchema.parse({
             name: "Parent",
-            defaultAccount: "alpha",
-            accounts: { alpha: { name: "Alerts" }, beta: { name: "Support" }, inherited: {} },
+            defaultAccount: "beta",
+            accounts: {
+              alpha: { name: "Alerts", fromNumber: "+15555550101" },
+              beta: { name: "Support", fromNumber: "+15555550102" },
+              inherited: { fromNumber: "+15555550103" },
+            },
           }),
         },
       };
