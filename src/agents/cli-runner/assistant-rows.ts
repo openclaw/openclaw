@@ -9,7 +9,7 @@ import { cliNativeReplyKey } from "./assistant-identity.js";
 function missingStreamedNarration(
   replies: CliNativeReply[],
   terminal: Pick<CliNativeReply, "cliSessionId" | "externalId"> | undefined,
-  delivery: string,
+  delivery: string | undefined,
   observations: CliPreToolText[],
 ): CliPreToolText[] {
   const terminalKey = terminal && cliNativeReplyKey(terminal);
@@ -27,10 +27,11 @@ function missingStreamedNarration(
     const end = offset + text.length;
     if (
       !text ||
-      end >= delivery.length ||
-      !delivery.startsWith(text, offset) ||
-      missingMessageBoundarySeparator(delivery.slice(Math.max(0, offset - 2), offset), text) ||
-      missingMessageBoundarySeparator(text, delivery.slice(end, end + 2))
+      (delivery !== undefined &&
+        (end >= delivery.length ||
+          !delivery.startsWith(text, offset) ||
+          missingMessageBoundarySeparator(delivery.slice(Math.max(0, offset - 2), offset), text) ||
+          missingMessageBoundarySeparator(text, delivery.slice(end, end + 2))))
     ) {
       return false;
     }
@@ -405,6 +406,13 @@ export function resolveCliAssistantRows(params: {
       return mirrored.has(reply.text.trim()) ? [] : [reply];
     });
   }
+  const echoNotes = output.taskEchoes?.flatMap((echo) => echo.narration ?? []);
+  const narration: CliPreToolText[] = [];
+  if (echoNotes?.length && !output.yielded && !output.terminalInterruption) {
+    for (const note of missingStreamedNarration(replies, undefined, undefined, echoNotes)) {
+      narration.push({ ...note, offset: -note.line });
+    }
+  }
   let prefix: CliTranscriptRow[] = [];
   let observations = output.preToolText;
   if (
@@ -434,10 +442,12 @@ export function resolveCliAssistantRows(params: {
       prefix = rows;
       replies = remaining;
     } else {
-      rows.push(...remaining);
-      const last = rows.at(-1);
+      rows.push(...includeStreamedNarration(remaining, narration));
+      const last = rows.findLast(
+        (row) => "interimIndex" in row || ("externalId" in row && row.phase !== "commentary"),
+      );
       if (last && "interimIndex" in last) {
-        return { text: last.text, nativeReplies: rows.slice(0, -1) };
+        return { text: last.text, nativeReplies: rows.filter((row) => row !== last) };
       }
       if (last && "externalId" in last) {
         return {
@@ -514,6 +524,19 @@ export function resolveCliAssistantRows(params: {
       replies = replies.filter((reply) => !matches(reply));
     }
   }
+  if (
+    terminalText &&
+    params.deliveryText &&
+    params.deliveryText !== terminalText &&
+    observations?.length &&
+    !params.sourceReplyWasDelivered &&
+    !output.terminalInterruption &&
+    !output.yielded
+  ) {
+    narration.push(
+      ...missingStreamedNarration(replies, terminal, params.deliveryText, observations),
+    );
+  }
   const fallbackText = output.pendingUserReply
     ? (params.finalMessageText ?? output.text)
     : output.text;
@@ -526,20 +549,6 @@ export function resolveCliAssistantRows(params: {
       : {}),
 
     ...(terminal && receipt ? { sourceReplyCheckpointKey: receipt.mirrorKey } : {}),
-    nativeReplies: [
-      ...prefix,
-      ...(terminalText &&
-      params.deliveryText &&
-      params.deliveryText !== terminalText &&
-      observations?.length &&
-      !params.sourceReplyWasDelivered &&
-      !output.terminalInterruption &&
-      !output.yielded
-        ? includeStreamedNarration(
-            replies,
-            missingStreamedNarration(replies, terminal, params.deliveryText, observations),
-          )
-        : replies),
-    ],
+    nativeReplies: [...prefix, ...includeStreamedNarration(replies, narration)],
   };
 }

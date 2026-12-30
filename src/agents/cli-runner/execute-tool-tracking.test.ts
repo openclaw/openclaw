@@ -1278,11 +1278,12 @@ describe("CLI message send evidence", () => {
   it.each([
     { mode: "separate", interim: true },
     { mode: "inline", interim: true },
+    { mode: "inline", interim: true, empty: true },
     { mode: "separate", interim: false },
     { mode: "inline", interim: false },
   ])(
-    "keeps $mode tool commentary off a result-only close with interim=$interim",
-    ({ mode, interim }) => {
+    "keeps $mode tool commentary off a result-only close with interim=$interim empty=$empty",
+    ({ mode, interim, empty = false }) => {
       const { context, tracking, send } = startSteeredTurn();
       tracking.onInputSubmitted(true, createSteerRecorder());
       send("Steered answer", true);
@@ -1318,7 +1319,7 @@ describe("CLI message send evidence", () => {
           ...(mode === "separate"
             ? [row("note", "progress", progress), row("tool", "progress", tool)]
             : [row("note", "progress", progress, tool)]),
-          { ...result, result: "Closing." },
+          { ...result, result: empty ? "" : "Closing." },
           "",
         ),
       );
@@ -1338,8 +1339,8 @@ describe("CLI message send evidence", () => {
         ...(interim ? [{ externalId: "first", text: "First." }] : []),
         { externalId: "note", text: "Checking.", phase: "commentary" },
       ]);
-      expect(rows.text).toBe("Closing.");
-      expect(rows.nativeIdentity).toBeUndefined();
+      expect(rows.text).toBe(empty ? "First." : "Closing.");
+      expect(rows.nativeIdentity?.externalId).toBe(empty ? "first" : undefined);
     },
   );
 
@@ -1368,6 +1369,7 @@ describe("CLI message send evidence", () => {
         joinJsonlFrames(
           held("C"),
           held(distinct ? "A" : "C"),
+          held("C"),
           { ...result, result: "NO_REPLY" },
           "",
         ),
@@ -1387,6 +1389,52 @@ describe("CLI message send evidence", () => {
       expect([...rows.nativeReplies.map((row) => row.text), rows.text]).toEqual(expected);
     },
   );
+
+  it("keeps commentary without delivering a narrated interim task echo", () => {
+    const { tracking, send } = startSteeredTurn();
+    tracking.onInputSubmitted(true, createSteerRecorder());
+    send("Build green.", true);
+    const live: string[] = [];
+    const replies: CliNativeReply[] = [];
+    const parser = createClaudeParser({
+      omitPreToolText: false,
+      isDeliveredTaskEcho: tracking.isDeliveredTaskEcho,
+      onCompletedReply: (text) => live.push(text),
+      onNativeReply: (reply) => replies.push(reply),
+    });
+    const result = { type: "result", subtype: "success", session_id: "session" };
+    parser.push(
+      joinJsonlFrames(
+        { type: "system", subtype: "init", session_id: "session" },
+        claudeMessageStart(),
+        claudeTextDelta("Checking."),
+        claudeBlockStart({ type: "tool_use", id: "read", name: "Read", input: {} }, 1),
+        claudeBlockStop(1),
+        claudeMessageStop(),
+        claudeMessageStart(),
+        claudeTextDelta("Build green."),
+        {
+          ...result,
+          result: "Build green.",
+          origin: { kind: "task-notification" },
+          openclaw_current_input_task: true,
+          openclaw_interim_result: true,
+        },
+        { ...result, result: "NO_REPLY" },
+        "",
+      ),
+    );
+    parser.finish();
+    expect(live).toEqual([]);
+    const output = parser.getOutput()!;
+    expect(output.text).toBe("NO_REPLY");
+    const rows = resolveCliAssistantRows({
+      output,
+      nativeReplies: replies,
+      sourceReplyWasDelivered: false,
+    });
+    expect(rows.nativeReplies).toMatchObject([{ text: "Checking.", offset: expect.any(Number) }]);
+  });
 
   it("keeps a task answer that matches only a progress post", () => {
     const { context, tracking, send } = startSteeredTurn();

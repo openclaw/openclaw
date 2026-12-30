@@ -89,7 +89,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let coveredThrough = 0;
   let preToolText: CliPreToolText[] | undefined;
   let lastAnswerText: string | undefined;
-  let lastAnswerInputs = new Set<string>();
+  const answerInputs = new Map<string, Set<string>>();
   let segmentStart = 0;
   let preserveFrom = 0;
   let flushedMessageStart = 0;
@@ -502,29 +502,40 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
             )
           : [];
       const taskNotification = taskResult && !inputs.length;
-      const distinctInput =
-        lastAnswerInputs.size > 0 && inputs.some((id) => !lastAnswerInputs.has(id));
       const finalMessageText = result.text || finalStreamedMessageText();
+      const answer = finalMessageText.trim() || candidate;
+      const acceptedInputs = inputs.length ? answerInputs.get(answer) : undefined;
+      const replay = acceptedInputs && inputs.every((id) => acceptedInputs.has(id));
       const taskText = taskNotification
         ? prepareAgentRunTerminalReply({
-            rawText: interim ? nextText : finalMessageText,
+            rawText: finalMessageText,
           }).text.trim()
         : "";
       const taskEcho = taskText && params.isDeliveredTaskEcho?.(taskText);
+      const narration = interim && taskEcho && keepStreamed ? preToolText : undefined;
       const taskEchoes =
-        taskEcho && resultNativeIds.size
-          ? [...(output?.taskEchoes ?? []), { text: taskText, nativeIds: [...resultNativeIds] }]
+        taskEcho && (resultNativeIds.size || narration?.length)
+          ? [
+              ...(output?.taskEchoes ?? []),
+              { text: taskText, nativeIds: [...resultNativeIds], narration },
+            ]
           : output?.taskEchoes;
       const { text, textParts, completedText, streamedTextParts } = appendCliResultText(
         output,
-        interim && taskEcho ? "" : nextText,
-        !distinctInput && !streamedText && candidate === lastAnswerText
+        replay || (interim && taskEcho) ? "" : nextText,
+        !acceptedInputs && !streamedText && candidate === lastAnswerText
           ? output?.streamedTextParts?.at(-1)
           : candidate,
-        distinctInput,
+        Boolean(acceptedInputs),
       );
       if (completedText) {
-        lastAnswerInputs = new Set(inputs);
+        if (inputs.length) {
+          const ids = acceptedInputs ?? new Set<string>();
+          for (const id of inputs) {
+            ids.add(id);
+          }
+          answerInputs.set(answer, ids);
+        }
         lastAnswerText = result.text.trim() || completedText;
       }
       const completedStreamedText = completedText && streamedTextParts.at(-1);
