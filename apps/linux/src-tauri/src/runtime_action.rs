@@ -459,7 +459,7 @@ fn perform(
     confirmed.admit(fresh)?;
     inspect(cli)?.unchanged_from(confirmed, fresh)?;
     check_current(is_current)?;
-    let result = install(cli, runtime, confirmed).and_then(|()| {
+    let result = install(cli, runtime, confirmed, fresh).and_then(|()| {
         let deadline = Instant::now() + health_timeout;
         loop {
             check_current(is_current)?;
@@ -568,6 +568,7 @@ fn install(
     cli: &OpenClawCli,
     runtime: &BundledRuntime,
     confirmed: &Observation,
+    fresh: bool,
 ) -> Result<(), ActivationError> {
     let mut command = cli
         .command([
@@ -603,7 +604,7 @@ fn install(
         command.arg("--allow-unconfigured");
     }
     let output = run_output(command, "Gateway runtime installation")?;
-    if let Some(guidance) = install_guidance(&output.stdout) {
+    if let Some(guidance) = install_guidance(&output.stdout, fresh) {
         return Err(ActivationError::Guidance(guidance));
     }
     let output = require_success(output, "Gateway runtime installation")?;
@@ -615,10 +616,11 @@ fn install(
     Ok(())
 }
 
-fn install_guidance(stdout: &[u8]) -> Option<String> {
+fn install_guidance(stdout: &[u8], fresh: bool) -> Option<String> {
     let result: Value = serde_json::from_slice(stdout).ok()?;
     let error = result.get("error")?.as_str()?;
     let unsafe_directory = cfg!(target_os = "linux")
+        && fresh
         && error
             .strip_prefix("Gateway install blocked: ")
             .is_some_and(|reason| {

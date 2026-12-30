@@ -296,21 +296,17 @@ fn fresh_install_inside_a_shared_container_shows_the_refusal_guidance_instead_of
 #[cfg(target_os = "linux")]
 #[test]
 fn fresh_install_shows_the_unsafe_folder_and_safe_repair_instead_of_reinstalling() {
-    for prefix in ["", "Error: "] {
+    for prefix in ["Error: ", ""] {
         let fixture = Fixture::new();
         fixture.write_state(&fixture.absent());
         let guidance = format!("Gateway install blocked: {prefix}SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions] The service directory (~/.config/systemd/user) or its nearest existing ancestor \"/home/test/.config\" is group/world-writable. Inspect ownership and permissions locally. Do not use recursive chmod or sudo to bypass this check.");
-        fs::write(
-            fixture.0.join("install-refusal"),
-            serde_json::to_vec(
-                &serde_json::json!({"action":"install", "ok":false, "error":guidance}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let refusal = serde_json::json!({"action":"install", "ok":false, "error":guidance});
+        fs::write(fixture.0.join("install-refusal"), refusal.to_string()).unwrap();
         let error = fresh(&fixture.cli(), &fixture.runtime(), &|| true).unwrap_err();
-        assert!(error.contains(&guidance), "{error}");
-        assert!(!error.contains("--force"));
+        assert_eq!(
+            error,
+            format!("Bundled runtime activation failed: {guidance}")
+        );
         assert_eq!(fixture.installs(), 1);
     }
 }
@@ -325,7 +321,8 @@ fn fresh_install_rechecks_only_transient_startup_maintenance_without_reinstallin
         let fixture = Fixture::new();
         fixture.write_state(&fixture.absent());
         let message = format!("Gateway status failed: shared state database inspection was interrupted at /home/test/state.db: {reason}");
-        fs::write(fixture.0.join("startup-refusal"), serde_json::to_vec(&serde_json::json!({"ok":false,"error":{"type":"cli_error","message":message}})).unwrap()).unwrap();
+        let refusal = serde_json::json!({"ok":false,"error":{"type":"cli_error","message":message}});
+        fs::write(fixture.0.join("startup-refusal"), refusal.to_string()).unwrap();
         let result = fresh(&fixture.cli(), &fixture.runtime(), &|| true);
         assert!(fixture.0.join("observed-refusal").is_file());
         assert_eq!(fixture.installs(), 1);
