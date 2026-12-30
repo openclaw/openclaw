@@ -5,6 +5,7 @@ import type {
   MemoryProviderHandle,
   MemorySearchHit,
 } from "../plugins/memory-provider-runtime-types.js";
+import { promptDelta } from "./embedded-agent-runner/session-prompt-delta.js";
 import {
   admittedWorkspaceMemoryPath,
   filterProjectScopedCuratedContextFiles,
@@ -41,6 +42,12 @@ function expectProjectSelection(lines: string[]) {
   );
   expect(rendered.length).toBeLessThanOrEqual(2_000);
 }
+
+const projectMemoryDelta = (lines: string[]) =>
+  promptDelta(
+    "Intro\n\n## Project Memory\n- Use the release helper.\n",
+    `Intro\n\n${lines.join("\n")}`,
+  );
 
 const logMocks = vi.hoisted(() => ({ debug: vi.fn(), warn: vi.fn() }));
 
@@ -163,6 +170,12 @@ it.each(["legacy", "native"])("filters project recall and its budget via %s", as
           ),
         ]);
   expectProjectSelection(lines);
+});
+
+it.each(["legacy", "native"])("reports removal after an empty %s lookup", async (runtime) => {
+  resetRuntime(runtime === "native");
+  const lines = await (runtime === "legacy" ? prepareLegacy([]) : prepareNative([]));
+  expect(projectMemoryDelta(lines)).toEqual(["## Project Memory\n(removed)"]);
 });
 
 it("uses only the admitted agent note, including when its prompt text was clipped", () => {
@@ -516,7 +529,9 @@ it.each(["legacy", "native", "open", "close"])(
     try {
       await started.promise;
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(result).toEqual([]);
+      expect(projectMemoryDelta(result!)).toEqual([
+        "## Project Memory\nProject facts were not loaded because recall exceeded its time budget. Their current state is unknown.\n",
+      ]);
       expect(logMocks.warn).toHaveBeenCalledWith(expect.stringContaining("1000ms budget"));
       expect(outcomes).toEqual([
         expect.objectContaining({
