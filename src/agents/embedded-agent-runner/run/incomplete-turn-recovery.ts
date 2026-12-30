@@ -346,14 +346,26 @@ function sameToolResponse(
   return turnId === fragmentTurnId;
 }
 
-function isClosingToolFragment(
+function isToolBatchPresentation(
   issued: EmbeddedRunAttemptResult["currentAttemptAssistant"],
   fragment: ToolBatchAssistant,
+  terminalBatch: boolean,
 ): boolean {
+  if (!issued || readSettledToolCalls(fragment).length > 0) {
+    return false;
+  }
+  const sameResponse = sameToolResponse(issued, fragment);
+  if (
+    sameResponse === true &&
+    issued.content.some((block) => block?.type === "toolCall" && block.async)
+  ) {
+    return true;
+  }
   return (
-    issued?.content.some((block) => block?.type === "toolCall" && block.async) === true &&
-    readSettledToolCalls(fragment).length === 0 &&
-    sameToolResponse(issued, fragment) === true
+    terminalBatch &&
+    sameResponse !== false &&
+    fragment.stopReason === "stop" &&
+    fragment.content.some((block) => block?.type === "text" && block.text.trim())
   );
 }
 
@@ -482,6 +494,25 @@ export function resolveSettledToolBatchEvidence(
     }
   }
   const pending = createToolCallOccurrenceQueue<SettledToolCall>();
+  for (const call of requestedToolCalls.toReversed()) {
+    if (call.id && call.name) {
+      pending.add(toolOccurrenceKey(call.id, call.name), call);
+    }
+  }
+  for (let i = attempt.toolMetas.length - 1; pending.size > 0 && i >= 0; i--) {
+    const metadata = attempt.toolMetas[i];
+    if (!metadata?.toolCallId) {
+      continue;
+    }
+    const call = pending.claim(toolOccurrenceKey(metadata.toolCallId, metadata.toolName));
+    if (call) {
+      call.metadata = metadata;
+    }
+  }
+  const terminalBatch = requestedToolCalls.every(
+    ({ metadata }) => metadata?.terminate === true && metadata.isError !== true,
+  );
+  pending.clear();
   for (const call of requestedToolCalls) {
     if (call.id && call.name) {
       const key = toolOccurrenceKey(call.id, call.name);
@@ -494,7 +525,8 @@ export function resolveSettledToolBatchEvidence(
     const message = snapshot[i];
     if (
       !message ||
-      (message.role === "assistant" && !isClosingToolFragment(assistant, message)) ||
+      (message.role === "assistant" &&
+        !isToolBatchPresentation(assistant, message, terminalBatch)) ||
       (message.role === "user" && !(run && isSteeredInputForRun(message, run)))
     ) {
       break;
@@ -504,22 +536,6 @@ export function resolveSettledToolBatchEvidence(
       if (call) {
         call.result = message;
       }
-    }
-  }
-  pending.clear();
-  for (const call of requestedToolCalls.toReversed()) {
-    if (call.result) {
-      pending.add(toolOccurrenceKey(call.result.toolCallId, call.result.toolName), call);
-    }
-  }
-  for (let i = attempt.toolMetas.length - 1; pending.size > 0 && i >= 0; i--) {
-    const metadata = attempt.toolMetas[i];
-    if (!metadata?.toolCallId) {
-      continue;
-    }
-    const call = pending.claim(toolOccurrenceKey(metadata.toolCallId, metadata.toolName));
-    if (call) {
-      call.metadata = metadata;
     }
   }
   const allToolCallsRecorded =
@@ -561,11 +577,7 @@ export function resolveSettledToolBatchEvidence(
     assistant?.stopReason === "toolUse" &&
     !hasAsyncActivity(attempt.toolMetas) &&
     (hasRecordedCollectorResult(attempt.toolMetas) ||
-      (failedToolNames.size === 0 &&
-        !hasUnsettledToolError &&
-        requestedToolCalls.every(
-          ({ metadata }) => metadata?.terminate === true && metadata.isError !== true,
-        )));
+      (failedToolNames.size === 0 && !hasUnsettledToolError && terminalBatch));
   return {
     assistant,
     allToolCallsRecorded,
