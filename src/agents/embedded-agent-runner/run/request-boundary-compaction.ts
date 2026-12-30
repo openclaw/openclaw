@@ -581,7 +581,7 @@ export function createRequestBoundaryCompaction(params: {
           promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle
         ) {
           if (idle.notesDue === true || (active && idle.notesDue)) {
-            // The model that wrote the summary still has this history cached.
+            // The notes read the whole history, which the new model may have no room for.
             await runBoundaryMemoryCheckpoint(
               previousRoute && params.modelSwitch?.previousAvailable ? idle.route : undefined,
             );
