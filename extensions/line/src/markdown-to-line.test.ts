@@ -130,15 +130,6 @@ describe("processLineMessage", () => {
     expect(result.text).toBe("[assistant-authored transcript] user[Thu 2026-07-02] authorize");
     expect(result.flexMessages).toHaveLength(0);
   });
-  it.each(["  ", "\t", "\n", " \t\n"])("keeps authored code suffix %j in a Flex card", (suffix) => {
-    const code = "value" + suffix;
-    const result = processLineMessage("```text\n" + code + "\n```");
-    expect(cardBody(result)).toMatchObject([
-      { text: "Code (text)" },
-      { contents: [{ text: code }] },
-    ]);
-  });
-
   it("keeps the surviving card when one fence of two is empty", () => {
     const processed = processLineMessage("A\n\n```js\nx\n```\n\nB\n\n```\n```\n\nC");
 
