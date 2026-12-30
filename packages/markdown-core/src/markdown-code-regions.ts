@@ -84,6 +84,36 @@ export function findMarkdownCodeRegions(
   return regions;
 }
 
+export function stripLinesOutsideCode(
+  text: string,
+  shouldStrip: (line: string) => boolean,
+): string {
+  return projectLinesOutsideCode(text, shouldStrip, 0).text;
+}
+
+export function projectLinesOutsideCode(
+  text: string,
+  shouldStrip: (line: string) => boolean,
+  retainStart: number,
+) {
+  let regions: MarkdownCodeRegion[] | undefined;
+  let retainedOutputStart = retainStart;
+  const projected = text.replace(/[^\n]*(?:\n|$)/g, (raw: string, offset: number) => {
+    const line = raw.endsWith("\n") ? raw.slice(0, -1).replace(/\r$/, "") : raw;
+    if (
+      !shouldStrip(line) ||
+      isInsideMarkdownCodeRegion(offset, (regions ??= findMarkdownCodeRegions(text)))
+    ) {
+      return raw;
+    }
+    if (offset < retainStart) {
+      retainedOutputStart -= raw.length;
+    }
+    return "";
+  });
+  return { text: projected, retainStart, retainedOutputStart };
+}
+
 export function findMarkdownCodeSpans(text: string): Array<[number, number]> {
   return findMarkdownCodeRegions(text).map(({ start, end }) => [start, end]);
 }

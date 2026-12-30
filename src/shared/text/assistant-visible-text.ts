@@ -1,9 +1,4 @@
 import {
-  createPlainTextToolCallBraceProbe,
-  projectPlainTextToolCallBlocks,
-} from "../../../packages/tool-call-repair/src/payload.js";
-import { escapeRegExp } from "../regexp.js";
-import {
   stripMinimaxToolCallXml,
   stripRelevantMemoriesTags,
   stripAssistantInternalTraceLines,
@@ -13,7 +8,13 @@ import {
   stripInvisibleAssistantText,
   traceLineHeads,
   INTERNAL_TRACE_LINE_RE,
-} from "./assistant-text-transforms.js";
+} from "../../../packages/markdown-core/src/assistant-text-transforms.js";
+import { orderDeliveryStages } from "../../../packages/markdown-core/src/delivery-stages.js";
+import {
+  createPlainTextToolCallBraceProbe,
+  projectPlainTextToolCallBlocks,
+} from "../../../packages/tool-call-repair/src/payload.js";
+import { escapeRegExp } from "../regexp.js";
 import {
   findCodeRegions,
   isInsideSettledBlockCode,
@@ -143,11 +144,11 @@ export function assistantVisibleTextFilters(
     profileFilters.set(key, filters);
     return filters;
   }
-  const filters: TextFilter[] = [
-    minimaxToolCallTextFilter(streaming),
-    modelSpecialTokensTextFilter,
-    memoriesTextFilter,
-    toolCallXmlTextFilter(
+  const filters = orderDeliveryStages<TextFilter>({
+    minimax: minimaxToolCallTextFilter(streaming),
+    modelTokens: modelSpecialTokensTextFilter,
+    memories: memoriesTextFilter,
+    xml: toolCallXmlTextFilter(
       {
         stripFunctionCallsXmlPayloads: profile === "tool-progress",
         stripFunctionResponseAfterPluralToolCalls:
@@ -155,11 +156,11 @@ export function assistantVisibleTextFilters(
       },
       streaming,
     ),
-    ...(profile === "tool-progress" ? [] : [assistantTraceTextFilter]),
-    legacyBracketToolCallTextFilter,
-    plainToolCallTextFilter,
-    downgradedToolCallTextFilter(options),
-  ];
+    trace: profile === "tool-progress" ? undefined : assistantTraceTextFilter,
+    legacy: legacyBracketToolCallTextFilter,
+    plain: plainToolCallTextFilter,
+    downgraded: downgradedToolCallTextFilter(options),
+  });
   filters.push(reasoning);
   filters.push(trimTextFilter(trim, { preserveCodeIndentation }), invisibleTextFilter);
   profileFilters.set(key, filters);

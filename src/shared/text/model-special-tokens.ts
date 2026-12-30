@@ -1,8 +1,8 @@
-import { findCodeOwnership } from "./code-regions.js";
 import {
   projectModelSpecialTokens as projectTokens,
   stripModelSpecialTokens,
-} from "./model-special-token-transform.js";
+} from "../../../packages/markdown-core/src/model-special-token-transform.js";
+import { findCodeOwnership } from "./code-regions.js";
 import type { TextFilter, TextProjection } from "./text-projection.js";
 
 const TOKEN_START_RE = /<[|｜]/;

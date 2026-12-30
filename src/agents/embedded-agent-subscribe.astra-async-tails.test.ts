@@ -1359,6 +1359,7 @@ it.each([
     delivered: ["Counter B."],
   },
   { text: "<|im_end|>", enforce: false, recover: true, delivered: [answer] },
+  { text: "<|im_end|>\n<|im_end|>", enforce: false, recover: true, delivered: [answer] },
   { text: "───", enforce: false, recover: true, delivered: [answer] },
   { text: "`<|im_end|>`", enforce: false, recover: false, delivered: ["`<|im_end|>`"] },
   { text: "<tool_call>", enforce: false, recover: true, delivered: [answer] },

@@ -25,32 +25,10 @@ export function isInsideSettledBlockCode(
   );
 }
 
-export function stripLinesOutsideCode(
-  text: string,
-  shouldStrip: (line: string) => boolean,
-): string {
-  return projectLinesOutsideCode(text, shouldStrip, 0).text;
-}
-
-export function projectLinesOutsideCode(
-  text: string,
-  shouldStrip: (line: string) => boolean,
-  retainStart: number,
-) {
-  let regions: CodeRegion[] | undefined;
-  let retainedOutputStart = retainStart;
-  const projected = text.replace(/[^\n]*(?:\n|$)/g, (raw: string, offset: number) => {
-    const line = raw.endsWith("\n") ? raw.slice(0, -1).replace(/\r$/, "") : raw;
-    if (!shouldStrip(line) || isInsideCode(offset, (regions ??= findCodeRegions(text)))) {
-      return raw;
-    }
-    if (offset < retainStart) {
-      retainedOutputStart -= raw.length;
-    }
-    return "";
-  });
-  return { text: projected, retainStart, retainedOutputStart };
-}
+export {
+  stripLinesOutsideCode,
+  projectLinesOutsideCode,
+} from "../../../packages/markdown-core/src/markdown-code-regions.js";
 
 export function indexTextParts(parts: readonly string[]) {
   const spans: Array<{ index: number; start: number; end: number }> = [];

@@ -1,3 +1,1 @@
-export function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
+export { escapeRegExp } from "../../packages/markdown-core/src/regexp.js";
