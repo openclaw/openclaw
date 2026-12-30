@@ -34,8 +34,8 @@ export function matchWikiFrontmatter(content: string) {
   if (typeof id !== "string" || !id.trim()) {
     return match;
   }
-  const heading = /^[ \t\n]*#{1,6}[ \t][^\n]*\n/.exec(source)?.[0];
-  if (heading && (/^[ \t]*\n/.test(heading) || /^[ \t]*\n/.test(source.slice(heading.length)))) {
+  const headings = /^[ \t\n]*(?:#{1,6}[ \t][^\n]*\n[ \t]*)+/.exec(source)?.[0];
+  if (headings && (/^[ \t]*\n/.test(headings) || source[headings.length] === "\n")) {
     const title = doc.get("title");
     if (
       typeof title !== "string" ||

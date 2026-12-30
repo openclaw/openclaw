@@ -17,6 +17,7 @@ const synthesis = { title: "Alpha *Synthesis* #", body: "Summary.", sourceIds: [
 describe("applyMemoryWikiMutation", () => {
   it.each([
     "---\r# Release handoff\r\r",
+    "---\r# Release handoff\r## Checklist\r\r",
     "---\r\r# Release handoff\r\r",
     "---\r# Release handoff\r\n\r\n",
   ])("keeps status-like Markdown after %j when updating metadata", async (opening) => {

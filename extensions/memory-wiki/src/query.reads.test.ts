@@ -155,6 +155,7 @@ describe("wiki query page reads", () => {
 
   it.each([
     "# Release handoff\r\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
+    "# Release handoff\r## Checklist\r\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
     "# Release handoff\r\n\r\nid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
     "\r\n# Release handoff\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
     "\r# Release handoff\r\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
@@ -172,6 +173,7 @@ describe("wiki query page reads", () => {
 
   it.each([
     ["import-42", "id: import-42"],
+    ["import-43", "# Imported\r# Metadata\rid: import-43"],
     ["source.imported", "id: source.imported"],
     ["person.alice", "id: person.alice\rpageType: person"],
   ])("looks up a CR wiki page without a title by ID %s", async (id, header) => {
