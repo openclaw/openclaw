@@ -65,6 +65,11 @@ it.each([false, true])(
     expect(await notice(file)).not.toContain("view_image");
     finalizeAgentToolAvailability(withViewer);
     expect(await notice(file)).toContain("view_image on the same path");
+    await fs.writeFile(
+      path.join(root, "@pixel.png"),
+      encodePngRgba(Buffer.from([0, 255, 0, 255]), 1, 1),
+    );
+    expect(await notice("@pixel.png")).not.toContain("view_image");
     finalizeAgentToolAvailability(withViewer, { toolExecutionAllow: ["read"] });
     expect(await notice(file)).not.toContain("view_image");
   },

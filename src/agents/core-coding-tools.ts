@@ -330,7 +330,6 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       );
     }
     let viewerAvailable = false;
-    // read also admits linked worktrees and skill resources outside the viewer's workspace.
     const canViewImage = (filePath: string) => {
       if (!viewerAvailable) {
         return false;
@@ -340,9 +339,13 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           filePath,
           cwd: sandbox.workspaceDir,
         });
-        return relativePathInsideSandboxRoot(sandbox.containerWorkdir, containerPath) !== null;
+        const relative = relativePathInsideSandboxRoot(sandbox.containerWorkdir, containerPath);
+        return relative !== null && !relative.startsWith("@");
       }
-      return relativePathInsideSandboxRoot(options.containmentRoot, filePath) !== null;
+      return (
+        relativePathInsideSandboxRoot(options.containmentRoot, filePath) !== null &&
+        !path.relative(options.codingRoot, filePath).startsWith("@")
+      );
     };
     const read = sandboxRoot
       ? createSandboxedReadTool({
