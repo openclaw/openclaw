@@ -129,15 +129,16 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     const context = createSessionMutationTestContext(input.attempt.config ?? {});
     context.nodeRegistry = new NodeRegistry();
     using catalog = vi.spyOn(nodeCatalog, "readKnownNodeCatalog");
-    const list = (bound = true) =>
+    const render = (bound = true) =>
       withGatewayToolCallerIdentity(
         {
           agentId: "main",
           sessionKey: "agent:main:mobile-catalog",
           ...(bound ? { gatewayContextResolver: () => context } : {}),
         },
-        async () => toolNames((await prepare(input)).uncompactedEffectiveTools),
+        () => prepare(input),
       );
+    const list = async (bound = true) => toolNames((await render(bound)).uncompactedEffectiveTools);
     const android = {
       nodeId: "synthetic-android",
       platform: "android",
@@ -154,6 +155,13 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     expect(input.preparedToolBase.cronCreatorToolAllowlist).toEqual(
       expect.arrayContaining([expect.objectContaining({ name: "mobile_ui" })]),
     );
+
+    const mobileUi = createStubTool("mobile_ui");
+    input.preparedToolBase.toolsRaw.splice(1, 1, gateAgentToolExecution(mobileUi, "Not allowed"));
+    const held = await render();
+    expect(toolNames(held.uncompactedEffectiveTools)).toEqual(["nodes"]);
+    expect(held.absentMobileUiRoute?.otherwiseCallable).toBe(false);
+    input.preparedToolBase.toolsRaw.splice(1, 1, mobileUi);
 
     catalog.mockResolvedValue({
       nodes: [{ ...android, commands: ["mobile.ui.observe"], connected: true }],

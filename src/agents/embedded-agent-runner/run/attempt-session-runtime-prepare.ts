@@ -508,7 +508,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               codeModeControlsEnabledForRun,
               deferredDirectoryToolsCallable: input.toolCatalog.deferredDirectoryToolsCallable,
               effectiveTools,
-              mobileUiUnavailable: input.bundleTools.mobileUiUnavailable,
+              mobileUiUnavailable: input.bundleTools.absentMobileUiRoute !== undefined,
               pinTools,
               readReservedMcpNames: usesSystemPromptSeries
                 ? () => readReservedMcpNames(forkPin ?? toolScope())

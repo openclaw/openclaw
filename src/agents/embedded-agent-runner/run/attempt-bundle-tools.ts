@@ -112,9 +112,10 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   const tools = await withRuntimeToolSchemaQuarantine((record) =>
     normalizeTools(toolsEnabled ? toolsRaw : [], record),
   );
-  const hideMobileUi =
-    tools.some((tool) => isBuiltInMobileUiTool(tool) && isAgentToolExecutionAvailable(tool)) &&
-    (await localCatalogRulesOutMobileUi());
+  const absentMobileUiRoute =
+    tools.some(isBuiltInMobileUiTool) && (await localCatalogRulesOutMobileUi())
+      ? { otherwiseCallable: false }
+      : undefined;
   phases.mark("attempt.bundle-tools.mcp-config");
   const auxiliaryToolsEnabled =
     toolsEnabled &&
@@ -348,6 +349,9 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       });
       const schemaProjection = filterRuntimeCompatibleTools(projectedTools);
       const executable = schemaProjection.tools.filter(isAgentToolExecutionAvailable);
+      if (absentMobileUiRoute) {
+        absentMobileUiRoute.otherwiseCallable = executable.some(isBuiltInMobileUiTool);
+      }
       captureFinalEffectiveCronCreatorToolAllowlist(
         cronCreatorToolAllowlist,
         cronCreatorToolAllowlistCaptureRef,
@@ -384,12 +388,12 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         sessionKey: params.attempt.sessionKey,
         sessionId: params.attempt.sessionId,
       });
-      return params.preparedToolBase.messageToolAvailable && !hideMobileUi
+      return params.preparedToolBase.messageToolAvailable && !absentMobileUiRoute
         ? schemaProjection.tools
         : schemaProjection.tools.filter(
             (tool) =>
               (params.preparedToolBase.messageToolAvailable || tool.name !== "message") &&
-              (!hideMobileUi || !isBuiltInMobileUiTool(tool)),
+              (!absentMobileUiRoute || !isBuiltInMobileUiTool(tool)),
           );
     };
     phases.mark("attempt.bundle-tools.project");
@@ -399,7 +403,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     return {
       bundleLspRuntime,
       bundleMcpRuntime,
-      ...(hideMobileUi ? { mobileUiUnavailable: true as const } : {}),
+      ...(absentMobileUiRoute ? { absentMobileUiRoute } : {}),
       requesterMcpListingKey: bundleMcpAcquisition?.runtime.requesterConnect?.requesterListingKey,
       clientTools,
       tools,

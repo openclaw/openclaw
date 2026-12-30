@@ -46,6 +46,7 @@ import {
 import { selectAlwaysLoadedPluginToolNames } from "../../tool-surface-plan.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { listMessageToolBriefly } from "../../tools/message-tool-listing.js";
+import { MOBILE_UI_TOOL_NAME } from "../../tools/mobile-ui-tool.js";
 import { log } from "../logger.js";
 import {
   indexSessionTools,
@@ -68,7 +69,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
   preparedToolBase: PreparedToolBase;
   bundleTools: Pick<
     PreparedBundleTools,
-    "clientTools" | "uncompactedEffectiveTools" | "mobileUiUnavailable"
+    "clientTools" | "uncompactedEffectiveTools" | "absentMobileUiRoute"
   >;
   abortSignal: AbortSignal;
   executeCodeModeTool: ToolSearchCatalogToolExecutor;
@@ -404,11 +405,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       const sources = toolsIntentionallyDisabled
         ? explicitToolAllowlistSources.filter((source) => source.enforceWhenToolsDisabled === true)
         : explicitToolAllowlistSources;
-      if (
-        sources.length === 0 ||
-        hasCallableTools ||
-        (!toolsIntentionallyDisabled && input.bundleTools.mobileUiUnavailable)
-      ) {
+      const onlyMobileUiRouteMissing =
+        !toolsIntentionallyDisabled &&
+        input.bundleTools.absentMobileUiRoute?.otherwiseCallable &&
+        (!attempt.toolExecutionAllow ||
+          createToolExecutionMatcher(attempt.toolExecutionAllow)(MOBILE_UI_TOOL_NAME));
+      if (sources.length === 0 || hasCallableTools || onlyMobileUiRouteMissing) {
         return null;
       }
       const requested = sources
