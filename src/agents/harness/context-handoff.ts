@@ -18,6 +18,8 @@ import { readContextHandoffFact } from "../../shared/context-handoff-fact.js";
 import { isSchedulerNoticeContextMessage } from "../../shared/transcript-model-context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
+import { isOpenClawRuntimeContextCustomMessage } from "../internal-runtime-context.js";
+import { SESSIONS_YIELD_MARKER } from "../sessions-yield-context.js";
 import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
 
 /** Share of the target window a handoff may fill. */
@@ -168,6 +170,10 @@ export function hasConfiguredHandoffCap(config: OpenClawConfig | undefined): boo
   return Boolean(limits?.maxBytes || limits?.windowShare);
 }
 
+export function sendsWholeHistoryOnSwitch(config: OpenClawConfig | undefined): boolean {
+  return !hasConfiguredHandoffCap(config) && resolveMaxActiveTranscriptBytes(config) === undefined;
+}
+
 export function resolveHandoffMaxBytes(params: {
   contextTokens?: number;
   config?: OpenClawConfig;
@@ -225,7 +231,14 @@ function measureBytesPerToken(
     : Math.min(DEFAULT_BYTES_PER_TOKEN, Math.max(1, Math.floor((bytes / tokens) * 4) / 4));
 }
 
-const SCHEDULER_NOTICE_ITEM_ROLE = "schedulerNotice";
+const LEADING_ITEM_ROLE = "leading";
+const isWaitingRole = (role?: string) => role === "custom" || role === LEADING_ITEM_ROLE;
+
+const ATTACHED_CUSTOM_TYPES: ReadonlySet<string> = new Set([
+  "openclaw:turn-aborted",
+  "openclaw:shell-approval-outcome",
+  SESSIONS_YIELD_MARKER,
+]);
 
 type HandoffItem<T> = {
   value: T;
@@ -450,6 +463,7 @@ export function nextRequestView(params: {
   recorded?: readonly AgentMessage[];
   now: number;
   cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined;
+  wholeOnSwitch?: boolean;
 }): { kind: "idle"; since?: number } | { kind: "switch" } | undefined {
   if (!mayUseSwitchView(params.messages, params.route, params.recorded)) {
     return undefined;
@@ -469,6 +483,38 @@ export function nextRequestView(params: {
         ...(view.idleRun.startedAt !== undefined ? { since: view.idleRun.startedAt } : {}),
       }
     : { kind: "switch" };
+}
+
+export type ModelSwitch = {
+  previous: { provider: string; model: string; authProfileId?: string; keyHash?: string };
+};
+
+export function readModelSwitch(
+  recorded: readonly AgentMessage[],
+  route: string,
+): (ModelSwitch & { answeredAt: number }) | undefined {
+  const answers = createReplayAnswerPredicate(recorded);
+  const last = recorded.findLast(
+    (message) => messageRoute(message) !== undefined && answers(message),
+  );
+  if (last?.role !== "assistant" || messageRoute(last) === route) {
+    return undefined;
+  }
+  const previousRoute = messageRoute(last);
+  for (const message of recorded.toReversed()) {
+    const answeredBy = answers(message) ? messageRoute(message) : undefined;
+    if (answeredBy !== undefined && answeredBy !== previousRoute) {
+      break;
+    }
+    if (answeredBy !== undefined && recordsContextHandoff(message)) {
+      return undefined;
+    }
+  }
+  const lead = recorded[0];
+  if (lead?.role === "compactionSummary" && last.timestamp <= new Date(lead.timestamp).getTime()) {
+    return undefined;
+  }
+  return { previous: { provider: last.provider, model: last.model }, answeredAt: last.timestamp };
 }
 
 /** The model that wrote the newest answer, as `provider/model`. */
@@ -571,8 +617,8 @@ function renderPointer(
  * Deterministic intact-item packing; never slices a message and never calls a model.
  * Pins, in order, the summary (a compaction summary within the transcript limit always, any
  * other summary only when it fits, else omitted whole), the
- * first user turn (the original goal), the latest user and assistant turns and the latest tool
- * work, then adds the conversation newest to oldest and only then older tool work, skipping
+ * first and latest user turns, rows saved since the last turn, the latest reply and tool work,
+ * then adds the conversation newest to oldest and only then older tool work, skipping
  * items that do not fit. Tool output is the bulk of a long agentic history; packing it last keeps
  * what the user and the model said. The pointer is reserved outside the
  * history: an allowance too small for any history still delivers it.
@@ -638,6 +684,9 @@ function selectHandoff<T>(input: {
   };
   add(items.findIndex((item) => item.role === "user"));
   add(items.findLastIndex((item) => item.role === "user"));
+  for (let index = items.length - 1; isWaitingRole(items[index]?.role); index--) {
+    add(index);
+  }
   add(items.findLastIndex((item) => item.role === "assistant"));
   add(items.findLastIndex((item) => item.toolWork));
   // Requests and limits stated between the first and last message outlive the replies to them.
@@ -805,6 +854,7 @@ export function selectSwitchView(params: {
    * session's recorded cache expiry, which keep-warm prewarms extend past the last reply's.
    */
   idleReturn?: { minPromptTokens: number; cacheExpiresAt?: number };
+  wholeOnSwitch?: boolean;
 }):
   | {
       messages: AgentMessage[];
@@ -1181,6 +1231,9 @@ export function selectSwitchView(params: {
   const current = continuing && !idle ? runs.length - 1 : runs.length;
   const opened = current === runs.length;
   const switched = opened && !idle;
+  if (switched && params.wholeOnSwitch) {
+    return undefined;
+  }
   // A later turn keeps a view only when its run's first turn recorded one.
   if (!opened && !servedView(current)) {
     return undefined;
@@ -1193,7 +1246,9 @@ export function selectSwitchView(params: {
     return undefined;
   }
   const startsItem = (message: AgentMessage, index: number) =>
-    (message.role === "assistant" || (message.role === "user" && !isLateMedia(message))) &&
+    (message.role === "assistant" ||
+      (message.role === "user" && !isLateMedia(message)) ||
+      (message.role === "custom" && !ATTACHED_CUSTOM_TYPES.has(message.customType))) &&
     !insidePair(index);
   const hasOlderToolWork = () => {
     let group = first;
@@ -1248,8 +1303,8 @@ export function selectSwitchView(params: {
         )
       : -1;
     const sourceStart = kept >= 0 ? kept : first;
-    // Whole groups: a user row with its late attachments, or a reply with the tool results and
-    // rows that follow it; a group also runs on until every call in it has its result.
+    // Whole groups: a user row with its late attachments and context, a reply with its tool
+    // results, or a custom row; a group also runs on until every call in it has its result.
     const items: HandoffItem<AgentMessage[]>[] = [];
     let elided = false;
     for (let index = sourceStart; index < historyEnd; index++) {
@@ -1259,9 +1314,10 @@ export function selectSwitchView(params: {
       const elidedResult = stubHandoffToolResult(message, id, historyTool);
       elided ||= elidedResult !== message;
       const stubbed = withoutContextUsage(elidedResult);
-      const answersNotice = group?.role === SCHEDULER_NOTICE_ITEM_ROLE && message.role === "user";
-      if (group && (answersNotice || !startsItem(message, index))) {
-        if (answersNotice) {
+      const joinsLeading = group?.role === LEADING_ITEM_ROLE && message.role !== "assistant";
+      const joinsUser = group?.role === "user" && isOpenClawRuntimeContextCustomMessage(message);
+      if (group && (joinsLeading || joinsUser || !startsItem(message, index))) {
+        if (joinsLeading && message.role === "user") {
           group.role = "user";
         }
         group.value.push(stubbed);
@@ -1275,8 +1331,11 @@ export function selectSwitchView(params: {
       }
       items.push({
         value: [stubbed],
-        // A quoted scheduler notice travels with the reply after it and never takes a user pin.
-        role: isSchedulerNoticeContextMessage(message) ? SCHEDULER_NOTICE_ITEM_ROLE : message.role,
+        // A quoted scheduler notice or leading context travels with the user row after it.
+        role:
+          isSchedulerNoticeContextMessage(message) || isOpenClawRuntimeContextCustomMessage(message)
+            ? LEADING_ITEM_ROLE
+            : message.role,
         bytes: measure(stubbed),
         ids: id ? [id] : [],
         ...(message.role === "toolResult" ? { toolWork: true as const } : {}),

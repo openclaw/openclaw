@@ -526,8 +526,12 @@ struct RootSearchScreen: View {
     }
 
     private func noResults(_ query: String) -> some View {
-        VStack(spacing: 12) {
-            Text(String(format: String(localized: "No results for “%@”"), query))
+        let recentOnly = String(
+            localized: "No matching messages in recent history. Add a distinctive word to search older messages.")
+        return VStack(spacing: 12) {
+            Text(self.model.searchedRecentOnly
+                ? recentOnly
+                : String(format: String(localized: "No results for “%@”"), query))
                 .font(OpenClawType.subheadSemiBold)
                 .foregroundStyle(OpenClawSidebarPalette.textStrong)
                 .multilineTextAlignment(.center)

@@ -342,7 +342,7 @@ For channel posts, use `message`.
 
 | `mode`     | Behavior                                                                                                               |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `steer`    | Joins the active run when it can. Otherwise starts a turn.                                                             |
+| `steer`    | Joins the active run [after its current step](/concepts/queue-steering#runtime-boundary). Otherwise starts a turn.     |
 | `followup` | Always starts its own turn after active work.                                                                          |
 | `notify`   | Adds context without starting a turn. The target reads it on its next turn. Fails when 20 notices are already waiting. |
 | `resume`   | Continues a paused child task. Sending to your own paused child without `mode` does the same.                          |
@@ -364,14 +364,14 @@ Some targets behave differently:
 
 ### Read the result
 
-Look for `status: "accepted"` and `targetDisposition: "queued"`. Even rejections can have a `runId`.
+Look for `status: "accepted"` and `targetDisposition: "queued"`. Rejections can include `runId`.
 
 | Field                | Meaning                                                                                                            |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `targetDisposition`  | `steered`: joined the active run. `queued`: starts its own turn.                                                   |
 | `delivery.status`    | `pending`: the result comes back later, only for your own child or yourself. `skipped`: nothing more is delivered. |
-| `status: "no_reply"` | The turn ended without text, or the target already answered directly.                                              |
-| `replyTruncated`     | The full reply was not available. Ask the target for the missing part or a file.                                   |
+| `status: "no_reply"` | No text, or the target replied directly.                                                                           |
+| `replyTruncated`     | Incomplete reply. Ask for the rest or a file.                                                                      |
 | `note`               | Sent, not confirmed as read yet. Do not resend during that run.                                                    |
 | `replyWait`          | `{ status: "unavailable", reason }`: your role cannot watch that run. Read the reply later.                        |
 | `sentBeforeError`    | Already sent. Check the run before retrying.                                                                       |
@@ -380,16 +380,17 @@ Look for `status: "accepted"` and `targetDisposition: "queued"`. Even rejections
 Timeouts and errors can follow delivery. Check `sessions_history` before resending.
 </Warning>
 
-A peer's reply comes back only while you wait. After that, read it with
-`sessions_history`. Accepting a message takes at most 30 seconds; `timeoutSeconds` limits
-only the wait for the reply. The Gateway RPC `sessions.send` is different: its `timeoutMs`
-limits how long the receiver runs. See
-[`gateway call --timeout`](/cli/gateway/query#gateway-call-%3Cmethod%3E).
+Read late replies in `sessions_history`. Acceptance takes at most 30 seconds.
+`timeoutSeconds` limits the reply wait. Gateway RPC `sessions.send` limits receiver runtime
+with `timeoutMs`. See [`gateway call --timeout`](/cli/gateway/query#gateway-call-%3Cmethod%3E).
 
 A steered message is withdrawn if the run it joined is canceled, fails, or is cut off by a
-restart. After a restart, the Gateway delivers other unread messages again when both
-sessions still exist and access still allows it. `endpoint-replaced` means that the target
-session was replaced.
+restart. If the receiver had already taken the message when the Gateway restarted,
+OpenClaw cannot tell whether it arrived. The sending agent then gets a note that it
+may not have been delivered. Check with the recipient before sending it again.
+
+After restart, the Gateway redelivers other unread messages if both sessions exist
+and access permits. `endpoint-replaced` means the target session was replaced.
 
 ### Authority
 

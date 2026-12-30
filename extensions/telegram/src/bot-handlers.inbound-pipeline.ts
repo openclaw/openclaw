@@ -52,7 +52,7 @@ import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   buildTelegramGroupPeerId,
   buildTelegramThreadParams,
-  resolveTelegramBotHasTopicsEnabled,
+  usesTelegramDmTopics,
   resolveTelegramForumFlag,
   resolveTelegramPrimaryMedia,
   withResolvedTelegramForumFlag,
@@ -63,7 +63,6 @@ import {
   inspectTelegramConversationRouteAsync,
   resolveTelegramTargetSession,
 } from "./conversation-route.js";
-import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
 import { resolveTelegramCommandText } from "./ingress.js";
 import { isTelegramLinkStart } from "./link-code.js";
 import { emitTelegramLiveLocationMessageHook } from "./location-message-hook.js";
@@ -260,11 +259,7 @@ export function createTelegramInboundPipeline({
         chatId,
         isGroup,
         threadSpec,
-        botHasTopicsEnabled:
-          (threadSpec.scope === "dm" &&
-            (normalizedMsg.is_topic_message === true ||
-              isTelegramForumTopicTitleUpdate(normalizedMsg))) ||
-          resolveTelegramBotHasTopicsEnabled(syntheticContext.me),
+        botHasTopicsEnabled: usesTelegramDmTopics(normalizedMsg, syntheticContext.me),
         senderId,
         runtimeCfg: gate.context.cfg,
       });
